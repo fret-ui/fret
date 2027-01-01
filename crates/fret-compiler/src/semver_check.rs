@@ -279,23 +279,17 @@ impl AbiSnapshot {
                     events.insert((String::new(), name.clone()), signature.clone());
                 }
             }
-            self.public_entries = Some(
-                interface
-                    .mounts()
-                    .map(|(name, _)| name.to_owned())
-                    .collect(),
-            );
+            self.public_entries = Some(crate::collect_btree_set(
+                interface.mounts().map(|(name, _)| name.to_owned()),
+            ));
             self.entry_parameter_types = Some(interface.entry_parameter_types.clone());
-            self.entry_parameters = Some(
-                interface
-                    .mounts()
-                    .flat_map(|(entry, signature)| {
-                        signature.parameters.iter().map(move |(name, parameter)| {
-                            ((entry.to_owned(), name.clone()), parameter.required())
-                        })
+            self.entry_parameters = Some(crate::collect_btree_map(interface.mounts().flat_map(
+                |(entry, signature)| {
+                    signature.parameters.iter().map(move |(name, parameter)| {
+                        ((entry.to_owned(), name.clone()), parameter.required())
                     })
-                    .collect(),
-            );
+                },
+            )));
             if let Some(facades) = interface.facade_components() {
                 for (path, entries) in facades
                     .exports
@@ -313,32 +307,28 @@ impl AbiSnapshot {
                         }
                     }
                 }
-                let aliases = |entries: &BTreeMap<String, crate::public_interface::Origin>| {
-                    entries
-                        .iter()
-                        .filter_map(|(name, origin)| {
+                let aliases =
+                    |entries: &BTreeMap<String, crate::public_interface::Origin>| {
+                        crate::collect_btree_map(entries.iter().filter_map(|(name, origin)| {
                             let signature = interface.components.get(origin)?;
                             // Generic components can be Mod targets and have no mount input contract.
-                            let parameters = if signature.type_parameters == 0 {
-                                signature
-                                    .parameters
-                                    .iter()
-                                    .map(|(name, parameter)| (name.clone(), parameter.required()))
-                                    .collect()
-                            } else {
-                                BTreeMap::new()
-                            };
+                            let parameters =
+                                if signature.type_parameters == 0 {
+                                    crate::collect_btree_map(signature.parameters.iter().map(
+                                        |(name, parameter)| (name.clone(), parameter.required()),
+                                    ))
+                                } else {
+                                    BTreeMap::new()
+                                };
                             Some((name.clone(), parameters))
-                        })
-                        .collect()
-                };
-                self.entry_facades = Some(
+                        }))
+                    };
+                self.entry_facades = Some(crate::collect_btree_map(
                     facades
                         .exports
                         .iter()
-                        .map(|(path, entries)| (path.clone(), aliases(entries)))
-                        .collect(),
-                );
+                        .map(|(path, entries)| (path.clone(), aliases(entries))),
+                ));
                 self.app_entry_facade = Some(aliases(&facades.app_entry));
             }
             self.entry_events = Some(events);

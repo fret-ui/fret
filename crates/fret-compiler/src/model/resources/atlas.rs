@@ -4,11 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fret_loader::MAX_ATLAS_JSON_BYTES;
-use serde::Deserialize;
 
 use crate::{
     PackageManifest, blake3_128,
-    json::{self, JsonValue},
+    json::{self, JsonValue, take_optional, take_required},
 };
 
 const SEPARATOR: &str = ".atlas.json/";
@@ -72,11 +71,12 @@ impl Atlas {
         ) {
             (None, Some(frames), None) => {
                 let default_size = match fields.remove("meta") {
-                    Some(meta) => Meta::deserialize(meta).ok()?.size,
+                    Some(meta) => Meta::from_json(meta)?.size,
                     None => None,
                 };
                 let mut pages = BTreeMap::new();
-                for (key, frame) in BTreeMap::<String, PackedFrame>::deserialize(frames).ok()? {
+                for (key, value) in frames.into_object().ok()? {
+                    let frame = PackedFrame::from_json(value)?;
                     let size = frame.page_size.or(default_size)?.extent();
                     if pages
                         .insert(frame.page, size)
@@ -88,7 +88,12 @@ impl Atlas {
                 }
             }
             (Some(pages), None, None) => {
-                let pages = Vec::<PackedPage>::deserialize(pages).ok()?;
+                let pages: Vec<_> = pages
+                    .into_array()
+                    .ok()?
+                    .into_iter()
+                    .map(PackedPage::from_json)
+                    .collect::<Option<_>>()?;
                 if pages.is_empty() || pages.len() > MAX_ENTRIES {
                     return None;
                 }
@@ -105,14 +110,20 @@ impl Atlas {
                 }
             }
             (Some(pages), None, Some(frames)) => {
-                let pages = Vec::<CookedPage>::deserialize(pages).ok()?;
+                let pages: Vec<_> = pages
+                    .into_array()
+                    .ok()?
+                    .into_iter()
+                    .map(CookedPage::from_json)
+                    .collect::<Option<_>>()?;
                 if pages.is_empty()
                     || pages.len() > MAX_ENTRIES
                     || pages.iter().any(|page| page.size.contains(&0))
                 {
                     return None;
                 }
-                for (key, sprite) in BTreeMap::<String, CookedSprite>::deserialize(frames).ok()? {
+                for (key, value) in frames.into_object().ok()? {
+                    let sprite = CookedSprite::from_json(value)?;
                     let size = pages.get(usize::from(sprite.page))?.size;
                     insert(key, sprite.extent(size)?)?;
                 }
@@ -145,24 +156,51 @@ pub(crate) fn reference(
     bytes
 }
 
-#[derive(Deserialize)]
+fn u32_pair(value: JsonValue) -> Option<[u32; 2]> {
+    let mut values = value.into_array().ok()?.into_iter();
+    let pair = [
+        values.next()?.into_u32().ok()?,
+        values.next()?.into_u32().ok()?,
+    ];
+    values.next().is_none().then_some(pair)
+}
+
 struct Meta {
     size: Option<PixelSize>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+impl Meta {
+    fn from_json(value: JsonValue) -> Option<Self> {
+        let mut fields = value.into_object().ok()?;
+        let size = match take_optional(&mut fields, "size") {
+            Some(v) => Some(PixelSize::from_json(v)?),
+            None => None,
+        };
+        Some(Self { size })
+    }
+}
+
+#[derive(Clone, Copy)]
 struct PixelSize {
     w: u32,
     h: u32,
 }
 
 impl PixelSize {
+    fn from_json(value: JsonValue) -> Option<Self> {
+        let mut fields = value.into_object().ok()?;
+        Some(Self {
+            w: take_required(&mut fields, "w").ok()?.into_u32().ok()?,
+            h: take_required(&mut fields, "h").ok()?.into_u32().ok()?,
+        })
+    }
+
     fn extent(self) -> [u32; 2] {
         [self.w, self.h]
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy)]
 struct Rect {
     x: u32,
     y: u32,
@@ -171,6 +209,16 @@ struct Rect {
 }
 
 impl Rect {
+    fn from_json(value: JsonValue) -> Option<Self> {
+        let mut fields = value.into_object().ok()?;
+        Some(Self {
+            x: take_required(&mut fields, "x").ok()?.into_u32().ok()?,
+            y: take_required(&mut fields, "y").ok()?.into_u32().ok()?,
+            w: take_required(&mut fields, "w").ok()?.into_u32().ok()?,
+            h: take_required(&mut fields, "h").ok()?.into_u32().ok()?,
+        })
+    }
+
     fn visible(self, rotated: bool) -> [u32; 2] {
         if rotated {
             [self.h, self.w]
@@ -198,7 +246,6 @@ impl Rect {
     }
 }
 
-#[derive(Deserialize)]
 struct PackedPage {
     id: u32,
     width: u32,
@@ -206,15 +253,30 @@ struct PackedPage {
     frames: Vec<PackedFrame>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl PackedPage {
+    fn from_json(value: JsonValue) -> Option<Self> {
+        let mut fields = value.into_object().ok()?;
+        let frames = take_required(&mut fields, "frames")
+            .ok()?
+            .into_array()
+            .ok()?
+            .into_iter()
+            .map(PackedFrame::from_json)
+            .collect::<Option<_>>()?;
+        Some(Self {
+            id: take_required(&mut fields, "id").ok()?.into_u32().ok()?,
+            width: take_required(&mut fields, "width").ok()?.into_u32().ok()?,
+            height: take_required(&mut fields, "height").ok()?.into_u32().ok()?,
+            frames,
+        })
+    }
+}
+
 struct PackedFrame {
     key: Option<String>,
-    #[serde(default)]
     page: u32,
     page_size: Option<PixelSize>,
     frame: Rect,
-    #[serde(default)]
     rotated: bool,
     trimmed: Option<bool>,
     source_size: Option<PixelSize>,
@@ -222,6 +284,49 @@ struct PackedFrame {
 }
 
 impl PackedFrame {
+    fn from_json(value: JsonValue) -> Option<Self> {
+        let mut fields = value.into_object().ok()?;
+        let key = match take_optional(&mut fields, "key") {
+            Some(v) => Some(v.into_string().ok()?),
+            None => None,
+        };
+        let page = match fields.remove("page") {
+            Some(v) => v.into_u32().ok()?,
+            None => 0,
+        };
+        let page_size = match take_optional(&mut fields, "pageSize") {
+            Some(v) => Some(PixelSize::from_json(v)?),
+            None => None,
+        };
+        let frame = Rect::from_json(take_required(&mut fields, "frame").ok()?)?;
+        let rotated = match fields.remove("rotated") {
+            Some(v) => v.into_bool().ok()?,
+            None => false,
+        };
+        let trimmed = match take_optional(&mut fields, "trimmed") {
+            Some(v) => Some(v.into_bool().ok()?),
+            None => None,
+        };
+        let source_size = match take_optional(&mut fields, "sourceSize") {
+            Some(v) => Some(PixelSize::from_json(v)?),
+            None => None,
+        };
+        let sprite_source_size = match take_optional(&mut fields, "spriteSourceSize") {
+            Some(v) => Some(Rect::from_json(v)?),
+            None => None,
+        };
+        Some(Self {
+            key,
+            page,
+            page_size,
+            frame,
+            rotated,
+            trimmed,
+            source_size,
+            sprite_source_size,
+        })
+    }
+
     fn extent(&self, page: [u32; 2]) -> Option<[u32; 2]> {
         let visible = self.frame.visible(self.rotated);
         let source = self.source_size.map_or(visible, PixelSize::extent);
@@ -242,12 +347,19 @@ impl PackedFrame {
     }
 }
 
-#[derive(Deserialize)]
 struct CookedPage {
     size: [u32; 2],
 }
 
-#[derive(Deserialize)]
+impl CookedPage {
+    fn from_json(value: JsonValue) -> Option<Self> {
+        let mut fields = value.into_object().ok()?;
+        Some(Self {
+            size: u32_pair(take_required(&mut fields, "size").ok()?)?,
+        })
+    }
+}
+
 struct CookedSprite {
     page: u16,
     frame: Rect,
@@ -257,6 +369,20 @@ struct CookedSprite {
 }
 
 impl CookedSprite {
+    fn from_json(value: JsonValue) -> Option<Self> {
+        let mut fields = value.into_object().ok()?;
+        Some(Self {
+            page: take_required(&mut fields, "page").ok()?.into_u16().ok()?,
+            frame: Rect::from_json(take_required(&mut fields, "frame").ok()?)?,
+            source_size: u32_pair(take_required(&mut fields, "source_size").ok()?)?,
+            trim_offset: u32_pair(take_required(&mut fields, "trim_offset").ok()?)?,
+            rotated: take_required(&mut fields, "rotated")
+                .ok()?
+                .into_bool()
+                .ok()?,
+        })
+    }
+
     fn extent(&self, page: [u32; 2]) -> Option<[u32; 2]> {
         self.frame
             .untrimmed_extent(page, self.rotated, self.trim_offset, self.source_size)

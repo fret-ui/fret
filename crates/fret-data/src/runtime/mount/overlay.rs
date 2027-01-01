@@ -524,20 +524,21 @@ impl MountedBundle {
         &self,
         tree: &UiTree,
     ) -> BTreeMap<NodeId, fret_core::ScopePolicy> {
-        self.bundle
-            .lifecycle
-            .structure
-            .focus_policy_sites
-            .iter()
-            .filter_map(|&index| {
-                let node = self.bundle.nodes.get(index as usize)?.node;
-                let scope = tree
-                    .scope_tree()
-                    .scope_for(node, fret_core::ScopeKind::FocusScope)?;
-                let policy = tree.scope_record(scope)?.policy;
-                (policy.pointer || !policy.dir_nav.is_empty()).then_some((node, policy))
-            })
-            .collect()
+        crate::collect_btree_map(
+            self.bundle
+                .lifecycle
+                .structure
+                .focus_policy_sites
+                .iter()
+                .filter_map(|&index| {
+                    let node = self.bundle.nodes.get(index as usize)?.node;
+                    let scope = tree
+                        .scope_tree()
+                        .scope_for(node, fret_core::ScopeKind::FocusScope)?;
+                    let policy = tree.scope_record(scope)?.policy;
+                    (policy.pointer || !policy.dir_nav.is_empty()).then_some((node, policy))
+                }),
+        )
     }
 
     pub(crate) fn restore_row_focus_policies(

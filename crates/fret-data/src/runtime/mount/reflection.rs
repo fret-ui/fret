@@ -447,7 +447,8 @@ impl FretBundle {
             parameter: name.into(),
             issue,
         };
-        let names: BTreeSet<_> = parameters.iter().map(|&(_, name, _, _)| name).collect();
+        let names: BTreeSet<_> =
+            crate::collect_btree_set(parameters.iter().map(|&(_, name, _, _)| name));
         let mut supplied = BTreeMap::new();
         for (name, value) in options.parameters {
             if !names.contains(name) {
@@ -458,12 +459,12 @@ impl FretBundle {
             }
         }
 
-        let ports: BTreeMap<_, _> = self
-            .entry_descriptors(owner, entry)?
-            .into_iter()
-            .filter(|port| port.port_kind() == EntryPortKind::CompParam)
-            .map(|port| (port.port_name_hash(), port))
-            .collect();
+        let ports: BTreeMap<_, _> = crate::collect_btree_map(
+            self.entry_descriptors(owner, entry)?
+                .into_iter()
+                .filter(|port| port.port_kind() == EntryPortKind::CompParam)
+                .map(|port| (port.port_name_hash(), port)),
+        );
         let types = if supplied.is_empty() {
             BTreeMap::new()
         } else {

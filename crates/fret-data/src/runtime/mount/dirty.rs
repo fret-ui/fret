@@ -4042,17 +4042,14 @@ impl Invalidation {
         };
         // The live probe uses the anchor's surface direction and lexical inputs.
         // Nested branches evaluate against their newly expanded frames.
-        scopes
-            .iter()
-            .filter_map(|&index| {
-                let &ordinal = mount.bundle.scopes[index].members.branches.first()?;
-                let branch = mount.bundle.branches[ordinal];
-                if branch.scope != Some(index) {
-                    return None;
-                }
-                Some((branch.selection_key(mount), probes[&ordinal].selected?))
-            })
-            .collect()
+        crate::collect_btree_map(scopes.iter().filter_map(|&index| {
+            let &ordinal = mount.bundle.scopes[index].members.branches.first()?;
+            let branch = mount.bundle.branches[ordinal];
+            if branch.scope != Some(index) {
+                return None;
+            }
+            Some((branch.selection_key(mount), probes[&ordinal].selected?))
+        }))
     }
 
     pub(super) fn inherit_scope_work(

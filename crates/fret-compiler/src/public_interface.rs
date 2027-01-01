@@ -301,32 +301,27 @@ impl PublicInterfaceModel {
 
     pub(crate) fn library_snapshot(&self) -> LibraryApiSnapshot {
         let symbols = |bindings: &Bindings| {
-            bindings
-                .iter()
-                .filter_map(|(name, binding)| {
-                    let symbol = match binding {
-                        InterfaceBinding::Component(origin) => {
-                            self.components.get(origin)?.symbol()
-                        }
-                        InterfaceBinding::Symbol(symbol) => symbol.clone(),
-                    };
-                    Some((name.clone(), symbol))
-                })
-                .collect()
+            crate::collect_btree_map(bindings.iter().filter_map(|(name, binding)| {
+                let symbol = match binding {
+                    InterfaceBinding::Component(origin) => self.components.get(origin)?.symbol(),
+                    InterfaceBinding::Symbol(symbol) => symbol.clone(),
+                };
+                Some((name.clone(), symbol))
+            }))
         };
         LibraryApiSnapshot {
             schema_version: crate::library_api::VERSION,
             package: self.package.clone(),
-            exports: self
-                .exports
-                .iter()
-                .map(|(path, bindings)| (path.clone(), symbols(bindings)))
-                .collect(),
-            namespaces: self
-                .namespaces
-                .iter()
-                .map(|(name, bindings)| (name.clone(), symbols(bindings)))
-                .collect(),
+            exports: crate::collect_btree_map(
+                self.exports
+                    .iter()
+                    .map(|(path, bindings)| (path.clone(), symbols(bindings))),
+            ),
+            namespaces: crate::collect_btree_map(
+                self.namespaces
+                    .iter()
+                    .map(|(name, bindings)| (name.clone(), symbols(bindings))),
+            ),
             provenance: self.provenance.clone(),
             nominal_types: self.nominal_types.clone(),
             dependency_packages: self.dependency_packages.clone(),

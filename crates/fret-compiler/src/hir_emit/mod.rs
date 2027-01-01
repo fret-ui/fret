@@ -463,7 +463,8 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
                 }
             }
         }
-        let mut used_entry_names: BTreeSet<String> = mount_names.keys().cloned().collect();
+        let mut used_entry_names: BTreeSet<String> =
+            crate::collect_btree_set(mount_names.keys().cloned());
         for (name, owner) in mount_names {
             mount_entries.entry(owner).or_default().push(name);
         }
@@ -1305,12 +1306,13 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
         }
     }
     let material_shaders: Vec<MaterialShaderMeta> = material_map.into_values().collect();
-    let materials: BTreeMap<String, crate::MaterialAbi> = image
-        .bus
-        .materials
-        .iter()
-        .map(|(name, &layout)| (name.clone(), layout.into()))
-        .collect();
+    let materials: BTreeMap<String, crate::MaterialAbi> = crate::collect_btree_map(
+        image
+            .bus
+            .materials
+            .iter()
+            .map(|(name, &layout)| (name.clone(), layout.into())),
+    );
     let mut asset_paths: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (pkg_id, path, _) in image.asset_entries.keys() {
         if let Some(pkg_spec) = i.specs.get(pkg_id) {

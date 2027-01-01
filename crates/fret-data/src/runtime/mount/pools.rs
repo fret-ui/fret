@@ -780,42 +780,44 @@ impl Pools {
         mod_to_host_types: &mut BTreeMap<u16, u16>,
     ) -> Result<BTreeMap<u16, u16>, LoadError> {
         use fret_loader::{EXTERN_FLAG_EXPORTED_TABLE, NominalTypeKind, SLOT_TYPE_TAG_KEYED_TABLE};
-        self.imports
-            .iter()
-            .filter(|(_, d)| d.expected_type_tag == SLOT_TYPE_TAG_KEYED_TABLE)
-            .map(|(&id, desc)| {
-                let (&slot, external) = host
-                    .externs
-                    .iter()
-                    .find(|(_, e)| {
-                        e.descriptor.key_hash() == desc.slot_path_hash
-                            && e.descriptor.flags() & EXTERN_FLAG_EXPORTED_TABLE != 0
-                    })
-                    .ok_or(TOKEN_ABI)?;
-                let ty = &external.contract.bundle_type;
-                if store.privacy(external.path) == Some(crate::PathPrivacy::Secret)
-                    || !external.contract.read_only
-                    || ty.bundle.nominal_kind(ty.ty) != Some(NominalTypeKind::KeyedTable)
-                    || bundle.nominal_kind(desc.local_type_id) != Some(NominalTypeKind::KeyedTable)
-                    || !super::match_type_graph(
-                        &ty.bundle,
-                        ty.ty,
-                        bundle,
-                        desc.local_type_id,
-                        |host, local| *mod_to_host_types.entry(local).or_insert(host) == host,
-                    )
-                {
-                    return Err(TOKEN_ABI);
-                }
-                fret_loader::verify_imported_token_slot(
-                    *desc,
-                    SLOT_TYPE_TAG_KEYED_TABLE,
-                    external.descriptor.type_layout_hash(),
-                    |_| None,
-                )?;
-                Ok((id, slot))
-            })
-            .collect()
+        crate::try_collect_btree_map(
+            self.imports
+                .iter()
+                .filter(|(_, d)| d.expected_type_tag == SLOT_TYPE_TAG_KEYED_TABLE)
+                .map(|(&id, desc)| {
+                    let (&slot, external) = host
+                        .externs
+                        .iter()
+                        .find(|(_, e)| {
+                            e.descriptor.key_hash() == desc.slot_path_hash
+                                && e.descriptor.flags() & EXTERN_FLAG_EXPORTED_TABLE != 0
+                        })
+                        .ok_or(TOKEN_ABI)?;
+                    let ty = &external.contract.bundle_type;
+                    if store.privacy(external.path) == Some(crate::PathPrivacy::Secret)
+                        || !external.contract.read_only
+                        || ty.bundle.nominal_kind(ty.ty) != Some(NominalTypeKind::KeyedTable)
+                        || bundle.nominal_kind(desc.local_type_id)
+                            != Some(NominalTypeKind::KeyedTable)
+                        || !super::match_type_graph(
+                            &ty.bundle,
+                            ty.ty,
+                            bundle,
+                            desc.local_type_id,
+                            |host, local| *mod_to_host_types.entry(local).or_insert(host) == host,
+                        )
+                    {
+                        return Err(TOKEN_ABI);
+                    }
+                    fret_loader::verify_imported_token_slot(
+                        *desc,
+                        SLOT_TYPE_TAG_KEYED_TABLE,
+                        external.descriptor.type_layout_hash(),
+                        |_| None,
+                    )?;
+                    Ok((id, slot))
+                }),
+        )
     }
 
     pub(super) fn relocate_imports(
@@ -823,18 +825,21 @@ impl Pools {
         host: &Self,
         bundle: &FretBundle,
     ) -> Result<BTreeMap<u16, Address>, LoadError> {
-        self.imports
-            .iter()
-            .filter(|(_, desc)| desc.expected_type_tag != fret_loader::SLOT_TYPE_TAG_KEYED_TABLE)
-            .map(|(&id, desc)| {
-                let &(address, tag, abi) =
-                    host.exported.get(&desc.slot_path_hash).ok_or(TOKEN_ABI)?;
-                fret_loader::verify_imported_token_slot(*desc, tag, abi, |ty| {
-                    bundle.token_enum_hash(ty)
-                })?;
-                Ok((id, address))
-            })
-            .collect()
+        crate::try_collect_btree_map(
+            self.imports
+                .iter()
+                .filter(|(_, desc)| {
+                    desc.expected_type_tag != fret_loader::SLOT_TYPE_TAG_KEYED_TABLE
+                })
+                .map(|(&id, desc)| {
+                    let &(address, tag, abi) =
+                        host.exported.get(&desc.slot_path_hash).ok_or(TOKEN_ABI)?;
+                    fret_loader::verify_imported_token_slot(*desc, tag, abi, |ty| {
+                        bundle.token_enum_hash(ty)
+                    })?;
+                    Ok((id, address))
+                }),
+        )
     }
 
     pub(super) fn verify_bindings<'a>(

@@ -464,11 +464,12 @@ impl CompiledModule {
         if let Some([a, b, c, d, e, f, g, h, ..]) = self.host_schema_hash_bytes() {
             return u64::from_le_bytes([a, b, c, d, e, f, g, h]);
         }
-        let declarations = ["extern", "action"]
-            .into_iter()
-            .flat_map(|tag| self.documents().declarations(tag))
-            .filter_map(|node| Some(((node.tag.as_str(), node.name().ok()?), node)))
-            .collect::<BTreeMap<_, _>>();
+        let declarations = crate::collect_btree_map(
+            ["extern", "action"]
+                .into_iter()
+                .flat_map(|tag| self.documents().declarations(tag))
+                .filter_map(|node| Some(((node.tag.as_str(), node.name().ok()?), node))),
+        );
         let mut schema = SchemaHash::tagged("fret-host-schema-v1");
         let mut types = TypeHashes {
             graph: self.type_graph(),

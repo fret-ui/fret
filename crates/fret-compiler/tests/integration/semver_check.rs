@@ -10,6 +10,7 @@ use fret_loader::{
 };
 use serde::Deserialize;
 
+#[allow(dead_code)]
 #[path = "../../src/json.rs"]
 mod json;
 

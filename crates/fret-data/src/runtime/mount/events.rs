@@ -657,7 +657,7 @@ fn capture_handlers(
     for (node, handlers) in sites {
         let site = &mount.bundle.nodes[node];
         let theme_scope = mount.nearest_theme_index(Some(node));
-        let readbacks = Arc::new(
+        let readbacks = Arc::new(crate::collect_btree_map(
             site.props()
                 .iter()
                 .filter(|prop| !site.secret && prop.guards.is_empty() && prop.directive.is_none())
@@ -671,9 +671,8 @@ fn capture_handlers(
                             theme_scope,
                         },
                     ))
-                })
-                .collect::<BTreeMap<_, _>>(),
-        );
+                }),
+        ));
         pending.extend(handlers.iter().map(|handler| handler.frame));
         pending.extend(readbacks.values().map(|expression| expression.frame));
         let owned = roots.entry(node).or_default();
@@ -1104,15 +1103,11 @@ impl MountedBundle {
                 self.bundle.structural_paths.insert(path);
             }
         }
-        self.bundle.loop_revisions = self
-            .bundle
-            .loop_reads
-            .iter()
-            .filter_map(|&target| {
+        self.bundle.loop_revisions =
+            crate::collect_btree_map(self.bundle.loop_reads.iter().filter_map(|&target| {
                 let path = self.diagnostic_target_path(target)?;
                 Some((path, store.revision(path)))
-            })
-            .collect();
+            }));
     }
 
     pub(super) fn watch_structure_reads(&self, store: &mut DataStore) {
@@ -1489,15 +1484,14 @@ impl MountedBundle {
         sites: BTreeMap<usize, Vec<Handler>>,
     ) -> Result<PreparedEvents, BundleError> {
         let bus = self.bundle.program.host_bus().ok_or(rom::INVALID)?;
-        let actions = (0..bus.header.action_count as usize)
-            .filter_map(|index| {
+        let actions =
+            crate::collect_btree_map((0..bus.header.action_count as usize).filter_map(|index| {
                 let desc = bus.action(index)?;
                 Some((
                     desc.key_hash(),
                     (*self.bundle.bus.actions.get(&desc.action_id())?, desc),
                 ))
-            })
-            .collect();
+            }));
         let token = MountToken(next_id());
         let namespace = MountId(SmolStr::new(format!("bundle-events.{}", token.0)));
         let dropped = store
@@ -1665,59 +1659,59 @@ impl MountedBundle {
         let mut frames = Frames::default();
         let mut roots = HandlerRoots::default();
         let routes = capture_handlers(self, sites, &mut roots, &mut frames);
-        let image = Image {
-            bundle: self.bundle.program.clone(),
-            rom: has_handlers.then(|| Arc::clone(&self.bundle.rom)),
-            pools: self.bundle.pools.clone(),
-            externs: self
-                .bundle
-                .bus
-                .externs
-                .iter()
-                .map(|(&slot, external)| (slot, (external.path, external.descriptor.flags())))
-                .collect(),
-            actions,
-            fields: self.bundle.record_fields.clone(),
-            global_state,
-            global_computed,
-            sandboxed: self.bundle.sandbox.is_some(),
-            allow_mod_hdr_headroom: self.host.inputs.profile.allow_mod_hdr_headroom,
-            snapshot: RwLock::new(Arc::new(EventInputs {
-                state,
-                backing,
-                emit_spans: self.bundle.program.emit_spans(),
-                globals: if has_handlers {
-                    self.bundle.globals.clone()
-                } else {
-                    Default::default()
-                },
-                frames,
-                theme_scopes: if has_handlers {
-                    self.bundle
-                        .nodes
-                        .indexed()
-                        .filter(|(_, node)| node.has_lexical_style())
-                        .map(|(index, node)| {
-                            (
-                                index,
-                                ThemeScope {
-                                    hud_factor: node.effective_hud_scale,
-                                    parent: self.nearest_theme_index(node.theme_parent),
-                                    themes: node.themes.clone(),
-                                },
-                            )
-                        })
-                        .collect()
-                } else {
-                    ThemeScopes::new()
-                },
-                inherited_themes: self.bundle.inherited_row_themes.clone(),
-                root_style: self.root_style().clone(),
-                environment: self.host.environment,
-                input_roles: self.host.inputs.input_roles.clone(),
-                presentation_seat: self.host.inputs.presentation_seat,
-            })),
-        };
+        let image =
+            Image {
+                bundle: self.bundle.program.clone(),
+                rom: has_handlers.then(|| Arc::clone(&self.bundle.rom)),
+                pools: self.bundle.pools.clone(),
+                externs: crate::collect_btree_map(
+                    self.bundle.bus.externs.iter().map(|(&slot, external)| {
+                        (slot, (external.path, external.descriptor.flags()))
+                    }),
+                ),
+                actions,
+                fields: self.bundle.record_fields.clone(),
+                global_state,
+                global_computed,
+                sandboxed: self.bundle.sandbox.is_some(),
+                allow_mod_hdr_headroom: self.host.inputs.profile.allow_mod_hdr_headroom,
+                snapshot: RwLock::new(Arc::new(EventInputs {
+                    state,
+                    backing,
+                    emit_spans: self.bundle.program.emit_spans(),
+                    globals: if has_handlers {
+                        self.bundle.globals.clone()
+                    } else {
+                        Default::default()
+                    },
+                    frames,
+                    theme_scopes: if has_handlers {
+                        crate::collect_btree_map(
+                            self.bundle
+                                .nodes
+                                .indexed()
+                                .filter(|(_, node)| node.has_lexical_style())
+                                .map(|(index, node)| {
+                                    (
+                                        index,
+                                        ThemeScope {
+                                            hud_factor: node.effective_hud_scale,
+                                            parent: self.nearest_theme_index(node.theme_parent),
+                                            themes: node.themes.clone(),
+                                        },
+                                    )
+                                }),
+                        )
+                    } else {
+                        ThemeScopes::new()
+                    },
+                    inherited_themes: self.bundle.inherited_row_themes.clone(),
+                    root_style: self.root_style().clone(),
+                    environment: self.host.environment,
+                    input_roles: self.host.inputs.input_roles.clone(),
+                    presentation_seat: self.host.inputs.presentation_seat,
+                })),
+            };
         let mut lenses = Lenses::new();
         for node in self.bundle.nodes.iter() {
             for (_, channel) in &node.writebacks {
@@ -2849,12 +2843,12 @@ impl<'a> Script<'a> {
             return Some(());
         };
         let payload = if named {
-            Some(UiValue::from(
-                values
-                    .into_iter()
-                    .map(|(key, value)| Some((SmolStr::new(self.image.bundle.string(key)?), value)))
-                    .collect::<Option<BTreeMap<_, _>>>()?,
-            ))
+            let mut object = BTreeMap::new();
+            for (key, value) in values {
+                let name = self.image.bundle.string(key)?;
+                object.insert(SmolStr::new(name), value);
+            }
+            Some(UiValue::from(object))
         } else {
             let mut values = values.into_iter();
             let payload = values.next().map(|(_, value)| value);
@@ -3250,17 +3244,12 @@ fn host_value_inner(
         {
             return Some(UiValue::Object(previous.clone()));
         }
-        return names
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                Some((
-                    name.clone(),
-                    host_value_inner(value.field(i)?, fields, tree, depth + 1, None, None)?,
-                ))
-            })
-            .collect::<Option<BTreeMap<_, _>>>()
-            .map(UiValue::from);
+        let mut object = BTreeMap::new();
+        for (i, name) in names.iter().enumerate() {
+            let field = host_value_inner(value.field(i)?, fields, tree, depth + 1, None, None)?;
+            object.insert(name.clone(), field);
+        }
+        return Some(UiValue::from(object));
     }
     if !fields.is_empty()
         && value.is_list_or_tuple()

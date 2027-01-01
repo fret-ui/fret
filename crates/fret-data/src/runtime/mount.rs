@@ -2133,19 +2133,17 @@ impl FretBundle {
                     input_roles: input_roles.to_vec(),
                     role_generations: input_seats.map_or_else(
                         || {
-                            input_roles
-                                .iter()
-                                .map(|(name, seat)| {
-                                    (name.clone(), tree.input_seat_generation(*seat))
-                                })
-                                .collect()
+                            crate::collect_btree_map(input_roles.iter().map(|(name, seat)| {
+                                (name.clone(), tree.input_seat_generation(*seat))
+                            }))
                         },
                         |input| {
-                            input
-                                .roles
-                                .iter()
-                                .map(|(name, _, generation)| (name.clone(), *generation))
-                                .collect()
+                            crate::collect_btree_map(
+                                input
+                                    .roles
+                                    .iter()
+                                    .map(|(name, _, generation)| (name.clone(), *generation)),
+                            )
                         },
                     ),
                     presentation_seat,
@@ -2153,20 +2151,21 @@ impl FretBundle {
                         || tree.input_seat_generation(presentation_seat),
                         |input| input.presentation.1,
                     ),
-                    seat_generations: std::iter::once(presentation_seat)
-                        .chain(input_roles.iter().map(|(_, seat)| *seat))
-                        .map(|seat| (seat, input_tree.input_seat_generation(seat)))
-                        .collect(),
-                    textures: textures.iter().copied().collect(),
-                    icons: icons
-                        .iter()
-                        .map(|(digest, icon)| (*digest, icon.clone()))
-                        .collect(),
-                    named_icons: named_icons
-                        .iter()
-                        .map(|(name, icon)| (SmolStr::new(name), icon.clone()))
-                        .collect(),
-                    cursors: cursors.iter().copied().collect(),
+                    seat_generations: crate::collect_btree_map(
+                        std::iter::once(presentation_seat)
+                            .chain(input_roles.iter().map(|(_, seat)| *seat))
+                            .map(|seat| (seat, input_tree.input_seat_generation(seat))),
+                    ),
+                    textures: crate::collect_btree_map(textures.iter().copied()),
+                    icons: crate::collect_btree_map(
+                        icons.iter().map(|(digest, icon)| (*digest, icon.clone())),
+                    ),
+                    named_icons: crate::collect_btree_map(
+                        named_icons
+                            .iter()
+                            .map(|(name, icon)| (SmolStr::new(name), icon.clone())),
+                    ),
+                    cursors: crate::collect_btree_map(cursors.iter().copied()),
                     package: package
                         .map(|name| blake3_128_domain(DOMAIN_PKGID, name.as_bytes(), &[])),
                     virtual_measured_capacity,
@@ -3336,17 +3335,19 @@ impl MountedBundle {
         self.host.inputs.presentation_seat = presentation.0;
         self.host.inputs.presentation_seat_generation = presentation.1;
         self.host.inputs.input_roles = next_roles;
-        self.host.inputs.role_generations = roles
-            .into_iter()
-            .map(|(name, _, generation)| (name, generation))
-            .collect();
+        self.host.inputs.role_generations = crate::collect_btree_map(
+            roles
+                .into_iter()
+                .map(|(name, _, generation)| (name, generation)),
+        );
         if bindings_changed {
             self.refresh_event_input_seats();
         }
-        self.host.inputs.seat_generations = std::iter::once(self.host.inputs.presentation_seat)
-            .chain(self.host.inputs.input_roles.iter().map(|(_, seat)| *seat))
-            .map(|seat| (seat, tree.input_seat_generation(seat)))
-            .collect();
+        self.host.inputs.seat_generations = crate::collect_btree_map(
+            std::iter::once(self.host.inputs.presentation_seat)
+                .chain(self.host.inputs.input_roles.iter().map(|(_, seat)| *seat))
+                .map(|seat| (seat, tree.input_seat_generation(seat))),
+        );
         self.bundle.lifecycle.tables.focus_observations.clear();
         if let Some(mut invalidation) = self.bundle.lifecycle.invalidation.take() {
             invalidation.input_seats_changed(self, tree);

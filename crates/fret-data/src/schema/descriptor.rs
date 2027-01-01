@@ -2194,11 +2194,8 @@ impl TagDescriptor {
 
     /// Returns the tag's effective properties, including inherited common properties.
     pub fn effective_properties(&self) -> Vec<Cow<'_, PropertyDescriptor>> {
-        let keys = self
-            .properties
-            .iter()
-            .map(|property| property.key.as_str())
-            .collect::<BTreeSet<_>>();
+        let keys =
+            crate::collect_btree_set(self.properties.iter().map(|property| property.key.as_str()));
         self.properties
             .iter()
             .map(Cow::Borrowed)
@@ -2477,7 +2474,8 @@ impl TagSpec {
         behavior: &str,
     ) -> Result<TagDescriptor, DescriptorError> {
         let types = self.record_types();
-        let mut type_ids: BTreeSet<String> = types.iter().map(|ty| ty.id.clone()).collect();
+        let mut type_ids: BTreeSet<String> =
+            crate::collect_btree_set(types.iter().map(|ty| ty.id.clone()));
         let mut variants = Vec::new();
         let emit_enum_variants = !matches!(package, "fret" | "fret-data");
         let mut properties = self

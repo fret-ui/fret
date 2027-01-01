@@ -87,11 +87,12 @@ pub(crate) fn root_prop_interfaces_hir(
     let (mut inputs, root) = QueryDb::editor_inputs(fs, root)?;
     let mut model = PublicInterfaceModel {
         package: inputs.specs.get(&root)?.name.clone(),
-        modules: inputs
-            .paths
-            .iter()
-            .map(|(&file, path)| (path.clone(), file.raw() as usize))
-            .collect(),
+        modules: crate::collect_btree_map(
+            inputs
+                .paths
+                .iter()
+                .map(|(&file, path)| (path.clone(), file.raw() as usize)),
+        ),
         ..PublicInterfaceModel::default()
     };
     let mut summaries = BTreeMap::new();
@@ -478,12 +479,12 @@ impl<'a> Builder<'a> {
         let Some(root_spec) = self.inputs.specs.get(&self.root).cloned() else {
             return PublicInterfaceModel::default();
         };
-        let modules = self
-            .inputs
-            .paths
-            .iter()
-            .map(|(&file, path)| (path.clone(), file.raw() as usize))
-            .collect();
+        let modules = crate::collect_btree_map(
+            self.inputs
+                .paths
+                .iter()
+                .map(|(&file, path)| (path.clone(), file.raw() as usize)),
+        );
         let mut model = PublicInterfaceModel {
             package: root_spec.name.clone(),
             modules,
@@ -953,10 +954,11 @@ impl<'a> Builder<'a> {
         if self.role == PackageRole::App && arity == 0 {
             facade_inputs.insert(
                 origin,
-                param_tys
-                    .iter()
-                    .map(|(name, &(ty, _, _))| (name.clone(), ty))
-                    .collect(),
+                crate::collect_btree_map(
+                    param_tys
+                        .iter()
+                        .map(|(name, &(ty, _, _))| (name.clone(), ty)),
+                ),
             );
         }
         if let Some(names) = mount_entries.get(&owner) {
@@ -1023,9 +1025,8 @@ impl<'a> Builder<'a> {
             }
         }
 
-        let event_signatures: crate::semver_check::EventSignatures = event_fields_ty
-            .iter()
-            .map(|(ename, fields)| {
+        let event_signatures: crate::semver_check::EventSignatures =
+            crate::collect_btree_map(event_fields_ty.iter().map(|(ename, fields)| {
                 (
                     ename.clone(),
                     fields
@@ -1033,13 +1034,11 @@ impl<'a> Builder<'a> {
                         .map(|(n, ty)| (n.clone(), self.defaults.types().abi_hash(*ty)))
                         .collect(),
                 )
-            })
-            .collect();
+            }));
         model.event_abi.insert(origin, event_signatures);
 
-        let events = event_fields_ty
-            .into_iter()
-            .map(|(ename, fields)| {
+        let events =
+            crate::collect_btree_map(event_fields_ty.into_iter().map(|(ename, fields)| {
                 (
                     ename,
                     fields
@@ -1050,8 +1049,7 @@ impl<'a> Builder<'a> {
                         })
                         .collect(),
                 )
-            })
-            .collect();
+            }));
 
         // 4. Slots (with PublicTypeGraph IDs on resolved slot fields).
         let mut slots = BTreeMap::new();

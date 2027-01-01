@@ -585,17 +585,18 @@ impl<'a> Styles<'a> {
     }
 }
 fn bindings<'a>(b: &BodyHir, args: impl Iterator<Item = &'a HirArg>, env: &Bindings) -> Bindings {
-    args.filter_map(|a| match *a {
-        HirArg::Named(k, e) => Some((
-            b.text(k)?.to_owned(),
-            // A supplied dynamic argument still replaces the parameter default.
-            discrete(b, e, env)
-                .or_else(|| sema::body_path_string(b, e))
-                .unwrap_or_else(|| format!("?{}", e.index())),
-        )),
-        _ => None,
-    })
-    .collect()
+    crate::collect_btree_map(args.filter_map(|a| {
+        match *a {
+            HirArg::Named(k, e) => Some((
+                b.text(k)?.to_owned(),
+                // A supplied dynamic argument still replaces the parameter default.
+                discrete(b, e, env)
+                    .or_else(|| sema::body_path_string(b, e))
+                    .unwrap_or_else(|| format!("?{}", e.index())),
+            )),
+            _ => None,
+        }
+    }))
 }
 
 fn zero_duration(

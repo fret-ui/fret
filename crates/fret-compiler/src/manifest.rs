@@ -967,31 +967,26 @@ fn dependencies(
     manifest: &str,
     diagnostics: &mut Vec<CompilerDiagnostic>,
 ) -> BTreeMap<String, DependencySpec> {
-    entries
-        .into_iter()
-        .filter_map(|(name, raw)| {
-            let result = match raw {
-                RawDependency::Version(version) => {
-                    DependencySpec::checked(Some(version), None, false)
-                }
-                RawDependency::Table(t) => {
-                    DependencySpec::checked(t.version, t.path, t.workspace.unwrap_or(false))
-                }
-            };
-            match result {
-                Ok(spec) => Some((name, spec)),
-                Err((code, message)) => {
-                    diagnostics.push(CompilerDiagnostic::error(
-                        code,
-                        manifest,
-                        None,
-                        format!("dependency `{name}`: {message}"),
-                    ));
-                    None
-                }
+    crate::collect_btree_map(entries.into_iter().filter_map(|(name, raw)| {
+        let result = match raw {
+            RawDependency::Version(version) => DependencySpec::checked(Some(version), None, false),
+            RawDependency::Table(t) => {
+                DependencySpec::checked(t.version, t.path, t.workspace.unwrap_or(false))
             }
-        })
-        .collect()
+        };
+        match result {
+            Ok(spec) => Some((name, spec)),
+            Err((code, message)) => {
+                diagnostics.push(CompilerDiagnostic::error(
+                    code,
+                    manifest,
+                    None,
+                    format!("dependency `{name}`: {message}"),
+                ));
+                None
+            }
+        }
+    }))
 }
 
 type LintEntries = Vec<(String, LintSetting)>;

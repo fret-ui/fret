@@ -222,16 +222,17 @@ impl CompiledModule {
             }
             bundle_bindings = Some(bindings);
         }
-        let bundle_entries = entries
-            .into_iter()
-            .filter(|(name, _)| !internal_row_entries.contains(name))
-            .map(|(name, owner)| {
-                (
-                    name,
-                    source.compiled_node_span((owner, 0)).unwrap_or_default(),
-                )
-            })
-            .collect();
+        let bundle_entries = crate::collect_btree_map(
+            entries
+                .into_iter()
+                .filter(|(name, _)| !internal_row_entries.contains(name))
+                .map(|(name, owner)| {
+                    (
+                        name,
+                        source.compiled_node_span((owner, 0)).unwrap_or_default(),
+                    )
+                }),
+        );
         use crate::runtime::BundleError;
         bundle
             .validate_control_anatomy(custom_tags, |site| source.compiled_node_span(site))

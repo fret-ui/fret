@@ -479,16 +479,17 @@ impl Check<'_, '_> {
                 }
                 Walk::CollectFill(name) => {
                     let children = counts.last_mut().expect("slot controller counts");
-                    children.sites = std::mem::take(&mut children.sites)
-                        .into_iter()
-                        .map(|(key, range)| {
-                            let key = match key {
-                                Site::Prop(..) => key,
-                                _ => Site::Fill(name.clone(), Some(Box::new(key))),
-                            };
-                            (key, range)
-                        })
-                        .collect();
+                    children.sites = crate::collect_btree_map(
+                        std::mem::take(&mut children.sites)
+                            .into_iter()
+                            .map(|(key, range)| {
+                                let key = match key {
+                                    Site::Prop(..) => key,
+                                    _ => Site::Fill(name.clone(), Some(Box::new(key))),
+                                };
+                                (key, range)
+                            }),
+                    );
                     // Preserve even an empty replacement, which suppresses its fallback.
                     children.add(Site::Fill(name, None));
                 }
@@ -1022,11 +1023,12 @@ impl Check<'_, '_> {
                     .wraps
                     .as_ref()
                     .is_some_and(|w| w.wire_role.is_none() && w.controller_id.is_some());
-                let filled_slots: BTreeSet<_> = node_body_block(b, node)
-                    .into_iter()
-                    .flat_map(|body| super::structure::flattened(b, body))
-                    .filter_map(|&s| fill_name(b, s))
-                    .collect();
+                let filled_slots: BTreeSet<_> = crate::collect_btree_set(
+                    node_body_block(b, node)
+                        .into_iter()
+                        .flat_map(|body| super::structure::flattened(b, body))
+                        .filter_map(|&s| fill_name(b, s)),
+                );
                 let merge_roles = |roles: &BTreeMap<(u8, u8), (u32, u32)>,
                                    counts: &mut Counts,
                                    r: &mut HirResolver<'_>| {
@@ -1139,14 +1141,12 @@ impl Check<'_, '_> {
             })
             .collect();
         if nested && !slots.is_empty() {
-            let fixed = counts
-                .sites
-                .iter()
-                .filter_map(|(site, &range)| match *site {
+            let fixed = crate::collect_btree_map(counts.sites.iter().filter_map(
+                |(site, &range)| match *site {
                     Site::Role(ctrl, role) if ctrl == c.id.0 => Some(((ctrl, role), range)),
                     _ => None,
-                })
-                .collect();
+                },
+            ));
             self.scopes.nested_controllers.push(SlotController {
                 id: c.id.0,
                 slots: slots.iter().copied().cloned().collect(),
@@ -1275,26 +1275,26 @@ pub(super) fn validate<'a>(
         }
         tree.controller = ctrl;
     }
-    let atoms = b
-        .caps()
-        .values()
-        .iter()
-        .flat_map(|c| c.exclusions.get(b.names()).unwrap_or_default())
-        .filter_map(|s| b.text(*s))
-        .chain(
-            b.nodes()
-                .values()
-                .iter()
-                .filter_map(|node| r.universe.resolve(owner.file, &nominal_name(b, node.tag)?))
-                .filter_map(|s| r.universe.component_contract(s.owner))
-                .flat_map(|c| c.root_exclusions.iter().map(String::as_str)),
-        )
-        .flat_map(|k| std::iter::once(k).chain(crate::sema::root_keys(k)))
-        .filter_map(|k| {
-            let caps = crate::sema::root_caps(k);
-            (caps != 0).then(|| (k.into(), caps))
-        })
-        .collect();
+    let atoms = crate::collect_btree_map(
+        b.caps()
+            .values()
+            .iter()
+            .flat_map(|c| c.exclusions.get(b.names()).unwrap_or_default())
+            .filter_map(|s| b.text(*s))
+            .chain(
+                b.nodes()
+                    .values()
+                    .iter()
+                    .filter_map(|node| r.universe.resolve(owner.file, &nominal_name(b, node.tag)?))
+                    .filter_map(|s| r.universe.component_contract(s.owner))
+                    .flat_map(|c| c.root_exclusions.iter().map(String::as_str)),
+            )
+            .flat_map(|k| std::iter::once(k).chain(crate::sema::root_keys(k)))
+            .filter_map(|k| {
+                let caps = crate::sema::root_caps(k);
+                (caps != 0).then(|| (k.into(), caps))
+            }),
+    );
     let body_exclusions = b
         .attrs()
         .values()

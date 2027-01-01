@@ -67,11 +67,8 @@ impl ImportSuggestions {
             .and_then(|path| under(path, &source_root))
             .and_then(parent_path)
         {
-            let linked: BTreeMap<_, _> = spec
-                .files
-                .iter()
-                .map(|(&id, path)| (path.as_str(), id))
-                .collect();
+            let linked: BTreeMap<_, _> =
+                crate::collect_btree_map(spec.files.iter().map(|(&id, path)| (path.as_str(), id)));
             for (&id, path) in &spec.files {
                 if !blocked.contains(&id)
                     && let Some(relative) = under(path, &source_root)

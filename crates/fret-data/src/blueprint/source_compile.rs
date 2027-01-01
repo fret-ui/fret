@@ -101,7 +101,7 @@ impl NodeSources {
     ) -> Self {
         // Within one owner, ROM records and source starts share preorder. Delta
         // encoding keeps the optional debug map small, with bounded lookup work.
-        Self(
+        Self(crate::collect_btree_map(
             sources
                 .chunk_by(|a, b| a.owner == b.owner)
                 .filter_map(|nodes| {
@@ -132,31 +132,27 @@ impl NodeSources {
                         first.owner,
                         SourceLocations {
                             component: first.component.as_str().into(),
-                            labels: nodes
-                                .iter()
-                                .filter_map(|node| {
-                                    let handle = node.handle.as_ref()?;
-                                    Some((
-                                        node.record,
-                                        NamedNode {
-                                            handle: handle.as_str().into(),
-                                            label: smol_str::format_smolstr!(
-                                                "{}::&{handle}",
-                                                node.component
-                                            ),
-                                        },
-                                    ))
-                                })
-                                .collect(),
+                            labels: crate::collect_btree_map(nodes.iter().filter_map(|node| {
+                                let handle = node.handle.as_ref()?;
+                                Some((
+                                    node.record,
+                                    NamedNode {
+                                        handle: handle.as_str().into(),
+                                        label: smol_str::format_smolstr!(
+                                            "{}::&{handle}",
+                                            node.component
+                                        ),
+                                    },
+                                ))
+                            })),
                             file_id,
                             module: SmolStr::new(&first.path),
                             checkpoints,
                             deltas,
                         },
                     ))
-                })
-                .collect(),
-        )
+                }),
+        ))
     }
 
     pub(crate) fn module(&self, key: (u16, u32)) -> Option<&str> {
@@ -424,22 +420,15 @@ pub(crate) fn finish_compilation<'a>(
             "compiler did not emit an ABI v1 App bundle",
         )
     })?;
-    let row_templates = output
-        .row_templates
-        .iter()
-        .filter_map(|entry| {
-            let (file_id, _) = snapshot(entry.path())?;
-            Some((
-                (file_id, SmolStr::new(entry.reference())),
-                SmolStr::new(entry.rom_entry()),
-            ))
-        })
-        .collect();
-    let internal_row_entries = output
-        .internal_row_entries
-        .iter()
-        .map(SmolStr::new)
-        .collect();
+    let row_templates = crate::collect_btree_map(output.row_templates.iter().filter_map(|entry| {
+        let (file_id, _) = snapshot(entry.path())?;
+        Some((
+            (file_id, SmolStr::new(entry.reference())),
+            SmolStr::new(entry.rom_entry()),
+        ))
+    }));
+    let internal_row_entries =
+        crate::collect_btree_set(output.internal_row_entries.iter().map(SmolStr::new));
     let icons: Arc<[([u8; 16], fret_render::Icon)]> = output
         .icon_assets
         .iter()
@@ -481,20 +470,16 @@ pub(crate) fn finish_compilation<'a>(
         warnings: warnings.into(),
         standalone_file: None,
         declarations: Arc::default(),
-        bus_members: output
-            .public_interface
-            .iter()
-            .flat_map(|model| {
-                let bus = model.host_bus_namespaces();
-                [(false, bus.externs()), (true, bus.actions())]
-                    .into_iter()
-                    .flat_map(|(action, members)| {
-                        members
-                            .iter()
-                            .map(move |(key, member)| ((action, key.clone()), member.clone()))
-                    })
-            })
-            .collect(),
+        bus_members: crate::collect_btree_map(output.public_interface.iter().flat_map(|model| {
+            let bus = model.host_bus_namespaces();
+            [(false, bus.externs()), (true, bus.actions())]
+                .into_iter()
+                .flat_map(|(action, members)| {
+                    members
+                        .iter()
+                        .map(move |(key, member)| ((action, key.clone()), member.clone()))
+                })
+        })),
         host_types: output.host_types.clone(),
         material_shaders,
         node_sources: Arc::new(NodeSources::new(&output.node_sources, |path| {

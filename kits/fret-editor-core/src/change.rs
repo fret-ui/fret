@@ -286,6 +286,10 @@ impl ChangeDesc {
         doc_len: usize,
         edits: impl IntoIterator<Item = ChangeSpec>,
     ) -> Result<Self, ChangeError> {
+        Self::from_edits_vec(doc_len, edits.into_iter().collect())
+    }
+
+    fn from_edits_vec(doc_len: usize, edits: Vec<ChangeSpec>) -> Result<Self, ChangeError> {
         let sorted = sorted_edits(doc_len, edits, |e| (e.from, e.to))?;
         // Check overlap lazily so an earlier length overflow retains precedence.
         let mut cursor = 0;
@@ -1153,10 +1157,9 @@ impl fmt::Debug for ChangeSet {
 
 fn sorted_edits<T>(
     doc_len: usize,
-    edits: impl IntoIterator<Item = T>,
-    bounds: impl Fn(&T) -> (usize, usize),
+    mut sorted: Vec<T>,
+    bounds: fn(&T) -> (usize, usize),
 ) -> Result<Vec<T>, ChangeError> {
-    let mut sorted: Vec<_> = edits.into_iter().collect();
     for edit in &sorted {
         let (from, to) = bounds(edit);
         validate_range(doc_len, from, to)?;
@@ -1206,6 +1209,10 @@ impl ChangeSet {
         doc_len: usize,
         edits: impl IntoIterator<Item = TextEdit<'a>>,
     ) -> Result<Self, ChangeError> {
+        Self::from_edits_vec(doc_len, edits.into_iter().collect())
+    }
+
+    fn from_edits_vec(doc_len: usize, edits: Vec<TextEdit<'_>>) -> Result<Self, ChangeError> {
         let mut sorted = sorted_edits(doc_len, edits, |e| (e.from, e.to))?;
         let mut total_inserted = 0usize;
         for edit in &sorted {

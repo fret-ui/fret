@@ -296,26 +296,18 @@ impl Payloads {
     fn copy_into(&self, src: &TypeArena, dst: &mut TypeArena) -> Self {
         let mut copy = |t| dst.import(src, t, &TypeSubst::new());
         Self {
-            events: self
-                .events
-                .iter()
-                .map(|(k, v)| {
-                    (
-                        k.clone(),
-                        v.iter().map(|(n, t)| (n.clone(), copy(*t))).collect(),
-                    )
-                })
-                .collect(),
-            slots: self
-                .slots
-                .iter()
-                .map(|(k, v)| {
-                    (
-                        k.clone(),
-                        v.iter().map(|(n, t)| (n.clone(), copy(*t))).collect(),
-                    )
-                })
-                .collect(),
+            events: crate::collect_btree_map(self.events.iter().map(|(k, v)| {
+                (
+                    k.clone(),
+                    v.iter().map(|(n, t)| (n.clone(), copy(*t))).collect(),
+                )
+            })),
+            slots: crate::collect_btree_map(self.slots.iter().map(|(k, v)| {
+                (
+                    k.clone(),
+                    v.iter().map(|(n, t)| (n.clone(), copy(*t))).collect(),
+                )
+            })),
         }
     }
 }
@@ -500,18 +492,14 @@ impl<'a> ExprChecker<'a> {
             let fields = self.payloads.copy_into(&self.resolver.types, &mut types);
             Some(std::sync::Arc::new(ContractPayloads { types, fields }))
         };
-        let slot_payload_types = self
-            .payloads
-            .slots
-            .into_iter()
-            .map(|(slot_name, fields)| {
+        let slot_payload_types =
+            crate::collect_btree_map(self.payloads.slots.into_iter().map(|(slot_name, fields)| {
                 let mapped = fields
                     .into_iter()
                     .map(|(fname, ty)| (fname, self.resolver.types.label(ty)))
                     .collect();
                 (slot_name, mapped)
-            })
-            .collect();
+            }));
         let diagnostics = std::mem::take(&mut self.resolver.diagnostics);
         BodyCheckOutput {
             typed: TypedBody {

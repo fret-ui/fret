@@ -227,6 +227,78 @@ impl Parser<'_> {
     }
 }
 
+pub(super) type JsonObject = BTreeMap<String, JsonValue>;
+
+impl JsonValue {
+    pub(super) fn into_object(self) -> Result<JsonObject, Error> {
+        match self {
+            Self::Object(fields) => Ok(fields),
+            _ => Err(Error("expected JSON object".into())),
+        }
+    }
+
+    pub(super) fn into_array(self) -> Result<Vec<Self>, Error> {
+        match self {
+            Self::Array(values) => Ok(values),
+            _ => Err(Error("expected JSON array".into())),
+        }
+    }
+
+    pub(super) fn into_string(self) -> Result<String, Error> {
+        match self {
+            Self::String(value) => Ok(value),
+            _ => Err(Error("expected JSON string".into())),
+        }
+    }
+
+    pub(super) fn into_bool(self) -> Result<bool, Error> {
+        match self {
+            Self::Bool(value) => Ok(value),
+            _ => Err(Error("expected JSON boolean".into())),
+        }
+    }
+
+    pub(super) fn into_u32(self) -> Result<u32, Error> {
+        match self {
+            Self::Integer(value) => {
+                u32::try_from(value).map_err(|_| Error("expected JSON u32".into()))
+            }
+            _ => Err(Error("expected JSON u32".into())),
+        }
+    }
+
+    pub(super) fn into_u16(self) -> Result<u16, Error> {
+        match self {
+            Self::Integer(value) => {
+                u16::try_from(value).map_err(|_| Error("expected JSON u16".into()))
+            }
+            _ => Err(Error("expected JSON u16".into())),
+        }
+    }
+
+    pub(super) fn into_usize(self) -> Result<usize, Error> {
+        match self {
+            Self::Integer(value) => {
+                usize::try_from(value).map_err(|_| Error("expected JSON usize".into()))
+            }
+            _ => Err(Error("expected JSON usize".into())),
+        }
+    }
+}
+
+pub(super) fn take_required(fields: &mut JsonObject, key: &str) -> Result<JsonValue, Error> {
+    fields
+        .remove(key)
+        .ok_or_else(|| Error(format!("missing JSON field `{key}`")))
+}
+
+pub(super) fn take_optional(fields: &mut JsonObject, key: &str) -> Option<JsonValue> {
+    match fields.remove(key) {
+        Some(JsonValue::Null) | None => None,
+        Some(value) => Some(value),
+    }
+}
+
 impl<'de> IntoDeserializer<'de, Error> for JsonValue {
     type Deserializer = Self;
 
