@@ -2286,12 +2286,16 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
         #[cfg(target_os = "windows")]
         self.drain_all_windows_ime(event_loop);
         let now = Instant::now();
+        let mut cpu_idle_purge: Option<Instant> = None;
         #[cfg(all(target_os = "macos", feature = "backend-cpu"))]
         for window in self.session.windows.values_mut() {
             if !window.retiring
                 && let Some(cpu) = &mut window.cpu
             {
                 cpu.mark_idle_purgeable(now);
+                if let Some(deadline) = cpu.next_idle_purge_deadline() {
+                    cpu_idle_purge = Some(cpu_idle_purge.map_or(deadline, |cur| cur.min(deadline)));
+                }
             }
         }
         self.refresh_popup_work_areas(event_loop, now);
@@ -2320,6 +2324,7 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
             .popup_work_area_check
             .into_iter()
             .chain(gamepad_poll)
+            .chain(cpu_idle_purge)
             .min()
         {
             match event_loop.control_flow() {

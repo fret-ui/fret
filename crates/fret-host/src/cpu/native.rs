@@ -12,6 +12,10 @@ use winit::window::Window;
 
 use super::{CpuPresentError, PresentFrame, pixel_rects};
 
+/// Conservative byte ceiling for Wayland `wl_shm` pools in `softbuffer 0.4.8`,
+/// which rounds `i32` byte sizes up to a 4 KiB page before mapping.
+const WAYLAND_SHM_MAX_BYTES: u64 = (i32::MAX as u64) & !4095;
+
 /// Presents software frames directly into native desktop buffers.
 /// Win32 and X11 retain one XRGB frame to repaint exposed windows.
 #[derive(Debug)]
@@ -34,7 +38,8 @@ struct Iosurface {
     surface: fret_platform_macos::IosurfacePresenter,
     // Keep the view alive until the child layer has been removed.
     window: Arc<dyn Window>,
-    configured: ([u32; 2], f32),
+    fallback_display: Arc<softbuffer::Context<OwnedDisplayHandle>>,
+    backing_configured: ([u32; 2], f64),
     pending: DamageRegion,
 }
 
@@ -43,6 +48,33 @@ struct Softbuffer {
     surface: softbuffer::Surface<OwnedDisplayHandle, Arc<dyn Window>>,
     configured: Option<[NonZeroU32; 2]>,
     retained: Option<Vec<u32>>,
+    is_wayland: bool,
+}
+
+/// Validates target dimensions before invoking `softbuffer::Surface::resize`
+/// or `buffer_mut`, preventing `i32` stride/dimension and `isize` overflow inside the backend.
+fn validate_softbuffer_size(size: [u32; 2], is_wayland: bool) -> Result<usize, CpuPresentError> {
+    let [width, height] = size;
+    if u64::from(width).saturating_mul(4) > i32::MAX as u64 || height > i32::MAX as u32 {
+        return Err(CpuPresentError::BufferSize);
+    }
+    let pixels = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or(CpuPresentError::BufferSize)?;
+    let bytes = pixels.checked_mul(4).ok_or(CpuPresentError::BufferSize)?;
+    if bytes > isize::MAX as usize {
+        return Err(CpuPresentError::BufferSize);
+    }
+    if is_wayland {
+        let bytes_u64 = u64::from(width)
+            .checked_mul(u64::from(height))
+            .and_then(|n| n.checked_mul(4))
+            .ok_or(CpuPresentError::BufferSize)?;
+        if bytes_u64 > WAYLAND_SHM_MAX_BYTES {
+            return Err(CpuPresentError::BufferSize);
+        }
+    }
+    Ok(pixels)
 }
 
 impl CpuPresenter {
@@ -51,40 +83,56 @@ impl CpuPresenter {
         display: OwnedDisplayHandle,
         window: Arc<dyn Window>,
     ) -> Result<Self, CpuPresentError> {
-        let display = softbuffer::Context::new(display)?;
+        let display = Arc::new(softbuffer::Context::new(display)?);
         Self::with_display(&display, window)
     }
 
     pub(crate) fn with_display(
-        display: &softbuffer::Context<OwnedDisplayHandle>,
+        display: &Arc<softbuffer::Context<OwnedDisplayHandle>>,
         window: Arc<dyn Window>,
     ) -> Result<Self, CpuPresentError> {
         let raw = window.window_handle().ok().map(|handle| handle.as_raw());
         #[cfg(target_os = "macos")]
         if let Some(raw) = raw {
             let size = window.surface_size();
-            let scale = window.scale_factor();
-            if let Ok(surface) =
-                fret_platform_macos::IosurfacePresenter::new(raw, size.width, size.height, scale)
-            {
+            let backing_scale = window.scale_factor();
+            if let Ok(surface) = fret_platform_macos::IosurfacePresenter::new(
+                raw,
+                size.width,
+                size.height,
+                backing_scale,
+            ) {
                 return Ok(Self::from_backend(Backend::Iosurface(Iosurface {
                     surface,
                     window,
-                    configured: ([size.width, size.height], scale as f32),
+                    fallback_display: Arc::clone(display),
+                    backing_configured: ([size.width, size.height], backing_scale),
                     pending: DamageRegion::EMPTY,
                 })));
             }
         }
+        Ok(Self::from_backend(Backend::Softbuffer(
+            Self::new_softbuffer(display, window, raw)?,
+        )))
+    }
+
+    fn new_softbuffer(
+        display: &softbuffer::Context<OwnedDisplayHandle>,
+        window: Arc<dyn Window>,
+        raw: Option<RawWindowHandle>,
+    ) -> Result<Softbuffer, CpuPresentError> {
         // Winit coalesces exposure events and app redraws on these platforms.
         let reblit_on_redraw = matches!(
             raw,
             Some(RawWindowHandle::Win32(_) | RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))
         );
-        Ok(Self::from_backend(Backend::Softbuffer(Softbuffer {
+        let is_wayland = matches!(raw, Some(RawWindowHandle::Wayland(_)));
+        Ok(Softbuffer {
             surface: softbuffer::Surface::new(display, window)?,
             configured: None,
             retained: reblit_on_redraw.then(Vec::new),
-        })))
+            is_wayland,
+        })
     }
 
     fn from_backend(backend: Backend) -> Self {
@@ -117,6 +165,15 @@ impl CpuPresenter {
         false
     }
 
+    /// Returns the next deadline at which an idle IOSurface becomes eligible for reclamation.
+    pub fn next_idle_purge_deadline(&self) -> Option<Instant> {
+        #[cfg(target_os = "macos")]
+        if let Backend::Iosurface(iosurface) = &self.backend {
+            return iosurface.surface.next_idle_purge_deadline();
+        }
+        None
+    }
+
     /// Allows reclamation of all IOSurfaces and forces a repaint on reveal.
     pub fn mark_occluded_purgeable(&mut self) {
         #[cfg(target_os = "macos")]
@@ -124,6 +181,14 @@ impl CpuPresenter {
             iosurface.surface.mark_occluded_purgeable();
         }
         self.invalidate();
+    }
+
+    pub(crate) fn has_pending_present(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Backend::Iosurface(iosurface) = &self.backend {
+            return !iosurface.pending.is_empty();
+        }
+        false
     }
 
     /// Renders logical `damage` at `scale_factor` and presents to the physical `size`.
@@ -162,15 +227,17 @@ impl CpuPresenter {
         }
         #[cfg(target_os = "macos")]
         if let Backend::Iosurface(iosurface) = &mut self.backend {
-            if iosurface.configured != geometry {
-                if iosurface.configured.0 != frame.size {
+            let backing_scale = iosurface.window.scale_factor();
+            let backing = (frame.size, backing_scale);
+            if iosurface.backing_configured != backing {
+                if iosurface.backing_configured.0 != frame.size {
                     self.history.clear();
+                    frame.damage = DamageRegion::FULL;
                 }
                 iosurface
                     .surface
-                    .resize(frame.size[0], frame.size[1], frame.scale_factor.into());
-                iosurface.configured = geometry;
-                frame.damage = DamageRegion::FULL;
+                    .resize(frame.size[0], frame.size[1], backing_scale);
+                iosurface.backing_configured = backing;
             }
             // The next extraction may report only changes since a dropped frame.
             frame.damage.merge(iosurface.pending);
@@ -187,36 +254,78 @@ impl CpuPresenter {
         {
             return Ok(None);
         }
-        let result = match &mut self.backend {
-            #[cfg(target_os = "macos")]
-            Backend::Iosurface(iosurface) => {
-                iosurface.present(renderer, &frame, &self.history, can_present)
-            }
-            Backend::Softbuffer(soft) => {
-                let result = soft.present(
-                    renderer,
-                    &frame,
-                    [width, height],
-                    &mut self.history,
-                    can_present,
-                );
-                if result.is_err() {
-                    soft.configured = None;
+
+        let mut can_present = Some(can_present);
+        #[cfg(target_os = "macos")]
+        if let Backend::Iosurface(iosurface) = &mut self.backend {
+            let result = iosurface.present(renderer, &frame, &self.history, || {
+                can_present.take().is_some_and(|gate| gate())
+            });
+            match result {
+                Ok(Some(stats)) => {
+                    self.history.record(frame.damage);
+                    self.presented = Some(geometry);
+                    return Ok(Some(stats));
                 }
-                if matches!(result, Ok(None)) {
-                    // A cancelled write may have modified an age-one buffer.
+                Ok(None) => return Ok(None),
+                Err(CpuPresentError::Platform(platform_err)) => {
+                    // Recoverable native IOSurface failure (e.g., IOSurfaceCreate rejected
+                    // lazily on first present): switch once to softbuffer and retry full frame.
+                    if can_present.is_none() {
+                        self.invalidate();
+                        return Err(CpuPresentError::Platform(platform_err));
+                    }
+                    let window = Arc::clone(&iosurface.window);
+                    let display = Arc::clone(&iosurface.fallback_display);
+                    let raw = window.window_handle().ok().map(|handle| handle.as_raw());
+                    let fallback = Self::new_softbuffer(&display, window, raw)
+                        .map_err(|_| CpuPresentError::Platform(platform_err))?;
+                    self.backend = Backend::Softbuffer(fallback);
                     self.invalidate();
+                    frame.damage = DamageRegion::FULL;
                 }
-                result
+                Err(err) => {
+                    self.invalidate();
+                    return Err(err);
+                }
             }
+        }
+
+        // Softbuffer path (native Windows/Linux or macOS fallback).
+        // Guard invalidates presented/history/configured on error, cancellation, or unwind panic.
+        struct SoftGuard<'a> {
+            presenter: &'a mut CpuPresenter,
+            disarmed: bool,
+        }
+        impl Drop for SoftGuard<'_> {
+            fn drop(&mut self) {
+                if !self.disarmed {
+                    self.presenter.invalidate();
+                    if let Backend::Softbuffer(soft) = &mut self.presenter.backend {
+                        soft.configured = None;
+                    }
+                }
+            }
+        }
+        let mut guard = SoftGuard {
+            presenter: self,
+            disarmed: false,
         };
-        match &result {
-            Ok(Some(_)) => {
-                self.history.record(frame.damage);
-                self.presented = Some(geometry);
-            }
-            Ok(None) => {}
-            Err(_) => self.invalidate(),
+        let result = match &mut guard.presenter.backend {
+            Backend::Softbuffer(soft) => soft.present(
+                renderer,
+                &frame,
+                [width, height],
+                &mut guard.presenter.history,
+                || can_present.take().is_some_and(|gate| gate()),
+            ),
+            #[cfg(target_os = "macos")]
+            Backend::Iosurface(_) => unreachable!("handled above"),
+        };
+        if matches!(result, Ok(Some(_))) {
+            guard.presenter.history.record(frame.damage);
+            guard.presenter.presented = Some(geometry);
+            guard.disarmed = true;
         }
         result
     }
@@ -274,7 +383,7 @@ fn paint_iosurface(
         meta.width,
         meta.height,
         meta.bytes_per_row,
-        CpuPixelFormat::Bgra8Srgb,
+        CpuPixelFormat::Bgrx8Srgb,
         frame.scale_factor,
     );
     let stats = renderer.render(frame.list, target, needed, frame.fonts)?;
@@ -290,6 +399,7 @@ impl Softbuffer {
         history: &mut DamageHistory<3>,
         can_present: impl FnOnce() -> bool,
     ) -> Result<Option<CpuFrameStats>, CpuPresentError> {
+        let len = validate_softbuffer_size(frame.size, self.is_wayland)?;
         let [width, height] = size;
         if self.configured != Some(size) {
             self.surface.resize(width, height)?;
@@ -300,9 +410,6 @@ impl Softbuffer {
         let mut buffer = self.surface.buffer_mut()?;
         let needed = history.damage_for_age(frame.damage, usize::from(buffer.age()));
         let stats = if let Some(pixels) = &mut self.retained {
-            let len = (width.get() as usize)
-                .checked_mul(height.get() as usize)
-                .ok_or(CpuPresentError::BufferSize)?;
             pixels.try_reserve(len.saturating_sub(pixels.len()))?;
             pixels.resize(len, 0);
             render_xrgb(renderer, frame, pixels, frame.damage)?
@@ -387,9 +494,35 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn softbuffer_size_validation_rejects_overflow_and_wayland_shm_limits() {
+        assert_eq!(
+            validate_softbuffer_size([1920, 1080], false).unwrap(),
+            1920 * 1080
+        );
+        assert_eq!(
+            validate_softbuffer_size([5528, 3320], true).unwrap(),
+            5528 * 3320
+        );
+        assert!(matches!(
+            validate_softbuffer_size([u32::MAX, 2], false),
+            Err(CpuPresentError::BufferSize)
+        ));
+        // Wayland shm pool rounds byte size up to 4 KiB inside i32.
+        assert!(matches!(
+            validate_softbuffer_size([1 << 16, 1 << 14], true),
+            Err(CpuPresentError::BufferSize)
+        ));
+        assert!(matches!(
+            validate_softbuffer_size([536_870_912, 1], true),
+            Err(CpuPresentError::BufferSize)
+        ));
+        assert!(validate_softbuffer_size([536_869_888, 1], true).is_ok());
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
-    fn iosurface_paint_respects_age_stride_and_commit_gate() {
+    fn iosurface_paint_respects_age_stride_opaque_black_and_commit_gate() {
         let mut meta = fret_platform_macos::IosurfaceFrameMeta::default();
         meta.width = 3;
         meta.height = 2;
@@ -398,9 +531,17 @@ mod tests {
         let mut history = DamageHistory::<3>::new();
         history.record(Rect::new(0.0, 0.0, 1.0, 1.0).into());
         let mut renderer = CpuUiRenderer::new();
-        renderer.set_clear_color(Color::from_srgb8(255, 0, 0, 255));
+        renderer.set_clear_color(Color::TRANSPARENT);
+        let mut list = DrawList::new();
+        list.push_quad(
+            Rect::new(0.0, 0.0, 3.0, 2.0),
+            Color::from_srgb8(255, 0, 0, 128),
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
         let frame = PresentFrame {
-            list: &DrawList::new(),
+            list: &list,
             size: [3, 2],
             scale_factor: 1.0,
             damage: Rect::new(2.0, 1.0, 1.0, 1.0).into(),
@@ -410,9 +551,10 @@ mod tests {
         let cancelled =
             paint_iosurface(&mut renderer, &frame, &history, &mut pixels, meta, || false).unwrap();
         assert!(cancelled.is_none());
-        assert_eq!(pixels[..4], [0, 0, 255, 255]);
+        // Linear premul red at alpha 128/255 over black encodes to sRGB 188 with opaque alpha 255.
+        assert_eq!(pixels[..4], [0, 0, 188, 255]);
         assert_eq!(pixels[4..24], [0xaa; 20]);
-        assert_eq!(pixels[24..28], [0, 0, 255, 255]);
+        assert_eq!(pixels[24..28], [0, 0, 188, 255]);
         assert_eq!(pixels[28..], [0xaa; 4]);
         meta.buffer_age = 0;
         let committed =
@@ -422,6 +564,11 @@ mod tests {
         assert_eq!(committed.pixels_touched, 6);
         assert_eq!(pixels[12..16], [0xaa; 4]);
         assert_eq!(pixels[28..], [0xaa; 4]);
+        // Compare against XRGB32 output: exact RGB byte parity.
+        let mut xrgb = [0u32; 6];
+        render_xrgb(&mut renderer, &frame, &mut xrgb, DamageRegion::FULL).unwrap();
+        assert_eq!(xrgb[0], 0x00bc_0000);
+        assert_eq!([pixels[2], pixels[1], pixels[0]], [0xbc, 0x00, 0x00]);
         assert!(matches!(
             paint_iosurface(&mut renderer, &frame, &history, &mut [], meta, || panic!(
                 "commit gate called on a failed render"

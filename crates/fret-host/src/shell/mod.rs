@@ -2848,7 +2848,7 @@ records! {
         profiler: Option<Box<dyn fret_render::ProfilerSink>>,
         texture_wake_revision: u64,
         #[cfg(feature = "backend-cpu")]
-        cpu_display: Option<softbuffer::Context<winit::event_loop::OwnedDisplayHandle>>,
+        cpu_display: Option<Arc<softbuffer::Context<winit::event_loop::OwnedDisplayHandle>>>,
         proxy: Option<HostEventProxy>, events: Option<HostEventReceiver>,
         next_window: u64, fatal: Option<HostError>,
         shutdown_deadline: Option<std::time::Instant>, exiting: bool,

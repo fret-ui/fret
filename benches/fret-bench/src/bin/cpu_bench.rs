@@ -500,12 +500,7 @@ fn build_cpui_list_6k(scale: f32, scroll: Option<f32>) -> (DrawList, TextLayoutC
         s.font_size = fret_core::layout::Length::Px(13.0);
     });
     let row_h = 28.0;
-    // Fractional coverage of a colored edge would receive screen-space dithering.
-    let badge = if scroll.is_some() {
-        Color::from_srgb8(0, 0, 255, 255)
-    } else {
-        color_srgb(53, 116, 240, 1.0)
-    };
+    let badge = color_srgb(53, 116, 240, 1.0);
     let scroll = scroll.unwrap_or_default();
     let top = LIST_TOP;
     let visible_rows = ((height - top + scroll) / row_h).ceil() as usize;
@@ -574,9 +569,7 @@ fn build_cpui_shadowed_cards_6k(scale: f32, scroll: Option<f32>) -> (DrawList, T
     });
     let card_h = 84.0;
     let gap = 12.0;
-    // Include the partially visible bottom card in both scrolling states.
-    let inset = if scroll.is_some() { 16.0 } else { 32.0 };
-    let visible = ((height - inset + scroll.unwrap_or_default()) / (card_h + gap)).ceil() as usize;
+    let visible = ((height - 16.0 + scroll.unwrap_or_default()) / (card_h + gap)).ceil() as usize;
     let mut deco = QuadDecoration::default();
     deco.shadows.push(BoxShadow::new(
         [0.0, 3.0],
@@ -593,33 +586,13 @@ fn build_cpui_shadowed_cards_6k(scale: f32, scroll: Option<f32>) -> (DrawList, T
     for i in 0..visible {
         let y = 16.0 + i as f32 * (card_h + gap) - scroll.unwrap_or_default();
         let bounds = Rect::new(16.0, y, width - 32.0, card_h);
-        if scroll.is_some() {
-            // Separate the black shadow and outline from the white face so that
-            // antialiased edges remain independent of screen-space dithering.
-            list.push_quad(
-                bounds,
-                color_srgb(0, 0, 0, 0.14),
-                BorderWidths::default(),
-                1.0,
-                paint,
-            );
-            push_card(
-                &mut list,
-                Rect::new(17.0, y + 1.0, width - 34.0, card_h - 2.0),
-                Color::WHITE,
-                Corners::all(7.0),
-                0.0,
-                Color::TRANSPARENT,
-            );
-        } else {
-            list.push_quad(
-                bounds,
-                color_srgb(255, 255, 255, 1.0),
-                BorderWidths::all(1.0),
-                1.0,
-                paint,
-            );
-        }
+        list.push_quad(
+            bounds,
+            color_srgb(255, 255, 255, 1.0),
+            BorderWidths::all(1.0),
+            1.0,
+            paint,
+        );
         let title = format!("Card {}", i + 1);
         cache.shape_paragraph(
             &ParagraphShapeRequest::new(&title, title_style.clone()).with_scale_factor(scale),
@@ -686,6 +659,7 @@ fn bench_2d(
         draw(&mut pixels, hidden, DamageRegion::FULL);
     }
     let samples = sample_frames(|i| draw(&mut pixels, frame(i), damage));
+    samples.assert_no_allocations(workload);
     if blink.is_some() {
         let mut expected = vec![0; pixels.len()];
         let next = WARMUP_FRAMES + SAMPLE_FRAMES;
@@ -796,7 +770,9 @@ fn bench_scroll(
     const WIDTH: u32 = 5528;
     const HEIGHT: u32 = 3320;
     const SCALE: f32 = 2.0;
-    const THREADS: usize = 4;
+    // The 14-row exposed strip (77,392 px) stays below BandPool's 2-band threshold,
+    // so scroll rasterization runs cleanly on the calling thread.
+    const THREADS: usize = 1;
     const STEP_PX: i32 = 14;
     let viewport = Rect::new(0.0, top, WIDTH as f32 / SCALE, HEIGHT as f32 / SCALE - top);
     let frames = [build(0.0), build(STEP_PX as f32 / SCALE)];
@@ -840,13 +816,20 @@ fn bench_scroll(
             draw(&mut pixels, i, true);
         }
         draw(&mut expected, i, false);
-        if let Some(index) = pixels.iter().zip(&expected).position(|(a, b)| a != b) {
+        // Allow <= 1 sRGB code delta on screen-space IGN-dithered AA edges while
+        // rejecting any geometry, scroll-offset, or seam error.
+        if let Some((index, (&a, &b))) = pixels
+            .iter()
+            .zip(&expected)
+            .enumerate()
+            .find(|(_, (a, b))| a.abs_diff(**b) > 1)
+        {
             panic!(
-                "{workload} frame {i} differs from full repaint at ({}, {}): {} vs {}",
+                "{workload} frame {i} differs by >1 LSB from full repaint at ({}, {}): {} vs {}",
                 index % stride / 4,
                 index / stride,
-                pixels[index],
-                expected[index]
+                a,
+                b
             );
         }
     }
@@ -947,6 +930,11 @@ fn bench_world(
         max_alloc_bytes = max_alloc_bytes.max(info.bytes_total);
         max_alloc_count = max_alloc_count.max(info.count_total);
     }
+    assert_eq!(
+        (max_alloc_bytes, max_alloc_count),
+        (0, 0),
+        "{workload} allocated in steady state"
+    );
     times_ms.sort_by(f64::total_cmp);
     let median_ms = percentile(&times_ms, 0.50);
     let p95_ms = percentile(&times_ms, 0.95);

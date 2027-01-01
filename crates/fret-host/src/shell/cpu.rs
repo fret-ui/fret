@@ -19,7 +19,7 @@ pub(super) struct WindowCpu {
 
 impl WindowCpu {
     pub(super) fn new(
-        display: &softbuffer::Context<OwnedDisplayHandle>,
+        display: &Arc<softbuffer::Context<OwnedDisplayHandle>>,
         window: Arc<dyn Window>,
     ) -> Result<Self, CpuPresentError> {
         Ok(Self {
@@ -36,6 +36,15 @@ impl WindowCpu {
     #[cfg(target_os = "macos")]
     pub(super) fn mark_idle_purgeable(&mut self, now: std::time::Instant) -> bool {
         self.presenter.mark_idle_purgeable(now)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn next_idle_purge_deadline(&self) -> Option<std::time::Instant> {
+        self.presenter.next_idle_purge_deadline()
+    }
+
+    pub(super) fn has_pending_present(&self) -> bool {
+        self.presenter.has_pending_present()
     }
 
     pub(super) fn mark_occluded(&mut self) {

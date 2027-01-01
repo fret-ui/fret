@@ -35,11 +35,6 @@ impl CpuPresenter {
         self.frame.presented = None;
     }
 
-    /// Browser canvases have no idle native buffers to release.
-    pub fn mark_idle_purgeable(&mut self, _now: std::time::Instant) -> bool {
-        false
-    }
-
     /// Forces a complete repaint when the canvas becomes visible again.
     pub fn mark_occluded_purgeable(&mut self) {
         self.invalidate();

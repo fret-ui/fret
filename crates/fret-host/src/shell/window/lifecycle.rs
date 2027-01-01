@@ -309,10 +309,10 @@ impl HostSession {
 
     #[cfg(all(feature = "backend-cpu", feature = "backend-wgpu"))]
     fn attach_cpu_windows(&mut self, events: &dyn ActiveEventLoop) -> Result<(), HostError> {
-        let display = self.cpu_display.insert(
+        let display = self.cpu_display.insert(Arc::new(
             softbuffer::Context::new(events.owned_display_handle())
                 .map_err(crate::CpuPresentError::from)?,
-        );
+        ));
         for window in self.windows.values_mut().filter(|window| !window.retiring) {
             window.window.set_transparent(false);
             window.cpu = Some(WindowCpu::new(display, Arc::clone(&window.window))?);
@@ -424,10 +424,10 @@ impl HostSession {
         )?;
         let display = match &mut self.cpu_display {
             Some(display) => display,
-            slot => slot.insert(
+            slot => slot.insert(Arc::new(
                 softbuffer::Context::new(event_loop.owned_display_handle())
                     .map_err(crate::CpuPresentError::from)?,
-            ),
+            )),
         };
         window.cpu = Some(WindowCpu::new(display, Arc::clone(&window.window))?);
         self.rendering.cpu.get_or_insert_with(desktop_cpu_context);
