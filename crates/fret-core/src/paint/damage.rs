@@ -853,11 +853,41 @@ impl Commands<'_> {
     }
 }
 
+const MAX_CACHED_VARIABLE_GLYPHS: usize = 16_384;
+
+#[derive(Debug, Clone, Copy)]
+enum FontInkBounds {
+    /// Static or default-location monochrome outline font: the OpenType `head`
+    /// box conservatively encloses every unhinted glyph outline in em units.
+    Uniform(Rect),
+    /// Non-default variable monochrome outline font (for example automatic
+    /// `opsz` or variable `wght`): measure conservative unhinted outline
+    /// control-point bounds per `(font_id, glyph_id)` at the font's normalized
+    /// variation location.
+    VariableMonochrome,
+    /// Color (`COLR`/`SVG`), bitmap (`sbix`/`CBDT`/`EBDT`), missing outline
+    /// tables, or invalid font metrics: conservatively unbounded.
+    Unbounded,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum GlyphInkBounds {
+    /// Valid monochrome glyph with an empty outline (e.g. space).
+    Empty,
+    /// Conservative em-space ink box after synthetic embolden and skew.
+    Rect(Rect),
+    /// Outline unavailable, non-finite, or failed to draw.
+    Unbounded,
+}
+
 /// Reusable font metrics for conservative bounds of standalone draw commands.
 #[derive(Debug, Default)]
 pub struct PaintBoundsCache {
     scope: Option<FontScope>,
-    em_bounds: FxHashMap<u32, Option<Rect>>,
+    em_bounds: FxHashMap<u32, FontInkBounds>,
+    glyph_bounds: FxHashMap<(u32, u16), GlyphInkBounds>,
+    coords: Vec<skrifa::instance::NormalizedCoord>,
+    draw_memory: Vec<u8>,
 }
 
 impl PaintBoundsCache {
@@ -885,6 +915,7 @@ impl PaintBoundsCache {
     fn bind(&mut self, scope: FontScope) {
         if self.scope != Some(scope) {
             self.em_bounds.clear();
+            self.glyph_bounds.clear();
             self.scope = Some(scope);
         }
     }
@@ -916,12 +947,24 @@ impl PaintBoundsCache {
         };
         let mut bounds = Footprint::Empty;
         for glyph in glyphs.iter().filter(|glyph| glyph.key.size_px_q4 > 0) {
-            let Some(em) = *self
+            let font_bounds = *self
                 .em_bounds
                 .entry(glyph.key.font_id)
-                .or_insert_with(|| font_ink_bounds(frame.text, glyph.key.font_id))
-            else {
-                return Footprint::Unbounded;
+                .or_insert_with(|| font_ink_bounds(frame.text, glyph.key.font_id));
+            let em = match font_bounds {
+                FontInkBounds::Uniform(rect) => rect,
+                FontInkBounds::VariableMonochrome => {
+                    match self.variable_glyph_bounds(
+                        frame.text,
+                        glyph.key.font_id,
+                        glyph.key.glyph_id,
+                    ) {
+                        GlyphInkBounds::Empty => continue,
+                        GlyphInkBounds::Rect(rect) => rect,
+                        GlyphInkBounds::Unbounded => return Footprint::Unbounded,
+                    }
+                }
+                FontInkBounds::Unbounded => return Footprint::Unbounded,
             };
             let size = f32::from(glyph.key.size_px_q4) * pixel / 16.0;
             // Hinting and mask rounding operate in raster pixels. Very large glyphs
@@ -940,37 +983,218 @@ impl PaintBoundsCache {
             other => other,
         }
     }
+
+    fn variable_glyph_bounds(
+        &mut self,
+        fonts: &TextLayoutCache,
+        font_id: u32,
+        glyph_id: u16,
+    ) -> GlyphInkBounds {
+        let key = (font_id, glyph_id);
+        if let Some(&cached) = self.glyph_bounds.get(&key) {
+            return cached;
+        }
+        let measured = measure_variable_glyph_bounds(
+            fonts,
+            font_id,
+            glyph_id,
+            &mut self.coords,
+            &mut self.draw_memory,
+        );
+        if self.glyph_bounds.len() >= MAX_CACHED_VARIABLE_GLYPHS {
+            self.glyph_bounds.clear();
+        }
+        self.glyph_bounds.insert(key, measured);
+        measured
+    }
 }
 
-fn font_ink_bounds(fonts: &TextLayoutCache, id: u32) -> Option<Rect> {
-    let source = fonts.resolve_font(id)?;
-    use skrifa::{FontRef, Tag, raw::TableProvider};
-
-    let face = FontRef::from_index(source.data(), source.index()).ok()?;
-    let table = |tag| face.table_data(Tag::new(tag)).is_some();
-    // The OpenType head box encloses unhinted default-location outlines. Bitmap
-    // strikes, color transforms and nondefault variable outlines can escape it.
-    if source.normalized_coords().iter().any(|&coord| coord != 0)
-        || [b"COLR", b"SVG ", b"sbix", b"CBDT", b"EBDT"]
-            .into_iter()
-            .any(table)
-    {
+fn transform_em_bounds(
+    source: fret_render::FontSource<'_>,
+    left: f32,
+    bottom: f32,
+    right: f32,
+    top: f32,
+) -> Option<Rect> {
+    if ![left, bottom, right, top].into_iter().all(f32::is_finite) || left > right || bottom > top {
         return None;
     }
-    let head = face.head().ok()?;
+    let outset = source.embolden_outset_em();
+    let skew_deg = source.skew_degrees().unwrap_or(0.0);
+    if !outset.is_finite() || !skew_deg.is_finite() {
+        return None;
+    }
+    let bounds =
+        Rect::new(left, -top, right - left, top - bottom).outset(Default::default(), outset);
+    let skew = -skew_deg.to_radians().tan();
+    if !skew.is_finite() {
+        return None;
+    }
+    Some(Affine2d::from_cols([1.0, 0.0], [skew, 1.0], [0.0; 2]).bounds(bounds))
+}
+
+fn font_ink_bounds(fonts: &TextLayoutCache, id: u32) -> FontInkBounds {
+    let Some(source) = fonts.resolve_font(id) else {
+        return FontInkBounds::Unbounded;
+    };
+    use skrifa::{FontRef, MetadataProvider, Tag, raw::TableProvider};
+
+    let Ok(face) = FontRef::from_index(source.data(), source.index()) else {
+        return FontInkBounds::Unbounded;
+    };
+    let table = |tag| face.table_data(Tag::new(tag)).is_some();
+    // Bitmap strikes and color layers are not bounded by monochrome outline boxes.
+    if [b"COLR", b"SVG ", b"sbix", b"CBDT", b"EBDT"]
+        .into_iter()
+        .any(table)
+    {
+        return FontInkBounds::Unbounded;
+    }
+    let Ok(head) = face.head() else {
+        return FontInkBounds::Unbounded;
+    };
     let units = head.units_per_em();
     if units == 0 {
-        return None;
+        return FontInkBounds::Unbounded;
+    }
+    // Non-default variable outlines can escape the static `head` box (e.g.
+    // automatic `opsz` or variable `wght`); measure per-glyph unhinted control
+    // hull bounds at the active variation coordinates instead.
+    if source.normalized_coords().iter().any(|&coord| coord != 0) {
+        return if face.outline_glyphs().format().is_none() {
+            FontInkBounds::Unbounded
+        } else {
+            FontInkBounds::VariableMonochrome
+        };
     }
     let [left, bottom, right, top] = [head.x_min(), head.y_min(), head.x_max(), head.y_max()]
         .map(|edge| f32::from(edge) / f32::from(units));
     if left >= right || bottom >= top {
-        return None;
+        return FontInkBounds::Unbounded;
     }
-    let bounds = Rect::new(left, -top, right - left, top - bottom)
-        .outset(Default::default(), source.embolden_outset_em());
-    let skew = -source.skew_degrees().unwrap_or(0.0).to_radians().tan();
-    Some(Affine2d::from_cols([1.0, 0.0], [skew, 1.0], [0.0; 2]).bounds(bounds))
+    transform_em_bounds(source, left, bottom, right, top)
+        .map_or(FontInkBounds::Unbounded, FontInkBounds::Uniform)
+}
+
+/// Conservative axis-aligned hull over all outline endpoints and Bézier control
+/// points (by the convex hull property of quadratic/cubic Bézier curves, the
+/// rendered curve is guaranteed to lie inside this rectangle).
+struct OutlineHullPen {
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    has_point: bool,
+    invalid: bool,
+}
+
+impl Default for OutlineHullPen {
+    fn default() -> Self {
+        Self {
+            min_x: f32::INFINITY,
+            min_y: f32::INFINITY,
+            max_x: f32::NEG_INFINITY,
+            max_y: f32::NEG_INFINITY,
+            has_point: false,
+            invalid: false,
+        }
+    }
+}
+
+impl OutlineHullPen {
+    #[inline]
+    fn include(&mut self, x: f32, y: f32) {
+        if !x.is_finite() || !y.is_finite() {
+            self.invalid = true;
+            return;
+        }
+        self.min_x = self.min_x.min(x);
+        self.min_y = self.min_y.min(y);
+        self.max_x = self.max_x.max(x);
+        self.max_y = self.max_y.max(y);
+        self.has_point = true;
+    }
+}
+
+impl skrifa::outline::OutlinePen for OutlineHullPen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.include(x, y);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.include(x, y);
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        self.include(cx0, cy0);
+        self.include(x, y);
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        self.include(cx0, cy0);
+        self.include(cx1, cy1);
+        self.include(x, y);
+    }
+
+    fn close(&mut self) {}
+}
+
+fn measure_variable_glyph_bounds(
+    fonts: &TextLayoutCache,
+    font_id: u32,
+    glyph_id: u16,
+    coords: &mut Vec<skrifa::instance::NormalizedCoord>,
+    draw_memory: &mut Vec<u8>,
+) -> GlyphInkBounds {
+    use skrifa::{
+        FontRef, GlyphId, MetadataProvider,
+        instance::{LocationRef, NormalizedCoord, Size},
+        outline::{DrawSettings, Hinting},
+        raw::TableProvider,
+    };
+
+    let Some(source) = fonts.resolve_font(font_id) else {
+        return GlyphInkBounds::Unbounded;
+    };
+    let Ok(face) = FontRef::from_index(source.data(), source.index()) else {
+        return GlyphInkBounds::Unbounded;
+    };
+    let Ok(head) = face.head() else {
+        return GlyphInkBounds::Unbounded;
+    };
+    let units = f32::from(head.units_per_em());
+    if units <= 0.0 {
+        return GlyphInkBounds::Unbounded;
+    }
+    let outlines = face.outline_glyphs();
+    let Some(outline) = outlines.get(GlyphId::from(glyph_id)) else {
+        // Monochrome fonts with no COLR/SVG/bitmap tables draw zero pixels
+        // for missing outline slots (matching `GlyphRasterizer::render_into`).
+        return GlyphInkBounds::Empty;
+    };
+    coords.clear();
+    coords.extend(
+        source
+            .normalized_coords()
+            .iter()
+            .copied()
+            .map(NormalizedCoord::from_bits),
+    );
+    let location = LocationRef::new(coords);
+    draw_memory.resize(outline.draw_memory_size(Hinting::None), 0);
+    let settings =
+        DrawSettings::unhinted(Size::unscaled(), location).with_memory(Some(draw_memory));
+    let mut pen = OutlineHullPen::default();
+    if outline.draw(settings, &mut pen).is_err() || pen.invalid {
+        return GlyphInkBounds::Unbounded;
+    }
+    if !pen.has_point {
+        return GlyphInkBounds::Empty;
+    }
+    let [left, bottom, right, top] =
+        [pen.min_x, pen.min_y, pen.max_x, pen.max_y].map(|v| v / units);
+    transform_em_bounds(source, left, bottom, right, top)
+        .map_or(GlyphInkBounds::Unbounded, GlyphInkBounds::Rect)
 }
 
 #[cfg(test)]
