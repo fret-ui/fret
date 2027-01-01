@@ -36,10 +36,25 @@ fn fraction_digits(options: &FluentNumberOptions) -> (usize, Option<usize>) {
 /// [`FluentValue::Custom`] to this type using `as_any().downcast_ref()`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FluentInteger {
+    pub(crate) value: i64,
+    pub(crate) options: FluentNumberOptions,
+}
+
+impl FluentInteger {
+    /// Pairs an exact signed integer with its formatting options.
+    pub const fn new(value: i64, options: FluentNumberOptions) -> Self {
+        Self { value, options }
+    }
+
     /// Exact signed value before any formatting or rounding.
-    pub value: i64,
+    pub const fn value(&self) -> i64 {
+        self.value
+    }
+
     /// Formatting options applied by Fluent's `NUMBER` function.
-    pub options: FluentNumberOptions,
+    pub const fn options(&self) -> &FluentNumberOptions {
+        &self.options
+    }
 }
 
 impl FluentType for FluentInteger {
@@ -68,10 +83,25 @@ impl FluentInteger {
 /// [`FluentValue::Custom`] to this type using `as_any().downcast_ref()`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FluentUnsignedInteger {
+    pub(crate) value: u64,
+    pub(crate) options: FluentNumberOptions,
+}
+
+impl FluentUnsignedInteger {
+    /// Pairs an exact unsigned integer with its formatting options.
+    pub const fn new(value: u64, options: FluentNumberOptions) -> Self {
+        Self { value, options }
+    }
+
     /// Exact unsigned value before any formatting or rounding.
-    pub value: u64,
+    pub const fn value(&self) -> u64 {
+        self.value
+    }
+
     /// Formatting options applied by Fluent's `NUMBER` function.
-    pub options: FluentNumberOptions,
+    pub const fn options(&self) -> &FluentNumberOptions {
+        &self.options
+    }
 }
 
 impl FluentType for FluentUnsignedInteger {

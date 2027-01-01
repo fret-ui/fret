@@ -11,16 +11,61 @@ pub struct PickerEditKey {
 /// A typed edit intent. Persist committed values through the host's model and Undo system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PickerEdit<T> {
+    pub(crate) tx: TransactionId,
+    pub(crate) key: Option<PickerEditKey>,
+    pub(crate) phase: EditPhase,
+    pub(crate) baseline: T,
+    pub(crate) value: T,
+}
+
+impl<T> PickerEdit<T> {
+    /// Pairs a transaction phase with its original and proposed values.
+    pub const fn new(
+        tx: TransactionId,
+        key: Option<PickerEditKey>,
+        phase: EditPhase,
+        baseline: T,
+        value: T,
+    ) -> Self {
+        Self {
+            tx,
+            key,
+            phase,
+            baseline,
+            value,
+        }
+    }
+
     /// Transaction identifier shared by phases of the same edit.
-    pub tx: TransactionId,
+    pub const fn tx(&self) -> TransactionId {
+        self.tx
+    }
+
     /// Use this key to settle a host-controlled commit through `DateTimeMount`.
-    pub key: Option<PickerEditKey>,
+    pub const fn key(&self) -> Option<PickerEditKey> {
+        self.key
+    }
+
     /// Stage of the edit to publish to the host.
-    pub phase: EditPhase,
+    pub const fn phase(&self) -> EditPhase {
+        self.phase
+    }
+
     /// Value at the start of the transaction.
-    pub baseline: T,
+    pub fn baseline(&self) -> T
+    where
+        T: Copy,
+    {
+        self.baseline
+    }
+
     /// Value proposed for this phase.
-    pub value: T,
+    pub fn value(&self) -> T
+    where
+        T: Copy,
+    {
+        self.value
+    }
 }
 
 /// An input can start an edit and publish one subsequent phase in the same call.

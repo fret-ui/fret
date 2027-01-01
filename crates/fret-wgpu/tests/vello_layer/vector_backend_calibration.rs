@@ -115,14 +115,14 @@ fn render_cpu(
     renderer
         .render(
             list,
-            CpuTarget {
-                pixels: pixels.as_flattened_mut(),
-                width: SIZE[0],
-                height: SIZE[1],
-                stride: SIZE[0] as usize * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: 1.0,
-            },
+            CpuTarget::new(
+                pixels.as_flattened_mut(),
+                SIZE[0],
+                SIZE[1],
+                SIZE[0] as usize * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                1.0,
+            ),
             DamageRegion::FULL,
             &font_resolver(|_| None),
         )

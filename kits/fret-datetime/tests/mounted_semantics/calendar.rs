@@ -5,19 +5,17 @@ fn calendar_publication_stays_bounded_across_civil_endpoints() {
     const MONTHS: usize = 12;
     let mut calendar = CalendarState::new(
         Date::MIN,
-        CalendarOptions {
-            number_of_months: usize::MAX,
-            ..Default::default()
-        },
+        CalendarOptions::default().with(|opts| {
+            opts.number_of_months = usize::MAX;
+        }),
     );
     assert_eq!(calendar.month_grids().len(), MONTHS);
     assert_eq!(
         CalendarState::new(
             Date::MIN,
-            CalendarOptions {
-                number_of_months: 0,
-                ..Default::default()
-            }
+            CalendarOptions::default().with(|opts| {
+                opts.number_of_months = 0;
+            })
         )
         .month_grids()
         .len(),
@@ -84,22 +82,20 @@ fn calendar_publication_and_semantics_share_the_same_typed_rows() {
     let start = date(29);
     let mut calendar = CalendarState::new(
         start,
-        CalendarOptions {
-            number_of_months: 2,
-            constraint: DateConstraint {
-                min_date: Some(start.first_of_month()),
-                max_date: Some(Date::new(2024, 3, 31).unwrap()),
-                filter: Some(DateFilter::Predicate(Arc::new({
+        CalendarOptions::default().with(|opts| {
+            opts.number_of_months = 2;
+            opts.constraint = DateConstraint::default().with(|limits| {
+                limits.min_date = Some(start.first_of_month());
+                limits.max_date = Some(Date::new(2024, 3, 31).unwrap());
+                limits.filter = Some(DateFilter::Predicate(Arc::new({
                     let checks = checks.clone();
                     move |_| {
                         checks.fetch_add(1, Ordering::Relaxed);
                         false
                     }
-                }))),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+                })));
+            });
+        }),
     );
     let labels = CalendarLocaleLabels::default();
     let mut store = DataStore::new();
@@ -261,15 +257,13 @@ fn pending_start_stays_selected_and_active_without_accepting_a_short_end() {
         let start = date(14);
         let mut calendar = CalendarState::new(
             start,
-            CalendarOptions {
-                selection_mode: CalendarSelectionMode::Range,
-                constraint: DateConstraint {
-                    min_span: Some(2),
-                    exclude_disabled,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
+            CalendarOptions::default().with(|opts| {
+                opts.selection_mode = CalendarSelectionMode::Range;
+                opts.constraint = DateConstraint::default().with(|limits| {
+                    limits.min_span = Some(2);
+                    limits.exclude_disabled = exclude_disabled;
+                });
+            }),
         );
         calendar.click_date(start);
         let grid = calendar.month_grids().next().unwrap();
@@ -277,9 +271,11 @@ fn pending_start_stays_selected_and_active_without_accepting_a_short_end() {
             .cells()
             .iter()
             .flatten()
-            .find(|cell| cell.date == start)
+            .find(|cell| cell.date() == start)
             .unwrap();
-        assert!(cell.is_range_start && cell.is_selected && cell.is_focused && !cell.is_disabled);
+        assert!(
+            cell.is_range_start() && cell.is_selected() && cell.is_focused() && !cell.is_disabled()
+        );
         assert_eq!(grid.active_date(), Some(start));
         for day in [start, date(15)] {
             assert_eq!(

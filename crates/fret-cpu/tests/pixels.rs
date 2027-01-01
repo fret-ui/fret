@@ -41,14 +41,14 @@ fn render(
     renderer
         .render(
             list,
-            CpuTarget {
+            CpuTarget::new(
                 pixels,
                 width,
                 height,
-                stride: (width * 4) as usize,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: 1.0,
-            },
+                (width * 4) as usize,
+                CpuPixelFormat::Rgba8Srgb,
+                1.0,
+            ),
             damage,
             &font_resolver(|_| None),
         )
@@ -123,14 +123,7 @@ fn fractional_damage_writes_each_pixel_once_and_preserves_bgra_padding() {
     let stats = renderer
         .render(
             &list,
-            CpuTarget {
-                pixels: &mut pixels,
-                width: 5,
-                height: 5,
-                stride: 24,
-                format: CpuPixelFormat::Bgra8Srgb,
-                scale_factor: 1.0,
-            },
+            CpuTarget::new(&mut pixels, 5, 5, 24, CpuPixelFormat::Bgra8Srgb, 1.0),
             damage,
             &font_resolver(|_| None),
         )
@@ -168,10 +161,7 @@ fn nine_slice_stretch_tile_tile_fit_and_omit_center_sample_the_atlas() {
         .collect();
     let texture = CpuTexture::from_rgba8(5, 5, &texels)
         .unwrap()
-        .with_sampler(CpuSampler {
-            filter: CpuTextureFilter::Nearest,
-            ..Default::default()
-        });
+        .with_sampler(CpuSampler::default().with_filter(CpuTextureFilter::Nearest));
     renderer.register_texture(TextureId(1), texture);
     let size = [48, 10];
     let mut list = DrawList::new();
@@ -227,10 +217,7 @@ fn texture_fit_and_radial_fill_restrict_the_sampled_area() {
         TextureId(1),
         CpuTexture::from_rgba8(4, 1, &texels)
             .unwrap()
-            .with_sampler(CpuSampler {
-                filter: CpuTextureFilter::Nearest,
-                ..Default::default()
-            }),
+            .with_sampler(CpuSampler::default().with_filter(CpuTextureFilter::Nearest)),
     );
     let mut list = DrawList::new();
     for (i, fit) in [TextureFit::Fill, TextureFit::Contain, TextureFit::Cover]
@@ -352,10 +339,10 @@ fn nearest_filter_overrides_linear_per_draw_and_preserves_repeat_addressing() {
     let source = CpuTexture::from_rgba8(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
     renderer.register_texture(
         id,
-        source.with_sampler(CpuSampler {
-            address: [CpuTextureAddress::Repeat, CpuTextureAddress::ClampToEdge],
-            ..CpuSampler::default()
-        }),
+        source.with_sampler(
+            CpuSampler::default()
+                .with_address([CpuTextureAddress::Repeat, CpuTextureAddress::ClampToEdge]),
+        ),
     );
     let mut list = DrawList::new();
     for (y, push) in [DrawList::push_sprite, DrawList::push_external_texture_paint]
@@ -798,10 +785,11 @@ fn indexed_background_image_uses_payload_sampler_and_premultiplied_tint() {
         TextureId(1),
         CpuTexture::from_rgba8(2, 1, &[255, 255, 255, 255, 0, 255, 0, 0])
             .unwrap()
-            .with_sampler(CpuSampler {
-                filter: CpuTextureFilter::Nearest,
-                address: [CpuTextureAddress::Repeat; 2],
-            }),
+            .with_sampler(
+                CpuSampler::default()
+                    .with_filter(CpuTextureFilter::Nearest)
+                    .with_address([CpuTextureAddress::Repeat; 2]),
+            ),
     );
     let mut list = DrawList::new();
     let image = list
@@ -1067,14 +1055,7 @@ fn malformed_scope_does_not_modify_the_target() {
     let mut pixels = [93; 16];
     let error = CpuUiRenderer::new().render(
         &list,
-        CpuTarget {
-            pixels: &mut pixels,
-            width: 2,
-            height: 2,
-            stride: 8,
-            format: CpuPixelFormat::Rgba8Srgb,
-            scale_factor: 1.0,
-        },
+        CpuTarget::new(&mut pixels, 2, 2, 8, CpuPixelFormat::Rgba8Srgb, 1.0),
         DamageRegion::FULL,
         &font_resolver(|_| None),
     );
@@ -1148,14 +1129,7 @@ fn missing_paint_rows_are_rejected_even_outside_the_target() {
         assert_eq!(
             renderer.render(
                 &list,
-                CpuTarget {
-                    pixels: &mut pixels,
-                    width: 2,
-                    height: 2,
-                    stride: 8,
-                    format: CpuPixelFormat::Rgba8Srgb,
-                    scale_factor: 1.0,
-                },
+                CpuTarget::new(&mut pixels, 2, 2, 8, CpuPixelFormat::Rgba8Srgb, 1.0),
                 DamageRegion::FULL,
                 &font_resolver(|_| None),
             ),

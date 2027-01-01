@@ -153,7 +153,7 @@ impl DockScroll {
         surface: impl Fn(ItemId) -> SurfaceId,
     ) -> Option<SurfaceId> {
         match self.sequences.get(&key).map(|stream| stream.receiver) {
-            Some(ScrollReceiver::Pane(capture)) => Some(surface(capture.placement.item)),
+            Some(ScrollReceiver::Pane(capture)) => Some(surface(capture.placement().item())),
             Some(ScrollReceiver::Dock | ScrollReceiver::Blocked) => None,
             None => hovered,
         }

@@ -70,14 +70,14 @@ fn straight_alpha_background_image_filters_without_transparent_color_bleed() {
     let mut cpu_bytes = vec![0; (SIDE * SIDE * 4) as usize];
     cpu.render(
         &list,
-        CpuTarget {
-            pixels: &mut cpu_bytes,
-            width: SIDE,
-            height: SIDE,
-            stride: (SIDE * 4) as usize,
-            format: CpuPixelFormat::Rgba8Srgb,
-            scale_factor: 1.0,
-        },
+        CpuTarget::new(
+            &mut cpu_bytes,
+            SIDE,
+            SIDE,
+            (SIDE * 4) as usize,
+            CpuPixelFormat::Rgba8Srgb,
+            1.0,
+        ),
         DamageRegion::FULL,
         &font_resolver(|_| None),
     )
@@ -215,14 +215,14 @@ fn indexed_paint_has_cpu_gpu_pixel_parity() {
     let mut cpu_bytes = vec![0; (SIDE * SIDE * 4) as usize];
     cpu.render(
         &list,
-        CpuTarget {
-            pixels: &mut cpu_bytes,
-            width: SIDE,
-            height: SIDE,
-            stride: (SIDE * 4) as usize,
-            format: CpuPixelFormat::Rgba8Srgb,
-            scale_factor: 1.0,
-        },
+        CpuTarget::new(
+            &mut cpu_bytes,
+            SIDE,
+            SIDE,
+            (SIDE * 4) as usize,
+            CpuPixelFormat::Rgba8Srgb,
+            1.0,
+        ),
         DamageRegion::FULL,
         &font_resolver(|_| None),
     )

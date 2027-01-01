@@ -159,24 +159,21 @@ fn runtime_fluent_overrides_real_registry_and_app_copy_with_partial_fallback_and
     }
     let mut provider = BuiltinAssetProvider::default();
     let mut files = Vec::new();
-    for package in &provider.manifest().packages {
-        if !matches!(
-            package.package_id.as_str(),
-            "@fret_ui/app" | "@fret_ui/icons"
-        ) {
+    for package in provider.manifest().packages() {
+        if !matches!(package.package_id(), "@fret_ui/app" | "@fret_ui/icons") {
             continue;
         }
         let root = provider
             .package_roots()
-            .package_directory(&package.package_id)
+            .package_directory(package.package_id())
             .unwrap()
             .to_owned();
-        for asset in &package.assets {
-            let uri = AssetUri::new(&asset.uri).unwrap();
+        for asset in package.assets() {
+            let uri = AssetUri::new(asset.uri()).unwrap();
             let AssetStatus::Ready { bytes, .. } = poll_asset(&mut provider, &uri) else {
                 panic!("embedded asset")
             };
-            let suffix = asset.uri.strip_prefix(&package.package_id).unwrap();
+            let suffix = asset.uri().strip_prefix(package.package_id()).unwrap();
             files.push((format!("{root}{suffix}"), bytes.as_ref().to_vec()));
         }
     }

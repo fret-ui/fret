@@ -831,14 +831,7 @@ export component App() {
         CpuUiRenderer::new()
             .render(
                 ui.draw_list(),
-                CpuTarget {
-                    pixels: &mut pixels,
-                    width,
-                    height,
-                    stride,
-                    format: Default::default(),
-                    scale_factor: 1.0,
-                },
+                CpuTarget::new(&mut pixels, width, height, stride, Default::default(), 1.0),
                 DamageRegion::FULL,
                 text,
             )

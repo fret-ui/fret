@@ -421,7 +421,7 @@ fn dock_08_popup_clamps_on_both_reading_edges_and_reveals_the_last_row() {
                 &mut measurer,
             )
             .unwrap();
-        let menu = &frame.popup().unwrap().menu;
+        let menu = frame.popup().unwrap().menu();
         let mut request = PopupPlacementRequest::new(anchor, plane, 26. * 8.);
         request.direction = direction;
         request.max_height = 120.;

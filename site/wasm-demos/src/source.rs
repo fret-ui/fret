@@ -62,11 +62,11 @@ pub(crate) fn read(
             .diagnostics()
             .iter()
             .map(|d| Diagnostic {
-                start: d.range.start as usize,
-                end: d.range.end as usize,
+                start: d.range().start as usize,
+                end: d.range().end as usize,
                 file: None,
-                code: format!("{:?}", d.code),
-                message: d.message.clone(),
+                code: format!("{:?}", d.code()),
+                message: d.message().to_owned(),
             })
             .collect());
     }

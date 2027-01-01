@@ -619,14 +619,7 @@ fn main() -> Result<()> {
     }
 
     let mut pixels = vec![0; (width * height * 4) as usize];
-    let target = CpuTarget {
-        pixels: &mut pixels,
-        width,
-        height,
-        stride: width as usize * 4,
-        format: Default::default(),
-        scale_factor: 1.0,
-    };
+    let target = CpuTarget::new(&mut pixels, width, height, width as usize * 4, Default::default(), 1.0);
     let stats = CpuUiRenderer::new().render(&list, target, DamageRegion::FULL, &text)?;
     let mut png = png::Encoder::new(File::create(output)?, width, height);
     png.set_color(png::ColorType::Rgba);

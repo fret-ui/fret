@@ -1085,8 +1085,8 @@ impl DockUi {
 
     fn present(&mut self, mount: &mut MountedBundle, pane: PanePlacement, epoch: u64) {
         let target = UiSurface::ScreenOverlay {
-            width: pane.layout_bounds.width,
-            height: pane.layout_bounds.height,
+            width: pane.layout_bounds().width,
+            height: pane.layout_bounds().height,
             scale_factor: 1.0,
         };
         let input = pane.frame_input(mount.root(), target, 0.0, epoch);
@@ -1192,7 +1192,7 @@ fn exercise_floating_pane(redock: bool) {
     ));
     assert!(solve_dock(&dock, DOCK_MAIN).placement(INSPECTOR).is_none());
     let pane = solve_dock(&dock, floating).placement(INSPECTOR).unwrap();
-    assert_eq!(pane.surface, floating);
+    assert_eq!(pane.surface(), floating);
     ui.tree.suspend_input_for_window_transfer(float_root);
     ui.dispatch(main_root, InputEvent::WindowFocus(false));
     ui.dispatch(float_root, InputEvent::WindowFocus(true));
@@ -1224,8 +1224,8 @@ fn exercise_floating_pane(redock: bool) {
     let handle_center = center(&ui.tree, handle);
     let point = pane
         .hit_point([
-            handle_center[0] + pane.layout_bounds.x,
-            handle_center[1] + pane.layout_bounds.y,
+            handle_center[0] + pane.layout_bounds().x,
+            handle_center[1] + pane.layout_bounds().y,
         ])
         .unwrap();
     ui.dispatch(
@@ -1271,7 +1271,7 @@ fn exercise_floating_pane(redock: bool) {
     let main = solve_dock(&dock, DOCK_MAIN);
     let draft_on_return = if redock {
         let returned = main.placement(INSPECTOR).unwrap();
-        assert_eq!(returned.surface, DOCK_MAIN);
+        assert_eq!(returned.surface(), DOCK_MAIN);
         assert!(!ui.tree.window_has_focus(float_root));
         ui.present(&mut inspector, returned, 4);
         assert_eq!(

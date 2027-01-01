@@ -73,14 +73,14 @@ fn default_glyph_weight_matches_cpu_within_one_srgb_value_across_polarities() {
         let cpu_stats = cpu
             .render(
                 &list,
-                CpuTarget {
-                    pixels: &mut cpu_pixels,
-                    width: SIDE,
-                    height: SIDE,
-                    stride: (SIDE * 4) as usize,
-                    format: CpuPixelFormat::Rgba8Srgb,
-                    scale_factor: 1.0,
-                },
+                CpuTarget::new(
+                    &mut cpu_pixels,
+                    SIDE,
+                    SIDE,
+                    (SIDE * 4) as usize,
+                    CpuPixelFormat::Rgba8Srgb,
+                    1.0,
+                ),
                 DamageRegion::FULL,
                 &fonts,
             )

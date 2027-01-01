@@ -32,12 +32,10 @@ impl Schedule {
     pub(super) fn new() -> Result<Self> {
         let day = Date::new(2026, 2, 14)?;
         let time = Time::new(9, 30, 0, 0)?;
-        let times = TimePickerOptions {
-            min_time: Some(Time::new(9, 0, 0, 0)?),
-            max_time: Some(Time::new(17, 0, 0, 0)?),
-            slot_interval_minutes: std::num::NonZeroU16::new(30),
-            ..Default::default()
-        };
+        let mut times = TimePickerOptions::default();
+        times.min_time = Some(Time::new(9, 0, 0, 0)?);
+        times.max_time = Some(Time::new(17, 0, 0, 0)?);
+        times.slot_interval_minutes = std::num::NonZeroU16::new(30);
         Ok(Self {
             calendar: CalendarState::new(day, CalendarOptions::default()),
             date: DatePickerState::new(

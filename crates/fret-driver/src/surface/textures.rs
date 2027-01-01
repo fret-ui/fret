@@ -521,14 +521,7 @@ mod tests {
             renderer
                 .render(
                     &list,
-                    CpuTarget {
-                        pixels: &mut pixels,
-                        width: 1,
-                        height: 1,
-                        stride: 4,
-                        format: CpuPixelFormat::Rgba8Srgb,
-                        scale_factor: 1.0,
-                    },
+                    CpuTarget::new(&mut pixels, 1, 1, 4, CpuPixelFormat::Rgba8Srgb, 1.0),
                     DamageRegion::FULL,
                     &font_resolver(|_| None),
                 )

@@ -128,10 +128,10 @@ impl ModuleSyntaxDiagnostic<'_> {
     pub fn guidance(&self, parsed: &fret_syntax::Parse) -> Option<(&'static str, &'static str)> {
         use fret_syntax::{DiagnosticCode as D, SyntaxKind as K};
         let Self::Parser(d) = self else { return None };
-        let tail = parsed.source().get(d.range.start as usize..)?;
-        if d.code == D::UnexpectedToken
+        let tail = parsed.source().get(d.range().start as usize..)?;
+        if d.code() == D::UnexpectedToken
             && tail.starts_with("fill")
-            && d.message == "node head items must precede structural children"
+            && d.message() == "node head items must precede structural children"
         {
             return Some((
                 "a named fill cannot follow bare children",
@@ -142,8 +142,8 @@ impl ModuleSyntaxDiagnostic<'_> {
             && parsed.root().descendants().any(|node| {
                 let range = node.range();
                 node.kind() == K::SkinMatch
-                    && range.start <= d.range.start
-                    && d.range.start < range.end
+                    && range.start <= d.range().start
+                    && d.range().start < range.end
             })
         {
             return Some((
@@ -170,11 +170,11 @@ impl ModuleSyntaxDiagnostic<'_> {
             } => (error.code(), error.message(), range, first),
             Self::Parser(d) => {
                 let code = if mod_source
-                    && d.code == D::ForbiddenSkinDirective
+                    && d.code() == D::ForbiddenSkinDirective
                     && matches!(
                         parsed
                             .source()
-                            .get(d.range.start as usize..d.range.end as usize)
+                            .get(d.range().start as usize..d.range().end as usize)
                             .and_then(BuiltinDirective::from_name),
                         Some(
                             BuiltinDirective::Wire
@@ -183,17 +183,12 @@ impl ModuleSyntaxDiagnostic<'_> {
                         )
                     ) {
                     "E507"
-                } else if d.code == D::UnsupportedGrammarRevision {
+                } else if d.code() == D::UnsupportedGrammarRevision {
                     "E102"
                 } else {
                     d.spec_code().unwrap_or("E101")
                 };
-                (
-                    code,
-                    d.message.as_str(),
-                    d.range,
-                    d.related.first().copied(),
-                )
+                (code, d.message(), d.range(), d.related().first().copied())
             }
         };
         let mut diagnostic =
@@ -289,11 +284,11 @@ pub fn module_syntax_diagnostics(parsed: &fret_syntax::Parse) -> Vec<ModuleSynta
             .diagnostics()
             .iter()
             .filter(|diagnostic| {
-                let start = &diagnostic.range.start;
-                !match diagnostic.code {
+                let start = &diagnostic.range().start;
+                !match diagnostic.code() {
                     D::InvalidIdentifier => empty.contains(start),
                     D::UnexpectedToken => {
-                        mixed.contains(start) && diagnostic.message == F::MixedBinders.message()
+                        mixed.contains(start) && diagnostic.message() == F::MixedBinders.message()
                     }
                     _ => false,
                 }
@@ -302,14 +297,14 @@ pub fn module_syntax_diagnostics(parsed: &fret_syntax::Parse) -> Vec<ModuleSynta
     );
     diagnostics.sort_by_key(|diagnostic| match diagnostic {
         ModuleSyntaxDiagnostic::Fill { range, .. } => range.start,
-        ModuleSyntaxDiagnostic::Parser(diagnostic) => diagnostic.range.start,
+        ModuleSyntaxDiagnostic::Parser(diagnostic) => diagnostic.range().start,
     });
     // Recovery treats a spread as a malformed property (key, colon, value).
     // Report the contextual repair once at the offending ellipsis.
     diagnostics.dedup_by(|a, b| {
         matches!((&*a, &*b),
             (ModuleSyntaxDiagnostic::Parser(left), ModuleSyntaxDiagnostic::Parser(right))
-                if left.range.start == right.range.start && a.guidance(parsed).is_some()
+                if left.range().start == right.range().start && a.guidance(parsed).is_some()
         )
     });
     diagnostics

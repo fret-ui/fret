@@ -109,21 +109,21 @@ fn every_exported_component_has_a_runnable_catalog_story() {
     ] {
         let package = provider
             .manifest()
-            .packages
+            .packages()
             .iter()
-            .find(|entry| entry.package_id == package)
+            .find(|entry| entry.package_id() == package)
             .unwrap();
-        for asset in &package.assets {
+        for asset in package.assets() {
             let relative = asset
-                .uri
-                .strip_prefix(&package.package_id)
+                .uri()
+                .strip_prefix(package.package_id())
                 .unwrap()
                 .trim_start_matches('/');
             if !relative.starts_with(prefix) || !relative.ends_with(".fret") {
                 continue;
             }
-            let AssetStatus::Ready { bytes, .. } = provider.fetch(&asset.uri) else {
-                panic!("missing {}", asset.uri);
+            let AssetStatus::Ready { bytes, .. } = provider.fetch(asset.uri()) else {
+                panic!("missing {}", asset.uri());
             };
             let syntax = fret_syntax::parse_bytes(bytes.as_ref()).unwrap();
             for component in syntax.root().children().filter_map(ast::Component::cast) {
@@ -133,7 +133,7 @@ fn every_exported_component_has_a_runnable_catalog_story() {
                 let name = component.name().unwrap();
                 let symbol = format!("{namespace}::{}", name.syntax().text());
                 if catalog.for_symbol(&symbol).next().is_none() {
-                    missing.insert((asset.uri.clone(), symbol));
+                    missing.insert((asset.uri().to_owned(), symbol));
                 }
             }
         }

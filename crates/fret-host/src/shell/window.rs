@@ -1119,8 +1119,8 @@ pub(super) fn pane_frame_input(
 ) -> SurfaceFrameInput {
     let scale = mapping.scale();
     let size = [
-        pane.layout_bounds.width * scale,
-        pane.layout_bounds.height * scale,
+        pane.layout_bounds().width * scale,
+        pane.layout_bounds().height * scale,
     ];
     let local = SurfaceMapping::new(
         size,

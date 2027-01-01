@@ -24,6 +24,7 @@ pub use calendar::{
     CalendarSelection, CalendarSelectionMode, CalendarState, CalendarView, DateConstraint,
     DateFilter, DateRange, DateValidationError, MonthGrid, WeekStart,
 };
+pub use calendar_data::CalendarData;
 pub use date_field::{DateFieldOptions, DateFieldState, DateSegment, DateSegmentValue};
 pub use date_picker::{DatePickerOpenRequest, DatePickerState, DatePickerValidation, DatePreset};
 pub use date_time_picker::{DateTimePickerError, DateTimePickerState};

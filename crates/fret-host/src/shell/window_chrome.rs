@@ -383,12 +383,7 @@ impl ChromeBindings {
     pub(super) fn overlay_placement(&self, [width, height]: [f32; 2]) -> Option<PanePlacement> {
         let item = self.overlay_item()?;
         let clip = Rect::new(0., 0., width, height);
-        (width > 0. && height > 0.).then_some(PanePlacement {
-            surface: DOCK_SURFACE,
-            item,
-            layout_bounds: clip,
-            clip,
-        })
+        (width > 0. && height > 0.).then_some(PanePlacement::new(DOCK_SURFACE, item, clip, clip))
     }
 
     #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
@@ -412,12 +407,12 @@ impl ChromeBindings {
         let bars = std::array::from_fn(|index| {
             let (item, _) = self.slots[index]?;
             let clip = rects[index];
-            (clip.width > 0. && clip.height > 0.).then_some(PanePlacement {
-                surface: DOCK_SURFACE,
+            (clip.width > 0. && clip.height > 0.).then_some(PanePlacement::new(
+                DOCK_SURFACE,
                 item,
-                layout_bounds: clip,
                 clip,
-            })
+                clip,
+            ))
         });
         Ok((bounds, bars))
     }
@@ -473,7 +468,7 @@ impl HostSession {
             (
                 dock.slots.config,
                 frame.surface.layout().direction,
-                frame.surface.bars[0].map_or(0., |bar| bar.clip.height),
+                frame.surface.bars[0].map_or(0., |bar| bar.clip().height),
             )
         } else {
             (
@@ -640,7 +635,7 @@ impl SolvedWindow {
         self.overlay
             .iter()
             .chain(self.bars.iter().flatten())
-            .find(|pane| pane.item == item)
+            .find(|pane| pane.item() == item)
             .copied()
             .or_else(|| self.dock.placement(item).filter(|_| self.has_work_area()))
     }
@@ -653,7 +648,7 @@ impl SolvedWindow {
             return None;
         }
         self.bars.iter().flatten().find_map(|&bar| {
-            let clip = bar.clip;
+            let clip = bar.clip();
             (point.x() >= 0.
                 && point.x() < f64::from(clip.width)
                 && point.y() >= f64::from(clip.y)
@@ -1117,7 +1112,7 @@ mod tests {
                 assert!(dock.placement(RIGHT).is_none());
             } else {
                 for id in [LEFT, RIGHT] {
-                    let rect = dock.placement(id).unwrap().layout_bounds;
+                    let rect = dock.placement(id).unwrap().layout_bounds();
                     assert!(rect.y > 48.);
                     assert_eq!(rect.y + rect.height, height as f32 - 36.);
                     assert_eq!(
@@ -1186,13 +1181,13 @@ mod tests {
             panic!("both bars visible")
         };
         let bounds = frame.layout().bounds;
-        assert_eq!(bounds.y(), f64::from(top.clip.height));
-        assert_eq!(bounds.max().y(), f64::from(bottom.clip.y));
+        assert_eq!(bounds.y(), f64::from(top.clip().height));
+        assert_eq!(bounds.max().y(), f64::from(bottom.clip().y));
         for (y, bar) in [
-            (top.clip.height.next_down(), Some(top)),
-            (top.clip.height, None),
-            (bottom.clip.y.next_down(), None),
-            (bottom.clip.y, Some(bottom)),
+            (top.clip().height.next_down(), Some(top)),
+            (top.clip().height, None),
+            (bottom.clip().y.next_down(), None),
+            (bottom.clip().y, Some(bottom)),
         ] {
             let point = LogicalPoint::new(12., y.into()).unwrap();
             let (hover, chrome) = frame.classify_drag(point);
@@ -1239,7 +1234,7 @@ mod tests {
             } else {
                 dock.update_pane_capture(contact, item, [2., 3.], Some(PointerButton::Primary));
             }
-            assert_eq!(dock.captures[&contact].pane.placement.item, item);
+            assert_eq!(dock.captures[&contact].pane.placement().item(), item);
             previous = Some(item);
         }
         host.set_window_chrome_slots(WindowChromeSlots::default())

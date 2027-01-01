@@ -56,7 +56,7 @@ component Ports(inout required: Bool, inout? relay: Bool?, inout? bad: Bool = tr
     assert!(
         p.diagnostics()
             .iter()
-            .all(|diagnostic| diagnostic.code == DiagnosticCode::DefaultOnRequiredInout)
+            .all(|diagnostic| diagnostic.code() == DiagnosticCode::DefaultOnRequiredInout)
     );
     let ports = nodes::<ast::Param>(&p);
     use InoutKind::*;
@@ -449,7 +449,7 @@ fn malformed_rules_recover_before_the_next_component() {
         assert!(
             p.diagnostics()
                 .iter()
-                .any(|d| d.message.contains("wildcard"))
+                .any(|d| d.message().contains("wildcard"))
         );
         assert!(
             nodes::<ast::ExportOn>(&p)
@@ -477,10 +477,10 @@ fn prefix_completion_and_incremental_updates_match_strict_parsing() {
             .sum::<usize>();
         let edited = reparse_incremental(
             &previous,
-            TextEdit {
-                range: TextRange::new(offset as u32, previous.source().len() as u32),
-                replacement: prepared.source[offset..].into(),
-            },
+            TextEdit::new(
+                TextRange::new(offset as u32, previous.source().len() as u32),
+                prepared.source[offset..].into(),
+            ),
         );
         assert_eq!(edited.cursor().green(), strict.cursor().green());
         assert!(edited.is_ok());
@@ -498,10 +498,10 @@ fn prefix_completion_and_incremental_updates_match_strict_parsing() {
         let start = MODULE.find(key).unwrap() as u32;
         let edited = reparse_incremental(
             &previous,
-            TextEdit {
-                range: TextRange::new(start, start + key.len() as u32),
-                replacement: replacement.into(),
-            },
+            TextEdit::new(
+                TextRange::new(start, start + key.len() as u32),
+                replacement.into(),
+            ),
         );
         let strict = valid(&MODULE.replacen(key, replacement, 1));
         assert_eq!(edited.cursor().green(), strict.cursor().green());
@@ -602,7 +602,7 @@ fn rule_ladders_are_flat_and_nested_patches_respect_depth_limits() {
         parsed
             .diagnostics()
             .iter()
-            .any(|d| d.code == fret_syntax::DiagnosticCode::DepthLimitExceeded)
+            .any(|d| d.code() == fret_syntax::DiagnosticCode::DepthLimitExceeded)
     );
 }
 
@@ -779,7 +779,7 @@ fn wire_path_requires_exactly_one_positional_argument() {
         assert!(
             p.diagnostics()
                 .iter()
-                .any(|diagnostic| diagnostic.code == DiagnosticCode::InvalidDirectiveArguments)
+                .any(|diagnostic| diagnostic.code() == DiagnosticCode::InvalidDirectiveArguments)
         );
         let directives = nodes::<ast::DirectiveAttachment>(&p);
         assert_eq!(directives.len(), 1);
@@ -793,7 +793,7 @@ fn else_when_requires_same_line_but_else_block_allows_newline() {
     let p = parse_body_item(source);
     assert_lossless(&p, source);
     assert_eq!(p.diagnostics().len(), 1, "{:?}", p.diagnostics());
-    assert!(p.diagnostics()[0].message.contains("LBrace"));
+    assert!(p.diagnostics()[0].message().contains("LBrace"));
     assert_eq!(nodes::<ast::WhenBlock>(&p).len(), 2);
     let branch = &nodes::<ast::WhenElse>(&p)[0];
     assert!(branch.condition().is_none());
@@ -817,7 +817,7 @@ fn wildcard_aliases_keep_following_exports_and_do_not_fallback_to_outer_names() 
     assert!(
         p.diagnostics()
             .iter()
-            .all(|diagnostic| diagnostic.message.contains("wildcard"))
+            .all(|diagnostic| diagnostic.message().contains("wildcard"))
     );
 
     let body = &nodes::<ast::NodeBody>(&p)[0];
@@ -843,7 +843,7 @@ fn misplaced_positional_directives_are_not_first_properties() {
         assert_lossless(&p, &source);
         assert_eq!(p.diagnostics().len(), 1, "{source}: {:?}", p.diagnostics());
         assert_eq!(
-            p.diagnostics()[0].code,
+            p.diagnostics()[0].code(),
             DiagnosticCode::InvalidPositionalProperty
         );
     }

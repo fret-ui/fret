@@ -99,14 +99,14 @@ impl CpuFrame {
         self.pixels.resize(len, 0);
         let stats = self.renderer.render(
             frame.list,
-            CpuTarget {
-                pixels: &mut self.pixels,
+            CpuTarget::new(
+                &mut self.pixels,
                 width,
                 height,
                 stride,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: size.scale,
-            },
+                CpuPixelFormat::Rgba8Srgb,
+                size.scale,
+            ),
             frame.damage,
             frame.text,
         )?;

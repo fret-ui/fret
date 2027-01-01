@@ -31,7 +31,7 @@ fn activated_clipped_tab_is_revealed_with_new_geometry_and_manual_scroll_persist
         activated
             .tab_at([tab_center.x() as f32, tab_center.y() as f32])
             .unwrap()
-            .key,
+            .key(),
         key
     );
     assert!(activated.placement(target).is_some());
@@ -78,7 +78,7 @@ fn wheel_deltas_accumulate_and_clamp_against_one_solved_snapshot() {
         }
         let geometry = solve(&dock, &mut chrome, &mut titles, &mut text, 320.0);
         let (bounds, limit) = if let Some(popup) = geometry.popup() {
-            (popup.menu.viewport, popup.menu.max_scroll_offset)
+            (popup.menu().viewport, popup.menu().max_scroll_offset)
         } else {
             let strip = geometry.strip(tabs).unwrap();
             (strip.viewport, strip.max_scroll_offset)
@@ -87,7 +87,7 @@ fn wheel_deltas_accumulate_and_clamp_against_one_solved_snapshot() {
         let offset = |surface: &SolvedSurface| {
             surface.popup().map_or_else(
                 || surface.strip(tabs).unwrap().scroll_offset,
-                |popup| popup.menu.scroll_offset,
+                |popup| popup.menu().scroll_offset,
             )
         };
         assert_eq!(offset(&geometry), 0.0);
@@ -146,12 +146,12 @@ fn tab_drag_shows_overlay_and_cancel_restores_layout() {
     let tab = initial
         .tabs()
         .iter()
-        .find(|t| t.item == Some(MAIN))
+        .find(|t| t.item() == Some(MAIN))
         .copied()
         .unwrap();
     let start = LogicalPoint::new(
-        f64::from(tab.bounds.x + 12.0),
-        f64::from(tab.bounds.y + tab.bounds.height * 0.5),
+        f64::from(tab.bounds().x + 12.0),
+        f64::from(tab.bounds().y + tab.bounds().height * 0.5),
     )
     .unwrap();
     let (route, _) = input
@@ -223,11 +223,11 @@ fn tab_drag_uses_release_position_instead_of_the_last_motion_candidate() {
     let target = solved
         .tabs()
         .iter()
-        .find(|tab| tab.item == Some(sibling))
+        .find(|tab| tab.item() == Some(sibling))
         .unwrap();
     let target = LogicalPoint::new(
-        f64::from(target.bounds.x + target.bounds.width * 0.75),
-        f64::from(target.bounds.y + target.bounds.height * 0.5),
+        f64::from(target.bounds().x + target.bounds().width * 0.75),
+        f64::from(target.bounds().y + target.bounds().height * 0.5),
     )
     .unwrap();
     input
@@ -272,15 +272,15 @@ fn tab_drag_uses_release_position_instead_of_the_last_motion_candidate() {
     let first = actual
         .tabs()
         .iter()
-        .find(|tab| tab.item == Some(MAIN))
+        .find(|tab| tab.item() == Some(MAIN))
         .unwrap();
     let second = actual
         .tabs()
         .iter()
-        .find(|tab| tab.item == Some(sibling))
+        .find(|tab| tab.item() == Some(sibling))
         .unwrap();
-    assert_eq!(first.tabs_node, second.tabs_node);
-    assert!(first.bounds.x > second.bounds.x);
+    assert_eq!(first.tabs_node(), second.tabs_node());
+    assert!(first.bounds().x > second.bounds().x);
 }
 
 #[test]
@@ -316,11 +316,11 @@ fn secondary_click_on_popup_backdrop_dismisses_overflow_popup() {
     let tab = initial
         .tabs()
         .iter()
-        .find(|tab| tab.item.is_some() && !tab.selected)
+        .find(|tab| tab.item().is_some() && !tab.selected())
         .unwrap();
     let point = [
-        tab.bounds.x + tab.bounds.width * 0.5,
-        tab.bounds.y + tab.bounds.height * 0.5,
+        tab.bounds().x + tab.bounds().width * 0.5,
+        tab.bounds().y + tab.bounds().height * 0.5,
     ];
     let dwell = Duration::from_millis(180);
     let mut spring = TabSpringLoad::new(dwell);
@@ -329,7 +329,7 @@ fn secondary_click_on_popup_backdrop_dismisses_overflow_popup() {
     assert_eq!(spring.update(&initial, true, Some(point), dwell / 2), None);
     assert_eq!(
         spring.update(&initial, true, Some(point), dwell / 2),
-        tab.item
+        tab.item()
     );
 
     let outside = LogicalPoint::new(20.0, 260.0).unwrap();
@@ -362,10 +362,11 @@ fn touch_slop_and_escape_cancel_an_active_tab_drag() {
         640.0,
     );
     let start = tab_center(&frame, MAIN);
-    let edge = DockPointerButton {
-        pointer: PointerId::Touch(7),
-        ..PointerButton::Primary.into()
-    };
+    let edge = DockPointerButton::new(
+        Default::default(),
+        PointerId::Touch(7),
+        PointerButton::Primary,
+    );
     input
         .pointer_down(
             &mut dock,

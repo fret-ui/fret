@@ -2942,8 +2942,8 @@ impl HostSession {
                 {
                     return None;
                 }
-                rect = rect.translated([pane.layout_bounds.x, pane.layout_bounds.y]);
-                return rect.intersection(pane.clip);
+                rect = rect.translated([pane.layout_bounds().x, pane.layout_bounds().y]);
+                return rect.intersection(pane.clip());
             }
             if dock.presented.is_some() {
                 return None;
@@ -2953,8 +2953,8 @@ impl HostSession {
                     return None;
                 }
                 if let Some(pane) = native.pane_placement {
-                    rect = rect.translated([pane.layout_bounds.x, pane.layout_bounds.y]);
-                    return rect.intersection(pane.clip);
+                    rect = rect.translated([pane.layout_bounds().x, pane.layout_bounds().y]);
+                    return rect.intersection(pane.clip());
                 }
             }
             return Some(rect);
@@ -2964,8 +2964,8 @@ impl HostSession {
                 return None;
             }
             if let Some(pane) = native.pane_placement {
-                rect = rect.translated([pane.layout_bounds.x, pane.layout_bounds.y]);
-                return rect.intersection(pane.clip);
+                rect = rect.translated([pane.layout_bounds().x, pane.layout_bounds().y]);
+                return rect.intersection(pane.clip());
             }
             return Some(rect);
         }

@@ -119,7 +119,7 @@ fn composition_blocks_tab_cycle_interception_and_escape_drag_cancel() {
         assert!(!driver.handle_dock_tab_cycle_key(&NoWindows, &cycle));
         let dock = driver.session.dock.as_mut().unwrap();
         let frame = &dock.presented.as_ref().unwrap().surface;
-        let tab = frame.tabs()[0].bounds;
+        let tab = frame.tabs()[0].bounds();
         let point =
             LogicalPoint::new(f64::from(tab.x + 8.), f64::from(tab.y + tab.height / 2.)).unwrap();
         let press = dock_sample(

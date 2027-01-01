@@ -37,8 +37,8 @@ async fn renamed_bindgen_fields_and_actions_navigate_in_both_directions() {
         ("confirm", source.find("confirm()").unwrap(), "Accept"),
     ] {
         let authored = location(&fret, &source, source.find(fret_name).unwrap(), fret_name);
-        let rust_start = generated.code.find(rust_name).unwrap();
-        let emitted = location(&rust, &generated.code, rust_start, rust_name);
+        let rust_start = generated.code().find(rust_name).unwrap();
+        let emitted = location(&rust, generated.code(), rust_start, rust_name);
         assert_eq!(
             lsp.request_at("textDocument/definition", &fret, &source, fret_site)
                 .await,
@@ -48,7 +48,7 @@ async fn renamed_bindgen_fields_and_actions_navigate_in_both_directions() {
             lsp.request_at(
                 "textDocument/definition",
                 &rust,
-                &generated.code,
+                generated.code(),
                 rust_start
             )
             .await,
@@ -69,12 +69,12 @@ async fn renamed_bindgen_fields_and_actions_navigate_in_both_directions() {
             .await;
         assert_eq!(forward.as_array().unwrap().len(), 1, "{forward}");
         assert_eq!(forward[0]["uri"], fret.as_str());
-        let rust_start = generated.code.find(rust_name).unwrap();
+        let rust_start = generated.code().find(rust_name).unwrap();
         assert!(
             lsp.request_at(
                 "textDocument/definition",
                 &rust,
-                &generated.code,
+                generated.code(),
                 rust_start
             )
             .await

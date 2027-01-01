@@ -7,20 +7,71 @@ use crate::{Generated, write_output};
 /// Connects an authored declaration name to a definition in generated Rust.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SymbolAnchor {
+    pub(crate) fret_uri: Option<AssetUri>,
+    pub(crate) fret_offset: usize,
+    pub(crate) fret_name: String,
+    pub(crate) host_name: Option<String>,
+    pub(crate) symbol: String,
+    pub(crate) kind: &'static str,
+    pub(crate) rust_line: usize,
+}
+
+impl SymbolAnchor {
+    /// Links an authored declaration to its emitted Rust definition.
+    pub const fn new(
+        fret_uri: Option<AssetUri>,
+        fret_offset: usize,
+        fret_name: String,
+        host_name: Option<String>,
+        symbol: String,
+        kind: &'static str,
+        rust_line: usize,
+    ) -> Self {
+        Self {
+            fret_uri,
+            fret_offset,
+            fret_name,
+            host_name,
+            symbol,
+            kind,
+            rust_line,
+        }
+    }
+
     /// Canonical asset URI, or `None` for an inline document.
-    pub fret_uri: Option<AssetUri>,
+    pub fn fret_uri(&self) -> Option<&AssetUri> {
+        self.fret_uri.as_ref()
+    }
+
     /// Zero-based UTF-8 byte offset of the declaration name in its original source.
-    pub fret_offset: usize,
+    pub const fn fret_offset(&self) -> usize {
+        self.fret_offset
+    }
+
     /// The authored Fret identifier at `fret_offset`.
-    pub fret_name: String,
+    pub fn fret_name(&self) -> &str {
+        &self.fret_name
+    }
+
     /// The host key for an extern or action.
-    pub host_name: Option<String>,
+    pub fn host_name(&self) -> Option<&str> {
+        self.host_name.as_deref()
+    }
+
     /// The emitted Rust identifier, including any alias or naming override.
-    pub symbol: String,
+    pub fn symbol(&self) -> &str {
+        &self.symbol
+    }
+
     /// Declaration kind recorded in the index (`extern`, `action` or `component`).
-    pub kind: &'static str,
+    pub const fn kind(&self) -> &'static str {
+        self.kind
+    }
+
     /// One-based line number in [`Generated::code`].
-    pub rust_line: usize,
+    pub const fn rust_line(&self) -> usize {
+        self.rust_line
+    }
 }
 
 /// Writes a complete version 1 `.fret-index.json` snapshot into `target_dir`.

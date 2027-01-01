@@ -318,12 +318,12 @@ fn dock_accesskit_scroll_deadlines_belong_to_the_moving_pane() {
         let bounds = Rect::new(x, 0.0, 100.0, 30.0);
         (
             id,
-            fret_dockspace::PanePlacement {
-                surface: dockspace::SurfaceId::const_new::<1>(),
-                item: dockspace::ItemId::try_new(id.0).unwrap(),
-                layout_bounds: bounds,
-                clip: bounds,
-            },
+            fret_dockspace::PanePlacement::new(
+                dockspace::SurfaceId::const_new::<1>(),
+                dockspace::ItemId::try_new(id.0).unwrap(),
+                bounds,
+                bounds,
+            ),
         )
     });
     let mapping = SurfaceCoordinates::new([200, 30], 1.0, 1.0).mapping();
@@ -598,12 +598,12 @@ fn native_window_and_dock_publish_virtual_items_and_route_their_reveal() {
     assert!(ui.tree.set_scroll_offset(container, [0.0; 2]));
     let pane = SurfaceId(SURFACE.0 + 1);
     let bounds = Rect::new(0.0, 0.0, 100.0, 30.0);
-    let placement = fret_dockspace::PanePlacement {
-        surface: dockspace::SurfaceId::const_new::<1>(),
-        item: dockspace::ItemId::try_new(pane.0).unwrap(),
-        layout_bounds: bounds,
-        clip: bounds,
-    };
+    let placement = fret_dockspace::PanePlacement::new(
+        dockspace::SurfaceId::const_new::<1>(),
+        dockspace::ItemId::try_new(pane.0).unwrap(),
+        bounds,
+        bounds,
+    );
     app.visible = 0..2;
     let mut surfaces = Surfaces::from([(pane, (Box::new(ui), KeepLifecycle::Keep))]);
     let mut dock = DockAccessibility::default();

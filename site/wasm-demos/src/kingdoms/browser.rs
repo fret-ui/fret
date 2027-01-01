@@ -292,14 +292,14 @@ impl KingdomsCpu {
         self.renderer
             .render(
                 list,
-                CpuTarget {
-                    pixels: &mut self.pixels,
+                CpuTarget::new(
+                    &mut self.pixels,
                     width,
                     height,
-                    stride: width as usize * 4,
-                    format: CpuPixelFormat::Rgba8Srgb,
-                    scale_factor: self.scale,
-                },
+                    width as usize * 4,
+                    CpuPixelFormat::Rgba8Srgb,
+                    self.scale,
+                ),
                 DamageRegion::FULL,
                 &app.0.text,
             )

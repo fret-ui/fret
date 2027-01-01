@@ -56,7 +56,7 @@ export component Field() wraps headless::DateField {
         let commit = field
             .commit()
             .edits()
-            .find(|edit| edit.phase == EditPhase::Commit)
+            .find(|edit| edit.phase() == EditPhase::Commit)
             .unwrap();
         let show = !messages.is_empty();
         assert!(ui.store.set(errors, messages.into()));
@@ -75,15 +75,15 @@ export component Field() wraps headless::DateField {
                 .settle_date_field(
                     &ui.tree,
                     &mut field,
-                    commit.key.unwrap(),
+                    commit.key().unwrap(),
                     WriteOutcome::Accepted {
-                        canonical: commit.value,
+                        canonical: commit.value(),
                         revision
                     },
                 )
                 .unwrap()
         );
-        assert_eq!(field.value(), commit.value);
+        assert_eq!(field.value(), commit.value());
     }
 }
 
@@ -118,13 +118,9 @@ export component Clock() wraps headless::TimePicker {
         .unwrap();
     let mut state = TimePickerState::new(
         Time::new(9, 30, 0, 0).unwrap(),
-        TimePickerOptions {
-            format: TimeFormatSpec {
-                hour_cycle: HourCycle::Hour24,
-                show_seconds: false,
-            },
-            ..Default::default()
-        },
+        TimePickerOptions::default().with(|opts| {
+            opts.format = TimeFormatSpec::new(HourCycle::Hour24, false);
+        }),
     )
     .unwrap();
     mounted
@@ -161,7 +157,7 @@ export component Clock() wraps headless::TimePicker {
     );
     assert!(update.handled);
     assert_eq!(
-        update.edits().last().unwrap().value,
+        update.edits().last().unwrap().value(),
         Time::new(9, 31, 0, 0).unwrap()
     );
 
@@ -175,16 +171,12 @@ fn mounted_time_picker_jumps_to_segment_bounds_and_honors_edit_eligibility() {
     let clock = |minute| Time::new(9, minute, 20, 0).unwrap();
     let mut state = TimePickerState::new(
         clock(30),
-        TimePickerOptions {
-            format: TimeFormatSpec {
-                hour_cycle: HourCycle::Hour24,
-                show_seconds: true,
-            },
-            min_time: Some(Time::new(9, 15, 5, 0).unwrap()),
-            max_time: Some(Time::new(9, 45, 50, 0).unwrap()),
-            step_minutes: 7,
-            ..Default::default()
-        },
+        TimePickerOptions::default().with(|opts| {
+            opts.format = TimeFormatSpec::new(HourCycle::Hour24, true);
+            opts.min_time = Some(Time::new(9, 15, 5, 0).unwrap());
+            opts.max_time = Some(Time::new(9, 45, 50, 0).unwrap());
+            opts.step_minutes = 7;
+        }),
     )
     .unwrap();
     let skin = r#"@fret(1)
@@ -235,10 +227,13 @@ export component Clock() wraps headless::TimePicker {
     .collect::<Vec<_>>()
     .try_into()
     .unwrap();
-    assert_eq!((begin.phase, begin.baseline), (EditPhase::Begin, clock(30)));
     assert_eq!(
-        (home.tx, home.phase, home.value),
-        (begin.tx, EditPhase::Live, clock(15))
+        (begin.phase(), begin.baseline()),
+        (EditPhase::Begin, clock(30))
+    );
+    assert_eq!(
+        (home.tx(), home.phase(), home.value()),
+        (begin.tx(), EditPhase::Live, clock(15))
     );
     let [end]: [_; 1] = segment_edge(&mut tester, minute, KeyCode::End, |tree, stroke| {
         mounted.time_picker_key(tree, &mut state, minute, stroke, false)
@@ -248,8 +243,8 @@ export component Clock() wraps headless::TimePicker {
     .try_into()
     .unwrap();
     assert_eq!(
-        (end.tx, end.phase, end.value),
-        (begin.tx, EditPhase::Live, clock(45))
+        (end.tx(), end.phase(), end.value()),
+        (begin.tx(), EditPhase::Live, clock(45))
     );
     assert_eq!(state.value(), clock(30));
     assert!(mounted.project_time_picker(&mut tester.tree, &state));
@@ -266,13 +261,13 @@ export component Clock() wraps headless::TimePicker {
         .try_into()
         .unwrap();
     assert_eq!(
-        (commit.tx, commit.key, commit.phase, commit.value),
-        (begin.tx, begin.key, EditPhase::Commit, clock(45))
+        (commit.tx(), commit.key(), commit.phase(), commit.value()),
+        (begin.tx(), begin.key(), EditPhase::Commit, clock(45))
     );
     assert!(mounted.settle_time_picker(
         &tester.tree,
         &mut state,
-        commit.key.unwrap(),
+        commit.key().unwrap(),
         WriteOutcome::Accepted {
             canonical: clock(42),
             revision: 1,
@@ -369,13 +364,9 @@ export component Main() {
         DateFieldState::new(Some(date(14)), date(14), DateFieldOptions::default()).unwrap();
     let mut time = TimePickerState::new(
         Time::new(9, 30, 0, 0).unwrap(),
-        TimePickerOptions {
-            format: TimeFormatSpec {
-                hour_cycle: HourCycle::Hour12,
-                show_seconds: false,
-            },
-            ..Default::default()
-        },
+        TimePickerOptions::default().with(|opts| {
+            opts.format = TimeFormatSpec::new(HourCycle::Hour12, false);
+        }),
     )
     .unwrap();
     assert!(field.project_date_field(&mut tester.tree, &date_state));
@@ -474,13 +465,9 @@ export component Clock() wraps headless::TimePicker {
             .unwrap();
         let mut state = TimePickerState::new(
             Time::new(9, 30, 25, 0).unwrap(),
-            TimePickerOptions {
-                format: TimeFormatSpec {
-                    hour_cycle: HourCycle::Hour24,
-                    show_seconds: true,
-                },
-                ..Default::default()
-            },
+            TimePickerOptions::default().with(|opts| {
+                opts.format = TimeFormatSpec::new(HourCycle::Hour24, true);
+            }),
         )
         .unwrap();
         assert!(clock.project_time_picker(&mut tester.tree, &state));

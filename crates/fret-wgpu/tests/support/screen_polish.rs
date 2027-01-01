@@ -170,14 +170,14 @@ fn root_offscreen_borders_and_hard_inset_rings_match_cpu_at_fractional_dpi() {
         let mut cpu_pixels = vec![0; (SIDE * SIDE * 4) as usize];
         cpu.render(
             &list,
-            CpuTarget {
-                pixels: &mut cpu_pixels,
-                width: SIDE,
-                height: SIDE,
-                stride: (SIDE * 4) as usize,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: scale,
-            },
+            CpuTarget::new(
+                &mut cpu_pixels,
+                SIDE,
+                SIDE,
+                (SIDE * 4) as usize,
+                CpuPixelFormat::Rgba8Srgb,
+                scale,
+            ),
             DamageRegion::FULL,
             &font_resolver(|_| None),
         )

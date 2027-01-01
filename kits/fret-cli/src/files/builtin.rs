@@ -16,8 +16,8 @@ fn load_packages() -> Result<EmbeddedPackages, String> {
     let mut provider = BuiltinAssetProvider::new();
     let paths = provider
         .manifest()
-        .packages
+        .packages()
         .iter()
-        .flat_map(|package| package.assets.iter().map(|asset| asset.uri.as_str()));
+        .flat_map(|package| package.assets().iter().map(|asset| asset.uri()));
     EmbeddedPackages::new(Path::new(""), &mut provider, paths)
 }

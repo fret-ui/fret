@@ -38,6 +38,7 @@ impl DateSegment {
 
 /// Display and validation rules for a segmented date field.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct DateFieldOptions {
     /// Controls the order and separators of date segments.
     pub format: DateFormatSpec,
@@ -49,6 +50,15 @@ pub struct DateFieldOptions {
     pub labels: [SmolStr; 3],
     /// Empty segment text in year, month, day order.
     pub placeholders: [SmolStr; 3],
+}
+
+impl DateFieldOptions {
+    /// Applies overrides while retaining all other settings.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
 }
 
 impl Default for DateFieldOptions {
@@ -66,14 +76,42 @@ impl Default for DateFieldOptions {
 /// Numeric bounds and display text for one segment of the current draft.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DateSegmentValue {
+    pub(crate) value: Option<i16>,
+    pub(crate) min: i16,
+    pub(crate) max: i16,
+    pub(crate) text: SmolStr,
+}
+
+impl DateSegmentValue {
+    /// Describes a date segment and its display text, including incomplete input.
+    pub const fn new(value: Option<i16>, min: i16, max: i16, text: SmolStr) -> Self {
+        Self {
+            value,
+            min,
+            max,
+            text,
+        }
+    }
+
     /// Entered number, or `None` for an empty segment.
-    pub value: Option<i16>,
+    pub const fn value(&self) -> Option<i16> {
+        self.value
+    }
+
     /// Smallest permitted segment value, inclusive.
-    pub min: i16,
+    pub const fn min(&self) -> i16 {
+        self.min
+    }
+
     /// Largest permitted value given the other date segments.
-    pub max: i16,
+    pub const fn max(&self) -> i16 {
+        self.max
+    }
+
     /// Formatted digits or the configured placeholder.
-    pub text: SmolStr,
+    pub fn text(&self) -> &str {
+        &self.text
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

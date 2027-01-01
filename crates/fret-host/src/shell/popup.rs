@@ -2293,8 +2293,8 @@ fn popup_target(
                 .flatten()
         });
     if let Some(pane) = placement {
-        anchor = anchor.translated([pane.layout_bounds.x, pane.layout_bounds.y]);
-        anchor = anchor.intersection(pane.clip)?;
+        anchor = anchor.translated([pane.layout_bounds().x, pane.layout_bounds().y]);
+        anchor = anchor.intersection(pane.clip())?;
     }
     let anchor = desktop_anchor(
         anchor,

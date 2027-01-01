@@ -62,6 +62,7 @@ pub enum TimeStepPolicy {
 
 /// Display, stepping, suggestions and bounds for a civil clock editor.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TimePickerOptions {
     /// Selects the hour cycle and visible precision.
     pub format: TimeFormatSpec,
@@ -79,6 +80,15 @@ pub struct TimePickerOptions {
     pub max_time: Option<Time>,
     /// Spacing of suggestions on a grid anchored at midnight.
     pub slot_interval_minutes: Option<NonZeroU16>,
+}
+
+impl TimePickerOptions {
+    /// Applies overrides while retaining all other settings.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
 }
 
 impl Default for TimePickerOptions {
@@ -107,27 +117,87 @@ pub enum TimePickerError {
 /// Numeric domain and displayed text of one spinbutton.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentValue {
+    pub(crate) segment: TimeSegment,
+    pub(crate) value: i8,
+    pub(crate) min: i8,
+    pub(crate) max: i8,
+    pub(crate) step: u16,
+    pub(crate) text: SmolStr,
+}
+
+impl SegmentValue {
+    /// Describes the current value, bounds, step and display text of a time segment.
+    pub const fn new(
+        segment: TimeSegment,
+        value: i8,
+        min: i8,
+        max: i8,
+        step: u16,
+        text: SmolStr,
+    ) -> Self {
+        Self {
+            segment,
+            value,
+            min,
+            max,
+            step,
+            text,
+        }
+    }
+
     /// Clock component described by these numeric limits.
-    pub segment: TimeSegment,
+    pub const fn segment(&self) -> TimeSegment {
+        self.segment
+    }
+
     /// Displayed number, with zero for AM and one for PM.
-    pub value: i8,
+    pub const fn value(&self) -> i8 {
+        self.value
+    }
+
     /// Lowest number for this segment, inclusive.
-    pub min: i8,
+    pub const fn min(&self) -> i8 {
+        self.min
+    }
+
     /// Highest number for this segment, inclusive.
-    pub max: i8,
+    pub const fn max(&self) -> i8 {
+        self.max
+    }
+
     /// Adjustment increment in units of this component.
-    pub step: u16,
+    pub const fn step(&self) -> u16 {
+        self.step
+    }
+
     /// Zero-padded digits or a localized AM or PM label.
-    pub text: SmolStr,
+    pub fn text(&self) -> &str {
+        &self.text
+    }
 }
 
 /// One selectable suggestion on the clock's midnight-based grid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimeSlot {
+    pub(crate) time: Time,
+    pub(crate) label: SmolStr,
+}
+
+impl TimeSlot {
+    /// Pairs a selectable time with its localized label.
+    pub const fn new(time: Time, label: SmolStr) -> Self {
+        Self { time, label }
+    }
+
     /// Civil time at a whole-minute grid point.
-    pub time: Time,
+    pub const fn time(&self) -> Time {
+        self.time
+    }
+
     /// Suggestion text in the configured clock format.
-    pub label: SmolStr,
+    pub fn label(&self) -> &str {
+        &self.label
+    }
 }
 
 /// Retains segment focus, pending keystrokes and the current time transaction.

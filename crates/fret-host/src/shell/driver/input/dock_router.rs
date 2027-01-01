@@ -57,16 +57,16 @@ impl DockContainer {
         let captured = self
             .captures
             .get(&contact)
-            .is_some_and(|capture| capture.pane.placement.item == placement.item);
+            .is_some_and(|capture| capture.pane.placement().item() == placement.item());
         let scrolling = self.scroll.sequences.get(&contact).is_some_and(|stream| {
             stream.await_until_ns.is_none()
-                && matches!(stream.receiver, ScrollReceiver::Pane(pane) if pane.placement.item == placement.item)
+                && matches!(stream.receiver, ScrollReceiver::Pane(pane) if pane.placement().item() == placement.item())
         });
         (captured
             || scrolling
             || frame.mapping.contains_logical_point(point)
                 && overlay::claims_pointer(&ui.tree, ui.root, contact, local))
-        .then_some(PaneCapture { placement, local })
+        .then_some(PaneCapture::new(placement, local))
     }
 
     pub(in crate::session::driver) fn primary_surface_hit(
@@ -77,7 +77,7 @@ impl DockContainer {
         overlay_allowed: impl FnOnce(SurfaceId) -> bool,
     ) -> Option<(SurfaceId, [f32; 2])> {
         self.overlay_hit_allowed(surfaces, contact, point, overlay_allowed)
-            .map(|hit| (self.surface(hit.placement.item), hit.local))
+            .map(|hit| (self.surface(hit.placement().item()), hit.local()))
             .or_else(|| self.mouse_pane_hit(point))
     }
 
@@ -96,9 +96,9 @@ impl DockContainer {
             });
             !overlay_has_modal
                 && frame.surface.all_panes().any(|pane| {
-                    let surface = self.surface(pane.item);
+                    let surface = self.surface(pane.item());
                     Some(surface) != overlay
-                        && self.is_primary_item(pane.item)
+                        && self.is_primary_item(pane.item())
                         && surfaces
                             .get(&surface)
                             .is_some_and(|(ui, _)| ui.tree.has_interactive_modal(ui.root))
@@ -300,7 +300,7 @@ impl<A: HostApp> Driver<A> {
             }
             return dock
                 .release_pane_capture(contact, Some(button))
-                .map(|capture| capture.placement.item)
+                .map(|capture| capture.placement().item())
                 .or_else(|| dock.hovered.get(&contact).copied())
                 .map(|item| dock.surface(item));
         }
@@ -326,7 +326,7 @@ impl<A: HostApp> Driver<A> {
             dock.hovered.remove(&contact)
         };
         let target = capture
-            .map(|capture| capture.placement.item)
+            .map(|capture| capture.placement().item())
             .or(hovered)
             .map(|item| dock.surface(item));
         let dock_press = dock.dock_presses.remove(&contact);
@@ -425,7 +425,7 @@ impl<A: HostApp> Driver<A> {
         let captures: Vec<_> = dock
             .captures
             .iter()
-            .filter(|(_, capture)| capture.pane.placement.item == item)
+            .filter(|(_, capture)| capture.pane.placement().item() == item)
             .map(|(&contact, capture)| {
                 let press = if capture.owns(PointerButton::Middle) {
                     None
@@ -608,11 +608,7 @@ fn native_dock_sample_preserves_device_seat_clock_and_pointer_slop() {
     for (pointer, tolerance) in [(PointerId::Mouse, 2.0), (PointerId::Touch(7), 19.0)] {
         let now = std::time::Duration::from_millis(125);
         let button = PointerButton::Primary;
-        let edge = DockPointerButton {
-            device,
-            pointer,
-            button,
-        };
+        let edge = DockPointerButton::new(device, pointer, button);
         assert_eq!(
             dock_sample(Some(&tree), (device, pointer), button, now),
             DockPress::new(edge, SeatId(3), now).with_slop(tolerance)

@@ -83,18 +83,18 @@ fn token_boundaries(source: &str) -> Vec<usize> {
     assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
     let mut boundaries = Vec::new();
     for token in lexed.tokens {
-        if token.kind.is_trivia() {
+        if token.kind().is_trivia() {
             continue;
         }
-        if matches!(token.kind, SyntaxKind::String | SyntaxKind::FmtText) {
-            let start = token.range.start as usize;
-            for (offset, character) in source[start..token.range.end as usize].char_indices() {
+        if matches!(token.kind(), SyntaxKind::String | SyntaxKind::FmtText) {
+            let start = token.range().start as usize;
+            for (offset, character) in source[start..token.range().end as usize].char_indices() {
                 if character == ' ' {
                     boundaries.push(start + offset + 1);
                 }
             }
         }
-        boundaries.push(token.range.end as usize);
+        boundaries.push(token.range().end as usize);
     }
     boundaries.push(source.len());
     boundaries.sort_unstable();

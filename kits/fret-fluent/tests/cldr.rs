@@ -4,16 +4,16 @@ use fret_fluent::cldr::{LocaleData, PluralCategory, RelativeTimeUnit};
 fn fallback_and_number_symbols() {
     let english = LocaleData::for_locale("en-US");
     assert_eq!(english.locale, "en-US");
-    assert_eq!(english.numbers.decimal, ".");
-    assert_eq!(english.numbers.group, ",");
+    assert_eq!(english.numbers.decimal(), ".");
+    assert_eq!(english.numbers.group(), ",");
     assert_eq!(english.currency_symbol("USD"), Some("$"));
     assert_eq!(english.default_currency, "USD");
     assert_eq!(
         english.currency_pattern_alpha_next_to_number,
         "¤\u{a0}#,##0.00"
     );
-    assert_eq!(english.calendar().weekdays_full[0], "Monday");
-    assert_eq!(english.calendar().first_day_of_week, 6);
+    assert_eq!(english.calendar().weekdays_full()[0], "Monday");
+    assert_eq!(english.calendar().first_day_of_week(), 6);
     assert!(std::ptr::eq(LocaleData::for_locale("unknown"), english));
     if !cfg!(feature = "locale-fr-fr") {
         assert!(std::ptr::eq(LocaleData::for_locale("fr-FR"), english));
@@ -71,18 +71,18 @@ fn compact_patterns_preserve_digits_plural_and_locale_scaling() {
             Some("0\u{a0}Mio'.'")
         );
         assert_eq!(german.currency_pattern, "#,##0.00\u{a0}¤");
-        assert_eq!(german.numbers.decimal, ",");
+        assert_eq!(german.numbers.decimal(), ",");
     }
     #[cfg(feature = "locale-fr-fr")]
     {
         let french = LocaleData::for_locale("fr");
-        assert_eq!(french.numbers.group, "\u{202f}");
+        assert_eq!(french.numbers.group(), "\u{202f}");
         assert_eq!(french.currency_symbol("USD"), Some("$US"));
     }
     #[cfg(feature = "locale-es-es")]
     {
         let spanish = LocaleData::for_locale("es-ES");
-        assert_eq!(spanish.numbers.minimum_grouping_digits, 2);
+        assert_eq!(spanish.numbers.minimum_grouping_digits(), 2);
         assert_eq!(
             spanish.compact_pattern(1_000_000_000, PluralCategory::OTHER),
             Some("0000\u{a0}M")
@@ -93,9 +93,9 @@ fn compact_patterns_preserve_digits_plural_and_locale_scaling() {
 #[test]
 fn list_patterns_and_relative_times_cover_native_grammar() {
     let english = LocaleData::for_locale("en-US");
-    assert_eq!(english.and_list.pair, "{0} and {1}");
-    assert_eq!(english.and_list.end, "{0}, and {1}");
-    assert_eq!(english.or_list.end, "{0}, or {1}");
+    assert_eq!(english.and_list.pair(), "{0} and {1}");
+    assert_eq!(english.and_list.end(), "{0}, and {1}");
+    assert_eq!(english.or_list.end(), "{0}, or {1}");
     let day = english.relative_time(RelativeTimeUnit::Day);
     assert_eq!(day.named(-1), Some("yesterday"));
     assert_eq!(day.named(2), None);
@@ -104,12 +104,12 @@ fn list_patterns_and_relative_times_cover_native_grammar() {
     #[cfg(feature = "locale-ar-eg")]
     {
         let arabic = LocaleData::for_locale("ar-EG");
-        assert_eq!(arabic.numbers.decimal, "٫");
-        assert_eq!(arabic.numbers.group, "٬");
-        assert_eq!(arabic.numbers.digits, "٠١٢٣٤٥٦٧٨٩");
+        assert_eq!(arabic.numbers.decimal(), "٫");
+        assert_eq!(arabic.numbers.group(), "٬");
+        assert_eq!(arabic.numbers.digits(), "٠١٢٣٤٥٦٧٨٩");
         assert_eq!(arabic.currency_symbol("EGP"), Some("ج.م.\u{200f}"));
-        assert_eq!(arabic.and_list.pair, "{0} و{1}");
-        assert_eq!(arabic.calendar().first_day_of_week, 5);
+        assert_eq!(arabic.and_list.pair(), "{0} و{1}");
+        assert_eq!(arabic.calendar().first_day_of_week(), 5);
         assert_eq!(
             arabic.compact_pattern(1_000, PluralCategory::FEW),
             Some("0\u{a0}آلاف")

@@ -189,14 +189,7 @@ fn pixel_crisp_exact_2d_cpu_and_perspective_boundary_aa() {
     let mut bytes = vec![0; screen.len() * 4];
     cpu.render(
         &list,
-        CpuTarget {
-            pixels: &mut bytes,
-            width: 448,
-            height: 160,
-            stride: 448 * 4,
-            format: CpuPixelFormat::Rgba8Srgb,
-            scale_factor: 1.,
-        },
+        CpuTarget::new(&mut bytes, 448, 160, 448 * 4, CpuPixelFormat::Rgba8Srgb, 1.),
         DamageRegion::FULL,
         &font_resolver(|_| Some(face())),
     )
@@ -1459,14 +1452,7 @@ fn command_modes_override_defaults_and_yield_to_explicit_run_paint() {
         let mut bytes = vec![0; 448 * 160 * 4];
         cpu.render(
             list,
-            CpuTarget {
-                pixels: &mut bytes,
-                width: 448,
-                height: 160,
-                stride: 448 * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: 1.,
-            },
+            CpuTarget::new(&mut bytes, 448, 160, 448 * 4, CpuPixelFormat::Rgba8Srgb, 1.),
             DamageRegion::FULL,
             &TestFont,
         )

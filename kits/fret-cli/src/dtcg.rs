@@ -171,32 +171,110 @@ pub fn export_modules(
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct ColorLayer {
+    theme: String,
+    high_contrast: bool,
+    namespace: String,
+    slots: BTreeMap<String, ColorSlot>,
+}
+
+impl ColorLayer {
+    /// Groups resolved color slots in one theme and namespace.
+    pub const fn new(
+        theme: String,
+        high_contrast: bool,
+        namespace: String,
+        slots: BTreeMap<String, ColorSlot>,
+    ) -> Self {
+        Self {
+            theme,
+            high_contrast,
+            namespace,
+            slots,
+        }
+    }
+
     /// Visible theme name, or `base` for unthemed declarations.
-    pub theme: String,
+    pub fn theme(&self) -> &str {
+        &self.theme
+    }
+
     /// Whether the theme follows the `high_contrast` naming convention.
-    pub high_contrast: bool,
+    pub const fn high_contrast(&self) -> bool {
+        self.high_contrast
+    }
+
     /// Schema scope with nested names separated by `::`.
-    pub namespace: String,
+    pub fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
     /// Effective source expressions indexed by color token path.
-    pub slots: BTreeMap<String, ColorSlot>,
+    pub const fn slots(&self) -> &BTreeMap<String, ColorSlot> {
+        &self.slots
+    }
 }
 
 /// Source span and resolved value of a color token after theme overrides.
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct ColorSlot {
+    uri: AssetUri,
+    start: u32,
+    end: u32,
+    line: usize,
+    column: usize,
+    color: Option<Color>,
+}
+
+impl ColorSlot {
+    /// Records a color expression, its source location and optional resolved value.
+    pub const fn new(
+        uri: AssetUri,
+        start: u32,
+        end: u32,
+        line: usize,
+        column: usize,
+        color: Option<Color>,
+    ) -> Self {
+        Self {
+            uri,
+            start,
+            end,
+            line,
+            column,
+            color,
+        }
+    }
+
     /// Module containing the effective color expression.
-    pub uri: AssetUri,
+    pub const fn uri(&self) -> &AssetUri {
+        &self.uri
+    }
+
     /// Inclusive UTF-8 byte offset of the expression.
-    pub start: u32,
+    pub const fn start(&self) -> u32 {
+        self.start
+    }
+
     /// Exclusive UTF-8 byte offset of the expression.
-    pub end: u32,
+    pub const fn end(&self) -> u32 {
+        self.end
+    }
+
     /// One-based source line where the expression begins.
-    pub line: usize,
+    pub const fn line(&self) -> usize {
+        self.line
+    }
+
     /// One-based column counted in Unicode scalar values.
-    pub column: usize,
+    pub const fn column(&self) -> usize {
+        self.column
+    }
+
     /// Evaluated color, or `None` when the expression cannot be resolved.
-    pub color: Option<Color>,
+    pub const fn color(&self) -> Option<Color> {
+        self.color
+    }
 }
 
 /// Collects base and themed colors with their effective source locations for inspection.

@@ -1091,14 +1091,14 @@ fn check_sharp_texture_edge_coverage(exact: bool) {
     let mut software = vec![[0_u8; 4]; gpu.len()];
     cpu.render(
         &list,
-        CpuTarget {
-            pixels: software.as_flattened_mut(),
-            width: SIDE,
-            height: SIDE,
-            stride: SIDE as usize * 4,
-            format: CpuPixelFormat::Rgba8Srgb,
-            scale_factor: 1.0,
-        },
+        CpuTarget::new(
+            software.as_flattened_mut(),
+            SIDE,
+            SIDE,
+            SIDE as usize * 4,
+            CpuPixelFormat::Rgba8Srgb,
+            1.0,
+        ),
         DamageRegion::FULL,
         &font_resolver(|_| None),
     )

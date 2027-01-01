@@ -100,7 +100,7 @@ fn canonical_token_chunks_compile_the_same_final_bundle() {
     sweep(
         &mut compiler,
         DOCUMENT,
-        tokens.tokens.iter().map(|token| token.range.end as usize),
+        tokens.tokens.iter().map(|token| token.range().end as usize),
     );
     let chunked = compiler.finish();
     let mut once = StreamingCompiler::new();
@@ -334,7 +334,7 @@ export { Toggle } from "./components/toggle.fret"
         sweep(
             &mut token_stream,
             source,
-            tokens.tokens.iter().map(|token| token.range.end as usize),
+            tokens.tokens.iter().map(|token| token.range().end as usize),
         );
         assert_eq!(package.read_bytes(ENTRY), original);
         let mut strict_package = package.clone();

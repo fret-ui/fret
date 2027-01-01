@@ -23,8 +23,23 @@ impl TextRange {
 /// Replacement of a byte range in a previous source revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextEdit {
+    pub(crate) range: TextRange,
+    pub(crate) replacement: String,
+}
+
+impl TextEdit {
+    /// Replaces the given byte range with UTF-8 text. An empty replacement deletes the range.
+    pub const fn new(range: TextRange, replacement: String) -> Self {
+        Self { range, replacement }
+    }
+
     /// Bytes to replace in the previous revision.
-    pub range: TextRange,
+    pub const fn range(&self) -> TextRange {
+        self.range
+    }
+
     /// UTF-8 text to insert, empty for deletion.
-    pub replacement: String,
+    pub fn replacement(&self) -> &str {
+        &self.replacement
+    }
 }

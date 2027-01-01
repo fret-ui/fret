@@ -12,9 +12,9 @@ use fret_tooling::project::EmbeddedPackages;
 use fret_ui_assets::BuiltinAssetProvider;
 
 let mut assets = BuiltinAssetProvider::new();
-let paths = assets.manifest().packages.iter()
-    .flat_map(|package| &package.assets)
-    .map(|asset| asset.uri.as_str());
+let paths = assets.manifest().packages().iter()
+    .flat_map(|package| package.assets())
+    .map(|asset| asset.uri());
 let packages = EmbeddedPackages::new(Path::new("registry"), &mut assets, paths)?;
 let uri = assets.package_roots().resolve("@fret_ui/app/src/gallery.fret")?;
 let gallery = packages.compile_entry(&uri, |_| None)?;

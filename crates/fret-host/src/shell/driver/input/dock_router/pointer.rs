@@ -164,7 +164,7 @@ impl HostSession {
                 || (config.drag_empty_top_chrome() || config.double_click_maximize())
                     && frame
                         .and_then(|f| f.surface.bars[0])
-                        .is_some_and(|pane| pane.clip.contains(point[0], point[1])))
+                        .is_some_and(|pane| pane.clip().contains(point[0], point[1])))
         });
         if resize.is_none() && gesture.is_none() {
             return Ok(Pass);
@@ -195,9 +195,9 @@ impl HostSession {
                     || frame.is_some_and(|f| {
                         f.surface.popup().is_some()
                             || f.surface.all_panes().any(|pane| {
-                                dock.is_primary_item(pane.item)
+                                dock.is_primary_item(pane.item())
                                     && self
-                                        .surface(dock.surface(pane.item))
+                                        .surface(dock.surface(pane.item()))
                                         .is_some_and(blocks_titlebar)
                             })
                     })
@@ -218,7 +218,7 @@ impl HostSession {
                 Some(fret_dockspace::SurfaceHit::Pane {
                     placement, local, ..
                 }) => Some((
-                    dock.surface(placement.item),
+                    dock.surface(placement.item()),
                     local,
                     Some((placement, frame.mapping)),
                 )),
@@ -358,7 +358,7 @@ impl HostSession {
         let Some(top) = frame.surface.bars[0] else {
             return Ok(pass);
         };
-        let surface = dock.surface(top.item);
+        let surface = dock.surface(top.item());
         let (phase, point) = match *event {
             InputEvent::PointerDown { button, point, .. } => (PointerPhase::Down(button), point),
             InputEvent::PointerUp { button, point, .. } => (PointerPhase::Up(button), point),
@@ -379,7 +379,7 @@ impl HostSession {
             .surfaces
             .get_mut(&surface)
             .ok_or(HostError::MissingSurface(surface))?;
-        if !top.clip.contains(point[0], point[1])
+        if !top.clip().contains(point[0], point[1])
             && ui.tree.pointer_capture(PointerId::Mouse).is_none()
         {
             return Ok(pass);
@@ -442,11 +442,7 @@ pub(super) fn dock_sample(
     button: PointerButton,
     now: std::time::Duration,
 ) -> DockPress {
-    let edge = DockPointerButton {
-        device: contact.0,
-        pointer: contact.1,
-        button,
-    };
+    let edge = DockPointerButton::new(contact.0, contact.1, button);
     if let Some(tree) = tree {
         DockPress::new(edge, tree.pointer_device_seat(contact.0), now)
             .with_slop(tree.gesture_slop(contact.1))

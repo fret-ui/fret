@@ -21,10 +21,25 @@ const TAB_SCROLL_STEP_PX: f64 = 120.0;
 /// The last known placement and local position for an exact pointer's captured pane.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaneCapture {
+    pub(crate) placement: PanePlacement,
+    pub(crate) local: [f32; 2],
+}
+
+impl PaneCapture {
+    /// Records a captured pane and the last pane-local pointer position.
+    pub const fn new(placement: PanePlacement, local: [f32; 2]) -> Self {
+        Self { placement, local }
+    }
+
     /// Last committed pane placement.
-    pub placement: PanePlacement,
+    pub const fn placement(&self) -> PanePlacement {
+        self.placement
+    }
+
     /// Pointer position relative to the pane origin.
-    pub local: [f32; 2],
+    pub const fn local(&self) -> [f32; 2] {
+        self.local
+    }
 }
 
 /// Arbitration decision for one pointer or scroll edge.
@@ -157,12 +172,35 @@ struct KeyboardResize {
 /// represents the default mouse and keeps single-pointer host routing unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DockPointerButton {
+    pub(crate) device: InputDeviceId,
+    pub(crate) pointer: PointerId,
+    pub(crate) button: PointerButton,
+}
+
+impl DockPointerButton {
+    /// Identifies a button on a specific device and pointer.
+    pub const fn new(device: InputDeviceId, pointer: PointerId, button: PointerButton) -> Self {
+        Self {
+            device,
+            pointer,
+            button,
+        }
+    }
+
     /// Originating input device.
-    pub device: InputDeviceId,
+    pub const fn device(&self) -> InputDeviceId {
+        self.device
+    }
+
     /// Pointer within that device.
-    pub pointer: PointerId,
+    pub const fn pointer(&self) -> PointerId {
+        self.pointer
+    }
+
     /// Button owning the gesture.
-    pub button: PointerButton,
+    pub const fn button(&self) -> PointerButton {
+        self.button
+    }
 }
 
 impl From<PointerButton> for DockPointerButton {

@@ -109,14 +109,14 @@ fn frame(
     renderer
         .render(
             list,
-            CpuTarget {
+            CpuTarget::new(
                 pixels,
-                width: WIDTH,
-                height: HEIGHT,
-                stride: WIDTH as usize * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: 1.0,
-            },
+                WIDTH,
+                HEIGHT,
+                WIDTH as usize * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                1.0,
+            ),
             damage,
             fonts,
         )
@@ -338,14 +338,14 @@ fn compare_effect_frames(scale: f32) {
             renderer
                 .render(
                     &list,
-                    CpuTarget {
+                    CpuTarget::new(
                         pixels,
                         width,
                         height,
-                        stride: width as usize * 4,
-                        format: CpuPixelFormat::Rgba8Srgb,
-                        scale_factor: scale,
-                    },
+                        width as usize * 4,
+                        CpuPixelFormat::Rgba8Srgb,
+                        scale,
+                    ),
                     damage,
                     &text,
                 )
