@@ -152,7 +152,10 @@ fn make_text_cache() -> TextLayoutCache {
 fn make_cjk_text_cache() -> (TextLayoutCache, Option<&'static str>) {
     let mut cache = make_text_cache();
     let static_candidates: &[(&'static str, &'static str)] = &[
-        ("Hiragino Sans GB", "/System/Library/Fonts/Hiragino Sans GB.ttc"),
+        (
+            "Hiragino Sans GB",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        ),
         ("STHeiti Medium", "/System/Library/Fonts/STHeiti Medium.ttc"),
         (
             "Noto Sans CJK",
@@ -310,7 +313,8 @@ fn sample_gpu(
         total_evictions = total_evictions.saturating_add(stats.glyph_evictions);
         total_dropped = total_dropped.saturating_add(stats.budget_dropped_glyphs);
         if frame < WARMUP_FRAMES {
-            warmup_rasterizations = warmup_rasterizations.saturating_add(stats.atlas_rasterizations);
+            warmup_rasterizations =
+                warmup_rasterizations.saturating_add(stats.atlas_rasterizations);
         } else {
             total_ms.push(elapsed_ms);
             prep_ms.push(prep_elapsed_ms);
