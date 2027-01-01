@@ -469,11 +469,12 @@ mod tests {
     fn alpha_spans_match_every_scalar_mask_value_and_reject_non_unit_mappings() {
         use crate::{
             geometry::{PixelRect, Space},
-            pixel::src_over,
-            span::{GlyphLut, glyph_row},
+            pixel::{pixel16, rgba8, src_over},
+            span::{GlyphLut, GlyphLut16, glyph_row, glyph_row_u16},
         };
         use fret_render::{Affine2d, SnapMode};
         let mut lut = GlyphLut::default();
+        let mut lut16 = GlyphLut16::default();
         let mut mask = PlacedMask {
             bounds: Rect::new(0.0, 0.0, 16.0, 16.0),
             hint_independent: false,
@@ -492,11 +493,28 @@ mod tests {
                     let rows = mask.alpha_rows(space, 1.0, pixels).unwrap();
                     for color in [Color::WHITE, Color::from_srgb8(83, 130, 197, 173)] {
                         let coverage = GlyphCoverage::new(color, gamma, transfer);
-                        let table = lut.get(color, rows.strength, (gamma, transfer), coverage);
+                        let table = lut.get(
+                            color,
+                            rows.strength,
+                            (gamma, transfer),
+                            coverage,
+                            std::convert::identity,
+                        );
+                        let table16 =
+                            lut16.get(color, rows.strength, (gamma, transfer), coverage, pixel16);
                         for (y, row) in rows.data.chunks(rows.stride).enumerate() {
                             let mut actual = [dst; 16];
                             glyph_row(&mut actual, row, table);
+                            let mut fixed = [pixel16(dst); 16];
+                            glyph_row_u16(&mut fixed, row, table16);
                             for (x, &value) in actual.iter().enumerate() {
+                                let encoded = rgba8(fixed[x].map(|v| f32::from(v) / 65535.0));
+                                assert!(
+                                    encoded
+                                        .into_iter()
+                                        .zip(rgba8(value))
+                                        .all(|(a, b)| a.abs_diff(b) <= 1)
+                                );
                                 let point = [x as f32 + 0.5, y as f32 + 0.5];
                                 assert_eq!(
                                     value,

@@ -96,7 +96,8 @@ pub(super) fn superellipse_edge(q: [f32; 2], r: [f32; 2], exponent: f32) -> (f32
     )
 }
 
-fn round_edge(
+#[inline]
+pub(super) fn round_edge(
     [x, y]: [f32; 2],
     [hw, hh]: [f32; 2],
     radii: [f32; 4],

@@ -41,7 +41,7 @@ fn render_text(
         .render(
             list,
             CpuTarget {
-                pixels,
+                pixels: crate::Pixels::Bytes(pixels),
                 width: WIDTH as u32,
                 height: HEIGHT as u32,
                 stride: WIDTH * 4,

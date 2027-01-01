@@ -1,3 +1,5 @@
+mod bins;
+mod sdr;
 use fret_render::{
     Affine2d, BgImagePaint, BlendMode, Color, Corners, DrawCmd, DrawList, FontResolver,
     GlyphRunSource, GpuBgImagePayload, LayerEffect, MaterialId, Rect, TextureFit, TextureId,
@@ -15,6 +17,7 @@ use crate::{BackdropPolicy, CpuFrameStats, CpuMaterialHook, CpuRenderError, CpuT
 pub(crate) struct Setup<'a> {
     pub list: &'a DrawList,
     pub world: bool,
+    pub clear: Color,
     pub fonts: &'a dyn FontResolver,
     pub textures: &'a FxHashMap<TextureId, CpuTexture>,
     pub material: Option<&'a dyn CpuMaterialHook>,
@@ -27,6 +30,10 @@ pub(crate) struct Setup<'a> {
 #[derive(Debug, Default)]
 pub(crate) struct Scene {
     pub ops: Vec<Op>,
+    pub bins: bins::Bins,
+    pub sdr: bool,
+    overdraw: sdr::Overdraw,
+    pub independent_blurs: bool,
     pub masks: Vec<(PlacedMask, Color)>,
     pub layers: Vec<Layer>,
     pub quads: Vec<Quad>,
@@ -59,7 +66,7 @@ pub(crate) enum Op {
     End(usize),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Draw {
     pub command: usize,
     pub space: Space,
@@ -184,6 +191,8 @@ impl Scene {
         replay: &mut [PixelRect],
         (glyphs, private_glyphs): (&mut CpuGlyphCache, &mut Option<Box<CpuGlyphCache>>),
     ) -> Result<CpuFrameStats, CpuRenderError> {
+        self.sdr = sdr::base(setup);
+        self.overdraw = sdr::Overdraw::default();
         self.ops.clear();
         self.backdrops.clear();
         self.spatial.clear();
@@ -240,6 +249,7 @@ impl Scene {
         let mut measure_ink = false;
         for (index, command) in setup.list.commands().iter().enumerate() {
             validate_paint(setup.list, command)?;
+            self.sdr = self.sdr && sdr::eligible(setup, command);
             let space = self.transforms.last().copied().flatten();
             let parent = self.layer_stack.last().copied();
             let clip_floor = parent.map_or(0, |id| self.layers[id].clip_floor);
@@ -486,7 +496,64 @@ impl Scene {
             self.ops = ops;
             result?;
         }
+        // Straight-alpha output can amplify a half-UNORM error arbitrarily
+        // near zero. Only enter fixed point when every pixel stays opaque.
+        self.sdr &= setup.clear.a == 1.0 || self.opaque_first_command(setup.extent);
+        self.independent_blurs = self.backdrops.len() <= 32
+            && self
+                .backdrops
+                .iter()
+                .enumerate()
+                .all(|(i, &(output, radius))| {
+                    let sample = output.expand(radius, setup.extent);
+                    self.backdrops[..i]
+                        .iter()
+                        .all(|&(prior, _)| sample.intersection(prior).is_empty())
+                });
+        if self.sdr && self.has_backdrops() {
+            self.sdr = sdr::saturation_safe(setup, self.independent_blurs);
+        }
+        self.bins.build(setup.extent, &self.ops, &self.layers)?;
         Ok(stats)
+    }
+
+    fn opaque_first_command(&self, extent: PixelRect) -> bool {
+        let Some(Op::Draw(Draw {
+            command: 0,
+            paint: Paint::Quad(id),
+            ..
+        })) = self.ops.first()
+        else {
+            return false;
+        };
+        matches!(self.quad_spans(*id), Some(Spans::SolidAxisRect { rect, fill })
+            if rect == extent && fill.color[3] == 1.0)
+    }
+
+    pub fn strip_rows(&self) -> usize {
+        self.bins.rows
+    }
+    pub fn spatial(&self) -> bool {
+        !self.spatial.is_empty()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn full_spatial_crop(&self, rect: PixelRect) -> bool {
+        self.spatial
+            .iter()
+            .any(|s| s.output.intersection(rect) == rect && s.source.intersection(rect) == rect)
+    }
+    pub fn has_backdrops(&self) -> bool {
+        !self.backdrops.is_empty()
+    }
+    pub fn draws(&self, bounds: PixelRect) -> impl Iterator<Item = &Draw> + Clone {
+        let ids = self.bins.get(bounds);
+        (0..ids.map_or(self.ops.len(), <[u32]>::len)).filter_map(move |i| {
+            let id = ids.map_or(i, |ids| ids[i] as usize);
+            let Op::Draw(draw) = &self.ops[id] else {
+                unreachable!()
+            };
+            (!draw.bounds.intersection(bounds).is_empty()).then_some(draw)
+        })
     }
 
     fn measure_spatial_ink(
@@ -1041,6 +1108,11 @@ impl Scene {
         };
         if bounds.is_empty() {
             return Ok(false);
+        }
+        // Count geometric paint before damage culling. Glyph mask selection
+        // is damage-dependent, so never use its clipped bounds here.
+        if self.sdr && !matches!(command, DrawCmd::GlyphRun { .. }) {
+            self.sdr = self.overdraw.include(bounds, setup.extent);
         }
         if blur != 0 {
             self.backdrops.push((bounds, blur));

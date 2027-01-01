@@ -105,7 +105,17 @@ impl Worker {
                     let src = rect.index(area.x0, y) * 4;
                     let dst = y as usize * band.stride + area.x0 as usize * 4;
                     let len = area.width() * 4;
-                    band.pixels[dst..dst + len].copy_from_slice(&slot.pixels[src..src + len]);
+                    let source = &slot.pixels[src..src + len];
+                    match &mut band.pixels {
+                        crate::Pixels::Bytes(p) => p[dst..dst + len].copy_from_slice(source),
+                        crate::Pixels::Words(p) => {
+                            for (word, &bytes) in
+                                p[dst / 4..].iter_mut().zip(source.as_chunks::<4>().0)
+                            {
+                                *word = u32::from_ne_bytes(bytes);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -135,7 +145,7 @@ impl Job {
         self.frame.render_band(
             scratch,
             Band {
-                pixels,
+                pixels: crate::Pixels::Bytes(pixels),
                 x0: self.rect.x0 as usize,
                 y0: self.rect.y0 as usize,
                 y1: self.rect.y1 as usize,
@@ -167,6 +177,9 @@ impl BandPool {
             .iter()
             .copied()
             .fold(PixelRect::default(), PixelRect::union);
+        if frame.scene.full_spatial_crop(region) {
+            return frame.render_band(scratch, band);
+        }
         let count = count
             .min(
                 *self
@@ -217,7 +230,10 @@ impl BandPool {
             frame.render_band(
                 scratch,
                 Band {
-                    pixels: band.pixels,
+                    pixels: match &mut band.pixels {
+                        crate::Pixels::Bytes(p) => crate::Pixels::Bytes(p),
+                        crate::Pixels::Words(p) => crate::Pixels::Words(p),
+                    },
                     y0: 0,
                     y1: bands[0].y1 as usize,
                     ..band

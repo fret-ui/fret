@@ -490,7 +490,7 @@ pub(crate) enum Spans {
         core: PixelRect,
         body: PixelRect,
         fill: Solid,
-        uniform: bool,
+        flat: [i64; 2],
     },
 }
 
@@ -519,7 +519,9 @@ impl Quad {
             );
             return (!rect.is_empty()).then_some(Spans::SolidAxisRect { rect, fill });
         };
-        if style.shadow_count != 0
+        let shadows = &style.shadows[..style.shadow_count];
+        if (!shadows.is_empty()
+            && (fill.color[3] != 1.0 || style.padding_fill || shadows.iter().any(|s| s.inset())))
             || style.ring.is_some()
             || style.gradient.is_some()
             || style.border_gradient.is_some()
@@ -569,7 +571,9 @@ impl Quad {
                 let outer_limit = outer.half[local] - margin(outer_radius);
                 let inner_limit = inner.half[local] - margin(inner_radius);
                 if outer_limit < 0.0 || inner_limit < 0.0 {
-                    return PixelRect::default();
+                    // Short cards may still have long horizontal fill spans.
+                    *hi = *lo;
+                    continue;
                 }
                 let outside = |p: i64, sign: f32| {
                     let mut point = [0.0; 2];
@@ -584,16 +588,106 @@ impl Quad {
             rect
         };
         let core = inset(true);
-        (!core.is_empty()).then(|| {
-            let uniform =
-                outer_uniform && inner_uniform && matches!(style.border, BorderPaint::Uniform(_));
-            Spans::RoundedSolidCard {
-                core,
-                body: inset(false),
-                fill,
-                uniform,
-            }
+        if core.x0 >= core.x1 {
+            return None;
+        }
+        let mut flat = [core.x0, core.x1];
+        if !outer_uniform || !inner_uniform || !matches!(style.border, BorderPaint::Uniform(_)) {
+            flat[1] = flat[0];
+        } else if !shadows.is_empty() {
+            let axis = usize::from(b != 0.0);
+            let limit = shadow::plateau(shadows, outer, axis);
+            let sign = self.footprint[0][axis].signum();
+            let origin = [self.rect.x, self.rect.y][axis];
+            let position = |x| {
+                let point = space.inverse.point([(x as f32 + 0.5) / scale_factor, 0.0]);
+                (point[axis] - origin - outer.half[axis]) * sign
+            };
+            flat[0] = partition(core.x0, core.x1, |x| position(x) <= -limit);
+            flat[1] = partition(flat[0], core.x1, |x| position(x) < limit);
+        }
+        Some(Spans::RoundedSolidCard {
+            core,
+            body: inset(false),
+            fill,
+            flat,
         })
+    }
+}
+
+/// Specialized edge shader for unclipped, axis-aligned circular cards.
+/// Construct once per draw, after the span classifier has ruled out effects.
+pub(crate) struct CardEdge<'a> {
+    quad: &'a Quad,
+    outer: ([f32; 2], [f32; 4]),
+    inner: Option<([f32; 2], [f32; 4])>,
+    border: Pixel,
+    fill_solid: Solid,
+    border_solid: Solid,
+}
+
+impl Quad {
+    pub(crate) fn card_edge<'a>(
+        &'a self,
+        style: Option<&QuadStyle>,
+        root: bool,
+    ) -> Option<CardEdge<'a>> {
+        let style = style?;
+        if self.spans.is_none()
+            || style.shadow_count != 0
+            || style.padding_fill
+            || style.outer.exponent != 2.0
+        {
+            return None;
+        }
+        let Radii::Circular(radii) = style.outer.radii else {
+            return None;
+        };
+        let BorderPaint::Uniform(border) = style.border else {
+            return None;
+        };
+        let inner = match style.padding {
+            PaddingBox::Borderless => None,
+            PaddingBox::Inset { shape, shift } if shift == [0.0; 2] => {
+                let Radii::Circular(radii) = shape.radii else {
+                    return None;
+                };
+                Some((shape.half, radii))
+            }
+            _ => return None,
+        };
+        let border = src_over(border, self.fill);
+        Some(CardEdge {
+            quad: self,
+            outer: (style.outer.half, radii),
+            inner,
+            border,
+            fill_solid: Solid::new(scale(self.fill, self.opacity), root),
+            border_solid: Solid::new(scale(border, self.opacity), root),
+        })
+    }
+}
+impl CardEdge<'_> {
+    #[inline]
+    pub(crate) fn paint(&self, point: [f32; 2]) -> (Pixel, bool) {
+        let q = self.quad;
+        let p = centered(point, q.rect, self.outer.0);
+        let coverage =
+            |(half, radii)| sdf::round_edge(p, half, radii, 2.0, q.footprint).coverage(0.0);
+        let outer = coverage(self.outer);
+        if outer <= 0.0 {
+            return (CLEAR, false);
+        }
+        let inner = self.inner.map_or(outer, |shape| coverage(shape).min(outer));
+        if inner == 1.0 {
+            return (self.fill_solid.color, self.fill_solid.amp != [0.0; 3]);
+        }
+        let band = outer - inner;
+        if band == 1.0 && inner == 0.0 {
+            return (self.border_solid.color, self.border_solid.amp != [0.0; 3]);
+        }
+        let color = std::array::from_fn(|i| q.fill[i] * inner + self.border[i] * band);
+        (scale(color, q.opacity), true)
     }
 }
 
