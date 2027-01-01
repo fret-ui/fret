@@ -73,10 +73,7 @@ pub(super) fn mount_grid(source: &'static str, key: &str) -> (FretTester, NodeId
 }
 
 fn item(key: u64, label: &str) -> GridItem {
-    GridItem {
-        key: key.into(),
-        value: label.into(),
-    }
+    GridItem::new(key.into(), label.into())
 }
 
 pub(super) fn sync_grid(ui: &mut FretTester, grid: &mut Grid, viewport: NodeId) {
@@ -93,7 +90,7 @@ pub(super) fn sync_grid(ui: &mut FretTester, grid: &mut Grid, viewport: NodeId) 
     })
     .unwrap();
     for (key, node) in bindings {
-        let label = grid.item(&key).unwrap().value.as_str().unwrap();
+        let label = grid.item(&key).unwrap().value().as_str().unwrap();
         ui.tree.node_mut(node).unwrap().set_text(label).unwrap();
     }
     ui.pump(Duration::ZERO).unwrap();
@@ -131,10 +128,10 @@ fn responsive_grid_skins_keep_listbox_options_after_selection() {
     for (source, key) in GRID_SKINS {
         let (mut ui, viewport, mut grids) = mount_grid(source, key);
         let grid = grids.get_mut(viewport).unwrap();
-        grid.set_sections(vec![GridSection {
-            category: None,
-            items: vec![item(1, "atlas"), item(2, "river")],
-        }])
+        grid.set_sections(vec![GridSection::new(vec![
+            item(1, "atlas"),
+            item(2, "river"),
+        ])])
         .unwrap();
         sync_grid(&mut ui, grid, viewport);
         let mut consumer = Consumer::new(&ui);
@@ -214,15 +211,11 @@ export component Main() {
     let grid = grids.get_mut(normal).unwrap();
     grid.set_viewport([f64::from(bounds.width), f64::from(bounds.height)])
         .unwrap();
-    grid.set_sections(vec![GridSection {
-        category: None,
-        items: [RowKey::Uint(7), RowKey::Uint(SECOND_KEY)]
-            .map(|key| GridItem {
-                value: key.to_value(),
-                key,
-            })
+    grid.set_sections(vec![GridSection::new(
+        [RowKey::Uint(7), RowKey::Uint(SECOND_KEY)]
+            .map(|key| GridItem::new(key.clone(), key.to_value()))
             .into(),
-    }])
+    )])
     .unwrap();
     grid.sync_nodes(&mut ui.tree, normal, &[], |_, _| {})
         .unwrap();
@@ -472,12 +465,11 @@ fn mounted_grid_pages_to_a_fresh_occupant_with_a_stable_accessibility_owner() {
     let (mut ui, viewport, mut grids) = mount_grid(source, key);
     let grid = grids.get_mut(viewport).unwrap();
     grid.set_viewport([42.0, 72.0]).unwrap();
-    grid.set_sections(vec![GridSection {
-        items: (0..BANDS)
+    grid.set_sections(vec![GridSection::new(
+        (0..BANDS)
             .map(|index| item(index as u64 + 1, &band_key(index)))
             .collect(),
-        ..Default::default()
-    }])
+    )])
     .unwrap();
     sync_grid(&mut ui, grid, viewport);
     let surface = ui.root();

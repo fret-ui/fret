@@ -9,31 +9,109 @@ pub use intl_pluralrules::PluralCategory;
 /// Symbols and grouping rules for the locale's default numbering system.
 #[derive(Debug)]
 pub struct NumberSymbols {
+    decimal: &'static str,
+    group: &'static str,
+    plus: &'static str,
+    minus: &'static str,
+    digits: &'static str,
+    minimum_grouping_digits: u8,
+}
+
+impl NumberSymbols {
+    /// Defines the symbols, digits and grouping threshold for a locale.
+    pub const fn new(
+        decimal: &'static str,
+        group: &'static str,
+        plus: &'static str,
+        minus: &'static str,
+        digits: &'static str,
+        minimum_grouping_digits: u8,
+    ) -> Self {
+        Self {
+            decimal,
+            group,
+            plus,
+            minus,
+            digits,
+            minimum_grouping_digits,
+        }
+    }
+
     /// Separator between the integer and fractional parts.
-    pub decimal: &'static str,
+    pub const fn decimal(&self) -> &'static str {
+        self.decimal
+    }
+
     /// Separator between groups of integer digits.
-    pub group: &'static str,
+    pub const fn group(&self) -> &'static str {
+        self.group
+    }
+
     /// Positive sign, including any directional marks.
-    pub plus: &'static str,
+    pub const fn plus(&self) -> &'static str {
+        self.plus
+    }
+
     /// Negative sign, including any directional marks.
-    pub minus: &'static str,
+    pub const fn minus(&self) -> &'static str {
+        self.minus
+    }
+
     /// The digits zero through nine in the locale's default numbering system.
-    pub digits: &'static str,
+    pub const fn digits(&self) -> &'static str {
+        self.digits
+    }
+
     /// Minimum digits before the first separator needed to enable grouping.
-    pub minimum_grouping_digits: u8,
+    pub const fn minimum_grouping_digits(&self) -> u8 {
+        self.minimum_grouping_digits
+    }
 }
 
 /// CLDR two-element and multi-element list patterns with `{0}` and `{1}` placeholders.
 #[derive(Debug)]
 pub struct ListPatterns {
+    pair: &'static str,
+    start: &'static str,
+    middle: &'static str,
+    end: &'static str,
+}
+
+impl ListPatterns {
+    /// Sets the pair, opening, intermediate and final list patterns.
+    pub const fn new(
+        pair: &'static str,
+        start: &'static str,
+        middle: &'static str,
+        end: &'static str,
+    ) -> Self {
+        Self {
+            pair,
+            start,
+            middle,
+            end,
+        }
+    }
+
     /// Joins exactly two items.
-    pub pair: &'static str,
+    pub const fn pair(&self) -> &'static str {
+        self.pair
+    }
+
     /// Joins the first two items of a longer list.
-    pub start: &'static str,
+    pub const fn start(&self) -> &'static str {
+        self.start
+    }
+
     /// Appends an intermediate item to the list built so far.
-    pub middle: &'static str,
+    pub const fn middle(&self) -> &'static str {
+        self.middle
+    }
+
     /// Appends the final item of a longer list.
-    pub end: &'static str,
+    pub const fn end(&self) -> &'static str {
+        self.end
+    }
 }
 
 /// CLDR patterns with `other` as the default for missing plural categories.

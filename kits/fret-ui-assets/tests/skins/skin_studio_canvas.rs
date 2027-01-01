@@ -222,24 +222,24 @@ export component Fixture() {
     ui.pump(Duration::ZERO).unwrap();
     assert_text(&ui, "Frame 36");
     assert_text(&ui, "Loop on");
-    assert!(timeline.cancel(scrub.id).is_some());
+    assert!(timeline.cancel(scrub.id()).is_some());
     let original_loop = timeline.snapshot().loop_region().unwrap();
     let end = timeline.time_axis().time_to_screen(original_loop.end);
     let drag = timeline
         .begin_loop_drag(fret_timeline::TimeRangePart::End, end)
         .unwrap();
-    assert!(timeline.drag_transport(drag.id, end + 50.0).is_some());
+    assert!(timeline.drag_transport(drag.id(), end + 50.0).is_some());
     assert_eq!(
         timeline.begin_scrub(end),
         Err(fret_timeline::TimelineError::Busy)
     );
     assert_ne!(
-        timeline.loop_region_view(pane).unwrap().region,
+        timeline.loop_region_view(pane).unwrap().region(),
         original_loop
     );
-    assert!(timeline.cancel(drag.id).is_some());
+    assert!(timeline.cancel(drag.id()).is_some());
     assert_eq!(
-        timeline.loop_region_view(pane).unwrap().region,
+        timeline.loop_region_view(pane).unwrap().region(),
         original_loop
     );
     assert_eq!(timeline.playhead(), 0.0);

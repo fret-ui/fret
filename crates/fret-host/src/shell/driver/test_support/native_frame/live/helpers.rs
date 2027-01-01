@@ -140,7 +140,7 @@ impl<A: HostApp> Driver<A> {
                 display
                     .panes()
                     .iter()
-                    .map(|pane| dock.surface(pane.item))
+                    .map(|pane| dock.surface(pane.item()))
                     .collect(),
             );
             Ok(None)

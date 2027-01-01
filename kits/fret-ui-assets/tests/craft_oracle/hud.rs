@@ -1121,11 +1121,7 @@ export component Scene() {
         &mut ui.tree,
         &stack,
         chat_root,
-        ChatTiming {
-            hold_seconds: 1.,
-            fade_in_seconds: 0.,
-            fade_out_seconds: 0.,
-        },
+        ChatTiming::new(1., 0., 0.),
     )
     .unwrap();
     assert!(chat.set_open(&mut ui.tree, &mut stack, true).unwrap());
@@ -1458,15 +1454,15 @@ export component Scene() {
         .with_mount(|tree, store, _, mounted| GameHudMount::attach(tree, store, mounted, pool))
         .unwrap()
         .unwrap();
-    let sample = WorldMarkerProjection {
-        id: 1,
-        placement: WorldMarkerPlacement::Offscreen(OffscreenIndicator {
-            position: [18., 128.],
-            angle_rad: std::f32::consts::PI,
-            behind_camera: false,
-        }),
-        occluded: true,
-    };
+    let sample = WorldMarkerProjection::new(
+        1,
+        WorldMarkerPlacement::Offscreen(OffscreenIndicator::new(
+            [18., 128.],
+            std::f32::consts::PI,
+            false,
+        )),
+        true,
+    );
     assert!(mount.project_world_markers(&mut ui.tree, &[Some(sample)]));
     ui.pump(Duration::ZERO).unwrap();
     let rect = ui.tree.paint_bounds(pin).unwrap();

@@ -2123,6 +2123,12 @@ impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } 
             ("#[cfg(test)] mod helpers { pub struct Test(pub u8); }", []),
             ("#[non_exhaustive] pub struct FooSnapshot(pub u8); "
              "#[non_exhaustive] pub struct FooDescriptor(pub u8);", ["FooSnapshot", "FooDescriptor"]),
+            ("#[non_exhaustive] pub struct Stroke { pub w: f32 } "
+             "#[non_exhaustive] pub struct ChatTiming { pub hold: f32 } "
+             "#[non_exhaustive] pub struct UiParticlesParams { pub time: f32 } "
+             "#[non_exhaustive] pub struct GridSection { pub n: u8 } "
+             "#[non_exhaustive] pub struct TimelineStyle { pub w: f32 }",
+             ["Stroke", "ChatTiming", "UiParticlesParams", "GridSection", "TimelineStyle"]),
             ("record! { pub struct Generated { item: Vec<u8> } pub struct Private { x: u8; y: u8 } }",
              ["Generated"]),
             ("fields_with_defaults! { Position { x: f32 = 0.0, } }", ["Position"]),

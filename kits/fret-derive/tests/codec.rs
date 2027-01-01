@@ -50,7 +50,7 @@ export component App() { row }
     let generated = fret_bindgen::generate(app.documents(), &options).unwrap();
     let expected = hash("rows");
     let check = generated
-        .code
+        .code()
         .lines()
         .find(|line| line.contains("UiCodecLayout"))
         .unwrap();

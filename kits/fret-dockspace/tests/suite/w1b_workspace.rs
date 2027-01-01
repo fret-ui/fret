@@ -83,13 +83,13 @@ fn tab_spring_load_switches_unselected_tab_after_dwell_and_fires_once() {
     let outliner_tab = surface
         .tabs()
         .iter()
-        .find(|tab| tab.item == Some(OUTLINER))
+        .find(|tab| tab.item() == Some(OUTLINER))
         .copied()
         .expect("outliner tab header solved");
-    assert!(!outliner_tab.selected);
+    assert!(!outliner_tab.selected());
     let center = [
-        outliner_tab.bounds.x + outliner_tab.bounds.width * 0.5,
-        outliner_tab.bounds.y + outliner_tab.bounds.height * 0.5,
+        outliner_tab.bounds().x + outliner_tab.bounds().width * 0.5,
+        outliner_tab.bounds().y + outliner_tab.bounds().height * 0.5,
     ];
 
     let mut spring = TabSpringLoad::new(Duration::from_millis(400));
@@ -116,7 +116,7 @@ fn tab_spring_load_switches_unselected_tab_after_dwell_and_fires_once() {
         updated
             .tabs()
             .iter()
-            .any(|tab| tab.item == Some(OUTLINER) && tab.selected)
+            .any(|tab| tab.item() == Some(OUTLINER) && tab.selected())
     );
     assert!(updated.placement(OUTLINER).is_some());
 }
@@ -143,8 +143,8 @@ fn workspace_manager_uses_native_zoom_and_switches_named_presets() {
     assert!(WorkspaceManager::is_maximized(&dock, SURFACE, VIEWPORT));
     let zoomed = solve(&dock, &mut chrome);
     let viewport_zoomed = zoomed.placement(VIEWPORT).expect("maximized viewport");
-    assert!(viewport_zoomed.layout_bounds.width > viewport_before.layout_bounds.width);
-    assert!(viewport_zoomed.layout_bounds.height > viewport_before.layout_bounds.height);
+    assert!(viewport_zoomed.layout_bounds().width > viewport_before.layout_bounds().width);
+    assert!(viewport_zoomed.layout_bounds().height > viewport_before.layout_bounds().height);
     assert!(zoomed.placement(TIMELINE).is_none());
     assert!(zoomed.placement(INSPECTOR).is_none());
 
@@ -301,21 +301,21 @@ fn tab_at_and_spring_load_respect_contained_floating_occlusion() {
     let outliner_tab = base_surface
         .tabs()
         .iter()
-        .find(|tab| tab.item == Some(OUTLINER))
+        .find(|tab| tab.item() == Some(OUTLINER))
         .copied()
         .expect("outliner tab header solved");
     let viewport_tab = base_surface
         .tabs()
         .iter()
-        .find(|tab| tab.item == Some(VIEWPORT))
+        .find(|tab| tab.item() == Some(VIEWPORT))
         .copied()
         .expect("viewport tab header solved");
 
     // Place a contained floating window directly over the OUTLINER tab header, leaving VIEWPORT exposed.
     let cover = LogicalRect::new(
-        f64::from(outliner_tab.bounds.x - 4.0).max(0.0),
+        f64::from(outliner_tab.bounds().x - 4.0).max(0.0),
         0.0,
-        f64::from(outliner_tab.bounds.width + 8.0),
+        f64::from(outliner_tab.bounds().width + 8.0),
         160.0,
     )
     .unwrap();
@@ -336,12 +336,12 @@ fn tab_at_and_spring_load_respect_contained_floating_occlusion() {
     let surface = solve(&occluded_dock, &mut chrome);
 
     let occluded_point = [
-        outliner_tab.bounds.x + outliner_tab.bounds.width * 0.5,
-        outliner_tab.bounds.y + outliner_tab.bounds.height * 0.5,
+        outliner_tab.bounds().x + outliner_tab.bounds().width * 0.5,
+        outliner_tab.bounds().y + outliner_tab.bounds().height * 0.5,
     ];
     let exposed_point = [
-        viewport_tab.bounds.x + viewport_tab.bounds.width * 0.5,
-        viewport_tab.bounds.y + viewport_tab.bounds.height * 0.5,
+        viewport_tab.bounds().x + viewport_tab.bounds().width * 0.5,
+        viewport_tab.bounds().y + viewport_tab.bounds().height * 0.5,
     ];
 
     assert_eq!(
@@ -360,7 +360,7 @@ fn tab_at_and_spring_load_respect_contained_floating_occlusion() {
         None
     );
     assert_eq!(
-        surface.tab_at(exposed_point).and_then(|tab| tab.item),
+        surface.tab_at(exposed_point).and_then(|tab| tab.item()),
         Some(VIEWPORT)
     );
     assert_eq!(
@@ -770,7 +770,7 @@ fn pins_partition_the_strip_survive_v4_and_block_only_interactive_close() {
     assert!(strip.tabs[0].trailing_slot_bounds().is_none());
     chrome.open_popup(group, strip.tabs[0].full_bounds);
     let popup = solve(&dock, &mut chrome);
-    let row = &popup.popup().unwrap().menu.rows[0];
+    let row = &popup.popup().unwrap().menu().rows[0];
     assert!(row.pinned && row.close_bounds().is_none());
     let bar = DockTabBarProjection::from_group(&dock, group, true, |member| {
         DockTabBarTab::new(member.item.unwrap().get().into(), "pane").with_dirty(true)

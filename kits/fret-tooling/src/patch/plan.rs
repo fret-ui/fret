@@ -662,7 +662,9 @@ pub(super) fn check_parse(parsed: Parse) -> Result<Parse> {
     if let Some(diagnostic) = parsed.diagnostics().first() {
         return Err(conflict(format!(
             "{:?} at byte {}: {}",
-            diagnostic.code, diagnostic.range.start, diagnostic.message
+            diagnostic.code(),
+            diagnostic.range().start,
+            diagnostic.message()
         )));
     }
     Ok(parsed)

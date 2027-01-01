@@ -183,7 +183,7 @@ fn verified_format(
     if unknown_revision {
         if original.diagnostics().iter().any(|diagnostic| {
             matches!(
-                diagnostic.code,
+                diagnostic.code(),
                 DiagnosticCode::ByteLimitExceeded
                     | DiagnosticCode::TokenLimitExceeded
                     | DiagnosticCode::ErrorLimitExceeded
@@ -204,13 +204,13 @@ fn verified_format(
                 .iter()
                 .find(|diagnostic| {
                     !matches!(
-                        diagnostic.code,
+                        diagnostic.code(),
                         DiagnosticCode::UnsupportedGrammarRevision
                             | DiagnosticCode::UnexpectedToken
                     )
                 })
                 .map_or(DiagnosticCode::UnexpectedToken, |diagnostic| {
-                    diagnostic.code
+                    diagnostic.code()
                 });
             return Err(FormatError::InvalidSyntax(diagnostic));
         }
@@ -222,7 +222,7 @@ fn verified_format(
     if let Some(diagnostic) = module_syntax_diagnostics(&original).into_iter().next() {
         return Err(match diagnostic {
             ModuleSyntaxDiagnostic::Parser(diagnostic) => {
-                FormatError::InvalidSyntax(diagnostic.code)
+                FormatError::InvalidSyntax(diagnostic.code())
             }
             ModuleSyntaxDiagnostic::Fill { error, .. } => FormatError::InvalidFill(error),
         });
@@ -236,7 +236,7 @@ fn verified_format(
     let candidate = parse(&printed.text);
     if candidate.diagnostics().iter().any(|d| {
         matches!(
-            d.code,
+            d.code(),
             DiagnosticCode::ByteLimitExceeded | DiagnosticCode::TokenLimitExceeded
         )
     }) {
@@ -294,14 +294,14 @@ fn syntax_events<'a>(
                 }
                 Some(GreenElement::Token(token)) => {
                     let start = offset;
-                    offset += token.width as usize;
-                    if token.kind.is_trivia() {
+                    offset += token.width() as usize;
+                    if token.kind().is_trivia() {
                         continue;
                     }
                     if commas.next_if_eq(&start).is_some() {
                         continue;
                     }
-                    return Some(Event::Token(token.kind, source.get(start..offset)?));
+                    return Some(Event::Token(token.kind(), source.get(start..offset)?));
                 }
                 None => {
                     stack.pop();

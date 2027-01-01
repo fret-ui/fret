@@ -49,7 +49,11 @@ pub fn record_document_cues(
     cues: &mut BTreeSet<AssetUri>,
 ) -> Result<(), Box<dyn Error>> {
     let syntax_error = |diagnostic: &fret_syntax::Diagnostic| {
-        format!("{} at byte {}", diagnostic.message, diagnostic.range.start)
+        format!(
+            "{} at byte {}",
+            diagnostic.message(),
+            diagnostic.range().start
+        )
     };
     let parsed = fret_syntax::parse_bytes(bytes).map_err(|error| syntax_error(&error))?;
     // Packaging extracts metadata from the recovered tree. Strict checks happen

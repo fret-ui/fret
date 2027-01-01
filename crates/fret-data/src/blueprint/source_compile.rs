@@ -532,15 +532,15 @@ pub(crate) fn source_metadata(
     })?;
     let parse = fret_syntax::parse_with_limits(source, limits);
     if let Some(first) = parse.diagnostics().first() {
-        let mut error = invalid(span(file_id, first.range), first.message.clone());
+        let mut error = invalid(span(file_id, first.range()), first.message());
         error.diagnostics = parse
             .diagnostics()
             .iter()
             .map(|diagnostic| {
                 Diagnostic::new(
                     Arc::clone(snapshot),
-                    span(file_id, diagnostic.range),
-                    diagnostic.message.clone(),
+                    span(file_id, diagnostic.range()),
+                    diagnostic.message().to_owned(),
                     None,
                 )
             })

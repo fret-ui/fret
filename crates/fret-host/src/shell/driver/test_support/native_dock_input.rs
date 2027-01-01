@@ -64,7 +64,7 @@ fn pane_point(host: &HostSession, surface: SurfaceId) -> [f32; 2] {
         .unwrap()
         .placement(surface)
         .unwrap()
-        .layout_bounds;
+        .layout_bounds();
     [bounds.x + 20.0, bounds.y + 20.0]
 }
 

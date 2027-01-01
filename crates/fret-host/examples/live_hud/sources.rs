@@ -33,7 +33,7 @@ struct SourceRevision {
 impl SourceRevision {
     fn new(uri: &AssetUri, rev: u64, bytes: AssetBytes) -> Result<Self> {
         let parsed = fret_syntax::parse_bytes(bytes.as_ref())
-            .map_err(|error| format!("{uri}: {}", error.message))?;
+            .map_err(|error| format!("{uri}: {}", error.message()))?;
         let module = ast::Module::cast(parsed.root()).ok_or("expected a Fret module")?;
         let mut imports = Vec::new();
         for item in module.items().filter(|item| {

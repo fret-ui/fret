@@ -389,12 +389,35 @@ impl PaperDollStage {
 /// absent destination is a removal. Keys identify turn instances, including repeat actors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionPreviewDelta {
+    key: RowKey,
+    from_index: Option<usize>,
+    to_index: Option<usize>,
+}
+
+impl ActionPreviewDelta {
+    /// Creates a change in the order of a turn.
+    pub const fn new(key: RowKey, from_index: Option<usize>, to_index: Option<usize>) -> Self {
+        Self {
+            key,
+            from_index,
+            to_index,
+        }
+    }
+
     /// Unique turn instance, including when an actor acts more than once.
-    pub key: RowKey,
+    pub const fn key(&self) -> &RowKey {
+        &self.key
+    }
+
     /// Zero-based accepted position, absent for an insertion.
-    pub from_index: Option<usize>,
+    pub const fn from_index(&self) -> Option<usize> {
+        self.from_index
+    }
+
     /// Zero-based proposed position, absent for a removal.
-    pub to_index: Option<usize>,
+    pub const fn to_index(&self) -> Option<usize> {
+        self.to_index
+    }
 }
 
 #[derive(Debug)]

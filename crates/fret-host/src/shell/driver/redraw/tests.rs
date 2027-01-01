@@ -104,14 +104,14 @@ fn dock_card_damage_matches_cold_capture_after_each_visual_change() {
         let stats = renderer
             .render(
                 &list,
-                CpuTarget {
-                    pixels: &mut pixels,
+                CpuTarget::new(
+                    &mut pixels,
                     width,
                     height,
-                    stride: width as usize * 4,
-                    format: Default::default(),
-                    scale_factor: 1.,
-                },
+                    width as usize * 4,
+                    Default::default(),
+                    1.,
+                ),
                 region,
                 &host.text,
             )

@@ -727,7 +727,7 @@ impl crate::session::driver::Driver<()> {
                 .unwrap()
                 .placement(surface)
                 .unwrap()
-                .layout_bounds;
+                .layout_bounds();
             [bounds.x, bounds.y]
         };
         let [[ox, oy], [rx, ry]] = [ORIGIN, RECEIVER].map(pane_origin);
@@ -909,8 +909,13 @@ impl crate::session::driver::Driver<()> {
                 self.tab_point = frame
                     .tabs()
                     .iter()
-                    .find(|tab| tab.item == Some(ItemId::try_new(ORIGIN.0).unwrap()))
-                    .map(|tab| [tab.bounds.x + 8.0, tab.bounds.y + tab.bounds.height * 0.5]);
+                    .find(|tab| tab.item() == Some(ItemId::try_new(ORIGIN.0).unwrap()))
+                    .map(|tab| {
+                        [
+                            tab.bounds().x + 8.0,
+                            tab.bounds().y + tab.bounds().height * 0.5,
+                        ]
+                    });
             }
 
             fn intercept_input(
@@ -978,7 +983,7 @@ impl crate::session::driver::Driver<()> {
             .unwrap()
             .placement(ORIGIN)
             .unwrap();
-        let body = [pane.layout_bounds.x + 24.0, pane.layout_bounds.y + 20.0];
+        let body = [pane.layout_bounds().x + 24.0, pane.layout_bounds().y + 20.0];
         driver.native_test_move(events, tab);
         driver.native_test_button(events, ElementState::Pressed);
         driver.native_test_move(events, body);

@@ -12,8 +12,8 @@ action cast(u64) = "hud.cast"
 export component Hud() { row { on press => emit cast(1u64); text(f"HP {hp}") } }
 "#)?;
 let generated = generate(&blueprint, &Options::default())?;
-assert!(generated.code.contains("pub const PLAYER_HP"));
-assert!(generated.code.contains("pub const HOST_SCHEMA_HASH"));
+assert!(generated.code().contains("pub const PLAYER_HP"));
+assert!(generated.code().contains("pub const HOST_SCHEMA_HASH"));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 

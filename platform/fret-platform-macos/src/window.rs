@@ -1,31 +1,54 @@
 //! Main-thread window visibility and drag targeting.
 use std::num::NonZeroIsize;
 
-use objc2::MainThreadMarker;
+use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{NSApplication, NSEvent, NSWindow};
 use raw_window_handle::{RawWindowHandle, WindowHandle};
+
+fn find_window(handle: WindowHandle<'_>) -> Option<Retained<NSWindow>> {
+    let (Some(main), RawWindowHandle::AppKit(handle)) = (MainThreadMarker::new(), handle.as_raw())
+    else {
+        return None;
+    };
+    let target = handle.ns_view.as_ptr().cast_const();
+    NSApplication::sharedApplication(main)
+        .windows()
+        .iter()
+        .find(|window| {
+            let Some(root) = window.contentView() else {
+                return false;
+            };
+            let mut views = vec![root];
+            while let Some(view) = views.pop() {
+                if std::ptr::from_ref(&*view).cast::<std::ffi::c_void>() == target {
+                    return true;
+                }
+                views.extend(view.subviews().iter());
+            }
+            false
+        })
+}
 
 /// Set the opacity of a window identified by its content view, from transparent
 /// (`0.0`) to opaque (`1.0`). Returns `false` if no matching window is accessible.
 pub fn set_window_alpha(handle: WindowHandle<'_>, alpha: f64) -> bool {
-    let (Some(main), RawWindowHandle::AppKit(handle)) = (MainThreadMarker::new(), handle.as_raw())
-    else {
-        return false;
-    };
-    let Some(window) = NSApplication::sharedApplication(main)
-        .windows()
-        .iter()
-        .find(|window| {
-            window.contentView().is_some_and(|view| {
-                std::ptr::from_ref(&*view).cast::<std::ffi::c_void>()
-                    == handle.ns_view.as_ptr().cast_const()
-            })
-        })
-    else {
+    let Some(window) = find_window(handle) else {
         return false;
     };
     window.setAlphaValue(alpha);
     true
+}
+
+/// Returns the hardware maximum refresh rate in hertz for the screen currently
+/// hosting `handle` (macOS 12.0+), or `None` off the main thread or when the
+/// window has no associated screen.
+///
+/// Reflects display capability (for example `120` on ProMotion panels), not
+/// instantaneous adaptive refresh cadence.
+pub fn screen_max_fps_for_window(handle: WindowHandle<'_>) -> Option<u32> {
+    let window = find_window(handle)?;
+    let screen = window.screen()?;
+    crate::screen::screen_max_fps(&screen)
 }
 
 /// Find a candidate view in the frontmost window under the pointer.

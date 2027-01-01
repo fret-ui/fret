@@ -749,16 +749,19 @@ fn announcements_survive_structural_lag_and_expire_on_reset_or_surface_removal()
     let mut bridge = active_bridge();
     let _ = window_update(&mut bridge, &tree, root);
     tree.announce(root, "After rebuild", LiveRegion::Assertive);
-    for _ in 0..5_000 {
+    let unchanged = bridge.published_id(child).unwrap();
+    let mut witness = tree.subscribe_a11y();
+    set_semantics(&mut tree, root, SemanticsNode::new(SemanticsRole::Group));
+    for _ in 0..65_537 {
         tree.mark_dirty(child, DirtyFlags::A11Y);
     }
+    assert!(witness.changes(&tree).is_err());
     let rebuilt = window_update(&mut bridge, &tree, root);
-    assert!(
-        rebuilt
-            .nodes
-            .iter()
-            .any(|(id, _)| *id == bridge.published_id(child).unwrap())
-    );
+    let parent = node(&rebuilt, bridge.published_id(root).unwrap());
+    assert_eq!(parent.role(), Role::Group);
+    assert_eq!(parent.children(), &[unchanged]);
+    assert_eq!(bridge.published_node(TreeId::ROOT, unchanged), Some(child));
+    assert!(!rebuilt.nodes.iter().any(|(id, _)| *id == unchanged));
     assert!(
         rebuilt
             .nodes

@@ -15,6 +15,14 @@ const WIDTH: u32 = 800;
 const HEIGHT: u32 = 600;
 const PIXELS: usize = (WIDTH * HEIGHT) as usize;
 
+#[test]
+fn cpu_target_exposes_mutable_pixel_slice() {
+    let mut pixels = vec![0u8; 16];
+    let mut target = CpuTarget::new(&mut pixels, 2, 2, 8, CpuPixelFormat::Rgba8Srgb, 1.0);
+    target.pixels_mut()[0..4].copy_from_slice(&[10, 20, 30, 255]);
+    assert_eq!(&target.pixels()[0..4], &[10, 20, 30, 255]);
+}
+
 struct Panel {
     tree: UiTree,
     root: NodeId,
@@ -109,14 +117,14 @@ fn frame(
     renderer
         .render(
             list,
-            CpuTarget {
+            CpuTarget::new(
                 pixels,
-                width: WIDTH,
-                height: HEIGHT,
-                stride: WIDTH as usize * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: 1.0,
-            },
+                WIDTH,
+                HEIGHT,
+                WIDTH as usize * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                1.0,
+            ),
             damage,
             fonts,
         )
@@ -338,14 +346,14 @@ fn compare_effect_frames(scale: f32) {
             renderer
                 .render(
                     &list,
-                    CpuTarget {
+                    CpuTarget::new(
                         pixels,
                         width,
                         height,
-                        stride: width as usize * 4,
-                        format: CpuPixelFormat::Rgba8Srgb,
-                        scale_factor: scale,
-                    },
+                        width as usize * 4,
+                        CpuPixelFormat::Rgba8Srgb,
+                        scale,
+                    ),
                     damage,
                     &text,
                 )

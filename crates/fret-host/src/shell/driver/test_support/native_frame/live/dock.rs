@@ -140,7 +140,7 @@ pub(super) fn dropped_dock_frame_keeps_pointer_and_accessibility_routes(
         .next()
         .unwrap()
         .node;
-    let point = [pane.layout_bounds.x + 20.0, pane.layout_bounds.y + 20.0];
+    let point = [pane.layout_bounds().x + 20.0, pane.layout_bounds().y + 20.0];
     let mapping = driver.session.windows[&PRIMARY].input_mapping();
     assert!(mapping.physical_content_rect().y > 0.0);
     let old_click = access_request(&driver, SURFACE, Action::Click);
@@ -361,7 +361,7 @@ pub(super) fn docked_middle_drag_keeps_its_pane_through_an_interleaved_primary_c
     driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
     let dock = driver.session.dock.as_ref().unwrap();
     let [origin, adjacent] =
-        [SURFACE, SIBLING].map(|surface| dock.placement(surface).unwrap().layout_bounds);
+        [SURFACE, SIBLING].map(|surface| dock.placement(surface).unwrap().layout_bounds());
     let start = [origin.x + 20.0, origin.y + 20.0];
     let splitter = [(origin.x + origin.width).midpoint(adjacent.x), start[1]];
     let end = [adjacent.x + 20.0, adjacent.y + 20.0];
@@ -374,7 +374,7 @@ pub(super) fn docked_middle_drag_keeps_its_pane_through_an_interleaved_primary_c
     driver.native_test_button(events, ElementState::Released);
     let capture = &driver.session.dock.as_ref().unwrap().captures[&contact];
     assert_eq!(
-        capture.pane.placement.item,
+        capture.pane.placement().item(),
         ItemId::try_new(SURFACE.0).unwrap()
     );
     assert!(capture.owns(PointerButton::Middle));
@@ -445,7 +445,7 @@ pub(super) fn window_chrome_routes_input(events: &dyn ActiveEventLoop, proxy: &H
     assert_eq!(document.surface, SURFACE);
     for id in [SIBLING, SURFACE, UTILITY] {
         let dock = driver.session.dock.as_ref().unwrap();
-        let rect = dock.placement(id).unwrap().layout_bounds;
+        let rect = dock.placement(id).unwrap().layout_bounds();
         let local = [16., 12.];
         driver.app.input.clear();
         driver.native_test_move(events, [rect.x + local[0], rect.y + local[1]]);
@@ -620,7 +620,7 @@ fn chrome_drag_retirement(
         .unwrap()
         .placement(UTILITY)
         .unwrap()
-        .layout_bounds
+        .layout_bounds()
         .y;
     let [x, y] = driver.session.windows[&PRIMARY]
         .input_mapping()

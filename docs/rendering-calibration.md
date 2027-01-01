@@ -135,6 +135,41 @@ software path and the existing optional sparse-strip GPU layer. The Cargo
 lockfiles remain identical.
 [GPU manifest](https://docs.rs/crate/vello_gpu/0.5.0/source/Cargo.toml) · [CPU manifest](https://docs.rs/crate/vello_cpu/0.5.0/source/Cargo.toml) · [CPU API](https://docs.rs/vello_cpu/0.5.0/vello_cpu/)
 
+## Apple Silicon Metal cross-architecture calibration
+
+The same calibration suites were measured on macOS with an **Apple M4 Pro**
+(`IntegratedGpu`, Metal backend, `transient_saves_memory = Some(true)`, quiet
+host, Rust `1.100.0`).
+
+- **Small text at 96 DPI (matched `gamma = 1.8, contrast = 0.5`)**: across all
+  12 surface × size cases (`Light`, `Dark`, `Translucent` × `11–14 px`), Metal
+  achieved **`0 LSB`** maximum alpha parity error against `fret-cpu`,
+  **`1 LSB`** maximum premultiplied RGB error, and **`0`** pixels above 1 LSB
+  (matching every stem contrast and 4 px `O` counter probe).
+- **World-space camera dolly**: MTSDF, SDF, and bitmap metrics matched the
+  Windows Vulkan reference closely (`4×` MTSDF corner MAE `3.51 / 2.20 LSB`,
+  `6× / 45°` MTSDF `4.58 / 4.69 LSB` vs. `4.48 / 4.70 LSB` on RTX 4090) with
+  `0 B` atlas uploads across all 49 poses.
+- **Vector backend (`vello_gpu` Sparse Strips on Metal)**: on the identical
+  `512 × 256` 32-path benchmark (`21` samples after `4` warm-up frames),
+  `fret-cpu` measured **`4,019.62 µs`** median and `vello_gpu` Sparse Strips
+  measured **`843.00 µs`** median (**4.77×** faster than CPU), with the exact
+  same **`0.3474 LSB`** full-image alpha MAE.
+- **Cross-OS App golden tolerance (`170 / 174` pass on macOS)**: when running
+  `kits/fret-ui-assets --features registry-goldens --test gpu_goldens` on macOS
+  against Windows RTX 4090 fixtures, 170 of 174 tests pass unchanged (including
+  all dark, high-contrast, pine-light, Studio, Game HUD, and CPU/GPU parity
+  tests). Five light-surface App captures (`app-light`, `app-rtl`,
+  `app-export-preview`, `app-list-detail`, `app-preferences-workbench`) exceed
+  `GoldenTolerance { max_channel_delta: 3, max_differing_pixels: 96 }` by
+  `112–409` anti-aliased glyph-edge pixels (`0.021%–0.039%` of frame area,
+  `max_delta = 6 LSB`). Because `GoldenRenderer::new` fixes `gamma = 1.8,
+  contrast = 1.0` and `ColorTransfer::Srgb` on both OSes, these edge deltas are
+  not explained by `GammaParams::platform_default()`; isolating the remaining
+  cross-platform difference requires a paired capture from the same revision on
+  Windows and macOS. Keep Windows baselines authoritative and do not overwrite
+  them from macOS runs.
+
 ## Reproduction
 
 ```sh

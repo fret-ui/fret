@@ -21,11 +21,11 @@ fn naive_mounted_heights(
 ) -> Vec<f64> {
     let mut sizes = vec![20.0; count];
     for row in &window.rows {
-        let TableRowKey::Data(key) = &row.row.key else {
+        let TableRowKey::Data(key) = row.row().key() else {
             panic!("expected an ungrouped table");
         };
         let node = table.cell_node(&cell(key, "name")).unwrap();
-        sizes[row.index] = f64::from(tree.local_bounds(node).unwrap().height);
+        sizes[row.index()] = f64::from(tree.local_bounds(node).unwrap().height);
     }
     sizes
 }
@@ -47,12 +47,9 @@ fn real_wrapping_cells_reflow_and_compensate_once_at_10k_and_100k() {
             .unwrap();
         let u = 3.0;
         let initial = anchor as f64 * 20.0 + u;
-        let mut request = WindowRequest {
-            viewport: [120.0, 61.0],
-            scroll: [0.0, initial],
-            overscan: [0, 1],
-            ..Default::default()
-        };
+        let mut request = WindowRequest::new([120.0, 61.0])
+            .with_scroll([0.0, initial])
+            .with_overscan([0, 1]);
         let estimated = table.window(&ui.tree, request);
         table
             .reconcile_nodes(&mut ui.tree, &estimated, |tree, change| {
@@ -71,7 +68,7 @@ fn real_wrapping_cells_reflow_and_compensate_once_at_10k_and_100k() {
         assert_eq!(measured.content_size[1], narrow.iter().sum::<f64>());
         assert_eq!(measured.scroll[1], narrow_offset);
         assert_eq!(measured.scroll_delta[1], narrow_offset - initial);
-        request.scroll = measured.scroll;
+        request = request.with_scroll(measured.scroll);
         table
             .reconcile_nodes(&mut ui.tree, &measured, |tree, change| {
                 bind_wrapping_cell(tree, change, &long_row);
@@ -92,7 +89,7 @@ fn real_wrapping_cells_reflow_and_compensate_once_at_10k_and_100k() {
         let reflow = table.window(&ui.tree, request);
         assert_eq!(reflow.scroll[1], initial);
         assert_eq!(reflow.content_size[1], count as f64 * 20.0);
-        request.scroll = reflow.scroll;
+        request = request.with_scroll(reflow.scroll);
         table
             .reconcile_nodes(&mut ui.tree, &reflow, |tree, change| {
                 bind_wrapping_cell(tree, change, &long_row);
@@ -108,13 +105,7 @@ fn real_wrapping_cells_reflow_and_compensate_once_at_10k_and_100k() {
         assert_eq!(remeasured.scroll[1], wide_offset);
         assert_eq!(remeasured.scroll_delta[1], wide_offset - initial);
         assert_eq!(table.row_node(&anchor_key), Some(anchor_node));
-        let settled = table.window(
-            &ui.tree,
-            WindowRequest {
-                scroll: remeasured.scroll,
-                ..request
-            },
-        );
+        let settled = table.window(&ui.tree, request.with_scroll(remeasured.scroll));
         assert_eq!(settled.scroll_delta, [0.0; 2]);
         assert!(settled.rows.len() <= 7);
     }
@@ -131,10 +122,7 @@ fn deferred_heights_require_current_content_typography_and_occupancy() {
     table.table.set_rows(rows.clone()).unwrap();
     let request = window_request([100.0, 20.0]);
     let mount_window = |table: &mut MountedTable, tree: &mut UiTree, scroll| {
-        let window = table.table.window_at(WindowRequest {
-            scroll: [0.0, scroll],
-            ..request
-        });
+        let window = table.table.window_at(request.with_scroll([0.0, scroll]));
         reconcile(tree, table, &window);
         window
     };
@@ -143,7 +131,7 @@ fn deferred_heights_require_current_content_typography_and_occupancy() {
     let old_content = table.row_measurement_token(&a).unwrap();
     assert!(table.report_row_height(&ui.tree, old_content.clone(), 30.0));
     assert_eq!(table.table.window(request).content_size[1], 70.0);
-    rows[0].cells.insert("name".into(), "replacement".into());
+    rows[0].set_cell("name".into(), "replacement".into());
     table.table.set_rows(rows).unwrap();
     let window = mount_window(table, &mut ui.tree, 0.0);
     assert_eq!(window.content_size[1], 60.0);
@@ -182,12 +170,9 @@ fn mounted_navigation_and_same_offset_user_scroll_precede_height_compensation() 
         .table
         .set_rows(["a", "b", "c", "d", "e", "f", "g"].map(Row::new).into())
         .unwrap();
-    let request = WindowRequest {
-        viewport: [120.0, 40.0],
-        scroll: [0.0, 22.0],
-        overscan: [0, 1],
-        ..Default::default()
-    };
+    let request = WindowRequest::new([120.0, 40.0])
+        .with_scroll([0.0, 22.0])
+        .with_overscan([0, 1]);
     let initial = table.window(&ui.tree, request);
     reconcile(&mut ui.tree, table, &initial);
     layout_and_settle(&mut ui.tree, table);
@@ -206,13 +191,7 @@ fn mounted_navigation_and_same_offset_user_scroll_precede_height_compensation() 
 
     assert!(table.focus_item(&mut ui.tree, surface, SeatId::PRIMARY, row("a"), &revealed));
     assert!(table.table.resize_row("b", Some(27.0)));
-    let explicit = table.window_at(
-        &ui.tree,
-        WindowRequest {
-            scroll: revealed.scroll,
-            ..request
-        },
-    );
+    let explicit = table.window_at(&ui.tree, request.with_scroll(revealed.scroll));
     assert_eq!(explicit.scroll, revealed.scroll);
     assert_eq!(explicit.scroll_delta, [0.0; 2]);
     reconcile(&mut ui.tree, table, &explicit);
@@ -230,12 +209,9 @@ fn fractional_viewport_width_preserves_mounted_row_measurements_across_frames() 
         .table
         .set_rows(["a", "b"].map(Row::new).into())
         .unwrap();
-    let request = WindowRequest {
-        viewport: [100.1, 60.0],
-        scroll: [0.0, 0.0],
-        overscan: [0, 0],
-        ..Default::default()
-    };
+    let request = WindowRequest::new([100.1, 60.0])
+        .with_scroll([0.0, 0.0])
+        .with_overscan([0, 0]);
     let first = table.window(&ui.tree, request);
     reconcile(&mut ui.tree, table, &first);
     layout_and_settle(&mut ui.tree, table);

@@ -19,12 +19,31 @@ use crate::{
 /// The proposed insertion edge in viewport pixels. The skin may paint this projection.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColumnDropSlot {
+    pub(crate) movement: TableColumnMove,
+    pub(crate) pin: ColumnPin,
+    pub(crate) x: f64,
+}
+
+impl ColumnDropSlot {
+    /// Creates a projected insertion edge.
+    pub const fn new(movement: TableColumnMove, pin: ColumnPin, x: f64) -> Self {
+        Self { movement, pin, x }
+    }
+
     /// Keyed reorder to apply if the pointer is released here.
-    pub movement: TableColumnMove,
+    pub const fn movement(&self) -> &TableColumnMove {
+        &self.movement
+    }
+
     /// Pane containing the insertion marker.
-    pub pin: ColumnPin,
+    pub const fn pin(&self) -> ColumnPin {
+        self.pin
+    }
+
     /// Horizontal marker position relative to the viewport.
-    pub x: f64,
+    pub const fn x(&self) -> f64 {
+        self.x
+    }
 }
 
 #[derive(Debug)]

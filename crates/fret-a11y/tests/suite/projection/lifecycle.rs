@@ -29,7 +29,7 @@ fn incremental_consumer_retires_nodes_and_reaches_focus_after_a_removal_storm() 
         .spawn_child(survivors, NodeKind::Box, focusable)
         .unwrap();
     let mut storm = vec![old_focus];
-    storm.extend((0..4096).map(|_| box_node(&mut tree, Some(removed))));
+    storm.extend((0..65_536).map(|_| box_node(&mut tree, Some(removed))));
     let moved = box_node(&mut tree, Some(removed));
     assert!(tree.set_focus_in(root, old_focus));
     let mut projection = Projection::new(TreeId::ROOT);
@@ -789,4 +789,80 @@ fn scroll_routes_in_logical_pixels_and_preserves_descendant_projections() {
             .any(|(id, _)| [transform, contents, projection.id(item)].contains(id))
     );
     consumer.update_and_process_changes(resized, &mut IgnoreChanges);
+}
+
+#[test]
+fn scrolling_grid_rows_keep_distinct_addresses_across_refresh_reorder_and_overflow() {
+    let mut tree = UiTree::new();
+    let grid = box_node(&mut tree, None);
+    tree.node_mut(grid)
+        .unwrap()
+        .set_semantics(Some(SemanticsNode::new(R::Grid)))
+        .unwrap();
+    let cells = std::array::from_fn::<_, 2, _>(|i| {
+        let cell = box_node(&mut tree, Some(grid));
+        tree.node_mut(cell)
+            .unwrap()
+            .set_semantics(Some(SemanticsNode::new(R::GridCell)))
+            .unwrap();
+        tree.node_mut(cell)
+            .unwrap()
+            .set_bounds(Rect::new(0., 20. * i as f32, 10., 10.))
+            .unwrap();
+        cell
+    });
+    let mut projection = Projection::new(TreeId::ROOT);
+    let mut consumer = None;
+    let mut rows = Vec::new();
+    for (step, overflow) in [
+        Overflow::Scroll,
+        Overflow::Scroll,
+        Overflow::Visible,
+        Overflow::Scroll,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        tree.node_mut(grid)
+            .unwrap()
+            .edit_style(|style| style.overflow_y = overflow)
+            .unwrap();
+        if step == 2 {
+            tree.reorder_children(grid, &[cells[1], cells[0]]).unwrap();
+            tree.node_mut(cells[0])
+                .unwrap()
+                .set_bounds(Rect::new(0., 40., 10., 10.))
+                .unwrap();
+        }
+        tree.mark_dirty(grid, fret_core::DirtyFlags::A11Y);
+        for update in projection.updates(&mut tree, grid) {
+            let mut ids = std::collections::HashSet::new();
+            assert!(update.nodes.iter().all(|(id, _)| ids.insert(*id)));
+            match &mut consumer {
+                Some(tree) => replay(tree, update),
+                None => consumer = Some(Tree::new(update, true)),
+            }
+        }
+        let mut container = projection
+            .published(consumer.as_ref().unwrap(), grid)
+            .unwrap();
+        while container.children().next().unwrap().data().role() != Role::Row {
+            container = container.children().next().unwrap();
+            assert_eq!(container.data().role(), Role::GenericContainer);
+        }
+        let ids: Vec<_> = container.children().map(|row| row.locate().0).collect();
+        assert_eq!(ids.len(), 2);
+        if step == 0 {
+            rows = ids;
+        } else {
+            assert_eq!(ids, rows);
+        }
+        for (i, row) in container.children().enumerate() {
+            assert_eq!(row.data().role(), Role::Row);
+            assert_eq!(
+                row.children().next().unwrap().locate().0,
+                projection.id(cells[i ^ usize::from(step >= 2)])
+            );
+        }
+    }
 }

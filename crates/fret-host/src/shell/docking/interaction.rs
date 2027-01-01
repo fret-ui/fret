@@ -198,10 +198,8 @@ impl DockContainer {
         match self.captures.entry(contact) {
             Entry::Occupied(mut entry) => {
                 let capture = entry.get_mut();
-                if let Some(placement) = placement() {
-                    capture.pane.placement = placement;
-                }
-                capture.pane.local = local;
+                let placement = placement().unwrap_or_else(|| capture.pane.placement());
+                capture.pane = PaneCapture::new(placement, local);
                 if let Some(button) = pressed {
                     capture.set_pressed(button, true);
                 }
@@ -211,7 +209,7 @@ impl DockContainer {
                     && let Some(placement) = placement()
                 {
                     entry.insert(DockPaneCapture::new(
-                        PaneCapture { placement, local },
+                        PaneCapture::new(placement, local),
                         button,
                     ));
                 }
@@ -250,7 +248,7 @@ impl DockContainer {
         }
         let position = LogicalPoint::new(f64::from(point[0]), f64::from(point[1])).ok()?;
         let (pane, local) = frame.surface.pane_hit(position)?;
-        self.is_primary_item(pane.item)
-            .then(|| (self.surface(pane.item), local))
+        self.is_primary_item(pane.item())
+            .then(|| (self.surface(pane.item()), local))
     }
 }

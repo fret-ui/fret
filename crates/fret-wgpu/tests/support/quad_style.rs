@@ -70,14 +70,14 @@ fn preserved_styled_quad_edges_match_cpu_at_quarter_pixel_offsets() {
         let mut software = vec![[0_u8; 4]; gpu.len()];
         cpu.render(
             &list,
-            CpuTarget {
-                pixels: software.as_flattened_mut(),
-                width: SIDE,
-                height: SIDE,
-                stride: SIDE as usize * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: dpi,
-            },
+            CpuTarget::new(
+                software.as_flattened_mut(),
+                SIDE,
+                SIDE,
+                SIDE as usize * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                dpi,
+            ),
             DamageRegion::FULL,
             &font_resolver(|_| None),
         )
@@ -340,14 +340,14 @@ fn subpixel_gradient_and_inner_shadow_outsets_match_cpu() {
         let mut software = vec![[0_u8; 4]; gpu.len()];
         cpu.render(
             &list,
-            CpuTarget {
-                pixels: software.as_flattened_mut(),
-                width: SIDE,
-                height: SIDE,
-                stride: SIDE as usize * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: dpi,
-            },
+            CpuTarget::new(
+                software.as_flattened_mut(),
+                SIDE,
+                SIDE,
+                SIDE as usize * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                dpi,
+            ),
             DamageRegion::FULL,
             &font_resolver(|_| None),
         )

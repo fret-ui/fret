@@ -16,6 +16,23 @@ pub struct MacOsScreenArea {
     pub scale_factor: f64,
     /// Whether this screen defines the desktop origin.
     pub primary: bool,
+    /// Maximum hardware refresh rate reported by AppKit in hertz (macOS 12.0+).
+    ///
+    /// Reflects display capability (for example `120` on ProMotion panels or `60`
+    /// on fixed-rate displays), not instantaneous adaptive refresh cadence.
+    pub max_fps: Option<u32>,
+}
+
+pub(crate) fn screen_max_fps(screen: &NSScreen) -> Option<u32> {
+    if objc2::available!(macos = 12.0) {
+        normalize_max_fps(screen.maximumFramesPerSecond())
+    } else {
+        None
+    }
+}
+
+fn normalize_max_fps(raw: isize) -> Option<u32> {
+    u32::try_from(raw).ok().filter(|&hz| hz > 0)
 }
 
 fn desktop_rect(rect: NSRect, primary_height: f64) -> LogicalRect {
@@ -46,6 +63,7 @@ pub fn monitor_work_areas() -> Vec<MacOsScreenArea> {
             visible_frame: desktop_rect(screen.visibleFrame(), height),
             scale_factor: screen.backingScaleFactor(),
             primary: index == 0,
+            max_fps: screen_max_fps(&screen),
         })
         .collect()
 }
@@ -72,4 +90,14 @@ fn visible_frame_above_primary_keeps_negative_logical_coordinates() {
             height: 876.
         }
     );
+}
+
+#[test]
+fn normalize_max_fps_rejects_non_positive_and_overflow_values() {
+    assert_eq!(normalize_max_fps(-1), None);
+    assert_eq!(normalize_max_fps(0), None);
+    assert_eq!(normalize_max_fps(60), Some(60));
+    assert_eq!(normalize_max_fps(120), Some(120));
+    assert_eq!(normalize_max_fps(240), Some(240));
+    assert_eq!(normalize_max_fps(isize::MAX), None);
 }

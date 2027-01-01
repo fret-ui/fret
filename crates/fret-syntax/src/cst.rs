@@ -4,11 +4,27 @@ use std::sync::Arc;
 /// Position-independent token stored without its source text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GreenToken {
-    /// Lexical or recovery role of the token.
-    pub kind: SyntaxKind,
-    /// UTF-8 byte width, zero for inserted syntax.
-    pub width: u32,
+    pub(crate) kind: SyntaxKind,
+    pub(crate) width: u32,
 }
+
+impl GreenToken {
+    /// Creates a position-independent token with the given byte width.
+    pub const fn new(kind: SyntaxKind, width: u32) -> Self {
+        Self { kind, width }
+    }
+
+    /// Lexical or recovery role of the token.
+    pub const fn kind(&self) -> SyntaxKind {
+        self.kind
+    }
+
+    /// UTF-8 byte width, zero for inserted syntax.
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+}
+
 /// Child in a shareable, position-independent syntax tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GreenElement {

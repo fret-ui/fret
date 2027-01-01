@@ -25,12 +25,31 @@ pub enum MarqueeTarget {
 /// A scroll-independent rectangle in the table's complete physical content.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TableMarquee {
+    pub(crate) target: MarqueeTarget,
+    pub(crate) start: [f64; 2],
+    pub(crate) end: [f64; 2],
+}
+
+impl TableMarquee {
+    /// Creates a marquee in physical content coordinates.
+    pub const fn new(target: MarqueeTarget, start: [f64; 2], end: [f64; 2]) -> Self {
+        Self { target, start, end }
+    }
+
     /// Selection model to update.
-    pub target: MarqueeTarget,
+    pub const fn target(&self) -> MarqueeTarget {
+        self.target
+    }
+
     /// Initial content point in logical pixels, `[x, y]`.
-    pub start: [f64; 2],
+    pub const fn start(&self) -> [f64; 2] {
+        self.start
+    }
+
     /// Current content point, which may precede the start on either axis.
-    pub end: [f64; 2],
+    pub const fn end(&self) -> [f64; 2] {
+        self.end
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

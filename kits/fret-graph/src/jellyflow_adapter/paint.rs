@@ -738,7 +738,7 @@ pub(super) fn mix(a: Color, b: Color, t: f32) -> Color {
 }
 
 fn stroke(color: Color, width: f32) -> Stroke {
-    Stroke { color, width }
+    Stroke::new(width, color)
 }
 
 fn quad(out: &mut DrawList, bounds: Rect, fill: Color, border: Color, radius: f32) {

@@ -179,9 +179,9 @@ fn preflight_inner(
         if let Some(error) = parsed.diagnostics().first() {
             diagnostics.push(Diagnostic::at_source(
                 &source,
-                bytes(error.range),
+                bytes(error.range()),
                 "E074_SANDBOX_SOURCE",
-                error.message.clone(),
+                error.message().to_owned(),
             ));
             continue;
         }

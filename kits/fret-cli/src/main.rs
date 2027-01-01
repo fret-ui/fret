@@ -318,7 +318,7 @@ fn source_command(args: impl Iterator<Item = OsString>, check: bool) -> CliResul
                 generated.write_if_changed(path)?;
             }
         } else {
-            io::stdout().lock().write_all(generated.code.as_bytes())?;
+            io::stdout().lock().write_all(generated.code().as_bytes())?;
         }
         Ok(true)
     }

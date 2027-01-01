@@ -77,14 +77,14 @@ impl Framebuffer {
             .ok_or(CpuPresentError::BufferSize)?;
         self.rgba.try_reserve(len.saturating_sub(self.rgba.len()))?;
         self.rgba.resize(len, 0);
-        let target = CpuTarget {
-            pixels: &mut self.rgba,
+        let target = CpuTarget::new(
+            &mut self.rgba,
             width,
             height,
             stride,
-            format: CpuPixelFormat::Rgba8Srgb,
-            scale_factor: frame.scale_factor,
-        };
+            CpuPixelFormat::Rgba8Srgb,
+            frame.scale_factor,
+        );
         Ok(renderer.render(frame.list, target, frame.damage, frame.fonts)?)
     }
 

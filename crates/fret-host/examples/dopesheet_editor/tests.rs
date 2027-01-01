@@ -264,14 +264,14 @@ fn dual_pane_capture() -> Result<()> {
             let mut pane = vec![0; stride * HEIGHT as usize];
             CpuUiRenderer::new().render(
                 ui.draw_list(),
-                CpuTarget {
-                    pixels: &mut pane,
-                    width: WIDTH,
-                    height: HEIGHT,
+                CpuTarget::new(
+                    &mut pane,
+                    WIDTH,
+                    HEIGHT,
                     stride,
-                    format: CpuPixelFormat::Rgba8Srgb,
-                    scale_factor: 1.,
-                },
+                    CpuPixelFormat::Rgba8Srgb,
+                    1.,
+                ),
                 fret_render::DamageRegion::FULL,
                 &w.text,
             )?;

@@ -50,7 +50,7 @@ fn pane_point(driver: &Driver<impl HostApp>, surface: SurfaceId) -> [f32; 2] {
         .unwrap()
         .placement(surface)
         .unwrap()
-        .layout_bounds;
+        .layout_bounds();
     [
         bounds.x + bounds.width * 0.5,
         bounds.y + bounds.height * 0.5,

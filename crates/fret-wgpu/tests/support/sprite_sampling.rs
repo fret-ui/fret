@@ -41,10 +41,7 @@ fn registered_nearest_clamps_fractional_and_reversed_uvs_at_base_level() {
         id,
         CpuTexture::from_rgba8(8, 1, base_bytes)
             .unwrap()
-            .with_sampler(CpuSampler {
-                filter: CpuTextureFilter::Nearest,
-                ..Default::default()
-            }),
+            .with_sampler(CpuSampler::default().with_filter(CpuTextureFilter::Nearest)),
     );
     let mut list = DrawList::new();
     for (row, draw) in [DrawList::push_sprite, DrawList::push_external_texture_paint]
@@ -325,10 +322,10 @@ fn nearest_repeat_and_mirror_repeat_match_cpu_for_both_image_draws() {
                 id,
                 CpuTexture::from_rgba8(width, 1, texels)
                     .unwrap()
-                    .with_sampler(CpuSampler {
-                        address: [cpu_address, CpuTextureAddress::ClampToEdge],
-                        ..Default::default()
-                    }),
+                    .with_sampler(
+                        CpuSampler::default()
+                            .with_address([cpu_address, CpuTextureAddress::ClampToEdge]),
+                    ),
             );
             let stats = gpu
                 .prepare(&mut state, &queue, &list, target, SURFACE)
@@ -606,14 +603,14 @@ fn render_cpu(
     let mut pixels = vec![[0_u8; 4]; (SIDE * SIDE) as usize];
     cpu.render(
         list,
-        CpuTarget {
-            pixels: pixels.as_flattened_mut(),
-            width: SIDE,
-            height: SIDE,
-            stride: SIDE as usize * 4,
-            format: CpuPixelFormat::Rgba8Srgb,
+        CpuTarget::new(
+            pixels.as_flattened_mut(),
+            SIDE,
+            SIDE,
+            SIDE as usize * 4,
+            CpuPixelFormat::Rgba8Srgb,
             scale_factor,
-        },
+        ),
         DamageRegion::FULL,
         &font_resolver(|_| None),
     )
@@ -732,14 +729,14 @@ fn rendering_hooks_match_cpu_and_gpu_at_atlas_edges_and_border_miters() {
     let mut bytes = vec![0; gpu.len() * 4];
     cpu.render(
         &list,
-        CpuTarget {
-            pixels: &mut bytes,
-            width: SIDE,
-            height: SIDE,
-            stride: SIDE as usize * 4,
-            format: CpuPixelFormat::Rgba8Srgb,
-            scale_factor: 1.0,
-        },
+        CpuTarget::new(
+            &mut bytes,
+            SIDE,
+            SIDE,
+            SIDE as usize * 4,
+            CpuPixelFormat::Rgba8Srgb,
+            1.0,
+        ),
         DamageRegion::FULL,
         &font_resolver(|_| None),
     )

@@ -391,14 +391,14 @@ fn cpu_annotation_latency() {
         renderer
             .render(
                 &list,
-                CpuTarget {
-                    pixels: &mut pixels,
-                    width: size[0],
-                    height: size[1],
-                    stride: size[0] as usize * 4,
-                    format: Default::default(),
-                    scale_factor: 1.5,
-                },
+                CpuTarget::new(
+                    &mut pixels,
+                    size[0],
+                    size[1],
+                    size[0] as usize * 4,
+                    Default::default(),
+                    1.5,
+                ),
                 DamageRegion::FULL,
                 &text,
             )

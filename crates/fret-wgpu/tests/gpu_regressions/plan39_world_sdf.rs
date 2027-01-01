@@ -137,14 +137,14 @@ fn render_cpu(
     let stats = cpu
         .render_world(
             list,
-            CpuTarget {
-                pixels: pixels.as_flattened_mut(),
+            CpuTarget::new(
+                pixels.as_flattened_mut(),
                 width,
                 height,
-                stride: (width * 4) as usize,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: 1.0,
-            },
+                (width * 4) as usize,
+                CpuPixelFormat::Rgba8Srgb,
+                1.0,
+            ),
             surface,
             projection,
             fonts,

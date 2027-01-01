@@ -493,11 +493,7 @@ export component Scene() {
         &mut ui.tree,
         &stack,
         chat_root,
-        ChatTiming {
-            hold_seconds: 5.0,
-            fade_in_seconds: 0.0,
-            fade_out_seconds: 0.5,
-        },
+        ChatTiming::new(5.0, 0.0, 0.5),
     )
     .unwrap();
 

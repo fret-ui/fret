@@ -60,8 +60,13 @@ fn comments(text: &str) -> Vec<&str> {
     lexed
         .tokens
         .into_iter()
-        .filter(|token| matches!(token.kind, K::LineComment | K::DocComment | K::BlockComment))
-        .map(|token| &text[token.range.start as usize..token.range.end as usize])
+        .filter(|token| {
+            matches!(
+                token.kind(),
+                K::LineComment | K::DocComment | K::BlockComment
+            )
+        })
+        .map(|token| &text[token.range().start as usize..token.range().end as usize])
         .collect()
 }
 
@@ -445,9 +450,9 @@ fn skip_optional_commas<'a>(root: &GreenNode, source: &'a str) -> Vec<(K, &'a st
             match child {
                 GreenElement::Node(child) => tokens(child, source, offset, out),
                 GreenElement::Token(token) => {
-                    let end = *offset + token.width as usize;
-                    if !token.kind.is_trivia() {
-                        out.push((token.kind, &source[*offset..end]));
+                    let end = *offset + token.width() as usize;
+                    if !token.kind().is_trivia() {
+                        out.push((token.kind(), &source[*offset..end]));
                     }
                     *offset = end;
                 }

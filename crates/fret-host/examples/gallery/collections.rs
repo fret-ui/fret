@@ -304,10 +304,8 @@ impl GalleryCollections {
                     .filter(|(_, name, _)| matches_query(name))
                     .map(|(id, name, status)| {
                         let mut row = Row::new(id);
-                        row.cells.extend([
-                            (name_key.as_str().into(), text(name)),
-                            (state_key.as_str().into(), text(status)),
-                        ]);
+                        row.set_cell(name_key.as_str().into(), text(name));
+                        row.set_cell(state_key.as_str().into(), text(status));
                         row
                     })
                     .collect(),
@@ -364,11 +362,9 @@ impl GalleryCollections {
         if let Some(y) = table.take_scroll_request() {
             scroll[1] = y;
         }
-        let window = table.table.window(WindowRequest {
-            viewport: table_extent.map(f64::from),
-            scroll,
-            ..Default::default()
-        });
+        let window = table
+            .table
+            .window(WindowRequest::new(table_extent.map(f64::from)).with_scroll(scroll));
         table.reconcile_nodes(tree, &window, |tree, change| {
             if let TableNodeChange::Cell(PoolChange::Bind { key, node, .. }) = change
                 && let Some((_, name, status)) =
@@ -385,7 +381,7 @@ impl GalleryCollections {
             }
         })?;
         for row in &window.rows {
-            let Some(node) = table.row_node(&row.row.key) else {
+            let Some(node) = table.row_node(row.row().key()) else {
                 continue;
             };
             let state = tree.pseudo_state(node);
@@ -411,18 +407,18 @@ impl GalleryCollections {
             let _ = row_node.apply_property("border-color", &UiValue::Color(palette.line));
             let _ = row_node.apply_property(
                 "border-bottom-width",
-                &UiValue::I64(i64::from(row.index + 1 != row_count)),
+                &UiValue::I64(i64::from(row.index() + 1 != row_count)),
             );
         }
         // Text styling follows the active palette, including already resident pooled cells.
         for row in &window.rows {
-            let fret_table::TableRowKey::Data(key) = &row.row.key else {
+            let fret_table::TableRowKey::Data(key) = row.row().key() else {
                 continue;
             };
             for column in &window.columns {
                 if let Some(node) = table.cell_node(&fret_table::CellKey {
                     row: key.clone(),
-                    column: column.key.clone(),
+                    column: column.key().clone(),
                 }) {
                     style_caption(tree, node, palette, false)?;
                 }
@@ -432,16 +428,12 @@ impl GalleryCollections {
 
         let grid = self.grids.get_mut(grid_id).ok_or("missing gallery grid")?;
         if !self.grid_seeded {
-            grid.set_sections(vec![GridSection {
-                items: PREVIEWS
+            grid.set_sections(vec![GridSection::new(
+                PREVIEWS
                     .into_iter()
-                    .map(|(id, label)| GridItem {
-                        key: id.into(),
-                        value: text(label),
-                    })
+                    .map(|(id, label)| GridItem::new(id.into(), text(label)))
                     .collect(),
-                ..Default::default()
-            }])?;
+            )])?;
             self.grid_seeded = true;
         }
         grid.set_viewport(grid_extent.map(f64::from))?;
@@ -460,8 +452,8 @@ impl GalleryCollections {
                 });
             }
         })?;
-        for tile in &plan.tiles {
-            if let Some(id) = grid.node(&tile.slot) {
+        for tile in plan.tiles() {
+            if let Some(id) = grid.node(tile.slot()) {
                 let selected = tree.pseudo_state(id).contains(PseudoState::SELECTED);
                 style_caption(tree, id, palette, true)?;
                 let mut node = tree.node_mut(id)?;
@@ -567,7 +559,7 @@ impl GalleryCollections {
                         && export_widths(&table.table) != Some(resize.start_widths)
                         && let (Some(width), [first, _]) = (width, table.table.columns())
                     {
-                        self.export_split = Some((first.key.clone(), first.size / width));
+                        self.export_split = Some((first.key().clone(), first.size() / width));
                     }
                 }
             }
@@ -603,8 +595,8 @@ impl GalleryCollections {
                 .table_window
                 .iter()
                 .flat_map(|window| &window.rows)
-                .find(|row| table.row_node(&row.row.key) == Some(target))
-            && let fret_table::TableRowKey::Data(key) = &row.row.key
+                .find(|row| table.row_node(row.row().key()) == Some(target))
+            && let fret_table::TableRowKey::Data(key) = row.row().key()
         {
             let modifiers = tree.input_modifiers();
             let primary = tree.shortcut_platform().is_primary(modifiers);
@@ -663,7 +655,7 @@ fn export_widths(table: &Table) -> Option<[f32; 2]> {
     let [first, second] = table.columns() else {
         return None;
     };
-    Some([first.size, second.size])
+    Some([first.size(), second.size()])
 }
 
 fn fit_export_columns(
@@ -682,15 +674,15 @@ fn fit_export_columns(
     };
     let min = EXPORT_COLUMN_MIN.min(width * 0.5);
     let fraction = match preferred {
-        Some((key, share)) if *key == columns[0].key => *share,
+        Some((key, share)) if key == columns[0].key() => *share,
         Some((_, share)) => 1.0 - share,
         None => 0.5,
     };
     let first = (width * fraction).clamp(min, width - min);
     for (column, size) in columns.iter_mut().zip([first, width - first]) {
-        column.size = size;
-        column.min_size = min;
-        column.max_size = width - min;
+        column.set_size(size);
+        column.set_min_size(min);
+        column.set_max_size(width - min);
     }
     table.set_columns(columns.into())?;
     Ok(())
@@ -712,11 +704,11 @@ fn couple_export_widths(
     let size = after[changed];
     let neighbor = &table.columns()[1 - changed];
     let remaining = width - size;
-    if neighbor.size != remaining {
-        let key = neighbor.key.clone();
+    if neighbor.size() != remaining {
+        let key = neighbor.key().clone();
         table.set_column_size(&key, f64::from(remaining));
     }
-    Some((table.columns()[changed].key.clone(), size / width))
+    Some((table.columns()[changed].key().clone(), size / width))
 }
 
 fn style_caption(tree: &mut UiTree, id: NodeId, palette: Palette, centered: bool) -> Result<()> {

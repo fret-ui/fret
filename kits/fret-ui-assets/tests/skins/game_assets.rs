@@ -227,18 +227,18 @@ fn game_is_an_embedded_package_without_runtime_kits() {
     let assets = BuiltinAssetProvider::new();
     let game = assets
         .manifest()
-        .packages
+        .packages()
         .iter()
-        .find(|package| package.package_id == PACKAGE)
+        .find(|package| package.package_id() == PACKAGE)
         .expect("game recipes must be published in the built-in manifest");
-    assert!(game.required_kits.is_empty());
+    assert!(game.required_kits().is_empty());
     for name in ["index", "tokens"] {
         let uri = format!("{PACKAGE}/src/{name}.fret");
         assert!(assets.package_roots().resolve(&uri).is_ok(), "{uri}");
         assert!(
-            game.assets
+            game.assets()
                 .iter()
-                .any(|entry| entry.uri == uri && entry.kind == AssetKind::Blueprint),
+                .any(|entry| entry.uri() == uri && entry.kind() == AssetKind::Blueprint),
             "{uri}"
         );
     }
@@ -249,29 +249,29 @@ fn every_game_document_compiles_without_diagnostics() {
     let assets = BuiltinAssetProvider::new();
     let game = assets
         .manifest()
-        .packages
+        .packages()
         .iter()
-        .find(|package| package.package_id == PACKAGE)
+        .find(|package| package.package_id() == PACKAGE)
         .unwrap();
     for entry in game
-        .assets
+        .assets()
         .iter()
-        .filter(|entry| entry.kind == AssetKind::Blueprint)
+        .filter(|entry| entry.kind() == AssetKind::Blueprint)
     {
-        let program = crate::package_fixtures::load(&entry.uri)
+        let program = crate::package_fixtures::load(entry.uri())
             .compile(&[])
-            .unwrap_or_else(|error| panic!("{}: {error}", entry.uri));
+            .unwrap_or_else(|error| panic!("{}: {error}", entry.uri()));
         let analysis = program.analyze();
         assert!(
             analysis.errors.is_empty(),
             "{}: {:?}",
-            entry.uri,
+            entry.uri(),
             analysis.errors
         );
         assert!(
             analysis.warnings.is_empty(),
             "{}: {:?}",
-            entry.uri,
+            entry.uri(),
             analysis.warnings
         );
     }

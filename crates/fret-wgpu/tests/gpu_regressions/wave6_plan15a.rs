@@ -197,14 +197,14 @@ fn cpu_rgba(list: &DrawList, [width, height]: [u32; 2], scale_factor: f32) -> Ve
     CpuUiRenderer::new()
         .render(
             list,
-            CpuTarget {
-                pixels: &mut rgba,
+            CpuTarget::new(
+                &mut rgba,
                 width,
                 height,
-                stride: (width * 4) as usize,
-                format: CpuPixelFormat::Rgba8Srgb,
+                (width * 4) as usize,
+                CpuPixelFormat::Rgba8Srgb,
                 scale_factor,
-            },
+            ),
             DamageRegion::FULL,
             &font_resolver(|_| None),
         )
@@ -652,14 +652,14 @@ fn rounded_clip_preserves_coverage_through_an_offscreen_layer() {
         CpuUiRenderer::new()
             .render(
                 &list,
-                CpuTarget {
-                    pixels: bytemuck::cast_slice_mut(&mut cpu),
-                    width: SIZE[0],
-                    height: SIZE[1],
-                    stride: SIZE[0] as usize * 4,
-                    format: CpuPixelFormat::Rgba8Srgb,
-                    scale_factor: 1.0,
-                },
+                CpuTarget::new(
+                    bytemuck::cast_slice_mut(&mut cpu),
+                    SIZE[0],
+                    SIZE[1],
+                    SIZE[0] as usize * 4,
+                    CpuPixelFormat::Rgba8Srgb,
+                    1.0,
+                ),
                 DamageRegion::FULL,
                 &fonts,
             )

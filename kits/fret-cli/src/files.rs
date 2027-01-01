@@ -1131,15 +1131,15 @@ impl AssetProvider for Files {
             let builtin = BuiltinAssetProvider::new();
             let assets = builtin
                 .manifest()
-                .packages
+                .packages()
                 .iter()
-                .find(|entry| entry.package_id == package)
+                .find(|entry| entry.package_id() == package)
                 .into_iter()
-                .flat_map(|entry| &entry.assets);
+                .flat_map(|entry| entry.assets());
             candidates.extend(
                 assets
-                    .filter(|asset| asset.kind == AssetKind::Blueprint)
-                    .filter_map(|asset| builtin.package_roots().resolve(&asset.uri).ok())
+                    .filter(|asset| asset.kind() == AssetKind::Blueprint)
+                    .filter_map(|asset| builtin.package_roots().resolve(asset.uri()).ok())
                     .filter(|uri| uri.companion_palette_directory_scope() == Some(package)),
             );
         }

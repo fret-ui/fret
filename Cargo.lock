@@ -1200,6 +1200,7 @@ dependencies = [
  "fret-core",
  "fret-data",
  "fret-render",
+ "rustc-hash 2.1.5",
  "ttf-noto-sans",
 ]
 

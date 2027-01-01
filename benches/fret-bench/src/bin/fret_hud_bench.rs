@@ -85,15 +85,8 @@ export component Main() {
         tree.find_by_key(root, &format!("counter-{channel}"))
             .unwrap()
     });
-    let motion = DamageNumberMotion {
-        duration: 2.0,
-        drift: [8.0, -18.0],
-        arc_height: 12.0,
-    };
-    let event = |number| DamageNumberEvent {
-        amount: (100 + number % 9_900) as f32,
-        critical: number % 5 == 0,
-    };
+    let motion = DamageNumberMotion::new(2.0, [8.0, -18.0], 12.0);
+    let event = |number| DamageNumberEvent::new((100 + number % 9_900) as f32, number % 5 == 0);
     let position = |number| {
         [
             (number % 16) as f32 * 54.0,

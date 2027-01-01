@@ -524,6 +524,7 @@ impl EmitterConfig {
 
 /// Initial conditions returned by a custom spawn hook.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct ParticleInit {
     /// Initial particle center in surface-local logical pixels.
     pub position: [f32; 2],
@@ -551,6 +552,99 @@ pub struct ParticleInit {
     pub align_to_velocity: bool,
     /// Host-defined identifier returned on attraction field arrival.
     pub user_data: u32,
+}
+
+impl ParticleInit {
+    /// Sets the initial center in surface-local logical pixels.
+    #[must_use]
+    pub const fn with_position(mut self, position: [f32; 2]) -> Self {
+        self.position = position;
+        self
+    }
+
+    /// Sets the initial velocity in logical pixels per second.
+    #[must_use]
+    pub const fn with_velocity(mut self, velocity: [f32; 2]) -> Self {
+        self.velocity = velocity;
+        self
+    }
+
+    /// Sets the requested lifetime in seconds.
+    #[must_use]
+    pub const fn with_lifetime(mut self, lifetime: f32) -> Self {
+        self.lifetime = lifetime;
+        self
+    }
+
+    /// Sets the width before lifetime scaling, in logical pixels.
+    #[must_use]
+    pub const fn with_size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Sets the ratio of width to height.
+    #[must_use]
+    pub const fn with_aspect_ratio(mut self, aspect_ratio: f32) -> Self {
+        self.aspect_ratio = aspect_ratio;
+        self
+    }
+
+    /// Sets the initial orientation in radians.
+    #[must_use]
+    pub const fn with_rotation_rad(mut self, rotation_rad: f32) -> Self {
+        self.rotation_rad = rotation_rad;
+        self
+    }
+
+    /// Sets the spin rate in radians per second.
+    #[must_use]
+    pub const fn with_angular_velocity_rad(mut self, angular_velocity_rad: f32) -> Self {
+        self.angular_velocity_rad = angular_velocity_rad;
+        self
+    }
+
+    /// Scales the base width over the normalized lifetime.
+    #[must_use]
+    pub const fn with_size_curve(mut self, size_curve: ScalarCurve) -> Self {
+        self.size_curve = size_curve;
+        self
+    }
+
+    /// Specifies straight linear RGBA over the normalized lifetime.
+    #[must_use]
+    pub const fn with_color_curve(mut self, color_curve: ColorCurve) -> Self {
+        self.color_curve = color_curve;
+        self
+    }
+
+    /// Selects a silhouette or flipbook for this spawn.
+    #[must_use]
+    pub const fn with_particle_shape(mut self, particle_shape: ParticleShape) -> Self {
+        self.particle_shape = particle_shape;
+        self
+    }
+
+    /// Selects the compositing rule for this spawn.
+    #[must_use]
+    pub const fn with_blend(mut self, blend: ParticleBlend) -> Self {
+        self.blend = blend;
+        self
+    }
+
+    /// Controls whether the projected rotation follows the velocity heading.
+    #[must_use]
+    pub const fn with_align_to_velocity(mut self, align_to_velocity: bool) -> Self {
+        self.align_to_velocity = align_to_velocity;
+        self
+    }
+
+    /// Attaches a tag to return on arrival at an attraction field.
+    #[must_use]
+    pub const fn with_user_data(mut self, user_data: u32) -> Self {
+        self.user_data = user_data;
+        self
+    }
 }
 
 impl Default for ParticleInit {

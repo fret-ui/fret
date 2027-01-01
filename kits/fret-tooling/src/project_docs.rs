@@ -235,14 +235,14 @@ pub(crate) fn source_span(file_id: u32, node: &SyntaxNode) -> SourceSpan {
 pub(crate) fn parse_module(source: &str) -> Result<ast::Module, BlueprintError> {
     let parsed = fret_syntax::parse(source);
     if let Some(diagnostic) = parsed.diagnostics().first() {
-        let range = diagnostic.range;
+        let range = diagnostic.range();
         return Err(BlueprintError::new(
             SourceSpan {
                 file_id: 0,
                 start: range.start as usize,
                 len: range.len() as usize,
             },
-            diagnostic.message.clone(),
+            diagnostic.message().to_owned(),
         ));
     }
     ast::Module::cast(parsed.root())

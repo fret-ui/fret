@@ -17,10 +17,7 @@ const POINTER: PointerId = PointerId::Mouse;
 const PRIMARY: PointerButton = PointerButton::Primary;
 
 fn item(key: &str) -> GridItem {
-    GridItem {
-        key: key.into(),
-        value: UiValue::Str(format!("Item {key}").into()),
-    }
+    GridItem::new(key.into(), UiValue::Str(format!("Item {key}").into()))
 }
 
 fn responsive(keys: &[&str]) -> Grid {
@@ -30,10 +27,9 @@ fn responsive(keys: &[&str]) -> Grid {
         header_height: 8.0,
     })
     .unwrap();
-    grid.set_sections(vec![GridSection {
-        items: keys.iter().copied().map(item).collect(),
-        ..Default::default()
-    }])
+    grid.set_sections(vec![GridSection::new(
+        keys.iter().copied().map(item).collect(),
+    )])
     .unwrap();
     grid
 }
@@ -42,7 +38,7 @@ fn keys(grid: &Grid) -> Vec<&str> {
     grid.sections().unwrap()[0]
         .items
         .iter()
-        .map(|item| item.key.as_str().unwrap())
+        .map(|item| item.key().as_str().unwrap())
         .collect()
 }
 
@@ -230,7 +226,7 @@ fn mapped_project_payload_survives_transfer_and_does_not_reorder_the_grid() {
     let mut origin = responsive(&["tile-without-project-id", "2"]);
     let asset = AssetId(u64::MAX);
     origin.set_drag_payload_mapper(move |item| {
-        (item.key.as_str() == Some("tile-without-project-id")).then(|| asset_drag_payload(asset))
+        (item.key().as_str() == Some("tile-without-project-id")).then(|| asset_drag_payload(asset))
     });
     let (mut origin_tree, origin_root) = surface(&mut origin);
     let mut target_tree = UiTree::new();
@@ -661,10 +657,7 @@ export component Transfer() {
     grids
         .get_mut(origin)
         .unwrap()
-        .set_sections(vec![GridSection {
-            items: vec![item("1"), item("2")],
-            ..Default::default()
-        }])
+        .set_sections(vec![GridSection::new(vec![item("1"), item("2")])])
         .unwrap();
     for id in [origin, destination] {
         let grid = grids.get_mut(id).unwrap();
@@ -774,11 +767,8 @@ fn recycled_slot_revokes_a_detached_drag_even_when_its_key_returns() {
     assert_eq!(grid.drag_item(&session), Some(&item("drag")));
 
     for key in ["replacement", "drag"] {
-        grid.set_sections(vec![GridSection {
-            items: vec![item(key)],
-            ..Default::default()
-        }])
-        .unwrap();
+        grid.set_sections(vec![GridSection::new(vec![item(key)])])
+            .unwrap();
         layout(&mut grid, &mut tree, root);
         assert_eq!(node(&grid, key), source);
         assert!(!session.is_live());
@@ -830,15 +820,11 @@ fn accepted_drop_does_not_move_a_same_key_replacement_at_the_source() {
         PointerPhase::Up(PRIMARY).at(POINTER, [75.0, 5.0]),
     );
     let action = take_drop(&mut tree);
-    grid.set_sections(vec![GridSection {
-        items: vec![item("target")],
-        ..Default::default()
-    }])
-    .unwrap();
-    grid.set_sections(vec![GridSection {
-        items: ["source", "target"].map(item).into(),
-        ..Default::default()
-    }])
+    grid.set_sections(vec![GridSection::new(vec![item("target")])])
+        .unwrap();
+    grid.set_sections(vec![GridSection::new(
+        ["source", "target"].map(item).into(),
+    )])
     .unwrap();
     assert!(!grid.apply_drop(&tree, &action, None).unwrap());
     assert_eq!(keys(&grid), ["source", "target"]);
@@ -860,10 +846,9 @@ fn accepted_drop_does_not_follow_a_recycled_target_slot() {
     );
     let action = take_drop(&mut tree);
 
-    grid.set_sections(vec![GridSection {
-        items: ["source", "new-target", "replacement"].map(item).into(),
-        ..Default::default()
-    }])
+    grid.set_sections(vec![GridSection::new(
+        ["source", "new-target", "replacement"].map(item).into(),
+    )])
     .unwrap();
     layout(&mut grid, &mut tree, root);
     assert_eq!(node(&grid, "new-target"), target);
@@ -871,10 +856,9 @@ fn accepted_drop_does_not_follow_a_recycled_target_slot() {
     assert!(!grid.apply_drop(&tree, &action, None).unwrap());
     assert_eq!(keys(&grid), ["source", "new-target", "replacement"]);
 
-    grid.set_sections(vec![GridSection {
-        items: ["source", "target", "replacement"].map(item).into(),
-        ..Default::default()
-    }])
+    grid.set_sections(vec![GridSection::new(
+        ["source", "target", "replacement"].map(item).into(),
+    )])
     .unwrap();
     layout(&mut grid, &mut tree, root);
     assert_eq!(node(&grid, "target"), target);
@@ -897,22 +881,13 @@ fn delayed_drop_rejects_same_key_responsive_aba_but_allows_content_refresh() {
         );
         let drop = take_drop(&mut tree);
         if replace {
-            grid.set_sections(vec![GridSection {
-                items: vec![item("source")],
-                ..Default::default()
-            }])
-            .unwrap();
+            grid.set_sections(vec![GridSection::new(vec![item("source")])])
+                .unwrap();
         }
-        grid.set_sections(vec![GridSection {
-            items: vec![
-                item("source"),
-                GridItem {
-                    value: "Refreshed".into(),
-                    ..item("target")
-                },
-            ],
-            ..Default::default()
-        }])
+        grid.set_sections(vec![GridSection::new(vec![
+            item("source"),
+            GridItem::new("target".into(), "Refreshed".into()),
+        ])])
         .unwrap();
         assert_eq!(grid.apply_drop(&tree, &drop, None).unwrap(), !replace);
         if replace {
@@ -953,12 +928,11 @@ fn delayed_drop_rejects_same_key_matrix_aba() {
 fn empty_root_drop_generation_retires_the_receipt_without_rebinding_visible_rows() {
     let mut origin = responsive(&["1"]);
     let mut destination = responsive(&[]);
-    let section = |items| GridSection {
-        category: Some(GridCategory {
-            key: "category".into(),
-            label: "Category".into(),
-        }),
-        items,
+    let section = |items| {
+        GridSection::new(items).with_category(Some(GridCategory::new(
+            "category".into(),
+            "Category".into(),
+        )))
     };
     destination.set_sections(vec![section(vec![])]).unwrap();
     let (mut origin_tree, origin_root) = surface(&mut origin);
@@ -1040,15 +1014,11 @@ fn grid_spring_hover_fires_once_and_retracts_its_deadline_on_leave() {
     use fret_core::{SpringLoad, WakeDemand, WakeReason};
     use std::time::Duration;
 
-    let category = GridCategory {
-        key: "band".into(),
-        label: "Band".into(),
-    };
+    let category = GridCategory::new("band".into(), "Band".into());
     let mut grid = responsive(&[]);
-    grid.set_sections(vec![GridSection {
-        category: Some(category),
-        items: ["source", "folder"].map(item).into(),
-    }])
+    grid.set_sections(vec![
+        GridSection::new(["source", "folder"].map(item).into()).with_category(Some(category)),
+    ])
     .unwrap();
     let folder = GridSlot::Item("folder".into());
     let band = GridSlot::Header("band".into());

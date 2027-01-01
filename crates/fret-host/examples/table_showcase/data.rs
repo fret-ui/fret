@@ -105,13 +105,13 @@ pub(super) fn column_defs(pin_left: bool, pin_right: bool) -> Vec<ColumnDef> {
         .iter()
         .map(|spec| {
             let mut def = ColumnDef::new(spec.key, spec.width);
-            def.min_size = spec.min_width;
-            def.max_size = spec.max_width;
-            def.pin = match spec.default_pin {
+            def.set_min_size(spec.min_width);
+            def.set_max_size(spec.max_width);
+            def.set_pin(match spec.default_pin {
                 ColumnPin::Left if pin_left => ColumnPin::Left,
                 ColumnPin::Right if pin_right => ColumnPin::Right,
                 _ => ColumnPin::None,
-            };
+            });
             def
         })
         .collect()
@@ -119,31 +119,31 @@ pub(super) fn column_defs(pin_left: bool, pin_right: bool) -> Vec<ColumnDef> {
 
 pub(super) fn column_groups() -> Vec<ColumnGroup> {
     vec![
-        ColumnGroup {
-            key: "metadata".into(),
-            label: "Metadata".into(),
-            children: vec![
+        ColumnGroup::new(
+            "metadata".into(),
+            "Metadata".into(),
+            vec![
                 ColumnGroupChild::Leaf("category".into()),
                 ColumnGroupChild::Leaf("owner".into()),
             ],
-        },
-        ColumnGroup {
-            key: "geometry_memory".into(),
-            label: "Geometry & Memory".into(),
-            children: vec![
+        ),
+        ColumnGroup::new(
+            "geometry_memory".into(),
+            "Geometry & Memory".into(),
+            vec![
                 ColumnGroupChild::Leaf("size_kb".into()),
                 ColumnGroupChild::Leaf("triangles".into()),
                 ColumnGroupChild::Leaf("draw_calls".into()),
             ],
-        },
-        ColumnGroup {
-            key: "pipeline".into(),
-            label: "Pipeline".into(),
-            children: vec![
+        ),
+        ColumnGroup::new(
+            "pipeline".into(),
+            "Pipeline".into(),
+            vec![
                 ColumnGroupChild::Leaf("lod".into()),
                 ColumnGroupChild::Leaf("shader".into()),
             ],
-        },
+        ),
     ]
 }
 
@@ -180,22 +180,19 @@ fn default_shader(category: &str, lod: &str) -> &'static str {
 
 fn make_row(spec: AssetRow<'_>) -> Row {
     let mut row = Row::new(spec.key);
-    row.parent = spec.parent.map(Into::into);
-    row.cells.insert("asset".into(), text(spec.asset));
-    row.cells.insert("category".into(), text(spec.category));
-    row.cells.insert("owner".into(), text(spec.owner));
-    row.cells
-        .insert("size_kb".into(), UiValue::I64(spec.size_kb));
-    row.cells
-        .insert("triangles".into(), UiValue::I64(spec.triangles));
-    row.cells
-        .insert("draw_calls".into(), UiValue::I64(spec.draw_calls));
-    row.cells.insert("lod".into(), text(spec.lod));
-    row.cells.insert(
+    row.set_parent(spec.parent.map(Into::into));
+    row.set_cell("asset".into(), text(spec.asset));
+    row.set_cell("category".into(), text(spec.category));
+    row.set_cell("owner".into(), text(spec.owner));
+    row.set_cell("size_kb".into(), UiValue::I64(spec.size_kb));
+    row.set_cell("triangles".into(), UiValue::I64(spec.triangles));
+    row.set_cell("draw_calls".into(), UiValue::I64(spec.draw_calls));
+    row.set_cell("lod".into(), text(spec.lod));
+    row.set_cell(
         "shader".into(),
         text(default_shader(spec.category, spec.lod)),
     );
-    row.cells.insert("status".into(), text(spec.status));
+    row.set_cell("status".into(), text(spec.status));
     row
 }
 

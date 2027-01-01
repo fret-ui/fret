@@ -177,9 +177,33 @@ fn deferred_popup(mtm: objc2::MainThreadMarker) {
         window
     };
     let view = window.contentView().unwrap();
+    let child = objc2_app_kit::NSView::new(mtm);
+    view.addSubview(&child);
+    let detached = objc2_app_kit::NSView::new(mtm);
     let handle = AppKitWindowHandle::new(NonNull::from(&*view).cast());
-    // SAFETY: Both the view and its window remain retained through dispatch.
+    let child_handle = AppKitWindowHandle::new(NonNull::from(&*child).cast());
+    let detached_handle = AppKitWindowHandle::new(NonNull::from(&*detached).cast());
+    // SAFETY: Both the view hierarchy and window remain retained through dispatch.
     let handle = unsafe { WindowHandle::borrow_raw(handle.into()) };
+    let child_handle = unsafe { WindowHandle::borrow_raw(child_handle.into()) };
+    let detached_handle = unsafe { WindowHandle::borrow_raw(detached_handle.into()) };
+    assert!(fret_platform_macos::window::set_window_alpha(handle, 0.9));
+    assert!(fret_platform_macos::window::set_window_alpha(
+        child_handle,
+        0.8
+    ));
+    assert!(!fret_platform_macos::window::set_window_alpha(
+        detached_handle,
+        0.5
+    ));
+    assert_eq!(
+        fret_platform_macos::window::screen_max_fps_for_window(child_handle),
+        fret_platform_macos::window::screen_max_fps_for_window(handle),
+    );
+    assert_eq!(
+        fret_platform_macos::window::screen_max_fps_for_window(detached_handle),
+        None
+    );
     // Post a sentinel after the zero-delay popup dispatch. A timeout alone
     // cannot prove that AppKit ran the guarded timer.
     let run_posted = || {

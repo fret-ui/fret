@@ -95,14 +95,14 @@ fn render_at(
     let stats = CpuUiRenderer::default()
         .render(
             list,
-            CpuTarget {
-                pixels: &mut pixels,
+            CpuTarget::new(
+                &mut pixels,
                 width,
                 height,
                 stride,
-                format: CpuPixelFormat::Rgba8Srgb,
+                CpuPixelFormat::Rgba8Srgb,
                 scale_factor,
-            },
+            ),
             DamageRegion::FULL,
             cache,
         )

@@ -77,12 +77,35 @@ pub enum ScaleHandle {
 /// Playhead update delivered during a scrub gesture.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrubEvent {
+    pub(crate) id: TransactionId,
+    pub(crate) phase: EditPhase,
+    pub(crate) time_secs: f64,
+}
+
+impl ScrubEvent {
+    /// Creates a playhead update for a scrub transaction.
+    pub const fn new(id: TransactionId, phase: EditPhase, time_secs: f64) -> Self {
+        Self {
+            id,
+            phase,
+            time_secs,
+        }
+    }
+
     /// Identity shared by all updates from this scrub.
-    pub id: TransactionId,
+    pub const fn id(&self) -> TransactionId {
+        self.id
+    }
+
     /// Current stage of the scrub transaction.
-    pub phase: EditPhase,
+    pub const fn phase(&self) -> EditPhase {
+        self.phase
+    }
+
     /// Resulting playhead position in timeline seconds.
-    pub time_secs: f64,
+    pub const fn time_secs(&self) -> f64 {
+        self.time_secs
+    }
 }
 
 /// Notification identifying the gesture that was cancelled.

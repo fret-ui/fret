@@ -337,11 +337,15 @@ fn installed_geometry_refresh_journals_only_the_affected_editor() {
     let current = editor.bridge.published_id(editor.id).unwrap();
     let parent = editor.bridge.published_id(editor.root).unwrap();
     let contents = lookup(&consumer, parent).unwrap().data().children()[0];
-    assert_eq!(delta.nodes.len(), 4);
+    assert_eq!(delta.nodes.len(), 3);
+    assert!(delta.nodes.iter().any(|(id, _)| *id == contents));
     assert!(delta.nodes.iter().any(|(id, _)| *id == current));
-    assert!(delta.nodes.iter().all(|(id, node)| {
-        [current, parent, contents].contains(id) || node.role() == Role::TextRun
-    }));
+    assert!(
+        delta
+            .nodes
+            .iter()
+            .all(|(id, node)| { [current, contents].contains(id) || node.role() == Role::TextRun })
+    );
     consumer.update_and_process_changes(delta, &mut IgnoreChanges);
     assert!(siblings.iter().all(|&id| lookup(&consumer, id).is_some()));
     assert!(runs.iter().all(|&id| lookup(&consumer, id).is_none()));

@@ -1665,6 +1665,34 @@ impl UiTree {
         None
     }
 
+    /// Iterates label and description dependencies before privacy filtering and deduplication.
+    /// Use [`Self::semantic_node`] for the ordered relations safe to export.
+    pub fn semantic_relation_targets(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let authored = self.authored_semantics(id).into_iter().flat_map(|node| {
+            node.labelled_by_targets()
+                .chain(node.described_by_targets())
+        });
+        let control = self.control_semantics.get(id).into_iter().flat_map(|node| {
+            relation_targets(node.labelled_by, &node.additional_labels).chain(relation_targets(
+                node.described_by,
+                &node.additional_descriptions,
+            ))
+        });
+        let feedback = self
+            .control_semantic_feedback
+            .get(id)
+            .into_iter()
+            .flat_map(|node| node.labels.iter().chain(&node.descriptions).copied());
+        let descriptions = self
+            .a11y_changes
+            .descriptions
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .copied();
+        authored.chain(control).chain(feedback).chain(descriptions)
+    }
+
     /// Returns the merged error-message target for retained dependency tracking, before
     /// privacy and visibility filtering. Resolve exported relations through [`Self::semantic_node`].
     pub fn semantic_error_message_target(&self, id: NodeId) -> Option<NodeId> {

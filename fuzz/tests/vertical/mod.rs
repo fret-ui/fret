@@ -138,10 +138,9 @@ export component Main() {
         .unwrap();
     let mut calendar = CalendarState::new(
         Date::new(2024, 2, 29).unwrap(),
-        CalendarOptions {
-            number_of_months: months,
-            ..Default::default()
-        },
+        CalendarOptions::default().with(|opts| {
+            opts.number_of_months = months;
+        }),
     );
     let labels = CalendarLocaleLabels::default();
     let path = ui.store.path("date.calendar");
@@ -213,10 +212,7 @@ fn table(rows: usize) {
         .unwrap();
     table.table.set_row_height(20.0);
     table.table.set_measure_row_heights(true);
-    let request = WindowRequest {
-        viewport: [120.0, 20.0],
-        ..Default::default()
-    };
+    let request = WindowRequest::new([120.0, 20.0]);
     let key = TableRowKey::Data("0".into());
     let window = table.window(&ui.tree, request);
     table
@@ -238,14 +234,8 @@ fn table(rows: usize) {
     present(&mut ui);
     let stale = table.row_measurement_token(&key).unwrap();
     for index in [rows / 2, 0] {
-        let window = table.window(
-            &ui.tree,
-            WindowRequest {
-                scroll: [0.0, index as f64 * 20.0],
-                ..request
-            },
-        );
-        assert_eq!(window.rows[0].index, index);
+        let window = table.window(&ui.tree, request.with_scroll([0.0, index as f64 * 20.0]));
+        assert_eq!(window.rows[0].index(), index);
         assert!(window.rows.len() <= 3);
         table
             .reconcile_nodes(&mut ui.tree, &window, |_, _| {})

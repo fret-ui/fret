@@ -9,7 +9,24 @@ use dockspace::{
 
 /// Errors produced when saving/applying workspace presets or toggling pane zoom.
 #[derive(Debug)]
-pub struct WorkspaceError(pub DockError);
+pub struct WorkspaceError(DockError);
+
+impl WorkspaceError {
+    /// Wraps the underlying dock operation failure.
+    pub fn new(error: DockError) -> Self {
+        Self(error)
+    }
+
+    /// Borrows the underlying dock operation failure.
+    pub fn inner(&self) -> &DockError {
+        &self.0
+    }
+
+    /// Recovers the original dock operation failure.
+    pub fn into_inner(self) -> DockError {
+        self.0
+    }
+}
 
 impl fmt::Display for WorkspaceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

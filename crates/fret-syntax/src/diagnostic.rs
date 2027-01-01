@@ -95,24 +95,16 @@ impl DiagnosticCode {
 /// Source problem with a primary location and optional related spans.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
-    /// Stable category for programmatic handling.
-    pub code: DiagnosticCode,
-    /// Primary byte span, possibly empty for missing syntax.
-    pub range: TextRange,
-    /// Additional byte spans that explain the failure.
-    pub related: Vec<TextRange>,
-    /// Whether recovery inferred a missing delimiter at this location.
-    pub inferred: bool,
-    /// Human-readable explanation of the problem.
-    pub message: String,
+    pub(crate) code: DiagnosticCode,
+    pub(crate) range: TextRange,
+    pub(crate) related: Vec<TextRange>,
+    pub(crate) inferred: bool,
+    pub(crate) message: String,
 }
-impl Diagnostic {
-    /// Returns the language specification identifier when one is assigned.
-    pub const fn spec_code(&self) -> Option<&'static str> {
-        self.code.spec_code()
-    }
 
-    pub(crate) fn new(code: DiagnosticCode, range: TextRange, message: impl Into<String>) -> Self {
+impl Diagnostic {
+    /// Creates a primary diagnostic without recovery or related locations.
+    pub fn new(code: DiagnosticCode, range: TextRange, message: impl Into<String>) -> Self {
         Self {
             code,
             range,
@@ -120,5 +112,54 @@ impl Diagnostic {
             inferred: false,
             message: message.into(),
         }
+    }
+
+    /// Attaches secondary locations that explain the problem.
+    #[must_use]
+    pub fn with_related(mut self, related: Vec<TextRange>) -> Self {
+        self.related = related;
+        self
+    }
+
+    /// Records whether recovery inferred a missing delimiter.
+    #[must_use]
+    pub fn with_inferred(mut self, inferred: bool) -> Self {
+        self.inferred = inferred;
+        self
+    }
+
+    /// Takes ownership of the human-readable explanation.
+    pub fn into_message(self) -> String {
+        self.message
+    }
+
+    /// Stable category for programmatic handling.
+    pub const fn code(&self) -> DiagnosticCode {
+        self.code
+    }
+
+    /// Primary byte span, possibly empty for missing syntax.
+    pub const fn range(&self) -> TextRange {
+        self.range
+    }
+
+    /// Additional byte spans that explain the failure.
+    pub fn related(&self) -> &[TextRange] {
+        &self.related
+    }
+
+    /// Whether recovery inferred a missing delimiter at this location.
+    pub const fn inferred(&self) -> bool {
+        self.inferred
+    }
+
+    /// Human-readable explanation of the problem.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// Returns the language specification identifier when one is assigned.
+    pub const fn spec_code(&self) -> Option<&'static str> {
+        self.code.spec_code()
     }
 }

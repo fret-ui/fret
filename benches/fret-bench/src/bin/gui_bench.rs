@@ -155,14 +155,14 @@ impl SoftwareTarget {
             .renderer
             .render(
                 &frame.list,
-                CpuTarget {
-                    pixels: &mut self.pixels,
+                CpuTarget::new(
+                    &mut self.pixels,
                     width,
                     height,
-                    stride: width as usize * 4,
-                    format: Default::default(),
-                    scale_factor: 1.0,
-                },
+                    width as usize * 4,
+                    Default::default(),
+                    1.0,
+                ),
                 DamageRegion::FULL,
                 &frame.text,
             )

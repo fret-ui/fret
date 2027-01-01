@@ -474,7 +474,7 @@ impl<A: HostApp> Driver<A> {
             if matches!(phase, Mouse::TrackpadScroll(..))
                 && let Some(stream) = dock.scroll.sequences.get(&(device, PointerId::Mouse))
                 && !matches!(stream.receiver, super::dock_router::ScrollReceiver::Pane(pane)
-                    if Some(dock.surface(pane.placement.item)) == hit.map(|(surface, _)| surface))
+                    if Some(dock.surface(pane.placement().item())) == hit.map(|(surface, _)| surface))
             {
                 return false;
             }

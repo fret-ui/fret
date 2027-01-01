@@ -1,5 +1,6 @@
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::{
-    collections::{HashMap, HashSet, hash_map::Entry},
+    collections::{HashMap, hash_map::Entry},
     ops::Range,
 };
 
@@ -245,10 +246,10 @@ pub(super) struct Window {
     pub(super) total_count: usize,
     items: Vec<WindowItem>,
     keys: HashMap<Box<str>, usize>,
-    slots: HashMap<NodeId, usize>,
+    slots: FxHashMap<NodeId, usize>,
     fixed_nodes: Vec<NodeId>,
-    branches: HashMap<NodeId, Vec<NodeId>>,
-    parents: HashMap<NodeId, NodeId>,
+    branches: FxHashMap<NodeId, Vec<NodeId>>,
+    parents: FxHashMap<NodeId, NodeId>,
 }
 
 impl Window {
@@ -259,11 +260,11 @@ impl Window {
             provider_identity: None,
             total_count: 0,
             items: Vec::new(),
-            keys: HashMap::new(),
-            slots: HashMap::new(),
+            keys: HashMap::default(),
+            slots: FxHashMap::default(),
             fixed_nodes: Vec::new(),
-            branches: HashMap::new(),
-            parents: HashMap::new(),
+            branches: FxHashMap::default(),
+            parents: FxHashMap::default(),
         }
     }
 
@@ -421,6 +422,12 @@ impl Window {
         self.items.iter()
     }
 
+    pub(super) fn exposure_dependencies(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.items()
+            .filter(|item| !item.revoked && (item.pinned || item.overscan))
+            .filter_map(|item| Some(item.binding?.occupant.node))
+    }
+
     pub(super) fn slot(&self, node: NodeId) -> Option<&WindowItem> {
         self.slots.get(&node).map(|&index| &self.items[index])
     }
@@ -481,12 +488,12 @@ impl Window {
         });
     }
 
-    fn mark_dirty(&self, dirty: &mut HashSet<NodeId>) {
+    fn mark_dirty(&self, dirty: &mut FxHashSet<NodeId>) {
         dirty.extend(self.branches.keys().copied());
         dirty.extend(self.slots.keys().copied());
     }
 
-    fn mark_changes(&self, previous: &Self, dirty: &mut HashSet<NodeId>) {
+    fn mark_changes(&self, previous: &Self, dirty: &mut FxHashSet<NodeId>) {
         if self.owner != previous.owner
             || self.opening != previous.opening
             || self.provider_identity != previous.provider_identity
@@ -548,14 +555,14 @@ pub(super) struct RevealTarget {
 /// Committed virtual viewport membership for a semantic adapter.
 #[derive(Debug, Default)]
 pub struct VirtualWindows {
-    windows: HashMap<NodeId, Window>,
-    dirty: HashSet<NodeId>,
+    windows: FxHashMap<NodeId, Window>,
+    dirty: FxHashSet<NodeId>,
     scratch: Option<Window>,
     branch_scratch: Vec<Vec<NodeId>>,
-    auto_published: HashSet<NodeId>,
-    auto_stamps: HashMap<NodeId, [u64; 6]>,
-    host_touched: HashSet<NodeId>,
-    auto_seen: HashSet<NodeId>,
+    auto_published: FxHashSet<NodeId>,
+    auto_stamps: FxHashMap<NodeId, [u64; 6]>,
+    host_touched: FxHashSet<NodeId>,
+    auto_seen: FxHashSet<NodeId>,
     stale_auto_scratch: Vec<NodeId>,
 }
 

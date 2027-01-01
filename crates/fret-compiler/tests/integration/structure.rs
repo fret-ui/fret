@@ -672,7 +672,7 @@ export component Valid(
         uppercase_const
             .diagnostics()
             .iter()
-            .any(|d| d.message.contains("snake_case")),
+            .any(|d| d.message().contains("snake_case")),
         "{:#?}",
         uppercase_const.diagnostics()
     );

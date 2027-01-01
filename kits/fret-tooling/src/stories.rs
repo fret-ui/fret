@@ -404,15 +404,15 @@ fn parse_story<'source>(
 ) -> Result<Story<'source>, StoryError> {
     let parsed = fret_syntax::parse(source);
     if let Some(diagnostic) = parsed.diagnostics().first() {
-        let start = diagnostic.range.start as usize;
-        let len = diagnostic.range.end as usize - start;
+        let start = diagnostic.range().start as usize;
+        let len = diagnostic.range().end as usize - start;
         return Err(StoryError::Source(BlueprintError::new(
             SourceSpan {
                 file_id: 0,
                 start,
                 len,
             },
-            diagnostic.message.clone(),
+            diagnostic.message().to_owned(),
         )));
     }
     let module = ast::Module::cast(parsed.root()).ok_or(StoryError::MissingEntry)?;

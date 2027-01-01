@@ -40,8 +40,8 @@ pub(super) fn winit_cursor_query(
     let mut clip = Some(mapping.physical_content_rect());
     let mut anchor = query.ime_anchor_rect();
     if let Some(pane) = pane {
-        anchor = anchor.translated([pane.layout_bounds.x, pane.layout_bounds.y]);
-        clip = clip.and_then(|bounds| bounds.intersection(mapping.physical_rect(pane.clip)));
+        anchor = anchor.translated([pane.layout_bounds().x, pane.layout_bounds().y]);
+        clip = clip.and_then(|bounds| bounds.intersection(mapping.physical_rect(pane.clip())));
     }
     let mut physical = mapping.physical_rect(anchor);
     physical.width = physical.width.max(1.);

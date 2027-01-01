@@ -17,18 +17,33 @@ use super::{Error, invalid};
 /// An authored module and the resolved target of each of its imports or re-exports.
 #[derive(Debug)]
 pub struct Module {
+    pub(crate) syntax: ast::Module,
+    pub(crate) imports: BTreeMap<String, AssetUri>,
+}
+
+impl Module {
+    /// Pairs a parsed module with its resolved imports.
+    pub const fn new(syntax: ast::Module, imports: BTreeMap<String, AssetUri>) -> Self {
+        Self { syntax, imports }
+    }
+
     /// Parsed declarations retained for source-level token inspection.
-    pub syntax: ast::Module,
+    pub const fn syntax(&self) -> &ast::Module {
+        &self.syntax
+    }
+
     /// Maps decoded import and re-export paths to their resolved modules.
-    pub imports: BTreeMap<String, AssetUri>,
+    pub const fn imports(&self) -> &BTreeMap<String, AssetUri> {
+        &self.imports
+    }
 }
 
 pub(super) fn parse(source: &str, path: &str) -> Result<ast::Module, Error> {
     let parsed = syntax::parse(source);
     if let Some(diagnostic) = parsed.diagnostics().first() {
         return Err(invalid(
-            &location(path, source, diagnostic.range.start),
-            &diagnostic.message,
+            &location(path, source, diagnostic.range().start),
+            diagnostic.message(),
         ));
     }
     ast::Module::cast(parsed.root()).ok_or_else(|| invalid(path, "expected an @fret(1) module"))

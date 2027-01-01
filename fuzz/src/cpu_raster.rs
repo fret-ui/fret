@@ -291,14 +291,7 @@ pub fn cpu_raster(input: &[u8]) -> Option<CpuRasterReport> {
     let fonts = font_resolver(|_| None);
     let outcome = renderer.render(
         &list,
-        CpuTarget {
-            pixels: &mut pixels,
-            width,
-            height,
-            stride,
-            format,
-            scale_factor,
-        },
+        CpuTarget::new(&mut pixels, width, height, stride, format, scale_factor),
         damage,
         &fonts,
     );
@@ -326,14 +319,14 @@ pub fn cpu_raster(input: &[u8]) -> Option<CpuRasterReport> {
     let recovery = renderer
         .render(
             &clean,
-            CpuTarget {
-                pixels: &mut recovery_buf,
-                width: 16,
-                height: 16,
-                stride: 16 * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: 1.0,
-            },
+            CpuTarget::new(
+                &mut recovery_buf,
+                16,
+                16,
+                16 * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                1.0,
+            ),
             DamageRegion::FULL,
             &fonts,
         )

@@ -218,11 +218,7 @@ fn middle_button_close_cannot_mix_pointer_ids_or_devices() {
         )
         .unwrap();
     assert_eq!(release.close_outcome, None);
-    let edge = DockPointerButton {
-        device: InputDeviceId(1),
-        pointer: PointerId::Mouse,
-        button: PointerButton::Middle,
-    };
+    let edge = DockPointerButton::new(InputDeviceId(1), PointerId::Mouse, PointerButton::Middle);
     let press = |input: &mut DockInputController,
                  dock: &mut Dockspace,
                  chrome: &mut DockChromeState,
@@ -237,20 +233,14 @@ fn middle_button_close_cannot_mix_pointer_ids_or_devices() {
         PointerRoute::Dock
     );
     for other in [
-        DockPointerButton {
-            device: InputDeviceId(2),
-            ..edge
-        },
-        DockPointerButton {
-            pointer: PointerId::Touch(1),
-            ..edge
-        },
+        DockPointerButton::new(InputDeviceId(2), edge.pointer(), edge.button()),
+        DockPointerButton::new(edge.device(), PointerId::Touch(1), edge.button()),
     ] {
         assert_eq!(
             press(&mut input, &mut dock, &mut chrome, other),
             PointerRoute::Blocked
         );
-        input.pointer_leave_for(SURFACE, other.device, other.pointer);
+        input.pointer_leave_for(SURFACE, other.device(), other.pointer());
         let release = input
             .pointer_up(&mut dock, &mut chrome, &solved, tab, other, &DefaultMetrics)
             .unwrap();
@@ -276,7 +266,7 @@ fn reopening_overflow_cancels_the_previous_close_even_with_identical_bounds() {
     let anchor = initial.strip(node).unwrap().overflow_menu.unwrap();
     chrome.open_popup(node, anchor);
     let old = solve(&dock, &mut chrome, &mut titles, &mut text, 320.);
-    let close = center(old.popup().unwrap().menu.rows[2].close_bounds().unwrap());
+    let close = center(old.popup().unwrap().menu().rows[2].close_bounds().unwrap());
     let press = input
         .pointer_down(
             &mut dock,
@@ -337,7 +327,7 @@ fn overflow_close_uses_the_decorated_row_without_selecting_it() {
     chrome.open_popup(node, initial.strip(node).unwrap().overflow_menu.unwrap());
     let frame = solve(&dock, &mut chrome, &mut titles, &mut text, 320.);
     let popup = frame.popup().unwrap();
-    let row = &popup.menu.rows[2];
+    let row = &popup.menu().rows[2];
     assert_eq!(row.key, TabKey::Item(target));
     assert!(row.closable && !row.selected);
     assert_eq!(row.slots.leading.unwrap().layout_bounds.width(), 16.);
@@ -348,7 +338,7 @@ fn overflow_close_uses_the_decorated_row_without_selecting_it() {
     );
     for end in [
         row.bounds.center(),
-        center(popup.menu.rows[1].close_bounds().unwrap()),
+        center(popup.menu().rows[1].close_bounds().unwrap()),
         close,
     ] {
         let (_, press) = input

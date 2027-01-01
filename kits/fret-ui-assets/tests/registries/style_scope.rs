@@ -412,21 +412,21 @@ import {{ light }} from "@fret_ui/app/themes"
     )
     .unwrap();
     let generated: BTreeMap<_, _> = bindings
-        .manifest
-        .paths
+        .manifest()
+        .paths()
         .iter()
-        .map(|path| (path.name.as_str(), path.writable))
+        .map(|path| (path.name(), path.writable()))
         .collect();
     assert_eq!(generated, expected_channels);
     assert!(
         expected
             .iter()
-            .all(|path| bindings.code.contains(&format!("\"{path}\"")))
+            .all(|path| bindings.code().contains(&format!("\"{path}\"")))
     );
     assert!(
         ["stop", "option", "value"]
             .into_iter()
-            .all(|name| !bindings.code.contains(&format!("\"{name}\"")))
+            .all(|name| !bindings.code().contains(&format!("\"{name}\"")))
     );
 
     let id = MountId("mod.controls".into());

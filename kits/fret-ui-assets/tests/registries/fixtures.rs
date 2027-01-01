@@ -92,17 +92,17 @@ impl RegistryFixture {
         let prefix = format!("{id}/src/");
         let package = builtin
             .manifest()
-            .packages
+            .packages()
             .iter()
-            .find(|package| package.package_id == id)
+            .find(|package| package.package_id() == id)
             .unwrap();
         let assets = package
-            .assets
+            .assets()
             .iter()
             .filter_map(|entry| {
-                let local = entry.uri.strip_prefix(&prefix)?;
-                let AssetStatus::Ready { bytes, rev } = builtin.fetch(&entry.uri) else {
-                    panic!("missing {}", entry.uri);
+                let local = entry.uri().strip_prefix(&prefix)?;
+                let AssetStatus::Ready { bytes, rev } = builtin.fetch(entry.uri()) else {
+                    panic!("missing {}", entry.uri());
                 };
                 Some((local.to_owned(), (Arc::from(bytes.as_ref()), rev)))
             })

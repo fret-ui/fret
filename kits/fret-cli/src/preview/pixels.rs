@@ -98,14 +98,14 @@ fn rasterize_cpu(
     let [width, height] = report.fixture.pixel_size;
     let stride = width as usize * 4;
     let mut pixels = vec![0; stride * height as usize];
-    let target = CpuTarget {
-        pixels: &mut pixels,
+    let target = CpuTarget::new(
+        &mut pixels,
         width,
         height,
         stride,
-        format: Default::default(),
-        scale_factor: surface.scale_factor(),
-    };
+        Default::default(),
+        surface.scale_factor(),
+    );
     let stats =
         CpuReport::from(CpuUiRenderer::new().render(list, target, DamageRegion::FULL, text)?);
     for (kind, count) in stats.skipped().into_iter().filter(|&(_, count)| count != 0) {
@@ -168,14 +168,7 @@ mod tests {
         let stats = CpuUiRenderer::new()
             .render(
                 &list,
-                CpuTarget {
-                    pixels: &mut [0; 64],
-                    width: 4,
-                    height: 4,
-                    stride: 16,
-                    format: Default::default(),
-                    scale_factor: 1.0,
-                },
+                CpuTarget::new(&mut [0; 64], 4, 4, 16, Default::default(), 1.0),
                 DamageRegion::FULL,
                 &TextLayoutCache::new(),
             )

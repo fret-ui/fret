@@ -100,8 +100,8 @@ impl DesktopLayout {
         let mut clip = Some(mapping.physical_content_rect());
         let mut offset = [0.; 2];
         if let Some(p) = pane {
-            offset = [p.layout_bounds.x, p.layout_bounds.y];
-            clip = clip.and_then(|c| c.intersection(mapping.physical_rect(p.clip)));
+            offset = [p.layout_bounds().x, p.layout_bounds().y];
+            clip = clip.and_then(|c| c.intersection(mapping.physical_rect(p.clip())));
         }
         Self {
             mapping,

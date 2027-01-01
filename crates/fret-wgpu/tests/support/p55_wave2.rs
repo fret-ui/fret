@@ -105,14 +105,14 @@ impl Fixture {
             .cpu
             .render(
                 list,
-                CpuTarget {
-                    pixels: self.software.as_flattened_mut(),
-                    width: SIDE,
-                    height: SIDE,
-                    stride: SIDE as usize * 4,
-                    format: CpuPixelFormat::Rgba8Srgb,
-                    scale_factor: 1.0,
-                },
+                CpuTarget::new(
+                    self.software.as_flattened_mut(),
+                    SIDE,
+                    SIDE,
+                    SIDE as usize * 4,
+                    CpuPixelFormat::Rgba8Srgb,
+                    1.0,
+                ),
                 DamageRegion::FULL,
                 fonts,
             )

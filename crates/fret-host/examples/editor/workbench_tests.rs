@@ -154,10 +154,30 @@ fn identical_document_menus_reject_callbacks_from_previous_focus() -> Result<()>
     let undo = scene.store.action_interner().lookup("editor.undo").unwrap();
     menus.activate(MenuActivation::new("bar", undo, first));
     editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
-    assert_eq!(editor.app.workspace.document.get(DocumentId(2)).unwrap().history.undo_len(), 1);
+    assert_eq!(
+        editor
+            .app
+            .workspace
+            .document
+            .get(DocumentId(2))
+            .unwrap()
+            .history
+            .undo_len(),
+        1
+    );
     menus.activate(MenuActivation::new("bar", undo, second));
     editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
-    assert_eq!(editor.app.workspace.document.get(DocumentId(2)).unwrap().history.undo_len(), 0);
+    assert_eq!(
+        editor
+            .app
+            .workspace
+            .document
+            .get(DocumentId(2))
+            .unwrap()
+            .history
+            .undo_len(),
+        0
+    );
     Ok(())
 }
 
@@ -213,8 +233,16 @@ fn system_eyedropper_commits_tint_and_retires_when_the_popup_closes() -> Result<
     let before = editor.app.workspace.document.targets.objects[0].tint;
     let undo = editor.app.workspace.document.history.undo_len();
     begin(&mut editor, &mut scene)?;
-    let color = Color { r: 0.25, g: 0.75, b: 0.5, a: 0.0 };
-    let expected = Color { a: before.a, ..color };
+    let color = Color {
+        r: 0.25,
+        g: 0.75,
+        b: 0.5,
+        a: 0.0,
+    };
+    let expected = Color {
+        a: before.a,
+        ..color
+    };
     assert_eq!(provider.started().len(), 1);
     provider.complete(provider.started()[0], EyedropperOutcome::Sampled(color));
     editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(200))?;
@@ -242,7 +270,10 @@ fn system_eyedropper_commits_tint_and_retires_when_the_popup_closes() -> Result<
     provider.complete(pending, EyedropperOutcome::Sampled(before));
     editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
     assert_eq!(provider.cancelled(), [pending]);
-    assert_eq!(editor.app.workspace.document.targets.objects[0].tint, expected);
+    assert_eq!(
+        editor.app.workspace.document.targets.objects[0].tint,
+        expected
+    );
     Ok(())
 }
 
@@ -819,7 +850,7 @@ fn p01_host_snapshot_retains_simultaneous_inspector_splits() -> Result<()> {
         solved
             .placement(restored.slots.item(key).unwrap())
             .unwrap()
-            .clip
+            .clip()
     });
     assert!(a.width > 0. && b.width > 0.);
     assert!(a.x + a.width <= b.x);

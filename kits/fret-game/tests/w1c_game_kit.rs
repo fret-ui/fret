@@ -111,15 +111,8 @@ fn damage_pool_reserves_peak_draw_storage_and_updates_without_relayout_or_alloca
         .unwrap();
 
     let mut pool = DamageNumberPool::new(PEAK);
-    let motion = DamageNumberMotion {
-        duration: 1.0,
-        drift: [8.0, -24.0],
-        arc_height: 10.0,
-    };
-    let longest_event = DamageNumberEvent {
-        amount: -1_000_000_000.0,
-        critical: true,
-    };
+    let motion = DamageNumberMotion::new(1.0, [8.0, -24.0], 10.0);
+    let longest_event = DamageNumberEvent::new(-1_000_000_000.0, true);
     let longest = "-1000000000!";
     let anchor = |idx| {
         [
@@ -131,10 +124,7 @@ fn damage_pool_reserves_peak_draw_storage_and_updates_without_relayout_or_alloca
         let event = if idx == WARM_SLOTS - 1 || idx == PEAK - 1 {
             longest_event
         } else {
-            DamageNumberEvent {
-                amount: (100 + idx) as f32,
-                critical: idx % 5 == 0,
-            }
+            DamageNumberEvent::new((100 + idx) as f32, idx % 5 == 0)
         };
         assert_eq!(pool.spawn_at(event, motion, anchor(idx)), Some(idx));
     };
@@ -181,7 +171,7 @@ fn damage_pool_reserves_peak_draw_storage_and_updates_without_relayout_or_alloca
     assert!(list.capacities().1 >= warmup.glyphs().len());
     assert!(list.capacities().0 >= warmup.commands().len());
 
-    pool.tick(motion.duration);
+    pool.tick(motion.duration());
     for idx in 0..WARM_SLOTS {
         spawn(&mut pool, idx);
     }
@@ -201,14 +191,7 @@ fn damage_pool_reserves_peak_draw_storage_and_updates_without_relayout_or_alloca
             spawn(&mut pool, idx);
         }
         assert_eq!(
-            pool.spawn_at_evicting(
-                DamageNumberEvent {
-                    amount: 999.0,
-                    critical: true,
-                },
-                motion,
-                [10.0, 20.0],
-            ),
+            pool.spawn_at_evicting(DamageNumberEvent::new(999.0, true), motion, [10.0, 20.0],),
             Some(0)
         );
         pool.tick(STEP);
@@ -234,14 +217,7 @@ fn damage_pool_reserves_peak_draw_storage_and_updates_without_relayout_or_alloca
     assert_eq!(ui.tree.state_attr(d1, "data-critical"), None);
 
     assert_eq!(
-        pool.spawn_at_evicting(
-            DamageNumberEvent {
-                amount: 987.0,
-                critical: false,
-            },
-            motion,
-            [20.0, 30.0],
-        ),
+        pool.spawn_at_evicting(DamageNumberEvent::new(987.0, false), motion, [20.0, 30.0],),
         Some(1)
     );
     let (_, project_allocs) = measure_allocations(|| {
@@ -332,7 +308,7 @@ fn combat_feed_and_world_markers_project_without_relayout_and_honor_behind_camer
     assert!(feed.record(FeedLane::Regular, 1u32, "Loot +5", 5, 3.0));
     assert!(
         feed_mount.project_combat_feed(&mut ui.tree, &feed, FeedLane::Regular, |e, buf| {
-            let bytes = e.payload.as_bytes();
+            let bytes = e.payload().as_bytes();
             let n = bytes.len().min(buf.len());
             buf[..n].copy_from_slice(&bytes[..n]);
             n
@@ -353,34 +329,25 @@ fn combat_feed_and_world_markers_project_without_relayout_and_honor_behind_camer
     ];
     let viewport = Rect::new(0.0, 0.0, 640.0, 400.0);
     let safe = Rect::new(32.0, 20.0, 576.0, 360.0);
-    let onscreen = WorldMarker {
-        id: 1,
-        position: [0.0, 0.0, 2.0],
-    }
-    .project(
-        &view_proj,
-        viewport,
-        safe,
-        Some(MarkerRayDepth {
-            marker_t: 10.0,
-            scene_t: Some(4.0),
-        }),
-    )
-    .unwrap();
-    let behind = WorldMarker {
-        id: 2,
-        position: [0.5, 0.0, -1.0],
-    }
-    .project(&view_proj, viewport, safe, None)
-    .unwrap();
+    let onscreen = WorldMarker::new(1, [0.0, 0.0, 2.0])
+        .project(
+            &view_proj,
+            viewport,
+            safe,
+            Some(MarkerRayDepth::new(10.0, Some(4.0))),
+        )
+        .unwrap();
+    let behind = WorldMarker::new(2, [0.5, 0.0, -1.0])
+        .project(&view_proj, viewport, safe, None)
+        .unwrap();
     assert!(matches!(
-        onscreen.placement,
+        onscreen.placement(),
         WorldMarkerPlacement::Onscreen(_)
     ));
-    assert!(onscreen.occluded);
+    assert!(onscreen.occluded());
     assert!(matches!(
-        behind.placement,
-        WorldMarkerPlacement::Offscreen(ind) if ind.behind_camera
+        behind.placement(),
+        WorldMarkerPlacement::Offscreen(ind) if ind.behind_camera()
     ));
 
     assert!(marker_mount.project_world_markers(&mut ui.tree, &[Some(onscreen), Some(behind)]));
@@ -688,6 +655,27 @@ fn dialog_box_apply_to_tree_uses_after_shaping_visible_chars_without_relayout() 
 }
 
 #[test]
+fn default_material_settings_fit_their_shader_domains() {
+    let gauge = SegmentedGaugeParams::default();
+    assert!(gauge.segments >= 1.0 && (0.0..=0.5).contains(&gauge.gap));
+    let sweep = RadialSweepParams::default();
+    assert!((0.0..sweep.outer_radius).contains(&sweep.inner_radius));
+    assert!(sweep.outer_radius <= 0.5);
+    let reticle = MaskedReticleParams::default();
+    assert!((0.02..=0.45).contains(&reticle.spread));
+    assert!(reticle.thickness > 0.0);
+    for payload in [gauge.to_payload(), sweep.to_payload(), reticle.to_payload()] {
+        let (words, remainder) = payload.as_bytes().as_chunks::<4>();
+        assert!(remainder.is_empty());
+        assert!(
+            words
+                .iter()
+                .all(|&bytes| f32::from_le_bytes(bytes).is_finite())
+        );
+    }
+}
+
+#[test]
 fn split_screen_tv_overscan_and_material_recipes_satisfy_contracts() {
     let vp = Rect::new(0.0, 0.0, 1920.0, 1080.0);
     let title = TvSafeArea::TitleSafe90.rect(vp).unwrap();
@@ -709,75 +697,51 @@ fn split_screen_tv_overscan_and_material_recipes_satisfy_contracts() {
     assert_eq!(SplitScreenPreset::Horizontal2P.pane(vp, 2), None);
 
     assert_eq!(GAME_MATERIAL_RECIPES.len(), 4);
-    let gauge = SegmentedGaugeParams {
-        fill: 0.75,
-        segments: 10.0,
-        gap: 0.1,
-        ghost: 0.9,
-        fill_color: [0.2, 0.9, 0.4, 1.0],
-        track_color: [0.1, 0.1, 0.1, 0.8],
-        ghost_color: [0.9, 0.7, 0.2, 0.8],
-    }
+    let gauge = SegmentedGaugeParams::new(
+        0.75,
+        10.0,
+        0.1,
+        0.9,
+        [0.2, 0.9, 0.4, 1.0],
+        [0.1, 0.1, 0.1, 0.8],
+        [0.9, 0.7, 0.2, 0.8],
+    )
     .to_payload();
     assert_eq!(gauge.len(), 64);
-    let reticle = MaskedReticleParams {
-        spread: 0.12,
-        thickness: 0.01,
-        hit_flash: 0.5,
-        inner_mask: 0.03,
-        reticle_color: [1.0, 1.0, 1.0, 1.0],
-        hit_color: [1.0, 0.2, 0.2, 1.0],
-    }
+    let reticle = MaskedReticleParams::new(
+        0.12,
+        0.01,
+        0.5,
+        0.03,
+        [1.0, 1.0, 1.0, 1.0],
+        [1.0, 0.2, 0.2, 1.0],
+    )
     .to_payload();
     assert_eq!(reticle.len(), 48);
-    let sweep = RadialSweepParams {
-        progress: 0.5,
-        start_angle_rad: -std::f32::consts::FRAC_PI_2,
-        inner_radius: 0.3,
-        outer_radius: 0.48,
-        active_color: [0.5, 0.9, 0.8, 1.0],
-        track_color: [0.1, 0.2, 0.3, 0.6],
-    }
+    let sweep = RadialSweepParams::new(
+        0.5,
+        -std::f32::consts::FRAC_PI_2,
+        0.3,
+        0.48,
+        [0.5, 0.9, 0.8, 1.0],
+        [0.1, 0.2, 0.3, 0.6],
+    )
     .to_payload();
     assert_eq!(sweep.len(), 48);
 
     // Non-finite material parameters (NaN, +Inf, -Inf) must sanitize cleanly without panicking.
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        let s = RadialSweepParams {
-            progress: bad,
-            start_angle_rad: bad,
-            inner_radius: bad,
-            outer_radius: bad,
-            active_color: [bad; 4],
-            track_color: [bad; 4],
-        }
-        .to_payload();
+        let s = RadialSweepParams::new(bad, bad, bad, bad, [bad; 4], [bad; 4]).to_payload();
         let inner = f32::from_le_bytes(s.as_bytes()[8..12].try_into().unwrap());
         let outer = f32::from_le_bytes(s.as_bytes()[12..16].try_into().unwrap());
         assert!(inner.is_finite() && outer.is_finite() && inner < outer && outer <= 0.5);
 
-        let g = SegmentedGaugeParams {
-            fill: bad,
-            segments: bad,
-            gap: bad,
-            ghost: bad,
-            fill_color: [bad; 4],
-            track_color: [bad; 4],
-            ghost_color: [bad; 4],
-        }
-        .to_payload();
+        let g = SegmentedGaugeParams::new(bad, bad, bad, bad, [bad; 4], [bad; 4], [bad; 4])
+            .to_payload();
         let segs = f32::from_le_bytes(g.as_bytes()[4..8].try_into().unwrap());
         assert!(segs.is_finite() && segs >= 1.0);
 
-        let r = MaskedReticleParams {
-            spread: bad,
-            thickness: bad,
-            hit_flash: bad,
-            inner_mask: bad,
-            reticle_color: [bad; 4],
-            hit_color: [bad; 4],
-        }
-        .to_payload();
+        let r = MaskedReticleParams::new(bad, bad, bad, bad, [bad; 4], [bad; 4]).to_payload();
         let spread = f32::from_le_bytes(r.as_bytes()[0..4].try_into().unwrap());
         assert!(spread.is_finite() && (0.02..=0.45).contains(&spread));
     }
@@ -786,25 +750,18 @@ fn split_screen_tv_overscan_and_material_recipes_satisfy_contracts() {
 #[test]
 fn damage_pool_extreme_anchor_and_drift_stay_finite() {
     let mut pool = DamageNumberPool::new(1);
-    let motion = DamageNumberMotion {
-        duration: 1.0,
-        drift: [f32::MAX, f32::MAX],
-        arc_height: 0.0,
-    };
+    let motion = DamageNumberMotion::new(1.0, [f32::MAX, f32::MAX], 0.0);
     let slot = pool
         .spawn_at(
-            DamageNumberEvent {
-                amount: 42.0,
-                critical: false,
-            },
+            DamageNumberEvent::new(42.0, false),
             motion,
             [f32::MAX, f32::MAX],
         )
         .unwrap();
     pool.tick(0.5);
     let projected = pool.project(slot).unwrap();
-    assert!(projected.offset[0].is_finite());
-    assert!(projected.offset[1].is_finite());
+    assert!(projected.offset()[0].is_finite());
+    assert!(projected.offset()[1].is_finite());
 }
 
 #[test]
@@ -844,17 +801,8 @@ fn shared_chat_overlay_preserves_other_seat_pointer_filter_and_ticks_once() {
     let p1 = SeatId::PRIMARY;
     let p2 = SeatId(1);
     let mut stack = ActivatableStack::new(&mut tree, hud, InputRoutePolicy::GAME_ONLY).unwrap();
-    let mut chat = ChatOverlay::new(
-        &mut tree,
-        &stack,
-        chat_root,
-        ChatTiming {
-            hold_seconds: 1.0,
-            fade_in_seconds: 0.0,
-            fade_out_seconds: 1.0,
-        },
-    )
-    .unwrap();
+    let mut chat =
+        ChatOverlay::new(&mut tree, &stack, chat_root, ChatTiming::new(1.0, 0.0, 1.0)).unwrap();
     assert!(
         chat.set_open_for_seat(&mut tree, &mut stack, p1, true)
             .unwrap()
@@ -879,9 +827,9 @@ fn shared_chat_overlay_preserves_other_seat_pointer_filter_and_ticks_once() {
         "closing seat 2 must not disable pointer hits for seat 1 on shared chat root"
     );
     chat.tick(&stack, 0.5);
-    assert_eq!(chat.project_for_seat(&stack, p1).opacity, 1.0);
-    assert!(chat.project_for_seat(&stack, p1).open);
-    assert!(!chat.project_for_seat(&stack, p2).open);
+    assert_eq!(chat.project_for_seat(&stack, p1).opacity(), 1.0);
+    assert!(chat.project_for_seat(&stack, p1).open());
+    assert!(!chat.project_for_seat(&stack, p2).open());
 
     // Closing seat 1 now disables pointer hits and begins fade-out once per frame.
     assert!(
@@ -893,7 +841,7 @@ fn shared_chat_overlay_preserves_other_seat_pointer_filter_and_ticks_once() {
         PointerFilter::IgnoreTree
     );
     chat.tick(&stack, 0.5);
-    assert!((chat.project(&stack).opacity - 0.5).abs() < 1e-4);
+    assert!((chat.project(&stack).opacity() - 0.5).abs() < 1e-4);
 }
 
 #[test]
@@ -1011,15 +959,8 @@ fn hud_mount_detach_clears_state_attrs_skips_nested_tags_and_handles_utf8_trunca
 
     let mut pool = DamageNumberPool::new(1);
     pool.spawn(
-        DamageNumberEvent {
-            amount: 555.0,
-            critical: true,
-        },
-        DamageNumberMotion {
-            duration: 1.0,
-            drift: [0.0, 0.0],
-            arc_height: 0.0,
-        },
+        DamageNumberEvent::new(555.0, true),
+        DamageNumberMotion::new(1.0, [0.0, 0.0], 0.0),
     )
     .unwrap();
     assert!(dmg_mount.project_damage(&mut ui.tree, &pool));
@@ -1040,7 +981,7 @@ fn hud_mount_detach_clears_state_attrs_skips_nested_tags_and_handles_utf8_trunca
     assert!(feed.record(FeedLane::Regular, 1u32, "好".repeat(30), 1, 5.0));
     assert!(
         feed_mount.project_combat_feed(&mut ui.tree, &feed, FeedLane::Regular, |e, buf| {
-            let bytes = e.payload.as_bytes();
+            let bytes = e.payload().as_bytes();
             let n = bytes.len().min(buf.len()); // 64 splits a 3-byte UTF-8 CJK character!
             buf[..n].copy_from_slice(&bytes[..n]);
             n

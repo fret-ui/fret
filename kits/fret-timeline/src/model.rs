@@ -55,21 +55,59 @@ impl TimelineSelectId {
 /// Labeled point in time on a discrete event track.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventKey {
+    pub(crate) id: u64,
+    pub(crate) time_secs: f64,
+    pub(crate) label: SmolStr,
+}
+
+impl EventKey {
+    /// Creates a discrete event at the supplied time in seconds.
+    pub const fn new(id: u64, time_secs: f64, label: SmolStr) -> Self {
+        Self {
+            id,
+            time_secs,
+            label,
+        }
+    }
+
     /// Identifier unique within the event track.
-    pub id: u64,
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+
     /// Finite occurrence time in timeline seconds.
-    pub time_secs: f64,
+    pub const fn time_secs(&self) -> f64 {
+        self.time_secs
+    }
+
     /// Text displayed beside the event.
-    pub label: SmolStr,
+    pub const fn label(&self) -> &SmolStr {
+        &self.label
+    }
 }
 
 /// Time and identity shared by numeric keys and discrete events.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Keyframe {
+    pub(crate) id: KeyId,
+    pub(crate) time_secs: f64,
+}
+
+impl Keyframe {
+    /// Creates a track-local key at the supplied time in seconds.
+    pub const fn new(id: KeyId, time_secs: f64) -> Self {
+        Self { id, time_secs }
+    }
+
     /// Track-local identifier used for selection and editing.
-    pub id: KeyId,
+    pub const fn id(&self) -> KeyId {
+        self.id
+    }
+
     /// Position in seconds on the shared time axis.
-    pub time_secs: f64,
+    pub const fn time_secs(&self) -> f64 {
+        self.time_secs
+    }
 }
 
 /// Reason a timeline snapshot or proposed edit violates model constraints.

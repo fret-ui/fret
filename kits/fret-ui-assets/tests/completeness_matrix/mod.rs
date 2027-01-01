@@ -52,8 +52,8 @@ fn builtin_package_fs() -> &'static MemoryPackageFs {
     FS.get_or_init(|| {
         let mut provider = BuiltinAssetProvider::new();
         let mut fs = MemoryPackageFs::new();
-        for pkg in &provider.manifest().packages {
-            let root = match pkg.package_id.as_str() {
+        for pkg in provider.manifest().packages() {
+            let root = match pkg.package_id() {
                 "@fret_ui/app" => "fret-ui-app",
                 "@fret_ui/game" => "fret-ui-game",
                 "@fret_ui/hud_recipes" => "recipes/hud",
@@ -62,14 +62,14 @@ fn builtin_package_fs() -> &'static MemoryPackageFs {
                 "@fret_ui/studio" => "fret-ui-studio",
                 _ => continue,
             };
-            for asset in &pkg.assets {
-                let Some(rel) = asset.uri.strip_prefix(&format!("{}/", pkg.package_id)) else {
+            for asset in pkg.assets() {
+                let Some(rel) = asset.uri().strip_prefix(&format!("{}/", pkg.package_id())) else {
                     continue;
                 };
                 if let AssetStatus::Ready {
                     bytes: AssetBytes::Static(bytes),
                     ..
-                } = provider.fetch(&asset.uri)
+                } = provider.fetch(asset.uri())
                 {
                     let path = format!("{root}/{rel}");
                     if let Ok(text) = std::str::from_utf8(bytes) {
@@ -217,9 +217,9 @@ pub(crate) fn mount_with_arabic_catalogs(
     let inner = BuiltinAssetProvider::new();
     let mut all_paths: Vec<String> = inner
         .manifest()
-        .packages
+        .packages()
         .iter()
-        .flat_map(|pkg| pkg.assets.iter().map(|entry| entry.uri.clone()))
+        .flat_map(|pkg| pkg.assets().iter().map(|entry| entry.uri().to_owned()))
         .collect();
     all_paths.extend(extra_uris);
 

@@ -333,14 +333,14 @@ fn gpu_ui_particles_vertex_pulled_shader_clipped_mixed_alpha_and_additive() {
         });
 
     let material_main = gpu.register_vertex_pulled_material(
-        UI_PARTICLES.id,
-        UI_PARTICLES.wgsl,
+        UI_PARTICLES.id(),
+        UI_PARTICLES.wgsl(),
         "fs_main",
         [Some(&storage_layout), None, None],
     );
     let material_atlas = gpu.register_vertex_pulled_material(
         "fret.game.ui_particles.atlas",
-        UI_PARTICLES.wgsl,
+        UI_PARTICLES.wgsl(),
         "fs_atlas",
         [Some(&storage_layout), Some(&atlas_layout), None],
     );
@@ -423,15 +423,13 @@ fn gpu_ui_particles_vertex_pulled_shader_clipped_mixed_alpha_and_additive() {
     ];
     pool.spawn_with(specs.len(), |_, i| {
         let (position, size, particle_shape, blend, color) = specs[i];
-        ParticleInit {
-            position,
-            size,
-            lifetime: 2.0,
-            particle_shape,
-            blend,
-            color_curve: ColorCurve::constant(color),
-            ..Default::default()
-        }
+        ParticleInit::default()
+            .with_position(position)
+            .with_size(size)
+            .with_lifetime(2.0)
+            .with_particle_shape(particle_shape)
+            .with_blend(blend)
+            .with_color_curve(ColorCurve::constant(color))
     });
 
     let mut upload = Vec::new();
@@ -582,18 +580,18 @@ fn gpu_ui_particles_vertex_pulled_shader_clipped_mixed_alpha_and_additive() {
         ],
     });
     let mut flip_pool = UiParticlePool::with_capacity(4, 9);
-    flip_pool.spawn_with(1, |_, _| ParticleInit {
-        position: [32.0, 32.0],
-        size: 40.0,
-        lifetime: 2.0,
-        particle_shape: ParticleShape::Flipbook {
-            uv_rect: [0.0, 0.0, 1.0, 1.0],
-            cols: 2,
-            rows: 2,
-            fps: 4.0,
-            looping: false,
-        },
-        ..Default::default()
+    flip_pool.spawn_with(1, |_, _| {
+        ParticleInit::default()
+            .with_position([32.0, 32.0])
+            .with_size(40.0)
+            .with_lifetime(2.0)
+            .with_particle_shape(ParticleShape::Flipbook {
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                cols: 2,
+                rows: 2,
+                fps: 4.0,
+                looping: false,
+            })
     });
     // Advance 0.25s -> frame index 1 (TR = Green!).
     flip_pool.step(0.25, &[]);

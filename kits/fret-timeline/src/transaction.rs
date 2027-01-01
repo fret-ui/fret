@@ -143,21 +143,12 @@ impl TimelineChange {
                 },
             ) => Some(Self::Curve {
                 track,
-                edit: CurveTransaction {
-                    before: before.clone(),
-                    after,
-                },
-                held: EditTransaction {
-                    before: before_held.clone(),
-                    after: after_held,
-                },
+                edit: CurveTransaction::new(before.clone(), after),
+                held: EditTransaction::new(before_held.clone(), after_held),
             }),
             (TrackState::Events(before), TrackState::Events(after)) => Some(Self::Events {
                 track,
-                edit: EditTransaction {
-                    before: before.clone(),
-                    after,
-                },
+                edit: EditTransaction::new(before.clone(), after),
             }),
             _ => None,
         }
@@ -176,8 +167,8 @@ pub enum TimelineDirection {
 impl TimelineDirection {
     fn states<T>(self, edit: &EditTransaction<T>) -> (&T, &T) {
         match self {
-            Self::Forward => (&edit.before, &edit.after),
-            Self::Reverse => (&edit.after, &edit.before),
+            Self::Forward => (edit.before(), edit.after()),
+            Self::Reverse => (edit.after(), edit.before()),
         }
     }
 }

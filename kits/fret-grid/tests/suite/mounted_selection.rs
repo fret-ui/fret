@@ -91,15 +91,14 @@ export component Main() {{
         fixture.sync();
         let grid = fixture.grids.get_mut(node).unwrap();
         grid.set_viewport([120.0, 24.0]).unwrap();
-        grid.set_sections(vec![GridSection {
-            items: [RowKey::Uint(1), RowKey::Uint(4), RowKey::Uint(7)]
-                .map(|key| GridItem {
-                    value: key.to_value(),
-                    key,
+        grid.set_sections(vec![GridSection::new(
+            [RowKey::Uint(1), RowKey::Uint(4), RowKey::Uint(7)]
+                .map(|key| {
+                    let value = key.to_value();
+                    GridItem::new(key, value)
                 })
                 .into(),
-            ..Default::default()
-        }])
+        )])
         .unwrap();
         grid.sync_nodes(&mut fixture.tree, node, &[], |_, _| {})
             .unwrap();
@@ -317,15 +316,11 @@ fn local_select_all_projects_eligible_items_and_toggles_exceptions() {
 
 fn populate_large_grid(fixture: &mut MountedGrid) {
     let grid = fixture.grids.get_mut(fixture.node).unwrap();
-    grid.set_sections(vec![GridSection {
-        items: (1..=100_000)
-            .map(|id| GridItem {
-                key: RowKey::Uint(id),
-                value: UiValue::U64(id),
-            })
+    grid.set_sections(vec![GridSection::new(
+        (1..=100_000)
+            .map(|id| GridItem::new(RowKey::Uint(id), UiValue::U64(id)))
             .collect(),
-        ..Default::default()
-    }])
+    )])
     .unwrap();
     grid.sync_nodes_borrowed(&mut fixture.tree, fixture.node, &[], |_, _| {})
         .unwrap();
@@ -398,7 +393,7 @@ fn group_drag_excludes_newly_disabled_members_and_rechecks_before_commit() {
             Default::default(),
         );
         assert_eq!(
-            grid.drag_item(tree.drag_session().unwrap()).unwrap().key,
+            *grid.drag_item(tree.drag_session().unwrap()).unwrap().key(),
             RowKey::Uint(1)
         );
         let _ = tree.dispatch(
@@ -428,7 +423,7 @@ fn group_drag_excludes_newly_disabled_members_and_rechecks_before_commit() {
             grid.sections().unwrap()[0]
                 .items
                 .iter()
-                .map(|item| item.key.clone())
+                .map(|item| item.key().clone())
                 .collect::<Vec<_>>(),
             expected.map(RowKey::Uint)
         );
@@ -850,15 +845,14 @@ fn native_item_activation_settles_one_write_and_rejects_a_recycled_target() {
     let model = grid.grids.get_mut(grid.node).unwrap();
     let replacement = RowKey::Uint(10);
     model
-        .set_sections(vec![GridSection {
-            items: [replacement.clone(), RowKey::Uint(4), RowKey::Uint(7)]
-                .map(|key| GridItem {
-                    value: key.to_value(),
-                    key,
+        .set_sections(vec![GridSection::new(
+            [replacement.clone(), RowKey::Uint(4), RowKey::Uint(7)]
+                .map(|key| {
+                    let value = key.to_value();
+                    GridItem::new(key, value)
                 })
                 .into(),
-            ..Default::default()
-        }])
+        )])
         .unwrap();
     model
         .sync_nodes(&mut grid.tree, grid.node, &[], |_, _| {})
@@ -955,17 +949,10 @@ fn bound_marquee_commits_offscreen_keys_and_settles_host_readback() {
         UiValue::List([UiValue::U64(7)].into()),
     );
     let items = (0..12)
-        .map(|key| GridItem {
-            key: RowKey::Uint(key),
-            value: UiValue::U64(key),
-        })
+        .map(|key| GridItem::new(RowKey::Uint(key), UiValue::U64(key)))
         .collect();
     let grid = fixture.grids.get_mut(fixture.node).unwrap();
-    grid.set_sections(vec![GridSection {
-        items,
-        ..Default::default()
-    }])
-    .unwrap();
+    grid.set_sections(vec![GridSection::new(items)]).unwrap();
     grid.sync_nodes(&mut fixture.tree, fixture.node, &[], |_, _| {})
         .unwrap();
     assert!(grid.node(&GridSlot::Item(RowKey::Uint(9))).is_none());
@@ -1149,15 +1136,11 @@ fn retired_seats_late_marquee_release_does_not_commit_selection() {
 fn grid_typeahead_restarts_when_the_seat_is_reused() {
     let mut fixture = MountedGrid::new("", UiValue::Null);
     let grid = fixture.grids.get_mut(fixture.node).unwrap();
-    grid.set_sections(vec![GridSection {
-        items: ["Amber", "Abacus", "Blue"]
-            .map(|label| GridItem {
-                key: RowKey::from(label),
-                value: label.into(),
-            })
+    grid.set_sections(vec![GridSection::new(
+        ["Amber", "Abacus", "Blue"]
+            .map(|label| GridItem::new(RowKey::from(label), label.into()))
             .into(),
-        ..Default::default()
-    }])
+    )])
     .unwrap();
     grid.sync_nodes(&mut fixture.tree, fixture.node, &[], |_, _| {})
         .unwrap();

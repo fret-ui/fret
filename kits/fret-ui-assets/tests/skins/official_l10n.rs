@@ -546,15 +546,15 @@ fn game_packages_link_additional_chinese_and_arabic_catalogs() {
     let mut fixture = MemoryAssetProvider::new(builtin.package_roots().clone());
     let mut paths: Vec<_> = builtin
         .manifest()
-        .packages
+        .packages()
         .iter()
         .filter(|package| {
             matches!(
-                package.package_id.as_str(),
+                package.package_id(),
                 "@fret_ui/game" | "@fret_ui/hud_recipes"
             )
         })
-        .flat_map(|package| package.assets.iter().map(|asset| asset.uri.clone()))
+        .flat_map(|package| package.assets().iter().map(|asset| asset.uri().to_owned()))
         .collect();
     for uri in &paths {
         let AssetStatus::Ready { mut bytes, .. } = builtin.fetch(uri) else {

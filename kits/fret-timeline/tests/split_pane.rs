@@ -80,9 +80,9 @@ fn split_pane_container_switches_toolbar_and_inspector_and_settles() {
         let (renderer, timeline) = scene.renderer_and_timeline_mut();
         let (mesh, batches) = renderer.curve_strokes(timeline, curve, f64::from(dope.height), 1.0);
         assert_eq!(batches.len(), 2);
-        assert_eq!(batches[0].indices.start, 0);
-        assert_eq!(batches[0].indices.end, batches[1].indices.start);
-        assert_eq!(batches[1].indices.end as usize, mesh.indices.len());
+        assert_eq!(batches[0].indices().start, 0);
+        assert_eq!(batches[0].indices().end, batches[1].indices().start);
+        assert_eq!(batches[1].indices().end as usize, mesh.indices.len());
         assert!(
             mesh.indices
                 .iter()

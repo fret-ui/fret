@@ -8,12 +8,12 @@ pub(super) fn suggest(
     diagnostic: &mut SourceDiagnostic,
 ) {
     let source = index.source();
-    let start = syntax.range.start as usize;
-    let end = syntax.range.end as usize;
+    let start = syntax.range().start as usize;
+    let end = syntax.range().end as usize;
     let Some(subject) = source.get(start..end) else {
         return;
     };
-    let repair = match (syntax.code, syntax.message.as_str(), subject) {
+    let repair = match (syntax.code(), syntax.message(), subject) {
         (DiagnosticCode::UnexpectedToken, "unexpected character", "'") => {
             single_quoted(source, start)
                 .and_then(|(end, replacement)| string_edit(index, start, end, replacement, false))
@@ -49,7 +49,7 @@ pub(super) fn suggest(
         }
         _ => return,
     };
-    let help = match syntax.code {
+    let help = match syntax.code() {
         DiagnosticCode::UnterminatedString if subject.starts_with('r') => {
             "Close the raw string with `\"` followed by the same number of `#` as its opener"
         }

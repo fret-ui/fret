@@ -650,7 +650,7 @@ pub fn minimal_skin(tag: &TagDescriptor) -> Result<String, SkinError> {
     }
     let parsed = fret_syntax::parse(&output);
     if let Some(diagnostic) = parsed.diagnostics().first() {
-        return Err(SkinError::InvalidSource(diagnostic.message.clone()));
+        return Err(SkinError::InvalidSource(diagnostic.message().to_owned()));
     }
     let control = parsed
         .root()

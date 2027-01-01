@@ -117,9 +117,9 @@ fn streaming_calculator_publishes_progressive_prefixes_and_finishes_strictly() {
     let lexed = lexer::lex(&source, ParseLimits::default());
     assert!(lexed.diagnostics.is_empty());
     for token in lexed.tokens {
-        let end = token.range.end as usize;
+        let end = token.range().end as usize;
         let chunk = &source[received..end];
-        for piece in chunk.split_inclusive(|ch| token.kind == SyntaxKind::String && ch == ' ') {
+        for piece in chunk.split_inclusive(|ch| token.kind() == SyntaxKind::String && ch == ' ') {
             received += piece.len();
             let outcome = compiler.push_chunk(piece);
             let progress = outcome.progress;

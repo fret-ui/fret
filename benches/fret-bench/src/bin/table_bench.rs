@@ -172,11 +172,11 @@ fn model(wide: bool) -> Table {
             .enumerate()
             .map(|(i, &name)| {
                 let mut column = ColumnDef::new(name, COL as f32);
-                column.pin = match i {
+                column.set_pin(match i {
                     0 | 1 => ColumnPin::Left,
                     14 | 15 => ColumnPin::Right,
                     _ => ColumnPin::None,
-                };
+                });
                 column
             })
             .collect()
@@ -188,20 +188,20 @@ fn model(wide: bool) -> Table {
         .map(|i| {
             let mut row = Row::new(format_smolstr!("{i}"));
             if !wide {
-                row.cells.insert("Order".into(), UiValue::U64(i as u64));
-                row.cells.insert("Status".into(), STATES[i % 4].into());
+                row.set_cell("Order".into(), UiValue::U64(i as u64));
+                row.set_cell("Status".into(), STATES[i % 4].into());
             }
             row
         })
         .collect();
     table.set_rows(rows).unwrap();
     if !wide {
-        table.set_sort(vec![SortColumn {
-            column: "Order".into(),
-            direction: SortDirection::Descending,
-        }]);
+        table.set_sort(vec![SortColumn::new(
+            "Order".into(),
+            SortDirection::Descending,
+        )]);
         let facets = table.column_facets("Status").unwrap();
-        assert_eq!(facets.unique_counts.len(), STATES.len());
+        assert_eq!(facets.unique_counts().len(), STATES.len());
     }
     table
 }
@@ -313,12 +313,9 @@ impl TableScene {
         let window = mounted
             .sync_window_into(
                 tree,
-                WindowRequest {
-                    viewport: [WIDTH, BODY],
-                    scroll: self.scroll,
-                    overscan: [1, 1],
-                    ..Default::default()
-                },
+                WindowRequest::new([WIDTH, BODY])
+                    .with_scroll(self.scroll)
+                    .with_overscan([1, 1]),
                 &mut self.buffers,
                 bind_cell,
             )
@@ -327,14 +324,14 @@ impl TableScene {
             sync_headings(tree, self.header, &mut self.headings, window);
         }
         if self.marquee {
-            for row in window.rows.iter().filter(|r| r.visible) {
-                let TableRowKey::Data(key) = &row.row.key else {
+            for row in window.rows.iter().filter(|r| r.visible()) {
+                let TableRowKey::Data(key) = row.row().key() else {
                     unreachable!()
                 };
-                for col in window.columns.iter().filter(|c| c.visible) {
+                for col in window.columns.iter().filter(|c| c.visible()) {
                     let cell = CellKey {
                         row: key.clone(),
-                        column: col.key.clone(),
+                        column: col.key().clone(),
                     };
                     let id = mounted.cell_node(&cell).unwrap();
                     let selected = tree.pseudo_state(id).contains(PseudoState::SELECTED);
@@ -359,11 +356,11 @@ fn sync_headings(
     // Use the actual projected x positions. Opaque pinned headings cover
     // the partially visible scrolling columns exactly as the body clips do.
     let mut used = 0;
-    for col in window.columns.iter().filter(|c| c.visible) {
-        let title = if col.key == "Order" {
+    for col in window.columns.iter().filter(|c| c.visible()) {
+        let title = if col.key() == "Order" {
             "Order (desc)".into()
         } else {
-            col.key.clone()
+            col.key().clone()
         };
         if used == headings.len() {
             let id = tree
@@ -383,11 +380,11 @@ fn sync_headings(
             .unwrap()
             .edit_style(|s| {
                 s.position = Position::Absolute;
-                s.inset.left = Some(Length::Px(col.x as f32));
+                s.inset.left = Some(Length::Px(col.x() as f32));
                 s.inset.top = Length::Px(0.);
-                s.width = Length::Px(col.width as f32);
+                s.width = Length::Px(col.width() as f32);
                 s.height = Length::Px(40.);
-                s.z_index = i32::from(col.pin != ColumnPin::None);
+                s.z_index = i32::from(col.pin() != ColumnPin::None);
             })
             .unwrap();
     }
@@ -435,11 +432,11 @@ impl Workload for TableScene {
         ] {
             table.preview_marquee(
                 seat,
-                TableMarquee {
-                    target: MarqueeTarget::Cells,
+                TableMarquee::new(
+                    MarqueeTarget::Cells,
                     start,
-                    end: [x as f64 * COL, y as f64 * ROW],
-                },
+                    [x as f64 * COL, y as f64 * ROW],
+                ),
             );
         }
         self.selected = table.selected_cell_count();
@@ -449,8 +446,8 @@ impl Workload for TableScene {
         let selected = self.selected;
         let window = self.window(tree);
         Window {
-            visible_rows: window.rows.iter().filter(|r| r.visible).count(),
-            visible_columns: window.columns.iter().filter(|c| c.visible).count(),
+            visible_rows: window.rows.iter().filter(|r| r.visible()).count(),
+            visible_columns: window.columns.iter().filter(|c| c.visible()).count(),
             scroll: window.scroll,
             selected,
         }
@@ -477,34 +474,31 @@ fn catalog() -> Grid {
     let sections = (0..ASSETS / PER_SECTION)
         .map(|section| {
             let group = section % categories.len();
-            let category = GridCategory {
-                key: RowKey::Uint(section as u64),
-                label: format!(
+            let category = GridCategory::new(
+                RowKey::Uint(section as u64),
+                format!(
                     "{}   /   Collection {:03}     ·     {PER_SECTION} assets",
                     categories[group],
                     section + 1
                 ),
-            };
+            );
             let items = (0..PER_SECTION)
                 .map(|n| {
                     let id = section * PER_SECTION + n;
                     let kind = ["GLB", "USD", "FBX"][id % 3];
-                    GridItem {
-                        key: RowKey::Uint(id as u64),
-                        value: format!(
+                    GridItem::new(
+                        RowKey::Uint(id as u64),
+                        format!(
                             "{} {:03}\n{kind}   ·   {} MB",
                             assets[group],
                             n + 1,
                             (id * 17) % 90 + 1
                         )
                         .into(),
-                    }
+                    )
                 })
                 .collect();
-            GridSection {
-                category: Some(category),
-                items,
-            }
+            GridSection::new(items).with_category(Some(category))
         })
         .collect();
     grid.set_sections(sections).unwrap();
@@ -529,10 +523,10 @@ fn inventory() -> Grid {
                 let part = parts[mix % parts.len()];
                 grid.insert_cell(
                     Cell::new(row, column),
-                    GridItem {
-                        key: RowKey::Uint(id as u64),
-                        value: format!("{part}\n{:05}  ·  {} pcs", id, mix % 96 + 1).into(),
-                    },
+                    GridItem::new(
+                        RowKey::Uint(id as u64),
+                        format!("{part}\n{:05}  ·  {} pcs", id, mix % 96 + 1).into(),
+                    ),
                 )
                 .unwrap();
             }
@@ -607,7 +601,7 @@ impl Workload for GridScene {
                 .find_map(|n| {
                     let n = (i * 7 + n) % 64;
                     let cell = Cell::new(row + n / 8, col + n % 8);
-                    grid.item_at(cell).map(|item| (cell, item.key.clone()))
+                    grid.item_at(cell).map(|item| (cell, item.key().clone()))
                 })
                 .expect("occupied inventory bin");
             assert_eq!(grid.cell_of(&key), Some(cell));
@@ -645,16 +639,16 @@ impl Workload for GridScene {
             })
             .unwrap();
         let window = Window {
-            visible_rows: plan.visible_rows.len(),
-            visible_columns: plan.visible_columns.len(),
-            scroll: plan.scroll_offset,
+            visible_rows: plan.visible_rows().len(),
+            visible_columns: plan.visible_columns().len(),
+            scroll: plan.scroll_offset(),
             selected: self.selected,
         };
         // Read the bound payloads once the borrow of the grid's plan has ended.
         for (node, slot) in self.binds.drain(..) {
             let (text, size, ink, fill): (SmolStr, _, _, _) = match slot {
                 GridSlot::Header(key) => (
-                    self.grid.category(&key).unwrap().label.as_str().into(),
+                    self.grid.category(&key).unwrap().label().into(),
                     17.,
                     0xc9e4ff,
                     0x283d59,
@@ -668,10 +662,10 @@ impl Workload for GridScene {
                     } else {
                         0x19222f
                     };
-                    (item.value.as_str().unwrap().into(), 14., 0xe1f3ff, fill)
+                    (item.value().as_str().unwrap().into(), 14., 0xe1f3ff, fill)
                 }
                 GridSlot::Empty(cell) => {
-                    let code = format_smolstr!("{:03} / {:03}", cell.row + 1, cell.column + 1);
+                    let code = format_smolstr!("{:03} / {:03}", cell.row() + 1, cell.column() + 1);
                     (code, 13., 0x8b9cb4, 0x151f2e)
                 }
             };
@@ -907,8 +901,8 @@ mod tests {
             let pins: Vec<_> = window
                 .columns
                 .iter()
-                .filter(|c| c.pin != ColumnPin::None)
-                .map(|c| (c.key.as_str(), c.pin, c.x))
+                .filter(|c| c.pin() != ColumnPin::None)
+                .map(|c| (c.key().as_str(), c.pin(), c.x()))
                 .collect();
             assert_eq!(
                 pins,
@@ -919,13 +913,13 @@ mod tests {
                     ("Status", ColumnPin::Right, 1152.)
                 ]
             );
-            let row = window.rows.iter().find(|r| r.visible).unwrap();
+            let row = window.rows.iter().find(|r| r.visible()).unwrap();
             let column = window
                 .columns
                 .iter()
-                .find(|c| c.visible && c.pin == ColumnPin::None)
+                .find(|c| c.visible() && c.pin() == ColumnPin::None)
                 .unwrap();
-            first.push((row.row.key.clone(), column.index));
+            first.push((row.row().key().clone(), column.index()));
         }
         assert_eq!(first[0], (TableRowKey::Data("99999".into()), 2));
         assert_eq!(first[3], (TableRowKey::Data("19".into()), 8));
@@ -998,7 +992,7 @@ mod tests {
             let window = step(&mut surface, &mut scene, i);
             check_frame(&surface);
             assert_eq!(window.visible_columns, lanes);
-            assert!(scene.grid.plan(&[]).sticky.is_some());
+            assert!(scene.grid.plan(&[]).sticky().is_some());
             assert_eq!(window.selected, 49_996);
             let alloc = allocation_counter::measure(|| {
                 assert_eq!(

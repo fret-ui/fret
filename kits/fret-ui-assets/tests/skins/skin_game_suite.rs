@@ -668,12 +668,12 @@ fn combat_inventory_replays_wall_kick_conflict_cancel_rejection_and_commit() {
                     demo.ui.tree.pointer_capture(PointerId::Mouse),
                 )
             });
-            assert_eq!(pickup.placement, initial);
+            assert_eq!(pickup.placement(), initial);
             demo.input(rotate());
-            let wall_kick = demo.host.grid().preview().unwrap().placement;
-            assert_eq!(wall_kick.anchor, cell(0, 2), "{device:?}");
+            let wall_kick = demo.host.grid().preview().unwrap().placement();
+            assert_eq!(wall_kick.anchor(), cell(0, 2), "{device:?}");
             assert_eq!(wall_kick.footprint(), [3, 2]);
-            assert_eq!(wall_kick.rotation, InventoryRotation::Deg90);
+            assert_eq!(wall_kick.rotation(), InventoryRotation::Deg90);
 
             if matches!(device, InventoryInput::Mouse) {
                 demo.input(button(destination, true));
@@ -688,10 +688,10 @@ fn combat_inventory_replays_wall_kick_conflict_cancel_rejection_and_commit() {
                 }
             }
             assert_eq!(
-                demo.host.grid().preview().unwrap().placement.anchor,
+                demo.host.grid().preview().unwrap().placement().anchor(),
                 target_cell
             );
-            assert!(demo.host.grid().preview().unwrap().fit.is_err());
+            assert!(demo.host.grid().preview().unwrap().fit().is_err());
             assert!(
                 demo.ui
                     .tree
@@ -717,7 +717,7 @@ fn combat_inventory_replays_wall_kick_conflict_cancel_rejection_and_commit() {
                     Some("true")
                 );
                 demo.input(rotate());
-                assert!(demo.host.grid().preview().unwrap().fit.is_err());
+                assert!(demo.host.grid().preview().unwrap().fit().is_err());
                 assert_eq!(
                     demo.ui.tree.state_attr(next, "data-preview-rejected"),
                     Some("true")
@@ -758,7 +758,7 @@ fn combat_inventory_replays_wall_kick_conflict_cancel_rejection_and_commit() {
                 } else {
                     demo.input(navigate(NavDirection::Up));
                 }
-                assert!(demo.host.grid().preview().unwrap().fit.is_ok());
+                assert!(demo.host.grid().preview().unwrap().fit().is_ok());
                 demo.host.set_reject_moves(attempt == 1);
                 demo.input(if matches!(device, InventoryInput::Mouse) {
                     button(point, false)
@@ -785,10 +785,10 @@ fn combat_inventory_replays_wall_kick_conflict_cancel_rejection_and_commit() {
         let [proposal] = demo.host.commits() else {
             panic!("expected one commit")
         };
-        assert_eq!(proposal.from, initial);
-        assert_eq!(proposal.to.anchor, cell(0, 1));
-        assert_eq!(proposal.to.footprint(), [3, 2]);
-        assert_eq!(demo.host.grid().placement(BLADE), Some(proposal.to));
+        assert_eq!(proposal.from(), initial);
+        assert_eq!(proposal.to().anchor(), cell(0, 1));
+        assert_eq!(proposal.to().footprint(), [3, 2]);
+        assert_eq!(demo.host.grid().placement(BLADE), Some(proposal.to()));
         assert_eq!(demo.host.grid().occupant(source_cell), None);
         assert_eq!(demo.host.grid().occupant(cell(1, 3)), Some(BLADE));
         assert_eq!(inventory_cell(&demo.ui, source_cell, None), source);

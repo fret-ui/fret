@@ -462,14 +462,14 @@ impl CpuGoldenRenderer {
         }
         let stats = self.0.render(
             &backdrop_list,
-            CpuTarget {
-                pixels: &mut image.bytes,
+            CpuTarget::new(
+                &mut image.bytes,
                 width,
                 height,
-                stride: width as usize * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: tester.scale_factor(),
-            },
+                width as usize * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                tester.scale_factor(),
+            ),
             DamageRegion::FULL,
             &tester.text,
         )?;
@@ -492,14 +492,14 @@ impl CpuGoldenRenderer {
         }
         let stats = self.0.render(
             tester.draw_list(),
-            CpuTarget {
-                pixels: &mut image.bytes,
+            CpuTarget::new(
+                &mut image.bytes,
                 width,
                 height,
-                stride: width as usize * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: tester.scale_factor(),
-            },
+                width as usize * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                tester.scale_factor(),
+            ),
             damage,
             &tester.text,
         )?;

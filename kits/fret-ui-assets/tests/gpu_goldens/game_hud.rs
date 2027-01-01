@@ -123,14 +123,7 @@ export component Scene() {{
         } else {
             AuraKind::Buff
         };
-        strip.upsert_effect(
-            Aura {
-                key,
-                priority: -(key as i32),
-                remaining: None,
-            },
-            kind,
-        );
+        strip.upsert_effect(Aura::new(key, -(key as i32), None), kind);
     }
     for (name, value) in [
         ("show_hud", true.into()),

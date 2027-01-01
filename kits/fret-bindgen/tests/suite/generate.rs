@@ -42,10 +42,10 @@ fn fixture_options() -> Options {
 fn sync_fret_bindings() {
     let result = generate(&parse_blueprint(SOURCE).unwrap(), &fixture_options()).unwrap();
     support::assert_fixture("hud.rs", &result);
-    assert!(result.dependencies.is_empty());
+    assert!(result.dependencies().is_empty());
     assert!(
         result
-            .code
+            .code()
             .contains("/// Current hit points supplied by the host.")
     );
 }
@@ -278,15 +278,15 @@ fn distinct_host_names_that_collide_require_an_override() {
     let result = generate(&blueprint, &options).unwrap();
     assert!(
         result
-            .code
+            .code()
             .contains("pub const DOTTED: &::core::primitive::str = \"a.b\";")
     );
-    assert!(result.code.contains("pub gen_: ::fret_data::ActionId"));
+    assert!(result.code().contains("pub gen_: ::fret_data::ActionId"));
     options.edition = RustEdition::E2021;
     assert!(
         generate(&blueprint, &options)
             .unwrap()
-            .code
+            .code()
             .contains("pub gen: ::fret_data::ActionId")
     );
 }
@@ -322,10 +322,10 @@ fn entry_selection_cannot_reach_private_components_or_change_app_wide_paths() {
     let all = generate(&blueprint, &options).unwrap();
     options.entry = Some("Hud".into());
     let one = generate(&blueprint, &options).unwrap();
-    assert!(all.code.contains("pub const OTHER"));
-    assert!(!one.code.contains("pub const OTHER"));
-    assert_eq!(all.manifest.paths, one.manifest.paths);
-    assert_eq!(all.manifest.schema_hash, one.manifest.schema_hash);
+    assert!(all.code().contains("pub const OTHER"));
+    assert!(!one.code().contains("pub const OTHER"));
+    assert_eq!(all.manifest().paths(), one.manifest().paths());
+    assert_eq!(all.manifest().schema_hash(), one.manifest().schema_hash());
     options.entry = Some("Private".into());
     assert!(
         matches!(generate(&blueprint, &options), Err(Error::UnknownEntry(name)) if name == "Private")
@@ -398,14 +398,14 @@ fn provider_waits_and_generates_from_the_linked_import_closure() {
         .unwrap();
     assert!(
         output
-            .code
+            .code()
             .contains("pub const PROJECT_SHARED: &::core::primitive::str = \"project.shared\";")
     );
     let pins: Vec<_> = output
-        .manifest
-        .dependencies
+        .manifest()
+        .dependencies()
         .iter()
-        .map(|pin| (pin.uri.as_str(), pin.revision))
+        .map(|pin| (pin.uri().as_str(), pin.revision()))
         .collect();
     assert_eq!(pins, [("ui/main.fret", 3), ("shared.fret", 3)]);
 }
