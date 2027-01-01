@@ -1643,6 +1643,7 @@ struct Projection<'a> {
     computed: ComputedLengths,
     key: Option<Option<smol_str::SmolStr>>,
     typography: typography::Typography,
+    app_foreground: Option<(fret_core::TextColorSpec, bool)>,
     staged_text: Option<Option<StagedEditorText>>,
     typography_reset: bool,
     units: PixelUnits,

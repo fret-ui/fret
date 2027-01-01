@@ -987,3 +987,43 @@ fn unrelated_reload_preserves_a_queued_crossing_after_the_exit_lease_ends() {
     ui.frame(3, 0.5);
     assert!(ui.tree.drain_cues().next().is_none());
 }
+
+#[test]
+fn saturated_exit_releases_only_its_generation_while_enter_and_sibling_continue() {
+    let source = SOURCE
+        .replace(
+            "handoff: .wait_exit",
+            "&second_old { play outgoing duration: 200ms curve: .linear phase: .exit }",
+        )
+        .replace(
+            "button &old(",
+            "button &second_old(w: 20px,h: 20px)\n            button &old(",
+        )
+        .replace("to { opacity: 0 }", "to { opacity: 0; emit finished() }");
+    let mut ui = Harness::new(&source);
+    assert!(ui.tree.reserve_exit_snapshots(1));
+    ui.frame(1, 0.);
+    let old = [ui.node("old"), ui.node("second_old")];
+    ui.mode("Second");
+    ui.mount.flush(&mut ui.tree, &mut ui.store).unwrap();
+    let new = ui.node("new");
+    assert_eq!(
+        old.iter()
+            .filter(|&&id| ui.tree.is_exit_snapshot_root(id))
+            .count(),
+        1
+    );
+    let survivor = old
+        .into_iter()
+        .find(|&id| ui.tree.is_exit_snapshot_root(id))
+        .unwrap();
+    assert_eq!(ui.tree.drain_actions().count(), 1);
+    assert!(ui.frame(2, 0.1).motion_busy);
+    assert!((ui.opacity(survivor) - 0.5).abs() < 0.01);
+    assert!((ui.opacity(new) - 0.25).abs() < 0.01);
+    assert_eq!(ui.tree.drain_actions().count(), 0);
+    ui.frame(3, 0.11);
+    assert_eq!(ui.tree.drain_actions().count(), 1);
+    assert!(!ui.tree.is_exiting_snapshot(survivor));
+    assert!((ui.opacity(new) - 0.525).abs() < 0.01);
+}

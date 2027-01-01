@@ -489,7 +489,12 @@ impl UiTree {
     ) -> bool {
         use WakeDemand::ContinuousFrame;
         let on_surface = |id| self.is_presented_on(root, id);
-        self.motion
+        self.motion.pending_exits.iter().any(|entry| {
+            let id = entry.owner.node;
+            (self.interaction_root(id) == root || self.is_within(id, root))
+                && accepts(WakeReason::Exit, Some(id), ContinuousFrame)
+        }) || self
+            .motion
             .starting
             .iter()
             .copied()

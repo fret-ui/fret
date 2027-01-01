@@ -3163,7 +3163,7 @@ pub(super) fn host_value(
     tree: &impl vm::ResolveText,
     depth: usize,
 ) -> Option<UiValue> {
-    host_value_inner(value, fields, tree, depth, None)
+    host_value_inner(value, fields, tree, depth, None, None)
 }
 
 pub(super) fn host_action_value(
@@ -3179,7 +3179,7 @@ pub(super) fn controller_value(
     fields: &BTreeMap<u16, Vec<SmolStr>>,
     tree: &impl vm::ResolveText,
     bundle: &FretBundle,
-    previous: Option<&UiValue>,
+    (previous, spare): (Option<&UiValue>, Option<UiValue>),
     expect_vec2: bool,
     degree_scalar: bool,
 ) -> Option<UiValue> {
@@ -3205,7 +3205,7 @@ pub(super) fn controller_value(
     {
         return Some(UiValue::Vec2([x, y]));
     }
-    host_value_inner(value, fields, tree, 0, previous)
+    host_value_inner(value, fields, tree, 0, previous, spare)
 }
 
 fn host_value_inner(
@@ -3214,6 +3214,7 @@ fn host_value_inner(
     tree: &impl vm::ResolveText,
     depth: usize,
     previous: Option<&UiValue>,
+    spare: Option<UiValue>,
 ) -> Option<UiValue> {
     if depth >= MAX_DEPTH {
         return None;
@@ -3244,7 +3245,7 @@ fn host_value_inner(
                     .field(i)
                     .zip(previous.get(name))
                     .is_some_and(|(value, old)| {
-                        host_value_inner(value, fields, tree, depth + 1, Some(old)).as_ref()
+                        host_value_inner(value, fields, tree, depth + 1, Some(old), None).as_ref()
                             == Some(old)
                     })
             })
@@ -3257,7 +3258,7 @@ fn host_value_inner(
             .map(|(i, name)| {
                 Some((
                     name.clone(),
-                    host_value_inner(value.field(i)?, fields, tree, depth + 1, None)?,
+                    host_value_inner(value.field(i)?, fields, tree, depth + 1, None, None)?,
                 ))
             })
             .collect::<Option<BTreeMap<_, _>>>()
@@ -3271,7 +3272,8 @@ fn host_value_inner(
             && previous.len() == len
             && (0..len).all(|i| {
                 value.field(i).is_some_and(|item| {
-                    host_value_inner(item, fields, tree, depth + 1, Some(&previous[i])).as_ref()
+                    host_value_inner(item, fields, tree, depth + 1, Some(&previous[i]), None)
+                        .as_ref()
                         == Some(&previous[i])
                 })
             })
@@ -3279,7 +3281,7 @@ fn host_value_inner(
             return Some(UiValue::List(previous.clone()));
         }
         return (0..len)
-            .map(|i| host_value_inner(value.field(i)?, fields, tree, depth + 1, None))
+            .map(|i| host_value_inner(value.field(i)?, fields, tree, depth + 1, None, None))
             .collect::<Option<Vec<_>>>()
             .map(|items| UiValue::List(items.into()));
     }
@@ -3292,11 +3294,19 @@ fn host_value_inner(
             Some(payload) => Some(UiValue::List(
                 [
                     tag,
-                    host_value_inner(payload, fields, tree, depth + 1, None)?,
+                    host_value_inner(payload, fields, tree, depth + 1, None, None)?,
                 ]
                 .into(),
             )),
         };
+    }
+    // Unreflected records use the VM's stored representation. Refill the
+    // retired buffer without mutating the snapshot used by change detection.
+    if let Some(mut buffer @ UiValue::List(_)) = spare
+        && value.len().is_some()
+    {
+        value.store_in(tree, &mut buffer).ok()?;
+        return Some(buffer);
     }
     if let Some(previous @ (UiValue::Str(_) | UiValue::List(_))) = previous
         && value.matches_stored(tree, previous)

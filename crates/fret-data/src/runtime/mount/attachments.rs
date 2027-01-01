@@ -289,7 +289,7 @@ impl Index {
             .section(fret_loader::SectionKind::ModOverrides)
             .is_some()
         {
-            for override_owner in super::rom::overrides(bundle)? {
+            for override_owner in super::rom::overrides(bundle, rom)? {
                 let owner = override_owner.owner;
                 for record in &owner.records {
                     if !matches!(record.tag, rom::ACTUAL | rom::PROPERTY | rom::BINDING)

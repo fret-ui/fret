@@ -1173,3 +1173,181 @@ export component Main() {
     assert!((tree.paint_bounds(item_c).unwrap().y - 48.0).abs() < 0.05);
     assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
 }
+
+#[test]
+fn one_exit_budget_covers_conditional_keyed_and_explicit_owners() {
+    let source = r#"@fret(1)
+extern readonly shown: Bool = "shown"
+extern readonly items: List<Int> = "items"
+action done() = "done"
+keyframes leave { from { opacity: 1 } to { opacity: 0; emit done() } }
+export component Main() {
+    col {
+        if shown { frame &panel(w: 40px,h: 20px) @animation(frames: leave,track: "fade",duration: 1s, phase: .exit) }
+        col &list { for item in items key item {
+            frame(w: 40px,h: 20px) @animation(frames: leave,track: "fade",duration: 1s, phase: .exit)
+        } }
+    }
+}"#;
+    let mut tree = UiTree::new();
+    assert!(tree.reserve_exit_snapshots(1));
+    let mut store = DataStore::new();
+    let shown = store.path("shown");
+    let items = store.path("items");
+    let one = UiValue::List([UiValue::I64(7)].into());
+    assert!(store.set(shown, true.into()));
+    assert!(store.set(items, one.clone()));
+    let mut mounted = mount(source, &mut tree, &mut store);
+    layout(&mut tree, [200., 100.]);
+    let panel = mounted.named_node("panel").unwrap();
+    let list = mounted.named_node("list").unwrap();
+    let row = tree.children(list)[0];
+    let first = tree.spawn(NodeKind::Box, Default::default());
+    let ticket = tree.begin_exit_snapshot(first, 1).unwrap();
+    assert!(store.set(shown, false.into()));
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert!(tree.is_exiting_snapshot(panel));
+    assert!(!tree.cancel_exit_snapshot(ticket));
+    assert!(tree.kind(first).is_none());
+    assert!(store.set(items, UiValue::List([].into())));
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert!(tree.is_exiting_snapshot(row));
+    assert!(!tree.is_exiting_snapshot(panel));
+    assert_eq!(actions(&mut tree, &store), [(panel, "done".to_owned())]);
+    reload(source, &mut tree, &mut store, &mut mounted);
+    assert!(tree.is_exiting_snapshot(row));
+    assert!(store.set(items, one));
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.children(list), [row]);
+    assert!(!tree.is_exiting_snapshot(row));
+    let _ = tree.tick_animations(2.);
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert!(actions(&mut tree, &store).is_empty());
+}
+
+#[test]
+fn reload_reopens_a_displaced_conditional_branch_with_the_same_identity() {
+    let source = r#"@fret(1)
+extern readonly shown: Bool = "shown"
+keyframes fade { from { opacity: 1 } to { opacity: 0 } }
+export component Main() {
+    col { if shown { button &panel(w: 60px,h: 24px) @animation(frames: fade, track: "leave", duration: 1s, phase: .exit) } }
+}"#;
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    assert!(tree.reserve_exit_snapshots(1));
+    let shown = store.path("shown");
+    assert!(store.set(shown, true.into()));
+    let mut mounted = mount(source, &mut tree, &mut store);
+    layout(&mut tree, [200., 100.]);
+    let panel = mounted.named_node("panel").unwrap();
+    assert!(store.set(shown, false.into()));
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert!(tree.is_exit_snapshot_root(panel));
+    let other = tree.spawn(NodeKind::Box, Default::default());
+    assert!(tree.begin_exit_snapshot(other, 1).is_some());
+    assert!(tree.exit_awaiting_reap(panel));
+    reload(
+        &source.replace("60px", "62px"),
+        &mut tree,
+        &mut store,
+        &mut mounted,
+    );
+    assert!(store.set(shown, true.into()));
+    mounted.flush(&mut tree, &mut store).unwrap();
+    layout(&mut tree, [200., 100.]);
+    assert_eq!(mounted.named_node("panel"), Some(panel));
+    assert!(!tree.exit_awaiting_reap(panel));
+    assert!(!tree.pseudo_state(panel).contains(PseudoState::EXITING));
+    assert!(tree.is_painted(panel));
+    tree.set_control_focus_mode(panel, Some(FocusMode::All));
+    assert!(tree.set_focus_in(mounted.root(), panel));
+    let b = tree.bounds(panel).unwrap();
+    assert_eq!(
+        tree.hit_test(mounted.root(), [b.x + 5., b.y + 5.]),
+        Some(panel)
+    );
+}
+
+#[test]
+fn keyed_reap_preserves_budgeted_terminal_emits_until_delivery() {
+    use fret_core::{ActionId, behaviors::MarkerEvent};
+    let source = r#"@fret(1)
+extern readonly items: List<Int> = "items"
+action first() = "first"
+action second() = "second"
+keyframes leave { from { opacity: 1 } to { opacity: 0; emit first(); emit second() } }
+export component Main() {
+    col &list { for item in items key item {
+        frame(w: 40px,h: 20px) @animation(frames: leave,track: "fade",duration: 1s, phase: .exit)
+    } }
+}"#;
+    for (limit, reopen) in [(0, false), (1, false), (0, true), (1, true)] {
+        let mut tree = UiTree::new();
+        assert!(tree.reserve_exit_snapshots(limit));
+        let mut store = DataStore::new();
+        let items = store.path("items");
+        let all = UiValue::List([1, 2, 3].map(UiValue::I64).into());
+        assert!(store.set(items, all.clone()));
+        let mut mounted = mount(source, &mut tree, &mut store);
+        layout(&mut tree, [200., 100.]);
+        let list = mounted.named_node("list").unwrap();
+        let rows = tree.children(list).to_vec();
+        assert_eq!(rows.len(), 3);
+        let _ = tree.catch_up_animations(0., 0.);
+        for _ in 0..1024 {
+            assert!(tree.emit_motion_marker(
+                list,
+                (ChangeSource::Programmatic, SeatId::PRIMARY),
+                &MarkerEvent::Emit(ActionId(99))
+            ));
+        }
+        assert_eq!(tree.drain_actions().count(), 1024);
+        assert!(store.set(items, UiValue::List([].into())));
+        mounted.flush(&mut tree, &mut store).unwrap();
+        mounted.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(
+            rows.iter()
+                .filter(|&&id| tree.has_pending_exit_markers(id))
+                .count(),
+            3 - limit
+        );
+        for &id in &rows {
+            if tree.has_pending_exit_markers(id) {
+                assert!(!tree.is_painted(id) && !tree.is_exiting_snapshot(id));
+            }
+        }
+        assert!(actions(&mut tree, &store).is_empty());
+        if reopen {
+            assert!(store.set(items, all));
+            mounted.flush(&mut tree, &mut store).unwrap();
+            assert_eq!(tree.children(list), rows);
+            assert!(
+                rows.iter()
+                    .all(|&id| !tree.has_pending_exit_markers(id) && !tree.exit_awaiting_reap(id))
+            );
+            let _ = tree.tick_animations(0.);
+            let _ = tree.tick_animations(2.);
+            assert!(actions(&mut tree, &store).is_empty());
+            continue;
+        }
+        let _ = tree.tick_animations(0.);
+        mounted.flush(&mut tree, &mut store).unwrap();
+        let _ = tree.tick_animations(2.);
+        mounted.flush(&mut tree, &mut store).unwrap();
+        let delivered = actions(&mut tree, &store);
+        assert_eq!(delivered.len(), 6, "{delivered:?}");
+        for &row in &rows {
+            let names: Vec<_> = delivered
+                .iter()
+                .filter(|(id, _)| *id == row)
+                .map(|(_, name)| name.as_str())
+                .collect();
+            assert_eq!(names, ["first", "second"]);
+        }
+        assert!(store.set(items, all));
+        mounted.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(tree.children(list).len(), 3);
+        let _ = tree.tick_animations(2.);
+        assert!(actions(&mut tree, &store).is_empty());
+    }
+}

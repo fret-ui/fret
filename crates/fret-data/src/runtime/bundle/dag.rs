@@ -320,7 +320,8 @@ impl Verification<'_> {
                 return Err(INVALID);
             }
             self.verify_source(dag.kind, source)?;
-            reads_hdr_env |= source.opcode == OP_LOAD_TOKEN && source.a == 1 && source.b <= 1;
+            reads_hdr_env |= source.opcode == OP_LOAD_TOKEN
+                && fret_loader::expr_dag::mod_token_requires_hdr(source.a, source.b);
             previous = Some(key);
         }
 

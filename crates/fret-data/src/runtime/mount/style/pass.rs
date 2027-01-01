@@ -90,6 +90,125 @@ impl vm::VmInputs for ContrastInputs<'_, '_> {
     }
 }
 
+// Deliberately exhaustive. Each new intrinsic must choose whether the App's
+// value survives Mod overrides in a host or lexical high-contrast scope.
+fn protected_in_high_contrast(prop: BuiltinProp) -> bool {
+    use BuiltinProp::*;
+    match prop {
+        // Preserve the App foreground, backdrop, focus and validation cues as a unit.
+        Bg | BgClip | BgImage | Outline | Opacity | Tint | Visible | Border | BorderStart
+        | BorderEnd | BorderTop | BorderBottom | BorderWidth | BorderXWidth | BorderYWidth
+        | BorderStartWidth | BorderEndWidth | BorderLeftWidth | BorderRightWidth
+        | BorderTopWidth | BorderBottomWidth | BorderColor | BorderGradient | BorderStyle
+        | BorderStartColor | BorderEndColor | BorderLeftColor | BorderRightColor
+        | BorderTopColor | BorderBottomColor | Fill | StrokeWidth | FillRule | StrokeLinecap
+        | StrokeLinejoin | FallbackColor => true,
+        // Compositing can obscure the whole subtree, including inherited text.
+        BackdropBlur | Mask | FilterBlur | DropShadow | BackdropSaturation | BoxShadow
+        | ClipPath | BlendMode | Isolation | ColorMatrix | Filter => true,
+        // Protect text ink, editor feedback and reveal limits, including pooled styles.
+        Color
+        | TextStyle
+        | TextOutline
+        | TextShadow
+        | TextGradient
+        | TextDecoration
+        | TextDecorationStyle
+        | TextDecorationColor
+        | TextDecorationThickness
+        | TextUnderlineOffset
+        | VisibleRatio
+        | VisibleChars
+        | VisibleCharsMode
+        | TextEffect
+        | CaretColor
+        | SelectionColor
+        | PlaceholderColor
+        | MaxLines
+        | Truncate => true,
+        // Visibility and semantic state must remain under App control.
+        Display | A11y | A11yLabel | A11yRole | A11yLive | A11yInvalid | A11yDescription
+        | A11yKeyshortcuts | Role | HeadingLevel | TabIndex | LabelledBy | DescribedBy
+        | Description | AriaLabel | AriaLabelledBy | AriaDescribedBy | AriaLabelledby
+        | AriaDescribedby | AriaHidden | AriaInvalid | AriaBusy | AriaExpanded | AriaPressed
+        | AriaRequired | AriaErrormessage | AriaKeyshortcuts | AriaValuetext | AriaValuenow
+        | AriaValuemin | AriaValuemax | AriaLive | AriaOrientation | AriaSort | AriaCurrent
+        | AriaRoledescription | Text | Value | Content | RichText | Rich | Label | Placeholder => {
+            true
+        }
+        // Preserve readability, clipping and the geometry of protected text.
+        HudScale | Overflow | OverflowX | OverflowY | Direction | Transform | X | Y | Rotate
+        | Scale | ScaleX | ScaleY | Pivot | OriginX | OriginY | MirrorRtl | FontFamily
+        | FontSize | FontWeight | LineHeight | TextAlign | FontStyle | FontNumeric
+        | LetterSpacing | Lang | OverflowWrap | TypographyBoundary => true,
+        // Layout, placement and scrolling retain their ordinary capability checks.
+        W | H | Size | Min | Max | AspectRatio | ZIndex | SelfAlign | SelfAlignX | SelfAlignY
+        | SelfCrossAlign | Anchor | OffsetX | OffsetY | GridCol | GridRow | ColSpan | RowSpan
+        | Margin | MarginX | MarginY | MarginStart | MarginEnd | MarginTop | MarginBottom
+        | Inset | InsetStart | InsetEnd | InsetTop | InsetBottom | Len | Overscroll
+        | ScrollBounce | SplitScope | SafeArea | EnsureVisibleKey | Wrap | Align | AlignX
+        | AlignY | Distribute | CrossStretch | Pad | Padding | PadX | PadY | PadStart | PadEnd
+        | PadTop | PadBottom | Gap | GapX | GapY | RowGap | ColumnGap | Dir | Axis | Reverse
+        | Cols | Rows | Dense | FitTolerance | MinLines => false,
+        PixelSnap | Radius | CornerSmoothing | RadiusTopStart | RadiusTopEnd
+        | RadiusBottomStart | RadiusBottomEnd | Fit | Sampling | Src | Image | Icon | Path
+        | ViewBox | Texture | FallbackTexture | Uv | NineSlice | InsetScale | NineSliceX
+        | NineSliceY | OmitCenter | RadialFill | RadialStartAngle | RadialClockwise
+        | StretchShrink => false,
+        // Controller, input and identity properties are governed by their own contracts.
+        Skin
+        | Focusable
+        | FocusMode
+        | Autofocus
+        | StopPropagation
+        | Disabled
+        | ReadOnly
+        | Readonly
+        | Key
+        | ItemKey
+        | TestId
+        | InspectorRow
+        | Open
+        | Selected
+        | Checked
+        | Closable
+        | Dirty
+        | Expanded
+        | Layer
+        | DismissOnEscape
+        | DismissOnBackdrop
+        | DismissOnBlur
+        | DismissOnWheel
+        | SafeCorridor
+        | Draggable
+        | DragKind
+        | DragHandle
+        | DragEffect
+        | DragPreview
+        | DropKinds
+        | DropZones
+        | DropAllowUiDescendant
+        | Selectable
+        | Interactive
+        | Id
+        | Hit
+        | HitSlop
+        | ForwardFocus
+        | ClearText
+        | TouchAction
+        | Cursor => false,
+    }
+}
+
+fn host_contrast(input: &Inputs<'_>, tree: &UiTree, node: NodeId) -> bool {
+    tree.theme_high_contrast(node)
+        || input
+            .mount
+            .host
+            .environment
+            .is_some_and(|env| env.high_contrast)
+}
+
 fn contrast_guard(
     input: &Inputs<'_>,
     dag: u32,
@@ -430,6 +549,7 @@ impl MountedBundle {
             density: projection.units.density,
             computed: (!projection.computed.is_empty()).then(|| Box::new(projection.computed)),
             typography: projection.typography,
+            app_foreground: projection.app_foreground,
             text: projection.staged_text.flatten(),
             properties: projection.properties.unwrap_or_default(),
             gradient,
@@ -462,6 +582,7 @@ impl MountedBundle {
             density,
             computed,
             mut typography,
+            app_foreground,
             text,
             properties,
             gradient,
@@ -560,6 +681,7 @@ impl MountedBundle {
             tree.set_split_lead(id, split_lead).map_err(tree_error)?;
             tree.set_node_typography_reset(id, typography_reset);
             tree.project_node_typography(id, typography.metrics, typography.overrides);
+            tree.set_app_foreground_baseline(id, app_foreground);
             typography.publish_paints(tree, id);
             if let Some(text) = text {
                 let value: &str = match &text {
@@ -635,7 +757,12 @@ impl MountedBundle {
                     origin,
                     preserve_entrances,
                 );
-                settle_motion(node, motion, &mut self.host.motion_faults);
+                settle_motion(
+                    node,
+                    motion,
+                    &mut self.host.motion_faults,
+                    &mut self.scratch.motion_scratch,
+                );
             }
             if !properties.is_empty() || self.bundle.lifecycle.tables.properties.contains_key(&id) {
                 let previous = self
@@ -810,6 +937,17 @@ impl MountedBundle {
                 };
                 dirty.mark_node(index);
                 self.mark_descendants(tree, node, &mut dirty);
+            }
+        }
+        // A constant override has no preference DAG of its own. Invalidate only
+        // matched parts when host preferences change, even for such overrides.
+        if !self.host.mods.is_empty() && dirty.environment_changed(self, tree, store) {
+            for layer in self.host.mods.iter().filter(|layer| layer.active) {
+                for &node in layer.node_usage.keys() {
+                    if let Some(index) = self.node_index(node) {
+                        dirty.mark_node(index);
+                    }
+                }
             }
         }
         dirty.relink_mods(self, tree, store);
@@ -1126,8 +1264,20 @@ impl MountedBundle {
     }
 
     fn publish_mod_node_usage(&mut self, node: NodeId, usage: &[ModFrameUsage]) {
+        if self.host.mods.is_empty() {
+            return;
+        }
+        let parts = self.node_index(node).map(|i| &self.bundle.nodes[i].parts);
         for (layer, &sample) in self.host.mods.iter_mut().zip(usage) {
-            let changed = if sample == ModFrameUsage::default() {
+            // Keep zero-cost matches in the sparse index for preference changes.
+            let matched = layer.active
+                && parts.is_some_and(|parts| {
+                    layer
+                        .overrides
+                        .iter()
+                        .any(|entry| parts.contains(&entry.part))
+                });
+            let changed = if !matched && sample == ModFrameUsage::default() {
                 layer.node_usage.remove(&node).is_some()
             } else {
                 layer.node_usage.insert(node, sample) != Some(sample)
@@ -1293,6 +1443,7 @@ impl MountedBundle {
                 .inspected_node
                 .is_some_and(|id| id.node == node && id.is_live_in(tree));
         let samples = capture.then(|| std::mem::take(&mut self.scratch.property_scratch));
+        let motion_scratch = std::mem::take(&mut self.scratch.motion_scratch);
         let result = self.refresh_node(
             index,
             store,
@@ -1305,6 +1456,7 @@ impl MountedBundle {
                 scroll_values: Some(refresh == Refresh::Scroll),
             },
             ProjectionOutput {
+                motion_scratch,
                 initial: present && (refresh == Refresh::Full || refresh == Refresh::Frame && retained.authored_display.is_none()),
                 control: controller_properties.as_mut(),
                 samples,
@@ -1465,7 +1617,12 @@ impl MountedBundle {
         if let Some(style) = host_slot_style {
             node.host_slot_style = Some(style);
         }
-        settle_motion(node, motion, &mut self.host.motion_faults);
+        settle_motion(
+            node,
+            motion,
+            &mut self.host.motion_faults,
+            &mut self.scratch.motion_scratch,
+        );
         Ok(())
     }
 
@@ -1688,6 +1845,7 @@ impl MountedBundle {
         usage: &mut [ModFrameUsage],
         pass: NodePass<'_>,
         ProjectionOutput {
+            motion_scratch,
             initial,
             control,
             samples,
@@ -1698,6 +1856,7 @@ impl MountedBundle {
     ) -> Result<Published, BundleError> {
         let node = self.bundle.nodes.get(index).ok_or(rom::INVALID)?;
         let mut projection = Projection::new(node, self, tree, samples, control, reads, false);
+        projection.motion = motion_scratch;
         tree.prepare_style_projection(&mut projection.style);
         let linked = initial.then(|| self.initial_plan(index, tree)).flatten();
         #[cfg(all(test, feature = "source"))]
@@ -1916,6 +2075,13 @@ impl MountedBundle {
                 }
             }
         }
+        let color_flag = fret_core::runtime::LayoutNodeFlags::OVERRIDE_COLOR;
+        let app_color = if projection.typography.overrides.contains(color_flag) {
+            fret_core::TextColorSpec::Explicit(projection.style.text_color)
+        } else {
+            fret_core::TextColorSpec::Inherit
+        };
+        let mut matched_mod = false;
         projection.property_origin = StyleOrigin::Mod;
         let present_for_mods =
             present && !projection.hidden && projection.style.display_mode != DisplayMode::None;
@@ -1934,6 +2100,14 @@ impl MountedBundle {
                     inputs.cascade = cascade;
                     for part in &node.parts {
                         for entry in layer.overrides.iter().filter(|entry| &entry.part == part) {
+                            if !matched_mod
+                                && !projection.inspect_only
+                                && let Some(live) = tree.live()
+                            {
+                                // Register before projecting the first protected property.
+                                live.watch_theme_contrast(node.node, true);
+                            }
+                            matched_mod = true;
                             inputs.override_guards = Some(&entry.guards);
                             projection.apply_body(&entry.owner, 0, &inputs, node, tree, 0)?;
                         }
@@ -1945,6 +2119,23 @@ impl MountedBundle {
                     charge(sample, projection.mod_usage);
                 }
             }
+        }
+        if matched_mod && !projection.inspect_only {
+            let inherits = !projection.typography.overrides.contains(color_flag);
+            if inherits != app_color.is_inherit()
+                || (!inherits && app_color.explicit_color() != Some(projection.style.text_color))
+            {
+                // An explicit slot keeps both sources addressable, including an
+                // override that requests inheritance over an explicit App color.
+                projection.typography.overrides.insert(color_flag);
+                projection.app_foreground = Some((app_color, inherits));
+            }
+            let state = projection
+                .projected_inputs(&scope, node, tree.tree())
+                .pseudo
+                .state;
+            projection
+                .enforce_mod_accessibility(state, host_contrast(&scope, tree.tree(), node.node));
         }
         if !projection.inspect_only
             && let Some(values) = self
@@ -2415,7 +2606,12 @@ impl MountedBundle {
     }
 }
 
-fn settle_motion(node: &mut Retained, mut motion: motion::Projection, faults: &mut [usize; 2]) {
+fn settle_motion(
+    node: &mut Retained,
+    mut motion: motion::Projection,
+    faults: &mut [usize; 2],
+    scratch: &mut motion::Projection,
+) {
     for fault in motion.delay_faults.drain(..) {
         let channel = usize::from(matches!(fault, motion::DelayFault::ZeroDivisor));
         faults[channel] += 1;
@@ -2423,10 +2619,13 @@ fn settle_motion(node: &mut Retained, mut motion: motion::Projection, faults: &m
     if motion.is_empty() {
         node.motion = None;
     } else if let Some(current) = &mut node.motion {
-        **current = motion;
+        std::mem::swap(&mut **current, &mut motion);
     } else {
         node.motion = Some(Box::new(motion));
+        return;
     }
+    motion.recycle();
+    *scratch = motion;
 }
 
 pub(super) fn charge(target: &mut ModFrameUsage, sample: ModFrameUsage) {
@@ -2452,6 +2651,7 @@ struct NodePass<'a> {
 }
 
 struct ProjectionOutput<'a> {
+    motion_scratch: motion::Projection,
     initial: bool,
     control: Option<&'a mut Vec<ControlProperty>>,
     samples: Option<Vec<PropertySample>>,
@@ -2467,6 +2667,7 @@ pub(in crate::runtime::mount) struct PreparedNode {
     density: vm::UnitScale,
     computed: Option<Box<ComputedLengths>>,
     typography: typography::Typography,
+    app_foreground: Option<(fret_core::TextColorSpec, bool)>,
     pub(in crate::runtime::mount) text: Option<StagedEditorText>,
     properties: Vec<PropertySample>,
     gradient: bool,
@@ -2581,7 +2782,15 @@ impl<'a> Projection<'a> {
     ) -> Self {
         if let Some(properties) = &mut control {
             for property in properties.iter_mut() {
-                property.previous = property.active.then(|| property.published.value.clone());
+                // Rotate the two buffers: keep the last publication immutable
+                // for change detection while the older one can be filled again.
+                if property.active {
+                    let spare = property.previous.take().flatten();
+                    property.previous =
+                        Some(std::mem::replace(&mut property.published.value, spare));
+                } else {
+                    property.previous = None;
+                }
                 property.active = false;
             }
         }
@@ -2644,6 +2853,7 @@ impl<'a> Projection<'a> {
             computed: ComputedLengths::default(),
             key: None,
             typography: Default::default(),
+            app_foreground: None,
             staged_text: None,
             typography_reset: tree.portal_host(node.node).is_some(),
             units: PixelUnits {
@@ -2720,6 +2930,17 @@ impl<'a> Projection<'a> {
         node: &Retained,
         tree: &mut vm::Scratch<'_>,
     ) -> Result<(), BundleError> {
+        // Apply policy before any special bindings, pooled values, VM work or resource claims.
+        if input.layer.is_some()
+            && !self.inspect_only
+            && let PropKey::Builtin(prop) = binding.key
+            && ((protected_in_high_contrast(prop) && host_contrast(input, tree.tree(), node.node))
+                || (prop == BuiltinProp::TextEffect
+                    && (input.environment_reduces_motion() || tree.tree().reduced_motion()))
+                || (prop == BuiltinProp::BackdropBlur && self.reduced_transparency))
+        {
+            return Ok(());
+        }
         let name = bundle.string(binding.name).ok_or(rom::INVALID)?;
         if node.secret
             && matches!(
@@ -3053,18 +3274,21 @@ impl<'a> Projection<'a> {
         tree: &vm::Scratch<'_>,
     ) {
         if self.captures_values() && !binding.key.is_directive() {
-            let previous = self.control_properties.as_ref().and_then(|properties| {
-                properties
-                    .iter()
-                    .find(|property| property_matches(&node.tag, name, &property.key))
-                    .and_then(|property| {
-                        property
-                            .previous
-                            .as_ref()
-                            .and_then(Option::as_ref)
-                            .or(property.published.value.as_ref())
-                    })
-            });
+            let (previous, spare) = self
+                .control_properties
+                .as_mut()
+                .and_then(|properties| {
+                    properties
+                        .iter_mut()
+                        .find(|property| property_matches(&node.tag, name, &property.key))
+                })
+                .map(|property| {
+                    (
+                        property.previous.as_ref().and_then(Option::as_ref),
+                        property.published.value.take(),
+                    )
+                })
+                .unwrap_or_default();
             let convert = || {
                 (!node.secret)
                     .then(|| {
@@ -3080,7 +3304,7 @@ impl<'a> Projection<'a> {
                                         &input.mount.bundle.record_fields,
                                         tree,
                                         input.image().0,
-                                        previous,
+                                        (previous, spare),
                                         capture == super::Capture::Vec2,
                                         capture == super::Capture::Degrees,
                                     )
@@ -3290,6 +3514,9 @@ impl<'a> Projection<'a> {
             return Ok(());
         }
         let (bundle, _) = input.image();
+        if input.layer.is_some() && host_contrast(input, tree.tree(), node.node) {
+            return Ok(());
+        }
         if bundle.string(owner.records[index].symbol) == Some("material") {
             if matches!(node.defaults.kind, NodeKind::Box) {
                 let projected = material::project(
@@ -3301,6 +3528,12 @@ impl<'a> Projection<'a> {
                     self.material = projected;
                 }
             }
+            return Ok(());
+        }
+        // A later playhead must not overwrite protected App paint after publication.
+        if input.layer.is_some()
+            && (input.environment_reduces_motion() || tree.tree().reduced_motion())
+        {
             return Ok(());
         }
         self.motion_declared = true;
@@ -3484,6 +3717,37 @@ impl<'a> Projection<'a> {
         input
     }
 
+    fn enforce_mod_accessibility(&mut self, state: PseudoState, contrast: bool) {
+        if !contrast {
+            return;
+        }
+        if !state.contains(PseudoState::FOCUS_VISIBLE) {
+            return;
+        }
+        use fret_render::Color;
+        let bg = self.style.background;
+        let luminance = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        let paint = self.style.decoration.get_or_insert_default();
+        let uncertain = bg.a < 1.0 || paint.gradient.is_some() || self.media.has_background_image();
+        let l = luminance(bg);
+        let ring = luminance(paint.ring_color);
+        if paint.ring_width >= self.units.density.surface_dp
+            && paint.ring_color.a >= 0.95
+            && (uncertain || (l.max(ring) + 0.05) >= 3.0 * (l.min(ring) + 0.05))
+        {
+            return;
+        }
+        paint.ring_width = 2.0 * self.units.density.surface_dp;
+        paint.ring_color = if uncertain {
+            // Linear 0.18 clears 4.5:1 against both white and black backdrops.
+            Color::from_linear(0.18, 0.18, 0.18, 1.0)
+        } else if l > 0.179 {
+            Color::BLACK
+        } else {
+            Color::WHITE
+        };
+    }
+
     fn complete_style(&mut self, is_text_leaf: bool) {
         use fret_core::PointerFilter;
         if is_text_leaf
@@ -3638,6 +3902,7 @@ impl<'a> Projection<'a> {
         }
         if dirty & Features::TYPOGRAPHY != 0 {
             tree.project_node_typography(node, self.typography.metrics, self.typography.overrides);
+            tree.set_app_foreground_baseline(node, self.app_foreground);
             tree.set_node_typography_reset(node, self.typography_reset);
             self.typography.publish_paints(tree, node);
         }

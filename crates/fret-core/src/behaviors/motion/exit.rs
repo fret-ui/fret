@@ -12,13 +12,33 @@ use smallvec::SmallVec;
 use smol_str::SmolStr;
 use std::sync::Arc;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::behaviors) enum ExitStart {
+    NotStarted,
+    Running,
+    SettledSynchronously,
+}
+
 impl UiTree {
     /// Returns the stamp used to correlate this node's exit with its completion.
     pub fn transition_epoch(&self, id: NodeId) -> Option<u64> {
         self.motion.transition_epochs.get(&id).copied()
     }
 
+    /// Whether an evicted timeline still owns terminal markers for this occupant.
+    /// Keep its logical route alive until delivery or explicit reversal.
+    #[doc(hidden)]
+    pub fn has_pending_exit_markers(&self, id: NodeId) -> bool {
+        self.motion
+            .pending_exits
+            .iter()
+            .any(|entry| entry.owner.node == id && entry.owner.is_live_in(self))
+    }
+
     pub(crate) fn invalidate_exit(&mut self, id: NodeId) {
+        self.motion
+            .pending_exits
+            .retain(|entry| entry.owner.node != id);
         if let Some(epoch) = self.motion.transition_epochs.remove(&id) {
             self.invalidate_transition_completions(id, epoch);
         }
@@ -155,39 +175,61 @@ impl UiTree {
         source_kind: ChangeSource,
         seat: SeatId,
     ) -> bool {
-        self.start_exit_with(id, source_kind, seat, false)
+        self.start_exit_with(id, source_kind, seat, false) == ExitStart::Running
     }
 
     /// Starts a branch exit. Even synchronous completion stays stamped until the owner removes it.
     #[must_use]
     pub fn start_branch_exit(&mut self, id: NodeId) -> bool {
         let (source, seat) = self.cue_origin();
-        self.start_exit_with(id, source, seat, true)
+        self.start_exit_with(id, source, seat, true) == ExitStart::Running
     }
 
-    fn start_exit_with(
+    pub(in crate::behaviors) fn start_exit_with(
         &mut self,
         id: NodeId,
         source_kind: ChangeSource,
         seat: SeatId,
         branch: bool,
-    ) -> bool {
+    ) -> ExitStart {
+        let Some(owner) = self.occupant_id(id) else {
+            return ExitStart::NotStarted;
+        };
         if self.pseudo_state(id).contains(PseudoState::EXITING) {
-            return self.animation_running(id);
+            return if self.animation_running(id) {
+                ExitStart::Running
+            } else {
+                ExitStart::SettledSynchronously
+            };
         }
         if !self.can_start_exit_motion(id) {
-            return false;
+            return ExitStart::NotStarted;
         }
         self.settle_layer_exit_edits(id);
+        if !owner.is_live_in(self) {
+            return ExitStart::NotStarted;
+        }
         let flags = PseudoState::ENDING | PseudoState::EXITING;
         self.with_cue_origin((source_kind, seat), |tree| {
             tree.set_pseudo_state(id, flags, true)
         });
-        let running = self.start_exit_motion(id, source_kind, seat);
-        if !running && !branch {
+        if !owner.is_live_in(self) {
+            return ExitStart::SettledSynchronously;
+        }
+        // NodeExiting may have given the only snapshot slot to an anchored
+        // layer. No epoch was installed for this branch, so its caller cannot
+        // reap it as a completed exit. Roll back the provisional presentation.
+        if !self.exit_admission_current(id) {
+            self.set_pseudo_state(id, flags, false);
+            return ExitStart::SettledSynchronously;
+        }
+        if self.start_exit_motion(id, source_kind, seat) {
+            return ExitStart::Running;
+        }
+        if !branch && owner.is_live_in(self) {
             self.set_pseudo_state(id, flags, false);
         }
-        running
+        ExitStart::SettledSynchronously
     }
 
     pub(crate) fn can_start_exit_motion(&self, id: NodeId) -> bool {
@@ -207,16 +249,36 @@ impl UiTree {
         source_kind: ChangeSource,
         seat: SeatId,
     ) -> bool {
+        // EXITING dispatch admits dependent layers before any playhead may start.
+        if !self.exit_admission_current(id) {
+            return false;
+        }
+        if self
+            .motion
+            .nodes
+            .get(&id)
+            .is_some_and(|node| node.exit_phase.is_some())
+        {
+            return true;
+        }
+        let Some(owner) = self.occupant_id(id) else {
+            return false;
+        };
         self.invalidate_exit(id);
         self.note(id, Caps::EXIT);
-        self.motion
-            .transition_epochs
-            .insert(id, crate::tree::next_identity());
+        let epoch = crate::tree::next_identity();
+        self.motion.transition_epochs.insert(id, epoch);
         if self.motion.starting.remove(&id) {
             self.set_pseudo_state(id, PseudoState::STARTING, false);
+            if !owner.is_live_in(self)
+                || self.transition_epoch(id) != Some(epoch)
+                || !self.exit_admission_current(id)
+            {
+                return false;
+            }
         }
         let origin = MotionOrigin::new(self, source_kind, seat);
-        self.with_node_motion(id, |tree, node| {
+        let running = self.with_node_motion(id, |tree, node| {
             let waits_for_styles = tree.waits_for_exit_styles(node);
             for track in &mut node.transitions {
                 track.retained_for_reopen = track.running.is_some();
@@ -267,13 +329,78 @@ impl UiTree {
             };
             node.update_player(tree, id);
             node.exit_phase.is_some()
-        })
+        });
+        if running
+            && (self.exit_disabled() || self.reduced_motion() && !self.is_exiting_snapshot(id))
+        {
+            self.fast_forward_exit_motion(id);
+            return false;
+        }
+        running
+    }
+
+    pub(crate) fn fast_forward_exit_motion(&mut self, id: NodeId) {
+        if !self
+            .motion
+            .nodes
+            .get(&id)
+            .is_some_and(|node| node.exit_phase.is_some())
+        {
+            return;
+        }
+        self.with_node_motion(id, |tree, node| {
+            tree.tick_node_transitions(id, node, 0.0, true);
+            if let Some(player) = &mut node.player {
+                let mut budget = tree.frame_marker_budget();
+                let remaining = player
+                    .exits
+                    .iter()
+                    .filter(|play| !play.settled)
+                    .map(|play| play.animation.total() - play.elapsed)
+                    .fold(0.0_f64, f64::max);
+                player.tick_exits(tree, id, (remaining as f32).next_up(), &mut budget);
+                tree.restore_frame_marker_budget(budget);
+                // A saturated marker budget must not keep a retired lease alive.
+                if let Some(origin) = player
+                    .exits
+                    .iter()
+                    .find(|exit| !exit.settled)
+                    .map(|exit| exit.origin)
+                {
+                    for exit in player.exits.iter_mut().filter(|play| !play.settled) {
+                        if exit.origin.is_current(tree)
+                            && let Some(owner) = tree.occupant_id(id)
+                            && let Some(epoch) = tree.transition_epoch(id)
+                        {
+                            tree.motion
+                                .pending_exits
+                                .push_back(super::marker::PendingExit {
+                                    owner,
+                                    epoch,
+                                    origin: exit.origin,
+                                    animation: Arc::clone(&exit.animation),
+                                    cursor: exit.markers.clone(),
+                                });
+                        }
+                        exit.elapsed = exit.animation.total();
+                        exit.settled = true;
+                        exit.update_sample(false, true, true);
+                    }
+                    tree.complete_exit_animation(id, origin);
+                }
+            }
+            node.settle_exit(tree.occupant_id(id));
+            node.update_player(tree, id);
+        });
+        if self.layers.contains(id) {
+            self.finish_layer_exit(id);
+        }
     }
 
     /// Cancels an exit and attempts to reopen a retiring layer. Closes a layer whose
     /// presentation can no longer be reopened.
     pub fn cancel_exit(&mut self, id: NodeId) {
-        self.retire_explicit_exit_ticket(id);
+        self.retire_exit_ticket(id);
         if self.pseudo_state(id).contains(PseudoState::EXITING)
             && let Some(opening) = self.retained_opening_id(id)
         {

@@ -142,6 +142,7 @@ pub(crate) struct MotionState {
     pub(super) frame_ns: Option<u64>,
     pub(super) catching_up: bool,
     pub(super) marker_budget: Option<MarkerBudget>,
+    pub(super) pending_exits: std::collections::VecDeque<super::marker::PendingExit>,
     pub(super) tick_count: u64,
     pub(super) elapsed: [Duration; 2],
     pub(super) frame_start: [Duration; 2],

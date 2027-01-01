@@ -2893,3 +2893,94 @@ fn modal_scrim_follows_entrance_exit_and_swipe_presence() {
     assert!(tree.retire_layer(lower));
     scrim(&tree, 0.0, 0.0);
 }
+
+#[test]
+fn floating_exit_cannot_return_an_evicted_ticket_or_restart_the_displaced_parent() {
+    for explicit in [false, true] {
+        let mut tree = UiTree::new();
+        assert!(tree.reserve_exit_snapshots(1));
+        let bounds = Rect::new(0., 0., 100., 80.);
+        let surface = boxed(&mut tree, None, bounds);
+        let parent = boxed(&mut tree, Some(surface), bounds);
+        let child = boxed(&mut tree, None, bounds);
+        let animation = std::sync::Arc::new(Animation {
+            duration: 1.,
+            ..Default::default()
+        });
+        tree.set_exit_animation(parent, Some(animation.clone()));
+        tree.set_exit_animation(child, Some(animation));
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface,
+            layer(child, LayerKind::Popover).with(|l| l.anchor = Some(parent)),
+        ))
+        .unwrap();
+        assert!(
+            tree.child_layers_starting_exit(parent)
+                .any(|id| id == child)
+        );
+        if explicit {
+            assert!(tree.begin_exit_snapshot(parent, 1).is_none());
+        } else {
+            assert!(!tree.start_branch_exit(parent));
+        }
+        assert!(!tree.animation_running(parent));
+        assert!(!tree.is_exit_snapshot_root(parent));
+        assert!(!tree.animation_running(child) || tree.is_exit_snapshot_root(child));
+        let _ = tree.tick_animations(2.);
+        assert!(!tree.layers().contains(child));
+        if !explicit {
+            tree.clear_completed_exit(parent);
+            assert!(!tree.exit_awaiting_reap(parent));
+            assert!(tree.transition_epoch(parent).is_none());
+            assert!(
+                !tree
+                    .pseudo_state(parent)
+                    .intersects(PseudoState::ENDING | PseudoState::EXITING)
+            );
+            tree.node_mut(parent)
+                .unwrap()
+                .edit_style(|s| {
+                    s.width = Length::Px(80.);
+                    s.height = Length::Px(40.);
+                })
+                .unwrap();
+            tree.layout(LayoutPass::new(ViewportMetrics::new([100., 80.])));
+            assert!(tree.is_painted(parent));
+            let rect = tree.bounds(parent).unwrap();
+            assert_eq!([rect.width, rect.height], [80., 40.]);
+            assert!(tree.set_focus_in(surface, parent));
+            assert_eq!(
+                tree.hit_test(surface, [rect.x + 2., rect.y + 2.]),
+                Some(parent)
+            );
+        }
+    }
+}
+
+#[test]
+fn synchronous_layer_retirement_acknowledges_the_close_and_restores_focus_once() {
+    let mut tree = UiTree::new();
+    assert!(tree.reserve_exit_snapshots(0));
+    let bounds = Rect::new(0., 0., 100., 80.);
+    let surface = boxed(&mut tree, None, bounds);
+    let opener = boxed(&mut tree, Some(surface), bounds);
+    let panel = boxed(&mut tree, None, bounds);
+    tree.set_event_actions(panel, &[(EventKind::AnimationEnd, ActionId(7))]);
+    tree.set_exit_animation(panel, Some(std::sync::Arc::new(Animation::default())));
+    assert!(tree.set_focus_in(surface, opener));
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        layer(panel, LayerKind::Popover).with(|l| {
+            l.anchor = Some(opener);
+            l.initial_focus = Some(panel);
+        }),
+    ))
+    .unwrap();
+    assert_eq!(tree.focused(), Some(panel));
+    assert!(tree.retire_layer(panel));
+    assert_eq!(tree.layers().paint_order().count(), 0);
+    assert_eq!(tree.focused(), Some(opener));
+    assert_eq!(actions(&mut tree), [ActionId(7)]);
+    let _ = tree.tick_animations(1.);
+    assert!(actions(&mut tree).is_empty());
+}

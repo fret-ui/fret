@@ -441,8 +441,13 @@ fn exit_resources_are_reclaimed_only_after_all_tracks_settle() {
     assert!(!themes.release(scope_id));
     let ink = InkSlotId::from_dynamic_slot(7);
     let mut exits = ExitingSnapshotQueue::with_limit(1).unwrap();
-    let exit = exits.push((scope_id, ink), 2).unwrap();
-    assert_eq!(exits.push((scope_id, ink), 1), Err((scope_id, ink)));
+    let old = exits.push((scope_id, ink), 1).unwrap();
+    let mut retired = None;
+    let exit = exits
+        .push_with_retirement((scope_id, ink), 2, |id, lease| retired = Some((id, lease)))
+        .unwrap();
+    assert_eq!(retired, Some((old, (scope_id, ink))));
+    assert!(!exits.set_remaining_tracks(old, 0));
     assert!(exits.set_remaining_tracks(exit, 1));
     assert!(!exits.set_remaining_tracks(exit, 1));
     assert!(!exits.set_remaining_tracks(exit, 2));

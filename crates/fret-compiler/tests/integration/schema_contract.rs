@@ -349,7 +349,7 @@ fn flip_curves_require_closed_names_arity_types_and_ranges() {
 }
 
 #[test]
-fn flip_rejects_conflicting_animation_lifecycles() {
+fn flip_rejects_competing_spatial_channels() {
     for option in [
         "phase: .enter",
         "phase: .exit",
@@ -365,7 +365,7 @@ fn flip_rejects_conflicting_animation_lifecycles() {
         ] {
             reject(
                 &format!(
-                    r#"keyframes fade {{ from {{ opacity: 0 }} to {{ opacity: 1 }} }}
+                    r#"keyframes fade {{ from {{ x: 0px }} to {{ x: 10px }} }}
 skin Arrival {{ @animation(track: "fade", frames: fade, duration: 160ms, {option}) }}
 skin Composed {{ ...Arrival }}
 {body}"#
@@ -377,7 +377,7 @@ skin Composed {{ ...Arrival }}
         reject(
             &format!(
                 r#"
-            keyframes fade {{ from {{ opacity: 0 }} to {{ opacity: 1 }} }}
+            keyframes fade {{ from {{ x: 0px }} to {{ x: 10px }} }}
             export component Main() {{
                 frame @flip(duration: 160ms)
                     @animation(track: "fade", frames: fade, duration: 160ms, {option})
@@ -398,7 +398,7 @@ skin Composed {{ ...Arrival }}
     ] {
         let result = compile_package(
             &files(&format!(
-                "keyframes fade {{ from {{ opacity: 0 }} to {{ opacity: 1 }} }}\n{body}"
+                "keyframes fade {{ from {{ x: 0px }} to {{ x: 10px }} }}\n{body}"
             )),
             "ui",
             None,
@@ -1245,4 +1245,131 @@ fn mod_layer_effects_enforce_capabilities_and_bounds() {
             assert!(output.diagnostics.iter().any(|issue| issue.code == "E613"));
         }
     }
+}
+
+#[test]
+fn flip_composes_with_paint_channels() {
+    for prop in ["opacity", "bg", "border_color", "color"] {
+        let (a, b) = if prop == "opacity" {
+            ("0", "1")
+        } else {
+            ("#000", "#fff")
+        };
+        let source = format!(
+            r#"keyframes fade {{ from {{ {prop}: {a} }} to {{ {prop}: {b} }} }}
+            export component Main() {{ frame @flip(duration: 160ms) @animation(track: "in", frames: fade, duration: 120ms, phase: .enter) @animation(track: "out", frames: fade, duration: 120ms, phase: .exit) }}"#
+        );
+        let result = compile_package(&files(&source), "ui", None, &Default::default());
+        assert!(result.fretb.is_some(), "{source} {:?}", result.diagnostics);
+    }
+}
+
+#[test]
+fn flip_checks_only_spatial_writers_on_the_same_handle() {
+    let source = r#"extern readonly active: Bool = "active"
+        keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+        export component Main() {
+            row {
+                frame &marker @flip(duration: 160ms) @transition(prop: .bg, duration: 100ms)
+                frame &other
+            }
+            choreography flow(active) { from true -> false {
+                &marker { play fade duration: 100ms curve: .linear phase: .enter }
+                &other { transition .x duration: 160ms }
+            } }
+        }"#;
+    let output = compile_package(&files(source), "ui", None, &Default::default());
+    assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+    reject(
+        &source.replace("prop: .bg", "prop: .scale"),
+        "E212",
+        "@flip conflicts",
+    );
+    reject(
+        &source.replace("opacity: 0", "x: 0px"),
+        "E212",
+        "@flip conflicts with choreography",
+    );
+}
+
+#[test]
+fn flip_and_choreography_share_component_root_ownership() {
+    for track in [
+        "transition .x duration: 160ms",
+        "transition .scale duration: 160ms",
+        "play slide duration: 100ms curve: .linear phase: .enter",
+    ] {
+        for nested in [false, true] {
+            let root = if nested { "Wrapper" } else { "Leaf" };
+            let source = format!(
+                r#"extern readonly active: Bool = "active"
+keyframes slide {{ from {{ x: 0px }} to {{ x: 20px }} }}
+component Leaf() {{
+    frame &inner
+    choreography flow(active) {{ from true -> false {{ &inner {{ {track} }} }} }}
+}}
+component Wrapper() {{ Leaf() }}
+export component Main() {{ {root}() @flip(duration: 100ms) }}"#
+            );
+            reject(&source, "E212", "@flip conflicts with choreography");
+            let reverse = format!(
+                r#"extern readonly active: Bool = "active"
+keyframes slide {{ from {{ x: 0px }} to {{ x: 20px }} }}
+component Leaf() {{ frame @flip(duration: 100ms) }}
+component Wrapper() {{ Leaf() }}
+export component Main() {{
+    {root} &outer()
+    choreography flow(active) {{ from true -> false {{ &outer {{ {track} }} }} }}
+}}"#
+            );
+            reject(&reverse, "E212", "@flip conflicts with choreography");
+        }
+    }
+}
+
+#[test]
+fn forwarded_flip_checks_deep_component_roots() {
+    use std::fmt::Write;
+    let mut source = String::from(
+        r#"extern readonly active: Bool = "active"
+component Layer0() {
+    frame &inner
+    choreography flow(active) { from true -> false { &inner { transition .x duration: 160ms } } }
+}
+"#,
+    );
+    for depth in 1..=40 {
+        writeln!(
+            source,
+            "component Layer{depth}() {{ Layer{}() }}",
+            depth - 1
+        )
+        .unwrap();
+    }
+    source.push_str("export component Main() { Layer40() @flip(duration: 100ms) }");
+    reject(&source, "E212", "@flip conflicts with choreography");
+}
+
+#[test]
+fn spatial_writers_are_indexed_across_many_named_siblings() {
+    use std::fmt::Write;
+    let mut source = String::from(
+        r#"extern readonly active: Bool = "active"
+keyframes slide { from { x: 0px } to { x: 16px } }
+export component Main() { col {
+"#,
+    );
+    for i in 0..1024 {
+        writeln!(source, "frame &item{i}").unwrap();
+    }
+    source.push_str(
+        r#"frame &last @flip(duration: 100ms)
+    }
+    choreography flow(active) { from true -> false {
+        &item500 { play slide duration: 100ms curve: .linear phase: .enter }
+        &last { play slide duration: 100ms curve: .linear phase: .enter }
+    } }
+}"#,
+    );
+    reject(&source, "E212", "@flip conflicts with choreography");
 }

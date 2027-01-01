@@ -145,6 +145,12 @@ impl Prepared {
         }
     }
 
+    pub(crate) fn mark_evicted(&mut self, evicted: impl Fn(Generation) -> bool) {
+        if let Some(schedule) = &mut self.transition {
+            schedule.mark_evicted(evicted);
+        }
+    }
+
     pub(crate) fn changes_state(&self) -> bool {
         self.transition.is_some()
     }
@@ -168,6 +174,7 @@ impl Prepared {
 
 #[derive(Debug, Default)]
 struct Scheduled {
+    evicted: Vec<Generation>,
     tracks: Vec<Running>,
     markers: VecDeque<PendingMarker>,
     exits: Vec<(Generation, Duration)>,
@@ -423,6 +430,12 @@ impl Runtime {
         true
     }
 
+    pub(crate) fn mark_evicted(&mut self, evicted: impl Fn(Generation) -> bool) {
+        if let Some(active) = &mut self.active {
+            active.schedule.mark_evicted(evicted);
+        }
+    }
+
     /// Advances visual effects with the same frame clock as commits.
     pub(crate) fn advance(
         &mut self,
@@ -436,8 +449,28 @@ impl Runtime {
         };
         let elapsed = now.saturating_sub(active.start);
         let epoch = self.epoch;
+        let evicted = &mut active.schedule.evicted;
+        let displaced = |generation| evicted.binary_search(&generation).is_ok();
+        if !evicted.is_empty() {
+            // Preserve the other tracks' absolute times, including delayed enters.
+            // Move only displaced terminal actions to the ready queue. A blocked
+            // marker remains there with its original identity until accepted.
+            active.schedule.markers.retain_mut(|marker| {
+                if marker.enter || !marker.target.is_some_and(displaced) {
+                    return true;
+                }
+                marker.at = Duration::ZERO;
+                marker.terminal && matches!(marker.event, AuthoredMarkerEvent::Emit(_))
+            });
+            active
+                .schedule
+                .markers
+                .make_contiguous()
+                .sort_unstable_by_key(|m| (m.at, m.id));
+        }
         active.schedule.tracks.retain(|track| {
-            if !reduced {
+            let forced = track.phase == Phase::Exit && displaced(track.generation);
+            if !reduced && !forced {
                 emit(Event::Paint {
                     epoch,
                     phase: track.phase,
@@ -446,7 +479,7 @@ impl Runtime {
                     pose: Pose(track.sample(elapsed).position),
                 });
             }
-            let keep = !reduced && elapsed < track.until;
+            let keep = !reduced && !forced && elapsed < track.until;
             if !keep {
                 track.release(epoch, &mut emit);
             }
@@ -472,12 +505,13 @@ impl Runtime {
             markers.pop_front();
         }
         active.schedule.exits.retain(|&(generation, until)| {
-            if !reduced && elapsed < until {
+            if !reduced && !displaced(generation) && elapsed < until {
                 return true;
             }
             emit(Event::ReleaseExit { epoch, generation });
             false
         });
+        evicted.clear();
         let pending = !active.schedule.tracks.is_empty()
             || !markers.is_empty()
             || !active.schedule.exits.is_empty();
@@ -677,6 +711,7 @@ impl Program {
             ));
         }
         Ok(Scheduled {
+            evicted: Vec::new(),
             tracks,
             markers: markers.into(),
             exits: exits.into_iter().collect(),
@@ -714,6 +749,17 @@ impl Track {
 }
 
 impl Scheduled {
+    fn mark_evicted(&mut self, evicted: impl Fn(Generation) -> bool) {
+        self.evicted.clear();
+        self.evicted.extend(
+            self.exits
+                .iter()
+                .filter_map(|&(id, _)| evicted(id).then_some(id)),
+        );
+        // Rebinding staged handles need not preserve generation order.
+        self.evicted.sort_unstable();
+    }
+
     fn extend_exit(exits: &mut [(Generation, Duration)], target: Generation, until: Duration) {
         if let Ok(index) = exits.binary_search_by_key(&target, |&(generation, _)| generation) {
             exits[index].1 = exits[index].1.max(until);

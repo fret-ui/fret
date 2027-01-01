@@ -339,6 +339,18 @@ impl LintRuleSpec {
                 good: "@fret(1)\nexport component Demo(inout open: Bool = state(false)) {\n    row(visible: open)\n}",
                 fix: "Remove the duplicate state. Read the defaulted inout directly, forward it as a single <=>? target, and send writes through emit write_intent. Keep presence guards for behavior that should run only when the caller omits the channel.",
             },
+            "secret_value_exposed" => LintExplanation {
+                rationale: "A secret editor masks only its own presentation. Copies in labels, formatted strings and action payloads remain readable.",
+                bad: "@fret(1)\nexport component Login(inout password: String) { col { text_input(value <=> password, secret: true); text(password) } }",
+                good: "@fret(1)\nexport component Login(inout password: String) { text_input(value <=> password, secret: true) }",
+                fix: "Keep plaintext in the secret editor and submit through a trusted host binding without sending it in action arguments.",
+            },
+            "unbounded_list_lookup" => LintExplanation {
+                rationale: "contains and find_key raise LookupLimit for lists with more than 256 items.",
+                bad: "@fret(1)\nexport component Demo(items: List<Int>) { row(disabled: contains(items, 1)) }",
+                good: "@fret(1)\nexport component Demo() { row(disabled: contains([1, 2], 1)) }",
+                fix: "Use a bounded literal or lookup(table, key) on a KeyedTable<K, V> for constant-time access.",
+            },
             "virtual_linear_lookup" => LintExplanation {
                 rationale: "Each projected row scans the list again.",
                 bad: "@fret(1)\ncomponent Rows() { for item in @virtual(rows, extent: 2rem) { text(find_key(items, .id, item.id)?.label ?? item.label) } }",

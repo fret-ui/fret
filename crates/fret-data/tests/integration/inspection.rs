@@ -624,6 +624,20 @@ const params: Params = {a: 3.0, z: 4.0}
         .unwrap();
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(material_draws(&mut tree, root), [(override_id, [4.0, 3.0])]);
+    for contrast in [true, false] {
+        let view = fret_core::layout::ViewportMetrics::new([240., 120.]);
+        mount.set_surface_environment(
+            fret_data::SurfaceEnvironment::new(view, 1., 1.)
+                .with(|env| env.high_contrast = contrast),
+        );
+        mount.flush(&mut tree, &mut store).unwrap();
+        let expected = if contrast {
+            (original, [2., 1.])
+        } else {
+            (override_id, [4., 3.])
+        };
+        assert_eq!(material_draws(&mut tree, root), [expected]);
+    }
     let path = store.find_path("override").unwrap();
     assert!(store.set(path, 0.into()));
     mount.flush(&mut tree, &mut store).unwrap();

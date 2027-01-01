@@ -810,15 +810,29 @@ impl<T> ExitingSnapshotQueue<T> {
         Some(queue)
     }
 
-    /// Retains an exit presentation and its initial active track count. On failure, returns the
-    /// resources to the caller so it can keep ownership of the presentation.
+    /// Retains an exit, dropping the oldest lease when the queue is full.
+    /// A zero budget returns ownership for immediate settlement.
     pub fn push(&mut self, resources: T, active_tracks: u32) -> Result<ExitSnapshotId, T> {
+        self.push_with_retirement(resources, active_tracks, |_, _| {})
+    }
+
+    /// Transfers a displaced lease exactly once, after installing its replacement.
+    /// The callback receives the retired generation and its resources in FIFO order.
+    pub fn push_with_retirement(
+        &mut self,
+        resources: T,
+        active_tracks: u32,
+        retire: impl FnOnce(ExitSnapshotId, T),
+    ) -> Result<ExitSnapshotId, T> {
         let Some(next_id) = self.next_id.checked_add(1) else {
             return Err(resources);
         };
-        if self.entries.len() >= self.limit || self.entries.try_reserve(1).is_err() {
+        if self.limit == 0
+            || (self.entries.len() < self.limit && self.entries.try_reserve(1).is_err())
+        {
             return Err(resources);
         }
+        let displaced = (self.entries.len() == self.limit).then(|| self.entries.remove(0));
         self.next_id = next_id;
         let id = ExitSnapshotId(next_id);
         self.entries.push(ExitSnapshot {
@@ -826,7 +840,27 @@ impl<T> ExitingSnapshotQueue<T> {
             remaining_tracks: active_tracks,
             resources,
         });
+        if let Some(old) = displaced {
+            retire(old.id, old.resources);
+        }
         Ok(id)
+    }
+
+    pub(crate) fn contains(&self, id: ExitSnapshotId) -> bool {
+        self.entries.last().is_some_and(|entry| entry.id == id)
+            || self.entries.iter().any(|entry| entry.id == id)
+    }
+
+    pub(crate) fn disabled(&self) -> bool {
+        self.limit == 0
+    }
+
+    pub(crate) fn pop_oldest(&mut self) -> Option<(ExitSnapshotId, T)> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let old = self.entries.remove(0);
+        Some((old.id, old.resources))
     }
 
     /// Reports the authoritative number of active tracks. Duplicates and older reports cannot

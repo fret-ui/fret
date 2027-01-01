@@ -3,6 +3,7 @@
 mod curve;
 mod easing;
 mod exit;
+pub(super) use exit::ExitStart;
 mod flip;
 mod frame;
 mod keyframe;

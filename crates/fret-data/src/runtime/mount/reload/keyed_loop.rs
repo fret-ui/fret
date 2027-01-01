@@ -1118,6 +1118,9 @@ impl MountedBundle {
                     .iter()
                     .flat_map(|&old| live.rows[old].frames.iter().copied());
                 self.retire_keyed_nodes(tree, store, removed, frames)?;
+                // A later removal in this batch can fast-forward an earlier row.
+                // Retire its projection and motion before publishing child order.
+                self.reap_row_exits(tree, store);
                 tree.remove_child_subtrees(live.parent, &scratch.retiring)
                     .map_err(tree_error)?;
                 for &old in &scratch.leaving {

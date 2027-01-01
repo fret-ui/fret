@@ -36,6 +36,10 @@ const EASE_OUT: Curve = Curve::CubicBezier(0.0, 0.0, 0.58, 1.0);
 
 pub(super) type TransitionValues = SmallVec<[(AnimProp, u16, UiValue); 2]>;
 
+pub(super) fn spatial_lane(property: MotionProperty) -> bool {
+    lanes(AnimProp::Transform).contains(&property)
+}
+
 const fn lanes(prop: AnimProp) -> &'static [MotionProperty] {
     use MotionProperty as P;
     match prop {
@@ -91,7 +95,7 @@ pub(super) struct Projection {
     cache: SmallVec<[Cached; 4]>,
     mod_claims: SmallVec<[(bool, u64); 4]>,
     pub(super) delay_faults: SmallVec<[DelayFault; 2]>,
-    declarations: SmallVec<[declarations::Declaration; 2]>,
+    declarations: SmallVec<[declarations::Declaration; 8]>,
 }
 
 #[derive(Debug)]
@@ -161,6 +165,11 @@ impl Projection {
         let Some(track) = owner.motion.get(&index) else {
             return Ok(());
         };
+        // Reject before even looking up a same-name App animation. A skipped
+        // override must never claim the track or evict its cached playback.
+        if self.flip_attached && track.conflicts_with_flip() {
+            return Ok(());
+        }
         let (bundle, rom) = input.image();
         let prior = node.motion.as_ref().and_then(|old| {
             old.cache.iter().find(|cached| match &track.name {
@@ -219,14 +228,12 @@ impl Projection {
         }
         if track.transition() {
             if let Some(prop) = AnimProp::from_dot_hash(track.key) {
+                let spec = TransitionSpec {
+                    duration: if timing.snap { 0.0 } else { timing.duration },
+                    curve: timing.curve,
+                };
                 for &lane in lanes(prop) {
-                    self.effects.transition(
-                        lane,
-                        TransitionSpec {
-                            duration: if timing.snap { 0.0 } else { timing.duration },
-                            curve: timing.curve,
-                        },
-                    );
+                    self.effects.transition(lane, spec);
                 }
             }
             return Ok(());
@@ -310,6 +317,7 @@ impl Projection {
         if self.flip_attached {
             self.cache.retain(|cached| !cached.conflicts_with_flip);
             self.declarations.retain(|decl| !decl.conflicts_with_flip);
+            self.effects.retain_transitions(|lane| !spatial_lane(lane));
         }
         for cached in &mut self.cache {
             for endpoint in cached.endpoints.iter() {
@@ -379,12 +387,18 @@ impl Projection {
         self.flip.is_none() && self.effects == Effects::default() && self.cache.is_empty()
     }
 
+    pub(super) fn recycle(&mut self) {
+        self.hide();
+        self.flip = None;
+    }
+
     pub(super) fn hide(&mut self) {
-        let flip = self.flip.take();
-        *self = Self {
-            flip,
-            ..Self::default()
-        };
+        self.effects.clear();
+        self.flip_attached = false;
+        self.cache.clear();
+        self.mod_claims.clear();
+        self.delay_faults.clear();
+        self.declarations.clear();
     }
 
     pub(super) fn publish_flip(&self, tree: &mut UiTree, node: NodeId, previous: Option<&Self>) {

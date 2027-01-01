@@ -811,3 +811,191 @@ fn parked_closed_layer_descendants_snap_on_surface_appearance_and_reveal() {
         "reveal snap on owning surface must snap descendants inside closed layers"
     );
 }
+
+#[test]
+fn explicit_and_branch_exits_share_fifo_and_revoke_old_generations() {
+    let mut tree = UiTree::new();
+    assert!(tree.reserve_exit_snapshots(2));
+    let [first, branch, third, last] =
+        std::array::from_fn(|_| tree.spawn(NodeKind::Box, Default::default()));
+    let child = tree
+        .spawn_child(branch, NodeKind::Box, Default::default())
+        .unwrap();
+    let animation = std::sync::Arc::new(Animation {
+        markers: vec![AnimationMarker {
+            offset: 0.8,
+            event: MarkerEvent::Emit(ActionId(44)),
+        }],
+        tracks: vec![
+            KeyframeTrack::new(
+                MotionProperty::Opacity,
+                vec![(0., 1.0.into()), (1., 0.0.into())],
+            )
+            .unwrap(),
+        ],
+        ..Default::default()
+    });
+    tree.set_exit_animation(child, Some(animation));
+    let old = tree.begin_exit_snapshot(first, 2).unwrap();
+    assert!(tree.begin_pop_layout_branch_exit(branch, &[child], false));
+    let active = tree.begin_exit_snapshot(third, 1).unwrap();
+    assert!(tree.kind(first).is_none());
+    assert!(!tree.cancel_exit_snapshot(old));
+    assert!(tree.animation_running(child));
+    let new = tree.begin_exit_snapshot(last, 1).unwrap();
+    assert!(!tree.animation_running(child));
+    assert!(!tree.is_exiting_snapshot(branch));
+    assert_eq!(tree.style(child).unwrap().opacity, 0.);
+    assert_eq!(tree.drain_actions().count(), 1);
+    assert!(tree.cancel_exit_snapshot(active));
+    assert!(tree.set_exit_snapshot_remaining_tracks(new, 0));
+    tree.begin_frame();
+    assert!(tree.kind(last).is_none());
+    assert!(tree.kind(third).is_some());
+    tree.cancel_exit(child);
+    tree.cancel_exit(branch);
+    assert!(tree.is_available(branch));
+    let _ = tree.tick_animations(2.);
+    assert_eq!(tree.drain_actions().count(), 0);
+    assert!(!tree.set_exit_snapshot_remaining_tracks(new, 0));
+}
+
+#[test]
+fn zero_and_reduced_exit_budgets_do_not_retain_leases() {
+    for limit in [0, 1] {
+        let mut tree = UiTree::new();
+        assert!(tree.reserve_exit_snapshots(limit));
+        let node = tree.spawn(NodeKind::Box, Default::default());
+        let ticket = tree.begin_exit_snapshot(node, 1);
+        assert_eq!(ticket.is_some(), limit > 0);
+        tree.set_reduced_motion(true);
+        assert!(tree.kind(node).is_none());
+        if let Some(id) = ticket {
+            assert!(!tree.cancel_exit_snapshot(id));
+        }
+        let next = tree.spawn(NodeKind::Box, Default::default());
+        assert!(tree.begin_exit_snapshot(next, 1).is_none());
+        assert!(tree.kind(next).is_none());
+    }
+}
+
+#[test]
+fn displaced_terminal_actions_resume_once_with_the_next_marker_budget() {
+    use crate::{ChangeSource, SeatId, UiAction};
+    for cancel in [false, true] {
+        let mut tree = UiTree::new();
+        assert!(tree.reserve_exit_snapshots(1));
+        let [root, other] = std::array::from_fn(|_| tree.spawn(NodeKind::Box, Default::default()));
+        tree.set_exit_animation(
+            root,
+            Some(std::sync::Arc::new(Animation {
+                duration: 1.0,
+                markers: (1..=3)
+                    .map(|n| AnimationMarker {
+                        offset: 1.,
+                        event: MarkerEvent::Emit(ActionId(n)),
+                    })
+                    .collect(),
+                ..Default::default()
+            })),
+        );
+        let _ = tree.catch_up_animations(0., 0.);
+        assert!(tree.start_branch_exit(root));
+        for _ in 0..1023 {
+            assert!(tree.emit_motion_marker(
+                other,
+                (ChangeSource::Programmatic, SeatId::PRIMARY),
+                &MarkerEvent::Emit(ActionId(99))
+            ));
+        }
+        assert_eq!(tree.drain_actions().count(), 1023);
+        assert!(tree.begin_exit_snapshot(other, 1).is_some());
+        assert!(tree.exit_awaiting_reap(root));
+        assert!(!tree.animation_running(root));
+        let drain = |tree: &mut UiTree| {
+            tree.drain_actions()
+                .filter_map(|a| match a {
+                    UiAction::Trigger { action, .. } => Some(action),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(drain(&mut tree), [ActionId(1)]);
+        if cancel {
+            tree.cancel_exit(root);
+        }
+        let _ = tree.tick_animations(0.0);
+        assert!(drain(&mut tree).is_empty());
+        let _ = tree.tick_animations(0.0);
+        assert_eq!(
+            drain(&mut tree),
+            if cancel {
+                vec![]
+            } else {
+                vec![ActionId(2), ActionId(3)]
+            }
+        );
+        let _ = tree.tick_animations(2.0);
+        assert!(drain(&mut tree).is_empty());
+    }
+}
+
+#[test]
+fn forced_exit_settles_underlying_transition_and_removes_absent_shadow() {
+    use crate::UiValue;
+    let mut tree = UiTree::new();
+    assert!(tree.reserve_exit_snapshots(1));
+    let [node, other] = std::array::from_fn(|_| tree.spawn(NodeKind::Box, Default::default()));
+    assert!(
+        tree.node_mut(node)
+            .unwrap()
+            .apply_property("box-shadow", &UiValue::Str("0 6px 8px #00000080".into()))
+    );
+    let spec = TransitionSpec {
+        duration: 1.0,
+        curve: Curve::Linear,
+    };
+    tree.set_transitions(
+        node,
+        &[
+            (MotionProperty::Opacity, spec),
+            (MotionProperty::ShadowOffsetY, spec),
+        ],
+    );
+    tree.set_exit_animation(
+        node,
+        Some(std::sync::Arc::new(Animation {
+            duration: 1.,
+            tracks: vec![
+                KeyframeTrack::new(
+                    MotionProperty::Opacity,
+                    vec![(0., 1.0.into()), (1., 0.0.into())],
+                )
+                .unwrap(),
+            ],
+            ..Default::default()
+        })),
+    );
+    tree.node_mut(node)
+        .unwrap()
+        .edit_style(|s| s.opacity = 0.6)
+        .unwrap();
+    assert!(
+        tree.node_mut(node)
+            .unwrap()
+            .apply_property("box-shadow", &UiValue::Str("none".into()))
+    );
+    assert!(tree.start_branch_exit(node));
+    let _ = tree.tick_animations(0.2);
+    assert!(tree.begin_exit_snapshot(other, 1).is_some());
+    assert!(
+        tree.style(node)
+            .unwrap()
+            .decoration
+            .is_none_or(|d| d.shadows.is_empty())
+    );
+    tree.cancel_exit(node);
+    let _ = tree.tick_animations(2.0);
+    assert!((tree.style(node).unwrap().opacity - 0.6).abs() < 0.001);
+    assert!(!tree.animation_running(node));
+}

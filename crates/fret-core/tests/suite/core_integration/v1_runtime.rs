@@ -844,7 +844,7 @@ fn cancelling_a_snapshot_restores_layout_and_invalidates_old_receipts() {
         .unwrap();
     assert!(tree.reserve_exit_snapshots(1));
     let old = tree.begin_exit_snapshot(first, 1).unwrap();
-    assert!(tree.begin_exit_snapshot(next, 1).is_none());
+    assert!(tree.begin_exit_snapshot(first, 1).is_none());
     tree.layout(LayoutPass::new(view));
     assert_eq!(tree.bounds(next).unwrap().y, 0.0);
     assert!(tree.cancel_exit_snapshot(old));

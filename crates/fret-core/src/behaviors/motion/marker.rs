@@ -120,13 +120,13 @@ fn marker_time(iteration: f64, descending: bool, marker: &AnimationMarker) -> f6
     iteration + if descending { 1.0 - offset } else { offset }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum MarkerResume {
     Crossing { iteration: f64, next: usize },
     Snap { next: usize },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct MarkerCursor {
     through: f64,
     resume: Option<MarkerResume>,
@@ -389,5 +389,44 @@ impl Animation {
             iteration = next;
         }
         cursor.through = after;
+    }
+}
+
+// One cursor per admitted timeline, never one entry per missed marker. A new
+// generation invalidates the previous batch before it can enqueue another.
+#[derive(Debug)]
+pub(super) struct PendingExit {
+    pub(super) owner: crate::OccupantId,
+    pub(super) epoch: u64,
+    pub(super) origin: super::state::MotionOrigin,
+    pub(super) animation: std::sync::Arc<Animation>,
+    pub(super) cursor: MarkerCursor,
+}
+impl UiTree {
+    pub(super) fn drain_exit_markers(&mut self, budget: &mut MarkerBudget) {
+        while !budget.saturated()
+            && let Some(mut pending) = self.motion.pending_exits.pop_front()
+        {
+            let id = pending.owner.node;
+            if !pending.owner.is_live_in(self)
+                || !pending.origin.is_current(self)
+                || self
+                    .transition_epoch(id)
+                    .is_some_and(|epoch| epoch != pending.epoch)
+            {
+                continue;
+            }
+            pending.animation.queue_snap_emits(
+                self,
+                id,
+                (pending.origin.source, pending.origin.seat),
+                &mut pending.cursor,
+                budget,
+            );
+            if pending.cursor.pending() {
+                self.motion.pending_exits.push_front(pending);
+                break;
+            }
+        }
     }
 }
