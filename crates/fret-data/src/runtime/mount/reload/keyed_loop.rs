@@ -477,16 +477,13 @@ impl MountedBundle {
         if membership
             && (!live.flat
                 || nested
+                // Event-only reads can subscribe without a matching container.
                 || self.bundle.lifecycle.queries.has_subscribers()
                     && scratch.leaving.iter().any(|&old| {
-                        live.rows[old].nodes.iter().any(|&node| {
-                            self.bundle
-                                .lifecycle
-                                .queries
-                                .hosts(node)
-                                .iter()
-                                .any(Option::is_some)
-                        })
+                        live.rows[old]
+                            .nodes
+                            .iter()
+                            .any(|&node| self.bundle.lifecycle.queries.has_subscriber(node))
                     })
                 || self.nearest_theme_index(anchor.parent).is_some())
         {

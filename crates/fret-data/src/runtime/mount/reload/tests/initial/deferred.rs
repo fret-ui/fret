@@ -132,18 +132,30 @@ fn row_call_and_primitive_identities_match_full_walk_after_switch_and_restore() 
     let make = |page| View::with_flags(&bundle, &all, false, &[("overview", page)]);
     let identities = |v: &View| {
         let b = &v.mount.bundle;
-        let mut frames: Vec<_> = b
-            .instances
-            .iter()
-            .map(|f| (f.owner, f.identity.reload, f.identity.streaming))
+        // Slot reuse changes arena order. Each page has one loop whose
+        // members list the row frame before its component calls.
+        let table = v.mount.named_node("table").unwrap();
+        let entry = b.nodes[v.mount.node_index(table).unwrap()].instance;
+        let scope = b.scopes.iter().find(|s| s.keyed.is_some()).unwrap();
+        let frames: Vec<_> = std::iter::once(entry)
+            .chain(scope.members.frames.iter().copied())
+            .map(|i| (b.instances[i].owner, b.instances[i].identity))
             .collect();
-        let mut nodes: Vec<_> = b
-            .nodes
-            .iter()
-            .map(|n| (n.record, n.identity.reload, n.identity.streaming))
-            .collect();
-        frames.sort_unstable();
-        nodes.sort_unstable();
+        assert_eq!(frames.len(), b.instances.live_len());
+
+        // Compare each primitive and its owning frame in live tree preorder.
+        let mut nodes = Vec::new();
+        let mut pending = vec![table];
+        while let Some(id) = pending.pop() {
+            let node = &b.nodes[v.mount.node_index(id).unwrap()];
+            nodes.push((
+                node.record,
+                node.identity,
+                b.instances[node.instance].identity,
+            ));
+            pending.extend(v.tree.children(id).iter().rev().copied());
+        }
+        assert_eq!(nodes.len(), b.nodes.live_len());
         (frames, nodes)
     };
     let mut fast = make(false);
