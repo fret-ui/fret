@@ -258,6 +258,7 @@ macro_rules! retained_style {
         pub(in crate::layout) struct SolverStyle {
             $(pub(in crate::layout) $scalar: $ty,)+
             $(pub(in crate::layout) $field: $shape<LengthData>,)+
+            pub(in crate::layout) proofs: StyleProofs,
             pub(in crate::layout) flex_basis: LengthData,
             pub(in crate::layout) fit_tolerance: LengthData,
             pub(in crate::layout) gap: Size<LengthData>,
@@ -270,7 +271,8 @@ macro_rules! retained_style {
             fn from(style: TaffyStyle) -> Self {
                 let has_tracks = !style.grid_template_rows.is_empty() || !style.grid_template_columns.is_empty()
                     || !style.grid_auto_rows.is_empty() || !style.grid_auto_columns.is_empty();
-                Self {
+                let mut resolved = Self {
+                    proofs: StyleProofs::default(),
                     $($scalar: style.$scalar,)+
                     $($field: style.$field.map(LengthData::from),)+
                     flex_basis: style.flex_basis.into(),
@@ -284,7 +286,9 @@ macro_rules! retained_style {
                     })),
                     grid_row: style.grid_row,
                     grid_column: style.grid_column,
-                }
+                };
+                resolved.refresh_proofs();
+                resolved
             }
         }
 
@@ -327,12 +331,106 @@ retained_style! {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::layout) struct StyleProofs {
+    pub(super) dependencies: super::LayoutFlags,
+    pub(super) fixed: bool,
+    pub(super) simple_child: bool,
+    pub(super) simple_container: bool,
+    pub(super) zero_insets: bool,
+    pub(super) zero_margin: bool,
+    pub(super) auto: [bool; 2],
+    percent: [bool; 2],
+    pub(in crate::layout) constraints: Option<crate::layout::node::BorderBoxConstraints>,
+}
+
 impl SolverStyle {
-    // LengthContext has already collapsed percentage-free calcs to pixels.
     pub(super) fn axis_uses_percentage(&self, axis: usize) -> bool {
-        [self.size, self.min_size, self.max_size]
-            .into_iter()
-            .any(|size| (if axis == 0 { size.width } else { size.height }).uses_percentage())
+        self.proofs.percent[axis]
+    }
+
+    // Mutable popup, reveal, split and gutter projections call this before
+    // publication. Authored interned styles never change after construction.
+    pub(super) fn refresh_proofs(&mut self) {
+        use super::LayoutFlags as Flags;
+        let percent = std::array::from_fn(|axis| {
+            [self.size, self.min_size, self.max_size]
+                .into_iter()
+                .any(|size| (if axis == 0 { size.width } else { size.height }).uses_percentage())
+        });
+        let edges = |e: Rect<LengthData>| [e.left, e.right, e.top, e.bottom];
+        let insets = edges(self.padding).into_iter().chain(edges(self.border));
+        let zero = |n: LengthData| n.into_option() == Some(0.);
+        let mut dependencies = Flags::empty();
+        dependencies.set(
+            Flags::PARENT_WIDTH,
+            percent[0] || insets.clone().any(LengthData::uses_percentage),
+        );
+        dependencies.set(Flags::PARENT_HEIGHT, percent[1]);
+        dependencies.set(
+            Flags::BASELINE,
+            self.display != Display::None
+                && (self.align_items == AlignItems::BASELINE
+                    || self.align_self == Some(AlignSelf::BASELINE)
+                    || self.justify_items == AlignItems::BASELINE
+                    || self.justify_self == Some(AlignSelf::BASELINE)),
+        );
+        let dims = [self.size.width, self.size.height];
+        let simple = self.aspect_ratio.is_none()
+            && dims
+                .into_iter()
+                .chain([self.flex_basis])
+                .all(|v| !v.dimension().is_sizing_keyword())
+            && (self.scrollbar_width == 0.
+                || self.overflow.x != Overflow::Scroll && self.overflow.y != Overflow::Scroll);
+        self.proofs = StyleProofs {
+            dependencies,
+            percent,
+            fixed: dims
+                .into_iter()
+                .all(|n| n.into_option().is_some_and(f32::is_finite)),
+            auto: dims.map(LengthData::is_auto),
+            zero_insets: insets.into_iter().all(zero),
+            zero_margin: edges(self.margin).into_iter().all(zero),
+            simple_child: simple
+                && self.display != Display::None
+                && self.position == Position::Relative
+                && self
+                    .align_self
+                    .is_none_or(super::single_line::supported_align)
+                && edges(self.margin).into_iter().all(|n| !n.is_auto())
+                && edges(self.inset).into_iter().all(LengthData::is_auto),
+            simple_container: simple
+                && self.flex_wrap == FlexWrap::NoWrap
+                && matches!(
+                    self.flex_direction,
+                    FlexDirection::Row | FlexDirection::Column
+                )
+                && super::single_line::supported_align(self.align_items)
+                && matches!(
+                    self.align_content,
+                    AlignContent::NORMAL
+                        | AlignContent::STRETCH
+                        | AlignContent::START
+                        | AlignContent::FLEX_START
+                )
+                && matches!(
+                    self.justify_content,
+                    AlignContent::NORMAL
+                        | AlignContent::START
+                        | AlignContent::FLEX_START
+                        | AlignContent::END
+                        | AlignContent::FLEX_END
+                        | AlignContent::CENTER
+                        | AlignContent::SPACE_BETWEEN
+                ),
+            constraints: (!dependencies.intersects(Flags::PARENT_WIDTH | Flags::PARENT_HEIGHT))
+                .then(|| {
+                    crate::layout::node::BorderBoxConstraints::derive(self, Size::NONE, |_, _| {
+                        unreachable!("relative constraint")
+                    })
+                }),
+        };
     }
 }
 
@@ -408,5 +506,74 @@ impl OofItemStyle for SolverStyle {
     }
     fn justify_self(&self) -> Option<AlignSelf> {
         self.justify_self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::{node::BorderBoxConstraints, solve::LayoutFlags};
+
+    #[test]
+    fn proofs_match_dynamic_constraints_across_box_and_flex_styles() {
+        for display in [Display::Flex, Display::Grid, Display::None] {
+            for bits in 0..128 {
+                let mut raw = TaffyStyle::DEFAULT;
+                raw.display = display;
+                raw.position = Position::Relative;
+                raw.size.width = if bits & 1 == 0 {
+                    Dimension::length(80.)
+                } else {
+                    Dimension::percent(0.5)
+                };
+                raw.size.height = Dimension::length(40.);
+                if bits & 2 != 0 {
+                    raw.max_size.height = LengthPercentageAuto::percent(0.75);
+                }
+                if bits & 4 != 0 {
+                    raw.padding.bottom = LengthPercentage::percent(0.125);
+                }
+                if bits & 8 != 0 {
+                    raw.border.left = LengthPercentage::percent(0.25);
+                }
+                if bits & 16 != 0 {
+                    raw.align_self = Some(AlignSelf::BASELINE);
+                }
+                if bits & 32 != 0 {
+                    raw.aspect_ratio = Some(1.5);
+                }
+                if bits & 64 != 0 {
+                    raw.margin.top = LengthPercentageAuto::auto();
+                }
+                let s = SolverStyle::from(raw);
+                let flags = s.proofs.dependencies;
+                assert_eq!(flags.contains(LayoutFlags::PARENT_WIDTH), bits & 13 != 0);
+                assert_eq!(flags.contains(LayoutFlags::PARENT_HEIGHT), bits & 2 != 0);
+                assert_eq!(
+                    flags.contains(LayoutFlags::BASELINE),
+                    display != Display::None && bits & 16 != 0
+                );
+                assert_eq!(s.proofs.fixed, bits & 1 == 0);
+                assert_eq!(s.proofs.zero_insets, bits & 12 == 0);
+                assert_eq!(s.proofs.zero_margin, bits & 64 == 0);
+                assert_eq!(
+                    s.proofs.simple_child,
+                    display != Display::None && bits & 112 == 0
+                );
+                assert_eq!(s.proofs.constraints.is_some(), bits & 15 == 0);
+                for parent in [
+                    Size::NONE,
+                    Size {
+                        width: Some(333.5),
+                        height: Some(122.),
+                    },
+                ] {
+                    let derived = BorderBoxConstraints::derive(&s, parent, |_, _| unreachable!());
+                    if let Some(cached) = s.proofs.constraints {
+                        assert_eq!(cached, derived);
+                    }
+                }
+            }
+        }
     }
 }
