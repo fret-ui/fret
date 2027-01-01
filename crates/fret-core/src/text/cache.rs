@@ -1721,7 +1721,12 @@ impl TextShaper {
                 .as_ref()
                 .is_some_and(|rich| !rich.spans.is_empty())
         });
-        if previous_width.is_none() && self.reflow_owned(entry, width) {
+        // A displayed paragraph may own its old layout exclusively while the
+        // exact final width is already broken in the measurement probe.
+        if previous_width.is_none()
+            && entry.probe.as_ref().is_none_or(|p| p.width != width)
+            && self.reflow_owned(entry, width)
+        {
             return;
         }
         self.reflow_probe(entry, width);
@@ -1762,7 +1767,9 @@ impl TextShaper {
     ) -> (&'a TextLayout, Option<CapTrim>) {
         // Preserve displayed breaks while Taffy probes intrinsic widths.
         if entry.line_width != Some(width)
-            && (entry.glyph_key.is_some() || !self.reflow_owned(entry, width))
+            && (entry.glyph_key.is_some()
+                || entry.probe.as_ref().is_some_and(|p| p.width == width)
+                || !self.reflow_owned(entry, width))
         {
             let probe = self.reflow_probe(entry, width);
             return (&probe.layout, probe.cap_trim);
@@ -3212,7 +3219,9 @@ impl TextLayoutCache {
             None
         };
         // Equivalent counters share metrics without retaining a shape per spelling.
-        let home = if template.is_some() {
+        let paragraph =
+            input.style.wraps() && input.text.len().saturating_mul(256) > MEASURE_SCRATCH_BUDGET;
+        let home = if template.is_some() && !paragraph {
             None
         } else {
             self.shaper
@@ -3246,6 +3255,7 @@ impl TextLayoutCache {
                 return Some(size);
             }
         }
+        let repeated_width_miss = paragraph && metrics.definite.is_some();
         let resident = self.entries.get(key).is_some();
         let entry = if resident {
             self.entries.begin(key)
@@ -3295,33 +3305,38 @@ impl TextLayoutCache {
         {
             let key = entry.width_key(Some(width), input.scale);
             let layout = if entry.line_width == Some(key) {
-                entry.same_lines.map(|range| (&entry.layout, range))
+                Some((&entry.layout, entry.same_lines))
             } else {
                 entry
                     .probe
                     .as_ref()
                     .filter(|probe| probe.width == key)
-                    .and_then(|probe| probe.same_lines.map(|range| (&probe.layout, range)))
+                    .map(|probe| (&probe.layout, probe.same_lines))
             };
             if let Some((layout, range)) = layout {
-                metrics.same_lines = Some((range, size));
-                wrapped = Some((layout, key));
+                if let Some(range) = range {
+                    metrics.same_lines = Some((range, size));
+                }
+                wrapped = Some((layout, key, range));
             }
         }
         if let Some(slot) = home
             && let Some(shared) = self.shaper.short_layouts.measure(slot, input, admit_key)
         {
-            if let Some((layout, width)) = wrapped
-                && let Some(shape) = &mut shared.shape
-            {
-                shape.layout = Arc::clone(layout);
-                shape.width = width;
-                shape.range = metrics.same_lines.map(|(range, _)| range);
-            }
             if entry.numeric.is_none() {
                 shared.canonical = entry.canonical_width;
             }
             shared.metrics = metrics;
+            if let Some((layout, width, range)) = wrapped {
+                self.shaper.short_layouts.publish_probe(
+                    slot,
+                    input,
+                    layout,
+                    width,
+                    range,
+                    admit_key && repeated_width_miss && !resident,
+                );
+            }
         }
         if let Some(index) = template {
             self.shaper
@@ -3334,8 +3349,7 @@ impl TextLayoutCache {
         let stored = shared_only
             || MeasuredEntry::store(&mut self.measured, key, input, metrics, changing_misses);
         if resident {
-            self.entries.finish_at_budget(key, self.entry_budget());
-            self.entries.discard_transient();
+            self.entries.finish_probe(key, self.entry_budget());
         } else if !stored {
             // Rejected probes keep their normal shape and alternate line layout.
             if let Some(entry) = self.measure_scratch.take() {

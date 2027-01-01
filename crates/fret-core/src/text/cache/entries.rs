@@ -241,6 +241,22 @@ impl Entries<CachedTextLayout> {
         self.finish_at_budget(key, self.budget)
     }
 
+    // Measurement may add an alternate set of breaks to a visible layout.
+    // Shed that alternate before it can evict another displayed paragraph.
+    pub(super) fn finish_probe(&mut self, key: LayoutKey, budget: usize) {
+        let Some(entry) = self.items.get_mut(&key) else {
+            return;
+        };
+        if entry.value.probe.is_some()
+            && Self::charged(entry.value.estimated_bytes())
+                > budget.saturating_sub(self.bytes - entry.bytes)
+        {
+            entry.value.probe = None;
+        }
+        self.finish_at_budget(key, budget);
+        self.discard_transient();
+    }
+
     pub(super) fn finish_at_budget(&mut self, key: LayoutKey, budget: usize) -> &CachedTextLayout {
         self.budget = budget;
         let bytes = Self::charged(self.items[&key].value.estimated_bytes());

@@ -41,6 +41,7 @@ use crate::{
     },
 };
 
+mod horizontal;
 pub(super) mod style;
 use style::{ContainerStyle, LengthData, SolverStyle as Style};
 
@@ -793,11 +794,14 @@ pub(super) struct LayoutCaches {
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fast_flex: usize,
     #[cfg(test)]
+    watched_probes: FxHashMap<NodeId, usize>,
+    #[cfg(test)]
     probes: usize,
     #[cfg(test)]
     text_misses: usize,
     #[cfg(test)]
     misses: usize,
+    rows: SparseSecondaryMap<NodeId, horizontal::Plan>,
     flex_lines: Vec<Vec<single_line::Item>>,
     fixed: SecondaryMap<NodeId, FixedResults>,
     results: Interned<LeafResult>,
@@ -812,6 +816,7 @@ impl LayoutCaches {
         self,
         record: &mut dyn FnMut(&'static str, &mut dyn FnMut()),
     ) {
+        release_column(record, "layout.caches.rows", self.rows);
         release_column(record, "layout.caches.flex_lines", self.flex_lines);
         release_column(record, "layout.caches.single_lines", self.single_lines);
         release_column(record, "layout.caches.entries", self.entries);
@@ -826,6 +831,13 @@ impl LayoutCaches {
         // SparseSecondaryMap::remove opens a hash entry even for a miss.
         if !self.single_lines.is_empty() {
             self.single_lines.remove(id);
+        }
+        if !self.rows.is_empty() {
+            self.rows.remove(id);
+            // A contained cell can be invalidated without clearing its row.
+            if let Some(parent) = node.parent {
+                self.rows.remove(parent);
+            }
         }
         self.remove_fixed(id);
         self.entries.clear(&mut node.cache_id);
@@ -2319,6 +2331,7 @@ pub(super) fn flex_minimum_is_independent(item: &Style, container: &Style) -> bo
 // checks precede child probes, so fallback never repeats a measurement.
 mod single_line {
     use super::*;
+    use horizontal::{Column, Plan};
     use taffy::tree::OofPositioningArea;
     use taffy::{
         AlignContent as Pack, AlignItems as Align, Baselines, FlexDirection, MaybeMath,
@@ -2349,6 +2362,20 @@ mod single_line {
     }
 
     impl Item {
+        fn column(&self) -> Column {
+            Column {
+                id: self.id,
+                main: self.main,
+                cross: self.cross,
+                margin: self.margin,
+                definite_height: self.definite_height,
+                basis: self.basis,
+                grow: self.grow,
+                minimum: self.minimum,
+                maximum: self.maximum,
+            }
+        }
+
         fn occupied(&self) -> f32 {
             (if self.frozen { self.main } else { self.basis }) + self.margin
         }
@@ -2869,16 +2896,43 @@ mod single_line {
                     self.line.cross(tree, i, main, Some(cross));
                 }
             }
-            self.place(tree, items, size, free, cross)
+            let output = self.place(
+                tree,
+                items.iter().map(Item::column),
+                size,
+                free,
+                cross,
+                None,
+            );
+            if a.row
+                && known.width.is_some()
+                && line.is_some()
+                && self.line.definite_main
+                && items.iter().any(|i| i.grow > 0.)
+                && items.iter().any(|i| i.grow == 0.)
+                && tree.work.deferred.is_none()
+                && output.oof_candidates.is_empty()
+            {
+                Plan::record(
+                    tree,
+                    node_id(id),
+                    items.iter().map(Item::column),
+                    size,
+                    gaps,
+                    output.baselines,
+                );
+            }
+            output
         }
 
         fn place(
             &self,
             tree: &mut Solve<'_>,
-            items: &[Item],
+            items: impl ExactSizeIterator<Item = Column>,
             size: Size<f32>,
             free: f32,
             cross: f32,
+            reused: Option<Baselines>,
         ) -> LayoutOutput {
             let a = self.line.axis;
             let insets = a.edges(self.inset);
@@ -2914,18 +2968,44 @@ mod single_line {
                 },
             });
             let mut overflow = Edges::ZERO;
-            for (order, i) in items.iter().enumerate() {
-                let s = tree.outer_style(node_id(i.id));
+            for (order, i) in items.enumerate() {
+                let child = node_id(i.id);
+                let s = tree.outer_style(child);
+                let axes = s.overflow;
+                let propagate = !s.contain.contains_scrollable_overflow()
+                    && !axes.x.is_scroll_container()
+                    && !axes.y.is_scroll_container();
+                let visible = axes.map(|axis| propagate && axis == Overflow::Visible);
+                if let Some(baselines) = reused.filter(|_| i.grow == 0.) {
+                    let mut layout = tree.nodes[child].measured;
+                    let x = if reverse_main {
+                        cursor - offset - layout.size.width
+                    } else {
+                        cursor + offset
+                    };
+                    if layout.location.x != x {
+                        layout.location.x = x;
+                        tree.set_unrounded_layout(i.id, &layout);
+                    }
+                    if order == 0 {
+                        output.baselines = baselines;
+                    }
+                    let advance = offset + layout.size.width;
+                    if reverse_main {
+                        cursor -= advance;
+                    } else {
+                        cursor += advance;
+                    }
+                    offset = gap;
+                    overflow = overflow.union(self.contribution(layout, visible, area.width));
+                    continue;
+                }
                 let parent = a.size(self.line.inner);
                 let width = self.line.edge_basis;
                 let padding = s.padding().resolve_or_zero(width, no_calc);
                 let border = s.border().resolve_or_zero(width, no_calc);
                 let margin = s.margin().resolve_or_zero(width, no_calc);
                 let edges = a.edges(margin);
-                let axes = s.overflow;
-                let propagate = !s.contain.contains_scrollable_overflow()
-                    && !axes.x.is_scroll_container()
-                    && !axes.y.is_scroll_container();
                 let remaining = cross - (i.cross + (edges.top + edges.bottom));
                 let shift = match self.line.align(s) {
                     Align::CENTER => remaining / 2.,
@@ -2997,7 +3077,6 @@ mod single_line {
                     cursor += advance;
                 }
                 offset = gap;
-                let visible = axes.map(|axis| propagate && axis == Overflow::Visible);
                 overflow = overflow.union(self.contribution(layout, visible, area.width));
             }
             let width = area.width.max(0.);
@@ -3168,6 +3247,29 @@ mod single_line {
             scroll: s.overflow.x.is_scroll_container() || s.overflow.y.is_scroll_container(),
             suppress: s.contain.suppresses_baseline(),
         };
+        if axis.row
+            && input.run_mode == RunMode::PerformLayout
+            && let Some(mut plan) = tree.caches.rows.get_mut(node).map(std::mem::take)
+        {
+            if let Some((size, free)) = plan.resize(tree, node, input, known, inner) {
+                let cross = (size.height - inset.sum_axes().height).max(0.);
+                let output = container.place(
+                    tree,
+                    plan.columns.iter().copied(),
+                    size,
+                    free,
+                    cross,
+                    Some(Baselines::from_first(plan.baseline)),
+                );
+                if tree.work.deferred.is_none() && output.oof_candidates.is_empty() {
+                    tree.caches.rows.insert(node, plan);
+                }
+                return Some(output);
+            }
+            // Keep the allocation for a full solve at a clamp boundary.
+            plan.columns.clear();
+            tree.caches.rows.insert(node, plan);
+        }
         // A recursive child takes the next buffer. On unwind the widest outer
         // line returns to the top, ready for the next viewport change.
         let mut items = tree.caches.flex_lines.pop().unwrap_or_default();
@@ -3290,6 +3392,10 @@ impl LayoutPartialTree for Solve<'_> {
             return LayoutOutput::HIDDEN;
         }
         let node = node_id(id);
+        #[cfg(test)]
+        if let Some(count) = self.caches.watched_probes.get_mut(&node) {
+            *count += 1;
+        }
         if self.nodes[node].flags.contains(LayoutFlags::EXITING) {
             return LayoutOutput::HIDDEN;
         }
@@ -3786,6 +3892,19 @@ mod reveal_tests {
             assert_eq!(bounds.x, clip.x + width - 16.);
             assert_eq!(tree.paint_bounds(icon), Some(bounds));
             assert_eq!(tree.hit_test(root, [bounds.x + 8., 16.]), Some(icon));
+        }
+    }
+}
+
+#[cfg(test)]
+impl crate::UiTree {
+    pub(crate) fn watch_layout_probes(&mut self, id: NodeId) {
+        self.layout.caches.watched_probes.insert(id, 0);
+    }
+
+    pub(crate) fn assert_no_watched_probes(&self) {
+        for (node, &count) in &self.layout.caches.watched_probes {
+            assert_eq!(count, 0, "unexpected layout probe for {node:?}");
         }
     }
 }
@@ -4322,9 +4441,77 @@ and here"
     }
 
     #[test]
+    fn fractional_columns_cross_clamps_and_invalidate_on_edits() {
+        let mut tree = UiTree::new();
+        let row = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Percent(100.);
+                s.height = Length::Px(50.);
+                s.flex_direction = FlexDirection::Row;
+            }),
+        );
+        let fixed = tree
+            .spawn_child(
+                row,
+                NodeKind::Text("fixed".into()),
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(80.);
+                    s.flex_shrink = 0.;
+                }),
+            )
+            .unwrap();
+        for grow in [1., 2.] {
+            tree.spawn_child(
+                row,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.flex_basis = Length::Px(0.);
+                    s.flex_grow = grow;
+                    s.min_width = Length::Px(40.);
+                    s.max_width = Length::Px(200.);
+                }),
+            )
+            .unwrap();
+        }
+        let mut text = TextLayoutCache::new();
+        text.register_font_bytes(ttf_noto_sans::REGULAR);
+        for (pass, width) in [300., 301., 199., 200., 301., 390., 300., 303., 305., 310.]
+            .into_iter()
+            .enumerate()
+        {
+            match pass {
+                7 => tree.set_text(fixed, "a much longer line of text").unwrap(),
+                8 => tree
+                    .node_mut(fixed)
+                    .unwrap()
+                    .edit_style(|s| s.width = Length::Px(95.))
+                    .unwrap(),
+                9 => {
+                    let mut order = tree.children(row).to_vec();
+                    order.reverse();
+                    tree.reorder_children(row, &order).unwrap();
+                }
+                _ => {}
+            }
+            let metrics = ViewportMetrics::new([width, 50.]);
+            tree.layout(LayoutPass::new(metrics).with_text(&mut text, 1.));
+            if pass == 0 {
+                assert!(tree.layout.caches.rows.contains_key(row));
+            }
+            let mut cold = TextLayoutCache::new();
+            cold.register_font_bytes(ttf_noto_sans::REGULAR);
+            for (id, rect) in tree.clean_layout_rects(Some(row), metrics, &mut cold, 1.) {
+                assert_eq!(tree.local_bounds(id), Some(rect), "{pass} {id:?}");
+            }
+        }
+    }
+
+    #[test]
     fn fixed_flex_cells_reuse_layout_across_resize() {
         use crate::layout::AxisSizing;
         const ROWS: usize = 64;
+        assert!(size_of::<super::LayoutNode>() <= 120);
         let build = || {
             let mut tree = UiTree::new();
             let root = tree.spawn(
@@ -4392,9 +4579,15 @@ and here"
         let mut tree = build();
         let mut text = TextLayoutCache::new();
         text.register_font_bytes(ttf_noto_sans::REGULAR);
-        for (pass, size) in [[1280., 800.], [1200., 720.], [1250., 720.], [1280., 800.]]
-            .into_iter()
-            .enumerate()
+        for (pass, size) in [
+            [1280., 800.],
+            [1200., 720.],
+            [1201., 720.],
+            [1250., 720.],
+            [1280., 800.],
+        ]
+        .into_iter()
+        .enumerate()
         {
             let before = text.shape_count();
             let metrics = ViewportMetrics::new(size);
@@ -4404,7 +4597,7 @@ and here"
                 assert!(c.probes <= 1 + ROWS * 11, "{} cold probes", c.probes);
             } else {
                 // Only the root, rows and fractional cells need new layouts.
-                assert!(c.probes <= 1 + ROWS * 6, "{} resize probes", c.probes);
+                assert!(c.probes <= 1 + ROWS * 2, "{} resize probes", c.probes);
                 assert!(c.misses <= 1 + ROWS * 2, "{} cache misses", c.misses);
                 assert_eq!(c.text_misses, 0);
                 assert_eq!(text.shape_count(), before);
@@ -4419,10 +4612,18 @@ and here"
             reference.layout(LayoutPass::new(metrics).with_text(&mut cold, 1.));
             for id in tree.node_ids() {
                 assert_eq!(
-                    tree.layout.nodes[id].measured, reference.layout.nodes[id].measured,
+                    layout_bits(tree.layout.nodes[id].measured),
+                    layout_bits(reference.layout.nodes[id].measured),
                     "{size:?} {id:?}"
                 );
                 assert_eq!(tree.bounds(id), reference.bounds(id));
+                let baseline = |tree: &UiTree| {
+                    tree.layout
+                        .caches
+                        .entries
+                        .final_baseline(tree.layout.nodes[id].cache_id)
+                };
+                assert_eq!(baseline(&tree), baseline(&reference), "{size:?} {id:?}");
             }
         }
     }

@@ -210,3 +210,117 @@ fn resizing_height_and_changing_vertical_align_reuse_draft_and_placeholder_shape
     assert_eq!(overflow_y, 0.0);
     assert_eq!(cache.drain_reshapes().0.count(), 0);
 }
+
+fn paragraphs() -> (UiTree, NodeId) {
+    use fret_core::text::{TextDirection, TextOverflow, WordBreak};
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Percent(100.);
+            s.height = Length::Percent(100.);
+            s.flex_direction = FlexDirection::Column;
+        }),
+    );
+    let ascii = "The office staff finished filing the official report. ";
+    for (index, phrase) in [
+        ascii,
+        ascii,
+        "布局引擎在调整窗口大小时重新计算换行。",
+        "مرحبا بالعالم من مكتب المدينة ",
+        "Please review this message before replying. ",
+        "Abcdefghijklmnopqrstuvwxyz",
+        "Family 👩‍👩‍👧‍👦 and friends 🎉 ",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let paragraph = phrase.repeat(6);
+        assert!(paragraph.len() > 128);
+        let id = tree
+            .spawn_child(
+                root,
+                NodeKind::Text(paragraph.into()),
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Percent(100.);
+                    s.flex_shrink = 0.;
+                }),
+            )
+            .unwrap();
+        tree.node_mut(id)
+            .unwrap()
+            .set_text_style(Some(TextStyle::default().with(|s| {
+                s.font_size = Length::Px(15.);
+                s.wrap = true;
+                match index {
+                    3 => s.direction = TextDirection::Rtl,
+                    4 => {
+                        s.max_lines = std::num::NonZeroU32::new(3);
+                        s.text_overflow = TextOverflow::Ellipsis;
+                    }
+                    5 => s.word_break = WordBreak::BreakAll,
+                    _ => {}
+                }
+            })))
+            .unwrap();
+    }
+    (tree, root)
+}
+
+#[test]
+fn wrapping_paragraphs_reuse_shapes_across_width_sweeps() {
+    const BUDGET: usize = 8 * 1024 * 1024;
+    let (mut tree, root) = paragraphs();
+    let mut text = text_cache(BUDGET);
+    // Warm only the measurement working set. Display entries would mask
+    // evictions of offscreen shapes during the following width sweep.
+    for width in [410., 175.] {
+        run_layout(&mut tree, &mut text, [width, 5000.]);
+    }
+    let before = text.shape_count();
+    for width in [176., 177., 178., 179., 320., 540., 160., 321.] {
+        run_layout(&mut tree, &mut text, [width, 5000.]);
+        let (mut fresh, _) = paragraphs();
+        run_layout(&mut fresh, &mut text_cache(BUDGET), [width, 5000.]);
+        for &id in tree.children(root) {
+            assert_eq!(
+                tree.layout_metrics(id),
+                fresh.layout_metrics(id),
+                "{id:?} at {width}"
+            );
+            assert_eq!(tree.local_bounds(id), fresh.local_bounds(id));
+        }
+    }
+    assert_eq!(text.shape_count(), before);
+    let mut paint = PaintCache::new();
+    let mut list = DrawList::new();
+    for width in [280., 281., 282., 283., 170., 460., 280.] {
+        let before = text.shape_count();
+        run_layout(&mut tree, &mut text, [width, 5000.]);
+        extract_draw_list_unobserved(&tree, root, &mut text, &mut paint, 1., &mut list);
+        assert!(!list.glyphs().is_empty());
+        let (mut fresh, other) = paragraphs();
+        let mut cold = text_cache(BUDGET);
+        run_layout(&mut fresh, &mut cold, [width, 5000.]);
+        let mut expected = DrawList::new();
+        extract_draw_list_unobserved(
+            &fresh,
+            other,
+            &mut cold,
+            &mut PaintCache::new(),
+            1.,
+            &mut expected,
+        );
+        assert_eq!(list.glyphs(), expected.glyphs(), "width {width}");
+        for &id in tree.children(root) {
+            let lines = text.semantic_lines(&tree, id).collect::<Vec<_>>();
+            assert!(lines.len() > 1);
+            assert_eq!(lines, cold.semantic_lines(&fresh, id).collect::<Vec<_>>());
+            assert_eq!(tree.layout_metrics(id), fresh.layout_metrics(id));
+        }
+        // Initial paint also shapes the ellipsis marker.
+        if width != 280. {
+            assert_eq!(text.shape_count(), before);
+        }
+    }
+}

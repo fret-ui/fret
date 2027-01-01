@@ -922,6 +922,41 @@ mod tests {
     }
 
     #[test]
+    fn painting_a_measured_paragraph_adopts_the_exact_probe() {
+        let mut cache = cache(8 * 1024 * 1024);
+        let mut tree = UiTree::new();
+        let label = LABEL.repeat(8);
+        let key = (
+            tree.id(),
+            tree.spawn(NodeKind::Text(label.as_str().into()), NodeStyle::default()),
+        );
+        let style = TextStyle::default();
+        let style = style.resolved(14.);
+        cache.shape_glyph_runs(key, label.as_str(), style, Some(440.), 1.);
+        let count = cache.shape_count();
+        cache.measure_intrinsic(
+            key,
+            label.as_str(),
+            style,
+            AvailableSpace::Definite(130.),
+            1.,
+        );
+        let probe = Arc::clone(
+            &cache
+                .entries
+                .get(key)
+                .unwrap()
+                .probe
+                .as_ref()
+                .unwrap()
+                .layout,
+        );
+        cache.shape_glyph_runs(key, label.as_str(), style, Some(130.), 1.);
+        assert!(Arc::ptr_eq(&probe, &cache.entries.get(key).unwrap().layout));
+        assert_eq!(cache.shape_count(), count);
+    }
+
+    #[test]
     fn long_single_line_metrics_hit_without_heavy_residency_or_allocations() {
         let mut cache = cache(8 * 1024 * 1024);
         let mut tree = UiTree::new();

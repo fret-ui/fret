@@ -1196,6 +1196,8 @@ impl UiTree {
     // Paint extraction borrows the tree immutably. Register only indexed rows,
     // once per refresh, independently of whether a hit index was ever built.
     pub(crate) fn paint_band_revisions(&self) -> std::sync::MutexGuard<'_, FxHashMap<NodeId, u64>> {
+        // A layout observer can repopulate bands between two sibling writes.
+        self.paint_mutation_revision();
         self.spatial
             .paint_bands
             .lock()
@@ -1229,10 +1231,38 @@ impl UiTree {
         }
     }
 
+    // Geometry changes invalidate the same ancestor paths for hits and paint.
+    // Stop at a path already cleared in this publication and paint generation.
+    pub(crate) fn invalidate_layout_bands(
+        &mut self,
+        parent: NodeId,
+        own: Option<NodeId>,
+        stop: Option<NodeId>,
+    ) {
+        let revisions = self
+            .spatial
+            .paint_bands
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(id) = own
+            && !revisions.is_empty()
+        {
+            revisions.remove(&id);
+        }
+        let local = &mut self.spatial.hit.local;
+        let mut cursor = Some(parent);
+        while cursor != stop && (!local.is_empty() || !revisions.is_empty()) {
+            let Some(node) = cursor else { break };
+            local.remove(&node);
+            revisions.remove(&node);
+            cursor = self.links.get(node).and_then(|links| links.parent);
+        }
+    }
+
     // A row key covers its own size. Descendant changes are checked separately
     // at publication, including fixed-width text moving along the inline axis.
     pub(crate) fn local_band_size(&self, id: NodeId, rect: Rect) -> [f32; 2] {
-        let width = if self.stable_horizontal_band(id, true) {
+        let width = if self.stable_horizontal_band(id, true) && self.stable_band_units(id) {
             0.
         } else {
             rect.width
@@ -1240,16 +1270,20 @@ impl UiTree {
         [width, rect.height]
     }
 
+    pub(crate) fn stable_band_units(&self, id: NodeId) -> bool {
+        !self.layout.has_relative_units(id) && self.layout.stable_band_insets(id)
+    }
+
     pub(crate) fn stable_horizontal_band(&self, id: NodeId, resized: bool) -> bool {
-        !self.layout.has_relative_units(id)
-            && self.layout.stable_band_insets(id)
-            && !self.dynamic_band_node(id)
+        if resized
+            && (!matches!(self.kinds[id], crate::NodeKind::Box) || self.text_content(id).is_some())
+        {
+            return false;
+        }
+        !self.dynamic_band_node(id)
             && !self.styles.hit_slops.contains_key(id)
             && !self.styles.clip_axes(id).contains(&true)
             && self.band_ink_key(id) == (false, 0.)
-            && (!resized
-                || matches!(self.kinds[id], crate::NodeKind::Box)
-                    && self.text_content(id).is_none())
     }
 
     pub(crate) fn dynamic_band_node(&self, id: NodeId) -> bool {
@@ -1779,7 +1813,7 @@ impl UiTree {
     }
 
     pub(crate) fn write_local_bounds(&mut self, id: NodeId, local: Rect) -> bool {
-        let changed = self.write_local_bounds_in_layout(id, local, false);
+        let changed = self.write_local_bounds_in_layout(id, local, false, &mut None);
         if changed {
             self.invalidate_affines();
         }
@@ -1792,6 +1826,7 @@ impl UiTree {
         id: NodeId,
         local: Rect,
         defer_flip: bool,
+        invalidated: &mut Option<(NodeId, u64)>,
     ) -> bool {
         let Some(old) = self.local_bounds(id) else {
             return false;
@@ -1808,7 +1843,7 @@ impl UiTree {
         let changed = self.spatial.write(id, local);
         if changed {
             self.dirty_hit_branch(id);
-            self.mark_layout_paint(id, old, local);
+            self.mark_layout_paint(id, old, local, invalidated);
         }
         self.note_shared_element_layout(id, old, local);
         if !changed {
