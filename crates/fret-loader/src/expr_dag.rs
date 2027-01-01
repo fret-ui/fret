@@ -36,13 +36,44 @@ impl DagOwnerKind {
     }
 }
 
+/// Permission needed by a Mod to read a host environment field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvSlotPolicy {
+    /// Accessibility input available to all skins.
+    Public,
+    /// Display capability requiring the host HDR grant.
+    Hdr,
+    /// Host-only information.
+    Private,
+}
+
+/// Mod permissions indexed by the ABI slot in the reserved environment schema.
+pub const ENV_SLOT_MOD_POLICIES: [EnvSlotPolicy; 9] = [
+    EnvSlotPolicy::Hdr,     // hdr_headroom
+    EnvSlotPolicy::Hdr,     // sdr_white_scale
+    EnvSlotPolicy::Public,  // prefers_reduced_motion
+    EnvSlotPolicy::Public,  // prefers_high_contrast
+    EnvSlotPolicy::Private, // pointer_coarse
+    EnvSlotPolicy::Private, // keyboard_inset_bottom
+    EnvSlotPolicy::Public,  // prefers_reduced_transparency
+    EnvSlotPolicy::Private, // color_scheme
+    EnvSlotPolicy::Private, // shortcut_uses_command
+];
+
+/// Whether reusing a verified token load requires the receiving host's HDR grant.
+pub fn mod_token_requires_hdr(schema: u16, slot: u16) -> bool {
+    schema == 1 && ENV_SLOT_MOD_POLICIES.get(usize::from(slot)) == Some(&EnvSlotPolicy::Hdr)
+}
+
 /// Returns whether a Mod may read the given token address.
 pub const fn mod_allows_token_load(schema: u16, slot: u16, hdr_granted: bool) -> bool {
     match (schema, slot) {
         (0, _) => false,
-        (1, 0..=1) => hdr_granted,
-        (1, 2..=3) => true,
-        (1, _) => false,
+        (1, slot) => match ENV_SLOT_MOD_POLICIES.split_at_checked(slot as usize) {
+            Some((_, [EnvSlotPolicy::Public, ..])) => true,
+            Some((_, [EnvSlotPolicy::Hdr, ..])) => hdr_granted,
+            Some((_, [EnvSlotPolicy::Private, ..] | [])) | None => false,
+        },
         _ => true,
     }
 }
@@ -1083,7 +1114,7 @@ pub fn verify_single_flat_expr_dag(
                 if a_is_reg || b_is_reg || c_is_reg || arg_c != 0 {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
-                // The two accessibility preferences are public style inputs. HDR
+                // The accessibility preferences are public style inputs. HDR
                 // remains grant-controlled and all other environment slots stay private.
                 if role == BundleRole::Mod
                     && !mod_allows_token_load(arg_a, arg_b, allow_mod_hdr_headroom)

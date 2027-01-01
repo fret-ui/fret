@@ -622,15 +622,115 @@ fn arg(b: &BodyHir, a: &[HirArg], key: &str) -> Option<ExprId> {
         _ => None,
     })
 }
+fn spatial_property(name: &str) -> bool {
+    fret_loader::schema::AnimProp::from_name(name.trim_start_matches('.'))
+        .is_none_or(|prop| prop.conflicts_with_flip())
+}
+
+// These summaries are shared across all nodes and forwarded component roots
+// visited by one style check. A body without choreography has no targets to index.
 #[derive(Default)]
-struct Effects {
+struct SpatialWriters {
+    frames: rustc_hash::FxHashMap<OwnerId, bool>,
+    targets: rustc_hash::FxHashMap<OwnerId, rustc_hash::FxHashSet<crate::hir::Symbol>>,
+}
+
+impl SpatialWriters {
+    fn frames(&mut self, u: &SemaUniverse<'_>, owner: OwnerId, name: &str) -> bool {
+        let Some(target) = u.resolve(owner.file, name) else {
+            return true;
+        };
+        *self.frames.entry(target.owner).or_insert_with(|| {
+            u.body(target.owner).is_none_or(|(_, _, frames)| {
+                frames.attrs().values().iter().any(|attr| {
+                    matches!(attr, HirAttr::Property(Some(k), _) if frames.text(*k).is_some_and(spatial_property))
+                })
+            })
+        })
+    }
+
+    fn choreography(
+        &mut self,
+        u: &SemaUniverse<'_>,
+        owner: OwnerId,
+        b: &BodyHir,
+        handle: ExprId,
+    ) -> bool {
+        use crate::hir::{DigestSite, Motion};
+        let Some(HirExpr::HandleRef(name)) = b.exprs().get(handle) else {
+            return false;
+        };
+        if let Some(targets) = self.targets.get(&owner) {
+            return targets.contains(name);
+        }
+        let mut targets = rustc_hash::FxHashSet::default();
+        if b.digests()
+            .iter()
+            .any(|site| site.site == DigestSite::Choreography)
+        {
+            for &stmt in b.stmts() {
+                let HirStmt::Motion(Motion::Target, block) = stmt else {
+                    continue;
+                };
+                let items = b.block(block).unwrap_or_default();
+                let spatial = items.iter().any(|s| {
+                    let HirStmt::Motion(kind @ (Motion::Play | Motion::Tween), track) = *s else {
+                        return false;
+                    };
+                    let target = b
+                        .block(track)
+                        .unwrap_or_default()
+                        .iter()
+                        .find_map(|s| match *s {
+                            HirStmt::Label(k) | HirStmt::Binder(k) => b.text(k).map(str::to_owned),
+                            HirStmt::Expr(e) => body_path_string(b, e),
+                            _ => None,
+                        });
+                    target.is_none_or(|target| {
+                        if kind == Motion::Play {
+                            self.frames(u, owner, &target)
+                        } else {
+                            spatial_property(&target)
+                        }
+                    })
+                });
+                if spatial {
+                    for &item in items {
+                        if let HirStmt::Expr(e) = item
+                            && let Some(&HirExpr::HandleRef(k)) = b.exprs().get(e)
+                        {
+                            targets.insert(k);
+                        }
+                    }
+                }
+            }
+        }
+        let found = targets.contains(name);
+        self.targets.insert(owner, targets);
+        found
+    }
+}
+
+struct Effects<'a> {
+    writers: &'a mut SpatialWriters,
     mask: bool,
     blend: bool,
     flips: usize,
+    choreography: bool,
     conflict: bool,
 }
-impl Effects {
-    fn collect(&mut self, b: &BodyHir, s: HirStmt) {
+impl<'a> Effects<'a> {
+    fn new(writers: &'a mut SpatialWriters) -> Self {
+        Self {
+            writers,
+            mask: false,
+            blend: false,
+            flips: 0,
+            choreography: false,
+            conflict: false,
+        }
+    }
+    fn collect(&mut self, u: &SemaUniverse<'_>, o: OwnerId, b: &BodyHir, s: HirStmt) {
         let mut work = vec![s];
         while let Some(s) = work.pop() {
             match s {
@@ -651,10 +751,15 @@ impl Effects {
                             "flip" => self.flips += 1,
                             "animation" => {
                                 let args = a.args.get(b.args()).unwrap_or_default();
-                                let kw = |k| arg(b, args, k).and_then(|e| dot_member_name(b, e));
-                                self.conflict |= matches!(kw("phase"), Some("enter" | "exit"))
-                                    || kw("iterations") == Some("infinite")
-                                    || kw("reduced_motion") == Some("keep");
+                                self.conflict |= arg(b, args, "frames")
+                                    .and_then(|e| body_path_string(b, e))
+                                    .is_none_or(|name| self.writers.frames(u, o, &name));
+                            }
+                            "transition" => {
+                                let args = a.args.get(b.args()).unwrap_or_default();
+                                self.conflict |= arg(b, args, "prop")
+                                    .and_then(|e| dot_member_name(b, e))
+                                    .is_none_or(spatial_property);
                             }
                             _ => {}
                         }
@@ -672,12 +777,37 @@ impl Effects {
             }
         }
     }
-    fn block(&mut self, b: &BodyHir, sc: Block) {
+    fn block(&mut self, u: &SemaUniverse<'_>, o: OwnerId, b: &BodyHir, sc: Block) {
         for s in b.block(sc).unwrap_or_default() {
-            self.collect(b, *s);
+            self.collect(u, o, b, *s);
         }
     }
-    fn node(
+    fn node(&mut self, u: &SemaUniverse<'_>, o: OwnerId, b: &BodyHir, node: &HirNode) {
+        // A skin spread must not reduce the depth at which forwarded ownership
+        // is checked. Visit each owner once without recursing on the Rust stack.
+        let mut visited = BTreeSet::new();
+        let mut roots = Vec::new();
+        let mut current = Some((o, b, node));
+        while let Some((owner, body, root)) = current.take().or_else(|| roots.pop()) {
+            self.collect_root(u, owner, body, root, &mut visited);
+            if let Some(target) =
+                nominal_name(body, root.tag).and_then(|tag| u.resolve(owner.file, &tag))
+                && target.kind == ItemKind::Component
+                && visited.insert(target.owner)
+                && let Some((_, _, child)) = u.body(target.owner)
+                && let Some(scope) = component_body_block(child)
+            {
+                for stmt in child.block(scope).unwrap_or_default().iter().rev() {
+                    if let HirStmt::Node(id) = *stmt
+                        && let Some(next) = child.nodes().get(id)
+                    {
+                        roots.push((target.owner, child, next));
+                    }
+                }
+            }
+        }
+    }
+    fn collect_root(
         &mut self,
         u: &SemaUniverse<'_>,
         o: OwnerId,
@@ -686,6 +816,11 @@ impl Effects {
         visited: &mut BTreeSet<OwnerId>,
     ) {
         use crate::sema::component::{collect_attached_skins, structure::node_items};
+        // Each component root owns its own handle namespace. Fold its writers
+        // into the same summary as forwarded directives before checking conflicts.
+        self.choreography |= node
+            .handle
+            .is_some_and(|h| self.writers.choreography(u, o, b, h));
         let contract = nominal_name(b, node.tag)
             .and_then(|n| u.resolve(o.file, &n))
             .and_then(|s| u.component_contracts.get(&s.owner));
@@ -698,7 +833,7 @@ impl Effects {
                 continue;
             }
             if !matches!(s, HirStmt::Control(..)) {
-                self.collect(b, s);
+                self.collect(u, o, b, s);
             }
         }
         let dynamic = crate::sema::component::node_prop_expr(b, node, "skin").is_some_and(|e| {
@@ -720,27 +855,12 @@ impl Effects {
                     pending.extend(sum.spreads.iter().copied());
                 }
                 for sk in skin.skins().values() {
-                    self.block(skin, sk.effects);
+                    self.block(u, owner, skin, sk.effects);
                 }
             }
         }
         if dynamic {
             self.conflict = direct_conflict;
-        }
-        if visited.len() < 32
-            && let Some(target) = nominal_name(b, node.tag).and_then(|tag| u.resolve(o.file, &tag))
-            && target.kind == ItemKind::Component
-            && visited.insert(target.owner)
-            && let Some((_, _, cb)) = u.body(target.owner)
-            && let Some(sc) = component_body_block(cb)
-        {
-            for s in cb.block(sc).unwrap_or_default() {
-                if let HirStmt::Node(n) = *s
-                    && let Some(root) = cb.nodes().get(n)
-                {
-                    self.node(u, target.owner, cb, root, visited);
-                }
-            }
         }
     }
 }
@@ -787,9 +907,10 @@ impl ExprChecker<'_> {
     }
     pub(super) fn check_static_styles(&mut self) {
         let b = self.body;
+        let mut writers = SpatialWriters::default();
         for sk in b.skins().values() {
-            let mut fx = Effects::default();
-            fx.block(b, sk.effects);
+            let mut fx = Effects::new(&mut writers);
+            fx.block(self.universe, self.owner, b, sk.effects);
             if fx.mask && fx.blend {
                 self.resolver.error_owner(
                     self.owner,
@@ -799,8 +920,8 @@ impl ExprChecker<'_> {
             }
         }
         for (id, n) in b.nodes().iter() {
-            let mut fx = Effects::default();
-            fx.node(self.universe, self.owner, b, n, &mut BTreeSet::new());
+            let mut fx = Effects::new(&mut writers);
+            fx.node(self.universe, self.owner, b, n);
             if fx.mask && fx.blend {
                 self.resolver.error_at(
                     self.owner,
@@ -818,23 +939,10 @@ impl ExprChecker<'_> {
                     self.owner,
                     id,
                     "E212",
-                    "@flip conflicts with the animation lifecycle",
+                    "@flip conflicts with a spatial motion property on this node",
                 );
             }
-            if fx.flips > 0
-                && let Some(h) = n.handle
-                && let Some(HirExpr::HandleRef(name)) = b.exprs().get(h)
-                && b.exprs()
-                    .iter()
-                    .any(|(e, x)| e != h && matches!(x,HirExpr::HandleRef(k) if name==k))
-                && component_body_block(b)
-                    .and_then(|sc| b.block(sc))
-                    .is_some_and(|ss| {
-                        ss.iter().any(|s| {
-                            matches!(s, HirStmt::Motion(crate::hir::Motion::Choreography, _))
-                        })
-                    })
-            {
+            if fx.flips > 0 && fx.choreography {
                 self.resolver
                     .error_at(self.owner, id, "E212", "@flip conflicts with choreography");
             }

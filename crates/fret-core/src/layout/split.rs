@@ -10,7 +10,7 @@ use super::Direction;
 use super::node::ResolvedAxisConstraint;
 use super::solve::{LayoutFlags, LayoutNode, LayoutNodes, style::SolverStyle};
 use crate::runtime::{LayoutNodeFlags, SplitCachePool, SplitScopeConfig, SplitScopeFrame};
-use crate::tree::{DenseColumn, NodeId, release_column};
+use crate::tree::{NodeId, release_column};
 use taffy::geometry::Rect as Edges;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +21,7 @@ pub(super) struct SplitChildren {
 
 #[derive(Debug, Default, Clone, Copy)]
 struct SplitNode {
+    cache_slot: Option<NonZeroU32>,
     scope: Option<SplitScopeConfig>,
     children: SplitChildren,
     lead: bool,
@@ -57,7 +58,6 @@ impl SplitNode {
 #[derive(Debug, Default)]
 pub(super) struct SplitState {
     nodes: SparseSecondaryMap<NodeId, SplitNode>,
-    cache_slots: DenseColumn<Option<NonZeroU32>>,
     stamps: SplitCachePool,
     free: Vec<NonZeroU32>,
 }
@@ -68,7 +68,6 @@ impl SplitState {
         record: &mut dyn FnMut(&'static str, &mut dyn FnMut()),
     ) {
         release_column(record, "layout.split.nodes", self.nodes);
-        release_column(record, "layout.split.cache_slots", self.cache_slots);
         release_column(record, "layout.split.stamps", self.stamps);
         release_column(record, "layout.split.free", self.free);
     }
@@ -171,24 +170,22 @@ impl SplitState {
         }
     }
 
-    fn store(&mut self, id: NodeId, node: SplitNode) {
+    fn store(&mut self, id: NodeId, mut node: SplitNode) {
         if node.scope.is_none() && !node.is_lead() && node.children.subtree == 0 {
             self.remove(id);
-        } else if self.nodes.insert(id, node).is_none() {
-            let slot = self.free.pop().or_else(|| {
+        } else {
+            node.cache_slot = node.cache_slot.or_else(|| self.free.pop()).or_else(|| {
                 let slot = self.stamps.allocate()?;
                 // Reserve during registration so reclamation on subtree exit does not allocate.
                 self.free.reserve(slot.get() as usize);
                 Some(slot)
             });
-            self.cache_slots.insert_with_fill(id, slot, None);
+            self.nodes.insert(id, node);
         }
     }
 
     pub(super) fn remove(&mut self, id: NodeId) {
-        if self.nodes.remove(id).is_some()
-            && let Some(slot) = self.cache_slots[id].take()
-        {
+        if let Some(slot) = self.nodes.remove(id).and_then(|node| node.cache_slot) {
             self.stamps.sync_child(Some(slot), None, || {});
             self.free.push(slot);
         }
@@ -200,7 +197,7 @@ impl SplitState {
         frame: Option<SplitFrame>,
         clear: impl FnOnce(),
     ) {
-        let slot = self.cache_slots.get(id).copied().flatten();
+        let slot = self.nodes.get(id).and_then(|node| node.cache_slot);
         self.stamps
             .sync_child(slot, frame.map(|active| active.frame), clear);
     }
@@ -315,4 +312,62 @@ pub(super) fn fixed_outer_width(style: &SolverStyle, calc: impl Fn(CalcHandle, f
             .margin()
             .resolve_or_zero(Some(0.0), &calc)
             .horizontal_axis_sum()
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[test]
+    fn stamps_follow_only_the_live_split_spine_and_reuse_peak_capacity() {
+        let mut keys = slotmap::SlotMap::<NodeId, ()>::with_key();
+        let mut layout = LayoutNodes::default();
+        let root = keys.insert(());
+        layout.insert(root, LayoutNode::default());
+        let children: Vec<_> = (1..10_000)
+            .map(|_| {
+                let id = keys.insert(());
+                layout.insert(
+                    id,
+                    LayoutNode {
+                        parent: Some(root),
+                        ..Default::default()
+                    },
+                );
+                id
+            })
+            .collect();
+        let mut state = SplitState::default();
+        let check = |state: &SplitState, live: usize, peak: usize| {
+            assert_eq!(state.nodes.len(), live);
+            assert_eq!(state.free.len() + live, peak);
+            let mut slots: Vec<_> = state
+                .nodes
+                .values()
+                .map(|n| n.cache_slot.unwrap().get())
+                .chain(state.free.iter().map(|n| n.get()))
+                .collect();
+            slots.sort_unstable();
+            assert!(slots.into_iter().eq(1..=peak as u32));
+        };
+        check(&state, 0, 0);
+        assert_eq!(state.nodes.capacity(), 0);
+        for id in [children[0], children[9998]] {
+            assert!(state.set_lead(&layout, id, true));
+            check(&state, 2, 2);
+            assert!(state.nodes.capacity() < 16);
+            assert!(state.set_lead(&layout, id, false));
+            check(&state, 0, 2);
+        }
+        for &id in &children {
+            state.set_lead(&layout, id, true);
+            state.set_lead(&layout, id, false);
+        }
+        check(&state, 0, 2);
+        for id in children {
+            state.set_lead(&layout, id, true);
+        }
+        check(&state, 10_000, 10_000);
+        assert_eq!(state.stamps.allocate().unwrap().get(), 10_001);
+    }
 }

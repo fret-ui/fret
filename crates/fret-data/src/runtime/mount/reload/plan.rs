@@ -356,7 +356,11 @@ impl MountedBundle {
             let returns = new_indices
                 .get(&exit.identity.key(mode))
                 .is_some_and(Option::is_some);
-            if !replacement && !reset && running && returns {
+            // A parked branch has already surrendered its visual lease. Preserve
+            // its identity through an intervening image swap until the next
+            // structural update can either reclaim or reverse it.
+            let parked = !reset && same_schemas && tree.exit_awaiting_reap(exit.root);
+            if !reset && ((!replacement && running) || parked) && returns {
                 reopened_roots.insert(exit.root);
                 reversing_exits.extend(
                     exit.participants
@@ -377,7 +381,7 @@ impl MountedBundle {
                         retired_exit_nodes.push(node.node);
                     }
                 }
-            } else if reset || !running || replacement && returns {
+            } else if reset || !running && !(replacement && parked) || replacement && returns {
                 retired_exit_nodes.push(exit.root);
             }
         }
@@ -461,9 +465,11 @@ impl MountedBundle {
                 if retained_scope.is_some() && !keep_scope {
                     retiring_scopes.insert(self.bundle.nodes[index].node);
                 }
-                if tree.is_exit_snapshot_root(old.node)
+                if (tree.is_exit_snapshot_root(old.node) || tree.exit_awaiting_reap(old.node))
                     && !self.foreign_portal_opening(old.node, tree)
-                    && (old.exiting && node.visible || staging.layer_surface(node.node).is_some())
+                    && (tree.exit_awaiting_reap(old.node)
+                        || old.exiting && node.visible
+                        || staging.layer_surface(node.node).is_some())
                 {
                     reversing_exits.push(old.node);
                 }

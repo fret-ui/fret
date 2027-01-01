@@ -1458,6 +1458,7 @@ struct MountScratch {
     deferred_parts: Vec<usize>,
     staged_text_hashes: SmallVec<[(NodeId, u64); 4]>,
     property_scratch: Vec<inspection::PropertySample>,
+    motion_scratch: motion::Projection,
     preview_paint: Vec<fret_core::MotionSampleLease>,
     // Transactional admission takes a shared mount reference. Only checkout of
     // reusable buffers needs synchronization. Accepted plans own their buffers.
@@ -3785,7 +3786,7 @@ impl MountedBundle {
         let mut mod_to_host_types = BTreeMap::new();
         let table_imports =
             pools.table_imports(&self.bundle.bus, store, bundle, &mut mod_to_host_types)?;
-        let mut overrides = rom::overrides(bundle)?;
+        let mut overrides = rom::overrides(bundle, &rom)?;
         let mut stale_parts = 0;
         for entry in &overrides {
             pools.index_contrast_body(&entry.owner, 0);

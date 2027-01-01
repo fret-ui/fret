@@ -1804,3 +1804,47 @@ fn take<'a>(bytes: &mut &'a [u8], count: usize, width: usize) -> Result<SafeByte
     *bytes = tail;
     Ok(SafeBytes(head))
 }
+
+impl crate::schema::AnimProp {
+    /// Whether this channel writes spatial state reserved by a layout FLIP.
+    pub const fn conflicts_with_flip(self) -> bool {
+        match self {
+            Self::Opacity
+            | Self::Bg
+            | Self::Color
+            | Self::BorderColor
+            | Self::Tint
+            | Self::BoxShadow => false,
+            Self::Transform
+            | Self::X
+            | Self::Y
+            | Self::Rotate
+            | Self::Scale
+            | Self::ScaleX
+            | Self::ScaleY
+            | Self::Pivot
+            | Self::OriginX
+            | Self::OriginY => true,
+        }
+    }
+}
+
+/// Rejects a second spatial writer on the same FLIP target during ROM linking.
+pub fn verify_flip_channel(prop: crate::schema::AnimProp) -> Result<(), LoadError> {
+    if prop.conflicts_with_flip() {
+        Err(INVALID)
+    } else {
+        Ok(())
+    }
+}
+
+#[test]
+fn flip_channels_are_independent_of_track_timing() {
+    for &prop in crate::schema::AnimProp::ALL {
+        let paint = matches!(
+            prop.as_str(),
+            "opacity" | "bg" | "border_color" | "tint" | "box_shadow" | "color"
+        );
+        assert_eq!(verify_flip_channel(prop).is_ok(), paint, "{prop:?}");
+    }
+}

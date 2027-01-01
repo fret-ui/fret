@@ -534,7 +534,7 @@ fn component_instances_created_by_an_outer_loop_still_have_distinct_keys() {
 }
 
 #[test]
-fn dynamic_skin_lifecycles_yield_to_the_nodes_flip() {
+fn dynamic_skin_transforms_yield_to_the_nodes_flip() {
     for option in [
         "phase: .enter",
         "phase: .exit",
@@ -545,7 +545,7 @@ fn dynamic_skin_lifecycles_yield_to_the_nodes_flip() {
             r#"@fret(1)
 extern readonly flag: Bool = "flag"
 extern readonly width: Length = "width"
-keyframes fade {{ from {{ opacity: 0 }} to {{ opacity: 1 }} }}
+keyframes fade {{ from {{ x: 0px }} to {{ x: 10px }} }}
 skin Arrival {{ @animation(track: "fade", frames: fade, duration: 400ms, {option}) }}
 skin Plain {{ opacity: 1 }}
 export component Main() {{ stack {{ frame &marker(skin: flag ? Arrival : Plain, w: width, h: 20px) @flip(duration: 100ms) }} }}
@@ -771,4 +771,43 @@ export component Main() {
             "reload(streaming={streaming}) must preserve nested DialogHost isolation"
         );
     }
+}
+
+#[test]
+fn shared_flip_composes_with_enter_and_freezes_during_exit() {
+    let source=ITEMS.replace("component Choices",r#"keyframes fade_in { from { opacity: 0 } to { opacity: 1 } }
+keyframes fade_out { from { opacity: 1 } to { opacity: 0 } }
+component Choices"#).replace("curve: .linear)", r#"curve: .linear)
+        @animation(track: "appear", frames: fade_in, duration: 160ms, phase: .enter, curve: .linear)
+        @animation(track: "leave", frames: fade_out, duration: 160ms, phase: .exit, curve: .linear)"#);
+    let mut scene = Scene::new(&source, &[("selected", UiValue::I64(1))]);
+    assert!(scene.tree.reserve_exit_snapshots(2));
+    scene.frame(0.0);
+    scene.frame(0.2);
+    scene.set("selected", UiValue::I64(2));
+    scene.frame(0.0);
+    let second = scene
+        .keyed(scene.mount.root())
+        .into_iter()
+        .find(|&n| !scene.tree.is_exiting_snapshot(n))
+        .unwrap();
+    assert!(scene.tree.flip_state(second).is_some());
+    scene.frame(0.08);
+    let mid = scene.tree.paint_bounds(second).unwrap();
+    assert!((mid.x - 50.).abs() < 0.01, "{mid:?}");
+    let opacity = scene.tree.style(second).unwrap().opacity;
+    assert!((opacity - 0.5).abs() < 0.01, "{opacity}");
+    scene.set("selected", UiValue::I64(0));
+    scene.frame(0.0);
+    assert!(scene.tree.is_exiting_snapshot(second));
+    assert!(scene.tree.flip_state(second).is_none());
+    close(scene.tree.paint_bounds(second).unwrap(), mid);
+    let start = scene.tree.style(second).unwrap().opacity;
+    scene.frame(0.04);
+    close(scene.tree.paint_bounds(second).unwrap(), mid);
+    assert!(scene.tree.style(second).unwrap().opacity < start);
+    scene.tree.set_reduced_motion(true);
+    scene.frame(0.0);
+    assert!(!scene.tree.is_exiting_snapshot(second));
+    assert!(!scene.tree.animation_running(second));
 }

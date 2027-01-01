@@ -1257,6 +1257,31 @@ impl UiTree {
             .then_some(slots.color_ink)
     }
 
+    // Inheriting text need not have a selector or a registered contrast reader.
+    pub(super) fn foreground_high_contrast(&self, id: NodeId) -> bool {
+        self.node_theme_scope(id)
+            .and_then(|scope| self.theme_scopes.scopes.get(scope))
+            .is_some_and(ThemeScopeEntry::is_high_contrast)
+    }
+
+    pub(super) fn inherited_foreground_ink(&self, id: NodeId) -> Option<InkSlotId> {
+        let theme = &self.theme_scopes;
+        let slots = if theme.is_portal_root(id) || theme.typography.get(id).is_some_and(|t| t.reset)
+        {
+            let parent = theme
+                .lexical_parent(id, &self.links)
+                .and_then(|p| self.node_theme_scope(p));
+            theme.enclosing_theme_baseline(id, parent, &self.links)
+        } else {
+            theme.inherited(theme.rendered_parent(id, &self.links)?, &self.links)
+        };
+        theme
+            .metrics
+            .present(slots.metrics_id)
+            .contains(Flags::OVERRIDE_COLOR)
+            .then_some(slots.color_ink)
+    }
+
     /// Resolves the inherited foreground ink and its presentation fallback.
     pub fn node_foreground(&self, id: NodeId) -> Color {
         let fallback = self.styles.visual[id].text_color;

@@ -787,6 +787,7 @@ impl Owner {
         let mut scopes = SmallVec::<[(usize, &Record); 16]>::new();
         let mut flips = FxHashSet::default();
         let mut conflicts = FxHashSet::default();
+        let mut spatial_targets = FxHashSet::default();
         for (index, record) in self.records.iter().enumerate() {
             while scopes.last().is_some_and(|(_, parent)| parent.end <= index) {
                 scopes.pop();
@@ -807,15 +808,30 @@ impl Owner {
                 .motion
                 .get(&index)
                 .is_some_and(MotionTrack::conflicts_with_flip)
-                && let Some(&(node, _)) = scopes.iter().rev().find(|(_, parent)| parent.tag == NODE)
+                && let Some(&(index, target)) = scopes
+                    .iter()
+                    .rev()
+                    .find(|(_, parent)| matches!(parent.tag, NODE | MOTION_TARGET))
             {
-                conflicts.insert(node);
+                if target.tag == NODE {
+                    conflicts.insert(index);
+                } else {
+                    spatial_targets.insert(bundle.string(target.handle).ok_or(INVALID)?);
+                }
             }
             if record.end > index + 1 {
                 scopes.push((index, record));
             }
         }
-        flips.is_disjoint(&conflicts).then_some(()).ok_or(INVALID)
+        if flips.iter().any(|&node| {
+            conflicts.contains(&node)
+                || bundle
+                    .string(self.records[node].handle)
+                    .is_some_and(|h| spatial_targets.contains(h))
+        }) {
+            return Err(INVALID);
+        }
+        Ok(())
     }
 }
 
@@ -927,6 +943,7 @@ pub(super) struct MotionTrack {
     pub(super) iterations: f32,
     pub(super) flags: u16,
     pub(super) key: u64,
+    spatial: bool,
     pub(super) frames: u16,
     pub(super) record: usize,
     pub(super) duration_dag: u32,
@@ -938,9 +955,17 @@ pub(super) struct MotionTrack {
 }
 
 impl MotionTrack {
+    fn classify(&mut self, spatial_frames: &FxHashSet<u16>) {
+        use fret_loader::schema::AnimProp;
+        self.spatial = if self.transition() {
+            AnimProp::from_dot_hash(self.key).is_none_or(AnimProp::conflicts_with_flip)
+        } else {
+            !self.flip() && spatial_frames.contains(&self.frames)
+        };
+    }
+
     pub(super) fn conflicts_with_flip(&self) -> bool {
-        self.flags & (ROM_MOTION_ENTER | ROM_MOTION_EXIT | ROM_MOTION_KEEP | ROM_MOTION_INFINITE)
-            != 0
+        self.spatial
     }
 
     pub(super) fn flip(&self) -> bool {
@@ -1075,6 +1100,7 @@ pub(super) struct Templates {
     pub(super) globals: Vec<u16>,
     pub(super) skins: BTreeMap<u32, Skin>,
     pub(super) skin_luts: u32,
+    spatial_frames: FxHashSet<u16>,
     pub(super) keyframes: u32,
     pub(super) tracks: u32,
 }
@@ -1208,6 +1234,7 @@ impl Templates {
             globals: Vec::new(),
             skins: BTreeMap::new(),
             skin_luts: 0,
+            spatial_frames: FxHashSet::default(),
             keyframes: 0,
             tracks: 0,
         };
@@ -1558,9 +1585,7 @@ impl Templates {
             }
             reader.done()?;
         }
-        for owner in rom.owners.values() {
-            owner.verify_flip_sites(bundle)?;
-        }
+        rom.verify_motion_channels(bundle)?;
         rom.symbol_limit = rom.owners.values().fold(0, |limit, owner| {
             let symbols = std::iter::once(owner.name)
                 .chain(owner.bindings.iter().map(|binding| binding.name))
@@ -1610,6 +1635,34 @@ impl Templates {
         Ok(rom)
     }
 
+    fn verify_motion_channels(&mut self, bundle: &FretBundle) -> Result<(), LoadError> {
+        // Resolve channel ownership once after both pools have been linked.
+        use fret_loader::schema::AnimProp;
+        self.spatial_frames.clear();
+        for (&id, owner) in &self.owners {
+            if owner.frames.iter().any(|point| {
+                owner.children(point.record).any(|(_, record)| {
+                    record.tag == PROPERTY
+                        && owner.refs(record).any(|binding| {
+                            bundle
+                                .string(binding.name)
+                                .and_then(AnimProp::from_name)
+                                .is_none_or(|p| fret_loader::verify_flip_channel(p).is_err())
+                        })
+                })
+            }) {
+                self.spatial_frames.insert(id);
+            }
+        }
+        for owner in self.owners.values_mut() {
+            for track in owner.motion.values_mut() {
+                track.classify(&self.spatial_frames);
+            }
+            owner.verify_flip_sites(bundle)?;
+        }
+        Ok(())
+    }
+
     fn insert(&mut self, owner: Owner) -> Result<(), LoadError> {
         if self.owners.insert(owner.id, owner).is_some() {
             return Err(INVALID);
@@ -1644,7 +1697,7 @@ impl OverrideGuard {
     }
 }
 
-pub(super) fn overrides(bundle: &FretBundle) -> Result<Vec<Override>, LoadError> {
+pub(super) fn overrides(bundle: &FretBundle, rom: &Templates) -> Result<Vec<Override>, LoadError> {
     let mut reader = Reader::new(bundle.section(SectionKind::ModOverrides).ok_or(INVALID)?);
     let header = reader.record(16)?;
     let mut out = Vec::new();
@@ -1697,7 +1750,8 @@ pub(super) fn overrides(bundle: &FretBundle) -> Result<Vec<Override>, LoadError>
             r.count(24)?,
         )?;
         for track in tracks {
-            let (id, track) = track?;
+            let (id, mut track) = track?;
+            track.classify(&rom.spatial_frames);
             if id != owner_id {
                 return Err(INVALID);
             }
@@ -1740,6 +1794,7 @@ fn read_tracks<'a>(
                 iterations,
                 flags,
                 key: r.quad(16)?,
+                spatial: false,
                 frames: r.short(24)?,
                 record: r.count(28)?,
                 duration_dag: r.word(32)?,
@@ -1761,4 +1816,39 @@ fn read_tracks<'a>(
             }
             Ok((r.short(14)?, track))
         }))
+}
+
+#[cfg(all(test, feature = "source"))]
+mod channel_tests {
+    use super::*;
+
+    #[test]
+    fn linked_verifier_rejects_redirected_geometry_even_with_paint_lifecycle_flags() {
+        let bundle=FretBundle::compile_single_module(r#"@fret(1)
+            keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+            keyframes slide { from { x: 0px } to { x: 10px } }
+            export component Main() {
+                row {
+                    frame @flip(duration: 150ms) @animation(frames: fade, track: "fade", duration: 120ms, phase: .exit)
+                    frame @animation(frames: slide, track: "slide", duration: 120ms)
+                }
+            }"#).unwrap();
+        let mut rom = Templates::read(&bundle).unwrap();
+        let spatial = rom
+            .owners
+            .values()
+            .flat_map(|o| o.motion.values())
+            .find(|track| track.spatial)
+            .unwrap()
+            .frames;
+        let track = rom
+            .owners
+            .values_mut()
+            .flat_map(|o| o.motion.values_mut())
+            .find(|track| track.exiting())
+            .unwrap();
+        assert!(!track.spatial);
+        track.frames = spatial;
+        assert_eq!(rom.verify_motion_channels(&bundle), Err(INVALID));
+    }
 }

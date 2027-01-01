@@ -489,6 +489,18 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
     },
     // Perf group (120Hz HUD, multi-@theme & Mod quotas)
     LintRuleSpec {
+        name: "secret_value_exposed",
+        group: LintGroup::Security,
+        default_level: LintLevel::Warn,
+        summary: "secret editor content escapes through a public sink",
+    },
+    LintRuleSpec {
+        name: "unbounded_list_lookup",
+        group: LintGroup::Perf,
+        default_level: LintLevel::Warn,
+        summary: "list lookup may exceed the 256-item limit",
+    },
+    LintRuleSpec {
         name: "virtual_linear_lookup",
         group: LintGroup::Perf,
         default_level: LintLevel::Warn,

@@ -54,6 +54,15 @@ data_records! {
     }
 }
 impl Effects {
+    pub(crate) fn clear(&mut self) {
+        self.transitions.clear();
+        self.animations.clear();
+        self.exit_tracks.clear();
+        self.stagger = 0.;
+        self.exit = None;
+        self.layout = None;
+    }
+
     pub(crate) fn exit_animation(&mut self, name: Option<SmolStr>, animation: Arc<Animation>) {
         match name {
             Some(name) => {
@@ -99,6 +108,10 @@ impl Effects {
             restart: restart.map(|last_observed| RestartObservation { last_observed }),
             entering,
         });
+    }
+
+    pub(crate) fn retain_transitions(&mut self, keep: impl Fn(MotionProperty) -> bool) {
+        self.transitions.retain(|(property, _)| keep(*property));
     }
 
     pub(crate) fn finish(&mut self) {

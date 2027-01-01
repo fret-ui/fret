@@ -34,6 +34,8 @@ pub(super) struct PaintSlots {
     images: FxHashMap<PaintTemplateId, Versioned<BgImageRomTemplate>>,
     inks: FxHashMap<(Option<ThemeContextId>, PaintInkRef), Color>,
     projected_foregrounds: FxHashMap<InkSlotId, NodeId>,
+    // Only slots with a Mod color declaration need a second source of ink.
+    app_foregrounds: FxHashMap<InkSlotId, (crate::TextColorSpec, bool)>,
     base_revision: u64,
     theme_revisions: FxHashMap<ThemeContextId, u64>,
 }
@@ -84,6 +86,7 @@ impl UiTree {
     pub(super) fn release_projected_foreground(&mut self, node: NodeId, ink: InkSlotId) {
         if self.paint_slots.projected_foregrounds.get(&ink) == Some(&node) {
             self.paint_slots.projected_foregrounds.remove(&ink);
+            self.paint_slots.app_foregrounds.remove(&ink);
             self.invalidate_paint_content();
         }
     }
@@ -240,7 +243,51 @@ impl UiTree {
             .to_array()
     }
 
-    pub(super) fn resolve_foreground_ink(&self, id: NodeId, ink: InkSlotId) -> Option<Color> {
+    /// Preserves App color intent for descendants with a different contrast scope.
+    #[doc(hidden)]
+    pub fn set_app_foreground_baseline(
+        &mut self,
+        node: NodeId,
+        baseline: Option<(crate::TextColorSpec, bool)>,
+    ) {
+        if baseline.is_none() && self.paint_slots.app_foregrounds.is_empty() {
+            return;
+        }
+        let Some(ink) = self
+            .node_typography_ink(node)
+            .filter(|&ink| self.owns_projected_foreground(node, ink))
+        else {
+            return;
+        };
+        let old = if let Some(value) = baseline {
+            self.paint_slots.app_foregrounds.insert(ink, value)
+        } else {
+            self.paint_slots.app_foregrounds.remove(&ink)
+        };
+        if old != baseline {
+            self.invalidate_paint_content();
+            self.mark_dirty(node, DirtyFlags::PAINT);
+        }
+    }
+
+    pub(super) fn resolve_foreground_ink(&self, id: NodeId, mut ink: InkSlotId) -> Option<Color> {
+        // Resolve inheritance lazily so a live App update is never lost behind
+        // an unchanged Mod override. Normal foregrounds use the existing fast path.
+        if !self.paint_slots.app_foregrounds.is_empty() {
+            let mut remaining = self.links.len();
+            while let Some(&(app, mod_inherits)) = self.paint_slots.app_foregrounds.get(&ink) {
+                if self.foreground_high_contrast(id) {
+                    if let Some(color) = app.explicit_color() {
+                        return Some(color);
+                    }
+                } else if !mod_inherits {
+                    break;
+                }
+                let owner = *self.paint_slots.projected_foregrounds.get(&ink)?;
+                remaining = remaining.checked_sub(1)?;
+                ink = self.inherited_foreground_ink(owner)?;
+            }
+        }
         self.resolve_ink(ink, || {
             self.typography_token_scope(id, crate::runtime::LayoutNodeFlags::OVERRIDE_COLOR)
         })

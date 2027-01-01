@@ -87,6 +87,7 @@ struct PopLayoutAnchor {
 #[derive(Debug, Default)]
 pub(super) struct ExitSnapshots {
     queue: Option<ExitingSnapshotQueue<OccupantId>>,
+    parked: FxHashSet<NodeId>,
     tickets: SparseSecondaryMap<NodeId, ExitSnapshotId>,
     roots: SparseSecondaryMap<NodeId, Option<Rect>>,
     pop_anchors: SparseSecondaryMap<NodeId, PopLayoutAnchor>,
@@ -100,7 +101,8 @@ pub(super) struct ExitSnapshots {
 impl UiTree {
     #[cfg(debug_assertions)]
     pub(crate) fn exit_retired(&self, id: NodeId) -> bool {
-        !self.exit_snapshots.tickets.contains_key(id)
+        !self.exit_snapshots.parked.contains(&id)
+            && !self.exit_snapshots.tickets.contains_key(id)
             && !self.exit_snapshots.roots.contains_key(id)
             && !self.exit_snapshots.pop_anchors.contains_key(id)
             && !self.exit_snapshots.frozen_flips.contains_key(id)
@@ -224,10 +226,10 @@ impl UiTree {
             .then(|| self.visible_rect(owner.node, self.bounds(owner.node)?))?
     }
 
-    /// Reserves the mount's maximum number of simultaneous explicit exit snapshots.
+    /// Reserves the mount's maximum number of simultaneous explicit and declarative exit roots.
     /// Configure the limit once, before starting snapshots.
     pub fn reserve_exit_snapshots(&mut self, limit: usize) -> bool {
-        if self.exit_snapshots.queue.is_some() {
+        if self.exit_snapshots.queue.is_some() || !self.exit_snapshots.roots.is_empty() {
             return false;
         }
         if self.exit_snapshots.roots.try_reserve(limit).is_err()
@@ -240,8 +242,9 @@ impl UiTree {
     }
 
     /// Retains the last presentation of a branch while its exit tracks settle.
-    /// A failed reservation leaves the branch live. The owner reports remaining tracks
-    /// and the next frame boundary reclaims a settled snapshot.
+    /// Saturation settles the oldest root first. With a zero limit or reduced motion,
+    /// the branch retires immediately without issuing a ticket. Otherwise the owner
+    /// reports remaining tracks for reclamation at the next frame boundary.
     pub fn begin_exit_snapshot(
         &mut self,
         root: NodeId,
@@ -258,16 +261,106 @@ impl UiTree {
         {
             return None;
         }
+        self.exit_snapshots.queue.as_ref()?;
+        if self.exit_disabled() || self.reduced_motion() {
+            let _ = self.remove_subtree(root);
+            return None;
+        }
+        let id = self.admit_exit(occupant, active_tracks)?;
+        self.note(root, Caps::EXIT);
+        self.exit_snapshots.tickets.insert(root, id);
+        self.set_pseudo_state(root, PseudoState::EXITING | PseudoState::ENDING, true);
+        // NodeExiting can synchronously admit an associated floating presentation.
+        (occupant.is_live_in(self)
+            && self.exit_snapshots.tickets.get(root) == Some(&id)
+            && self.is_exit_snapshot_root(root)
+            && self.pseudo_state(root).contains(PseudoState::EXITING)
+            && self.exit_snapshots.queue.as_ref()?.contains(id))
+        .then_some(id)
+    }
+
+    /// True while a displaced reusable root awaits its owner's reap or reversal.
+    #[doc(hidden)]
+    pub fn exit_awaiting_reap(&self, root: NodeId) -> bool {
+        self.exit_snapshots.parked.contains(&root)
+    }
+
+    pub(crate) fn exit_admission_current(&self, id: NodeId) -> bool {
+        self.pseudo_state(id).contains(PseudoState::EXITING)
+            && (self.exit_snapshots.queue.is_none()
+                || self.exit_disabled()
+                || self.reduced_motion()
+                || self.is_exiting_snapshot(id))
+    }
+
+    pub(crate) fn exit_disabled(&self) -> bool {
+        self.exit_snapshots
+            .queue
+            .as_ref()
+            .is_some_and(ExitingSnapshotQueue::disabled)
+    }
+
+    fn admit_exit(&mut self, occupant: OccupantId, tracks: u32) -> Option<ExitSnapshotId> {
+        let mut displaced = None;
         let id = self
             .exit_snapshots
             .queue
             .as_mut()?
-            .push(occupant, active_tracks)
+            .push_with_retirement(occupant, tracks, |id, old| displaced = Some((id, old)))
             .ok()?;
-        self.note(root, Caps::EXIT);
-        self.exit_snapshots.tickets.insert(root, id);
-        self.set_pseudo_state(root, PseudoState::EXITING | PseudoState::ENDING, true);
-        Some(id)
+        if let Some((ticket, old)) = displaced {
+            self.retire_displaced_exit(ticket, old);
+        }
+        // Retirement may close attached layers and re-enter admission. An
+        // intervening eviction must never hand its revoked ID to the caller.
+        if !occupant.is_live_in(self) {
+            self.exit_snapshots
+                .queue
+                .as_mut()?
+                .retain(|ticket, _| ticket != id);
+            return None;
+        }
+        self.exit_snapshots
+            .queue
+            .as_ref()?
+            .contains(id)
+            .then_some(id)
+    }
+
+    fn retire_displaced_exit(&mut self, ticket: ExitSnapshotId, owner: OccupantId) {
+        if !owner.is_live_in(self) {
+            return;
+        }
+        let root = owner.node;
+        if let Some(&current) = self.exit_snapshots.tickets.get(root) {
+            if current == ticket {
+                self.exit_snapshots.tickets.remove(root);
+                let _ = self.remove_subtree(root);
+            }
+            return;
+        }
+        if !self.is_exit_snapshot_root(root) {
+            return;
+        }
+        // The mount owns reusable branches. Keep the completion epoch until its
+        // ordinary reap/reopen pass, but release all frozen presentation state now.
+        self.walk_exit_presentation(root, |tree, id| tree.fast_forward_exit_motion(id));
+        if self.is_exit_snapshot_root(root) {
+            self.thaw_exit_presentation(root);
+            self.exit_snapshots.parked.insert(root);
+            self.set_slot_hidden(root, true);
+        }
+    }
+
+    pub(crate) fn settle_budgeted_exits(&mut self) {
+        while let Some((ticket, owner)) = self
+            .exit_snapshots
+            .queue
+            .as_mut()
+            .and_then(ExitingSnapshotQueue::pop_oldest)
+        {
+            self.retire_displaced_exit(ticket, owner);
+        }
     }
 
     /// Reports the authoritative active track count for an explicit exit.
@@ -420,10 +513,14 @@ impl UiTree {
         if self.kind(root).is_none() {
             return false;
         }
+        let held = held && !self.exit_disabled() && !self.reduced_motion();
         let has_root_participant = participants.contains(&root);
         if has_root_participant {
             let mut running = held;
             running |= self.start_branch_exit(root);
+            if self.exit_awaiting_reap(root) || self.kind(root).is_none() {
+                return false;
+            }
             for &node in participants.iter().rev() {
                 if node != root {
                     running |= self.start_branch_exit(node);
@@ -432,7 +529,7 @@ impl UiTree {
             if running && !self.pseudo_state(root).contains(PseudoState::EXITING) {
                 self.set_pseudo_state(root, PseudoState::EXITING | PseudoState::ENDING, true);
             }
-            return running;
+            return running || self.retain_exit_delivery(root, participants);
         }
         let can_run = held
             || participants
@@ -445,14 +542,33 @@ impl UiTree {
         if !was_exiting {
             self.set_pseudo_state(root, PseudoState::EXITING | PseudoState::ENDING, true);
         }
+        if !self.exit_admission_current(root) {
+            return false;
+        }
         let mut running = held;
         for &node in participants.iter().rev() {
             running |= self.start_branch_exit(node);
         }
+        running |= self.retain_exit_delivery(root, participants);
         if !running && !was_exiting {
             self.set_pseudo_state(root, PseudoState::EXITING | PseudoState::ENDING, false);
         }
         running
+    }
+
+    // A synchronous exit has no visual lease. Keep only the hidden logical
+    // route while the shared frame budget delays terminal business actions.
+    fn retain_exit_delivery(&mut self, root: NodeId, participants: &[NodeId]) -> bool {
+        if !participants
+            .iter()
+            .any(|&id| self.has_pending_exit_markers(id))
+        {
+            return false;
+        }
+        self.thaw_exit_presentation(root);
+        self.exit_snapshots.parked.insert(root);
+        self.set_slot_hidden(root, true);
+        true
     }
 
     /// Post-layout compensation for `popLayout` exit snapshots: shifts pinned exit boxes
@@ -532,6 +648,14 @@ impl UiTree {
             .is_some_and(|parent| self.is_exiting_snapshot(parent))
         {
             return;
+        }
+        if self.exit_snapshots.queue.is_some() && !self.has_explicit_exit_snapshot(root) {
+            let Some(occupant) = self.occupant_id(root) else {
+                return;
+            };
+            if self.reduced_motion() || self.admit_exit(occupant, 1).is_none() {
+                return;
+            }
         }
         self.capture_exiting_shared_elements(root);
         let bounds = self.last_exit_bounds(root);
@@ -660,7 +784,10 @@ impl UiTree {
     }
 
     pub(crate) fn thaw_exit_presentation(&mut self, root: NodeId) {
-        self.retire_explicit_exit_ticket(root);
+        self.retire_exit_ticket(root);
+        if self.exit_snapshots.parked.remove(&root) {
+            self.set_slot_hidden(root, false);
+        }
         self.revoke_exiting_shared_elements(root);
         self.exit_snapshots.pop_anchors.remove(root);
         self.exit_snapshots.ancestor_flips.remove(root);
@@ -724,45 +851,37 @@ impl UiTree {
     }
 
     pub(super) fn forget_exit_presentation(&mut self, root: NodeId) {
+        self.exit_snapshots.parked.remove(&root);
         let removed = self.exit_snapshots.roots.remove(root).is_some();
         self.exit_snapshots.pop_anchors.remove(root);
         self.exit_snapshots.frozen_flips.remove(root);
         self.exit_snapshots.ancestor_flips.remove(root);
         self.forget_frozen_layer(root);
-        self.retire_explicit_exit_ticket(root);
+        self.retire_exit_ticket(root);
         if removed {
             self.invalidate_paint_order();
         }
     }
 
-    pub(crate) fn retire_explicit_exit_ticket(&mut self, root: NodeId) {
-        if let Some(id) = self.exit_snapshots.tickets.remove(root)
-            && let Some(queue) = &mut self.exit_snapshots.queue
-        {
-            queue.retain(|ticket, _| ticket != id);
+    pub(crate) fn retire_exit_ticket(&mut self, root: NodeId) {
+        self.exit_snapshots.tickets.remove(root);
+        if let Some(queue) = &mut self.exit_snapshots.queue {
+            queue.retain(|_, owner| owner.node != root);
         }
     }
 
     pub(super) fn reclaim_exit_snapshots(&mut self) {
-        let Some(mut queue) = self.exit_snapshots.queue.take() else {
-            return;
-        };
-        let mut reclaimed = false;
-        for (id, occupant) in queue.reclaim_finished_with_ids() {
-            let root = occupant.node;
-            if self.exit_snapshots.tickets.get(root) != Some(&id) {
-                continue;
-            }
-            self.exit_snapshots.tickets.remove(root);
-            if occupant.is_live_in(self) && self.pseudo_state(root).contains(PseudoState::EXITING) {
-                reclaimed |= self.remove_subtree(root);
+        // Never hold the queue borrow during subtree retirement. Closing attached
+        // layers can revoke other tickets or initiate fresh exits synchronously.
+        while let Some((id, owner)) = self
+            .exit_snapshots
+            .queue
+            .as_mut()
+            .and_then(|queue| queue.reclaim_finished_with_ids().next())
+        {
+            if self.exit_snapshots.tickets.get(owner.node) == Some(&id) {
+                self.retire_displaced_exit(id, owner);
             }
         }
-        // Removing a branch can also cancel tickets belonging to its attached layers.
-        if reclaimed {
-            queue
-                .retain(|id, occupant| self.exit_snapshots.tickets.get(occupant.node) == Some(&id));
-        }
-        self.exit_snapshots.queue = Some(queue);
     }
 }

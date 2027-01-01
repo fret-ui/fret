@@ -1522,8 +1522,19 @@ impl Link<'_> {
                             self.readers.add_units(DENSITY, target);
                         }
                     }
+                    // Post-cascade protection reads projected state even for constant overrides.
+                    self.pseudo(index, target, true);
+                    push(&mut self.readers.contrast_preference, target);
+                    if !entry.owner.motion.is_empty()
+                        || entry
+                            .owner
+                            .bindings
+                            .iter()
+                            .any(|b| b.key == PropKey::Builtin(BuiltinProp::TextEffect))
+                    {
+                        push(&mut self.readers.motion_preference, target);
+                    }
                     if entry.guards.values().any(|guard| guard.watches_state()) {
-                        self.pseudo(index, target, true);
                         self.direction(scope, target);
                     }
                     for &guard in entry.guards.keys() {

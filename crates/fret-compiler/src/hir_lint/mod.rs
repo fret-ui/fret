@@ -128,6 +128,7 @@ fn literal_arithmetic(b: &BodyHir, root: ExprId) -> bool {
 }
 type VisualOrder = BTreeMap<(String, String, Option<(u32, u32)>), (u32, u32)>;
 struct Walk<'a> {
+    flows: &'a security::ComponentFlows,
     order: &'a mut VisualOrder,
     host: Option<(u32, u32)>,
     inputs: &'a Inputs,
@@ -900,6 +901,7 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut<u32>) -> Lin
     let defaults = ResolvedLintConfig::default();
     let levels = spec.manifest.as_ref().map_or(&defaults, |m| &m.lints);
     usage::check(spec, i, &resolver, levels, &mut report);
+    let flows = security::component_flows(i, &mut resolver);
     for (&file, snapshot) in &i.snapshots {
         let Some(package) = i.scopes.get(&file).map(|scope| scope.package) else {
             continue;
@@ -950,6 +952,7 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut<u32>) -> Lin
                 _ => None,
             });
             Walk {
+                flows: &flows,
                 inks: Vec::new(),
                 contexts: Vec::new(),
                 order: &mut order,

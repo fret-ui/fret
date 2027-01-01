@@ -110,6 +110,7 @@ impl Store {
             {
                 let clock = player.playback_clock;
                 let now = output.tree.motion_time_in(clock);
+                player.runtime.mark_evicted(|id| output.exit_evicted(id));
                 player
                     .runtime
                     .advance(now, reduced, |event| output.apply(event, clock));
@@ -496,7 +497,17 @@ impl MountedBundle {
                 let program = Arc::new(Program::from_verified_edges(count, matrix, edges));
                 for (name, property) in program.writers().collect::<BTreeSet<_>>() {
                     if let Some(&target) = targets.get(name)
-                        && !channels.insert((target, property))
+                        && (!channels.insert((self.bundle.nodes[target].node, property))
+                            || motion::spatial_lane(property)
+                                && self.bundle.nodes[target].props.iter().any(|prop| {
+                                    prop.directive.is_some_and(|index| {
+                                        let owner = self.bundle.instances[prop.instance].owner;
+                                        self.bundle.rom.owners[&owner]
+                                            .motion
+                                            .get(&index)
+                                            .is_some_and(rom::MotionTrack::flip)
+                                    })
+                                }))
                     {
                         return Err(rom::INVALID.into());
                     }
@@ -945,6 +956,8 @@ impl Playback {
             } else {
                 player.playback_clock
             };
+            let mut next = next;
+            next.mark_evicted(|id| output.exit_evicted(id));
             let accepted =
                 player
                     .runtime
@@ -1122,6 +1135,15 @@ struct Output<'a> {
 }
 
 impl Output<'_> {
+    // Once core releases a presentation, its choreography must release the
+    // matching generation too, without affecting unrelated players.
+    fn exit_evicted(&self, generation: Generation) -> bool {
+        self.exits.contains(&generation)
+            && self
+                .live(generation)
+                .is_none_or(|node| !self.tree.is_exiting_snapshot(node))
+    }
+
     fn live(&self, generation: Generation) -> Option<NodeId> {
         self.nodes
             .get(&generation)
@@ -1195,6 +1217,59 @@ impl Output<'_> {
 mod tests {
     use super::*;
     use crate::runtime::{BundleMountOptions, FretBundle};
+
+    #[test]
+    fn linking_checks_spatial_writers_against_resolved_forwarded_flip_nodes()
+    -> Result<(), BundleError> {
+        for (leaf, outer) in [
+            ("frame &item", "Wrapper() @flip(duration: 100ms)"),
+            ("frame &item @flip(duration: 100ms)", "Wrapper()"),
+        ] {
+            let source = format!(
+                r#"@fret(1)
+extern readonly active: Bool
+component Leaf() {{
+    col {{ {leaf}; frame &other }}
+    choreography flow(active) {{ from true -> false {{ &other {{ transition .x duration: 120ms }} }} }}
+}}
+component Wrapper() {{ Leaf() }}
+export component Main() {{ {outer} }}"#
+            );
+            let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+            let paths = [store.path("active")];
+            assert!(store.set(paths[0], true.into()));
+            let mut mount = FretBundle::compile_single_module(&source)?.mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_extern_paths(&paths),
+            )?;
+            let frame = &mount.bundle.instances[mount.bundle.choreography[0].instance];
+            let other = mount
+                .node_index(frame.named_handle("other").ok_or(rom::INVALID)?)
+                .ok_or(rom::INVALID)?;
+            // Model a separately verified caller forwarding its FLIP to this resolved target.
+            let prop = mount
+                .bundle
+                .nodes
+                .iter()
+                .flat_map(|n| &n.props)
+                .find(|prop| {
+                    prop.directive.is_some_and(|index| {
+                        let owner = mount.bundle.instances[prop.instance].owner;
+                        mount.bundle.rom.owners[&owner]
+                            .motion
+                            .get(&index)
+                            .is_some_and(rom::MotionTrack::flip)
+                    })
+                })
+                .cloned()
+                .ok_or(rom::INVALID)?;
+            mount.bundle.nodes[other].props.push(prop);
+            assert!(mount.link_choreography(&mut tree, &store).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn streaming_reload_keeps_the_playback_and_configured_clocks() -> Result<(), BundleError> {

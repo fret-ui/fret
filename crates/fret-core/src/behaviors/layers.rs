@@ -1011,7 +1011,15 @@ impl UiTree {
         }
         entry.exit_editing = editing;
         if self.can_start_exit_motion(root) {
-            self.start_exit_for_seat(root, source, seat) || self.finish_layer_exit(root)
+            use super::motion::ExitStart;
+            let opening = self.retained_opening_id(root);
+            match self.start_exit_with(root, source, seat, false) {
+                ExitStart::NotStarted => false,
+                ExitStart::Running => true,
+                ExitStart::SettledSynchronously => {
+                    self.retained_opening_id(root) != opening || self.finish_layer_exit(root)
+                }
+            }
         } else {
             self.with_cue_origin((source, seat), |tree| tree.retire_layer_branch(root, false));
             self.reconcile_active_pointer_hover();
@@ -2321,14 +2329,27 @@ impl UiTree {
         editing: LayerClose,
         recoveries: &mut LayerRecoveries,
     ) {
-        let presentations = self.layer_exit_presentations(closing, branch, retain_branch);
-        for &(root, presentation) in &presentations {
+        let presentations: SmallVec<[_; 4]> = self
+            .layer_exit_presentations(closing, branch, retain_branch)
+            .into_iter()
+            .map(|(root, policy)| (root, policy, self.retained_opening_id(root)))
+            .collect();
+        for &(root, presentation, opening) in &presentations {
+            if !self.layers.contains(root) || self.retained_opening_id(root) != opening {
+                continue;
+            }
             if presentation == ExitPresentation::Start {
                 if let Some(entry) = self.layers.open_layer_mut(root) {
                     entry.exit_editing = editing;
                 }
                 self.settle_layer_exit_edits(root);
+                if self.retained_opening_id(root) != opening {
+                    continue;
+                }
                 self.enter_layer_exit_state(root);
+                if self.retained_opening_id(root) != opening {
+                    continue;
+                }
             }
             if presentation == ExitPresentation::Inherit {
                 self.revoke_layer_dismissal(root, crate::tree::next_identity());
@@ -2343,7 +2364,10 @@ impl UiTree {
             retain_root: retain_branch,
         };
         let (source, seat) = self.cue_origin();
-        for (root, presentation) in presentations {
+        for (root, presentation, opening) in presentations {
+            if !self.layers.contains(root) || self.retained_opening_id(root) != opening {
+                continue;
+            }
             if matches!(
                 presentation,
                 ExitPresentation::Keep | ExitPresentation::Inherit

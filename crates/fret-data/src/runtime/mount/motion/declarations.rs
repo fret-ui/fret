@@ -5,6 +5,7 @@ use fret_core::NodeId;
 #[derive(Debug)]
 pub(super) struct Declaration {
     pub(super) conflicts_with_flip: bool,
+    site: ([u8; 16], u16, usize),
     name: &'static str,
     entries: Arc<[BlueprintEntry]>,
 }
@@ -25,6 +26,22 @@ impl Projection {
             "animation"
         };
         let (bundle, _) = input.image();
+        // Only source-free DAGs are exposed. Reuse their immutable projection
+        // before constructing string values for the transition property.
+        let site = (bundle.header().content_blake3_128, owner.id, index);
+        if let Some(cached) = node
+            .motion
+            .as_ref()
+            .and_then(|old| old.declarations.iter().find(|decl| decl.site == site))
+        {
+            self.declarations.push(Declaration {
+                site,
+                name,
+                entries: Arc::clone(&cached.entries),
+                conflicts_with_flip: cached.conflicts_with_flip,
+            });
+            return;
+        }
         let entries: SmallVec<[_; 8]> = owner
             .directive_bindings(index)
             .filter(|binding| {
@@ -63,6 +80,7 @@ impl Projection {
                     |item| Arc::clone(&item.entries),
                 );
         self.declarations.push(Declaration {
+            site,
             name,
             entries,
             conflicts_with_flip: track.conflicts_with_flip(),

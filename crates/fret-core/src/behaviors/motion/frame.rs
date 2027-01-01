@@ -128,6 +128,7 @@ impl UiTree {
                 self.invalidate_visible_text_effects(false);
                 let _ = self.tick_scroll_motion(0.0);
                 let _ = self.tick_retained_motion([0.0; 2]);
+                if reduced { self.settle_budgeted_exits(); }
                 let _ = self.tick_text_effects(0.0);
                 let mut backdrop_targets = smallvec::SmallVec::<[NodeId; 4]>::new();
                 for layer in self.layers().paint_order() {
@@ -154,7 +155,8 @@ impl UiTree {
     }
 
     fn has_motion_work(&self, timeline_is_active: impl Fn(&Timeline, ClockDomain) -> bool) -> bool {
-        self.scroll_motion.running()
+        !self.motion.pending_exits.is_empty()
+            || self.scroll_motion.running()
             || self.has_edge_scroll_work()
             || self.has_gamepad_work()
             || self.keymap_needs_frame()
@@ -495,6 +497,85 @@ impl UiTree {
         self.motion.nodes = nodes;
     }
 
+    pub(super) fn tick_node_transitions(
+        &mut self,
+        id: NodeId,
+        node: &mut NodeMotion,
+        dt: f32,
+        reduced: bool,
+    ) -> bool {
+        let mut busy = false;
+        let mut remove_shadow = [false; 2];
+        let occupant = self.occupant_id(id);
+        for transition in &mut node.transitions {
+            if node.exit_phase.is_none() && occupant != Some(transition.occupant) {
+                transition.running = None;
+                transition.retained_for_reopen = false;
+                transition.remove_shadow_on_end = false;
+                continue;
+            }
+            if let Some(value) = transition.tick(dt, reduced) {
+                let property = transition.property;
+                busy |= if !matches!(property, MotionProperty::MaterialParam(_))
+                    && let Some(player) = node.player.as_mut()
+                {
+                    player.apply_underlying(self, id, property, value)
+                } else {
+                    self.apply_transition_sample(id, property, value, node.player.as_deref_mut())
+                };
+                if transition.running.is_none() {
+                    if std::mem::take(&mut transition.remove_shadow_on_end)
+                        && let Some(shadow) = transition.property.shadow()
+                    {
+                        remove_shadow[usize::from(shadow.inset)] = true;
+                    }
+                    if node.exit_phase.is_some()
+                        && let Some(epoch) = self.transition_epoch(id)
+                    {
+                        self.trigger_transition_completion(
+                            id,
+                            &EventKind::TransitionEnd,
+                            ChangeSource::Programmatic,
+                            self.event_seat(),
+                            epoch,
+                        );
+                    } else {
+                        let _ =
+                            self.trigger(id, &EventKind::TransitionEnd, ChangeSource::Programmatic);
+                    }
+                }
+            }
+            if transition.running.is_none() && node.exit_phase.is_none() {
+                transition.retained_for_reopen = false;
+            }
+        }
+        node.transitions
+            .retain(|track| !track.temporary || track.running.is_some());
+        for inset in [false, true] {
+            if !remove_shadow[usize::from(inset)]
+                || node.transitions.iter().any(|track| {
+                    track.running.is_some()
+                        && track
+                            .property
+                            .shadow()
+                            .is_some_and(|shadow| shadow.inset == inset)
+                })
+            {
+                continue;
+            }
+            if let Some(player) = node
+                .player
+                .as_mut()
+                .filter(|player| player.owns_shadow(inset))
+            {
+                player.base_shadow_absent[usize::from(inset)] = true;
+            } else {
+                busy |= self.remove_shadow_entry(id, inset);
+            }
+        }
+        busy
+    }
+
     fn tick_retained_motion(&mut self, deltas: [f32; 2]) -> bool {
         let reduced = self.reduced_motion();
         let mut busy = self.tick_layout_transitions(deltas);
@@ -508,6 +589,8 @@ impl UiTree {
         let mut finished_layers = SmallVec::<[_; 2]>::new();
         let mut invisible_exits = std::mem::take(&mut self.motion.invisible_exits);
         let mut budget = self.frame_marker_budget();
+        self.drain_exit_markers(&mut budget);
+        busy |= !self.motion.pending_exits.is_empty();
         let mut tick_node = |id| {
             let Some(node) = nodes.get_mut(&id) else {
                 return false;
@@ -519,82 +602,8 @@ impl UiTree {
             let waiting_for_styles = node.exit_phase == Some(ExitPhase::AwaitingStyles)
                 && !reduced
                 && !node.transitions_suspended;
-            let mut remove_shadow = [false; 2];
             let occupant = self.occupant_id(id);
-            for transition in &mut node.transitions {
-                if node.exit_phase.is_none() && occupant != Some(transition.occupant) {
-                    transition.running = None;
-                    transition.retained_for_reopen = false;
-                    transition.remove_shadow_on_end = false;
-                    continue;
-                }
-                if let Some(value) = transition.tick(dt, reduced) {
-                    let property = transition.property;
-                    busy |= if !matches!(property, MotionProperty::MaterialParam(_))
-                        && let Some(player) = node.player.as_mut()
-                    {
-                        player.apply_underlying(self, id, property, value)
-                    } else {
-                        self.apply_transition_sample(
-                            id,
-                            property,
-                            value,
-                            node.player.as_deref_mut(),
-                        )
-                    };
-                    if transition.running.is_none() {
-                        if std::mem::take(&mut transition.remove_shadow_on_end)
-                            && let Some(shadow) = transition.property.shadow()
-                        {
-                            remove_shadow[usize::from(shadow.inset)] = true;
-                        }
-                        if node.exit_phase.is_some()
-                            && let Some(epoch) = self.transition_epoch(id)
-                        {
-                            self.trigger_transition_completion(
-                                id,
-                                &EventKind::TransitionEnd,
-                                ChangeSource::Programmatic,
-                                self.event_seat(),
-                                epoch,
-                            );
-                        } else {
-                            let _ = self.trigger(
-                                id,
-                                &EventKind::TransitionEnd,
-                                ChangeSource::Programmatic,
-                            );
-                        }
-                    }
-                }
-                if transition.running.is_none() && node.exit_phase.is_none() {
-                    transition.retained_for_reopen = false;
-                }
-            }
-            node.transitions
-                .retain(|track| !track.temporary || track.running.is_some());
-            for inset in [false, true] {
-                if !remove_shadow[usize::from(inset)]
-                    || node.transitions.iter().any(|track| {
-                        track.running.is_some()
-                            && track
-                                .property
-                                .shadow()
-                                .is_some_and(|shadow| shadow.inset == inset)
-                    })
-                {
-                    continue;
-                }
-                if let Some(player) = node
-                    .player
-                    .as_mut()
-                    .filter(|player| player.owns_shadow(inset))
-                {
-                    player.base_shadow_absent[usize::from(inset)] = true;
-                } else {
-                    busy |= self.remove_shadow_entry(id, inset);
-                }
-            }
+            busy |= self.tick_node_transitions(id, node, dt, reduced);
             let (mut changed, timelines_running) =
                 node.player.as_mut().map_or((false, false), |player| {
                     player.tick(self, id, dt, &mut budget)

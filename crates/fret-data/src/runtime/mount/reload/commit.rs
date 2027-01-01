@@ -75,8 +75,8 @@ impl super::super::Retained {
         reset: bool,
         reopened_motion: Option<Box<super::super::motion::Projection>>,
     ) {
-        self.exiting =
-            previous.as_ref().is_some_and(|old| old.exiting) && tree.is_exiting_snapshot(self.node);
+        self.exiting = previous.as_ref().is_some_and(|old| old.exiting)
+            && (tree.is_exiting_snapshot(self.node) || tree.exit_awaiting_reap(self.node));
         self.visible = previous.as_ref().is_some_and(|old| old.visible) || reopening.is_some();
         previous
             .as_deref()
@@ -202,7 +202,7 @@ impl RowExit {
             && (self
                 .participants
                 .iter()
-                .any(|&node| tree.animation_running(node))
+                .any(|&node| tree.animation_running(node) || tree.has_pending_exit_markers(node))
                 || self.nodes.iter().any(|node| {
                     store
                         .bundle_choreography

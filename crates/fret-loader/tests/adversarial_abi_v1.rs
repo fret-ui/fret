@@ -552,50 +552,67 @@ fn verify_mod_override(ops: &[[u8; 8]], result: u16) -> Result<(), LoadError> {
 }
 
 #[test]
-fn mod_environment_loads_are_limited_to_accessibility_preferences_without_hdr_grant() {
-    let verify = |binding, slot| {
-        let op = enc_op(
-            OP_LOAD_TOKEN,
-            false,
-            false,
-            false,
-            TY_BOOL_ID,
-            binding,
-            slot,
-            0,
-        );
-        verify_single_flat_expr_dag(
-            &op,
-            DagVerification::new(
-                BundleRole::Mod,
-                DagOwnerKind::ModOverride,
+fn mod_environment_loads_follow_the_complete_schema_and_grant_matrix() {
+    let env: Vec<_> = AuthoringSchema::QUERY_FIELDS
+        .iter()
+        .filter(|f| f.root() == QueryRoot::Env)
+        .collect();
+    assert_eq!(env.len(), ENV_SLOT_MOD_POLICIES.len());
+    for hdr in [false, true] {
+        for (index, field) in env.iter().enumerate() {
+            let slot = field.slot();
+            assert_eq!(usize::from(slot), index);
+            let ty = field.type_id();
+            let allowed = matches!(slot, 2 | 3 | 6) || hdr && slot < 2;
+            assert_eq!(mod_allows_token_load(1, slot, hdr), allowed);
+            for owner in [DagOwnerKind::ModOverride, DagOwnerKind::ModSkin] {
+                let op = enc_op(OP_LOAD_TOKEN, false, false, false, ty, 1, slot, 0);
+                let result = verify_single_flat_expr_dag(
+                    &op,
+                    DagVerification::new(BundleRole::Mod, owner, hdr, ty),
+                    &FixtureTypes,
+                    |_, _, _| Some(ty),
+                    |_, _, _, _| None,
+                )
+                .map(|_| ());
+                assert_eq!(
+                    result,
+                    if allowed {
+                        Ok(())
+                    } else {
+                        Err(LoadError::ModPolicyOrBoundsViolation)
+                    },
+                    "{slot} {hdr}"
+                );
+            }
+        }
+        for (schema, slot) in [(0, 0), (1, 9), (1, u16::MAX)] {
+            let op = enc_op(
+                OP_LOAD_TOKEN,
+                false,
+                false,
                 false,
                 TY_BOOL_ID,
-            ),
-            &FixtureTypes,
-            fixture_source_ty,
-            |_, _, _, _| None,
-        )
-        .map(|_| ())
-    };
-    for slot in [2, 3] {
-        assert_eq!(verify(1, slot), Ok(()));
-    }
-    for (binding, slot) in [
-        (0, 0),
-        (1, 0),
-        (1, 1),
-        (1, 4),
-        (1, 5),
-        (1, 6),
-        (1, 7),
-        (1, 8),
-        (1, 9),
-    ] {
-        assert_eq!(
-            verify(binding, slot),
-            Err(LoadError::ModPolicyOrBoundsViolation)
-        );
+                schema,
+                slot,
+                0,
+            );
+            assert_eq!(
+                verify_single_flat_expr_dag(
+                    &op,
+                    DagVerification::new(
+                        BundleRole::Mod,
+                        DagOwnerKind::ModOverride,
+                        hdr,
+                        TY_BOOL_ID
+                    ),
+                    &FixtureTypes,
+                    fixture_source_ty,
+                    |_, _, _, _| None
+                ),
+                Err(LoadError::ModPolicyOrBoundsViolation)
+            );
+        }
     }
 }
 
