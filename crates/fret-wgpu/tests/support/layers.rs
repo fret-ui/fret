@@ -1114,10 +1114,7 @@ fn rejected_ring_prepasses_preserve_ready_layers() {
         let error = owner
             .prepare_layers_ring(
                 &mut state,
-                FrameRingUpload {
-                    encoder: &mut encoder,
-                    ring: &mut ring,
-                },
+                FrameRingUpload::new(&mut encoder, &mut ring),
                 config,
             )
             .unwrap_err();
@@ -1172,10 +1169,7 @@ fn interrupted_slot_replay_rolls_back_staged_backdrop_filters() {
         renderer
             .prepare_layers_ring(
                 &mut state,
-                FrameRingUpload {
-                    encoder: &mut encoder,
-                    ring: &mut ring,
-                },
+                FrameRingUpload::new(&mut encoder, &mut ring),
                 LayerPrepassConfig::new([SIDE; 2], source)
                     .with_slots(&mut |_, _| panic!("slot replay interrupted")),
             )
@@ -1201,10 +1195,7 @@ fn interrupted_slot_replay_rolls_back_staged_backdrop_filters() {
     let prepass = renderer
         .prepare_layers_with_ring(
             &mut state,
-            FrameRingUpload {
-                encoder: &mut encoder,
-                ring: &mut ring,
-            },
+            FrameRingUpload::new(&mut encoder, &mut ring),
             [SIDE; 2],
             source,
         )

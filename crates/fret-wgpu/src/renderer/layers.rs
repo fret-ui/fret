@@ -1182,7 +1182,8 @@ impl WgpuUiRenderer {
         upload: FrameRingUpload<'_>,
         config: LayerPrepassConfig<'_>,
     ) -> Result<LayerPrepass<'state>, RenderError> {
-        upload.ring.check_device(&self.device)?;
+        let (encoder, ring) = upload.into_parts();
+        ring.check_device(&self.device)?;
         self.validate_layer_prepass(state, &config)?;
         let prepass = LayerPrepass {
             state,
@@ -1191,7 +1192,7 @@ impl WgpuUiRenderer {
             staged_filters: true,
         };
         // Dropping the token rolls back pending filter uploads on recording errors too.
-        self.prepare_layers_inner(prepass.state, upload.encoder, config, Some(upload.ring))?;
+        self.prepare_layers_inner(prepass.state, encoder, config, Some(ring))?;
         Ok(prepass)
     }
 

@@ -637,7 +637,9 @@ fn custom_material_hardware_scissor_tracks_sub_viewport_origin_and_clamps() {
         let mut ui = fret_wgpu::UiRenderPass::new(pass, [SIDE; 2]).with_viewport(viewport);
         let mut slot_clip = None;
         renderer
-            .render_screen_with_slots(&state, &mut ui, |slot, _| slot_clip = Some(slot.scissor_px))
+            .render_screen_with_slots(&state, &mut ui, |slot, _| {
+                slot_clip = Some(slot.scissor_px())
+            })
             .unwrap();
         assert_eq!(slot_clip, Some([40, 60, 24, 20]));
     });

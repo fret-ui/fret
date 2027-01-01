@@ -100,11 +100,7 @@ fn staging_coalesces_dirty_words_across_one_and_a_half_kibibytes() {
             &list,
             TARGET,
             SURFACE,
-            InstanceUpload {
-                queue: &gpu.queue,
-                encoder: &mut encoder,
-                belt: &mut belt,
-            },
+            InstanceUpload::new(&gpu.queue, &mut encoder, &mut belt),
             fret_wgpu::PrepareConfig::new(),
         )
         .unwrap();
@@ -431,10 +427,7 @@ fn ring_combines_scroll_offsets_and_exact_extent_inside_a_prepare_span() {
             &list,
             TARGET,
             SURFACE,
-            FrameRingUpload {
-                encoder: &mut encoder,
-                ring: &mut ring,
-            },
+            FrameRingUpload::new(&mut encoder, &mut ring),
             PrepareConfig::default()
                 .with_scroll_offsets(&[(0, [0.0, -16.0])])
                 .with_attachment_extent(extent)
@@ -515,11 +508,7 @@ fn dropped_scroll_staging_upload_is_retried_before_drawing() {
                     list,
                     TARGET,
                     SURFACE,
-                    InstanceUpload {
-                        queue: &gpu.queue,
-                        encoder: &mut encoder,
-                        belt: &mut belt,
-                    },
+                    InstanceUpload::new(&gpu.queue, &mut encoder, &mut belt),
                     fret_wgpu::PrepareConfig::new().with_scroll_offsets(offsets),
                 )
                 .unwrap();

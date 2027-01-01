@@ -133,7 +133,7 @@ impl Gpu {
                 &self.ui,
                 &mut UiRenderPass::new(&mut pass, size),
                 |slot, pass| {
-                    if slot.id == STAGE_SLOT {
+                    if slot.id() == STAGE_SLOT {
                         self.stage.record(pass, viewport);
                     }
                 },

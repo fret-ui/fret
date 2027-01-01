@@ -250,38 +250,38 @@ impl RenderSlots {
         mut recorded: impl FnMut(SurfaceId) + 'a,
     ) -> impl for<'pass> FnMut(RenderSlotCall, &mut wgpu::RenderPass<'pass>) + 'a {
         move |slot, pass| {
-            if let Some((surface, id)) = placement(slot.id)
+            if let Some((surface, id)) = placement(slot.id())
                 && let Some(binding) = self.bindings.get_mut(&id)
             {
                 match binding {
                     SlotBinding::SamePass {
                         callback,
                         backdrop_replay,
-                    } if !slot.backdrop_prefix || *backdrop_replay => callback(
+                    } if !slot.backdrop_prefix() || *backdrop_replay => callback(
                         RenderSlotContext {
                             surface,
                             id,
-                            bounds: slot.bounds,
-                            scissor_px: slot.scissor_px,
+                            bounds: slot.bounds(),
+                            scissor_px: slot.scissor_px(),
                             hdr_white_scale,
-                            target: slot.target,
-                            backdrop_prefix: slot.backdrop_prefix,
+                            target: slot.target(),
+                            backdrop_prefix: slot.backdrop_prefix(),
                             device,
                             queue,
                         },
                         pass,
                     ),
-                    SlotBinding::CompositorPlane if !slot.backdrop_prefix => {
+                    SlotBinding::CompositorPlane if !slot.backdrop_prefix() => {
                         placements.push(CompositorLayerPlacement {
                             surface,
                             id,
-                            bounds: slot.bounds,
-                            visible_bounds_px: slot.scissor_px,
+                            bounds: slot.bounds(),
+                            visible_bounds_px: slot.scissor_px(),
                         });
                     }
                     SlotBinding::SamePass { .. } | SlotBinding::CompositorPlane => {}
                 }
-                if !slot.backdrop_prefix {
+                if !slot.backdrop_prefix() {
                     recorded(surface);
                 }
             }

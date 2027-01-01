@@ -174,7 +174,7 @@ fn gpu_custom_material_and_interleaved_caller_pass() {
     let mut slots = Vec::new();
     let capture = renderer
         .capture_with_slots(&ui, SIZE, |slot, pass| {
-            slots.push((slot.id, slot.scissor_px));
+            slots.push((slot.id(), slot.scissor_px()));
             pass.set_pipeline(&host_pipeline);
             pass.draw(0..3, 0..1);
             // Recording must restore the viewport and scissor before drawing the next UI batch.

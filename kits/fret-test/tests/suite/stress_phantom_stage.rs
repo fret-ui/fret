@@ -673,11 +673,7 @@ fn phantom_stage_headless_pixels_show_the_slot_and_copy_boundary() {
                 &stage.draws,
                 TARGET,
                 SURFACE,
-                InstanceUpload {
-                    queue: &queue,
-                    encoder: &mut upload,
-                    belt: &mut belt,
-                },
+                InstanceUpload::new(&queue, &mut upload, &mut belt),
                 fret_wgpu::PrepareConfig::new().with_fonts(&stage.text),
             )
             .unwrap();
@@ -748,13 +744,7 @@ fn phantom_stage_headless_pixels_show_the_slot_and_copy_boundary() {
                         calls += 1;
                         assert_eq!(
                             call,
-                            RenderSlotCall {
-                                id: SLOT_ID,
-                                bounds: SLOT,
-                                scissor_px: [32, 32, 64, 64],
-                                target: TARGET,
-                                backdrop_prefix: false,
-                            }
+                            RenderSlotCall::new(SLOT_ID, SLOT, [32, 32, 64, 64], TARGET, false)
                         );
                         draw_prism(pass, false);
                     },

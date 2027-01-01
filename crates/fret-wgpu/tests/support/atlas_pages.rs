@@ -847,10 +847,7 @@ fn dropping_a_ring_candidate_leaves_its_page_evictable_by_another_pass() {
             TARGET,
             super::SURFACE,
             &font_resolver(|_| None),
-            FrameRingUpload {
-                encoder: &mut encoder,
-                ring: &mut ring,
-            },
+            FrameRingUpload::new(&mut encoder, &mut ring),
         )
         .unwrap();
     assert_eq!(token.stats().glyph_instances, 1);

@@ -156,10 +156,7 @@ fn backdrop_replays_only_the_slot_prefix_and_preserves_scissor_and_scene_source(
             target,
             SURFACE,
             &font_resolver(|_| None),
-            FrameRingUpload {
-                encoder: &mut upload,
-                ring: &mut ring,
-            },
+            FrameRingUpload::new(&mut upload, &mut ring),
         )
         .unwrap();
     ring.finish(&mut upload).unwrap();
@@ -168,7 +165,7 @@ fn backdrop_replays_only_the_slot_prefix_and_preserves_scissor_and_scene_source(
     let mut captured = Vec::new();
     let mut draw_slot = |slot: RenderSlotCall, pass: &mut wgpu::RenderPass<'_>| {
         captured.push(slot);
-        pass.set_pipeline(if slot.backdrop_prefix {
+        pass.set_pipeline(if slot.backdrop_prefix() {
             &prefix
         } else {
             &screen
@@ -185,10 +182,7 @@ fn backdrop_replays_only_the_slot_prefix_and_preserves_scissor_and_scene_source(
         let prepass = renderer
             .prepare_layers_ring(
                 &mut state,
-                FrameRingUpload {
-                    encoder: &mut encoder,
-                    ring: &mut ring,
-                },
+                FrameRingUpload::new(&mut encoder, &mut ring),
                 fret_wgpu::LayerPrepassConfig::new([SIDE; 2], source)
                     .with_viewport_and_scissor(viewport, scissor)
                     .with_slots(&mut draw_slot),
@@ -250,7 +244,7 @@ fn backdrop_replays_only_the_slot_prefix_and_preserves_scissor_and_scene_source(
     assert_eq!(
         captured
             .iter()
-            .map(|slot| (slot.id, slot.backdrop_prefix))
+            .map(|slot| (slot.id(), slot.backdrop_prefix()))
             .collect::<Vec<_>>(),
         [
             (1, true),
@@ -264,15 +258,15 @@ fn backdrop_replays_only_the_slot_prefix_and_preserves_scissor_and_scene_source(
     );
     for call in &captured {
         assert_eq!(
-            call.target,
-            if call.backdrop_prefix {
+            call.target(),
+            if call.backdrop_prefix() {
                 target.backdrop_prefix()
             } else {
                 target
             }
         );
-        if call.id == 1 {
-            assert_eq!(call.scissor_px, [24, 12, 56, 104]);
+        if call.id() == 1 {
+            assert_eq!(call.scissor_px(), [24, 12, 56, 104]);
         }
     }
 }
@@ -339,8 +333,8 @@ fn backdrop_preserves_live_slot_color_on_single_and_multi_sample_targets() {
                     &state,
                     &mut UiRenderPass::new(pass, [SIDE; 2]),
                     |call, pass| {
-                        assert_eq!(call.id, 7);
-                        assert!(!call.backdrop_prefix);
+                        assert_eq!(call.id(), 7);
+                        assert!(!call.backdrop_prefix());
                         pass.set_pipeline(&slot);
                         pass.draw(0..3, 0..1);
                     },
@@ -522,8 +516,8 @@ fn render_slots_interleave_scene_draws_and_restore_ui_and_caller_state() {
             {
                 let mut ui = UiRenderPass::new(pass, [SIDE; 2]).with_scissor([16, 10, 100, 102]);
                 let draw_slot = |slot: RenderSlotCall, pass: &mut wgpu::RenderPass<'_>| {
-                    calls.push((slot.id, slot.bounds, slot.scissor_px));
-                    let binding = match slot.id {
+                    calls.push((slot.id(), slot.bounds(), slot.scissor_px()));
+                    let binding = match slot.id() {
                         7 => &slot_one,
                         21 => &slot_two,
                         unexpected => panic!("unexpected slot {unexpected}"),
@@ -731,9 +725,9 @@ fn world_space_primitives_rotated_into_yz_plane_survive_camera_projection() {
             .unwrap();
     });
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].id, 9);
-    assert_eq!(calls[0].bounds, bounds);
-    assert_eq!(calls[0].scissor_px, [54, 10, 20, 20]);
+    assert_eq!(calls[0].id(), 9);
+    assert_eq!(calls[0].bounds(), bounds);
+    assert_eq!(calls[0].scissor_px(), [54, 10, 20, 20]);
     let submission = queue.submit([encoder.finish()]);
     if adapter.get_info().backend != wgpu::Backend::Noop {
         let pixels = read_pixels(&device, submission, &readback);

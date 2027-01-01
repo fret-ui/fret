@@ -114,10 +114,7 @@ fn shared_ring_confirmation_survives_peer_reuse_and_allows_tile_recycling() {
                         &full,
                         TARGET,
                         SCREEN,
-                        FrameRingUpload {
-                            encoder: &mut encoder,
-                            ring: &mut ring,
-                        },
+                        FrameRingUpload::new(&mut encoder, &mut ring),
                         PrepareConfig::new().with_fonts(&fonts),
                     )
                     .unwrap(),
@@ -129,10 +126,7 @@ fn shared_ring_confirmation_survives_peer_reuse_and_allows_tile_recycling() {
                 &hot,
                 TARGET,
                 SCREEN,
-                FrameRingUpload {
-                    encoder: &mut encoder,
-                    ring: &mut ring,
-                },
+                FrameRingUpload::new(&mut encoder, &mut ring),
                 PrepareConfig::new().with_fonts(&fonts),
             )
             .unwrap();
@@ -173,10 +167,7 @@ fn earlier_confirmation_preserves_later_unsubmitted_regions() {
             &list(1, 'A'),
             TARGET,
             SCREEN,
-            FrameRingUpload {
-                encoder: &mut encoder,
-                ring: &mut ring,
-            },
+            FrameRingUpload::new(&mut encoder, &mut ring),
             PrepareConfig::new().with_fonts(&fonts),
         )
         .unwrap();
@@ -191,10 +182,7 @@ fn earlier_confirmation_preserves_later_unsubmitted_regions() {
             &next,
             TARGET,
             SCREEN,
-            FrameRingUpload {
-                encoder: &mut peer_encoder,
-                ring: &mut peer_ring,
-            },
+            FrameRingUpload::new(&mut peer_encoder, &mut peer_ring),
             PrepareConfig::new().with_fonts(&fonts),
         )
         .unwrap();

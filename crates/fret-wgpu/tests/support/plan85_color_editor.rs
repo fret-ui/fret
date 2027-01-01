@@ -319,11 +319,7 @@ fn plan85_procedural_underlines_match_cpu_at_fractional_dpi_and_reject_scroll_fa
                 height: 64.0,
                 scale_factor: 1.0,
             },
-            fret_wgpu::renderer::InstanceUpload {
-                queue: &queue,
-                encoder: &mut encoder,
-                belt: &mut belt,
-            },
+            fret_wgpu::renderer::InstanceUpload::new(&queue, &mut encoder, &mut belt),
             fret_wgpu::PrepareConfig::new().with_scroll_offsets(&[(0, [0.0, 0.0])]),
         )
         .unwrap_err();

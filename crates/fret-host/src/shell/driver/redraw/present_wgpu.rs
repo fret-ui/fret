@@ -209,10 +209,7 @@ impl WindowEncoder<'_> {
                     list,
                     PassTargetKey::new(texture.format()),
                     screen,
-                    FrameRingUpload {
-                        encoder: &mut frame_encoder,
-                        ring: staging,
-                    },
+                    FrameRingUpload::new(&mut frame_encoder, staging),
                     config,
                 )?
             };
@@ -232,10 +229,7 @@ impl WindowEncoder<'_> {
                         WindowGpu::record_staged(
                             renderer,
                             state,
-                            FrameRingUpload {
-                                encoder: &mut frame_encoder,
-                                ring: staging,
-                            },
+                            FrameRingUpload::new(&mut frame_encoder, staging),
                             texture,
                             clear_color,
                             slots,

@@ -87,10 +87,7 @@ fn startup_trace_counts_only_cold_modules_and_pipelines_on_the_composition_targe
                 &list,
                 target,
                 surface,
-                FrameRingUpload {
-                    ring: &mut ring,
-                    encoder: &mut encoder,
-                },
+                FrameRingUpload::new(&mut encoder, &mut ring),
                 PrepareConfig::new().with_startup_observer(trace.as_ref()),
             )
             .unwrap();

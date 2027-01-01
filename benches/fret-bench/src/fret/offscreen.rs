@@ -306,10 +306,7 @@ impl Offscreen {
                     pass_target,
                     surface,
                     &frame.text,
-                    FrameRingUpload {
-                        encoder: &mut encoder,
-                        ring: &mut self.ring,
-                    },
+                    FrameRingUpload::new(&mut encoder, &mut self.ring),
                 )?;
                 self.ring.finish(&mut encoder)?;
                 Ok::<_, OffscreenError>((staged, encoder, &self.view, &self.depth, &self.queue))

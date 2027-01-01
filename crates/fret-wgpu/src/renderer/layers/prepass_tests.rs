@@ -729,10 +729,7 @@ fn discarded_ring_prepass_reuploads_filters_on_the_reassigned_texture() {
             target,
             surface(128.0),
             &fret_render::font_resolver(|_| None),
-            FrameRingUpload {
-                encoder: &mut encoder,
-                ring: &mut ring,
-            },
+            FrameRingUpload::new(&mut encoder, &mut ring),
         )
         .unwrap();
     ring.finish(&mut encoder).unwrap();
@@ -746,10 +743,7 @@ fn discarded_ring_prepass_reuploads_filters_on_the_reassigned_texture() {
         let prepass = renderer
             .prepare_layers_with_ring(
                 &mut state,
-                FrameRingUpload {
-                    encoder: &mut encoder,
-                    ring: &mut ring,
-                },
+                FrameRingUpload::new(&mut encoder, &mut ring),
                 SIZE,
                 BackdropSource::Clear(Color::TRANSPARENT),
             )

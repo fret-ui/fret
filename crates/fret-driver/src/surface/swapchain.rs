@@ -709,10 +709,10 @@ impl WindowGpu {
         mut slots: impl for<'pass> FnMut(fret_wgpu::RenderSlotCall, &mut wgpu::RenderPass<'pass>),
     ) -> Result<fret_wgpu::LayerPrepass<'state>, fret_wgpu::RenderError> {
         let extent = [texture.width(), texture.height()];
-        let fret_wgpu::FrameRingUpload { encoder, ring } = upload;
+        let (encoder, ring) = upload.into_parts();
         let layers = state.prepare_layers_ring(
             renderer,
-            fret_wgpu::FrameRingUpload { encoder, ring },
+            fret_wgpu::FrameRingUpload::new(encoder, ring),
             fret_wgpu::LayerPrepassConfig::new(
                 extent,
                 fret_wgpu::BackdropSource::Clear(clear_color),
@@ -732,7 +732,7 @@ impl WindowGpu {
 
     /// Records layer prepasses and the main pass. Use [`super::RenderSlots::same_pass_callback`]
     /// to dispatch only opt-in bindings during backdrop capture. A raw callback must
-    /// inspect `RenderSlotCall::backdrop_prefix` to opt out of replay itself.
+    /// inspect `RenderSlotCall::backdrop_prefix()` to opt out of replay itself.
     pub fn record(
         &mut self,
         renderer: &WgpuUiRenderer,

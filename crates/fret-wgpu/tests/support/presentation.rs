@@ -83,10 +83,7 @@ fn unorm_surface_composites_in_linear_light_with_or_without_an_srgb_view() {
                     &list,
                     PassTargetKey::new(format),
                     SURFACE,
-                    FrameRingUpload {
-                        encoder: &mut encoder,
-                        ring: &mut ring,
-                    },
+                    FrameRingUpload::new(&mut encoder, &mut ring),
                     fret_wgpu::PrepareConfig::new()
                         .with_fonts(&fonts)
                         .with_attachment_extent([SIDE; 2]),
@@ -97,10 +94,7 @@ fn unorm_surface_composites_in_linear_light_with_or_without_an_srgb_view() {
                 .submit_with_recording::<RenderError>(|renderer, recording| {
                     let layers = recording.prepare_layers_ring(
                         renderer,
-                        FrameRingUpload {
-                            encoder: &mut encoder,
-                            ring: &mut ring,
-                        },
+                        FrameRingUpload::new(&mut encoder, &mut ring),
                         fret_wgpu::LayerPrepassConfig::new(
                             [SIDE; 2],
                             BackdropSource::Clear(wgpu::Color::BLACK),

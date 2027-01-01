@@ -125,10 +125,7 @@ fn fractional_dpi_ring_prepare_admits_exact_extent_and_keys_reuse_on_it() {
                 &list,
                 TARGET,
                 surface,
-                FrameRingUpload {
-                    encoder: &mut encoder,
-                    ring: &mut ring,
-                },
+                FrameRingUpload::new(&mut encoder, &mut ring),
                 fret_wgpu::PrepareConfig::new().with_attachment_extent(extent),
             )
             .unwrap();
@@ -146,10 +143,7 @@ fn fractional_dpi_ring_prepare_admits_exact_extent_and_keys_reuse_on_it() {
             &list,
             TARGET,
             surface,
-            FrameRingUpload {
-                encoder: &mut encoder,
-                ring: &mut ring
-            },
+            FrameRingUpload::new(&mut encoder, &mut ring),
             fret_wgpu::PrepareConfig::new().with_attachment_extent([1921, 64])
         ),
         Err(RenderError::GpuAdmissionExceeded {
@@ -184,10 +178,7 @@ fn rejected_combined_recording_keeps_staged_state_dirty_after_a_swap() {
             TARGET,
             SURFACE,
             &font_resolver(|_| None),
-            FrameRingUpload {
-                encoder: &mut encoder,
-                ring: &mut ring,
-            },
+            FrameRingUpload::new(&mut encoder, &mut ring),
         )
         .unwrap();
     let result = token
@@ -226,10 +217,7 @@ fn rejected_combined_recording_keeps_staged_state_dirty_after_a_swap() {
             TARGET,
             SURFACE,
             &font_resolver(|_| None),
-            FrameRingUpload {
-                encoder: &mut encoder,
-                ring: &mut ring,
-            },
+            FrameRingUpload::new(&mut encoder, &mut ring),
         )
         .unwrap();
     assert_eq!(
@@ -321,10 +309,7 @@ fn abandoned_and_rejected_ring_prepares_reupload_indexed_paint_and_both_atlas_fo
                 TARGET,
                 SURFACE,
                 &fonts,
-                FrameRingUpload {
-                    encoder: &mut upload,
-                    ring: &mut ring,
-                },
+                FrameRingUpload::new(&mut upload, &mut ring),
             )
             .unwrap();
         let stats = token.stats();
@@ -400,10 +385,7 @@ fn abandoned_and_rejected_ring_prepares_reupload_indexed_paint_and_both_atlas_fo
             TARGET,
             SURFACE,
             &fonts,
-            FrameRingUpload {
-                encoder: &mut upload,
-                ring: &mut ring,
-            },
+            FrameRingUpload::new(&mut upload, &mut ring),
         )
         .unwrap();
     super::assert_no_upload(token.stats());

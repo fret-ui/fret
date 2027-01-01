@@ -258,10 +258,7 @@ fn local_update(
                     TARGET,
                     surface,
                     &text,
-                    FrameRingUpload {
-                        encoder: &mut upload_encoder,
-                        ring: &mut ring,
-                    },
+                    FrameRingUpload::new(&mut upload_encoder, &mut ring),
                 )
                 .expect("prepare offscreen Fret frame");
             frame_stats = staged.stats();

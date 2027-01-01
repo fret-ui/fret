@@ -283,12 +283,61 @@ impl<'a> PrepareConfig<'a> {
 /// Finish the belt before submitting the encoder and recall it after submission.
 #[derive(Debug)]
 pub struct InstanceUpload<'a> {
+    queue: &'a wgpu::Queue,
+    encoder: &'a mut wgpu::CommandEncoder,
+    belt: &'a mut wgpu::util::StagingBelt,
+}
+
+impl<'a> InstanceUpload<'a> {
+    /// Borrows the caller's queue, encoder, and staging belt for instance uploads.
+    #[must_use]
+    pub const fn new(
+        queue: &'a wgpu::Queue,
+        encoder: &'a mut wgpu::CommandEncoder,
+        belt: &'a mut wgpu::util::StagingBelt,
+    ) -> Self {
+        Self {
+            queue,
+            encoder,
+            belt,
+        }
+    }
+
     /// Queue used for atlas and other frame uploads.
-    pub queue: &'a wgpu::Queue,
+    pub fn queue(&self) -> &'a wgpu::Queue {
+        self.queue
+    }
+
     /// Encoder receiving the instance buffer copies.
-    pub encoder: &'a mut wgpu::CommandEncoder,
+    pub fn encoder(&self) -> &wgpu::CommandEncoder {
+        self.encoder
+    }
+
+    /// Borrows the encoder to record additional commands.
+    pub fn encoder_mut(&mut self) -> &mut wgpu::CommandEncoder {
+        self.encoder
+    }
+
     /// Staging belt providing the memory for those copies.
-    pub belt: &'a mut wgpu::util::StagingBelt,
+    pub fn belt(&self) -> &wgpu::util::StagingBelt {
+        self.belt
+    }
+
+    /// Borrows the staging belt for additional uploads.
+    pub fn belt_mut(&mut self) -> &mut wgpu::util::StagingBelt {
+        self.belt
+    }
+
+    /// Returns the original queue, encoder, and belt references together.
+    pub fn into_parts(
+        self,
+    ) -> (
+        &'a wgpu::Queue,
+        &'a mut wgpu::CommandEncoder,
+        &'a mut wgpu::util::StagingBelt,
+    ) {
+        (self.queue, self.encoder, self.belt)
+    }
 }
 
 /// A prepared frame awaiting acknowledgement of its staging submission.
@@ -593,7 +642,7 @@ impl PrepareUploads<'_> {
     fn queue(&self) -> Option<&wgpu::Queue> {
         match self {
             Self::Queued(queue) => Some(queue),
-            Self::Belt(upload) => Some(upload.queue),
+            Self::Belt(upload) => Some(upload.queue()),
             Self::Ring { .. } => None,
         }
     }
@@ -617,9 +666,8 @@ impl PrepareUploads<'_> {
                 .slice(..)
                 .copy_from_slice(bytes),
             Self::Ring { upload, .. } => {
-                upload
-                    .ring
-                    .copy_buffer(upload.encoder, buffer, offset, bytes)?
+                let (encoder, ring) = upload.parts_mut();
+                ring.copy_buffer(encoder, buffer, offset, bytes)?
             }
         }
         Ok(())
@@ -635,10 +683,9 @@ impl PrepareUploads<'_> {
             atlas_staged,
         } = self
         {
+            let (encoder, ring) = upload.parts_mut();
             let stats = atlas.stage_uploads(device, |texture, extent, _, bytes| {
-                upload
-                    .ring
-                    .copy_texture(upload.encoder, texture, extent, bytes)?;
+                ring.copy_texture(encoder, texture, extent, bytes)?;
                 Ok(())
             })?;
             *atlas_staged |= stats.0 != 0;
@@ -916,16 +963,15 @@ impl WgpuUiRenderer {
         upload: FrameRingUpload<'_>,
     ) -> Result<StagingUploadToken<'state>, RenderError> {
         self.check_recording_state(state)?;
-        upload.ring.check_device(&self.device)?;
+        let (encoder, ring) = upload.into_parts();
+        ring.check_device(&self.device)?;
         self.stage_root_view(
             state,
             attachment_size,
             viewport,
             projection,
             &mut |buffer, offset, bytes| {
-                upload
-                    .ring
-                    .copy_buffer(upload.encoder, buffer, offset, bytes)?;
+                ring.copy_buffer(encoder, buffer, offset, bytes)?;
                 Ok(())
             },
         )?;
@@ -966,7 +1012,7 @@ impl WgpuUiRenderer {
             self.validate_attachment_size(size)?;
         }
         if let PrepareUploads::Ring { upload, .. } = uploads {
-            upload.ring.check_device(&self.device)?;
+            upload.ring().check_device(&self.device)?;
         }
         if !Arc::ptr_eq(&state.renderer_id, &self.id) {
             return Err(RenderError::ForeignPassState);
@@ -2694,10 +2740,7 @@ fn warmed_hud_fill_update_reuses_batch_and_upload_storage() {
                 target,
                 surface,
                 &fret_render::font_resolver(|_| None),
-                FrameRingUpload {
-                    encoder: &mut encoder,
-                    ring,
-                },
+                FrameRingUpload::new(&mut encoder, ring),
             )
             .unwrap();
         let stats = token.stats();
@@ -2797,10 +2840,7 @@ fn prepare_observation_is_call_scoped_even_when_callbacks_unwind() {
                 &list,
                 target,
                 surface,
-                FrameRingUpload {
-                    encoder: &mut encoder,
-                    ring: &mut ring,
-                },
+                FrameRingUpload::new(&mut encoder, &mut ring),
                 PrepareConfig::new().with_startup_observer(&trace),
             );
         }))
@@ -2836,10 +2876,7 @@ fn prepare_observation_is_call_scoped_even_when_callbacks_unwind() {
                 &list,
                 target,
                 surface,
-                FrameRingUpload {
-                    encoder: &mut encoder,
-                    ring: &mut ring,
-                },
+                FrameRingUpload::new(&mut encoder, &mut ring),
                 PrepareConfig::new(),
             )
             .unwrap(),

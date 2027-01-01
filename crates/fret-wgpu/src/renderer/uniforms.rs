@@ -414,10 +414,7 @@ fn a_thousand_staged_projections_reuse_uniform_buffers_after_their_draws_complet
                 scale_factor: 1.0,
             },
             &font_resolver(|_| None),
-            FrameRingUpload {
-                encoder: &mut encoder,
-                ring: &mut ring,
-            },
+            FrameRingUpload::new(&mut encoder, &mut ring),
         )
         .unwrap();
     ring.finish(&mut encoder).unwrap();
@@ -436,10 +433,7 @@ fn a_thousand_staged_projections_reuse_uniform_buffers_after_their_draws_complet
                 &mut state,
                 (extent, viewport),
                 Some(projection),
-                FrameRingUpload {
-                    encoder: &mut upload,
-                    ring: &mut ring,
-                },
+                FrameRingUpload::new(&mut upload, &mut ring),
             )
             .unwrap();
         ring.finish(&mut upload).unwrap();

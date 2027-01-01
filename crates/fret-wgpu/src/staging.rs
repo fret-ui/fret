@@ -45,10 +45,45 @@ pub enum StagingError {
 /// The encoder and open staging ring used by a frame preparation.
 #[derive(Debug)]
 pub struct FrameRingUpload<'a> {
-    /// Receives the upload copies, before any commands that read their destinations.
-    pub encoder: &'a mut wgpu::CommandEncoder,
-    /// Supplies mapped upload memory on the renderer's device.
-    pub ring: &'a mut StagingRing,
+    encoder: &'a mut wgpu::CommandEncoder,
+    ring: &'a mut StagingRing,
+}
+
+impl<'a> FrameRingUpload<'a> {
+    /// Pairs the upload encoder with a ring opened by [`StagingRing::begin_frame`].
+    #[must_use]
+    pub const fn new(encoder: &'a mut wgpu::CommandEncoder, ring: &'a mut StagingRing) -> Self {
+        Self { encoder, ring }
+    }
+
+    /// Encoder receiving copies before any commands that read their destinations.
+    pub fn encoder(&self) -> &wgpu::CommandEncoder {
+        self.encoder
+    }
+
+    /// Borrows the encoder to record additional commands.
+    pub fn encoder_mut(&mut self) -> &mut wgpu::CommandEncoder {
+        self.encoder
+    }
+
+    /// Ring supplying mapped upload memory on the renderer's device.
+    pub fn ring(&self) -> &StagingRing {
+        self.ring
+    }
+
+    /// Borrows the ring for additional uploads.
+    pub fn ring_mut(&mut self) -> &mut StagingRing {
+        self.ring
+    }
+
+    pub(crate) fn parts_mut(&mut self) -> (&mut wgpu::CommandEncoder, &mut StagingRing) {
+        (self.encoder, self.ring)
+    }
+
+    /// Returns both original references so the caller can finish the ring on this encoder.
+    pub fn into_parts(self) -> (&'a mut wgpu::CommandEncoder, &'a mut StagingRing) {
+        (self.encoder, self.ring)
+    }
 }
 
 /// Reusable mapped staging chunks on one device.
@@ -692,10 +727,7 @@ pub(crate) mod tests {
                 &list,
                 target,
                 surface,
-                FrameRingUpload {
-                    encoder: &mut encoder,
-                    ring: &mut ring,
-                },
+                FrameRingUpload::new(&mut encoder, &mut ring),
                 PrepareConfig::new(),
             )
             .unwrap();
@@ -720,10 +752,7 @@ pub(crate) mod tests {
                 &list,
                 target,
                 surface,
-                FrameRingUpload {
-                    encoder: &mut encoder,
-                    ring: &mut ring,
-                },
+                FrameRingUpload::new(&mut encoder, &mut ring),
                 PrepareConfig::new().with_profiler(&mut probe),
             )
             .unwrap_err();

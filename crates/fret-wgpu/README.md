@@ -8,6 +8,8 @@
 
 Use `PrepareConfig` with `prepare_with` (queue), `prepare_staged` (belt), or `prepare_ring`
 (ring) to combine a font resolver, scroll offsets, an exact attachment extent, and a profiler.
+Pass `InstanceUpload::new(queue, encoder, belt)` to `prepare_staged` or
+`FrameRingUpload::new(encoder, ring)` to `prepare_ring`.
 Read `batch_trace()` on the pass state or pending upload token to inspect draw boundaries.
 Pass a `LayerPrepassConfig` to `prepare_layers_with` or `prepare_layers_ring` to customize
 backdrop capture.
@@ -21,7 +23,7 @@ a narrower scissor, pass the same physical scissor to `LayerPrepassConfig::with_
 
 To capture live root slots, pass a replay-safe callback to `LayerPrepassConfig::with_slots`
 and `render_screen_with_slots`. Only slots preceding a reader of the root scene are
-replayed. Use `RenderSlotCall::target` to select the pipeline and `backdrop_prefix`
+replayed. Use `slot.target()` to select the pipeline and `slot.backdrop_prefix()`
 to suppress presentation side effects. Prefix passes are depthless and single-sampled;
 slots retain the same effective rectangular scissor as in the main pass.
 

@@ -171,11 +171,7 @@ fn wave3c_retries_discarded_staging_without_reuploading_the_other_table() {
                 &list,
                 TARGET,
                 SURFACE,
-                InstanceUpload {
-                    queue: &queue,
-                    encoder: &mut encoder,
-                    belt: &mut belt,
-                },
+                InstanceUpload::new(&queue, &mut encoder, &mut belt),
                 crate::PrepareConfig::new().with_fonts(&fonts),
             )
             .unwrap();
@@ -203,11 +199,7 @@ fn wave3c_retries_discarded_staging_without_reuploading_the_other_table() {
             &list,
             TARGET,
             SURFACE,
-            InstanceUpload {
-                queue: &queue,
-                encoder: &mut encoder,
-                belt: &mut belt,
-            },
+            InstanceUpload::new(&queue, &mut encoder, &mut belt),
             crate::PrepareConfig::new().with_fonts(&fonts),
         )
         .unwrap();

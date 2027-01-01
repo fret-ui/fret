@@ -268,11 +268,7 @@ mod native {
                         &list,
                         target_key,
                         surface,
-                        InstanceUpload {
-                            queue: &queue,
-                            encoder: &mut upload_encoder,
-                            belt: &mut belt,
-                        },
+                        InstanceUpload::new(&queue, &mut upload_encoder, &mut belt),
                         fret_wgpu::PrepareConfig::new().with_fonts(&text_cache),
                     )
                     .unwrap();

@@ -935,10 +935,7 @@ fn ring_vello_rejects_same_id_mutations_and_publishes_only_accepted_changes() {
                     TARGET,
                     offscreen_surface(),
                     &fret_render::font_resolver(|_| None),
-                    FrameRingUpload {
-                        encoder: &mut encoder,
-                        ring: &mut ring,
-                    },
+                    FrameRingUpload::new(&mut encoder, &mut ring),
                 )?;
                 let index = staged
                     .submit_with_recording_async::<VelloLayerError>(async |ui, recording| {

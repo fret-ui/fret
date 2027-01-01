@@ -1094,10 +1094,7 @@ fn ring_reuses_instances_but_refreshes_time_gamma_and_transfer() {
                 &list,
                 TARGET,
                 SCREEN,
-                FrameRingUpload {
-                    encoder: &mut encoder,
-                    ring: &mut ring,
-                },
+                FrameRingUpload::new(&mut encoder, &mut ring),
                 config,
             )
             .unwrap();

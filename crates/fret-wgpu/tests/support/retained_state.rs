@@ -391,11 +391,7 @@ fn only_submitted_staging_uploads_can_be_drawn_or_reused() {
                         &list,
                         TARGET,
                         SURFACE,
-                        InstanceUpload {
-                            queue: &queue,
-                            encoder: &mut encoder,
-                            belt: &mut belt,
-                        },
+                        InstanceUpload::new(&queue, &mut encoder, &mut belt),
                         fret_wgpu::PrepareConfig::new(),
                     )
                     .unwrap();
@@ -445,11 +441,7 @@ fn only_submitted_staging_uploads_can_be_drawn_or_reused() {
                         &list,
                         TARGET,
                         SURFACE,
-                        InstanceUpload {
-                            queue: &queue,
-                            encoder: &mut unused_encoder,
-                            belt: &mut belt,
-                        },
+                        InstanceUpload::new(&queue, &mut unused_encoder, &mut belt),
                         fret_wgpu::PrepareConfig::new(),
                     )
                     .unwrap();

@@ -185,11 +185,7 @@ fn explicit_attachment_rejects_sandboxed_world_space() {
             &list,
             target,
             surface,
-            fret_wgpu::InstanceUpload {
-                queue: &queue,
-                encoder: &mut encoder,
-                belt: &mut belt
-            },
+            fret_wgpu::InstanceUpload::new(&queue, &mut encoder, &mut belt),
             config(),
         ),
         Err(RenderError::UnsupportedDrawCommand)
@@ -202,10 +198,7 @@ fn explicit_attachment_rejects_sandboxed_world_space() {
             &list,
             target,
             surface,
-            FrameRingUpload {
-                encoder: &mut encoder,
-                ring: &mut ring
-            },
+            FrameRingUpload::new(&mut encoder, &mut ring),
             config(),
         ),
         Err(RenderError::UnsupportedDrawCommand)

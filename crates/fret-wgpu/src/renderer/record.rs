@@ -25,16 +25,56 @@ use crate::debug_labels::{self, RenderPassDebugGroup};
 /// Geometry and effective scissor for a caller draw at a render-slot command.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderSlotCall {
+    id: u32,
+    bounds: Rect,
+    scissor_px: [u32; 4],
+    target: PassTargetKey,
+    backdrop_prefix: bool,
+}
+
+impl RenderSlotCall {
+    /// Describes a slot invocation with the effective scissor and target of this pass.
+    #[must_use]
+    pub const fn new(
+        id: u32,
+        bounds: Rect,
+        scissor_px: [u32; 4],
+        target: PassTargetKey,
+        backdrop_prefix: bool,
+    ) -> Self {
+        Self {
+            id,
+            bounds,
+            scissor_px,
+            target,
+            backdrop_prefix,
+        }
+    }
+
     /// Caller-assigned ID carried by the render slot command.
-    pub id: u32,
+    pub const fn id(&self) -> u32 {
+        self.id
+    }
+
     /// The slot bounds in local draw-list coordinates.
-    pub bounds: Rect,
+    pub const fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
     /// Physical `[x, y, width, height]` already set on the pass. For shaped clips this is coarse.
-    pub scissor_px: [u32; 4],
+    pub const fn scissor_px(&self) -> [u32; 4] {
+        self.scissor_px
+    }
+
     /// Attachment state the slot's pipeline must match, including during backdrop replay.
-    pub target: PassTargetKey,
-    /// Whether this invocation is sampling the slot for the backdrop rather than presenting it.
-    pub backdrop_prefix: bool,
+    pub const fn target(&self) -> PassTargetKey {
+        self.target
+    }
+
+    /// Whether this invocation samples the slot for the backdrop.
+    pub const fn backdrop_prefix(&self) -> bool {
+        self.backdrop_prefix
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -869,13 +909,13 @@ impl WgpuUiRenderer {
                             &mut *pass.pass
                         };
                         callback(
-                            RenderSlotCall {
-                                id: entry.id,
-                                bounds: entry.bounds,
-                                scissor_px: scissor,
-                                target: target.key,
-                                backdrop_prefix: target.backdrop_prefix,
-                            },
+                            RenderSlotCall::new(
+                                entry.id,
+                                entry.bounds,
+                                scissor,
+                                target.key,
+                                target.backdrop_prefix,
+                            ),
                             slot_pass,
                         );
                     }
@@ -1296,10 +1336,7 @@ mod tests {
                 target,
                 surface,
                 &fret_render::font_resolver(|_| None),
-                FrameRingUpload {
-                    encoder: &mut encoder,
-                    ring: &mut ring,
-                },
+                FrameRingUpload::new(&mut encoder, &mut ring),
             )
             .unwrap();
         ring.finish(&mut encoder).unwrap();

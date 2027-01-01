@@ -3210,21 +3210,6 @@ EXISTING_LITERAL_SEAMS = {
     "crates/fret-data/src/value.rs": {
         "ValueKeyError": "ValueKind",
     },
-    "crates/fret-wgpu/src/renderer/prepare.rs": {
-        "InstanceUpload": (
-            "queue : & ' a wgpu :: Queue, encoder : & ' a mut wgpu :: CommandEncoder, belt : & ' a mut wgpu "
-            ":: util :: StagingBelt"
-        ),
-    },
-    "crates/fret-wgpu/src/renderer/record.rs": {
-        "RenderSlotCall": (
-            "id : u32, bounds : Rect, scissor_px : [ u32 ; 4 ], target : PassTargetKey, backdrop_prefix : "
-            "bool"
-        ),
-    },
-    "crates/fret-wgpu/src/staging.rs": {
-        "FrameRingUpload": "encoder : & ' a mut wgpu :: CommandEncoder, ring : & ' a mut StagingRing",
-    },
 }
 
 # These snapshots require live node identities or GPU handles.
@@ -3256,7 +3241,7 @@ def check_public_structs(
 ) -> None:
     for label, count, ceiling in (
         ("fixed ABI", sum(map(len, FIXED_RECORDS.values())), 118),
-        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 191),
+        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 188),
         ("non-defaultable", len(NON_DEFAULTABLE), 2),
     ):
         if count > ceiling:
