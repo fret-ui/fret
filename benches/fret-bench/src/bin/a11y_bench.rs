@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::time::Instant;
+use std::{num::NonZeroUsize, time::Instant};
 
 use fret_a11y::{Accessibility, GraftTarget, accesskit::TreeId};
 use fret_bench::accessibility::Consumer;
@@ -24,6 +24,12 @@ struct A11yBenchRow {
     updates: usize,
     emitted_nodes: usize,
     consumer_peak_nodes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    convergence_frames: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_frame_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_frame_ms: Option<f64>,
 }
 
 struct RowNodes {
@@ -74,6 +80,9 @@ fn main() {
             updates: count,
             emitted_nodes: 0,
             consumer_peak_nodes: 0,
+            convergence_frames: None,
+            first_frame_ms: None,
+            max_frame_ms: None,
         });
     }
 
@@ -103,6 +112,9 @@ fn main() {
             updates: count,
             emitted_nodes: emitted,
             consumer_peak_nodes: consumer.peak_nodes,
+            convergence_frames: None,
+            first_frame_ms: None,
+            max_frame_ms: None,
         });
     }
 
@@ -131,6 +143,9 @@ fn main() {
             updates: count,
             emitted_nodes: emitted,
             consumer_peak_nodes: consumer.peak_nodes,
+            convergence_frames: None,
+            first_frame_ms: None,
+            max_frame_ms: None,
         });
     }
 
@@ -168,6 +183,9 @@ fn main() {
             updates: count,
             emitted_nodes: emitted,
             consumer_peak_nodes: consumer.peak_nodes,
+            convergence_frames: None,
+            first_frame_ms: None,
+            max_frame_ms: None,
         });
     }
 
@@ -198,6 +216,99 @@ fn main() {
             updates: count,
             emitted_nodes: emitted,
             consumer_peak_nodes: consumer.peak_nodes,
+            convergence_frames: None,
+            first_frame_ms: None,
+            max_frame_ms: None,
+        });
+    }
+
+    // 6. Post-activation budgeted tab switch (budget = 512 nodes/frame).
+    {
+        bridge.set_frame_node_budget(NonZeroUsize::new(512));
+        let tab_host = sections[SECTIONS - 2];
+        let removed_count = tree.remove_children(tab_host).unwrap();
+        assert_eq!(removed_count, ITEMS_PER_SECTION);
+        let mut fresh = Vec::with_capacity(ITEMS_PER_SECTION);
+        for i in 0..ITEMS_PER_SECTION {
+            fresh.push(spawn_row(&mut tree, tab_host, 950_000 + i));
+        }
+        let start_idx = (SECTIONS - 2) * ITEMS_PER_SECTION;
+        items.splice(start_idx..start_idx + ITEMS_PER_SECTION, fresh);
+        layout_with_text(&mut tree, &mut text, (1280.0, 720.0));
+
+        let mut emitted = 0usize;
+        let mut count = 0usize;
+        let mut frames = 0usize;
+        let mut first_frame_ms = 0.0f64;
+        let mut max_frame_ms = 0.0f64;
+        let mut total_ms = 0.0f64;
+        let alloc = allocation_counter::measure(|| {
+            loop {
+                let start = Instant::now();
+                let updates = bridge.update(&tree, root, &mut text, target);
+                count += updates.len();
+                for u in updates {
+                    emitted += u.nodes.len();
+                    consumer.apply(u);
+                }
+                let dt = start.elapsed().as_secs_f64() * 1000.0;
+                if frames == 0 {
+                    first_frame_ms = dt;
+                }
+                max_frame_ms = max_frame_ms.max(dt);
+                total_ms += dt;
+                frames += 1;
+                if !bridge.has_pending_projection() {
+                    break;
+                }
+                assert!(frames < 512, "budgeted convergence exceeded safety cap");
+            }
+        });
+        bridge.set_frame_node_budget(None);
+        rows.push(A11yBenchRow {
+            scenario: "A11y-39k-TabSwitch-6k-Budget512",
+            ui_nodes: tree.len(),
+            wall_ms: round3(total_ms),
+            allocations: alloc.count_total,
+            updates: count,
+            emitted_nodes: emitted,
+            consumer_peak_nodes: consumer.peak_nodes,
+            convergence_frames: Some(frames),
+            first_frame_ms: Some(round3(first_frame_ms)),
+            max_frame_ms: Some(round3(max_frame_ms)),
+        });
+    }
+
+    // 7. True overflow (>65,536 queued changes): verify clean full-rebuild fallback.
+    {
+        for i in 0..70_000usize {
+            let btn = items[i % items.len()].button;
+            set_button_semantics(&mut tree, btn, format!("Overflow {i}"));
+        }
+        let mut emitted = 0usize;
+        let mut count = 0usize;
+        let mut wall_ms = 0.0;
+        let alloc = allocation_counter::measure(|| {
+            let start = Instant::now();
+            let updates = bridge.update(&tree, root, &mut text, target);
+            count = updates.len();
+            for u in updates {
+                emitted += u.nodes.len();
+                consumer.apply(u);
+            }
+            wall_ms = start.elapsed().as_secs_f64() * 1000.0;
+        });
+        rows.push(A11yBenchRow {
+            scenario: "A11y-39k-Overflow-70k",
+            ui_nodes: tree.len(),
+            wall_ms: round3(wall_ms),
+            allocations: alloc.count_total,
+            updates: count,
+            emitted_nodes: emitted,
+            consumer_peak_nodes: consumer.peak_nodes,
+            convergence_frames: None,
+            first_frame_ms: None,
+            max_frame_ms: None,
         });
     }
 
