@@ -74,7 +74,7 @@ impl Shape {
 }
 
 pub(super) struct DisplayRows {
-    template: Arc<Shape>,
+    pub(super) template: Arc<Shape>,
     nodes: Vec<usize>,
     identities: Vec<SiteIdentity>,
     events: RowEvents,
@@ -207,7 +207,12 @@ impl MountedBundle {
         })
     }
 
-    pub(super) fn display_template(&self, tree: &UiTree, scope: usize, row: &Row) -> Option<Shape> {
+    pub(super) fn display_template(
+        &self,
+        tree: &UiTree,
+        scope: usize,
+        row: &Row,
+    ) -> Option<Arc<Shape>> {
         let frame = &self.bundle.instances[row.frames[0]];
         let anchor = &self.bundle.scopes[scope];
         let owner = &self.bundle.rom.owners[&frame.owner];
@@ -223,8 +228,59 @@ impl MountedBundle {
             || !frame.host_parameters.is_empty()
             || !RecycleMode::KeyedSwap.accepts_frame(frame)
             || frame.theme_parent != anchor.parent
-            || !owner.supports_display_body(body.clone())
         {
+            return None;
+        }
+        // Recheck mutable tree state even on a cache hit. Once every parent
+        // matches, counting edges also rules out foreign children.
+        let mut members = row.roots.len();
+        for &index in &row.nodes {
+            let node = &self.bundle.nodes[index];
+            if !node.plain_display()
+                || !node.positional
+                || node.row_structural_branch
+                || !node.keyed_row
+                || node.theme_parent != node.parent
+                || tree.text_edit(node.node).is_some()
+                || tree.key(node.node).is_some()
+                || tree.parent(node.node)
+                    != Some(
+                        node.parent
+                            .map_or(self.bundle.root, |p| self.bundle.nodes[p].node),
+                    )
+            {
+                return None;
+            }
+            members += tree.children(node.node).len();
+        }
+        if members != row.nodes.len() {
+            return None;
+        }
+        let group = frame.loop_inputs?.group;
+        // Rebase and parent changes discard the proof. After a presentation
+        // edit, take the new shared plans from the surviving row.
+        if let Some(shape) = anchor.keyed.as_ref()?.shape.as_ref()
+            && shape.image.matches(&self.bundle.program)
+            && shape.owner == frame.owner
+            && shape.group == group
+            && shape.calls.len() + 1 == row.frames.len()
+            && shape.nodes.len() == row.nodes.len()
+            && shape
+                .nodes
+                .iter()
+                .zip(&row.nodes)
+                .all(|((parent, source, seed), &index)| {
+                    let node = &self.bundle.nodes[index];
+                    node.record == seed.record
+                        && node.instance == row.frames[*source]
+                        && node.parent == parent.map(|i| row.nodes[i]).or(anchor.parent)
+                        && node.structural_branch == seed.structural_branch
+                        && tree.is_item_group(node.node) == seed.item_group
+                })
+        {
+            return Some(Arc::clone(shape));
+        }
+        if !owner.supports_display_body(body.clone()) {
             return None;
         }
         let offsets: FxHashMap<_, _> = row
@@ -304,23 +360,6 @@ impl MountedBundle {
             let frame = &self.bundle.instances[node.instance];
             let owner = &self.bundle.rom.owners[&frame.owner];
             if source == 0 && !body.contains(&(node.record as usize))
-                || !node.plain_display()
-                || !node.positional
-                || node.row_structural_branch
-                || !node.keyed_row
-                || node.theme_parent != node.parent
-                || tree.text_edit(node.node).is_some()
-                || tree.key(node.node).is_some()
-                || tree.parent(node.node)
-                    != Some(
-                        node.parent
-                            .map_or(self.bundle.root, |p| self.bundle.nodes[p].node),
-                    )
-                || tree.children(node.node).iter().any(|&id| {
-                    !self
-                        .node_index(id)
-                        .is_some_and(|i| offsets.contains_key(&i))
-                })
                 || node.props().iter().any(|p| {
                     node.prop_instance(p) != node.instance || !self.display_prop_admissible(p)
                 })
@@ -368,13 +407,13 @@ impl MountedBundle {
                 },
             ));
         }
-        Some(Shape {
+        Some(Arc::new(Shape {
             image: self.bundle.program.image_ref(),
             owner: frame.owner,
-            group: frame.loop_inputs?.group,
+            group,
             calls,
             nodes: template,
-        })
+        }))
     }
 
     fn live_display_shape(
@@ -396,7 +435,7 @@ impl MountedBundle {
         {
             return None;
         }
-        self.display_template(tree, scope, row).map(Arc::new)
+        self.display_template(tree, scope, row)
     }
 
     pub(super) fn retiring_display_shape(

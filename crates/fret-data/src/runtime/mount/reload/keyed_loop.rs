@@ -32,7 +32,7 @@ pub(in crate::runtime::mount) struct RetainedKeyedLoop {
     slots: [Option<u16>; 2],
     max: u64,
     rows: Vec<Row>,
-    // Only an empty loop needs a proof independent of live occupants.
+    // A validated display preorder survives membership changes, including zero rows.
     shape: Option<Arc<display::Shape>>,
     vacant_nodes: Vec<usize>,
     vacant_frames: Vec<usize>,
@@ -285,6 +285,7 @@ pub(super) struct KeyedLoopPlan {
     scratch: super::super::ScratchLease<KeyedLoopScratch>,
     first: usize,
     insertion: Option<Box<Insertion>>,
+    shape: Option<Arc<display::Shape>>,
 }
 struct RowReuse {
     old: usize,
@@ -298,6 +299,15 @@ fn row_identity(scope: SiteIdentity, (key, duplicate): Key) -> SiteIdentity {
 }
 
 impl KeyedLoopPlan {
+    #[cfg(all(test, feature = "source"))]
+    pub(super) fn reuses_shape(&self, mount: &MountedBundle) -> bool {
+        let live = mount.bundle.scopes[self.scope].keyed.as_ref().unwrap();
+        self.shape
+            .as_ref()
+            .zip(live.shape.as_ref())
+            .is_some_and(|(next, prior)| Arc::ptr_eq(next, prior))
+    }
+
     #[cfg(all(test, feature = "source"))]
     pub(super) fn staged_nodes(&self) -> usize {
         self.insertion
@@ -539,13 +549,15 @@ impl MountedBundle {
         if end > children.len() {
             return Ok(None);
         }
-        if !live.rebuild_routes
+        let paired_shape = if !live.rebuild_routes
             && !scratch.entering.is_empty()
             && !scratch.leaving.is_empty()
             && self.host.mods.is_empty()
         {
-            self.pair_rows(tree, scope, live, scratch)?;
-        }
+            self.pair_rows(tree, scope, live, scratch)?
+        } else {
+            None
+        };
         scratch.before.extend_from_slice(children);
         scratch.removed.clear();
         scratch.removed.extend(
@@ -632,6 +644,16 @@ impl MountedBundle {
                 (candidate, staging),
             )?)))
         };
+        // Capture the last live row before retirement. Staged rows have not
+        // proved that they share the cached display preorder.
+        let shape = match insertion.as_deref() {
+            Some(Insertion::Staged(_)) => None,
+            Some(Insertion::Display(rows)) => Some(Arc::clone(&rows.template)),
+            None if items.is_empty() && !live.rows.is_empty() => {
+                self.retiring_display_shape(tree, scope, live)
+            }
+            None => paired_shape.or_else(|| live.shape.clone()),
+        };
         Ok(Some(Box::new(PreparedReload {
             payload: ReloadPayload::KeyedLoops(KeyedLoopPlan {
                 scope,
@@ -641,6 +663,7 @@ impl MountedBundle {
                 scratch: lease,
                 first,
                 insertion,
+                shape,
             }),
             plan: Default::default(),
             events: None,
@@ -721,14 +744,14 @@ impl MountedBundle {
         scope: usize,
         live: &RetainedKeyedLoop,
         scratch: &mut KeyedLoopScratch,
-    ) -> Result<(), BundleError> {
+    ) -> Result<Option<Arc<display::Shape>>, BundleError> {
         let Some(template) = self.keyed_template(live) else {
-            return Ok(());
+            return Ok(None);
         };
         let example = &live.rows[0];
         let shape = if example.frames.len() > 1 {
             let Some(shape) = self.display_template(tree, scope, example) else {
-                return Ok(());
+                return Ok(None);
             };
             Some(shape)
         } else {
@@ -800,7 +823,7 @@ impl MountedBundle {
         }
         scratch.leaving.truncate(remaining);
         scratch.entering.drain(..scratch.recycled.len());
-        Ok(())
+        Ok(shape)
     }
 
     fn patch_row(&mut self, frame: usize, slots: [Option<u16>; 2], item: &UiValue, ordinal: usize) {
@@ -1058,6 +1081,7 @@ impl MountedBundle {
             scratch: mut lease,
             first,
             insertion,
+            shape,
         } = plan;
         let scratch = lease.buffer.as_deref_mut().ok_or(rom::INVALID)?;
         let live = self
@@ -1108,11 +1132,6 @@ impl MountedBundle {
         // Restore the anchor before propagating any failure, including a
         // defensive error from the tree after admission.
         let result = (|| -> Result<(), BundleError> {
-            let empty_shape = if items.is_empty() && !live.rows.is_empty() {
-                self.retiring_display_shape(tree, scope, &live)
-            } else {
-                None
-            };
             MountCommitPipeline::begin(self, tree, store);
             if !scratch.leaving.is_empty() {
                 let removed = &scratch.removed;
@@ -1286,11 +1305,7 @@ impl MountedBundle {
                 self.bundle.loop_dags[key_read].instance =
                     live.rows.first().map_or(live.outer, |row| row.frames[0]);
             }
-            if !scratch.leaving.is_empty() && live.rows.is_empty() {
-                live.shape = empty_shape;
-            } else if !live.rows.is_empty() {
-                live.shape = None;
-            }
+            live.shape = shape;
             Ok(())
         })();
         let emptied = live.rows.is_empty() && !scratch.leaving.is_empty();

@@ -1146,7 +1146,10 @@ export component Main() {
     let original = FretBundle::compile_single_module(source).unwrap();
     let edited = FretBundle::compile_single_module(&source.replace("#ff0000", "#00ff00")).unwrap();
     let mut ids: Vec<_> = (1..=3000).collect();
-    let mut v = View::new(&original, &ids, true);
+    // Populate the display cache before editing the non-empty loop.
+    let mut v = View::new(&original, &ids[..2999], true);
+    assert!(v.store.set(v.path, int_items(&ids)));
+    v.flush();
     let table = v.mount.named_node("table").unwrap();
     let survivors = v.tree.children(table).to_vec();
     let first = v.mount.node_index(survivors[0]).unwrap();
