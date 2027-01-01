@@ -697,7 +697,8 @@ fn calc_flags(terms: &CalcTerms) -> (bool, bool) {
     )
 }
 
-fn calc_terms(expr: &Expr) -> Option<CalcTerms> {
+/// Normalize a constant length for both policy admission and pool emission.
+pub(crate) fn calc_terms(expr: &Expr) -> Option<CalcTerms> {
     fn factor(expr: &Expr) -> Option<f32> {
         let bits = scalar(expr)?;
         let value = match expr.ty {
@@ -870,7 +871,7 @@ impl Metric {
             Self::FontFamily | Self::Lang => ty == TY_STRING_ID,
             Self::FontSize | Self::LetterSpacing => ty == TY_LENGTH_ID,
             Self::FontWeight => ty == TY_INT_ID,
-            Self::LineHeight => ty == TY_RATIO_SCALE_ID,
+            Self::LineHeight => matches!(ty, TY_RATIO_SCALE_ID | TY_LENGTH_ID),
             _ => {
                 tag == SLOT_TYPE_TAG_DISCRETE_ENUM
                     && types.get(ty).is_some_and(|ty| {

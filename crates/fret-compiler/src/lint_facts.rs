@@ -11,7 +11,6 @@ pub(crate) fn logical_length(property: &str) -> bool {
                 | Min
                 | Max
                 | Pad
-                | Padding
                 | PadX
                 | PadY
                 | PadStart

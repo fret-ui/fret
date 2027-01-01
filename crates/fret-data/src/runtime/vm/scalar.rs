@@ -799,6 +799,17 @@ pub(super) fn arithmetic<'a>(
 fn unary<'a>(x: Operands<'_, 'a>, a: ValSlot<'a>, mode: u16) -> VmResult<Payload<'a>> {
     let ty = a.ty.id;
     match mode {
+        // Number loads reject NaN and infinity before arithmetic. Only this
+        // explicit guard can turn the resulting NonFinite fault into false.
+        ARITH_IS_FINITE if ty == TY_NUMBER_ID => {
+            let finite = match a.get() {
+                Ok(Payload::Float(n)) => n.is_finite(),
+                Ok(_) => return Err(VmFault::Type),
+                Err(VmFault::NonFinite) => false,
+                Err(fault) => return Err(fault),
+            };
+            typed(x, TY_BOOL_ID, Payload::Bool(finite))
+        }
         ARITH_NOT if ty == TY_BOOL_ID => {
             let Payload::Bool(value) = a.get()? else {
                 return Err(VmFault::Type);

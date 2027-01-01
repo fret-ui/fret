@@ -335,8 +335,8 @@ pub struct TextMetrics {
     pub font_size: MetricField<Length>,
     /// Numeric font weight.
     pub font_weight: MetricField<f32>,
-    /// Line height as a multiplier of the font's metrics.
-    pub line_height: MetricField<f32>,
+    /// Line height relative to font size or in resolved pixels.
+    pub line_height: MetricField<crate::text::LineHeight>,
     /// Inline alignment of shaped lines.
     pub text_align: MetricField<Alignment>,
     /// Font slant selection.
@@ -358,7 +358,7 @@ impl Default for TextMetrics {
             font_family: Literal(0),
             font_size: Literal(Length::Px(DEFAULT_ROOT_FONT_SIZE)),
             font_weight: Literal(400.0),
-            line_height: Literal(1.0),
+            line_height: Literal(crate::text::LineHeight::FontSizeRelative(1.0)),
             text_align: Literal(Alignment::Start),
             font_style: Literal(FontStyle::Normal),
             font_numeric: Literal(false),
@@ -370,6 +370,17 @@ impl Default for TextMetrics {
 }
 
 impl TextMetrics {
+    /// Checks a resolved Parley line height before interning or publishing it.
+    pub(crate) fn valid_line_height(height: crate::text::LineHeight) -> bool {
+        use crate::text::LineHeight;
+        let value = match height {
+            LineHeight::Absolute(n)
+            | LineHeight::FontSizeRelative(n)
+            | LineHeight::MetricsRelative(n) => n,
+        };
+        value.is_finite() && value > 0.
+    }
+
     pub(crate) fn depends_on(self, mask: [u64; 4]) -> bool {
         fn changed(field: MetricField<impl Copy>, mask: [u64; 4]) -> bool {
             matches!(field, MetricField::Token(schema, _) if schema.is_in(mask))
@@ -420,9 +431,8 @@ impl TextMetrics {
                     MetricField::Literal(value) if !value.is_finite() || matches!(value, Length::Calc(_))
                 )
             })
-            && [self.font_weight, self.line_height]
-                .into_iter()
-                .all(|field| !matches!(field, MetricField::Literal(value) if !value.is_finite()))
+            && !matches!(self.font_weight, MetricField::Literal(value) if !value.is_finite())
+            && !matches!(self.line_height, MetricField::Literal(h) if !Self::valid_line_height(h))
             && !matches!(self.font_style, MetricField::Literal(FontStyle::Oblique(Some(angle))) if !angle.is_finite())
     }
 }

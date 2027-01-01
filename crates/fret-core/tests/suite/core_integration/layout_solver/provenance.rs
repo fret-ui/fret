@@ -84,7 +84,7 @@ fn ratio_sources_and_query_extents_across_containers() {
                         AxisSizing::Clamp {
                             min: Px(50.),
                             value: Px(180.),
-                            max: Px(f32::INFINITY),
+                            max: Some(Px(f32::INFINITY)),
                         },
                         Auto,
                         [180., 120.],

@@ -243,6 +243,8 @@ pub(crate) fn fold_unary(mode: u16, value: &Expr) -> Option<u64> {
         }
         (ARITH_NUMBER, TY_INT_ID) => (bits as i64 as f64).to_bits(),
         (ARITH_NUMBER, TY_RATIO_ID) => bits,
+        (ARITH_RATIO, TY_NUMBER_ID) => f64::from_bits(bits).clamp(0., 1.).to_bits(),
+        (ARITH_ABS, TY_NUMBER_ID) => f64::from_bits(bits).abs().to_bits(),
         (ARITH_LENGTH_TO_SIZE | ARITH_LENGTH_TO_TRACK, TY_LENGTH_ID) => bits,
         _ => return None,
     })
@@ -266,19 +268,37 @@ pub(crate) fn fold_math<T>(
     value.is_finite().then_some(value)
 }
 
+fn number(expr: &Expr) -> Option<f64> {
+    let bits = scalar(expr)?;
+    match expr.ty {
+        TY_INT_ID => Some(bits as i64 as f64),
+        TY_NUMBER_ID | TY_RATIO_ID | TY_RATIO_SCALE_ID | TY_ANGLE_ID | TY_DURATION_ID => {
+            Some(f64::from_bits(bits))
+        }
+        _ => None,
+    }
+}
+
+/// Evaluate a ratio at the same numeric precision as the VM.
+pub(crate) fn ratio_div(num: f64, den: f64, fallback: f64) -> f64 {
+    if !num.is_finite() || !den.is_finite() || den == 0.0 {
+        fallback.clamp(0.0, 1.0)
+    } else {
+        (num / den).clamp(0.0, 1.0)
+    }
+}
+
+/// Fold the typed arguments before constructing the guarded division DAG.
+pub(crate) fn fold_ratio_div(num: &Expr, den: &Expr, fallback: &Expr) -> Option<Expr> {
+    Some(constant(
+        TY_RATIO_ID,
+        ratio_div(number(num)?, number(den)?, number(fallback)?).to_bits(),
+    ))
+}
+
 pub(crate) fn fold_apply(ty: Ty, opcode: u8, mode: u16, args: &[Expr]) -> Option<Expr> {
     use crate::emit::dag::*;
 
-    let number = |expr: &Expr| {
-        let bits = scalar(expr)?;
-        match expr.ty {
-            TY_INT_ID => Some(bits as i64 as f64),
-            TY_NUMBER_ID | TY_RATIO_ID | TY_RATIO_SCALE_ID | TY_ANGLE_ID | TY_DURATION_ID => {
-                Some(f64::from_bits(bits))
-            }
-            _ => None,
-        }
-    };
     let numeric = match (opcode, mode, args) {
         (OP_PURE_COLOR_OP, _, _) => return fold_color(mode, args, number),
         (OP_PURE_CLAMP, _, [lo, v, hi]) if ty == TY_INT_ID => {

@@ -388,7 +388,6 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
     // Snapshots expose public spellings, including re-exports. ROM endpoints
     // distinguish same-named dependency components by their defining owner.
     let mut public_names = BTreeMap::new();
-    let mut public_components = BTreeMap::new();
     let mut reachable = BTreeSet::new();
     let mut calls: Vec<_> = i
         .libraries
@@ -639,7 +638,6 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
                     .and_then(|lib| lib.component(sym.owner))
             {
                 public_names.insert(name.to_string(), c);
-                public_components.insert(sym.owner, c);
             }
         }
         let snap = i.snapshots.get(&file).ok_or(INVALID)?;
@@ -655,7 +653,6 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
                 && let Some(c) = lib.component(origin)
             {
                 public_names.insert(c.name().to_owned(), c);
-                public_components.insert(origin, c);
             }
             let context = role == BundleRole::App
                 && matches!(
@@ -728,37 +725,10 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             ));
         }
     }
-    let mut parts = BTreeMap::new();
-    let mut counts = BTreeMap::new();
-    for c in public_components.values() {
-        for part in c.contract.parts.keys() {
-            *counts.entry((c.name(), part)).or_insert(0usize) += 1;
-        }
-    }
-    let mut qualified = BTreeMap::new();
-    for (origin, c) in public_components {
-        let mut endpoint = c.name().to_owned();
-        if c.contract
-            .parts
-            .keys()
-            .any(|part| counts.get(&(c.name(), part)).is_some_and(|&n| n > 1))
-        {
-            let package = i.scopes.get(&origin.file).ok_or(INVALID)?.package;
-            let spec = i.specs.get(&package).ok_or(INVALID)?;
-            let rel = i
-                .paths
-                .get(&origin.file)
-                .ok_or(INVALID)?
-                .strip_prefix(&spec.root)
-                .ok_or(INVALID)?
-                .trim_start_matches('/');
-            endpoint = format!("{}/{rel}::{}", spec.name, c.name());
-            qualified.insert(origin, endpoint.clone());
-        }
-        for (part, &caps) in &c.contract.parts {
-            parts.insert((endpoint.clone(), part.clone()), caps);
-        }
-    }
+    let Endpoints {
+        parts,
+        endpoint_names,
+    } = component_endpoints(i, pkg)?;
     let packages = reached
         .iter()
         .map(|f| Ok(i.scopes.get(f).ok_or(INVALID)?.package))
@@ -1063,8 +1033,19 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             .get(&rank)
             .map(|p| (p.depth, p.pruned_ifs.clone()))
             .unwrap_or_default();
-        let name = qualified.get(&origin).map_or(name, String::as_str);
-        let rom_name = if !skin && image.max_depths.contains_key(&origin) {
+        // Private helpers can forward parts but have no source-addressable Mod key.
+        // Only disambiguate non-endpoint components that declare an exported part
+        // AND collide with a public Mod endpoint name, leaving library components
+        // and non-colliding debug origins untouched.
+        let endpoint = endpoint_names.get(&origin);
+        let name = endpoint.map_or(name, String::as_str);
+        let private_collision = origin.local.kind == ItemKind::Component
+            && endpoint.is_none()
+            && body.parts().values().iter().any(|part| part.exported)
+            && parts.keys().any(|(ep, _)| ep == name);
+        let rom_name = if private_collision {
+            format!("@private/{id}/{name}")
+        } else if !skin && image.max_depths.contains_key(&origin) {
             format!("{name}#{rec_depth}")
         } else {
             name.to_owned()
@@ -1694,4 +1675,68 @@ fn encode_rejects_imported_nominal_poison_without_diagnostics() {
         encode(package, &inputs, &ThemeSkinLut::default()),
         Err(QueryError::InconsistentValue)
     ));
+}
+
+struct Endpoints {
+    parts: BTreeMap<(String, String), u16>,
+    endpoint_names: BTreeMap<OwnerId, String>,
+}
+
+fn component_endpoints(i: &Inputs, pkg: PackageId) -> Result<Endpoints> {
+    let spec = i.specs.get(&pkg).ok_or(INVALID)?;
+    // Mirror override_target: only package entry and exported namespaces can
+    // authorize an override. Local mount entries do not grant Mod access.
+    let mut owners = Vec::new();
+    for file in spec.entry.into_iter().chain(spec.exports.values().copied()) {
+        let scope = i.scopes.get(&file).ok_or(INVALID)?;
+        for binding in scope.public_surface.values() {
+            crate::query::collect_binding_owners(binding, &mut owners);
+        }
+    }
+    let mut public_components = BTreeMap::new();
+    for owner in owners {
+        let package = i.scopes.get(&owner.file).ok_or(INVALID)?.package;
+        if let Some(component) = i
+            .libraries
+            .get(&package)
+            .and_then(|lib| lib.component(owner))
+        {
+            public_components.insert(owner, component);
+        }
+    }
+    let mut parts = BTreeMap::new();
+    let mut counts = BTreeMap::new();
+    for c in public_components.values() {
+        for part in c.contract.parts.keys() {
+            *counts.entry((c.name(), part)).or_insert(0usize) += 1;
+        }
+    }
+    let mut endpoint_names = BTreeMap::new();
+    for (origin, c) in public_components {
+        let mut endpoint = c.name().to_owned();
+        if c.contract
+            .parts
+            .keys()
+            .any(|part| counts.get(&(c.name(), part)).is_some_and(|&n| n > 1))
+        {
+            let package = i.scopes.get(&origin.file).ok_or(INVALID)?.package;
+            let spec = i.specs.get(&package).ok_or(INVALID)?;
+            let rel = i
+                .paths
+                .get(&origin.file)
+                .ok_or(INVALID)?
+                .strip_prefix(&spec.root)
+                .ok_or(INVALID)?
+                .trim_start_matches('/');
+            endpoint = format!("{}/{rel}::{}", spec.name, c.name());
+        }
+        endpoint_names.insert(origin, endpoint.clone());
+        for (part, &caps) in &c.contract.parts {
+            parts.insert((endpoint.clone(), part.clone()), caps);
+        }
+    }
+    Ok(Endpoints {
+        parts,
+        endpoint_names,
+    })
 }

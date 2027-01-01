@@ -60,7 +60,7 @@ fn fretb_envelope_valid_signed_and_tamper_rejected() -> Result<(), LoadError> {
         Some(b"hello".as_slice())
     );
 
-    // Binding hash mismatch -> E609
+    // Binding hash mismatch on an authenticated bundle -> E609
     assert_eq!(
         verify_fretb_envelope(
             &valid_app,
@@ -70,6 +70,49 @@ fn fretb_envelope_valid_signed_and_tamper_rejected() -> Result<(), LoadError> {
             |_, _| true
         ),
         Err(LoadError::BindingOrVersionMismatch)
+    );
+
+    // Corrupted binding_hash bytes without a matching BLAKE3 digest MUST report
+    // recoverable InvalidHeaderOrDigest (E608) rather than fatal BindingOrVersionMismatch.
+    let mut corrupt_binding_hdr = valid_app.clone();
+    *corrupt_binding_hdr.get_mut(16).ok_or(INVALID)? ^= 0xFF;
+    assert_eq!(
+        verify_fretb_envelope(
+            &corrupt_binding_hdr,
+            Some(host_hash),
+            &profile,
+            fake_digest_parts,
+            |_, _| true
+        ),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+
+    // An invalid signature MUST fail with SignatureRequiredOrInvalid (E614) before
+    // leaking a BindingOrVersionMismatch comparison against unauthenticated header bytes.
+    let signed_app = build_fretb(
+        BundleRole::App,
+        FRETB_FLAG_SIGNATURE,
+        host_hash,
+        &[
+            (SectionKind::StaticAdmission, 1, &admission),
+            (SectionKind::StringAndSymPool, 1, b"hello"),
+            (SectionKind::HostBusBindings, 0, &dummy_bus),
+            (SectionKind::TemplateRom, 0, &[0; 16]),
+        ],
+        Some([0xAA; FRETB_SIGNATURE_LEN]),
+    );
+    let mut strict_sig_profile = MountProfile::default();
+    strict_sig_profile.require_ed25519_signature = true;
+    strict_sig_profile.verify_optional_signature = true;
+    assert_eq!(
+        verify_fretb_envelope(
+            &signed_app,
+            Some([0x99; 16]),
+            &strict_sig_profile,
+            fake_digest_parts,
+            |_, _| false
+        ),
+        Err(LoadError::SignatureRequiredOrInvalid)
     );
 
     // Padding smuggling (non-zero byte in alignment gap after "hello") -> E608

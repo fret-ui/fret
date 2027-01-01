@@ -316,7 +316,7 @@ impl Walk<'_> {
         let narrow = matches!(tag, "row" | "flow" | "button" | "base_button")
             && get("wrap").is_none()
             && h.is_some_and(|v| {
-                let v = v.clamp().map_or(v, |a| a[2]);
+                let v = v.clamp().and_then(|a| a[2]).unwrap_or(v);
                 let literal = v.number().is_some_and(|(n, u)| u == "dp" && n <= 40.);
                 literal
                     || match resolver.eval_const_expr(v.owner, v.b, v.e, &BTreeMap::new(), None) {
@@ -429,8 +429,10 @@ impl Walk<'_> {
                     x.number()
                         .is_some_and(|(n, u)| if u == "rem" { n > 0. } else { n >= 24. })
                 };
-                v.clamp()
-                    .map_or_else(|| min(v), |[lo, pref, _]| min(lo) || min(pref))
+                v.clamp().map_or_else(
+                    || min(v),
+                    |[lo, pref, _]| lo.is_some_and(min) || pref.is_some_and(min),
+                )
             })
         {
             self.lint(
@@ -1070,7 +1072,7 @@ fn shrinkable(v: Value<'_>) -> bool {
     while let Some(value) = work.pop() {
         for v in value.variants() {
             if let Some([lo, mid, _]) = v.clamp() {
-                let zero = match lo.b.exprs().get(lo.e) {
+                let zero = lo.is_none_or(|lo| match lo.b.exprs().get(lo.e) {
                     Some(HirExpr::Call { args, .. }) => args
                         .get(lo.b.args())
                         .unwrap_or_default()
@@ -1078,9 +1080,9 @@ fn shrinkable(v: Value<'_>) -> bool {
                         .filter_map(arg_value)
                         .all(|e| numeric(lo.b, e).is_some_and(|(n, _)| n == 0.)),
                     _ => lo.number().is_some_and(|(n, _)| n == 0.),
-                };
+                });
                 if zero {
-                    work.push(mid);
+                    work.extend(mid);
                 }
                 continue;
             }
@@ -1105,10 +1107,13 @@ pub(super) fn fixed_height(v: Value<'_>) -> bool {
                 return true;
             }
             if let Some([lo, mid, hi]) = v.clamp() {
-                if lo.number().is_some() && lo.number() == hi.number() {
+                if let (Some(lo), Some(hi)) = (lo, hi)
+                    && lo.number().is_some()
+                    && lo.number() == hi.number()
+                {
                     return true;
                 }
-                work.push(mid);
+                work.extend(mid);
             }
         }
     }
@@ -1118,10 +1123,18 @@ impl Walk<'_> {
     fn non_scaling(&self, v: Value<'_>, r: &mut HirResolver<'_>) -> bool {
         crate::hir::worklist::run(r, v, async |mut frame, v| {
             if let Some([lo, mid, hi]) = v.clamp() {
-                return lo.number().is_some()
+                if let (Some(lo), Some(hi)) = (lo, hi)
+                    && lo.number().is_some()
                     && lo.number() == hi.number()
                     && frame.child(lo).await
-                    || frame.child(mid).await;
+                {
+                    return true;
+                }
+                return if let Some(mid) = mid {
+                    frame.child(mid).await
+                } else {
+                    false
+                };
             }
             if let Some(&HirExpr::TokenRef(keys, n)) = v.b.exprs().get(v.e)
                 && let Some(name) = sema::body_path_string(v.b, v.e)

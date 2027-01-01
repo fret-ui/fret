@@ -63,7 +63,8 @@ fn distribution_contract_and_directory_width() -> Result<(), LoadError> {
     );
     let mask: u64 = SectionKind::ThemePatchTable.bit();
     assert_eq!(mask, 1 << 17);
-    assert_eq!(SUPPORTED_ABI_FEATURES, 255);
+    assert_eq!(SUPPORTED_ABI_FEATURES, 511);
+    assert_eq!(fret_loader::ABI_FEAT_ABSOLUTE_LINE_HEIGHT, 1 << 8);
     let raw = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
     let decoded = AbiContract::from_le_bytes(raw);
     assert_eq!(

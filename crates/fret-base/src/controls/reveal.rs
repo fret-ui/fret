@@ -160,7 +160,7 @@ impl FrozenSize {
         fret_core::layout::AxisSizing::Clamp {
             min: self.size,
             value: self.size,
-            max: self.size,
+            max: Some(self.size),
         }
     }
 

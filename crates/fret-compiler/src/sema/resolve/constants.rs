@@ -636,6 +636,19 @@ impl<'d, 'a: 'd>
                     let (tag, payload) = self.types.variant(ty, member)?;
                     Some((member, tag, payload?))
                 });
+                if name == "ratio_div"
+                    && let [num, den, last] = arg_slice
+                {
+                    let ratio = self.types.primitive(PrimitiveType::Ratio);
+                    let mut args = self
+                        .eval_args(owner, body, &[*num, *den], locals, None)
+                        .await?;
+                    args.extend(
+                        self.eval_args(owner, body, &[*last], locals, Some(ratio))
+                            .await?,
+                    );
+                    return self.eval_const_call(owner, expr_id, &name, &args);
+                }
                 let evaluated = self
                     .eval_args(owner, body, arg_slice, locals, variant.map(|(_, _, ty)| ty))
                     .await?;
@@ -785,6 +798,7 @@ impl<'d, 'a: 'd>
         }
         // Built-in pure math helpers.
         match (name, args) {
+            ("calc", [value @ ConstValue::Length { .. }]) => return Some(value.clone()),
             ("abs", [ConstValue::Int(v)]) => return v.checked_abs().map(ConstValue::Int),
             ("abs", [ConstValue::FloatBits(b)]) => {
                 return Some(ConstValue::float(f64::from_bits(*b).abs()));
@@ -804,6 +818,13 @@ impl<'d, 'a: 'd>
             }
             ("len", [ConstValue::List(items)]) => {
                 return Some(ConstValue::Int(items.len() as i64));
+            }
+            ("ratio_div", [num, den, fallback]) => {
+                return Some(ConstValue::float(ratio_div(
+                    num.as_f64()?,
+                    den.as_f64()?,
+                    fallback.as_f64()?,
+                )));
             }
             ("ratio", [v]) => {
                 return v
@@ -1136,5 +1157,27 @@ impl<'d, 'a: 'd>
             return None;
         }
         value.filter(|_| well_typed)
+    }
+}
+
+use crate::model::tokens::ratio_div;
+
+#[test]
+fn ratio_div_preserves_fallback_and_signed_zero_bits() {
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for fallback in [-1_f64, 0.25, 2.] {
+            let expected = fallback.clamp(0., 1.).to_bits();
+            assert_eq!(ratio_div(invalid, 1., fallback).to_bits(), expected);
+            assert_eq!(ratio_div(1., invalid, fallback).to_bits(), expected);
+        }
+    }
+    for (n, d, expected) in [
+        (1., -0., 0.75_f64),
+        (2., 3., 2. / 3.),
+        (-1., 2., 0.),
+        (-0., 3., -0.),
+        (f64::MAX, 0.5, 1.),
+    ] {
+        assert_eq!(ratio_div(n, d, 0.75).to_bits(), expected.to_bits());
     }
 }

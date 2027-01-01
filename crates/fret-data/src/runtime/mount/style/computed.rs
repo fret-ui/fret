@@ -499,15 +499,11 @@ fn sizing<L>(
             min,
             preferred,
             max,
-        } => A::Clamp {
-            min: resolve(min)?,
-            value: resolve(preferred)?,
-            max: max
-                .finite()
-                .map(&mut resolve)
-                .transpose()?
-                .unwrap_or(Length::Auto),
-        },
+        } => A::length_clamp(
+            resolve(min)?,
+            resolve(preferred)?,
+            max.finite().map(&mut resolve).transpose()?,
+        ),
         FrClamp { min, fr, max } => A::ClampFr {
             min: resolve(min)?,
             fr,

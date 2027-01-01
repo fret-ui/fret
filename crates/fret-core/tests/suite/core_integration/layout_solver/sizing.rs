@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn unbounded_percentage_clamp_tracks_parent_across_the_minimum() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.), Fr(1.)));
+    let leaf = child(
+        &mut tree,
+        root,
+        topology(
+            Frame,
+            AxisSizing::length_clamp(Px(240.), Length::Percent(50.), None),
+            AxisSizing::Length(Px(20.)),
+        ),
+    );
+    for (width, expected) in [(400., 240.), (800., 400.), (480., 240.)] {
+        tree.layout(pass(width, 100.));
+        assert_eq!(geometry(&tree, leaf).width, expected);
+    }
+}
+
+#[test]
 fn atomic_sizes_resolve_percent_calc_clamp_fill_and_weighted_fractions() {
     let mut tree = UiTree::new();
     let root = tree.spawn(
@@ -28,7 +47,7 @@ fn atomic_sizes_resolve_percent_calc_clamp_fill_and_weighted_fractions() {
             style.w = Some(AxisSizing::Clamp {
                 min: Px(58.),
                 value: Px(f32::NAN),
-                max: Px(15.),
+                max: Some(Px(15.)),
             });
             style.min_width = Px(300.);
         }),
@@ -223,7 +242,7 @@ fn aspect_ratio_padding_floor_never_inflates_the_external_dimension() {
             AxisSizing::Clamp {
                 min: Px(20.),
                 value: Px(120.),
-                max: Px(80.),
+                max: Some(Px(80.)),
             },
             Auto,
         )
@@ -231,4 +250,52 @@ fn aspect_ratio_padding_floor_never_inflates_the_external_dimension() {
     );
     tree.layout(pass(180., 240.));
     assert_eq!(geometry(&tree, preview), Rect::new(0., 0., 80., 40.));
+}
+
+#[test]
+fn clamp_upper_limits_constrain_the_aspect_ratio() {
+    for (max, width) in [
+        (None, 120.),
+        (Some(Px(80.)), 80.),
+        (Some(Length::Percent(50.)), 100.),
+        (Some(Length::Rem(5.)), 80.),
+    ] {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            topology(Stack, AxisSizing::Length(Px(200.)), Fit),
+        );
+        let preview = child(
+            &mut tree,
+            root,
+            topology(
+                Frame,
+                AxisSizing::Clamp {
+                    min: Px(20.),
+                    value: Px(120.),
+                    max,
+                },
+                Auto,
+            )
+            .with(|s| s.aspect_ratio = Some(2.)),
+        );
+        tree.layout(pass(200., 200.));
+        tree.layout(pass(220., 200.));
+        tree.layout(pass(200., 200.));
+        tree.clear_dirty();
+        // Measure the retained steady-state path after both viewport sizes
+        // have been solved. Viewport changes also exercise grid scratch space.
+        let stats = measure(|| {
+            for _ in 0..10 {
+                tree.layout(pass(200., 200.));
+            }
+        });
+        assert_eq!(stats.count_current, 0);
+        assert_eq!(stats.count_total, 0, "{max:?} {stats:?}");
+        assert_eq!(
+            geometry(&tree, preview),
+            Rect::new(0., 0., width, width / 2.),
+            "{max:?}"
+        );
+    }
 }

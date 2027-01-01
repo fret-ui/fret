@@ -350,7 +350,6 @@ impl InitialPlan {
                     key,
                     Radius
                         | Pad
-                        | Padding
                         | PadX
                         | PadY
                         | PadStart

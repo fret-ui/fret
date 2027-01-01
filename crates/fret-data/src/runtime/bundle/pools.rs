@@ -463,7 +463,7 @@ fn metric_literals(bytes: &[u8]) -> Result<[[u32; 4]; 4], LoadError> {
         match provenance {
             METRIC_INHERIT if detail == 0 && bits == 0 => {}
             METRIC_LITERAL => {
-                if !matches!(index, 1 | 7) && detail != 0 {
+                if !matches!(index, 1 | 3 | 7) && detail != 0 {
                     return Err(INVALID);
                 }
                 match index {
@@ -488,7 +488,7 @@ fn metric_literals(bytes: &[u8]) -> Result<[[u32; 4]; 4], LoadError> {
         (_, family),
         (size_unit, size),
         (_, weight),
-        (_, height),
+        (height_unit, height),
         _,
         (_, style),
         (_, numeric),
@@ -503,7 +503,7 @@ fn metric_literals(bytes: &[u8]) -> Result<[[u32; 4]; 4], LoadError> {
             weight | (lang << 16),
             style | (numeric << 8) | (wrap << 16),
         ],
-        [size_unit, size, height, 0],
+        [size_unit, size, height, height_unit],
         [spacing_unit, spacing, 0, 0],
         [0; 4],
     ])

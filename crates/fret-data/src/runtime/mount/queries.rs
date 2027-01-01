@@ -1215,33 +1215,17 @@ fn invalid_comparison() -> BundleError {
 }
 
 fn outer_layout(name: &str) -> bool {
-    matches!(
-        name,
-        "w" | "h"
-            | "size"
-            | "display"
-            | "visible"
-            | "aspect_ratio"
-            | "anchor"
-            | "offset_x"
-            | "offset_y"
-            | "margin"
-            | "inset"
-            | "grid_col"
-            | "grid_row"
-            | "col_span"
-            | "row_span"
-            | "self_align"
-            | "self_cross_align"
-            | "self_align_x"
-            | "self_align_y"
-    ) || name.starts_with("margin_")
-        || name.starts_with("inset_")
+    fret_loader::schema::BuiltinProp::from_name(name)
+        .is_some_and(|prop| prop.changes_container_box())
 }
 
 fn verify_pure(dag: Dag<'_>, wide: bool) -> Result<(), BundleError> {
     let impure = dag.ops.as_chunks::<8>().0.iter().any(|op| {
-        op[0] == OP_LOAD_PSEUDO_STATE && (wide || operand(op, 0) != 1 << 6 || operand(op, 1) != 0)
+        if op[0] != OP_LOAD_PSEUDO_STATE {
+            return false;
+        }
+        let mask = u32::from(operand(op, 0)) | (u32::from(operand(op, 1)) << 16);
+        operand(op, 2) != 0 || !fret_loader::PseudoStateMask::allowed_in_container(mask, wide)
     });
     if impure {
         return Err(mount_error(

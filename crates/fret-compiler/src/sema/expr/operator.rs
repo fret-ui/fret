@@ -3,6 +3,153 @@
 use super::*;
 
 impl<'a> ExprChecker<'a> {
+    /// Requires unqualified branches to share a built-in keyword domain.
+    pub(super) fn check_keyword_branches(
+        &mut self,
+        site: ExprId,
+        values: impl IntoIterator<Item = ExprId>,
+    ) {
+        let Some(names) = values
+            .into_iter()
+            .map(|id| dot_member_name(self.body, unwrap_group(self.body, id)))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return;
+        };
+        if !names.is_empty()
+            && !fret_loader::schema::BUILTIN_PROPERTY_KEYWORDS
+                .iter()
+                .any(|(_, domain)| names.iter().all(|n| domain.contains(n)))
+        {
+            self.expr_error(
+                site,
+                "E205",
+                "annotate the result type or qualify an enum variant",
+            );
+        }
+    }
+
+    // Look only at result positions. Never choose an enum by searching for
+    // a matching variant in the module or in its imports.
+    pub(super) fn branch_hint(
+        &mut self,
+        values: impl IntoIterator<Item = ExprId>,
+        env: &LocalEnv,
+    ) -> Option<TypeId> {
+        let mut work: Vec<_> = values.into_iter().collect();
+        while let Some(id) = work.pop() {
+            let id = unwrap_group(self.body, id);
+            let ty = match *self.body.exprs().get(id)? {
+                HirExpr::Ternary {
+                    then_expr,
+                    else_expr,
+                    ..
+                } => {
+                    work.extend([then_expr, else_expr]);
+                    continue;
+                }
+                HirExpr::Binary {
+                    op: crate::hir::BinaryOp::Coalesce,
+                    lhs,
+                    rhs,
+                } => {
+                    work.extend([lhs, rhs]);
+                    continue;
+                }
+                HirExpr::Match { arms, .. } => {
+                    for stmt in self.body.block(arms).unwrap_or_default() {
+                        if let HirStmt::ValueArm(arm) = *stmt
+                            && let Some(HirStmt::Expr(v)) =
+                                self.body.block(arm).and_then(|s| s.last())
+                        {
+                            work.push(*v);
+                        }
+                    }
+                    continue;
+                }
+                HirExpr::Field { .. } | HirExpr::Ident(_) => {
+                    let mut base = id;
+                    let mut fields = Vec::new();
+                    while let Some(&HirExpr::Field {
+                        base: parent,
+                        field,
+                        ..
+                    }) = self.body.exprs().get(base)
+                    {
+                        fields.push(self.body.text(field)?);
+                        base = unwrap_group(self.body, parent);
+                    }
+                    let Some(HirExpr::Ident(s)) = self.body.exprs().get(base) else {
+                        continue;
+                    };
+                    let name = self.body.text(*s)?;
+                    env.locals
+                        .get(name)
+                        .map(|b| b.ty)
+                        .or_else(|| {
+                            let sym = self.universe.resolve(self.owner.file, name)?;
+                            matches!(
+                                sym.kind,
+                                ItemKind::Extern
+                                    | ItemKind::State
+                                    | ItemKind::Computed
+                                    | ItemKind::Context
+                                    | ItemKind::Const
+                            )
+                            .then(|| self.resolve_decl_value_type(&sym))
+                        })
+                        .and_then(|ty| {
+                            fields.into_iter().rev().try_fold(ty, |ty, field| {
+                                self.resolver
+                                    .types
+                                    .field(self.resolver.types.strip_option(ty), field)
+                                    .map(|(_, ty)| ty)
+                            })
+                        })
+                }
+                HirExpr::Path(_) | HirExpr::Call { .. } => {
+                    let path = match self.body.exprs().get(id)? {
+                        HirExpr::Call { callee, .. } => *callee,
+                        _ => id,
+                    };
+                    let Some(path) = body_path_string(self.body, path) else {
+                        continue;
+                    };
+                    if let Some(sym) = self.universe.resolve(self.owner.file, &path)
+                        && let Some((_, _, body)) = self.universe.body(sym.owner)
+                        && let Some(th) = body.block(body.root().fields)?.iter().find_map(|s| {
+                            if let HirStmt::Type(t) = *s {
+                                Some(t)
+                            } else {
+                                None
+                            }
+                        })
+                    {
+                        self.resolver
+                            .resolve_hir_type(sym.owner, body, th, &env.subst)
+                            .ok()
+                    } else if let Some((owner, member)) = path.rsplit_once("::") {
+                        let file = self.owner.file;
+                        self.resolver
+                            .resolve_named_type(file, owner, &[], &env.subst)
+                            .ok()
+                            .filter(|&t| self.resolver.types.variant(t, member).is_some())
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some(ty) = ty {
+                let ty = self.resolver.types.strip_option(ty);
+                if self.resolver.types.is_enum(ty) {
+                    return Some(ty);
+                }
+            }
+        }
+        None
+    }
+
     pub(super) fn operand_reachable(&self) -> bool {
         use crate::sema::types::ConstValue;
         for (condition, required, scope) in &self.operand_guards {
@@ -70,6 +217,8 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         env: &ExprScope<'e>,
         want: Option<TypeId>,
     ) -> TypeId {
+        let want =
+            want.filter(|&ty| self.resolver.types.as_primitive(ty) != Some(PrimitiveType::Ratio));
         let sub_ty = self.check_expr(sub, env, want).await;
         if sub_ty == TypeId::ERROR {
             return sub_ty;
@@ -152,6 +301,15 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         }
         // A quotient's result hint need not describe either operand.
         let left_hint = match op {
+            Op::Equal
+            | Op::NotEqual
+            | Op::Less
+            | Op::LessEqual
+            | Op::Greater
+            | Op::GreaterEqual => self.branch_hint([lhs, rhs], env),
+            Op::Coalesce => want
+                .or_else(|| self.branch_hint([lhs, rhs], env))
+                .map(|t| self.resolver.types.option(t)),
             Op::Multiply | Op::Divide => None,
             Op::Add | Op::Subtract if want == Some(self.prim(PrimitiveType::Size)) => {
                 Some(self.prim(PrimitiveType::Length))
@@ -364,6 +522,15 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         let bool_ty = self.prim(PrimitiveType::Bool);
         let cty = self.check_expr(cond, env, Some(bool_ty)).await;
         self.reject_nullable_bool(cond, cty);
+        if !self.resolver.types.is_indeterminate(cty)
+            && self.resolver.types.strip_option(cty) != bool_ty
+        {
+            self.expr_error(cond, "E205", "ternary condition must be Bool");
+        }
+        let want = want.or_else(|| self.branch_hint([then_expr, else_expr], env));
+        if want.is_none() {
+            self.check_keyword_branches(expr_id, [then_expr, else_expr]);
+        }
         let mut branch = (**env).clone();
         self.assume(cond, true, &mut branch);
         let yes = self

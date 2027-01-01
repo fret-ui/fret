@@ -262,10 +262,11 @@ impl ExprChecker<'_> {
 fn portable_size(b: &BodyHir, e: ExprId) -> bool {
     match b.exprs().get(unwrap_group(b, e)) {
         Some(HirExpr::DotMember { name, .. }) => b.text(*name) == Some("auto"),
-        Some(HirExpr::Call { callee, .. }) => !matches!(
-            body_path_string(b, *callee).as_deref(),
-            Some("fr" | "flex_fit" | "clamp")
-        ),
+        Some(HirExpr::Call { callee, args }) => {
+            let name = body_path_string(b, *callee).unwrap_or_default();
+            !matches!(name.as_str(), "fr" | "flex_fit")
+                && crate::sema::size_clamp(&name, args.get(b.args()).unwrap_or_default()).is_none()
+        }
         Some(HirExpr::Binary {
             op: BinaryOp::Add | BinaryOp::Subtract,
             ..

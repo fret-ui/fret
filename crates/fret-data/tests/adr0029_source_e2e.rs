@@ -1178,3 +1178,30 @@ export component Main() {
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.style(remote).unwrap().opacity, 1.0);
 }
+
+#[test]
+fn independent_schema_patches() {
+    let bundle = image(
+        r#"@fret(1)
+tokens Palette as palette { accent: Color = #000000 }
+tokens Brand as brand { accent: Color = #ffffff }
+export component Main() {
+    col @theme(patch: {$palette.accent:#ff0000, $brand.accent:#0000ff}) {
+        frame &left(bg:$palette.accent)
+        frame &right(bg:$brand.accent)
+    }
+}"#,
+    );
+    assert_eq!(bundle.theme_patches().len(), 2);
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mount = bundle
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    for (name, r, b) in [("left", 1., 0.), ("right", 0., 1.)] {
+        let color = tree
+            .style(mount.named_node(name).unwrap())
+            .unwrap()
+            .background;
+        assert_eq!((color.r, color.b), (r, b));
+    }
+}

@@ -9,7 +9,7 @@ use fret_core::{
 use fret_loader::{
     BundleRole, ImportedTokenSlotDesc, LEN_TAG_DP, LEN_TAG_PX, LEN_TAG_REM, LEN_TAG_VH,
     LEN_TAG_VMAX, LEN_TAG_VMIN, LEN_TAG_VW, LoadError, PoolRelocationBase, SafeBytes, SectionKind,
-    StaticAdmissionSummary, blake3_64, verify_and_relocate_rom_ink, verify_static_rgba_slot,
+    StaticAdmissionSummary, blake3_64, verify_static_rgba_slot,
 };
 
 use crate::runtime::FretBundle;
@@ -254,13 +254,10 @@ impl PoolUnits {
             for _ in 0..count {
                 let record = reader.record(TEXT_METRIC_RECORD_LEN)?;
                 let mut mask = 0;
-                // Only font size and letter spacing are length columns.
-                for offset in [8, 7 * 8] {
-                    if record.byte(offset)? == METRIC_LITERAL {
-                        mask |= units.length((
-                            u32::from(record.byte(offset + 1)?),
-                            record.word(offset + 4)?,
-                        ));
+                for offset in [8, 3 * 8, 7 * 8] {
+                    let tag = u32::from(record.byte(offset + 1)?);
+                    if record.byte(offset)? == METRIC_LITERAL && tag != 0 {
+                        mask |= units.length((tag, record.word(offset + 4)?));
                     }
                 }
                 units.metrics.push(mask);
@@ -324,6 +321,9 @@ impl Pools {
                 let mut units = 0;
                 if style.present_mask() & (1 << 1) != 0 {
                     units |= self.units.length(style.font_size_parts());
+                }
+                if style.present_mask() & (1 << 3) != 0 && style.line_height_parts().0 != 0 {
+                    units |= self.units.length(style.line_height_parts());
                 }
                 if style.present_mask() & (1 << 6) != 0 {
                     units |= self.units.length(style.letter_spacing_parts());
@@ -850,9 +850,12 @@ impl Pools {
                 1 if handle < self.counts.sizing_clamp_base => {}
                 2 if handle < self.counts.calc_base => {}
                 3 => {
-                    verify_and_relocate_rom_ink(
+                    let allow_inherit =
+                        binding.key.builtin() != Some(fret_loader::schema::BuiltinProp::Outline);
+                    fret_loader::verify_and_relocate_rom_ink_with_sentinels(
                         fret_loader::InkSlotId(handle),
                         true,
+                        allow_inherit,
                         self.counts.static_ink_base,
                         self.counts.static_grad_base,
                         &base,

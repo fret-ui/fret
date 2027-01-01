@@ -56,6 +56,7 @@ pub(crate) struct Parser<'a> {
     mode: NlMode,
     depth: usize,
     loop_depth: usize,
+    value_arm: bool,
     previous: u32,
     balanced: HashMap<u32, u32>,
     eof: u32,
@@ -88,6 +89,7 @@ impl<'a> Parser<'a> {
             mode: NlMode::Hard,
             depth: 0,
             loop_depth: 0,
+            value_arm: false,
             previous: 0,
             balanced,
             eof,
@@ -711,12 +713,19 @@ impl<'a> Parser<'a> {
     }
 
     fn path_ref(&mut self) {
+        self.parse_reference(true);
+    }
+
+    fn parse_reference(&mut self, allow_specialization: bool) {
         self.node(K::Name, |p| {
             p.ident(id);
             while p.kind() == K::ColonColon {
                 let mark = p.mark();
                 p.bump();
                 if p.kind() == K::Lt {
+                    if !allow_specialization {
+                        p.error(D::UnexpectedToken,"override the generic component without type arguments to target all specializations");
+                    }
                     p.node_from(mark, K::Turbofish, |p| p.type_args());
                 } else {
                     p.ident(id);

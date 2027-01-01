@@ -37,7 +37,9 @@ impl<'a> ExprChecker<'a> {
                     Some(PrimitiveType::UpperBound) if zero => self.prim(PrimitiveType::Length),
                     Some(PrimitiveType::U64) => self.prim(PrimitiveType::U64),
                     Some(PrimitiveType::Number) => self.prim(PrimitiveType::Number),
-                    Some(PrimitiveType::Ratio) if zero => self.prim(PrimitiveType::Ratio),
+                    Some(PrimitiveType::Ratio) if zero || self.body.text(sym) == Some("1") => {
+                        self.prim(PrimitiveType::Ratio)
+                    }
                     Some(
                         p @ (PrimitiveType::Length
                         | PrimitiveType::NonPercentLength
@@ -230,7 +232,8 @@ impl<'a> ExprChecker<'a> {
         TypeId::ERROR
     }
 
-    fn resolve_decl_value_type(&mut self, sym: &ResolvedSymbol) -> TypeId {
+    /// Resolves a declared value type for both branch hints and ordinary reads.
+    pub(super) fn resolve_decl_value_type(&mut self, sym: &ResolvedSymbol) -> TypeId {
         let Some((_, _, body)) = self.universe.body(sym.owner) else {
             return self.resolver.types.unknown();
         };
@@ -351,6 +354,17 @@ impl<'a> ExprChecker<'a> {
             "",
             &mut fields,
         );
+        if !fields.contains_key(&key)
+            && let Some((parent, member)) = key.rsplit_once('.')
+            && let Some(&(th, _)) = fields.get(parent)
+            && let Ok(ty) =
+                self.resolver
+                    .resolve_hir_type(sym.owner, schema_body, th, &TypeSubst::new())
+            && self.resolver.types.opaque_style(ty)
+            && member == fret_loader::schema::BuiltinProp::LineHeight.as_str()
+        {
+            return self.prim(PrimitiveType::LineHeight);
+        }
         if let Some(&(th, value)) = fields.get(&key) {
             if let Some((_, unit)) = domains::number(schema_body, value) {
                 self.token_units.insert(expr_id, unit);
@@ -553,6 +567,15 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 }
                 Some("container") => {
                     if let Some(f) = AuthoringSchema::query_field(QueryRoot::Container, member) {
+                        // Skin DAGs have no container input. Keep checking the
+                        // expression so applied rules can report self feedback.
+                        if self.body.root().kind == ItemKind::Skin {
+                            self.expr_error(
+                                expr_id,
+                                "E308",
+                                "container measurements require a node-local rule",
+                            );
+                        }
                         return self.type_from_abi_id(f.type_id());
                     }
                     return self.resolver.types.unknown();

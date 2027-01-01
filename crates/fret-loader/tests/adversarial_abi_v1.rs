@@ -563,7 +563,7 @@ fn mod_environment_loads_follow_the_complete_schema_and_grant_matrix() {
             let slot = field.slot();
             assert_eq!(usize::from(slot), index);
             let ty = field.type_id();
-            let allowed = matches!(slot, 2 | 3 | 6) || hdr && slot < 2;
+            let allowed = matches!(slot, 2 | 3 | 6 | 7) || hdr && slot < 2;
             assert_eq!(mod_allows_token_load(1, slot, hdr), allowed);
             for owner in [DagOwnerKind::ModOverride, DagOwnerKind::ModSkin] {
                 let op = enc_op(OP_LOAD_TOKEN, false, false, false, ty, 1, slot, 0);

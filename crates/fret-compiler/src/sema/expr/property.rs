@@ -26,7 +26,11 @@ impl<'a> ExprChecker<'a> {
     }
 
     pub(super) fn property_hint(&mut self, prop: &str) -> Option<TypeId> {
-        if matches!(prop, "radial_fill" | "visible_ratio") {
+        if prop == "cursor" {
+            Some(self.prim(PrimitiveType::U64))
+        } else if prop == "line_height" {
+            Some(self.prim(PrimitiveType::LineHeight))
+        } else if matches!(prop, "radial_fill" | "visible_ratio") {
             Some(self.prim(PrimitiveType::Ratio))
         } else {
             self.resolver.types.property_hint(prop)
@@ -51,6 +55,7 @@ impl TypeArena {
             TY_NUMBER_ID => PrimitiveType::Number,
             TY_RATIO_ID => PrimitiveType::Ratio,
             TY_RATIO_SCALE_ID => PrimitiveType::RatioScale,
+            TY_LINE_HEIGHT_ID => PrimitiveType::LineHeight,
             TY_LENGTH_ID => PrimitiveType::Length,
             TY_ANGLE_ID => PrimitiveType::Angle,
             TY_DURATION_ID => PrimitiveType::Duration,

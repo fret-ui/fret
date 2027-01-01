@@ -725,7 +725,7 @@ fn grid_lanes_and_balanced_wrap_validate_closed_domains() {
     };
     for node in [
         "grid_lanes(dir: .row, rows: [repeat(.auto_fill, .fit)], fit_tolerance: 5% + 2dp)",
-        "grid_lanes(dir: .column, fit_tolerance: .infinite) { frame(grid_col: 2, col_span: 2) }",
+        "grid_lanes(dir: .col, fit_tolerance: .infinite) { frame(grid_col: 2, col_span: 2) }",
         "grid_lanes(dir: .col, fit_tolerance: 10%) { frame(grid_row: 1, row_span: 64) }",
         "col(wrap: .balance_reverse, min_lines: 64)",
         "row(wrap: .wrap_reverse)",
@@ -736,6 +736,7 @@ fn grid_lanes_and_balanced_wrap_validate_closed_domains() {
     }
     for node in [
         "grid_lanes(dir: .x)",
+        "grid_lanes(dir: .column)",
         "grid_lanes(dense: 2)",
         "grid_lanes(fit_tolerance: .auto)",
         "grid_lanes { frame(col_span: 65) }",
@@ -794,7 +795,7 @@ export component Main() {
         Some(AxisSizing::Clamp {
             min: Length::Px(820.0),
             value: Length::Vh(100.0),
-            max: Length::Auto,
+            max: None,
         })
     );
 

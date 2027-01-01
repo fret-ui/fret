@@ -954,7 +954,7 @@ fn position_inline(
         Some(px) if px > width_px => Some(AxisSizing::Clamp {
             min: Length::Px(0.),
             value: Length::Px(px),
-            max: width,
+            max: Some(width),
         }),
         _ => style.w.map(|_| AxisSizing::Length(width)),
     };

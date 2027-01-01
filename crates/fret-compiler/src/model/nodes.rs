@@ -84,7 +84,7 @@ pub(crate) fn radius(name: &str) -> bool {
         )
 }
 fn common_property(name: &str) -> bool {
-    radius(name) || COMMON_PROPERTIES.contains(&name)
+    radius(name) || fret_loader::schema::BuiltinProp::from_name(name).is_some_and(|p| p.is_common())
 }
 
 /// Reports whether a known native tag admits a property, or `None` for other tags.

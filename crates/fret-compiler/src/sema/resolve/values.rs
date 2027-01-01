@@ -29,6 +29,9 @@ impl<'a> HirResolver<'a> {
                 let ConstValue::Int(v) = pattern_literal(body, Literal::Int(s), negative)? else {
                     return None;
                 };
+                if want_prim == Some(PrimitiveType::Ratio) && (negative || !matches!(v, 0 | 1)) {
+                    return None;
+                }
                 if v == 0
                     && matches!(
                         want_prim,

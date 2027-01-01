@@ -586,11 +586,12 @@ impl<'a> Parser<'a> {
 
     // Node bodies admit both kinds of match. Parse the shared prefix once.
     // Empty arms and let bindings are neutral, preserving the original
-    // MatchNode tree when no rule-only item or comma occurs.
+    // MatchNode tree when no rule-only item occurs.
     pub(super) fn block_match(&mut self, mut kind: MatchBody) -> MatchBody {
         let mark = self.mark();
         self.classified_node(mark, |p| {
             let mut has_undecided_inner = false;
+            let mut has_comma = false;
             p.bump();
             p.expr_no_record();
             p.match_suffixes(&mut kind, Owner::Conditional);
@@ -605,14 +606,14 @@ impl<'a> Parser<'a> {
                     });
                     p.block_end();
                 });
-                if kind != MatchBody::Structural && p.kind() == K::Comma {
-                    p.bump();
-                    if kind == MatchBody::Undecided {
-                        kind = MatchBody::Rules(Owner::NodeWhen);
-                    }
-                }
+                has_comma |= p.eat(K::Comma);
             });
             p.block_end();
+            // A comma can only disambiguate otherwise neutral arms after
+            // all arms have been inspected for structural children.
+            if kind == MatchBody::Undecided && has_comma {
+                kind = MatchBody::Rules(Owner::NodeWhen);
+            }
             if matches!(kind, MatchBody::Rules(_)) {
                 if has_undecided_inner {
                     GreenNode::rewrite_kinds(&mut p.children[mark..], |kind| match kind {

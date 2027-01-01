@@ -28,8 +28,9 @@ pub(super) fn decode<'a>(scope: Scope<'a>, ty: Type, value: &'a UiValue) -> VmRe
     }
     let inner = base(ty.id);
     match (inner, value) {
+        (TY_LINE_HEIGHT_ID, UiValue::F64(n)) if n.is_finite() && *n > 0. => Ok(Payload::Float(*n)),
         (TY_COLOR_ID, UiValue::Vec4(lanes)) => scope.rgba(*lanes),
-        (TY_LENGTH_ID, UiValue::U64(_) | UiValue::List(_)) => {
+        (TY_LENGTH_ID | TY_LINE_HEIGHT_ID, UiValue::U64(_) | UiValue::List(_)) => {
             decode_length(scope, value).map(Payload::Length)
         }
         (TY_SIZE_SPEC_ID, UiValue::U64(_) | UiValue::List(_)) => decode_size(scope, value),

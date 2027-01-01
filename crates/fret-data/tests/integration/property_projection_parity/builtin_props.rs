@@ -20,7 +20,7 @@ fn authored_value(prop: BuiltinProp) -> String {
     }
 
     match prop {
-        W | H | Size | OffsetX | OffsetY | Pad | Padding | PadX | PadY | PadStart | PadEnd
+        W | H | Size | OffsetX | OffsetY | Pad | PadX | PadY | PadStart | PadEnd
         | PadTop | PadBottom | Margin | MarginX | MarginY | MarginStart | MarginEnd | MarginTop
         | MarginBottom | InsetStart | InsetEnd | InsetTop | InsetBottom | Gap | GapX | GapY
         | RowGap | ColumnGap | BorderWidth | BorderXWidth | BorderYWidth | BorderStartWidth

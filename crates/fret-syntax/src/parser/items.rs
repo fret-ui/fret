@@ -686,7 +686,7 @@ impl Parser<'_> {
         self.expect(K::At);
         self.expect_word("mod");
         self.expect_word("override");
-        self.path_ref();
+        self.parse_reference(false);
         self.lines_before(K::LBrace);
         self.node(K::ModBody, |p| {
             p.block(|p| {
