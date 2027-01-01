@@ -215,6 +215,15 @@ impl<T: SharedPayload> Entries<T> {
         }
     }
 
+    pub(super) fn resize_payload(&mut self, key: LayoutKey, payload: usize) -> Option<&mut T> {
+        let bytes = Self::charged(payload);
+        if bytes > self.budget || !self.items.contains_key(&key) {
+            return None;
+        }
+        self.resize_entry(key, bytes);
+        self.get_mut(key)
+    }
+
     fn resize_entry(&mut self, key: LayoutKey, bytes: usize) {
         let resident = &self.items[&key];
         let (old_bytes, older, newer) = (resident.bytes, resident.older, resident.newer);

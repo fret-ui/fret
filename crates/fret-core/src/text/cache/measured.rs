@@ -1,3 +1,4 @@
+mod break_units;
 use std::sync::Arc;
 
 use smallvec::SmallVec;
@@ -425,6 +426,7 @@ impl MeasuredTemplates {
 }
 
 pub(super) struct MeasuredEntry {
+    units: Option<Box<break_units::BreakUnits>>,
     text: SmallVec<[u8; 24]>,
     style: Arc<TextStyle>,
     font_rev: u64,
@@ -495,6 +497,7 @@ impl MeasuredEntry {
         entries.insert(
             key,
             Self {
+                units: None,
                 text,
                 style,
                 font_rev: input.font_rev,

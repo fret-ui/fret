@@ -281,7 +281,7 @@ pub(super) fn text_leaf_measure<'a>(
         let (measured, first_line) = if let Some(content) = content {
             // Taffy derives this content width from the known border box and its insets.
             let mut probe = |width| {
-                let ((width, height), first_line) = text.measure_leaf(
+                let ((width, height), first_line) = text.measure_layout_leaf(
                     (tree_id, id),
                     content,
                     style,
