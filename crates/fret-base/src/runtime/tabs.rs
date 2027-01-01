@@ -1174,13 +1174,17 @@ impl BaseRuntime {
         self.active.pending_bindings = pending;
     }
 
-    pub(super) fn sync_changed_tab_panels(&self, tree: &mut UiTree, delta: &MountDelta) {
+    pub(super) fn sync_changed_tab_panels(
+        &self,
+        tree: &mut UiTree,
+        delta: &MountDelta,
+        spawned: &[NodeId],
+    ) {
         if self.tabs.tabs_count == 0 {
             return;
         }
         let mut panels = rustc_hash::FxHashSet::default();
-        for &node in delta
-            .spawned
+        for &node in spawned
             .iter()
             .chain(&delta.props_changed)
             .chain(&delta.reordered)

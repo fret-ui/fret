@@ -15,7 +15,7 @@ use fret_loader::{
     OP_LOAD_CONTEXT, OP_LOAD_EXTERN, OP_LOAD_PARAM, OP_LOAD_PSEUDO_STATE, OP_LOAD_STATE,
     OP_LOAD_TOKEN, OP_SELECT, TY_BOOL_ID, blake3_64, type_assignable_to_slot,
 };
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
@@ -86,6 +86,7 @@ const MAX_DEPTH: usize = 96;
 pub(super) struct Scope {
     environment: Option<SurfaceEnvironment>,
     has_handlers: bool,
+    roots: HandlerRoots,
     registration: super::MountRegistration,
     _lifetime: Arc<()>,
     image: Arc<Image>,
@@ -191,7 +192,7 @@ struct EventInputs {
     backing: BTreeMap<(usize, u16), PathId>,
     emit_spans: EmitSpans,
     globals: rustc_hash::FxHashMap<u16, UiValue>,
-    frames: Vec<Frame>,
+    frames: Frames,
     theme_scopes: ThemeScopes,
     inherited_themes: SmallVec<[u64; 4]>,
     root_style: super::RootStyle,
@@ -227,6 +228,14 @@ impl Image {
         Arc::clone(&self.snapshot.read().unwrap_or_else(PoisonError::into_inner))
     }
 
+    fn captures(&self, index: usize) -> bool {
+        self.snapshot
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .frames
+            .contains_key(&index)
+    }
+
     fn update_snapshot(&self, update: impl FnOnce(&mut EventInputs)) {
         let mut snapshot = self
             .snapshot
@@ -258,12 +267,12 @@ impl Image {
 
     fn forwarded_handler(
         &self,
-        frames: &[Frame],
+        frames: &Frames,
         frame: usize,
         name: &str,
     ) -> Option<(usize, usize)> {
-        let (caller, call) = frames.get(frame)?.caller?;
-        let owner = self.rom.as_ref()?.owners.get(&frames.get(caller)?.owner)?;
+        let (caller, call) = frames.get(&frame)?.caller?;
+        let owner = self.rom.as_ref()?.owners.get(&frames.get(&caller)?.owner)?;
         let (handler, _) = owner
             .children(call)
             .filter(|(_, record)| record.tag == rom::NODE_BODY)
@@ -295,7 +304,7 @@ impl Image {
 
 struct Reachability<'a> {
     image: &'a Image,
-    frames: &'a [Frame],
+    frames: &'a Frames,
     visited: FxHashSet<(usize, usize, usize)>,
     remaining: usize,
 }
@@ -324,7 +333,7 @@ impl Reachability<'_> {
             .rom
             .as_ref()?
             .owners
-            .get(&self.frames.get(frame)?.owner)?;
+            .get(&self.frames.get(&frame)?.owner)?;
         for (child, record) in owner.children(block) {
             self.visit()?;
             let reachable = match record.tag {
@@ -332,7 +341,8 @@ impl Reachability<'_> {
                 rom::EMIT if record.flags == 1 => true,
                 rom::EMIT => {
                     let name = self.image.bundle.string(record.symbol)?;
-                    if let Some(name) = self.image.component_event_name(&self.frames[frame], name) {
+                    if let Some(name) = self.image.component_event_name(&self.frames[&frame], name)
+                    {
                         if let Some((caller, handler)) =
                             self.image.forwarded_handler(self.frames, frame, name)
                         {
@@ -389,7 +399,7 @@ pub(super) type PreservedRoutes = BTreeMap<NodeId, SmallVec<[(EventKind, u64, u6
 struct RouteFingerprint<'a> {
     snapshot: &'a EventInputs,
     image: &'a Image,
-    frames: &'a [Frame],
+    frames: &'a Frames,
     visited: FxHashSet<(usize, usize)>,
     remaining: usize,
     hash: Blake3Hasher,
@@ -466,7 +476,7 @@ impl RouteFingerprint<'_> {
                     self.hash.update(&extern_flags.to_le_bytes());
                 }
                 OP_LOAD_STATE => {
-                    let scope = self.frames.get(frame)?.state_scope;
+                    let scope = self.frames.get(&frame)?.state_scope;
                     let path = self
                         .snapshot
                         .state
@@ -510,7 +520,7 @@ impl RouteFingerprint<'_> {
             .rom
             .as_ref()?
             .owners
-            .get(&self.frames.get(frame)?.owner)?;
+            .get(&self.frames.get(&frame)?.owner)?;
         for (child, record) in owner.children(block) {
             self.visit()?;
             self.hash.update(&record.tag.to_le_bytes());
@@ -544,7 +554,7 @@ impl RouteFingerprint<'_> {
                     }
                     if let Some(name) = self.image.bundle.string(record.symbol)
                         && let Some(event) =
-                            self.image.component_event_name(&self.frames[frame], name)
+                            self.image.component_event_name(&self.frames[&frame], name)
                         && let Some((caller, handler)) =
                             self.image.forwarded_handler(self.frames, frame, event)
                     {
@@ -591,6 +601,7 @@ impl RouteFingerprint<'_> {
 
 #[derive(Debug, Clone, Default)]
 struct Frame {
+    references: usize,
     owner: u16,
     caller: Option<(usize, usize)>,
     lexical_parent: Option<usize>,
@@ -613,7 +624,45 @@ struct Expression {
     theme_scope: Option<usize>,
 }
 
+type Frames = FxHashMap<usize, Frame>;
+type HandlerRoots = FxHashMap<usize, SmallVec<[usize; 1]>>;
+
+// Count one reference per installed handler and one per outgoing edge of
+// each captured frame. Siblings share their callers and lexical ancestors.
+fn capture_handlers(
+    mount: &MountedBundle,
+    sites: &BTreeMap<usize, Vec<Handler>>,
+    roots: &mut HandlerRoots,
+    frames: &mut Frames,
+) {
+    let mut pending = SmallVec::<[usize; 8]>::new();
+    for (&node, handlers) in sites {
+        for handler in handlers {
+            roots.entry(node).or_default().push(handler.frame);
+            pending.push(handler.frame);
+            while let Some(index) = pending.pop() {
+                if let Some(frame) = frames.get_mut(&index) {
+                    frame.references += 1;
+                    continue;
+                }
+                let frame = Frame::from_instance(mount, index, &mount.bundle.instances[index]);
+                pending.extend(frame.dependencies(index));
+                frames.insert(index, frame);
+            }
+        }
+    }
+}
+
 impl Frame {
+    fn dependencies(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
+        self.lexical_parent
+            .into_iter()
+            .chain(self.caller.map(|(caller, _)| caller))
+            .chain([self.state_scope])
+            .chain(self.computed.values().map(|expr| expr.frame))
+            .filter(move |&frame| frame != index)
+    }
+
     fn from_instance(mount: &MountedBundle, index: usize, instance: &Instance) -> Self {
         let mut computed = BTreeMap::new();
         for &live in &instance.live_bindings {
@@ -653,6 +702,7 @@ impl Frame {
             }
         }
         Self {
+            references: 1,
             owner: instance.owner,
             caller: instance.caller,
             lexical_parent: instance.lexical_parent,
@@ -677,9 +727,9 @@ impl Frame {
     }
 }
 
-fn lexical_cell(frames: &[Frame], key @ (mut frame, opcode, slot): Cell) -> Cell {
+fn lexical_cell(frames: &Frames, key @ (mut frame, opcode, slot): Cell) -> Cell {
     loop {
-        let instance = &frames[frame];
+        let instance = &frames[&frame];
         let declared = match opcode {
             OP_LOAD_STATE => instance.values.contains_key(&slot),
             OP_LOAD_CONTEXT => instance.contexts.contains_key(&slot),
@@ -1570,6 +1620,9 @@ impl MountedBundle {
                 .or_default()
                 .push(index);
         }
+        let mut frames = Frames::default();
+        let mut roots = HandlerRoots::default();
+        capture_handlers(self, &sites, &mut roots, &mut frames);
         let image = Image {
             bundle: self.bundle.program.clone(),
             rom: has_handlers.then(|| Arc::clone(&self.bundle.rom)),
@@ -1596,15 +1649,7 @@ impl MountedBundle {
                 } else {
                     Default::default()
                 },
-                frames: if has_handlers {
-                    let mut frames = vec![Frame::default(); self.bundle.instances.len()];
-                    for (index, instance) in self.bundle.instances.indexed() {
-                        frames[index] = Frame::from_instance(self, index, instance);
-                    }
-                    frames
-                } else {
-                    Vec::new()
-                },
+                frames,
                 theme_scopes: if has_handlers {
                     self.bundle
                         .nodes
@@ -1643,6 +1688,7 @@ impl MountedBundle {
         self.bundle.lifecycle.events.event_scope = Some(Scope {
             environment: self.host.environment,
             has_handlers,
+            roots,
             registration,
             _lifetime: lifetime,
             lenses,
@@ -1836,20 +1882,32 @@ impl MountedBundle {
     pub(super) fn remove_row_events(
         &mut self,
         removed: &[usize],
-        frames: impl Iterator<Item = usize>,
         tree: &mut UiTree,
         store: &mut DataStore,
     ) {
-        let Some(scope) = &self.bundle.lifecycle.events.event_scope else {
+        let Some(scope) = &mut self.bundle.lifecycle.events.event_scope else {
             return;
         };
-        let mut frames = frames.peekable();
-        if scope.has_handlers && frames.peek().is_some() {
+        if self.bundle.lifecycle.events.event_positions.is_empty() {
+            return;
+        }
+        // Avoid copying a pinned snapshot for a display-only removal.
+        let mut pending = SmallVec::<[usize; 8]>::new();
+        for &id in removed {
+            if let Some(roots) = scope.roots.remove(&id) {
+                pending.extend(roots);
+            }
+        }
+        if !pending.is_empty() {
             scope.image.update_snapshot(|snapshot| {
-                for frame in frames {
-                    // Registrations without cold handlers start with an empty snapshot.
-                    if let Some(slot) = snapshot.frames.get_mut(frame) {
-                        *slot = Frame::default();
+                while let Some(index) = pending.pop() {
+                    let Some(frame) = snapshot.frames.get_mut(&index) else {
+                        continue;
+                    };
+                    frame.references -= 1;
+                    if frame.references == 0 {
+                        pending.extend(frame.dependencies(index));
+                        snapshot.frames.remove(&index);
                     }
                 }
             });
@@ -1967,7 +2025,7 @@ impl MountedBundle {
     pub(super) fn add_scoped_events(
         &mut self,
         RowEvents {
-            frames,
+            frames: _,
             entering,
             sites,
         }: RowEvents,
@@ -1982,23 +2040,30 @@ impl MountedBundle {
                 Err(rom::INVALID.into())
             };
         };
-        if scope.has_handlers && !frames.is_empty() {
-            scope.image.update_snapshot(|snapshot| {
-                if snapshot.frames.len() < self.bundle.instances.len() {
-                    snapshot
-                        .frames
-                        .resize_with(self.bundle.instances.len(), Frame::default);
-                }
-                // A handler may read arguments forwarded through any ancestor in this row.
-                for index in frames {
-                    snapshot.frames[index] =
-                        Frame::from_instance(self, index, &self.bundle.instances[index]);
-                }
-            });
-        }
         if entering.is_empty() {
             return Ok(());
         }
+        if !sites.is_empty() {
+            let mut roots = HandlerRoots::default();
+            scope.image.update_snapshot(|snapshot| {
+                capture_handlers(self, &sites, &mut roots, &mut snapshot.frames);
+            });
+            self.bundle
+                .lifecycle
+                .events
+                .event_scope
+                .as_mut()
+                .ok_or(rom::INVALID)?
+                .roots
+                .extend(roots);
+        }
+        let scope = self
+            .bundle
+            .lifecycle
+            .events
+            .event_scope
+            .as_ref()
+            .ok_or(rom::INVALID)?;
         self.install_routes(
             tree,
             store,
@@ -2196,11 +2261,9 @@ impl MountedBundle {
             .filter(|scope| scope.has_handlers)
         {
             scope.image.update_snapshot(|snapshot| {
-                for (index, instance) in self.bundle.instances.indexed() {
-                    if !self.bundle.parked_frames.contains(&index)
-                        && let Some(frame) = snapshot.frames.get_mut(index)
-                    {
-                        frame.refresh(instance);
+                for (&index, frame) in &mut snapshot.frames {
+                    if !self.bundle.parked_frames.contains(&index) {
+                        frame.refresh(&self.bundle.instances[index]);
                     }
                 }
                 refresh_slots(&mut snapshot.globals, &self.bundle.globals);
@@ -2324,10 +2387,10 @@ impl MountedBundle {
             .events
             .event_scope
             .as_ref()
-            .filter(|s| s.has_handlers)
+            .filter(|s| s.has_handlers && s.image.captures(index))
         {
             scope.image.update_snapshot(|snapshot| {
-                if let Some(frame) = snapshot.frames.get_mut(index) {
+                if let Some(frame) = snapshot.frames.get_mut(&index) {
                     frame.parameters.clear();
                     frame.values.clear();
                     frame.contexts.clear();
@@ -2337,7 +2400,10 @@ impl MountedBundle {
     }
 
     pub(super) fn queue_event_value(&mut self, target: super::ports::ProbeSlot) {
-        if self.has_event_handlers() {
+        if let Some(scope) = &self.bundle.lifecycle.events.event_scope
+            && scope.has_handlers
+            && target.0.is_none_or(|index| scope.image.captures(index))
+        {
             self.scratch.event_values.push(target);
         }
     }
@@ -2360,7 +2426,7 @@ impl MountedBundle {
         scope.image.update_snapshot(|snapshot| {
             for (frame, opcode, slot) in values {
                 if let Some(index) = frame {
-                    let Some(frame) = snapshot.frames.get_mut(index) else {
+                    let Some(frame) = snapshot.frames.get_mut(&index) else {
                         continue;
                     };
                     let instance = &self.bundle.instances[index];
@@ -2599,7 +2665,7 @@ impl<'a> Script<'a> {
             .rom
             .as_ref()?
             .owners
-            .get(&self.snapshot.frames.get(frame)?.owner)
+            .get(&self.snapshot.frames.get(&frame)?.owner)
     }
 
     fn handler(
@@ -2716,7 +2782,7 @@ impl<'a> Script<'a> {
         let named = record.flags == 2;
         let component_event = self
             .image
-            .component_event_name(self.snapshot.frames.get(frame)?, name);
+            .component_event_name(self.snapshot.frames.get(&frame)?, name);
         let (projection, host_target) = if component_event.is_some() {
             (Projection::Local, None)
         } else {
@@ -2765,7 +2831,7 @@ impl<'a> Script<'a> {
                 let values: SmallVec<[_; 4]> = values.into_iter().map(|(_, value)| value).collect();
                 let theme_scope = std::mem::replace(
                     &mut self.theme_scope,
-                    self.snapshot.frames[frame].entry_theme_scope,
+                    self.snapshot.frames[&frame].entry_theme_scope,
                 );
                 let result = self.handler(caller, handler, Payload::Forwarded(&values), depth);
                 self.theme_scope = theme_scope;
@@ -2859,7 +2925,7 @@ impl<'a> Script<'a> {
     }
 
     fn place(&mut self, index_of_frame: usize, id: u32, intent: bool) -> Option<(Place, u16)> {
-        let frame = self.snapshot.frames.get(index_of_frame)?;
+        let frame = self.snapshot.frames.get(&index_of_frame)?;
         let dag = self.image.bundle.dag(id)?;
         if dag.owner != frame.owner || dag.kind != DagOwnerKind::AppComponent {
             return None;
@@ -2883,7 +2949,7 @@ impl<'a> Script<'a> {
                 }
                 OP_LOAD_CONTEXT | OP_LOAD_PARAM if intent => {
                     let channel = std::iter::successors(Some(frame), |frame| {
-                        self.snapshot.frames.get(frame.lexical_parent?)
+                        self.snapshot.frames.get(&frame.lexical_parent?)
                     })
                     .find_map(|frame| frame.channels.get(&a))?;
                     prefix = &channel.fields;
@@ -2974,7 +3040,7 @@ impl<'a> Script<'a> {
         let slot = self
             .snapshot
             .frames
-            .get(frame)
+            .get(&frame)
             .ok_or(vm::VmFault::InvalidDag)?;
         let dag = self.image.bundle.dag(id).ok_or(vm::VmFault::InvalidDag)?;
         if depth >= MAX_DEPTH {
@@ -3000,7 +3066,7 @@ impl<'a> Script<'a> {
             if cache.contains_key(&key) || self.captures.contains_key(&local) {
                 continue;
             }
-            if let Some(&expression) = self.snapshot.frames[key.0]
+            if let Some(&expression) = self.snapshot.frames[&key.0]
                 .computed
                 .get(&(source.opcode, source.a))
             {
@@ -3265,11 +3331,11 @@ impl<'a> Inputs<'a> {
     }
 
     fn channel_is_secret(&self, frame_index: usize, slot: u16) -> bool {
-        let Some(frame) = self.snapshot.frames.get(frame_index) else {
+        let Some(frame) = self.snapshot.frames.get(&frame_index) else {
             return false;
         };
         std::iter::successors(Some(frame), |frame| {
-            self.snapshot.frames.get(frame.lexical_parent?)
+            self.snapshot.frames.get(&frame.lexical_parent?)
         })
         .find_map(|frame| frame.channels.get(&slot))
         .and_then(|channel| self.image.snapshot_path(self.snapshot, channel.target))
@@ -3309,10 +3375,10 @@ impl vm::VmInputs for Inputs<'_> {
         let vm::Source {
             opcode, a, b, ty, ..
         } = source;
-        let frame = &self.snapshot.frames[self.index];
+        let frame = &self.snapshot.frames[&self.index];
         let key = (self.index, opcode, a);
         let cell = lexical_cell(&self.snapshot.frames, key);
-        let declaration = &self.snapshot.frames[cell.0];
+        let declaration = &self.snapshot.frames[&cell.0];
         let value = if let Some(value) = self.captures.get(&key).or_else(|| self.cache.get(&cell)) {
             vm::Input::Stored(value)
         } else {
@@ -3375,7 +3441,7 @@ impl vm::VmInputs for Inputs<'_> {
                 }
                 OP_IS_PROVIDED => vm::Input::Bits(u64::from(
                     std::iter::successors(Some(frame), |frame| {
-                        self.snapshot.frames.get(frame.lexical_parent?)
+                        self.snapshot.frames.get(&frame.lexical_parent?)
                     })
                     .any(|frame| frame.provided.contains(&a)),
                 )),
@@ -3383,7 +3449,7 @@ impl vm::VmInputs for Inputs<'_> {
                     let symbol = u32::from(a) | (u32::from(b) << 16);
                     vm::Input::Bits(u64::from(
                         std::iter::successors(Some(frame), |frame| {
-                            self.snapshot.frames.get(frame.lexical_parent?)
+                            self.snapshot.frames.get(&frame.lexical_parent?)
                         })
                         .any(|frame| frame.supplied_slots.contains(&symbol)),
                     ))
@@ -3551,6 +3617,84 @@ mod tests {
                 height: 16.0,
                 alt: "Enter".into(),
             })
+        }
+    }
+
+    #[test]
+    fn dormant_forwarded_handlers_capture_only_their_lexical_chain() {
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+extern readonly items: List<Int>
+extern readonly shown: Bool
+extern readonly amount: Int
+action report(Int)
+component Label(value: Int) { text(f"{value}") }
+component Trigger(value: Int) {
+    event confirm(count: Int)
+    button { on click => emit self::confirm(count: value) }
+}
+component Forward(value: Int) { Trigger(value: value) { on confirm(count: n) => emit report(n) } }
+export component Main() {
+    col {
+        for item in items key item { Label(value: item) }
+        if shown { Forward &trigger(value: amount) }
+    }
+}"#,
+        )
+        .unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let [items, shown, amount] = ["items", "shown", "amount"].map(|name| store.path(name));
+        assert!(store.set(items, (0..128).map(UiValue::I64).collect::<Vec<_>>().into()));
+        assert!(store.set(shown, false.into()));
+        assert!(store.set(amount, 17_i64.into()));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default()
+                    .with_actions(&["report"])
+                    .with_extern_paths(&[items, shown, amount]),
+            )
+            .unwrap();
+        let snapshot = |mount: &super::MountedBundle| {
+            mount
+                .bundle
+                .lifecycle
+                .events
+                .event_scope
+                .as_ref()
+                .unwrap()
+                .image
+                .read_snapshot()
+        };
+        assert!(snapshot(&mount).frames.is_empty());
+        for value in [17, 23] {
+            assert!(store.set(shown, true.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            let button = mount.named_node("trigger").unwrap();
+            let pinned = snapshot(&mount);
+            assert_eq!(pinned.frames.len(), 3);
+            assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Programmatic));
+            let actions: Vec<_> = store
+                .publish_frame(&mut tree, [&mut mount])
+                .unwrap()
+                .into_actions()
+                .collect();
+            assert!(
+                matches!(actions.as_slice(), [UiAction::Trigger {payload: Some(UiValue::I64(n)), ..}] if *n == value),
+                "{actions:?}"
+            );
+            assert!(store.set(shown, false.into()));
+            assert!(store.set(amount, UiValue::I64(value + 6)));
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert!(snapshot(&mount).frames.is_empty());
+            assert!(
+                pinned
+                    .frames
+                    .values()
+                    .any(|frame| frame.parameters.values().any(|v| v == &UiValue::I64(value)))
+            );
         }
     }
 

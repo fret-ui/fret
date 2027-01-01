@@ -317,8 +317,11 @@ enum LifecycleRetire {
 struct RuntimeScratch {
     // Mounts without controllers have no MountedControls to retain delta capacity.
     unowned_delta: MountDelta,
+    spawned_controls: SmallVec<[NodeId; 8]>,
     #[cfg(test)]
     control_nodes_visited: usize,
+    #[cfg(test)]
+    reconciled_spawns: usize,
     seat_scope_candidates: FxHashMap<SeatId, OccupantId>,
     value_output: Vec<ControlId>,
     value_output_seen: FxHashSet<ControlId>,
@@ -383,7 +386,7 @@ pub struct BaseRuntime {
     controls: SlotMap<ControlId, ControlState>,
     roots: FxHashMap<NodeId, ControlId>,
     mount_controls: FxHashMap<InstanceId, MountedControls>,
-    publication_deltas: SmallVec<[(InstanceId, MountDelta); 4]>,
+    publication_deltas: value_outputs::StagedDeltas,
     pending_value_outputs: FxHashMap<InstanceId, FxHashSet<ControlId>>,
     owners: FxHashMap<NodeId, PartOwner>,
     decorators: FxHashMap<NodeId, SmallVec<[ControlId; 2]>>,
@@ -459,7 +462,7 @@ impl BaseRuntime {
             mounted.unmount(tree, store);
             return Err(error);
         }
-        let _ = mounted.take_delta(store);
+        mounted.take_attached_delta_into(store, &mut MountDelta::default());
         if let Err(error) = self.settle_mount_controls(tree, store, &mut mounted) {
             self.unmount(tree, store, &mut mounted);
             return Err(error);
@@ -496,8 +499,8 @@ impl BaseRuntime {
         for source in self.unassigned_row_sources.drain() {
             store.register_transactional_row_source(mount, source);
         }
-        self.attach_controls(tree, store, mount, mount.live_nodes());
-        mount.observe_pending_spawns();
+        self.attach_controls(tree, store, mount, mount.control_candidates());
+        mount.checkpoint_controls();
         Ok(())
     }
 
@@ -517,8 +520,8 @@ impl BaseRuntime {
                 message: "conflicting built-in control descriptor",
             });
         }
-        self.attach_controls(tree, store, mount, mount.live_nodes());
-        mount.observe_pending_spawns();
+        self.attach_controls(tree, store, mount, mount.control_candidates());
+        mount.checkpoint_controls();
         self.sync_tabs_mount(mount, store, false);
         Ok(())
     }
@@ -735,7 +738,7 @@ impl BaseRuntime {
         if self.owns(tree, store) && self.check_bundle_owner(tree, store, mount).is_ok() {
             let instance = mount.root_instance();
             let mut delta = self.take_mount_delta(instance);
-            mount.take_delta_into(store, &mut delta);
+            mount.take_attached_delta_into(store, &mut delta);
             self.reconcile_controls(tree, store, mount, &delta);
             self.recycle_mount_delta(instance, delta);
             self.floating.refresh(tree);
@@ -828,7 +831,7 @@ impl BaseRuntime {
     ) -> Result<(), BundleError> {
         self.check_bundle_owner_identity(tree, store, &mount)?;
         let instance = mount.root_instance();
-        for node in mount.live_nodes() {
+        for node in mount.control_candidates() {
             self.index.authored_read_only.remove(&node);
         }
         mount.unmount_with_delta(tree, store)?;
@@ -1145,9 +1148,25 @@ impl BaseRuntime {
         mount: &fret_data::runtime::MountedBundle,
         delta: &MountDelta,
     ) {
-        self.reconcile_mount_delta(tree, store, mount, delta);
+        // Keep the full public delta for host callbacks. All controller passes
+        // share one sparse projection, including seat and tab reconciliation.
+        let mut spawned = std::mem::take(&mut self.scratch.spawned_controls);
+        spawned.extend(
+            delta
+                .spawned
+                .iter()
+                .copied()
+                .filter(|&id| mount.is_control_candidate(id)),
+        );
+        #[cfg(test)]
+        {
+            self.scratch.reconciled_spawns += delta.spawned.len();
+        }
+        self.reconcile_mount_delta(tree, store, mount, delta, &spawned);
         // These also settle state belonging to other mounts on this tree.
-        self.sync_changed_tab_panels(tree, delta);
+        self.sync_changed_tab_panels(tree, delta, &spawned);
+        spawned.clear();
+        self.scratch.spawned_controls = spawned;
         self.sync_layer_accessibility_preferences(tree, Some(store));
         self.resume_delegated_menu_closes(tree, store);
         self.resume_popup_contexts(tree, store);
@@ -1170,14 +1189,14 @@ impl BaseRuntime {
         store: &mut DataStore,
         mount: &MountedBundle,
         delta: &MountDelta,
+        spawned: &[NodeId],
     ) {
         let instance = mount.root_instance();
         if mount.root() != NodeId::default() {
             for &node in &delta.removed {
                 self.floating.set_placement(instance, node, None);
             }
-            for &node in delta
-                .spawned
+            for &node in spawned
                 .iter()
                 .chain(&delta.parts_changed)
                 .chain(&delta.props_changed)
@@ -1191,8 +1210,7 @@ impl BaseRuntime {
         } else {
             self.floating.clear_placement(instance);
         }
-        let mut candidates: SmallVec<[_; 8]> = delta
-            .spawned
+        let mut candidates: SmallVec<[_; 8]> = spawned
             .iter()
             .chain(&delta.parts_changed)
             .copied()
@@ -1211,7 +1229,7 @@ impl BaseRuntime {
         let mut parts_dirty = FxHashSet::default();
         let mut removed = SmallVec::<[PartBinding; 8]>::new();
         let mut added = SmallVec::<[PartBinding; 8]>::new();
-        self.sync_seat_scopes(tree, store, mount, delta);
+        self.sync_seat_scopes(tree, store, mount, delta, spawned);
         for &node in delta.removed.iter().chain(&delta.parts_changed) {
             if let Some(id) = self.mount_control(instance, node) {
                 let current = mounted_spec(mount, node);
@@ -1314,6 +1332,9 @@ impl BaseRuntime {
             if previous.is_some_and(|owner| !self.control_owned_by(owner.control, instance)) {
                 continue;
             }
+            if previous.is_none() && !mount.is_control_candidate(node) {
+                continue;
+            }
             let part = mount.live_part(node);
             self.delta.part_nodes_visited += 1;
             if part.is_none() && previous.is_none() {
@@ -1356,7 +1377,7 @@ impl BaseRuntime {
         for node in &delta.removed {
             self.index.authored_read_only.remove(node);
         }
-        for &node in delta.spawned.iter().chain(&delta.props_changed) {
+        for &node in spawned.iter().chain(&delta.props_changed) {
             // A one-way search query has no write destination. Omitted queries use
             // the component's own writable slot and remain editable.
             let read_only = mount.is_authored_read_only(store, node)
@@ -1394,7 +1415,7 @@ impl BaseRuntime {
             }
         }
         if fields {
-            for &node in delta.dirty_parents.iter().chain(&delta.spawned) {
+            for &node in delta.dirty_parents.iter().chain(spawned) {
                 affected.extend(
                     self.enclosing_fields(tree, node)
                         .filter(|&id| self.control_owned_by(id, instance)),
@@ -1402,7 +1423,7 @@ impl BaseRuntime {
             }
         }
         if menus {
-            for &node in &delta.spawned {
+            for &node in spawned {
                 if let Some(menu_id) = self
                     .mount_control(instance, node)
                     .filter(|&id| matches!(self.controls[id].behavior, Behavior::Menus(_)))
@@ -1500,7 +1521,7 @@ impl BaseRuntime {
                 && let Some(menu_id) = self
                     .enclosing_menu_trigger(tree, node)
                     .filter(|&id| self.control_owned_by(id, instance))
-                && !delta.spawned.contains(&node)
+                && !spawned.contains(&node)
                 && self.sync_menu_wrapped_key(tree, store, mount, menu_id, node)
             {
                 self.bump_menu_trigger_binding(tree, menu_id, node);
@@ -1563,7 +1584,7 @@ impl BaseRuntime {
                 && local_toggle_port_is_true(store, &self.controls[id].port)
         }));
         if (!delta.props_changed.is_empty()
-            || !delta.spawned.is_empty()
+            || !spawned.is_empty()
             || !delta.removed.is_empty()
             || !delta.parts_changed.is_empty()
             || !delta.sessions_reset.is_empty()
@@ -1642,7 +1663,7 @@ impl BaseRuntime {
             for &node in delta
                 .dirty_parents
                 .iter()
-                .chain(&delta.spawned)
+                .chain(spawned)
                 .chain(&delta.reordered)
                 .chain(&delta.parts_changed)
                 .chain(&delta.props_changed)
@@ -1657,7 +1678,7 @@ impl BaseRuntime {
             for &node in delta
                 .dirty_parents
                 .iter()
-                .chain(&delta.spawned)
+                .chain(spawned)
                 .chain(&delta.reordered)
             {
                 let owner = self
@@ -1831,7 +1852,7 @@ impl BaseRuntime {
             }
         }
         if !delta.dirty_parents.is_empty()
-            || !delta.spawned.is_empty()
+            || !spawned.is_empty()
             || !delta.removed.is_empty()
             || !delta.parts_changed.is_empty()
             || !delta.props_changed.is_empty()
@@ -1843,7 +1864,7 @@ impl BaseRuntime {
             for &node in delta
                 .dirty_parents
                 .iter()
-                .chain(&delta.spawned)
+                .chain(spawned)
                 .chain(&delta.removed)
                 .chain(&delta.parts_changed)
                 .chain(&delta.props_changed)
@@ -2892,6 +2913,71 @@ export component Main() {
         tree.clear_dirty();
         runtime.sync_layout(&mut tree);
         assert!(tree.dirty_nodes().is_empty());
+    }
+
+    #[test]
+    fn attachment_checkpoints_initial_spawns_but_preserves_first_edits() {
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+extern readonly items: List<Int>
+extern readonly disabled: Bool
+export component Main() {
+    col {
+        for item in items key item { row { text(f"{item}"); frame() } }
+        toggle &toggle(disabled: disabled) {
+            col { frame &trigger @wire(headless::Toggle::Trigger) as part trigger }
+        }
+    }
+}"#,
+        )
+        .unwrap();
+        for noop in [false, true] {
+            let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+            let items = store.path("items");
+            let disabled = store.path("disabled");
+            assert!(store.set(items, (0..256).map(UiValue::I64).collect::<Vec<_>>().into()));
+            assert!(store.set(disabled, false.into()));
+            let mut mount = bundle
+                .mount(
+                    "Main",
+                    &mut tree,
+                    &mut store,
+                    BundleMountOptions::default()
+                        .with_extern_paths(&[items, disabled])
+                        .with_tags(CONTROL_TAGS)
+                        .with(|o| o.capture_properties = true),
+                )
+                .unwrap();
+            let mut runtime = BaseRuntime::default();
+            runtime
+                .attach_bundle(&mut tree, &mut store, &mount)
+                .unwrap();
+            assert!(mount.live_nodes().count() > 750);
+            assert_eq!(mount.control_candidates().count(), 2);
+            assert_eq!(runtime.take_delta().part_nodes_visited, 2);
+            let toggle = mount.named_node("toggle").unwrap();
+            let trigger = mount.named_node("trigger").unwrap();
+            assert_eq!(
+                runtime.control(toggle),
+                runtime.part_owner(trigger).map(|owner| owner.control)
+            );
+            runtime.scratch.reconciled_spawns = 0;
+            runtime.scratch.control_nodes_visited = 0;
+            if noop {
+                runtime
+                    .flush_bundle(&mut tree, &mut store, &mut mount)
+                    .unwrap();
+                assert_eq!(runtime.scratch.reconciled_spawns, 0);
+                assert_eq!(runtime.take_delta().part_nodes_visited, 0);
+            }
+            assert!(store.set(disabled, true.into()));
+            runtime
+                .flush_bundle(&mut tree, &mut store, &mut mount)
+                .unwrap();
+            assert_eq!(runtime.scratch.reconciled_spawns, 0);
+            assert_eq!(runtime.take_delta().part_nodes_visited, 0);
+            assert!((1..=2).contains(&runtime.scratch.control_nodes_visited));
+        }
     }
 
     #[test]

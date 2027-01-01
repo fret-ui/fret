@@ -790,13 +790,16 @@ impl BaseRuntime {
     }
 }
 
+type Retry = std::sync::Arc<std::sync::OnceLock<MountDelta>>;
+pub(super) type StagedDeltas = SmallVec<[(InstanceId, MountDelta, Retry); 4]>;
+
 /// Stages controller projections without consuming pending work or changing a controller.
 pub(crate) struct BasePublication<'a> {
     controls: &'a mut BaseRuntime,
     additional: Option<(InstanceId, &'a mut BaseRuntime)>,
     admission: Option<&'a mut dyn MountAdmission>,
     admitted: SmallVec<[InstanceId; 4]>,
-    deltas: SmallVec<[(InstanceId, MountDelta); 4]>,
+    deltas: StagedDeltas,
     resident_reloads: SmallVec<[(InstanceId, TreeViewPoolReloads); 2]>,
     replacement_pools: SmallVec<[(InstanceId, TreeViewPoolMounts); 2]>,
     candidate_tree_views: SmallVec<[InstanceId; 2]>,
@@ -863,8 +866,15 @@ impl<'a> BasePublication<'a> {
         let index = self
             .deltas
             .iter()
-            .position(|(instance, _)| *instance == mount.root_instance())?;
-        Some(self.deltas.remove(index).1)
+            .position(|(instance, _, _)| *instance == mount.root_instance())?;
+        let (instance, delta, _) = self.deltas.remove(index);
+        if delta == MountDelta::default() {
+            self.controls_for_mut(mount)
+                .recycle_mount_delta(instance, delta);
+            None
+        } else {
+            Some(delta)
+        }
     }
 
     pub(crate) fn reconcile_retired_bundle(
@@ -921,12 +931,10 @@ impl<'a> BasePublication<'a> {
 impl Drop for BasePublication<'_> {
     fn drop(&mut self) {
         self.set_frame_view(None);
-        while let Some((instance, delta)) = self.deltas.pop() {
-            let controls = match &mut self.additional {
-                Some((owner, controls)) if *owner == instance => controls,
-                _ => &mut self.controls,
-            };
-            controls.recycle_mount_delta(instance, delta);
+        // Successful publication takes each delta before dropping the batch.
+        // On failure even earlier peers must be able to retry their drains.
+        for (_, delta, retry) in self.deltas.drain(..) {
+            let _ = retry.set(delta);
         }
         self.controls.publication_deltas = std::mem::take(&mut self.deltas);
     }
@@ -962,7 +970,7 @@ impl MountPublication for BasePublication<'_> {
         if mount.module().is_none() {
             return self.attach_bundle
                 && mount
-                    .live_nodes()
+                    .control_candidates()
                     .any(|node| super::mounted_spec(mount, node).is_some())
                 || controls.bundle_tabs_pending(store, mount);
         }
@@ -1122,9 +1130,13 @@ impl MountPublication for BasePublication<'_> {
         settlements: &[EditSettlement],
     ) -> Result<(), BlueprintError> {
         if self.attach_bundle && mount.root() != NodeId::default() {
-            self.controls_for_mut(mount)
-                .attach_controls(tree, store, mount, mount.live_nodes());
-            mount.observe_pending_spawns();
+            self.controls_for_mut(mount).attach_controls(
+                tree,
+                store,
+                mount,
+                mount.control_candidates(),
+            );
+            mount.checkpoint_controls();
         }
         let replacements = self
             .replacement_pools
@@ -1136,12 +1148,16 @@ impl MountPublication for BasePublication<'_> {
         controls.clear_pending_value_outputs(instance);
         controls.settle_published_edits(tree, store, mount, settlements);
         let mut delta = controls.take_mount_delta(instance);
-        mount.take_delta_into(store, &mut delta);
+        let retry = mount.stage_attached_delta_into(store, &mut delta);
         controls.sync_closing_controls(tree, store, mount, presence);
         controls.reconcile_source(tree, store, mount, &delta);
         controls.sync_layer_accessibility_preferences(tree, Some(store));
-        if let Some(replacements) = replacements {
-            controls.publish_tree_view_pool_mounts(tree, store, mount, replacements)?;
+        if let Some(replacements) = replacements
+            && let Err(error) =
+                controls.publish_tree_view_pool_mounts(tree, store, mount, replacements)
+        {
+            let _ = retry.set(delta);
+            return Err(error);
         }
         controls.retire_stale_edits(tree);
         controls.settle_logical_focus(tree);
@@ -1169,11 +1185,7 @@ impl MountPublication for BasePublication<'_> {
                 .retain(|node| !delta.spawned.contains(node) && !delta.removed.contains(node));
         }
         controls.flush_tree_view_selectors(tree, store, mount);
-        if delta == MountDelta::default() {
-            controls.recycle_mount_delta(instance, delta);
-        } else {
-            self.deltas.push((instance, delta));
-        }
+        self.deltas.push((instance, delta, retry));
         Ok(())
     }
 }
@@ -1183,6 +1195,57 @@ mod text_publication_tests {
     use super::*;
     use fret_core::{ChangeSource, InputEvent, KeyCode, KeyStroke, TextValueOrigin};
     use fret_data::{MountId, parse_blueprint, patch::MountOptions};
+
+    #[test]
+    fn rejected_publication_returns_the_first_controller_delta_for_retry() {
+        use fret_data::runtime::{BundleMountOptions, FretBundle};
+        let bundle = FretBundle::compile_single_module(r#"@fret(1)
+extern readonly shown: Bool
+export component Main() { col { if shown { base_button &temporary }; base_button &persistent(disabled: shown) } }
+"#).unwrap();
+        let (mut tree, mut store, mut controls) =
+            (UiTree::new(), DataStore::new(), BaseRuntime::default());
+        let shown = store.path("shown");
+        assert!(store.set(shown, true.into()));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default()
+                    .with_tags(crate::CONTROL_TAGS)
+                    .with_extern_paths(&[shown])
+                    .with(|o| o.capture_properties = true),
+            )
+            .unwrap();
+        controls
+            .attach_bundle(&mut tree, &mut store, &mount)
+            .unwrap();
+        let temporary = mount.named_node("temporary").unwrap();
+        let persistent = mount.named_node("persistent").unwrap();
+        assert!(store.set(shown, false.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        let mut publication = BasePublication::new(&mut controls);
+        publication
+            .replacement_pools
+            .push((mount.root_instance(), Default::default()));
+        super::super::tree_view::pool_reload::FAIL_POOL_PUBLISH.set(true);
+        assert!(
+            publication
+                .try_commit(&mut tree, &mut store, &mut mount, &[], &[])
+                .is_err()
+        );
+        drop(publication);
+        let mut retry = BasePublication::new(&mut controls);
+        retry
+            .try_commit(&mut tree, &mut store, &mut mount, &[], &[])
+            .unwrap();
+        let delta = retry.take_delta(&mount).unwrap();
+        assert!(delta.spawned.is_empty());
+        assert!(delta.removed.contains(&temporary));
+        assert!(delta.props_changed.contains(&persistent));
+        assert_eq!(mount.take_delta(&mut store), MountDelta::default());
+    }
 
     #[test]
     fn resumed_layer_closes_during_the_controller_commit() {
