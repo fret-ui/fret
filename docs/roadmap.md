@@ -147,13 +147,13 @@ Expanding visual expressiveness while preserving zero shader permutation explosi
 - **`[DONE]` Native WGSL/WESL Custom Material Admission**
   - Admit authored `.wgsl` and modular `.wesl` for caller-registered `MaterialId` pipelines. Validate binding and uniform reflection against `MaterialLayoutDigest`, enforce resource and complexity budgets, and retain the last working pipeline on failure. [Plan 39](plans/39-expressive-graphics-liveops-and-gpu-debug-hygiene.md)
 - **`[IN PROGRESS]` Vector Backend Evaluation (`vello_gpu` Sparse Strips / `vello_cpu`)**
-  - `[DONE]` Compare the locked sparse-strip GPU backend with `fret-cpu` on Windows and assess the `vello_cpu` integration boundary. [Vector backend evaluation](rendering-calibration.md#vector-backend-evaluation)
-  - `[PLANNED]` Measure the sparse-strip path on additional GPU architectures and evaluate `glifo` for glyph extraction.
+  - `[DONE]` Compare the locked sparse-strip GPU backend with `fret-cpu` on Windows RTX 4090 Vulkan (`994.90 µs` vs. `6,275.30 µs`) and Apple M4 Pro Metal (`843.00 µs` vs. `4,019.62 µs`, identical `0.3474 LSB` alpha MAE), and assess the `vello_cpu` integration boundary. [Vector backend evaluation](rendering-calibration.md#vector-backend-evaluation)
+  - `[PLANNED]` Measure the sparse-strip path on additional GPU architectures (mobile/integrated Vulkan & WebGPU) and evaluate `glifo` for glyph extraction.
 - **`[DONE]` GPU Debug Labeling & Frame Telemetry**
   - Static GPU labels, paired debug groups, and a boundary check cover resources and render passes. `FrameStats` reports pass traffic, overdraw estimates, peak offscreen attachment and estimated VRAM bytes, backdrop copy bytes, and filter pass counts. Renderer telemetry is available in DevTools. [Plan 39](plans/39-expressive-graphics-liveops-and-gpu-debug-hygiene.md)
-- **`[PLANNED]` Offscreen VRAM and Tile Bandwidth Benchmarks**
-  - [Plan 101](plans/101-unified-text-pipeline-and-shared-glyph-cache.md) added device-tier glyph budgets and limit tests. The [Metal workloads](benchmarks.md) measure editor, graph, dopesheet and table performance.
-  - Compare inline draws, external textures, and backdrop glass on Apple Silicon and a mobile tile-based deferred renderer (TBDR). Use the comparison to set budgets and choose fallbacks without adding a separate telemetry crate or more built-in shaders.
+- **`[IN PROGRESS]` Offscreen VRAM and Tile Bandwidth Benchmarks**
+  - `[DONE]` [Plan 101](plans/101-unified-text-pipeline-and-shared-glyph-cache.md) added device-tier glyph budgets and limit tests. [Plan 107](plans/107-incremental-a11y-apple-metal-tbdr-and-semver.md) added [tbdr-bench](../benches/fret-bench/src/bin/tbdr_bench.rs) comparing inline draws, external `rt://` textures, 1–16 `BackdropBlur` regions, and 384-glyph high-DPI CJK atlas presets on Apple M4 Pro Metal (`1.0×` / `1.5×` / `2.0×`) with documented budget and fallback guidance (`<= 4` concurrent blurs at 120 Hz Retina, `Balanced` atlas default). [TBDR benchmarks](benchmarks.md#apple-silicon-metal-tbdr-offscreen-vram-and-tile-bandwidth-tbdr-bench-plan-107)
+  - `[PLANNED]` Repeat the same comparison on a mobile tile-based deferred renderer (Adreno / Mali / Apple mobile) when mobile test hardware is available.
 - **`[DONE]` Pointer-Drag Zero-Trail Springs & Injected-Clock `ScrollBounce` (`fret-core`)**
   - `DragSpring` and `DragSpring2D` track the pointer directly with `with_travel(false)` and hand off the sampled velocity on release. Per-container `ScrollBounceConfig` tunes render-only elastic overscroll, which preserves the logical scroll position and advances on the injected clock. [Plan 35](plans/35-command-menus-drag-springs-and-scalable-selection.md)
 - **`[EXPLORATORY]` Declarative Animation State Machine**
