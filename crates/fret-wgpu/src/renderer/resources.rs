@@ -381,6 +381,14 @@ impl TextureSamplerDesc {
         self
     }
 
+    pub(super) fn simple_sampling(self, levels: u32) -> bool {
+        levels == 1
+            && self.address_mode_u == wgpu::AddressMode::ClampToEdge
+            && self.address_mode_v == wgpu::AddressMode::ClampToEdge
+            && self.mag_filter == self.min_filter
+            && self.anisotropy_clamp == 1
+    }
+
     pub(super) fn create(self, device: &wgpu::Device) -> wgpu::Sampler {
         device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some(debug_labels::SAMPLER_TEXTURE),
@@ -671,6 +679,7 @@ impl ExternalTextureDesc {
 
 #[derive(Debug, Clone)]
 pub(super) struct TextureBinding {
+    pub simple_sampling: bool,
     pub group: wgpu::BindGroup,
     pub owner: Option<TextureLease>,
     #[cfg(feature = "vello")]
@@ -868,18 +877,27 @@ impl TextureSlot {
     }
 
     pub(super) fn current_binding(&self) -> Result<TextureBinding, RenderError> {
+        self.read_binding(Clone::clone)
+    }
+
+    pub(super) fn simple_sampling(&self) -> Result<bool, RenderError> {
+        self.read_binding(|binding| binding.simple_sampling)
+    }
+
+    fn read_binding<T>(&self, inspect: impl Fn(&TextureBinding) -> T) -> Result<T, RenderError> {
         let read = |binding: &PublishedBinding| {
-            binding
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .binding
-                .clone()
+            inspect(
+                &binding
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .binding,
+            )
         };
         match &self.binding {
             SlotBinding::Published(binding) => Ok(read(binding)),
             SlotBinding::Candidate(candidate) => {
                 match &*candidate.lock().unwrap_or_else(PoisonError::into_inner) {
-                    CandidateBinding::Pending(binding) => Ok(binding.clone()),
+                    CandidateBinding::Pending(binding) => Ok(inspect(binding)),
                     CandidateBinding::Published(binding) => Ok(read(binding)),
                     CandidateBinding::Invalidated => Err(RenderError::InvalidatedTextureCandidate),
                 }

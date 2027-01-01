@@ -431,9 +431,138 @@ mod tests {
             let words = &state.frame_buffers.uploads.instances.words;
             let expected = 1 | ((sampling as u32) << 11);
             assert_eq!(words.len(), 8);
-            assert_eq!(words[3][1], expected | (3 << 3));
+            assert_eq!(words[3][1], expected | (3 << 3) | (1 << 13));
             assert_eq!(words[7][1], expected);
         }
+    }
+
+    #[test]
+    fn simple_image_batches_share_one_lazy_pipeline_and_preserve_full_fallbacks() {
+        use crate::renderer::{BatchResources, IDENTITY};
+        use fret_render::{BlendMode, ClipShape, ColorMatrix, Corners, DrawCmd, LayerEffect};
+
+        let (adapter, device, queue) = noop_device();
+        let texture = sampleable_texture(&device, "image pipeline selection");
+        let id = TextureId(1);
+        let bounds = Rect::new(0., 0., 4., 4.);
+        let external = |list: &mut DrawList| {
+            list.push_external_texture(bounds, id, UvRect::FULL, Color::WHITE, Default::default());
+        };
+        let layer = |list: &mut DrawList, filtered: bool| {
+            let effect = filtered.then(|| {
+                list.push_layer_effect(
+                    LayerEffect::default().with_color_matrix(ColorMatrix::grayscale(1.)),
+                )
+            });
+            list.push(DrawCmd::PushLayer {
+                bounds,
+                opacity: 0.5,
+                blend_mode: BlendMode::SrcOver,
+                effect,
+            });
+            list.push_quad(
+                bounds,
+                Color::WHITE,
+                Default::default(),
+                1.,
+                Default::default(),
+            );
+            list.push(DrawCmd::PopLayer);
+        };
+        let prepare = |list: &DrawList, sampler, target, surface| {
+            let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+            let mut state = renderer.create_pass_state();
+            renderer
+                .register_external_texture(
+                    id,
+                    ExternalTextureDesc::from_texture(
+                        texture.clone(),
+                        ColorTransfer::Linear,
+                        AlphaMode::Straight,
+                        sampler,
+                    ),
+                )
+                .unwrap();
+            renderer
+                .prepare(&mut state, &queue, list, target, surface)
+                .unwrap();
+            (renderer, state)
+        };
+        let linear = TextureSamplerDesc::LINEAR;
+        let mut list = DrawList::new();
+        list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+            1., 0., 3., 4.,
+        ))));
+        external(&mut list);
+        list.push(DrawCmd::PopClip);
+        list.push_sprite(bounds, id, UvRect::FULL, Color::WHITE, Default::default());
+        layer(&mut list, false);
+        let (renderer, state) = prepare(&list, linear, TARGET, SURFACE);
+        assert_eq!(
+            state
+                .resources
+                .iter()
+                .filter(|r| matches!(r, BatchResources::SimpleImage))
+                .count(),
+            3
+        );
+        let set = &renderer.pipelines[&TARGET];
+        assert!(set.simple_external.get().is_some());
+        assert!(set.external.get().is_none() && set.sprite.get().is_none());
+
+        let full = |list: &DrawList, sampler, target, surface| {
+            let (renderer, _) = prepare(list, sampler, target, surface);
+            let set = &renderer.pipelines[&target];
+            assert!(set.external.get().is_some() && set.simple_external.get().is_none());
+        };
+        let image = textured_quad(id);
+        full(
+            &image,
+            linear,
+            TARGET.with_color_format(wgpu::TextureFormat::Rgba16Float),
+            SURFACE,
+        );
+        full(
+            &image,
+            linear,
+            TARGET,
+            UiSurface::WorldSpace3D {
+                width: 4.,
+                height: 4.,
+                pixels_per_unit: 1.,
+                raster_scale: 1.,
+                model_matrix: IDENTITY,
+            },
+        );
+        for sampler in [
+            linear.with(|s| s.address_mode_u = wgpu::AddressMode::Repeat),
+            linear.with(|s| s.address_mode_v = wgpu::AddressMode::MirrorRepeat),
+            linear.with(|s| s.min_filter = wgpu::FilterMode::Nearest),
+        ] {
+            full(&image, sampler, TARGET, SURFACE);
+        }
+        let mut clipped = textured_quad(id);
+        clipped.push(DrawCmd::PushClip(ClipShape::new(bounds, Corners::all(1.))));
+        external(&mut clipped);
+        clipped.push(DrawCmd::PopClip);
+        full(&clipped, linear, TARGET, SURFACE);
+        let mut affine = DrawList::new();
+        let mut skew = IDENTITY;
+        skew[0][1] = 0.25;
+        affine.push_transform(skew);
+        external(&mut affine);
+        affine.push(DrawCmd::PopTransform);
+        full(&affine, linear, TARGET, SURFACE);
+
+        let mut matrix = DrawList::new();
+        layer(&mut matrix, true);
+        let (renderer, _) = prepare(&matrix, linear, TARGET, SURFACE);
+        assert!(
+            renderer
+                .layer_pipelines
+                .contains_key(&(TARGET, BlendMode::SrcOver, true))
+        );
+        assert!(renderer.pipelines[&TARGET].simple_external.get().is_none());
     }
 
     #[test]

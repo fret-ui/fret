@@ -6,7 +6,7 @@ use std::{
     thread,
 };
 
-use super::super::{Observer, RenderError, registry::poll_validation};
+use super::super::RenderError;
 use super::{BuiltinPipeline, StartupObserver};
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -29,23 +29,6 @@ pub(super) fn worker(index: usize) -> Option<&'static mpsc::Sender<Job>> {
     // wgpu retains error scopes by thread ID for the lifetime of each device.
     static WORKERS: [OnceLock<Option<mpsc::Sender<Job>>>; 2] = [const { OnceLock::new() }; 2];
     WORKERS[index].get_or_init(|| start_worker(index)).as_ref()
-}
-
-fn checked_build(
-    pipeline: &BuiltinPipeline,
-    device: &wgpu::Device,
-    cache: Option<&wgpu::PipelineCache>,
-    observer: Observer<'_>,
-) -> Option<wgpu::RenderPipeline> {
-    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let result = pipeline.spec().build(device, cache, observer);
-    let errors = [validation.pop(), memory.pop(), internal.pop()];
-    errors
-        .into_iter()
-        .all(|error| matches!(poll_validation(error), std::task::Poll::Ready(None)))
-        .then_some(result)
 }
 
 pub(super) fn compile<'a>(
@@ -73,7 +56,7 @@ pub(super) fn compile<'a>(
             let reply = send.clone();
             let job = move || {
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    checked_build(&pipeline, &device, cache.as_ref(), trace.as_deref())
+                    pipeline.checked_build(&device, cache.as_ref(), trace.as_deref())
                 }));
                 let _ = reply.send((index, result));
             };
@@ -82,16 +65,16 @@ pub(super) fn compile<'a>(
         }
         drop(send);
         let heaviest = catch_unwind(AssertUnwindSafe(|| {
-            checked_build(&jobs[0].1, device, cache, observer)
+            jobs[0].1.checked_build(device, cache, observer)
         }));
         // Finish every outstanding callback before propagating a panic to the caller.
         let mut panic = None;
         for (index, result) in std::iter::once((0, heaviest)).chain(results) {
             match result {
-                Ok(Some(pipeline)) => {
+                Ok(Ok(pipeline)) => {
                     let _ = jobs[index].0.set(pipeline);
                 }
-                Ok(None) => {}
+                Ok(Err(_)) => {}
                 Err(payload) => {
                     panic.get_or_insert(payload);
                 }
@@ -105,12 +88,13 @@ pub(super) fn compile<'a>(
         if slot.get().is_some() {
             continue;
         }
-        let Some(valid) = checked_build(pipeline, device, cache, observer) else {
-            // Only wgpu can deliver an error to the caller's outer scope or uncaptured
-            // handler. Replay without our scopes and never publish the unchecked handle.
-            drop(pipeline.spec().build(device, cache, observer));
-            return Err(RenderError::PipelineCreation(pipeline.label));
-        };
+        let valid = pipeline
+            .checked_build(device, cache, observer)
+            .inspect_err(|_| {
+                // Only wgpu can deliver an error to the caller's outer scope or uncaptured
+                // handler. Replay without our scopes and never publish the unchecked handle.
+                drop(pipeline.spec().build(device, cache, observer));
+            })?;
         let _ = slot.set(valid);
     }
     Ok(())

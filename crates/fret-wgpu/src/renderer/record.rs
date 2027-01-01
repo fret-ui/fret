@@ -892,6 +892,8 @@ impl WgpuUiRenderer {
                 ..
             } = batch.key;
             let mut layer_blend = None;
+            let simple_image =
+                matches!(resources, BatchResources::SimpleImage) && target.headroom().is_none();
             match op {
                 PreparedOp::RenderSlot(id) => {
                     let Some(callback) = callback.as_deref_mut() else {
@@ -944,11 +946,11 @@ impl WgpuUiRenderer {
                         }
                         other => other,
                     };
-                    if active_pipeline != Some(pipeline) {
+                    if active_pipeline != Some((pipeline, simple_image)) {
                         pass.mark_batch(op);
                         let pipelines = pipelines.expect("pipelines for a drawable batch");
                         let mut indexed = None;
-                        let mut bind_texture = |id| -> Result<(), RenderError> {
+                        let mut bind_texture = |id| -> Result<bool, RenderError> {
                             let binding = state.revisions.textures[&fret_render::TextureId(id)]
                                 .binding
                                 .as_ref()
@@ -958,7 +960,7 @@ impl WgpuUiRenderer {
                                 retained.retain(owner, &self.pass_pin_pool);
                             }
                             pass.set_texture(Cow::Owned(binding.group));
-                            Ok(())
+                            Ok(binding.simple_sampling)
                         };
                         match pipeline {
                             DrawPipeline::SimpleQuad => pass.set_pipeline(pipelines.simple_quad()),
@@ -967,18 +969,19 @@ impl WgpuUiRenderer {
                                 indexed = Some(IndexedPaint::Gradient);
                                 pass.set_pipeline(pipelines.paint(IndexedPaint::Gradient));
                             }
-                            DrawPipeline::Sprite(id) => {
-                                bind_texture(id)?;
-                                pass.set_pipeline(pipelines.sprite());
+                            DrawPipeline::Sprite(id) | DrawPipeline::External(id) => {
+                                let simple_sampling = bind_texture(id)?;
+                                pass.set_pipeline(pipelines.image(
+                                    self,
+                                    target.key,
+                                    simple_image && simple_sampling,
+                                    matches!(pipeline, DrawPipeline::Sprite(_)),
+                                )?);
                             }
                             DrawPipeline::BgImage(id) => {
                                 bind_texture(id)?;
                                 indexed = Some(IndexedPaint::BgImage);
                                 pass.set_pipeline(pipelines.paint(IndexedPaint::BgImage));
-                            }
-                            DrawPipeline::External(id) => {
-                                bind_texture(id)?;
-                                pass.set_pipeline(pipelines.external());
                             }
                             DrawPipeline::Glyph(_)
                             | DrawPipeline::PrivateGlyph(_)
@@ -1062,7 +1065,7 @@ impl WgpuUiRenderer {
                                 .expect("prepared indexed paint");
                             pass.set_bind_group(indexed.group(), buffers.binding(indexed), &[]);
                         }
-                        active_pipeline = Some(pipeline);
+                        active_pipeline = Some((pipeline, simple_image));
                     }
                 }
                 PreparedOp::Backdrop(index) => {
@@ -1147,9 +1150,10 @@ impl WgpuUiRenderer {
                         pass.set_pipeline(coverage_pipeline);
                         pass.set_bind_group(1, &layer.binding, &[]);
                     } else {
-                        pass.set_pipeline(
-                            layer_blend.map_or_else(|| pipelines.external(), |blend| &blend.first),
-                        );
+                        pass.set_pipeline(match layer_blend {
+                            Some(blend) => &blend.first,
+                            None => pipelines.image(self, target.key, simple_image, false)?,
+                        });
                         let binding = if target.coverage_only {
                             if draw.composites_scene() {
                                 &layer.coverage.as_ref().expect("scene coverage").binding
