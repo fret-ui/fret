@@ -235,7 +235,11 @@ impl WgpuUiRenderer {
         list: &DrawList,
         pass: &mut PreparedPass,
         revisions: &mut ResourceRevisions,
-        (fonts, on_glyph_miss): (&dyn Fn(u32) -> Option<FontSource<'a>>, GlyphMissHandler),
+        (fonts, on_glyph_miss, observer): (
+            &dyn Fn(u32) -> Option<FontSource<'a>>,
+            GlyphMissHandler,
+            super::Observer<'_>,
+        ),
         mut glyph_collection: Option<GlyphCollection<'_>>,
     ) -> Result<FrameStats, RenderError> {
         let measure = glyph_collection.is_none();
@@ -726,6 +730,7 @@ impl WgpuUiRenderer {
                         }
                         continue;
                     };
+                    let _glyph = super::prepare_span(observer, crate::PrepareStage::Glyph);
                     let raw_source = source;
                     let source = resolve_glyph_run(list, source)?;
                     let run = next_run(&mut runs, cmd_index);

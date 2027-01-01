@@ -48,6 +48,66 @@ fn moved_reports_signed_outer_pixels_and_native_dpi_independent_of_zoom() {
 
 #[cfg(feature = "backend-wgpu")]
 #[test]
+fn startup_trace_counts_only_cold_modules_and_pipelines_on_the_composition_target() {
+    use crate::session::native_backend_tests::GPU;
+    use fret_render::{Color, DrawList, Icon, IconPath, IconStyle, Rect, UiSurface};
+    use fret_wgpu::{FrameRingUpload, PassTargetKey, PrepareConfig, StagingRing, WgpuUiRenderer};
+    let gpu = GPU.shared_noop_gpu();
+    let device = &gpu.device;
+    let mut renderer = WgpuUiRenderer::new(device, &gpu.adapter).unwrap();
+    let target = PassTargetKey::new(wgpu::TextureFormat::Bgra8Unorm);
+    let surface = UiSurface::Offscreen {
+        width: 64.,
+        height: 64.,
+        scale_factor: 1.,
+    };
+    let mut list = DrawList::new();
+    list.push_quad(
+        Rect::new(0., 0., 64., 64.),
+        Color::BLACK,
+        Default::default(),
+        1.,
+        Default::default(),
+    );
+    let icon = Icon::new([IconPath::new("M0 0H24V24H0Z", IconStyle::Fill)]);
+    list.push_icon(&icon, Rect::new(8., 8., 12., 12.), Color::WHITE);
+    for expected in [2, 0] {
+        let trace = crate::session::StartupTrace::enabled(true).unwrap();
+        let mut pass = renderer
+            .create_sdr_surface_pass_state(target.color_format(), [64; 2], true)
+            .unwrap();
+        let composition = pass.sdr_surface_format().unwrap();
+        assert!(composition.is_srgb());
+        let mut ring = StagingRing::new(device);
+        ring.begin_frame().unwrap();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let token = renderer
+            .prepare_ring(
+                &mut pass,
+                &list,
+                target,
+                surface,
+                FrameRingUpload {
+                    ring: &mut ring,
+                    encoder: &mut encoder,
+                },
+                PrepareConfig::new().with_startup_observer(trace.as_ref()),
+            )
+            .unwrap();
+        let p = trace.phases();
+        assert!(p.prepare_stack.is_empty());
+        assert_eq!(p.target_format, Some(format!("{composition:?}")));
+        assert_eq!(
+            (p.shader_module_count, p.pipeline_count),
+            (expected, expected)
+        );
+        drop(token);
+        ring.abort_frame();
+    }
+}
+
+#[cfg(feature = "backend-wgpu")]
+#[test]
 fn static_gpu_redraw_publishes_recorded_stats_until_glyphs_settle() {
     use super::super::recorded_frame;
     use crate::session::native_backend_tests::{GPU, gpu_pool::GpuContext};

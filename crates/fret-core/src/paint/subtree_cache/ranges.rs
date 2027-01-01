@@ -167,7 +167,11 @@ impl ClipChildBands {
                 revision: *revisions
                     .entry(id)
                     .or_insert_with(crate::tree::next_identity),
-                size: [rect.width, rect.height],
+                size: if local {
+                    tree.local_band_size(id, rect)
+                } else {
+                    [rect.width, rect.height]
+                },
                 nodes: node.end - i,
             });
             if let Some(key) = key {
@@ -1053,7 +1057,7 @@ fn reordered_rows_reuse_local_bands_and_match_a_cold_walk() {
     rows.reverse();
     tree.reorder_children(root, &rows).unwrap();
     draw(&mut tree, 120., true);
-    draw(&mut tree, 160., false);
+    draw(&mut tree, 160., true);
     draw(&mut tree, 120., true);
     let leaf = tree.children(rows[3])[0];
     tree.set_paint_transform(leaf, Some(Affine2d::translation([0., -40.])));

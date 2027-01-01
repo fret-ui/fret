@@ -139,14 +139,27 @@ pub(super) struct DisplayTemplate {
     pub(super) features: super::dirty::Features,
 }
 
+pub(super) struct AdmittedNode {
+    pub(super) id: NodeId,
+    published: u16,
+}
+
+impl AdmittedNode {
+    pub(super) fn install(self, node: &mut Retained) {
+        node.node = self.id;
+        node.features.set_published(self.published);
+    }
+}
+
 impl DisplayTemplate {
     pub(super) fn instantiate(
-        self,
-        node: NodeId,
+        mut self,
+        admitted: AdmittedNode,
         identity: SiteIdentity,
         instance: usize,
         parent: Option<usize>,
     ) -> Retained {
+        self.features.set_published(admitted.published);
         Retained {
             record: self.record,
             tag: self.tag,
@@ -156,7 +169,7 @@ impl DisplayTemplate {
             initial: self.initial,
             props: self.props,
             direct: self.direct,
-            node,
+            node: admitted.id,
             identity,
             instance,
             parent,
@@ -220,17 +233,28 @@ impl NodeDefaults {
         tree: &mut UiTree,
         retained: Option<NodeId>,
         kind: &super::NodeKind,
+        initial: Option<&style::InitialPlan>,
         parent: Option<NodeId>,
         key: Option<&str>,
-    ) -> Result<NodeId, BundleError> {
+    ) -> Result<AdmittedNode, BundleError> {
+        let mut published = 0;
         let node = if let Some(node) = retained {
             node
         } else {
+            let (kind, style) = initial
+                .and_then(|plan| plan.spawn_values(kind))
+                .unwrap_or((kind, &self.style));
+            // UiTree installs a foreground override at spawn. The first cascade
+            // must own it even when the winning declaration is .inherit.
+            if style.text_color != fret_render::Color::BLACK {
+                published =
+                    super::dirty::Features::TYPOGRAPHY | super::dirty::Features::SEEDED_FOREGROUND;
+            }
             let node = match parent {
                 Some(parent) => tree
-                    .spawn_child(parent, kind.clone(), self.style.clone())
+                    .spawn_child(parent, kind.clone(), style.clone())
                     .map_err(tree_error)?,
-                None => tree.spawn(kind.clone(), self.style.clone()),
+                None => tree.spawn(kind.clone(), style.clone()),
             };
             // Visual readers link before the first window projection. Expose the
             // editor here, leaving survivor configurations and sessions intact.
@@ -253,7 +277,10 @@ impl NodeDefaults {
             }
             .map_err(tree_error)?;
         }
-        Ok(node)
+        Ok(AdmittedNode {
+            id: node,
+            published,
+        })
     }
 }
 
@@ -1930,9 +1957,10 @@ impl<'a> Build<'a> {
                     && node.instance != site.instance
                     && node.tag == *tag
                 {
+                    node.detach_properties();
                     node.props
                         .insert(0, super::Property::linked(*binding, site.instance));
-                    node.features = super::dirty::Features::read(&node.props);
+                    node.features.relink(&node.props);
                     node.direct = style::DirectPlan::CASCADE;
                 }
                 if let Some(part) = &part {
@@ -2665,13 +2693,15 @@ impl<'a> Build<'a> {
                 scroll_view: symbol == "scroll_view",
             })
         });
-        let node = defaults.admit_node(
+        let admitted = defaults.admit_node(
             self.tree,
             None,
             &defaults.kind,
+            linked.as_ref().and_then(|record| record.initial.as_deref()),
             Some(site.parent_node),
             node_key.as_ref().and_then(UiValue::as_str),
         )?;
+        let node = admitted.id;
         let item_group = metadata.group;
         if item_group {
             self.tree.set_item_group(node, true);
@@ -2759,12 +2789,13 @@ impl<'a> Build<'a> {
                 && !portal_host
                 && visual_sources.is_empty()
                 && props.iter().all(|p| {
-                    p.directive.is_none()
+                    p.instance == site.instance
+                        && p.directive.is_none()
                         && p.guards.is_empty()
                         && p.binding.key.builtin().is_some()
                 })
             {
-                initial = style::InitialPlan::link(self.mount, &tag, &props);
+                initial = style::InitialPlan::link(self.mount, &tag, &mut props);
                 self.primitives.insert(
                     site_key,
                     Arc::new(PrimitiveRecord {
@@ -2813,8 +2844,11 @@ impl<'a> Build<'a> {
             theme_scope,
             portal_host,
             secret,
-            ..template.instantiate(node, identity, site.instance, site.parent)
+            ..template.instantiate(admitted, identity, site.instance, site.parent)
         });
+        if let Some(plan) = &self.mount.bundle.nodes[parent].initial {
+            plan.prepare(self.mount, parent, self.tree, self.store);
+        }
         self.mount.bind_attachment(parent, &mut self.attachments)?;
         if let Some(prior) = self.prior_layout {
             self.mount
@@ -2929,6 +2963,7 @@ impl<'a> Build<'a> {
         for (index, record) in records {
             if record.tag == rom::COMMAND_CONTEXT {
                 if let Some(node) = self.mount.bundle.nodes.get_mut(root) {
+                    node.detach_properties();
                     collect_command_context(
                         owner,
                         index,
@@ -2936,7 +2971,7 @@ impl<'a> Build<'a> {
                         &SmallVec::new(),
                         &mut node.props,
                     );
-                    node.features = super::dirty::Features::read(&node.props);
+                    node.features.relink(&node.props);
                     node.direct = style::DirectPlan::CASCADE;
                 }
                 continue;
@@ -4040,18 +4075,21 @@ impl MountedBundle {
             .bundle
             .nodes
             .iter()
-            .flat_map(|node| &node.props)
-            .filter(|prop| {
+            .flat_map(|node| node.props().iter().map(move |p| (node, p)))
+            .filter(|(_, prop)| {
                 matches!(
                     self.bundle.program.string(prop.binding.name),
                     Some("@theme:apply" | "key" | "open" | "visible" | "display")
                 )
             })
-            .flat_map(|prop| {
+            .flat_map(|(node, prop)| {
                 prop.guards
                     .iter()
                     .map(|guard| (Some(guard.instance), guard.dag))
-                    .chain(std::iter::once((Some(prop.instance), prop.binding.dag)))
+                    .chain(std::iter::once((
+                        Some(node.prop_instance(prop)),
+                        prop.binding.dag,
+                    )))
             })
             .collect();
         let schemas = self.walk_property_reads(&mut selectors).theme_schemas;

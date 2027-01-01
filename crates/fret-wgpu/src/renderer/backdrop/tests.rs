@@ -475,7 +475,7 @@ fn compact_kawase_taps_zero_extend_the_used_extent_inside_a_larger_attachment() 
         return;
     };
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    renderer.ensure_layer_filters(Some(PassTargetKey::new(format)));
+    renderer.ensure_layer_filters(Some(PassTargetKey::new(format)), None);
     let pipelines = renderer
         .backdrop_pipelines
         .as_ref()

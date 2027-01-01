@@ -1,24 +1,6 @@
 const OUTSET_AA_FLAG: u32 = 2u;
 const RING_FLAG: u32 = 4u;
 const PROJECTED_AA_FLAG: u32 = 8u;
-const PATTERN_SHIFT: u32 = 4u;
-const PATTERN_WAVY: u32 = 1u;
-const PATTERN_DOTTED: u32 = 2u;
-const DASHED_FLAG: u32 = 1u;
-const PADDING_BOX_CLIP_FLAG: u32 = 2u;
-const PER_SIDE_BORDER_COLOR_FLAG: u32 = 1u << 14u;
-const BORDER_GRADIENT_FLAG: u32 = 1u << 15u;
-
-struct GradientPayload {
-    header: u32,
-    angle: f32,
-    center: vec2<f32>,
-    colors: array<vec4<f32>, 8>,
-    positions: array<f32, 8>,
-}
-
-@group(1) @binding(0) var<storage, read> gradients: array<GradientPayload>;
-
 @vertex
 fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> FretVertex {
     let word = instance * 4u;
@@ -109,6 +91,38 @@ fn pad_projected_vertex(base: FretVertex, size: vec2<f32>) -> FretVertex {
     }
     return base;
 }
+
+// --- simple quad ---
+@fragment
+fn fs_simple(input: FretVertex) -> @location(0) vec4<f32> {
+    let word = input.instance;
+    let clip = fret_clip_coverage(input, fret_instances[word + 3u].x);
+    if clip == 0.0 { discard; }
+    let opacity = fret_float_word(word + 2u).z;
+    let fill = fret_premultiply(fret_float_word(word + 1u));
+    let color = fill * (clip * opacity);
+    fret_discard_transparent(color.a);
+    return fret_dither_sdr(fret_target_color(color), input.position.xy);
+}
+
+// --- decorated quad ---
+const PATTERN_SHIFT: u32 = 4u;
+const PATTERN_WAVY: u32 = 1u;
+const PATTERN_DOTTED: u32 = 2u;
+const DASHED_FLAG: u32 = 1u;
+const PADDING_BOX_CLIP_FLAG: u32 = 2u;
+const PER_SIDE_BORDER_COLOR_FLAG: u32 = 1u << 14u;
+const BORDER_GRADIENT_FLAG: u32 = 1u << 15u;
+
+struct GradientPayload {
+    header: u32,
+    angle: f32,
+    center: vec2<f32>,
+    colors: array<vec4<f32>, 8>,
+    positions: array<f32, 8>,
+}
+
+@group(1) @binding(0) var<storage, read> gradients: array<GradientPayload>;
 
 fn sdf_coverage(distance: f32, aa: f32) -> f32 {
     return clamp(0.5 - distance / aa, 0.0, 1.0);
@@ -378,18 +392,6 @@ fn indexed_gradient_fill(index: u32, p: vec2<f32>, size: vec2<f32>) -> vec4<f32>
     if color.a <= 0.0 { return vec4<f32>(0.0); }
     let rgb = max(fret_oklab_to_linear(color.rgb / color.a), vec3<f32>(0.0));
     return vec4<f32>(rgb * color.a, color.a);
-}
-
-@fragment
-fn fs_simple(input: FretVertex) -> @location(0) vec4<f32> {
-    let word = input.instance;
-    let clip = fret_clip_coverage(input, fret_instances[word + 3u].x);
-    if clip == 0.0 { discard; }
-    let opacity = fret_float_word(word + 2u).z;
-    let fill = fret_premultiply(fret_float_word(word + 1u));
-    let color = fill * (clip * opacity);
-    fret_discard_transparent(color.a);
-    return fret_dither_sdr(fret_target_color(color), input.position.xy);
 }
 
 struct QuadFragment {

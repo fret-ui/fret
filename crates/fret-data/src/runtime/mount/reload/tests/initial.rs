@@ -2,9 +2,11 @@
 use super::*;
 use crate::runtime::mount::style::{FORCE_CASCADE, TRACE_PROJECTIONS};
 use fret_core::{
-    Direction, PseudoState,
+    Direction, PseudoState, TextColorSpec,
     layout::{AxisSizing, LayoutPass, Length, ViewportMetrics},
 };
+
+use fret_render::Color;
 
 const ROWS: &str = r#"@fret(1)
 extern readonly items: List<Int>
@@ -61,8 +63,17 @@ fn traced<T>(cascade: bool, run: impl FnOnce() -> T) -> (T, Vec<(u64, bool)>) {
 
 impl View {
     fn new(bundle: &FretBundle, ids: &[i64], capture: bool) -> Self {
+        Self::with_flags(bundle, ids, capture, &[])
+    }
+    fn with_flags(bundle: &FretBundle, ids: &[i64], capture: bool, flags: &[(&str, bool)]) -> Self {
         let (mut tree, mut store) = (UiTree::new(), DataStore::new());
         let path = store.path("items");
+        let mut paths = vec![path];
+        for &(name, value) in flags {
+            let flag = store.path(name);
+            assert!(store.set(flag, value.into()));
+            paths.push(flag);
+        }
         assert!(store.set(path, int_items(ids)));
         let mount = bundle
             .mount(
@@ -70,7 +81,7 @@ impl View {
                 &mut tree,
                 &mut store,
                 BundleMountOptions::default()
-                    .with_extern_paths(&[path])
+                    .with_extern_paths(&paths)
                     .with(|o| o.capture_properties = capture),
             )
             .unwrap();
@@ -101,8 +112,14 @@ impl View {
         let full = &full.mount.bundle;
         for (a, b) in fast.nodes.iter().zip(full.nodes.iter()) {
             assert!(
-                fast.lifecycle.tables.properties.get(&a.node)
-                    == full.lifecycle.tables.properties.get(&b.node),
+                match (
+                    fast.lifecycle.tables.properties.get(&a.node),
+                    full.lifecycle.tables.properties.get(&b.node)
+                ) {
+                    (Some(x), Some(y)) => x.matches(a.instance, y, b.instance),
+                    (None, None) => true,
+                    _ => false,
+                },
                 "{} record {}",
                 a.tag,
                 a.record
@@ -155,7 +172,7 @@ impl View {
                                 (
                                     p.key.clone(),
                                     p.name.clone(),
-                                    p.origin,
+                                    p.published.origin,
                                     p.published.value.clone(),
                                     p.published.known,
                                 )
@@ -164,7 +181,7 @@ impl View {
                     })
             };
             assert_eq!(samples(self, a), samples(other, b));
-            for prop in &left.props {
+            for prop in left.props() {
                 let name = self.mount.bundle.program.string(prop.binding.name).unwrap();
                 assert_eq!(
                     self.mount.active_property(&self.store, a, name),
@@ -614,5 +631,574 @@ export component Main() {{
                 node.record
             );
         }
+    }
+}
+
+#[test]
+fn display_templates_share_descriptors_and_only_store_dynamic_winners() {
+    // Keep the full order row shape, with a scalar standing in for its record.
+    let source = [ROWS, r#"
+component DetailedOrder(n: Int) {
+    row(skin: OrderRowSkin, hit: .opaque) {
+        text(f"ID {n}", w: 116px, font_size: 14px, color: #6b7280, selectable: false, hit: .none)
+        row(w: 300px, gap: 12px, align_y: .center, hit: .none) {
+            row(w: 28px, h: 28px, radius: 14px, bg: n == 1 ? #f87171 : #60a5fa, align_x: .center, align_y: .center, hit: .none) {
+                text(f"{n}", font_size: 11px, font_weight: 600, color: #ffffff, selectable: false, hit: .none)
+            }
+            text(f"Customer {n}", font_size: 14px, color: #111827, selectable: false, hit: .none)
+        }
+        row(w: 160px, align_y: .center, hit: .none) {
+            row(skin: StatusPillSkin, bg: n == 1 ? #dcfce7 : #fee2e2, color: n == 1 ? #166534 : #991b1b, hit: .none) {
+                text(n == 1 ? "Paid" : "Open", font_size: 12px, font_weight: 600, selectable: false, hit: .none)
+            }
+        }
+        row(w: 1fr, align_y: .center, hit: .none) {
+            row(w: 120px, h: 6px, radius: 3px, bg: #e5e7eb, hit: .none) {
+                frame(w: 1px * n, h: 6px, radius: 3px, bg: #4f46e5, hit: .none, a11y: .decorative)
+            }
+        }
+        text(f"{n}", w: 120px, text_align: .end, font_size: 14px, font_weight: 600, color: #111827, selectable: false, hit: .none)
+    }
+}
+export component Main() {
+    col &table { for n in items key n { DetailedOrder(n: n) } }
+}"#].concat();
+    let bundle = FretBundle::compile_single_module(&source).unwrap();
+    let mut fast = View::new(&bundle, &[1, 2], true);
+    let (mut full, _) = traced(true, || View::new(&bundle, &[1, 2], true));
+    fast.check_publication(&mut full);
+    let image = &fast.mount.bundle;
+    let rows: Vec<_> = image.nodes.iter().filter(|n| n.keyed_row).collect();
+    let dynamic = [0, 1, 0, 1, 1, 1, 0, 2, 1, 0, 0, 1, 1];
+    assert_eq!(rows.len(), 2 * dynamic.len());
+    let (first, second) = rows.split_at(dynamic.len());
+    assert_eq!(first.iter().map(|n| n.props().len()).sum::<usize>(), 64);
+    assert_eq!(
+        first
+            .iter()
+            .map(|n| image.lifecycle.tables.properties[&n.node].len())
+            .sum::<usize>(),
+        72
+    );
+    for ((a, b), expected) in first.iter().zip(second).zip(dynamic) {
+        assert_ne!(a.instance, b.instance);
+        assert!(a.props.is_empty() && b.props.is_empty());
+        assert!(!a.props().is_empty() && std::ptr::eq(a.props(), b.props()));
+        let left = &image.lifecycle.tables.properties[&a.node];
+        let right = &image.lifecycle.tables.properties[&b.node];
+        assert!(
+            matches!((&left.slots, &right.slots), (Some(x), Some(y)) if std::sync::Arc::ptr_eq(x,y)),
+            "{} record {}",
+            a.tag,
+            a.record
+        );
+        assert_eq!(left.values.len(), expected, "{} record {}", a.tag, a.record);
+        assert_eq!(right.values.len(), expected);
+        if expected == 0 {
+            assert_eq!(right.values.capacity(), 0);
+        }
+    }
+}
+
+const CARD: &str = r#"@fret(1)
+extern readonly items: List<Int>
+skin Card { bg: #112233
+    h: 40px
+    when .hover { bg: #aabbcc } }
+export component Main() {
+    col &table {
+        for n in items key n {
+            row(skin: Card, bg: n == 1 ? #000000 : #ffffff, hit: .opaque) {
+                text("Fixed", font_size: 12px, color: #111111)
+            }
+        }
+    }
+}"#;
+
+#[test]
+fn rejected_candidate_preserves_uninspected_shared_samples_and_live_reads() {
+    let source = CARD
+        .replace("skin Card", "extern readonly dark: Bool\nskin Card")
+        .replace("n == 1 ?", "n == 1 || dark ?");
+    let original = FretBundle::compile_single_module(&source).unwrap();
+    let edited = FretBundle::compile_single_module(&source.replace("40px", "55px")).unwrap();
+    let mut v = View::with_flags(&original, &[1, 2], true, &[("dark", false)]);
+    let dark = v.store.path("dark");
+    let table = v.mount.named_node("table").unwrap();
+    let id = v.tree.children(table)[1];
+    let occupant = v.tree.occupant_id(id).unwrap();
+    let index = v.mount.node_index(id).unwrap();
+    let samples = &v.mount.bundle.lifecycle.tables.properties[&id];
+    let slots = samples.slots.clone().unwrap();
+    assert!(Arc::ptr_eq(
+        &slots,
+        v.mount.bundle.lifecycle.tables.properties[&v.tree.children(table)[0]]
+            .slots
+            .as_ref()
+            .unwrap()
+    ));
+    assert_eq!(samples.values.len(), 1);
+    assert_eq!(samples.len(), 3);
+    let snapshot = |v: &View| {
+        let frame = v.mount.bundle.nodes[index].instance;
+        v.mount.bundle.lifecycle.tables.properties[&id]
+            .iter()
+            .map(|s| {
+                (
+                    s.key.clone(),
+                    s.published.value.clone(),
+                    s.published.origin,
+                    s.published.reads.expand(frame),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = snapshot(&v);
+    assert_eq!(before[0].0, "background");
+    assert!(!before[0].3.is_empty());
+    assert_eq!(v.tree.style(id).unwrap().background, Color::WHITE);
+    let paths = [v.path, dark];
+    let options = BundleMountOptions::default()
+        .with_extern_paths(&paths)
+        .with(|o| o.capture_properties = true);
+    // Inject a budget failure only after the replacement has built and linked.
+    let mut prepared = v
+        .mount
+        .prepare_full_reconciliation(
+            &edited,
+            "Main",
+            (&v.tree, &mut v.store),
+            options,
+            BundleReconcile {
+                mode: ReconcileMode::Reload,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let ReloadPayload::Staged { candidate, .. } = &mut prepared.payload else {
+        panic!("expected staged replacement")
+    };
+    candidate.host.inputs.effective_max_mount_nodes = 1;
+    assert!(matches!(
+        v.mount.admit_mount_reconciliation(
+            &mut v.tree,
+            &mut v.store,
+            &mut prepared,
+            ReconcileAdmission::Standalone
+        ),
+        Err(BundleError::MountLimit {
+            resource: MountLimitResource::Nodes,
+            ..
+        })
+    ));
+    drop(prepared);
+    let tables = &v.mount.bundle.lifecycle.tables;
+    assert!(tables.inspected_node.is_none());
+    assert!(Arc::ptr_eq(
+        &slots,
+        tables.properties[&id].slots.as_ref().unwrap()
+    ));
+    assert_eq!(snapshot(&v), before);
+    assert_eq!(v.tree.children(table)[1], id);
+    assert_eq!(v.tree.occupant_id(id), Some(occupant));
+    assert!(v.store.set(dark, true.into()));
+    v.flush();
+    assert_eq!(v.tree.style(id).unwrap().background, Color::BLACK);
+    assert_ne!(snapshot(&v)[0].1, before[0].1);
+    assert_eq!(v.tree.occupant_id(id), Some(occupant));
+}
+
+#[test]
+fn on_demand_inspection_matches_tracked_skin_overrides_across_reload() {
+    let source = CARD;
+    let compile = |source: &str| FretBundle::compile_single_module(source).unwrap();
+    let original = compile(source);
+    let edited = source.replace("40px", "55px").replace("Fixed", "Updated");
+    let valid = compile(&edited);
+    let invalid =
+        compile(&source.replace("col &table {", "col &table { row @input_seat(.unbound)"));
+    let mut tracked = View::new(&original, &[1, 2], true);
+    let mut on_demand = View::new(&original, &[1, 2], false);
+    let row = |view: &View| view.tree.children(view.mount.named_node("table").unwrap())[1];
+    let trace = |v: &View| {
+        v.mount
+            .style_trace(&v.tree, &v.store, row(v))
+            .unwrap()
+            .map(|(key, value, origin, paths)| (key.to_owned(), value.cloned(), origin, paths))
+            .collect::<Vec<_>>()
+    };
+    let samples = &tracked.mount.bundle.lifecycle.tables.properties[&row(&tracked)];
+    assert_eq!(samples.values.len(), 1);
+    assert_eq!(samples.len(), 3);
+    assert!(
+        on_demand
+            .mount
+            .style_trace(&on_demand.tree, &on_demand.store, row(&on_demand))
+            .is_none()
+    );
+    for (capture, v) in [(false, &mut on_demand), (true, &mut tracked)] {
+        let paths = [v.path];
+        let options = BundleMountOptions::default()
+            .with_extern_paths(&paths)
+            .with(|o| o.capture_properties = capture);
+        let id = row(v);
+        let inspect = |v: &mut View| {
+            v.mount
+                .inspect_style(&mut v.tree, &v.store, Some(id))
+                .unwrap()
+        };
+        if !capture {
+            inspect(v);
+        }
+        let before = trace(v);
+        assert_eq!(before[0].0, "bg");
+        assert_eq!(before[0].2, "inline");
+        assert_eq!(before[0].3, [v.path]);
+        assert_eq!(before[1].2, "skin");
+        assert!(matches!(
+            v.mount
+                .reload(&invalid, "Main", &mut v.tree, &mut v.store, options),
+            Err(BundleError::UnknownInputSeatRole)
+        ));
+        assert_eq!(trace(v), before);
+        assert_eq!(row(v), id);
+        v.mount
+            .reload(&valid, "Main", &mut v.tree, &mut v.store, options)
+            .unwrap();
+        assert_eq!(row(v), id);
+        if !capture {
+            inspect(v);
+        }
+        assert_eq!(
+            v.tree
+                .text_content(v.tree.children(id)[0])
+                .unwrap()
+                .as_str(),
+            "Updated"
+        );
+        assert_eq!(
+            v.tree.style(id).unwrap().h,
+            Some(AxisSizing::Length(Length::Px(55.)))
+        );
+        assert_ne!(trace(v), before);
+    }
+    for hover in [false, true, false] {
+        for v in [&mut tracked, &mut on_demand] {
+            v.tree.set_pseudo_state(row(v), PseudoState::HOVERED, hover);
+            v.flush();
+        }
+        assert_eq!(trace(&tracked), trace(&on_demand));
+        assert_eq!(
+            tracked.tree.style(row(&tracked)),
+            on_demand.tree.style(row(&on_demand))
+        );
+    }
+}
+
+#[test]
+fn restoring_static_text_replaces_a_cached_dynamic_leaf() {
+    let source = r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() {
+    col &table { for n in items key n { text("Fixed", color: #123456) } }
+}"#;
+    let original = FretBundle::compile_single_module(source).unwrap();
+    let updated =
+        FretBundle::compile_single_module(&source.replace(r#""Fixed""#, r#"f"Item {n}""#)).unwrap();
+    let mut v = View::new(&original, &[1, 2], true);
+    let paths = [v.path];
+    let options = BundleMountOptions::default()
+        .with_extern_paths(&paths)
+        .with(|o| o.capture_properties = true);
+    let table = v.mount.named_node("table").unwrap();
+    let id = v.tree.children(table)[1];
+    for (bundle, expected) in [(&updated, "Item 2"), (&original, "Fixed")] {
+        v.mount
+            .reload(bundle, "Main", &mut v.tree, &mut v.store, options)
+            .unwrap();
+        assert_eq!(v.tree.children(table)[1], id);
+        assert_eq!(v.tree.text_content(id).unwrap().as_str(), expected);
+        assert_eq!(
+            v.mount
+                .active_property(&v.store, id, "text")
+                .and_then(UiValue::as_str),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn seeded_foreground_yields_to_disabled_inheritance_on_mount_and_insert() {
+    let source = r#"@fret(1)
+extern readonly items: List<Int>
+extern readonly dim: Bool
+extern readonly blue: Bool
+skin Ink { color: #ff0000
+    when .disabled { color: .inherit } }
+export component Main() {
+    col &table(disabled: dim, color: blue ? #0000ff : #00ff00) {
+        for n in items key n { row(skin: Ink) { text("Ink") } }
+    }
+}"#;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let flags = |dim, blue| [("dim", dim), ("blue", blue)];
+    let mut fast = View::with_flags(&bundle, &[1, 2], true, &flags(true, false));
+    let table = fast.mount.named_node("table").unwrap();
+    let first = fast.tree.children(table)[0];
+    for (ids, dim, blue) in [
+        (&[1, 2][..], true, false),
+        (&[1, 2, 3], true, false),
+        (&[1, 2, 3], true, true),
+        (&[1, 2, 3], false, true),
+        (&[1, 2, 3], true, true),
+    ] {
+        let _ = fast.store.set(fast.path, int_items(ids));
+        for (name, value) in flags(dim, blue) {
+            let path = fast.store.path(name);
+            let _ = fast.store.set(path, value.into());
+        }
+        fast.flush();
+        let (mut cold, _) = traced(true, || {
+            View::with_flags(&bundle, ids, true, &flags(dim, blue))
+        });
+        fast.check(&mut cold);
+        let other = cold.mount.named_node("table").unwrap();
+        let parent_color = if blue {
+            Color::from_srgb8(0, 0, 255, 255)
+        } else {
+            Color::from_srgb8(0, 255, 0, 255)
+        };
+        assert_eq!(fast.tree.node_foreground(table), parent_color);
+        assert_eq!(fast.tree.children(table).len(), ids.len());
+        assert_eq!(fast.tree.children(table)[0], first);
+        for (&row, &reference) in fast
+            .tree
+            .children(table)
+            .iter()
+            .zip(cold.tree.children(other))
+        {
+            let child = fast.tree.children(row)[0];
+            let spec = fast.tree.node_text_color_spec(row);
+            assert_eq!(spec, cold.tree.node_text_color_spec(reference));
+            assert_eq!(
+                fast.tree.node_foreground(child),
+                cold.tree.node_foreground(cold.tree.children(reference)[0])
+            );
+            let red = Color::from_srgb8(255, 0, 0, 255);
+            assert_eq!(
+                spec,
+                if dim {
+                    TextColorSpec::Inherit
+                } else {
+                    TextColorSpec::Explicit(red)
+                }
+            );
+            assert_eq!(
+                fast.tree.node_foreground(child),
+                if dim { parent_color } else { red }
+            );
+        }
+    }
+}
+
+#[test]
+fn captured_guarded_scalar_and_hover_flush_without_allocating() {
+    use crate::runtime::mount::inspection::{PropertySample, PublishedReads};
+    assert!(size_of::<PropertySample>() <= 96);
+    for depth in [1, 2, 3, 6] {
+        let mut body = String::from("opacity: bright ? 0.75 : 0.25");
+        for _ in 0..depth {
+            body = format!("when .hover {{ {body} }}");
+        }
+        let source = format!(
+            r#"@fret(1)
+extern readonly bright: Bool
+export component Main() {{ frame &target(hit: .opaque) {{ {body} }} }}"#
+        );
+        let bundle = FretBundle::compile_single_module(&source).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let bright = store.path("bright");
+        assert!(store.set(bright, false.into()));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default()
+                    .with_extern_paths(&[bright])
+                    .with(|o| o.capture_properties = true),
+            )
+            .unwrap();
+        let id = mount.named_node("target").unwrap();
+        let mut cycle = || {
+            for (hover, light) in [(true, false), (true, true), (false, false)] {
+                tree.set_pseudo_state(id, PseudoState::HOVERED, hover);
+                let _ = store.set(bright, light.into());
+                mount.flush(&mut tree, &mut store).unwrap();
+                if hover {
+                    let samples = &mount.bundle.lifecycle.tables.properties[&id];
+                    let opacity = samples.iter().find(|s| s.key == "opacity").unwrap();
+                    assert!(
+                        matches!(&opacity.published.reads, PublishedReads::Many(reads) if reads.len() == depth + 1)
+                    );
+                    assert_eq!(
+                        tree.style(id).unwrap().opacity.to_bits(),
+                        (if light { 0.75_f32 } else { 0.25_f32 }).to_bits()
+                    );
+                }
+            }
+        };
+        cycle();
+        cycle();
+        let measured = allocation_counter::measure(|| {
+            for _ in 0..16 {
+                cycle();
+            }
+        });
+        assert_eq!(measured.bytes_total, 0, "{depth} guards: {measured:?}");
+    }
+}
+
+#[test]
+fn presentation_skin_edit_relinks_one_plan_for_survivors_and_insertions() {
+    let source = r#"@fret(1)
+extern readonly items: List<Int>
+skin Ink { color: #ff0000 }
+export component Main() {
+    col &table { for n in items key n { row(skin: Ink, h: 20px) } }
+}"#;
+    let original = FretBundle::compile_single_module(source).unwrap();
+    let edited = FretBundle::compile_single_module(&source.replace("#ff0000", "#00ff00")).unwrap();
+    let mut ids: Vec<_> = (1..=3000).collect();
+    let mut v = View::new(&original, &ids, true);
+    let table = v.mount.named_node("table").unwrap();
+    let survivors = v.tree.children(table).to_vec();
+    let first = v.mount.node_index(survivors[0]).unwrap();
+    let old = v.mount.bundle.nodes[first].initial.clone().unwrap();
+    let paths = [v.path];
+    let options = BundleMountOptions::default()
+        .with_extern_paths(&paths)
+        .with(|o| o.capture_properties = true);
+    let prepared = v
+        .mount
+        .prepare_replacement(
+            &edited,
+            "Main",
+            &mut v.tree,
+            &mut v.store,
+            options,
+            Default::default(),
+        )
+        .unwrap();
+    assert!(matches!(prepared, PreparedBundleUpdate::Presentation(_)));
+    v.mount
+        .publish_replacement(prepared, &mut v.tree, &mut v.store, None, None)
+        .unwrap();
+    let updated = v.mount.bundle.nodes[first].initial.clone().unwrap();
+    assert!(!Arc::ptr_eq(&old, &updated));
+    for insert in [false, true] {
+        if insert {
+            ids.push(3001);
+            assert!(v.store.set(v.path, int_items(&ids)));
+            v.flush();
+        }
+        let rows = v.tree.children(table);
+        assert_eq!(rows.len(), ids.len());
+        assert_eq!(&rows[..survivors.len()], survivors);
+        for &id in rows {
+            let row = &v.mount.bundle.nodes[v.mount.node_index(id).unwrap()];
+            assert!(row.props.is_empty());
+            assert!(Arc::ptr_eq(row.initial.as_ref().unwrap(), &updated));
+            assert_eq!(
+                v.tree.node_foreground(id),
+                Color::from_srgb8(0, 255, 0, 255)
+            );
+        }
+    }
+}
+
+#[test]
+fn distinct_empty_and_dynamic_plans_stay_compact_while_rows_share_resting_values() {
+    use crate::runtime::mount::style::InitialPlan;
+    assert!(size_of::<InitialPlan>() <= 112);
+    let mut source = String::from(
+        r#"@fret(1)
+extern readonly items: List<Int>
+extern readonly bright: Bool
+export component Main() { col &table {
+"#,
+    );
+    for _ in 0..64 {
+        source.push_str("frame() \nframe(opacity: bright ? 1.0 : 0.5)\n");
+    }
+    source.push_str("for n in items key n { row(h: 16px, opacity: n == 1 ? 1.0 : 0.5) } } }");
+    let bundle = FretBundle::compile_single_module(&source).unwrap();
+    let v = View::with_flags(&bundle, &[1, 2, 3], true, &[("bright", true)]);
+    let children = v.tree.children(v.mount.named_node("table").unwrap());
+    let node = |id| &v.mount.bundle.nodes[v.mount.node_index(id).unwrap()];
+    let (distinct, rows) = children.split_at(128);
+    let mut plans = rustc_hash::FxHashSet::default();
+    for &id in distinct {
+        let n = node(id);
+        let plan = n.initial.as_ref().unwrap();
+        assert!(plans.insert(Arc::as_ptr(plan)));
+        assert!(plan.spawn_values(&n.defaults.kind).is_none());
+    }
+    let plan = node(rows[0]).initial.as_ref().unwrap();
+    for &id in rows {
+        let n = node(id);
+        assert!(Arc::ptr_eq(plan, n.initial.as_ref().unwrap()));
+        assert!(plan.spawn_values(&n.defaults.kind).is_some());
+    }
+}
+
+#[test]
+fn hidden_and_deferred_rows_do_not_publish_a_spawn_override() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly items: List<Int>
+extern readonly shown: Bool
+export component Main() {
+    col &table(visible: shown) { for n in items key n { row(color: #ff0000) } }
+}"#,
+    )
+    .unwrap();
+    let mut v = View::with_flags(&bundle, &[1, 2], true, &[("shown", false)]);
+    let table = v.mount.named_node("table").unwrap();
+    for &id in v.tree.children(table) {
+        assert_eq!(v.tree.node_text_color_spec(id), TextColorSpec::Inherit);
+    }
+    let shown = v.store.path("shown");
+    assert!(v.store.set(shown, true.into()));
+    let prepared = v
+        .mount
+        .prepare_structure(
+            &mut v.tree,
+            &mut v.store,
+            None,
+            None,
+            BundleReconcile {
+                force: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    let ReloadPayload::Staged { candidate, staging } = &prepared.payload else {
+        panic!("expected staged tree")
+    };
+    let staged = candidate.named_node("table").unwrap();
+    for &id in staging.children(staged) {
+        assert!(candidate.deferred_display(id).is_some());
+        assert_eq!(staging.node_text_color_spec(id), TextColorSpec::Inherit);
+    }
+    v.mount
+        .publish_reconciliation(*prepared, &mut v.tree, &mut v.store)
+        .unwrap();
+    for &id in v.tree.children(table) {
+        assert_eq!(
+            v.tree.node_text_color_spec(id),
+            TextColorSpec::Explicit(Color::from_srgb8(255, 0, 0, 255))
+        );
     }
 }

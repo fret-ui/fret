@@ -1100,7 +1100,9 @@ impl Workspace {
         renderer: &mut WgpuUiRenderer,
         encoder: &mut wgpu::CommandEncoder,
     ) {
-        let material = fret_wgpu::studio_materials::register_studio_materials(device, renderer);
+        let material = renderer
+            .material_id(fret_wgpu::studio_materials::SV_MATERIAL)
+            .unwrap_or(fret_render::MaterialId(0));
         report(self.inspector.publish_material(&mut ui.store, material));
         let Some(bounds) = ui.tree.visual_bounds(self.viewport) else {
             return;
@@ -1934,6 +1936,24 @@ impl HostApp for Editor {
         self.workspace.scene_dirty = true;
     }
 
+    fn prepare_gpu_target(
+        &mut self,
+        id: SurfaceId,
+        gpu: &mut SharedGpuContext,
+        target: fret_wgpu::PassTargetKey,
+    ) {
+        if matches!(
+            self.workspace.panels.route(id),
+            Some(Route::Scene | Route::Instance)
+        ) {
+            fret_wgpu::studio_materials::register_studio_materials_for_frame(
+                &gpu.device,
+                &mut gpu.renderer,
+                target,
+            );
+        }
+    }
+
     fn before_frame(
         &mut self,
         id: SurfaceId,
@@ -1971,10 +1991,10 @@ impl HostApp for Editor {
                     .get_mut(&id)
                     .and_then(|panel| panel.inspector())
                 {
-                    let material = fret_wgpu::studio_materials::register_studio_materials(
-                        &gpu.device,
-                        &mut gpu.renderer,
-                    );
+                    let material = gpu
+                        .renderer
+                        .material_id(fret_wgpu::studio_materials::SV_MATERIAL)
+                        .unwrap_or(fret_render::MaterialId(0));
                     report(inspector.publish_material(&mut ui.store, material));
                 }
             }

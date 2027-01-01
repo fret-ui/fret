@@ -30,6 +30,7 @@ macro_rules! node_tables {
             pub(super) portal_bindings: FxHashMap<NodeId, portal_binding::PortalBinding>,
             pub(super) pseudo_previews: FxHashMap<NodeId, (OccupantId, PseudoState)>,
             pub(super) inspected_node: Option<OccupantId>,
+            pub(super) read_scratch: inspection::ReadScratch,
         }
 
         impl MountNodeTables {
@@ -81,9 +82,9 @@ macro_rules! node_tables {
 }
 
 node_tables! {
-    properties: Vec<inspection::PropertySample>,
+    properties: inspection::Samples,
     control_properties: Vec<inspection::ControlProperty>,
-    preview_properties: Vec<inspection::PropertySample>,
+    preview_properties: inspection::Samples,
     computed_styles: style::ComputedStyle,
     modal_barriers: fret_core::behaviors::OpeningId,
     scroll_reveals: overlay::ScrollReveal,

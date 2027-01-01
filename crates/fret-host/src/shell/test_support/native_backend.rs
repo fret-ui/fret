@@ -36,6 +36,26 @@ fn explicit_cpu_starts_without_a_gpu_instance() {
 }
 
 #[test]
+fn owned_startup_can_be_cancelled_before_surface_creation() {
+    let mut session = HostSession::with_instance(
+        HostConfig::default(),
+        primary(),
+        FontPolicy::BundledOnly,
+        None,
+        GpuOwnership::default(),
+    );
+    assert!(session.gpu_warmup.is_some());
+    assert!(session.rendering.instance.is_none());
+    assert!(session.windows.is_empty());
+    assert!(session.rendering.gpu.is_none());
+    session.release_gpu(false);
+    assert!(session.gpu_warmup.is_none());
+    session.ensure_gpu(None).unwrap();
+    assert!(session.rendering.instance.is_none());
+    assert!(session.rendering.gpu.is_none());
+}
+
+#[test]
 fn hardware_preference_applies_to_owned_gpu_in_auto_mode() {
     let config = HostConfig::default();
     let owned = HostSession::with_instance(
@@ -57,5 +77,6 @@ fn hardware_preference_applies_to_owned_gpu_in_auto_mode() {
             startup: None,
         },
     );
+    assert!(shared.gpu_warmup.is_none());
     assert!(!shared.prefers_hardware_gpu());
 }

@@ -253,13 +253,19 @@ impl MountedBundle {
         let Some(index) = self.node_index(node) else {
             return false;
         };
-        let Some(prop) = self.bundle.nodes[index].props.iter().rev().find(|prop| {
+        let Some(prop) = self.bundle.nodes[index].props().iter().rev().find(|prop| {
             self.bundle.program.string(prop.binding.name) == Some("item_key")
                 && style::gates_pass(self, &prop.guards, store, tree, index)
         }) else {
             return false;
         };
-        let inputs = style::Inputs::app(self, store, Some(prop.instance), Some(index), Some(tree));
+        let inputs = style::Inputs::app(
+            self,
+            store,
+            Some(self.bundle.nodes[index].prop_instance(prop)),
+            Some(index),
+            Some(tree),
+        );
         vm::evaluate_with(
             &self.bundle.program,
             prop.binding.dag,
@@ -628,7 +634,7 @@ impl MountedBundle {
                 if hash == blake3_64(b"block") {
                     return NavTarget::Block;
                 }
-                match (self.find_handle((prop.instance, hash)), block) {
+                match (self.find_handle((node.prop_instance(prop), hash)), block) {
                     (Some((_, target)), false) => NavTarget::Node(target.node),
                     (Some((_, target)), true) => NavTarget::NodeOrBlock(target.node),
                     (None, true) => NavTarget::Block,
@@ -661,7 +667,7 @@ impl MountedBundle {
     ) -> Option<(usize, u64)> {
         let prop = self.directive_property(node, name)?;
         let result = self.evaluate_directive(prop, index, tree, store, |value| value.as_u64())?;
-        Some((prop.instance, result))
+        Some((node.prop_instance(prop), result))
     }
 
     pub(super) fn directive_property<'a>(
@@ -669,7 +675,7 @@ impl MountedBundle {
         node: &'a Retained,
         name: &str,
     ) -> Option<&'a super::Property> {
-        node.props
+        node.props()
             .iter()
             .rev()
             .find(|prop| self.bundle.program.string(prop.binding.name) == Some(name))
@@ -682,7 +688,7 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Option<bool> {
-        let property = self.bundle.nodes[index].props.iter().rev().find(|prop| {
+        let property = self.bundle.nodes[index].props().iter().rev().find(|prop| {
             self.bundle.program.string(prop.binding.name) == Some(name)
                 && style::gates_pass(self, &prop.guards, store, tree, index)
         })?;
@@ -697,7 +703,13 @@ impl MountedBundle {
         store: &DataStore,
         project: impl FnOnce(vm::ValueRef<'_>) -> Option<T>,
     ) -> Option<T> {
-        let input = style::Inputs::app(self, store, Some(prop.instance), Some(index), Some(tree));
+        let input = style::Inputs::app(
+            self,
+            store,
+            Some(self.bundle.nodes[index].prop_instance(prop)),
+            Some(index),
+            Some(tree),
+        );
         vm::evaluate_with(
             &self.bundle.program,
             prop.binding.dag,

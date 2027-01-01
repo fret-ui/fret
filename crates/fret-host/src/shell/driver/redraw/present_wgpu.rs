@@ -18,8 +18,30 @@ pub(super) fn sync_gpu_uploads(
     profiler: Option<&mut dyn ProfilerSink>,
 ) -> Result<(), HostError> {
     let _prepare = ProfileGuard::new(profiler, ProfileSpan::Prepare);
-    gpu.sync_uploads(uploads)?;
+    let observer = gpu.submissions.startup_observer().cloned();
+    with_upload_span(observer.as_deref(), || gpu.sync_uploads(uploads))?;
     Ok(())
+}
+
+fn with_upload_span<T>(
+    observer: Option<&dyn fret_wgpu::GpuStartupObserver>,
+    upload: impl FnOnce() -> T,
+) -> T {
+    let _span = fret_wgpu::prepare_span(observer, fret_wgpu::PrepareStage::Upload);
+    upload()
+}
+
+#[test]
+fn upload_unwind_balances_startup_trace() {
+    let trace = crate::session::StartupTrace::enabled(true).unwrap();
+    assert!(
+        std::panic::catch_unwind(|| with_upload_span(Some(trace.as_ref()), || {
+            assert_eq!(trace.phases().prepare_stack.len(), 1);
+            panic!("upload failed");
+        }))
+        .is_err()
+    );
+    assert!(trace.phases().prepare_stack.is_empty());
 }
 
 #[cfg(feature = "backend-wgpu")]
@@ -176,6 +198,12 @@ impl WindowEncoder<'_> {
             let staged = {
                 let mut frame_encoder =
                     EncoderDebugGroup::new(&mut encoder, debug_labels::GROUP_HOST_UPLOAD);
+                let mut config = fret_wgpu::PrepareConfig::new()
+                    .with_fonts(fonts)
+                    .with_attachment_extent([texture.width(), texture.height()]);
+                if let Some(trace) = submissions.startup_observer() {
+                    config = config.with_startup_observer(trace.as_ref());
+                }
                 renderer.prepare_ring(
                     pass,
                     list,
@@ -185,9 +213,7 @@ impl WindowEncoder<'_> {
                         encoder: &mut frame_encoder,
                         ring: staging,
                     },
-                    fret_wgpu::PrepareConfig::new()
-                        .with_fonts(fonts)
-                        .with_attachment_extent([texture.width(), texture.height()]),
+                    config,
                 )?
             };
             #[cfg(feature = "devtools")]
@@ -474,6 +500,12 @@ impl<A: HostApp> Driver<A> {
         let mut frame_encoder =
             EncoderDebugGroup::new(&mut encoder, debug_labels::GROUP_HOST_FRAME);
         let revision = ui.store.value_revision();
+        let target = window
+            .gpu
+            .as_ref()
+            .ok_or(HostError::WindowUnavailable(id))?
+            .composition_target();
+        self.app.prepare_gpu_target(surface, gpu, target);
         let FrameRequests { redraw, siblings } =
             self.app
                 .before_frame(surface, ui, gpu, &mut frame_encoder, input, &mut host.text);
@@ -592,6 +624,7 @@ impl<A: HostApp> Driver<A> {
         }
         window.window.pre_present_notify();
         gpu.queue.present(frame);
+        gpu.submissions.note_presented();
         window.texture_revision = host.rendering.uploads.revision();
         let presented_at = Instant::now();
         host.driver.note_presented(presented_at, id, surface);
@@ -666,6 +699,11 @@ impl<A: HostApp> Driver<A> {
                 .get_or_insert_with(|| fret_wgpu::VelloLayerRenderer::new(&gpu.device, &gpu.queue))
                 .begin_prepass();
             let mut continuous = false;
+            let target = window
+                .gpu
+                .as_ref()
+                .ok_or(HostError::WindowUnavailable(HostWindowId::PRIMARY))?
+                .composition_target();
             let composed = compose_dock(
                 dock,
                 display,
@@ -689,6 +727,7 @@ impl<A: HostApp> Driver<A> {
                     continuous |=
                         host.driver
                             .continues(surface, false, app.sim_clock_active(surface));
+                    app.prepare_gpu_target(surface, gpu, target);
                     let requests =
                         app.before_frame(surface, ui, gpu, &mut frame_encoder, input, text);
                     #[cfg(feature = "vello")]
@@ -776,6 +815,7 @@ impl<A: HostApp> Driver<A> {
             }
             window.window.pre_present_notify();
             gpu.queue.present(frame);
+            gpu.submissions.note_presented();
             window.texture_revision = host.rendering.uploads.revision();
             let presented_at = Instant::now();
             host.driver.note_presented(

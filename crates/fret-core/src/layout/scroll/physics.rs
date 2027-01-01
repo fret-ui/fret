@@ -89,6 +89,11 @@ impl ScrollMode {
         }
     }
 
+    pub(super) fn reverses_wheel(self, offset: f64, delta: f32) -> bool {
+        matches!(self, Self::Wheel { target, velocity }
+            if (target - offset) * f64::from(delta) < 0.0 || velocity * delta < 0.0)
+    }
+
     pub(super) fn wheel_to(self, target: f64) -> Self {
         let velocity = match self {
             Self::Wheel { velocity, .. } => velocity,
@@ -138,7 +143,11 @@ fn tick_wheel_glide(
     let velocity = velocity as f32;
     let next = target + displacement;
     let clamped = next.clamp(limit.min(0.0), limit.max(0.0));
-    if (displacement.abs() < 0.01 && velocity.abs() < 0.1) || clamped == target && next != clamped {
+    let ulp = offset.abs().max(target.abs()) * f64::EPSILON * 4.0;
+    if (displacement.abs() < 0.01_f64.max(ulp) && velocity.abs() < 0.1)
+        || (clamped == offset && dt > 0.0 && displacement.abs() <= ulp * 4.0)
+        || clamped == target && next != clamped
+    {
         (ScrollMode::Idle, target)
     } else {
         let velocity = if next == clamped { velocity } else { 0.0 };
@@ -170,12 +179,12 @@ impl UiTree {
     /// trackpad samples, touch pans, and programmatic scroll writes stay direct.
     /// Disabling glide settles an active wheel target immediately.
     pub fn set_wheel_glide(&mut self, id: NodeId, enabled: bool) {
-        if enabled && self.kind(id).is_some() {
-            self.note(id, Caps::INPUT);
-            self.scroll_motion.wheel_glides.insert(id, ());
-        } else if self.scroll_motion.wheel_glides.remove(id).is_some()
-            && let Some(track) = self.scroll_motion.tracks.get(&id)
-        {
+        if self.kind(id).is_none() {
+            return;
+        }
+        self.note(id, Caps::INPUT);
+        self.motion.wheel_clock.wheel_glides.insert(id, enabled);
+        if !enabled && let Some(track) = self.scroll_motion.tracks.get(&id) {
             let mut offset = self.scroll_offset_f64(id);
             let axes = track.axes.map(|axis| axis.mode.wheel_target().is_some());
             for (offset, axis) in offset.iter_mut().zip(track.axes) {
@@ -286,7 +295,14 @@ impl UiTree {
             mem::replace(&mut self.layout.deferring_sticky_offsets, true);
         let mut changed = false;
         let mut impacts = smallvec::SmallVec::<[_; 8]>::new();
+        let interval = self.motion.wheel_clock.interval.take();
         for (id, mut track) in tracks.drain() {
+            let starts = self
+                .motion
+                .wheel_clock
+                .started_ns
+                .remove(&id)
+                .unwrap_or_default();
             let limit = self.scroll_limit(id);
             let mut offset = self.scroll_offset_f64(id);
             let old = track.overshoot();
@@ -308,6 +324,13 @@ impl UiTree {
                     continue;
                 }
                 let mut axis_dt = dt;
+                if matches!(axis.mode, ScrollMode::Wheel { .. })
+                    && let (Some((prev, now)), Some(start)) = (interval, starts[index])
+                    && prev < start
+                    && start <= now
+                {
+                    axis_dt = dt.min(std::time::Duration::from_nanos(now - start).as_secs_f32());
+                }
                 if axis.mode.held()
                     && let Some(session) = axis
                         .owner

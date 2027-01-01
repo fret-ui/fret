@@ -4,7 +4,7 @@ use super::{
     PassTargetKey, WgpuUiRenderer,
     indexed_paint::{IndexedPaint, PaintLayout},
     presentation::SrgbBlit,
-    primitive_shader::PRIMITIVE_SHADER_PRELUDE,
+    primitive_shader::{GRADIENT, IMAGE, PRIMITIVE_SHADER_PRELUDE, RASTER_TILE},
 };
 use crate::debug_labels;
 use fret_render::glyph::{GLYPH_MATH_WGSL, glyph_mask_wgsl};
@@ -57,6 +57,7 @@ impl PipelineSet {
         renderer: &WgpuUiRenderer,
         target: PassTargetKey,
         used: UsedPipelines,
+        observer: super::Observer<'_>,
     ) {
         if used.has(UsedPipelines::SIMPLE_QUAD) {
             self.simple_quad.get_or_init(|| {
@@ -66,6 +67,7 @@ impl PipelineSet {
                     debug_labels::PIPELINE_SIMPLE_QUAD,
                     "fs_simple",
                     target,
+                    observer,
                 )
             });
         }
@@ -73,10 +75,11 @@ impl PipelineSet {
             self.quad.get_or_init(|| {
                 renderer.shaders.builtin_pipeline(
                     renderer,
-                    0,
-                    BuiltinShaders::SOURCES[0].2,
+                    4,
+                    BuiltinShaders::SOURCES[4].2,
                     "fs_main",
                     target,
+                    observer,
                 )
             });
         }
@@ -88,6 +91,7 @@ impl PipelineSet {
                     BuiltinShaders::SOURCES[1].2,
                     "fs_main",
                     target,
+                    observer,
                 )
             });
         }
@@ -99,12 +103,16 @@ impl PipelineSet {
                     BuiltinShaders::SOURCES[2].2,
                     "fs_main",
                     target,
+                    observer,
                 )
             });
         }
         if used.has(UsedPipelines::DISTANCE_GLYPH) {
-            self.distance_glyph
-                .get_or_init(|| renderer.shaders.distance_glyph_pipeline(renderer, target));
+            self.distance_glyph.get_or_init(|| {
+                renderer
+                    .shaders
+                    .distance_glyph_pipeline(renderer, target, observer)
+            });
         }
         if used.has(UsedPipelines::EXTERNAL) {
             self.external.get_or_init(|| {
@@ -114,14 +122,15 @@ impl PipelineSet {
                     BuiltinShaders::SOURCES[3].2,
                     "fs_main",
                     target,
+                    observer,
                 )
             });
         }
         if used.has(UsedPipelines::GRADIENT_QUAD) {
-            self.ensure_paint(renderer, target, IndexedPaint::Gradient);
+            self.ensure_paint(renderer, target, IndexedPaint::Gradient, observer);
         }
         if used.has(UsedPipelines::BG_IMAGE) {
-            self.ensure_paint(renderer, target, IndexedPaint::BgImage);
+            self.ensure_paint(renderer, target, IndexedPaint::BgImage, observer);
         }
     }
 
@@ -130,26 +139,27 @@ impl PipelineSet {
         renderer: &WgpuUiRenderer,
         target: PassTargetKey,
         kind: IndexedPaint,
+        observer: super::Observer<'_>,
     ) -> &wgpu::RenderPipeline {
         self.paint[kind as usize].get_or_init(|| {
             let layout = renderer.shaders.paint_layout(renderer, kind);
             let (module_index, label, entry) = match kind {
                 IndexedPaint::Gradient => {
-                    (0, debug_labels::PIPELINE_INDEXED_GRADIENT, "fs_gradient")
+                    (4, debug_labels::PIPELINE_INDEXED_GRADIENT, "fs_gradient")
                 }
                 IndexedPaint::BgImage => (1, debug_labels::PIPELINE_INDEXED_IMAGE, "fs_bg_image"),
             };
             RenderPipelineSpec {
                 label,
                 layout: &layout.pipeline,
-                module: &renderer.shaders.shader(renderer, module_index).0,
+                module: &renderer.shaders.shader(renderer, module_index, observer).0,
                 target,
                 vertex_entry: "vs_main",
                 fragment_entry: entry,
                 blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 constants: coverage_constants(target),
             }
-            .build(&renderer.device, renderer.raw_pipeline_cache())
+            .build(&renderer.device, renderer.raw_pipeline_cache(), observer)
         })
     }
 
@@ -215,18 +225,17 @@ pub(super) struct LayerBlendPipelines {
 
 #[derive(Debug, Default)]
 pub(super) struct BuiltinShaders {
-    pub(super) shaders: [OnceLock<(wgpu::ShaderModule, wgpu::PipelineLayout)>; 4],
-    distance_layout: OnceLock<wgpu::PipelineLayout>,
+    pub(super) shaders: [OnceLock<(wgpu::ShaderModule, wgpu::PipelineLayout)>; 6],
     paint_layouts: [OnceLock<PaintLayout>; 2],
     pub(super) srgb_blits: [OnceLock<SrgbBlit>; 4],
 }
 
 impl BuiltinShaders {
-    const SOURCES: [(&str, &str, &str, &str); 4] = [
+    const SOURCES: [(&str, &str, &str, &str); 6] = [
         (
-            debug_labels::SHADER_QUAD,
+            debug_labels::SHADER_SIMPLE_QUAD,
             debug_labels::PIPELINE_LAYOUT_QUAD,
-            debug_labels::PIPELINE_QUAD,
+            debug_labels::PIPELINE_SIMPLE_QUAD,
             include_str!("../shaders/sdf_quad.wgsl"),
         ),
         (
@@ -247,14 +256,56 @@ impl BuiltinShaders {
             debug_labels::PIPELINE_EXTERNAL,
             include_str!("../shaders/external_texture.wgsl"),
         ),
+        (
+            debug_labels::SHADER_QUAD,
+            debug_labels::PIPELINE_LAYOUT_QUAD,
+            debug_labels::PIPELINE_QUAD,
+            include_str!("../shaders/sdf_quad.wgsl"),
+        ),
+        (
+            debug_labels::SHADER_DISTANCE_GLYPH,
+            debug_labels::PIPELINE_LAYOUT_DISTANCE_GLYPH,
+            debug_labels::PIPELINE_DISTANCE_GLYPH,
+            include_str!("../shaders/glyph.wgsl"),
+        ),
     ];
 
     pub(super) fn source(index: usize) -> String {
         let (_, _, _, wgsl) = Self::SOURCES[index];
-        let mut source = format!("{FRAME_SHADER_PRELUDE}\n{PRIMITIVE_SHADER_PRELUDE}\n{wgsl}");
-        if index == 2 {
-            source.push_str(GLYPH_MATH_WGSL);
-            source.push_str(&glyph_mask_wgsl());
+        let mut source = String::from(FRAME_SHADER_PRELUDE);
+        source.push_str(PRIMITIVE_SHADER_PRELUDE);
+        match index {
+            0 | 4 => {
+                let (vertex, fragments) = wgsl
+                    .split_once("// --- simple quad ---")
+                    .expect("quad vertex");
+                let (simple, decorated) = fragments
+                    .split_once("// --- decorated quad ---")
+                    .expect("quad fragments");
+                source.push_str(vertex);
+                if index == 0 {
+                    source.push_str(simple);
+                } else {
+                    source.extend([GRADIENT, decorated]);
+                }
+            }
+            2 | 5 => {
+                let (common, fragments) = wgsl
+                    .split_once("// --- raster glyph ---")
+                    .expect("glyph common");
+                let (raster, distance) = fragments
+                    .split_once("// --- distance glyph ---")
+                    .expect("glyph fragments");
+                // Both glyph paths support gradient text and managed material hooks.
+                source.extend([GRADIENT, common, GLYPH_MATH_WGSL]);
+                source.push_str(&glyph_mask_wgsl());
+                if index == 2 {
+                    source.extend([RASTER_TILE, raster]);
+                } else {
+                    source.push_str(distance);
+                }
+            }
+            _ => source.extend([IMAGE, RASTER_TILE, wgsl]),
         }
         source
     }
@@ -263,43 +314,35 @@ impl BuiltinShaders {
         &self,
         renderer: &WgpuUiRenderer,
         index: usize,
+        observer: super::Observer<'_>,
     ) -> &(wgpu::ShaderModule, wgpu::PipelineLayout) {
         self.shaders[index].get_or_init(|| {
             let (shader_label, layout_label, _, _) = Self::SOURCES[index];
+            let source = Self::source(index);
+            let span = super::prepare_span(observer, crate::PrepareStage::ShaderModule);
             let module = renderer
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some(shader_label),
-                    source: wgpu::ShaderSource::Wgsl(Self::source(index).into()),
+                    source: wgpu::ShaderSource::Wgsl(source.into()),
                 });
+            drop(span);
             let layouts = [
                 Some(&renderer.frame_layout),
-                Some(if index == 2 {
-                    &renderer.textures_layout
-                } else {
-                    &renderer.images_layout
+                Some(match index {
+                    2 => &renderer.textures_layout,
+                    5 => &renderer.sdf_layout,
+                    _ => &renderer.images_layout,
                 }),
             ];
             let layout = renderer
                 .device
                 .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some(layout_label),
-                    bind_group_layouts: &layouts[..if index == 0 { 1 } else { 2 }],
+                    bind_group_layouts: &layouts[..if matches!(index, 0 | 4) { 1 } else { 2 }],
                     immediate_size: 0,
                 });
             (module, layout)
-        })
-    }
-
-    fn distance_layout(&self, renderer: &WgpuUiRenderer) -> &wgpu::PipelineLayout {
-        self.distance_layout.get_or_init(|| {
-            renderer
-                .device
-                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some(debug_labels::PIPELINE_LAYOUT_DISTANCE_GLYPH),
-                    bind_group_layouts: &[Some(&renderer.frame_layout), Some(&renderer.sdf_layout)],
-                    immediate_size: 0,
-                })
         })
     }
 
@@ -310,8 +353,9 @@ impl BuiltinShaders {
         label: &'static str,
         entry: &str,
         target: PassTargetKey,
+        observer: super::Observer<'_>,
     ) -> wgpu::RenderPipeline {
-        let (module, layout) = self.shader(renderer, index);
+        let (module, layout) = self.shader(renderer, index, observer);
         RenderPipelineSpec {
             label,
             layout,
@@ -322,7 +366,7 @@ impl BuiltinShaders {
             blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             constants: coverage_constants(target),
         }
-        .build(&renderer.device, renderer.raw_pipeline_cache())
+        .build(&renderer.device, renderer.raw_pipeline_cache(), observer)
     }
 
     pub(super) fn paint_layout(
@@ -337,22 +381,24 @@ impl BuiltinShaders {
         &self,
         renderer: &WgpuUiRenderer,
         target: PassTargetKey,
+        observer: super::Observer<'_>,
     ) -> wgpu::RenderPipeline {
-        RenderPipelineSpec {
-            label: debug_labels::PIPELINE_DISTANCE_GLYPH,
-            layout: self.distance_layout(renderer),
-            module: &self.shader(renderer, 2).0,
+        self.builtin_pipeline(
+            renderer,
+            5,
+            debug_labels::PIPELINE_DISTANCE_GLYPH,
+            "fs_distance",
             target,
-            vertex_entry: "vs_main",
-            fragment_entry: "fs_distance",
-            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            constants: coverage_constants(target),
-        }
-        .build(&renderer.device, renderer.raw_pipeline_cache())
+            observer,
+        )
     }
 
-    pub(super) fn external_shader(&self, renderer: &WgpuUiRenderer) -> &wgpu::ShaderModule {
-        &self.shader(renderer, 3).0
+    pub(super) fn external_shader(
+        &self,
+        renderer: &WgpuUiRenderer,
+        observer: super::Observer<'_>,
+    ) -> &wgpu::ShaderModule {
+        &self.shader(renderer, 3, observer).0
     }
 
     pub(super) fn scene_layer(
@@ -361,8 +407,9 @@ impl BuiltinShaders {
         layout: &wgpu::PipelineLayout,
         target: PassTargetKey,
         filtered: bool,
+        observer: super::Observer<'_>,
     ) -> LayerBlendPipelines {
-        let module = self.external_shader(renderer);
+        let module = self.external_shader(renderer, observer);
         let create = |key, entry, src_factor, dst_factor| {
             let weight = wgpu::BlendComponent {
                 src_factor,
@@ -382,7 +429,7 @@ impl BuiltinShaders {
                 }),
                 constants: color_matrix_constants(filtered),
             }
-            .build(&renderer.device, renderer.raw_pipeline_cache())
+            .build(&renderer.device, renderer.raw_pipeline_cache(), observer)
         };
         LayerBlendPipelines {
             first: create(
@@ -407,6 +454,7 @@ impl BuiltinShaders {
         mode: BlendMode,
         filtered: bool,
         destination_layout: Option<&wgpu::PipelineLayout>,
+        observer: super::Observer<'_>,
     ) -> LayerBlendPipelines {
         use wgpu::{BlendComponent, BlendFactor as F, BlendOperation, BlendState};
         let blend = |src_factor, dst_factor| BlendComponent {
@@ -414,7 +462,7 @@ impl BuiltinShaders {
             dst_factor,
             operation: BlendOperation::Add,
         };
-        let (module, layout) = self.shader(renderer, 3);
+        let (module, layout) = self.shader(renderer, 3, observer);
         let create = |key, label, entry, color, alpha| {
             RenderPipelineSpec {
                 label,
@@ -426,7 +474,7 @@ impl BuiltinShaders {
                 blend: Some(BlendState { color, alpha }),
                 constants: color_matrix_constants(filtered),
             }
-            .build(&renderer.device, renderer.raw_pipeline_cache())
+            .build(&renderer.device, renderer.raw_pipeline_cache(), observer)
         };
         let over_alpha = blend(F::One, F::OneMinusSrcAlpha);
         let (first, second) = match mode {
@@ -500,7 +548,7 @@ impl BuiltinShaders {
                     blend: None,
                     constants: color_matrix_constants(filtered),
                 }
-                .build(&renderer.device, renderer.raw_pipeline_cache()),
+                .build(&renderer.device, renderer.raw_pipeline_cache(), observer),
                 None,
             ),
             BlendMode::Darken
@@ -535,10 +583,15 @@ impl BuiltinShaders {
 }
 
 impl WgpuUiRenderer {
-    pub(super) fn ensure_used_pipelines(&mut self, target: PassTargetKey, used: UsedPipelines) {
+    pub(super) fn ensure_used_pipelines(
+        &mut self,
+        target: PassTargetKey,
+        used: UsedPipelines,
+        observer: super::Observer<'_>,
+    ) {
         self.pipelines.entry(target).or_default();
         if !used.is_empty() {
-            self.pipelines[&target].ensure_used(self, target, used);
+            self.pipelines[&target].ensure_used(self, target, used, observer);
         }
     }
 
@@ -547,9 +600,10 @@ impl WgpuUiRenderer {
         target: PassTargetKey,
         mode: BlendMode,
         filtered: bool,
+        observer: super::Observer<'_>,
     ) {
         if mode.reads_destination() {
-            self.ensure_filter_pipelines();
+            self.ensure_filter_pipelines(observer);
         }
         if self.layer_pipelines.contains_key(&(target, mode, filtered)) {
             return;
@@ -560,7 +614,7 @@ impl WgpuUiRenderer {
             .map(|pipelines| &pipelines.scene_mask_layout);
         let built = self
             .shaders
-            .layer_blend(self, target, mode, filtered, layout);
+            .layer_blend(self, target, mode, filtered, layout, observer);
         self.layer_pipelines.insert((target, mode, filtered), built);
     }
 }
@@ -665,14 +719,33 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
         ),
     );
     for (index, (name, ..)) in BuiltinShaders::SOURCES.into_iter().enumerate() {
-        let (module, info) = validate(name, &BuiltinShaders::source(index));
+        let source = BuiltinShaders::source(index);
+        let (module, info) = validate(name, &source);
+        if matches!(index, 0 | 2 | 5) {
+            assert!(!source.contains("fn fret_sample_image"));
+            assert!(!source.contains("fn fret_image_vertex"));
+        }
+        match index {
+            0 => {
+                assert!(!source.contains("fn fret_gradient_fill"));
+                assert!(!source.contains("fn fret_mix_oklch_lab"));
+                assert!(!source.contains("fn quad_color"));
+                assert!(source.len() * 2 < BuiltinShaders::source(4).len());
+            }
+            2 => assert!(!source.contains("fn fs_distance")),
+            5 => {
+                assert!(source.contains("fn fs_distance"));
+                assert!(!source.contains("fn fret_sample_raster_tile"));
+            }
+            _ => {}
+        }
         if index == 0 {
             assert!(module.entry_points.iter().any(|point| {
                 point.stage == ShaderStage::Fragment && point.name == "fs_simple"
             }));
         }
         let paint = match index {
-            0 => Some((
+            4 => Some((
                 "gradients",
                 "fs_gradient",
                 1,
@@ -786,7 +859,7 @@ fn builtin_pipelines_compile_with_dx12_fxc() {
 
     for target in [color_target, depth_target] {
         let set = PipelineSet::default();
-        set.ensure_used(&renderer, target, UsedPipelines::ALL);
+        set.ensure_used(&renderer, target, UsedPipelines::ALL, None);
         for filtered in [false, true] {
             for mode in [
                 BlendMode::SrcOver,
@@ -800,12 +873,12 @@ fn builtin_pipelines_compile_with_dx12_fxc() {
                 BlendMode::Difference,
                 BlendMode::Exclusion,
             ] {
-                renderer.ensure_layer_blend(target, mode, filtered);
+                renderer.ensure_layer_blend(target, mode, filtered, None);
             }
         }
         renderer.ensure_backdrop_pipelines(
-            target,
-            renderer.isolated_layer_target(),
+            (target, renderer.isolated_layer_target()),
+            None,
             true,
             [true, true],
             [true; 6],
@@ -830,6 +903,7 @@ impl RenderPipelineSpec<'_> {
         self,
         device: &wgpu::Device,
         cache: Option<&wgpu::PipelineCache>,
+        observer: Option<&dyn crate::GpuStartupObserver>,
     ) -> wgpu::RenderPipeline {
         let Self {
             label,
@@ -841,6 +915,7 @@ impl RenderPipelineSpec<'_> {
             blend,
             constants,
         } = self;
+        let _span = super::prepare_span(observer, crate::PrepareStage::Pipeline);
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
