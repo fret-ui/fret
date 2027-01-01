@@ -1332,6 +1332,49 @@ pub(super) fn visual_sources(bundle: &FretBundle, props: &[super::Property]) -> 
     sources
 }
 
+// Only a single, unconverted parameter load can keep the caller's storage.
+// Let the VM check the source (including privacy and lexical lookup) and
+// traverse lazy record fields under its normal type, depth and value limits.
+pub(super) fn argument(
+    target: usize,
+    actual: super::ParameterBinding,
+    inputs: &Inputs<'_>,
+    tree: &mut UiTree,
+) -> Option<UiValue> {
+    let binding = actual.binding;
+    let mount = inputs.mount;
+    let bundle = &mount.bundle.program;
+    let dag = bundle.dag(binding.dag)?;
+    if actual.read_only
+        && dag.ops.len() == 8
+        && dag.ops[0] == OP_LOAD_PARAM
+        && bundle.nominal_kind(dag.result_ty) == Some(NominalTypeKind::Struct)
+        && mount.bundle.sandbox.is_none()
+        && mount.host.mods.is_empty()
+        && let Some(src) = dag.sources().next()
+        && src.ty == dag.result_ty
+        && let Some(source) = mount.value_slot(inputs.instance, OP_LOAD_PARAM, src.a).0
+        && !mount.bundle.instances[source].channels.contains_key(&src.a)
+        && let Some(record @ (UiValue::List(_) | UiValue::Object(_))) =
+            mount.bundle.instances[source].parameters.get(&src.a)
+        && !mount.bundle.instances[target]
+            .channels
+            .contains_key(&actual.slot)
+        && mount.bundle.rom.split_lets(bundle, binding.dag).is_empty()
+    {
+        return vm::evaluate_with(bundle, binding.dag, inputs, tree, |view, tree| {
+            let value = view.value();
+            if value.ty() == src.ty && value.matches_stored(tree, record) {
+                Some(record.clone())
+            } else {
+                value.to_owned_value(tree).ok()
+            }
+        })
+        .ok()?;
+    }
+    owned(bundle, binding, inputs, tree)
+}
+
 pub(super) fn owned(
     bundle: &FretBundle,
     binding: Binding,
@@ -1731,5 +1774,6 @@ mod fault_tests {
 #[cfg(all(test, feature = "source"))]
 thread_local! {
     pub(in crate::runtime::mount) static FORCE_CASCADE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(in crate::runtime::mount) static FUSED_PUBLICATIONS: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0; 2]) };
     pub(in crate::runtime::mount) static TRACE_PROJECTIONS: std::cell::RefCell<Option<Vec<(u64,bool)>>> = const { std::cell::RefCell::new(None) };
 }

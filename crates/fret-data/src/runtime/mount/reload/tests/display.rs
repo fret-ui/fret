@@ -720,6 +720,10 @@ fn failed_display_commit_preserves_live_rows_and_allows_retry() {
         }
         assert_eq!(scene.tree.children(parent), [row]);
         assert!(stamp.is_live_in(&scene.tree));
+        crate::runtime::mount::presentation_reload::tests::assert_matches_rebuild(
+            &scene.mount,
+            &bundle,
+        );
         assert_eq!(scene.mount.structure_generation(), generation);
         assert_eq!(
             counts,
@@ -761,6 +765,7 @@ fn admission_rejects_unreplayed_frame_state() {
                 frame.contexts.insert(99, 1.into());
             }
             2 => frame.actuals.push(ParameterBinding {
+                read_only: false,
                 source: 0,
                 theme_parent: None,
                 slot: 99,

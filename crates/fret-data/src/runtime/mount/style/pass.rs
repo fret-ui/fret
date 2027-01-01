@@ -230,7 +230,8 @@ fn contrast_guard(
 impl Retained {
     // A deferred or hidden node has no first cascade to consume the seed.
     // Never clear real typography on a hidden survivor or a reset session.
-    fn discard_seeded_foreground(&mut self, tree: &mut UiTree) {
+    fn discard_spawn_seed(&mut self, tree: &mut UiTree) {
+        self.features.take_seeded_style();
         if self.features.has(Features::SEEDED_FOREGROUND) {
             tree.project_node_typography(self.node, Default::default(), Default::default());
             self.features.set_published(0);
@@ -1156,7 +1157,7 @@ impl MountedBundle {
             next = index + 1;
             let previous = &self.bundle.nodes[index];
             if self.bundle.parked_frames.contains(&previous.instance) {
-                self.bundle.nodes[index].discard_seeded_foreground(tree);
+                self.bundle.nodes[index].discard_spawn_seed(tree);
                 continue;
             }
             // The reverse walk predates parent publication. Recheck the skin
@@ -1174,7 +1175,7 @@ impl MountedBundle {
                 }
                 self.bundle.nodes[index].visible =
                     previous.parent.is_none_or(|p| self.bundle.nodes[p].visible);
-                self.bundle.nodes[index].discard_seeded_foreground(tree);
+                self.bundle.nodes[index].discard_spawn_seed(tree);
                 self.record_control_node(id, index, true);
                 continue;
             }
@@ -1344,14 +1345,17 @@ impl MountedBundle {
         (usage, computed, reads): (&mut [ModFrameUsage], &mut ComputedStyles, &mut ReadScratch),
         refresh: Refresh<'_>,
     ) -> Result<(), BundleError> {
-        let node = self.bundle.nodes.get(index).ok_or(rom::INVALID)?.node;
+        let retained = self.bundle.nodes.get_mut(index).ok_or(rom::INVALID)?;
+        let node = retained.node;
+        // Even early returns and failed projections consume the spawn proof.
+        let seeded_style = retained.features.take_seeded_style();
         usage.fill(ModFrameUsage::default());
         if self
             .bundle
             .parked_frames
             .contains(&self.bundle.nodes[index].instance)
         {
-            self.bundle.nodes[index].discard_seeded_foreground(tree);
+            self.bundle.nodes[index].discard_spawn_seed(tree);
             return Ok(());
         }
         if let Some(changes) = self
@@ -1361,7 +1365,7 @@ impl MountedBundle {
             && std::iter::successors(Some(index), |&index| self.bundle.nodes[index].parent)
                 .any(|index| changes.suspends_bindings(self.bundle.nodes[index].node))
         {
-            self.bundle.nodes[index].discard_seeded_foreground(tree);
+            self.bundle.nodes[index].discard_spawn_seed(tree);
             return Ok(());
         }
         if tree.kind(node).is_none() {
@@ -1387,7 +1391,7 @@ impl MountedBundle {
                 && crate::store::in_closing_layer(tree, node, store.closing_layers()))
         {
             self.bundle.lifecycle.tables.node_cursors.remove(&node);
-            self.bundle.nodes[index].discard_seeded_foreground(tree);
+            self.bundle.nodes[index].discard_spawn_seed(tree);
             self.bundle.lifecycle.tables.frozen_bindings.insert(node);
             if std::iter::successors(self.bundle.nodes[index].parent, |&parent| {
                 self.bundle.nodes[parent].parent
@@ -1408,7 +1412,7 @@ impl MountedBundle {
             if !tree.is_exiting_snapshot(node) {
                 self.publish_mod_node_usage(node, usage);
             }
-            self.bundle.nodes[index].discard_seeded_foreground(tree);
+            self.bundle.nodes[index].discard_spawn_seed(tree);
             self.bundle.nodes[index].visible = false;
             self.bundle.lifecycle.tables.node_cursors.remove(&node);
             self.record_control_node(node, index, true);
@@ -1504,6 +1508,7 @@ impl MountedBundle {
                 scroll_values: Some(refresh == Refresh::Scroll),
             },
             ProjectionOutput {
+                seeded_style,
                 motion_scratch,
                 initial: present && (refresh == Refresh::Full || refresh == Refresh::Frame && retained.authored_display.is_none()),
                 control: controller_properties.as_mut(),
@@ -1681,6 +1686,14 @@ impl MountedBundle {
     ) -> Result<bool, BundleError> {
         let mut changed = false;
         let instance = self.bundle.instances.get(index).ok_or(rom::INVALID)?;
+        // A replayed display callee has no outputs or local producers. Its
+        // first argument samples cannot invalidate an earlier frame, so they
+        // do not warrant a second settlement pass over the entire mount.
+        let initializing = !instance.actuals.is_empty()
+            && instance.parameters.is_empty()
+            && instance.caller.is_some()
+            && instance.actuals.iter().all(|arg| arg.source < index)
+            && self.display_component(index);
         for ordinal in 0..instance.actuals.len() {
             let actual = *self
                 .bundle
@@ -1701,7 +1714,7 @@ impl MountedBundle {
                 .ok_or(rom::INVALID)?;
             changed |= self.evaluate_live(index, live, store, tree);
         }
-        Ok(changed)
+        Ok(changed && !initializing)
     }
 
     pub(in crate::runtime::mount) fn evaluate_live(
@@ -1898,6 +1911,93 @@ impl MountedBundle {
         Ok(())
     }
 
+    fn initial_patch(
+        &self,
+        index: usize,
+        store: &DataStore,
+        tree: &mut UiTree,
+        plan: &super::InitialPlan,
+        base: &super::display::Resting,
+        samples: &mut Option<Vec<PropertySample>>,
+    ) -> Result<Option<InitialPatch>, BundleError> {
+        use super::display::InitialProjection;
+        let mut patch = InitialPatch {
+            text_hash: base.text.as_ref().map(|(_, hash)| *hash),
+            ..Default::default()
+        };
+        let text = match base.projection {
+            InitialProjection::Cascade => return Ok(None),
+            InitialProjection::Static => return Ok(Some(patch)),
+            InitialProjection::DynamicSlots { text } => text,
+        };
+        let node = &self.bundle.nodes[index];
+        let bundle = &self.bundle.program;
+        let mut input = Inputs::base(self, store, Some(node.instance), Some(index), Some(tree));
+        input.cascade = Cascade::Resting;
+        // Validate numeric and paint slots before the only live write (text).
+        // Keep captured winners in their original declaration order.
+        if let Some(samples) = samples {
+            samples.reserve_exact(base.dynamic.len());
+        }
+        let order = (0..base.dynamic.len())
+            .filter(|&i| Some(i) != text)
+            .chain(text);
+        for position in order {
+            let d = &plan.declarations[base.dynamic[position]];
+            let key = d.binding.key.builtin().ok_or(rom::INVALID)?;
+            let is_text = Some(position) == text;
+            let evaluated = vm::evaluate_with(bundle, d.binding.dag, &input, tree, |view, tree| {
+                let value = view.value();
+                let result = if is_text {
+                    paint::set_display_text(
+                        tree,
+                        node.node,
+                        bundle,
+                        value.as_text()?,
+                        None,
+                        &mut patch.text_hash,
+                    )
+                } else {
+                    patch.set(key, value)?;
+                    Ok(())
+                };
+                if let Some(samples) = samples {
+                    let value = super::super::events::controller_value(
+                        value,
+                        &self.bundle.record_fields,
+                        tree,
+                        bundle,
+                        (None, None),
+                        false,
+                        false,
+                    );
+                    samples.insert(
+                        if is_text { position } else { samples.len() },
+                        PropertySample {
+                            key: d.key.clone(),
+                            name: d.name.clone(),
+                            published: PublishedValue {
+                                value,
+                                origin: StyleOrigin::Inline,
+                                known: true,
+                                reads: PublishedReads::Frame(node.instance, d.binding.dag),
+                            },
+                        },
+                    );
+                }
+                Some(result)
+            });
+            let Ok(Some(result)) = evaluated else {
+                if let Some(samples) = samples {
+                    samples.clear();
+                }
+                return Ok(None);
+            };
+            result?;
+        }
+        Ok(Some(patch))
+    }
+
     fn refresh_node(
         &self,
         index: usize,
@@ -1906,6 +2006,7 @@ impl MountedBundle {
         usage: &mut [ModFrameUsage],
         pass: NodePass<'_>,
         ProjectionOutput {
+            seeded_style,
             motion_scratch,
             initial,
             control,
@@ -1928,6 +2029,25 @@ impl MountedBundle {
         let base = linked
             .and_then(super::InitialPlan::resting)
             .filter(|base| samples.is_none() || base.slots.is_some());
+        let mut samples = samples;
+        if let (Some(plan), Some(base)) = (linked, base)
+            && seeded_style
+            && node.authored_display.is_none()
+            && node.host_slot.is_none()
+            && control.is_none()
+            && tree.portal_host(node.node).is_none()
+            && !computed.contains_key(&node.node)
+            && let Some(patch) = tree.try_with_frame_scratch(|tree| {
+                self.initial_patch(index, store, tree, plan, base, &mut samples)
+            })?
+        {
+            #[cfg(all(test, feature = "source"))]
+            super::FUSED_PUBLICATIONS.update(|mut counts| {
+                counts[usize::from(!base.dynamic.is_empty())] += 1;
+                counts
+            });
+            return patch.publish(node, base, tree, samples, motion_scratch);
+        }
         let mut projection = Projection::new(
             node,
             self,
@@ -2770,6 +2890,7 @@ struct NodePass<'a> {
 struct ProjectionOutput<'a> {
     motion_scratch: motion::Projection,
     initial: bool,
+    seeded_style: bool,
     control: Option<&'a mut Vec<ControlProperty>>,
     samples: Option<Vec<PropertySample>>,
     reads: &'a mut ReadScratch,
@@ -2829,6 +2950,115 @@ fn published_features(
     mask
 }
 
+#[derive(Default)]
+struct InitialPatch {
+    text_hash: Option<u64>,
+    width: Option<f32>,
+    height: Option<f32>,
+    background: Option<fret_render::Color>,
+    foreground: Option<fret_render::Color>,
+    opacity: Option<f32>,
+}
+
+impl InitialPatch {
+    fn set(&mut self, key: BuiltinProp, value: vm::ValueRef<'_>) -> Option<()> {
+        use BuiltinProp::*;
+        match key {
+            W | H => {
+                let vm::SizeValue::Simple(vm::SizeAtom::Length(vm::LengthValue::Unit(
+                    vm::LengthUnit::Px,
+                    px,
+                ))) = value.as_size()?
+                else {
+                    return None;
+                };
+                if !px.is_finite() || px < 0. {
+                    return None;
+                }
+                if key == W {
+                    self.width = Some(px);
+                } else {
+                    self.height = Some(px);
+                }
+            }
+            Bg => self.background = Some(value.as_color()?),
+            Color => self.foreground = Some(value.as_color()?),
+            Opacity => self.opacity = Some(super::number(value)?.clamp(0., 1.)),
+            _ => return None,
+        }
+        Some(())
+    }
+
+    fn publish(
+        self,
+        node: &Retained,
+        base: &super::display::Resting,
+        tree: &mut UiTree,
+        samples: Option<Vec<PropertySample>>,
+        motion: motion::Projection,
+    ) -> Result<Published, BundleError> {
+        let id = node.node;
+        if self.width.is_some() || self.height.is_some() {
+            tree.set_projected_px_size(id, self.width, self.height)
+                .map_err(tree_error)?;
+        }
+        if let Some(color) = self.background {
+            tree.node_mut(id)
+                .map_err(tree_error)?
+                .set_background(color)
+                .map_err(tree_error)?;
+        }
+        if let Some(opacity) = self.opacity {
+            tree.node_mut(id)
+                .map_err(tree_error)?
+                .set_opacity(opacity)
+                .map_err(tree_error)?;
+        }
+        let mut overrides = base.overrides;
+        if let Some(color) = self.foreground {
+            tree.node_mut(id)
+                .map_err(tree_error)?
+                .set_text_color(color)
+                .map_err(tree_error)?;
+            overrides.insert(fret_core::runtime::LayoutNodeFlags::OVERRIDE_COLOR);
+        }
+        let published = if overrides.is_empty() {
+            0
+        } else {
+            Features::TYPOGRAPHY
+        };
+        if published != 0 || node.features.has(Features::SEEDED_FOREGROUND) {
+            tree.project_node_typography(id, base.metrics, overrides);
+        }
+        if base.selectable {
+            tree.set_text_selectable(id, true);
+        }
+        let authored_semantics_mask = if base.hidden.is_some() {
+            super::semantics::Projection {
+                hidden: base.hidden,
+                ..Default::default()
+            }
+            .publish(tree, node)?
+        } else {
+            0
+        };
+        Ok(Published {
+            published,
+            visible: true,
+            authored_semantics_mask,
+            authored_display: base.style.display_mode,
+            projected_text_hash: self.text_hash,
+            motion,
+            properties: samples.map_or_else(Samples::default, |values| Samples {
+                slots: base.slots.clone(),
+                values,
+            }),
+            ..Default::default()
+        })
+    }
+}
+
+#[derive(Default)]
 struct Published {
     published: u16,
     faults: LowerFaults,
@@ -3925,7 +4155,7 @@ impl<'a> Projection<'a> {
         };
     }
 
-    fn complete_style(&mut self, is_text_leaf: bool) {
+    pub(super) fn complete_style(&mut self, is_text_leaf: bool) {
         use fret_core::PointerFilter;
         if is_text_leaf
             && (self.max_lines.is_some() || self.truncate != fret_core::text::TextOverflow::Clip)

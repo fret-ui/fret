@@ -23,7 +23,7 @@ pub(super) struct FrameTemplate {
     pub(super) record: usize,
     owner: u16,
     parent: Option<usize>,
-    actuals: Vec<(Source, u16, Binding)>,
+    actuals: Vec<(Source, u16, bool, Binding)>,
     provided: SmallVec<[u16; 4]>,
 }
 
@@ -85,7 +85,7 @@ impl Shape {
         }
         let mut calls = self.calls.clone();
         for (i, call) in calls.iter_mut().enumerate() {
-            for (source, _, b) in &mut call.actuals {
+            for (source, _, _, b) in &mut call.actuals {
                 *b = b.relinked(mount)?;
                 if !mount.display_argument(b.dag)
                     || matches!(*source, Source::Row(offset) if offset == i + 1 && mount.bundle.program.dag(b.dag)?.sources().len() != 0)
@@ -104,9 +104,9 @@ impl Shape {
     }
 }
 
-enum DisplayTarget {
-    Keyed,
-    Candidate(Option<usize>),
+pub(super) enum DisplayTarget<'a> {
+    Keyed(&'a mut DataStore),
+    Candidate(&'a DataStore, Option<usize>),
 }
 
 pub(super) struct DisplayRows {
@@ -114,7 +114,6 @@ pub(super) struct DisplayRows {
     nodes: Vec<usize>,
     identities: Vec<SiteIdentity>,
     events: RowEvents,
-    target: DisplayTarget,
 }
 
 impl DisplayRows {
@@ -207,7 +206,7 @@ impl rom::Owner {
 
 impl MountedBundle {
     // Check every callee owner, including records that emitted no live node.
-    pub(super) fn display_component(&self, index: usize) -> bool {
+    pub(in crate::runtime::mount) fn display_component(&self, index: usize) -> bool {
         let frame = &self.bundle.instances[index];
         let owner = &self.bundle.rom.owners[&frame.owner];
         frame.state_scope == index
@@ -387,7 +386,7 @@ impl MountedBundle {
                     ),
                     _ => return None,
                 };
-                actuals.push((source, actual.slot, actual.binding));
+                actuals.push((source, actual.slot, actual.read_only, actual.binding));
             }
             calls.push(FrameTemplate {
                 caller,
@@ -575,7 +574,6 @@ impl MountedBundle {
             nodes,
             identities,
             events,
-            target: DisplayTarget::Keyed,
         }))
     }
 
@@ -584,7 +582,7 @@ impl MountedBundle {
         display: DisplayRows,
         live: &mut RetainedKeyedLoop,
         tree: &mut UiTree,
-        store: &mut DataStore,
+        target: DisplayTarget<'_>,
         scratch: &mut KeyedLoopScratch,
         items: &[UiValue],
     ) -> Result<Vec<Row>, BundleError> {
@@ -593,7 +591,6 @@ impl MountedBundle {
             nodes,
             identities,
             events,
-            target,
         } = display;
         let prior_nodes = self.bundle.nodes.len();
         let prior_frames = self.bundle.instances.len();
@@ -603,16 +600,16 @@ impl MountedBundle {
             Vec::new()
         };
         rows.reserve_exact(scratch.entering.len());
-        let parent = match target {
-            DisplayTarget::Keyed => self.node_index(live.parent),
-            DisplayTarget::Candidate(parent) => parent,
+        let parent = match &target {
+            DisplayTarget::Keyed(_) => self.node_index(live.parent),
+            DisplayTarget::Candidate(_, parent) => *parent,
         };
         let roots = template
             .nodes
             .iter()
             .filter(|(p, _, _)| p.is_none())
             .count();
-        if matches!(target, DisplayTarget::Keyed) {
+        if matches!(target, DisplayTarget::Keyed(_)) {
             scratch
                 .after
                 .reserve(scratch.before.len() + roots * scratch.entering.len());
@@ -622,6 +619,10 @@ impl MountedBundle {
         // Record the actual slots as they are claimed, including a partial row.
         // No lifecycle tables or routes are published until every slot matches.
         let result = (|| -> Result<(), BundleError> {
+            let store = match &target {
+                DisplayTarget::Keyed(store) => &**store,
+                DisplayTarget::Candidate(store, _) => *store,
+            };
             for (i, &(ordinal, _)) in scratch.entering.iter().enumerate() {
                 let outer = &self.bundle.instances[live.outer];
                 let width = template.calls.len() + 1;
@@ -679,7 +680,7 @@ impl MountedBundle {
                     let actuals = call
                         .actuals
                         .iter()
-                        .map(|&(source, slot, binding)| {
+                        .map(|&(source, slot, read_only, binding)| {
                             let source = match source {
                                 Source::Row(i) => frame_slots[i],
                                 Source::Ancestor(depth) => {
@@ -691,6 +692,7 @@ impl MountedBundle {
                                 }
                             };
                             Ok(ParameterBinding {
+                                read_only,
                                 source,
                                 theme_parent,
                                 slot,
@@ -754,9 +756,9 @@ impl MountedBundle {
                 }
             }
             match target {
-                DisplayTarget::Keyed => self.attach_keyed_nodes(tree, store, &nodes, events),
+                DisplayTarget::Keyed(store) => self.attach_keyed_nodes(tree, store, &nodes, events),
                 // The enclosing publication links the complete image or scope once.
-                DisplayTarget::Candidate(_) => Ok(()),
+                DisplayTarget::Candidate(..) => Ok(()),
             }
         })();
         if let Err(error) = result {

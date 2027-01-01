@@ -1,7 +1,7 @@
 //! Admission for edits that retain the linked mount program and its occupants.
 
 #[cfg(all(test, feature = "source"))]
-mod tests;
+pub(super) mod tests;
 
 use std::{ops::Range, sync::Arc};
 
@@ -73,8 +73,76 @@ impl InkEdits {
     }
 }
 
+// A linked, local primitive has one immutable binding list per ROM site.
+// Index the list once and keep its live occupants dense. A presentation edit
+// can detach the plan, so retirement uses the original membership ticket.
+#[derive(Default)]
+struct TemplateReaders {
+    sites: FxHashMap<(u16, u32), u32>,
+    by_dag: FxHashMap<u32, DagReaders>,
+    skins: Vec<u32>,
+    groups: Vec<Vec<u32>>,
+    positions: Vec<(u32, u32)>,
+}
+
+impl TemplateReaders {
+    fn attach(
+        &mut self,
+        mount: &MountedBundle,
+        slots: &[u32],
+        index: u32,
+        plan: &style::InitialPlan,
+    ) {
+        let node = &mount.bundle.nodes[index as usize];
+        let site = (mount.bundle.instances[node.instance].owner, node.record);
+        let group = *self.sites.entry(site).or_insert_with(|| {
+            let group = self.groups.len() as u32;
+            self.groups.push(Vec::new());
+            if node.features.has(super::dirty::Features::SKIN) {
+                self.skins.push(group);
+            }
+            // Constant ink, literal text and px can all change across images.
+            // Only the ROM classification can exclude a reader, not constness.
+            for prop in plan.props() {
+                let dag = prop.binding.dag;
+                if !matches!(slots[dag as usize], BLOCKED | SKIN | KEYFRAME) {
+                    let groups = self.by_dag.entry(dag).or_default();
+                    if groups.last() != Some(&group) {
+                        groups.push(group);
+                    }
+                }
+            }
+            group
+        });
+        let members = &mut self.groups[group as usize];
+        if self.positions.len() <= index as usize {
+            self.positions.resize(index as usize + 1, (UNUSED, 0));
+        }
+        self.positions[index as usize] = (group, members.len() as u32);
+        members.push(index);
+    }
+
+    fn detach(&mut self, index: usize) -> bool {
+        let Some(ticket) = self.positions.get_mut(index) else {
+            return false;
+        };
+        let (group, position) = std::mem::replace(ticket, (UNUSED, 0));
+        if group == UNUSED {
+            return false;
+        }
+        let members = &mut self.groups[group as usize];
+        let removed = members.swap_remove(position as usize);
+        debug_assert_eq!(removed as usize, index);
+        if let Some(&moved) = members.get(position as usize) {
+            self.positions[moved as usize].1 = position;
+        }
+        true
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Sites {
+    templates: TemplateReaders,
     enabled: bool,
     slots: Vec<u32>,
     shared: FxHashMap<u32, FxHashSet<u32>>,
@@ -196,6 +264,22 @@ impl Sites {
             let node = &mount.bundle.nodes[ordinal];
             let index = ordinal as u32;
             use super::dirty::Features;
+            if node.keyed_row
+                && let Some(plan) = &node.initial
+                && !node.features.has(Features::MOTION)
+                && node.motion.is_none()
+                && !mount
+                    .bundle
+                    .lifecycle
+                    .structure
+                    .caller_styles
+                    .contains_key(&ordinal)
+            {
+                if !plan.props().is_empty() {
+                    self.templates.attach(mount, &self.slots, index, plan);
+                }
+                continue;
+            }
             if node.features.has(Features::SKIN) {
                 self.skins.insert(index);
             }
@@ -241,6 +325,9 @@ impl Sites {
             return;
         }
         for &i in indices {
+            if self.templates.detach(i) {
+                continue;
+            }
             let index = i as u32;
             self.skins.remove(&index);
             self.motion.remove(&index);
@@ -325,9 +412,13 @@ impl Sites {
             return None;
         }
         let mut nodes = SmallVec::new();
+        let mut groups = SmallVec::<[u32; 4]>::new();
         let mut skins = styles_changed;
         let mut motion = styles_changed;
         for &dag in dags {
+            if let Some(readers) = self.templates.by_dag.get(&dag) {
+                groups.extend_from_slice(readers);
+            }
             match *self.slots.get(dag as usize)? {
                 BLOCKED => return None,
                 UNUSED => {}
@@ -339,6 +430,12 @@ impl Sites {
         }
         if skins {
             nodes.extend(self.skins.iter().copied());
+            groups.extend_from_slice(&self.templates.skins);
+        }
+        groups.sort_unstable();
+        groups.dedup();
+        for group in groups {
+            nodes.extend_from_slice(&self.templates.groups[group as usize]);
         }
         if motion {
             if has_choreography {
