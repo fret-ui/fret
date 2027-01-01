@@ -559,3 +559,29 @@ The [a11y-bench](../benches/fret-bench/src/bin/a11y_bench.rs) harness (`--featur
 ```bash
 cargo +1.100.0 run --manifest-path benches/fret-bench/Cargo.toml --release --features fret --bin a11y-bench
 ```
+
+## Software rasterizer benchmarks (`cpu-bench`, Plan 110)
+
+The [cpu-bench](../benches/fret-bench/src/bin/cpu_bench.rs) harness (`--features cpu`, zero GPU dependencies) measures Fret's `#![forbid(unsafe_code)]` software rasterizer (`fret-cpu`) across 9 workloads (6 warm-up frames, 24 measured frames) before and after [Plan 110](plans/110-fret-cpu-fearless-refactor-and-optimization.md) (compile-time 3 KiB IEEE-754 `f32 -> sRGB8` LUT, pre-resolved clip chains with strict `inner_rect` fast-skip, compact `<= 96 B` `Quad` side-table storage, bounded localized spatial-layer damage expansion, true `MtsdfRgba8` `median3` GPU parity, dense-slot glyph LRU, 9-slice axis-aligned quad span rasterizer with precomputed IGN dither amplitude, 256-entry snapped monochrome glyph LUT row blitting, stack-allocated `[f32; 25]` Gaussian weights with SDR fast paths, division-free `u128` reciprocal backdrop blur, world-space screen-AABB + LUT compositing, opaque root clear elision, and a safe persistent `BandPool`).
+
+### Before vs. after software rasterization (Apple M4 Pro, `--release`, quiet host)
+
+`Caller Alloc` measures caller-thread steady-state allocations via `allocation-counter` (worker-thread zero allocation on warmed `BandPool` frames is verified independently in `crates/fret-cpu/src/threads/tests.rs`).
+
+| Workload | Physical px | Scale | T | Pre-Plan 110 p50 | Post-Plan 110 p50 / p95 | Speedup | Throughput (Mpx/s) | Caller Alloc |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `SolidCards200` | `1920×1080` | 1.0× | 1 | 143.751 ms | **11.154 / 11.661 ms** | **12.89×** | `14.4 → 185.9` | **0 B (0)** |
+| `SolidCards200_MT4` | `1920×1080` | 1.0× | 4 | 38.225 ms (`680 B`) | **3.146 / 3.194 ms** | **12.15×** | `54.2 → 659.1` | **0 B (0)** |
+| `DenseTextPage` | `1920×1080` | 1.0× | 1 | 53.438 ms | **6.497 / 6.564 ms** | **8.22×** | `38.8 → 319.2` | **0 B (0)** |
+| `SolidCards200_2x` | `1920×1080` | 2.0× | 1 | — | **32.142 / 32.792 ms** | — | `64.5` | **0 B (0)** |
+| `DenseTextPage_2x` | `1920×1080` | 2.0× | 1 | — | **6.657 / 6.853 ms** | — | `311.5` | **0 B (0)** |
+| `CursorDamageWithShadow` (`36 px`) | `1920×1080` | 1.0× | 1 | 117.845 ms | **0.028 / 0.028 ms** | **4,209×** | 36 px untouched halo | **0 B (0)** |
+| `BackdropBlurCards` | `1920×1080` | 1.0× | 1 | 188.106 ms | **19.931 / 20.312 ms** | **9.44×** | `11.0 → 104.0` | **0 B (0)** |
+| `LayerGaussianDropShadow` | `1920×1080` | 1.0× | 1 | 134.001 ms | **27.246 / 27.464 ms** | **4.92×** | `15.5 → 76.1` | **0 B (0)** |
+| `WorldSpacePanel3D` | `1280×720` | 1.0× | 1 | 36.943 ms (`200 B`) | **3.482 / 3.556 ms** | **10.61×** | `24.9 → 264.7` | **0 B (0)** |
+
+### Reproduce the CPU rasterizer benchmark run
+
+```bash
+cargo +1.100.0 run --manifest-path benches/fret-bench/Cargo.toml --release --features cpu --bin cpu-bench
+```
