@@ -564,6 +564,36 @@ impl Instances {
         cache.glyph_chunks.clone_from(&self.glyph_chunks);
     }
 
+    // Inspect the live records in batch order. Upload slack may contain old instances.
+    pub(super) fn quad_kind(&self, batch: &Batch, batcher: &Batcher) -> u16 {
+        use super::UsedPipelines;
+        let entries = &batcher.permutation[batch.start as usize..batch.end as usize];
+        for &entry in entries {
+            let words = self.record(entry, 4);
+            let [_, _, decoration, scroll_or_ring] = words[3];
+            if decoration != 0 || scroll_or_ring != 0 || super::quad_style::has_pattern(words[2][1])
+            {
+                return UsedPipelines::QUAD;
+            }
+        }
+        UsedPipelines::ROUNDED_QUAD
+    }
+
+    pub(super) fn raster_kind(&self, batch: &Batch, batcher: &Batcher) -> u16 {
+        use super::UsedPipelines;
+        use fret_render::glyph::GlyphMaskKind;
+        let entries = &batcher.permutation[batch.start as usize..batch.end as usize];
+        for &entry in entries {
+            let flags = self.record(entry, GLYPH_STRIDE)[2][3];
+            if flags & GlyphInstance::AUX_FLAG != 0
+                || flags & 3 == GlyphMaskKind::ColorBitmap as u32
+            {
+                return UsedPipelines::GLYPH;
+            }
+        }
+        UsedPipelines::SIMPLE_GLYPH
+    }
+
     fn record(&self, entry: u32, stride: usize) -> &[Word] {
         let start = self.offsets[entry as usize] as usize;
         &self.words[start..start + stride]

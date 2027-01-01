@@ -1879,8 +1879,7 @@ fn large_coordinate_cancellation_does_not_cull_visible_shadow() {
     assert!(frame.draw(&tree, root) < with_shadow);
 }
 
-#[test]
-fn dashboard_resize_reuses_vertical_bands_without_allocating() {
+fn dashboard() -> (UiTree, NodeId, NodeId) {
     use crate::layout::{AlignItems, AxisSizing};
     let mut tree = UiTree::new();
     let root = tree.spawn(
@@ -1944,6 +1943,62 @@ fn dashboard_resize_reuses_vertical_bands_without_allocating() {
         last = cell(row, 120., 24., "$123.00");
     }
     assert_eq!(tree.len(), 39_001);
+    (tree, root, last)
+}
+
+#[test]
+fn dashboard_resize_matches_clean_rows_across_clamps_and_scrolling() {
+    use crate::layout::Direction;
+    let (mut tree, root, _) = dashboard();
+    let mut frame = CheckedFrame::default();
+    frame.text.register_font_bytes(ttf_noto_sans::REGULAR);
+    frame.cache.set_verify_cache(true);
+    for (direction, widths) in [
+        (
+            Direction::Ltr,
+            &[1024., 1025., 1026., 1024., 696., 320., 1024.][..],
+        ),
+        (Direction::Rtl, &[1024., 1120., 1024., 320.][..]),
+    ] {
+        for &width in widths {
+            let metrics = ViewportMetrics::new([width, 720.]);
+            tree.layout(
+                LayoutPass::new(metrics)
+                    .with_direction(direction)
+                    .with_text(&mut frame.text, 1.),
+            );
+            assert_eq!(tree.scroll_limit(root)[1], 3000. * 52. - 720.);
+            let _ = tree.set_scroll_offset(root, [0., 78_000.]);
+            let mut cold = TextLayoutCache::new();
+            cold.register_font_bytes(ttf_noto_sans::REGULAR);
+            for (id, expected) in tree.clean_layout_rects(Some(root), metrics, &mut cold, 1.) {
+                let actual = tree.local_bounds(id).unwrap();
+                assert_eq!(
+                    [actual.x, actual.y, actual.width, actual.height].map(f32::to_bits),
+                    [expected.x, expected.y, expected.width, expected.height].map(f32::to_bits),
+                    "{direction:?} {width} {id:?}"
+                );
+            }
+            paint::extract_draw_list(
+                &tree,
+                root,
+                &mut frame.text,
+                &mut frame.cache,
+                1.,
+                &mut frame.out,
+            );
+            let points = [[60., 26.], [width - 60., 26.], [width / 2., 78.]];
+            let indexed = points.map(|point| tree.hit_test(root, point));
+            tree.dirty_hit_bands();
+            assert_eq!(indexed, points.map(|point| tree.hit_test(root, point)));
+            tree.refresh_hit_bands();
+        }
+    }
+}
+
+#[test]
+fn dashboard_resize_reuses_vertical_bands_without_allocating() {
+    let (mut tree, root, last) = dashboard();
     let mut frame = CheckedFrame::default();
     frame.text.register_font_bytes(ttf_noto_sans::REGULAR);
     let mut resize = |width, verify, cold| {
@@ -1962,8 +2017,19 @@ fn dashboard_resize_reuses_vertical_bands_without_allocating() {
         let stats = frame.cache.last_stats();
         assert_eq!(tree.local_bounds(last).unwrap().x, width - 120.);
         if cold {
+            let mut fixed = Vec::new();
+            for &row in tree.children(root) {
+                for &i in &[0, 1, 2, 4] {
+                    fixed.push(tree.children(row)[i]);
+                }
+            }
+            while let Some(id) = fixed.pop() {
+                tree.watch_layout_probes(id);
+                fixed.extend_from_slice(tree.children(id));
+            }
             assert_eq!(stats.indexed_nodes(), tree.len());
         } else {
+            tree.assert_no_watched_probes();
             assert!(stats.indexed_nodes() <= 4000, "{stats:?}");
             assert!(
                 tree.hit_band_evaluations() <= 4000,

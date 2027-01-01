@@ -71,6 +71,20 @@ impl<T> Slots<T> {
             i
         }
     }
+    // Undo in reverse claim order. Appended slots must not become private
+    // vacancies of a failed edit and consume another loop's ordinal budget.
+    pub(super) fn undo_insert(&mut self, free: &mut Vec<usize>, index: usize, prior_len: usize) {
+        if index < prior_len {
+            self.remove(free, index);
+        } else {
+            debug_assert_eq!(index + 1, self.high);
+            self.high -= 1;
+            self.pages[index / PAGE].pop();
+            if self.high.is_multiple_of(PAGE) {
+                self.pages.pop();
+            }
+        }
+    }
     pub(super) fn put(&mut self, index: usize, value: T) {
         if index == self.high {
             self.push(value);

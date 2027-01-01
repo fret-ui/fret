@@ -346,6 +346,18 @@ pub(in crate::layout) struct StyleProofs {
 }
 
 impl SolverStyle {
+    pub(super) fn stable_row_column(&self) -> bool {
+        self.proofs.zero_margin
+            && !self.proofs.dependencies.intersects(
+                super::LayoutFlags::PARENT_WIDTH
+                    | super::LayoutFlags::PARENT_HEIGHT
+                    | super::LayoutFlags::BASELINE,
+            )
+            && !self.flex_basis.uses_percentage()
+            && (self.flex_basis.into_option().is_some() || self.size.width.into_option().is_some())
+            && (self.flex_grow > 0. || self.size.width.into_option().is_some())
+    }
+
     pub(super) fn axis_uses_percentage(&self, axis: usize) -> bool {
         self.proofs.percent[axis]
     }

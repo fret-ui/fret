@@ -390,6 +390,10 @@ impl MountedBundle {
             self.bundle.lifecycle.invalidation = Some(dirty);
             return Err(error);
         }
+        self.bundle
+            .lifecycle
+            .control_changes
+            .reserve_insertions(nodes.len(), self.host.inputs.capture_properties);
         for &index in nodes {
             let id = self.bundle.nodes[index].node;
             self.bundle

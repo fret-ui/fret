@@ -479,14 +479,6 @@ impl Geometry {
             .flatten()
             .map(|bounds| bounds.intersection(layer.clip_bounds))
             .filter(|bounds| !bounds.is_empty());
-        let requires_capture = layer.requires_capture || layer.reads_parent_prefix();
-        let uses_parent_scene = layer.uses_parent_scene();
-        if let Some(parent) = self.layers.current() {
-            let parent = &mut self.layers.draws[parent];
-            parent.requires_capture |= requires_capture;
-            parent.needs_parent_scene |=
-                uses_parent_scene && parent.blend_mode == BlendMode::SrcOver;
-        }
         if let Some(bounds) = bounds {
             self.layers.include(bounds);
         }
@@ -557,6 +549,20 @@ impl Geometry {
                         .map_or(0, |chain| self.materialize_clip(chain))
                 };
                 self.instances.set_layer_filter(instance, &matrix, clip);
+            }
+        }
+        // Parents precede children. Propagate only dependencies that survived
+        // attachment clipping, from the deepest visible scopes outwards.
+        for index in (0..self.layers.count()).rev() {
+            let layer = &self.layers.draws[index];
+            if layer.pixels.is_some()
+                && let Some(parent) = layer.parent.checked_sub(1)
+            {
+                let capture = layer.requires_capture || layer.reads_parent_prefix();
+                let scene = layer.uses_parent_scene();
+                let parent = &mut self.layers.draws[parent as usize];
+                parent.requires_capture |= capture;
+                parent.needs_parent_scene |= scene && parent.blend_mode == BlendMode::SrcOver;
             }
         }
         Ok(())

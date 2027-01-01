@@ -202,7 +202,7 @@ impl WindowEncoder<'_> {
                     .with_fonts(fonts)
                     .with_attachment_extent([texture.width(), texture.height()]);
                 if let Some(trace) = submissions.startup_observer() {
-                    config = config.with_startup_observer(trace.as_ref());
+                    config = config.with_shared_startup_observer(trace);
                 }
                 renderer.prepare_ring(
                     pass,

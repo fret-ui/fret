@@ -2315,6 +2315,69 @@ mod tests {
     }
 
     #[test]
+    fn editor_picker_paints_again_after_gpu_recovery_while_closed() -> Result<()> {
+        use super::super::SharedGpuContext;
+        use fret_wgpu::studio_materials::SV_MATERIAL;
+
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            eprintln!("Editor picker recovery requires a GPU adapter");
+            return Ok(());
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        let config =
+            fret_host::SharedGpuConfig::new(instance, adapter, device, queue, Default::default());
+        let mut gpu = SharedGpuContext::from_shared(&config)?.ok_or("Device lost")?;
+        let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+        let path = scene.store.path("editor.color_plane_material");
+        let redraw = |editor: &mut HeadlessEditor,
+                      scene: &mut HostedSurface,
+                      gpu: &mut SharedGpuContext| {
+            let input = frame_input(scene.root, SIZE);
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            editor.app.prepare_gpu_target(SCENE, gpu, TARGET);
+            let _ =
+                editor
+                    .app
+                    .before_frame(SCENE, scene, gpu, &mut encoder, input, &mut editor.text);
+            gpu.queue.submit([encoder.finish()]);
+            scene
+                .store
+                .get(path)
+                .and_then(|value| value.as_i64())
+                .unwrap()
+        };
+        let trigger = super::super::color_trigger(&scene)?;
+        click(&mut editor, SCENE, &mut scene, trigger)?;
+        let first = redraw(&mut editor, &mut scene, &mut gpu);
+        assert!(first > 0);
+        key(
+            &mut editor,
+            SCENE,
+            &mut scene,
+            KeyCode::Escape,
+            Default::default(),
+        )?;
+        editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(300))?;
+        assert_eq!(redraw(&mut editor, &mut scene, &mut gpu), first);
+
+        gpu.renderer = WgpuUiRenderer::new(&gpu.device, &gpu.adapter)?;
+        editor.app.on_gpu_recovered(&mut gpu);
+        // ReservedId would leave the old positive value in the store.
+        assert_eq!(redraw(&mut editor, &mut scene, &mut gpu), 0);
+        assert!(gpu.renderer.material_id(SV_MATERIAL).is_none());
+        let trigger = super::super::color_trigger(&scene)?;
+        click(&mut editor, SCENE, &mut scene, trigger)?;
+        let reopened = redraw(&mut editor, &mut scene, &mut gpu);
+        assert!(reopened > 0);
+        assert_eq!(
+            reopened,
+            i64::from(gpu.renderer.material_id(SV_MATERIAL).unwrap().0)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn editor_picker_paints_okhsl_hue_and_checkerboard_alpha_tracks() -> Result<()> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends =

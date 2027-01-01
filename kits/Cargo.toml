@@ -102,7 +102,7 @@ wgpu = "30.0.2"
 zeno = "0.3"
 
 [profile.dev]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
@@ -127,41 +127,46 @@ opt-level = 2
 debug = "line-tables-only"
 
 [profile.dev.package.fret-render]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-core]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-cpu]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-data]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-base]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-canvas]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-a11y]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-inspector]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-devtools]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-wgpu]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
+
+# Opt-in fast local compile profile for rapid targeted CPU iteration (`--cargo-profile fast-dev`).
+[profile.fast-dev]
+inherits = "dev"
+opt-level = 0

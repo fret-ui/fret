@@ -22,6 +22,8 @@ impl<T> Resident<T> {
 
 pub(super) struct Entries<T> {
     items: FxHashMap<LayoutKey, Resident<T>>,
+    // Dense, unordered list of disposable layouts, independent of paint recency.
+    probes: Vec<LayoutKey>,
     oldest: Option<LayoutKey>,
     newest: Option<LayoutKey>,
     budget: usize,
@@ -35,14 +37,33 @@ pub(super) trait SharedPayload {
     fn shared_payload(&self) -> (usize, bool) {
         (0, false)
     }
+
+    fn set_probe_index(&mut self, _index: Option<usize>) -> Option<usize> {
+        None
+    }
+
+    fn discard_probe(&mut self) -> usize {
+        0
+    }
 }
 
-impl SharedPayload for CachedTextLayout {}
+impl SharedPayload for CachedTextLayout {
+    fn set_probe_index(&mut self, index: Option<usize>) -> Option<usize> {
+        std::mem::replace(&mut self.probe_index, index)
+    }
+
+    fn discard_probe(&mut self) -> usize {
+        self.probe_index = None;
+        self.probe = None;
+        self.layout_bytes
+    }
+}
 
 impl<T: SharedPayload> Entries<T> {
     pub(super) fn new(budget: usize) -> Self {
         Self {
             items: FxHashMap::default(),
+            probes: Vec::new(),
             oldest: None,
             newest: None,
             budget,
@@ -65,15 +86,12 @@ impl<T: SharedPayload> Entries<T> {
 
     pub(super) fn set_budget(&mut self, budget: usize) {
         self.budget = budget;
-        while self.bytes > self.budget
-            && let Some(oldest) = self.oldest
-        {
-            self.remove(oldest);
-        }
+        self.make_room(0);
     }
 
     pub(super) fn clear(&mut self) {
         self.items.clear();
+        self.probes.clear();
         self.oldest = None;
         self.newest = None;
         self.bytes = 0;
@@ -142,9 +160,27 @@ impl<T: SharedPayload> Entries<T> {
 
     fn make_room(&mut self, bytes: usize) {
         while self.bytes > self.budget - bytes
+            && let Some(key) = self.probes.pop()
+        {
+            if let Some(entry) = self.items.get_mut(&key) {
+                let released = entry.value.discard_probe();
+                entry.bytes -= released;
+                self.bytes -= released;
+            }
+        }
+        while self.bytes > self.budget - bytes
             && let Some(oldest) = self.oldest
         {
             self.remove(oldest);
+        }
+    }
+
+    fn remove_probe_index(&mut self, index: usize) {
+        self.probes.swap_remove(index);
+        if let Some(key) = self.probes.get(index)
+            && let Some(moved) = self.items.get_mut(key)
+        {
+            moved.value.set_probe_index(Some(index));
         }
     }
 
@@ -210,7 +246,10 @@ impl<T: SharedPayload> Entries<T> {
     }
 
     pub(super) fn remove(&mut self, key: LayoutKey) -> Option<T> {
-        let resident = self.items.remove(&key)?;
+        let mut resident = self.items.remove(&key)?;
+        if let Some(index) = resident.value.set_probe_index(None) {
+            self.remove_probe_index(index);
+        }
         if resident.bytes != 0 {
             self.unlink(resident.older, resident.newer);
             self.bytes -= resident.bytes;
@@ -241,9 +280,33 @@ impl Entries<CachedTextLayout> {
         self.finish_at_budget(key, self.budget)
     }
 
-    pub(super) fn finish_at_budget(&mut self, key: LayoutKey, budget: usize) -> &CachedTextLayout {
+    pub(super) fn finish_probe(&mut self, key: LayoutKey, budget: usize) {
+        self.finish_at_budget(key, budget);
+        self.discard_transient();
+    }
+
+    fn finish_at_budget(&mut self, key: LayoutKey, budget: usize) -> &CachedTextLayout {
         self.budget = budget;
-        let bytes = Self::charged(self.items[&key].value.estimated_bytes());
+        // A measurement or a paint swap can leave a spare. Settle this entry
+        // before making room so it cannot evict a primary or be charged twice.
+        let entry = &self.items[&key];
+        let mut bytes = Self::charged(entry.value.estimated_bytes());
+        if (entry.value.probe.is_some() || entry.value.probe_index.is_some())
+            && let Some(entry) = self.items.get_mut(&key)
+        {
+            if bytes > budget.saturating_sub(self.bytes - entry.bytes) {
+                entry.value.probe = None;
+                bytes = Self::charged(entry.value.estimated_bytes());
+            }
+            if entry.value.probe.is_some() {
+                entry.value.probe_index.get_or_insert_with(|| {
+                    self.probes.push(key);
+                    self.probes.len() - 1
+                });
+            } else if let Some(index) = entry.value.probe_index.take() {
+                self.remove_probe_index(index);
+            }
+        }
         if bytes > self.budget {
             let layout = self.remove(key).unwrap_or_default();
             self.make_room(0);
@@ -255,7 +318,8 @@ impl Entries<CachedTextLayout> {
 
     /// Touch a resident entry whose shape and glyph data were reused without mutation.
     pub(super) fn finish_reused(&mut self, key: LayoutKey) -> &CachedTextLayout {
-        if self.items[&key].bytes == 0 {
+        let entry = &self.items[&key];
+        if entry.bytes == 0 || entry.value.probe_index.is_some() != entry.value.probe.is_some() {
             return self.finish(key);
         }
         self.touch(key);

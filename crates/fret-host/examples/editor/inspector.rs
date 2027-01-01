@@ -165,6 +165,10 @@ impl WorkbenchInspector {
     pub fn publish_material(&self, store: &mut DataStore, id: MaterialId) -> Result<()> {
         let path = store.path(COLOR_MATERIAL_PATH);
         if store.get(path).and_then(UiValue::as_i64) != Some(i64::from(id.0)) {
+            if id == MaterialId(0) {
+                let _ = store.set(path, 0.into());
+                return Ok(());
+            }
             let generation = store
                 .material_registry_mut()
                 .register(id, self.material.layout().clone())?;

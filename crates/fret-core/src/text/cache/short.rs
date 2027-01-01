@@ -16,6 +16,7 @@ const MAX_SLOT_BYTES: usize = 96 * 1024;
 pub(super) struct SharedShape {
     pub(super) layout: Arc<TextLayout>,
     touched: bool,
+    measurement_only: bool,
     pub(super) range: Option<super::measured::SameLines>,
     pub(super) width: super::WidthKey,
 }
@@ -46,6 +47,7 @@ pub(super) struct ShortLayouts {
     hand: usize,
     shape_hand: usize,
     shape_bytes: usize,
+    measurement_bytes: usize,
     heads: Vec<u16>,
 }
 
@@ -70,6 +72,7 @@ impl ShortLayouts {
             hand: 0,
             shape_hand: 0,
             shape_bytes: 0,
+            measurement_bytes: 0,
             heads: Vec::new(),
         }
     }
@@ -94,6 +97,7 @@ impl ShortLayouts {
         self.hand = 0;
         self.shape_hand = 0;
         self.shape_bytes = 0;
+        self.measurement_bytes = 0;
     }
 
     pub(super) fn slot(
@@ -102,8 +106,14 @@ impl ShortLayouts {
         style: ResolvedTextStyle<'_>,
         scale: f32,
     ) -> Option<usize> {
-        self.metrics_slot(text, style, scale)
-            .filter(|_| text.len() * 256 <= self.entry_limit())
+        self.metrics_slot(text, style, scale).filter(|&home| {
+            text.len() * 256 <= self.entry_limit()
+                || self.index(home, text, style, scale).is_some_and(|i| {
+                    self.slots[i]
+                        .as_ref()
+                        .is_some_and(|line| line.shape.is_some())
+                })
+        })
     }
 
     pub(super) fn metrics_slot(
@@ -243,9 +253,48 @@ impl ShortLayouts {
             width: None,
             range: None,
             touched: true,
+            measurement_only: false,
         });
         self.shape_bytes += bytes;
         self.used_bytes += bytes;
+    }
+
+    // Longer paragraphs earn residency on a second distinct width. Only use
+    // spare payload bytes, and relinquish them before evicting visible labels.
+    pub(super) fn publish_probe(
+        &mut self,
+        home: usize,
+        input: super::MeasureInput<'_>,
+        layout: &Arc<TextLayout>,
+        width: super::WidthKey,
+        range: Option<super::measured::SameLines>,
+        admit: bool,
+    ) {
+        let Some(i) = self.index(home, input.text, input.style, input.scale) else {
+            return;
+        };
+        let remaining = self.payload_budget() - self.used_bytes;
+        let Some(line) = self.slots[i].as_mut() else {
+            return;
+        };
+        if let Some(shape) = &mut line.shape {
+            debug_assert_eq!(layout_bytes(&shape.layout), layout_bytes(layout));
+            shape.layout = Arc::clone(layout);
+            shape.width = width;
+            shape.range = range;
+        } else if admit && layout_bytes(layout) <= remaining {
+            let bytes = layout_bytes(layout);
+            line.shape = Some(SharedShape {
+                layout: Arc::clone(layout),
+                width,
+                range,
+                touched: true,
+                measurement_only: true,
+            });
+            self.used_bytes += bytes;
+            self.shape_bytes += bytes;
+            self.measurement_bytes += bytes;
+        }
     }
 
     fn trim_shapes(&mut self, remaining: usize) {
@@ -254,9 +303,13 @@ impl ShortLayouts {
             self.shape_hand = (i + 1) & (self.slot_count - 1);
             if let Some(line) = &mut self.slots[i]
                 && let Some(shape) = &mut line.shape
+                && (self.measurement_bytes == 0 || shape.measurement_only)
                 && !std::mem::take(&mut shape.touched)
             {
                 let bytes = layout_bytes(&shape.layout);
+                if shape.measurement_only {
+                    self.measurement_bytes -= bytes;
+                }
                 self.shape_bytes -= bytes;
                 self.used_bytes -= bytes;
                 line.shape = None;
@@ -346,6 +399,9 @@ impl ShortLayouts {
             self.used_bytes -= line.bytes;
             if let Some(shape) = line.shape {
                 let bytes = layout_bytes(&shape.layout);
+                if shape.measurement_only {
+                    self.measurement_bytes -= bytes;
+                }
                 self.used_bytes -= bytes;
                 self.shape_bytes -= bytes;
             }
@@ -571,7 +627,23 @@ mod tests {
                     AvailableSpace::Definite(180.),
                     1.,
                 );
+                cache.measure_intrinsic(
+                    (tree.id(), id),
+                    label.as_str(),
+                    style.resolved(12.),
+                    AvailableSpace::Definite(63.),
+                    1.,
+                );
                 let pool = &cache.shaper.short_layouts;
+                let probes = pool
+                    .slots
+                    .iter()
+                    .flatten()
+                    .filter_map(|line| line.shape.as_ref())
+                    .filter(|shape| shape.measurement_only)
+                    .map(|shape| layout_bytes(&shape.layout))
+                    .sum::<usize>();
+                assert_eq!(pool.measurement_bytes, probes);
                 let keys: usize = pool.slots.iter().flatten().map(|line| line.bytes).sum();
                 let shapes: usize = pool
                     .slots

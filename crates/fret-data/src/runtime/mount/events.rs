@@ -139,6 +139,14 @@ pub(super) struct RowEvents {
 }
 
 impl RowEvents {
+    pub(super) fn without_handlers(frames: Vec<usize>) -> Self {
+        Self {
+            frames,
+            entering: Vec::new(),
+            sites: BTreeMap::new(),
+        }
+    }
+
     pub(super) fn can_attach(&self, mount: &MountedBundle) -> bool {
         self.entering.is_empty() || mount.has_event_handlers()
     }
@@ -1965,19 +1973,20 @@ impl MountedBundle {
         }
     }
 
+    pub(super) fn has_row_events(&self, nodes: &[usize]) -> bool {
+        let positions = &self.bundle.lifecycle.events.event_positions;
+        nodes.iter().any(|i| positions.contains_key(i))
+    }
+
     /// Link handlers from a verified template before any live slots change.
     pub(super) fn prepare_display_events(
         &self,
         original: &[usize],
         original_frames: &[usize],
         nodes: &[usize],
-        frames: &[usize],
+        frames: Vec<usize>,
     ) -> Result<Option<RowEvents>, BundleError> {
-        let mut result = RowEvents {
-            frames: frames.to_vec(),
-            entering: Vec::new(),
-            sites: BTreeMap::new(),
-        };
+        let mut result = RowEvents::without_handlers(frames);
         let events = &self.bundle.lifecycle.events;
         for (offset, &index) in original.iter().enumerate() {
             let Some(positions) = events.event_positions.get(&index) else {
@@ -1995,7 +2004,8 @@ impl MountedBundle {
                 {
                     return Ok(None);
                 }
-                for (slots, row) in frames
+                for (slots, row) in result
+                    .frames
                     .chunks_exact(original_frames.len())
                     .zip(nodes.chunks_exact(original.len()))
                 {

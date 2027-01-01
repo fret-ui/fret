@@ -25,6 +25,11 @@ use crate::{
     port::ReadPort,
 };
 
+#[cfg(test)]
+thread_local! {
+    static CANDIDATE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl BaseRuntime {
     pub(super) fn retained_controller_output(
         &self,
@@ -494,10 +499,14 @@ impl BaseRuntime {
         candidate: &ControllerCandidate<'_>,
         edits: &mut ControllerProjections<'_>,
     ) {
-        let Some(spec) = CONTROL_SPECS
-            .iter()
-            .find(|spec| spec.tag == candidate.tag())
-        else {
+        // Tabs has already restored any previous panel's child lifecycle.
+        let tag = candidate.tag();
+        if matches!(tag, "row" | "col" | "frame" | "stack" | "text") {
+            return;
+        }
+        #[cfg(test)]
+        CANDIDATE_SCANS.set(CANDIDATE_SCANS.get() + 1);
+        let Some(spec) = CONTROL_SPECS.iter().find(|spec| spec.tag == tag) else {
             return;
         };
         if spec.tag == RADIAL_MENU.tag
@@ -1221,6 +1230,43 @@ mod text_publication_tests {
     use super::*;
     use fret_core::{ChangeSource, InputEvent, KeyCode, KeyStroke, TextValueOrigin};
     use fret_data::{MountId, parse_blueprint, patch::MountOptions};
+
+    #[test]
+    fn display_candidates_skip_value_spec_scans() {
+        let (mut tree, mut store, mut base) =
+            (UiTree::new(), DataStore::new(), BaseRuntime::default());
+        let source = |child: &str| {
+            parse_blueprint(&format!(
+                r#"@fret(1)
+export component Main() {{ col {{ row {{ frame {{ stack {{ text("value") }} }} }}
+    {child}
+}} }}"#
+            ))
+            .unwrap()
+        };
+        let mut mount = base
+            .mount(
+                &mut tree,
+                &mut store,
+                source(""),
+                "Main",
+                MountOptions::default(),
+            )
+            .unwrap();
+        CANDIDATE_SCANS.set(0);
+        base.reload(&mut tree, &mut store, &mut mount, source("frame()"))
+            .unwrap();
+        assert_eq!(CANDIDATE_SCANS.get(), 0);
+        base.reload(
+            &mut tree,
+            &mut store,
+            &mut mount,
+            source("toggle &switch { row @wire(headless::Toggle::Trigger) }"),
+        )
+        .unwrap();
+        assert!(CANDIDATE_SCANS.get() > 0);
+        assert!(base.control(mount.named_node("switch").unwrap()).is_some());
+    }
 
     #[test]
     fn rejected_add_then_delete_retires_observed_controllers_and_parts() {

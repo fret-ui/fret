@@ -1305,6 +1305,7 @@ struct Editor {
     smoke: Option<SmokeRun>,
     smoke_timer: Option<SmokeTimer>,
     popup_in_owner: bool,
+    picker_target: Option<fret_wgpu::PassTargetKey>,
     frame_started: Option<Instant>,
     frames: u64,
 }
@@ -1395,6 +1396,7 @@ impl Editor {
             smoke: None,
             smoke_timer: None,
             popup_in_owner: false,
+            picker_target: None,
             frame_started: None,
             frames: 0,
         });
@@ -1928,19 +1930,15 @@ impl HostApp for Editor {
     fn prepare_gpu_target(
         &mut self,
         id: SurfaceId,
-        gpu: &mut SharedGpuContext,
+        _gpu: &mut SharedGpuContext,
         target: fret_wgpu::PassTargetKey,
     ) {
-        if matches!(
+        // The immediately following before_frame has the live inspector layer stack.
+        self.picker_target = matches!(
             self.workspace.panels.route(id),
             Some(Route::Scene | Route::Instance)
-        ) {
-            fret_wgpu::studio_materials::register_studio_materials_for_frame(
-                &gpu.device,
-                &mut gpu.renderer,
-                target,
-            );
-        }
+        )
+        .then_some(target);
     }
 
     fn before_frame(
@@ -1952,6 +1950,19 @@ impl HostApp for Editor {
         input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
     ) -> fret_host::FrameRequests {
+        if let Some(target) = self.picker_target.take()
+            && ui
+                .tree
+                .layers()
+                .paint_order()
+                .any(|layer| ui.tree.key(layer.root) == Some("color-picker-panel"))
+        {
+            fret_wgpu::studio_materials::register_studio_materials_for_frame(
+                &gpu.device,
+                &mut gpu.renderer,
+                target,
+            );
+        }
         match self.workspace.panels.route(id) {
             Some(Route::Scene) => {
                 self.frame_started = Some(Instant::now());

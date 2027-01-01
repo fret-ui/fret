@@ -209,6 +209,37 @@ impl Pool<LayoutCache> {
         None
     }
 
+    #[cfg(test)]
+    pub(super) fn final_baseline(&self, mut head: u32) -> Option<u32> {
+        while let Some(entry) = self.get(head) {
+            if entry.is_final() {
+                return entry.output.baselines.first.map(f32::to_bits);
+            }
+            head = entry.next;
+        }
+        None
+    }
+
+    // A row plan belongs to the sole published container final. Size probes
+    // never authorize placement, and a new final still replaces this one in store.
+    pub(super) fn row_final(
+        &self,
+        mut head: u32,
+        mut input: LayoutInput,
+        supply: SupplyKey,
+    ) -> bool {
+        while let Some(entry) = self.get(head) {
+            if entry.is_final() {
+                input.known_dimensions.width = entry.input.known_dimensions.width;
+                input.parent_size.width = entry.input.parent_size.width;
+                input.available_space.width = entry.input.available_space.width;
+                return entry.input == input && entry.supply == supply;
+            }
+            head = entry.next;
+        }
+        false
+    }
+
     // Finals stay in list order when size probes rotate. On a miss the first
     // final is replaced unless it was most recently used, in which case we
     // append or replace the second. Reuse the same clock for measured ink.

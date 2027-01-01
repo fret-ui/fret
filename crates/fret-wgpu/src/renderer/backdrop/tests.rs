@@ -161,6 +161,189 @@ fn push_layer(list: &mut DrawList, bounds: Rect) {
 }
 
 #[test]
+fn clipped_nested_blur_does_not_capture_the_visible_parent_scene() {
+    let Some((mut renderer, queue)) = headless_renderer() else {
+        return;
+    };
+    let mut state = renderer.create_pass_state();
+    let mut list = DrawList::new();
+    let bounds = Rect::new(0., 0., 64.5, 64.);
+    let edge = Rect::new(64., 0., 1., 64.);
+    push_layer(&mut list, bounds);
+    list.push_quad(
+        bounds,
+        Color::WHITE,
+        Default::default(),
+        1.,
+        Default::default(),
+    );
+    // Clip the blur's sampling halo as well as the visible bounds.
+    list.push(DrawCmd::PushClip(fret_render::ClipShape::Box(
+        fret_render::ClipBox::new(edge, Corners::default()),
+    )));
+    push_layer(&mut list, edge);
+    list.push(blur(edge, 4.));
+    list.push(DrawCmd::PopLayer);
+    list.push(DrawCmd::PopClip);
+    list.push(DrawCmd::PopLayer);
+    let left = Rect::new(0., 0., 32., 64.);
+    list.push(DrawCmd::PushLayer {
+        bounds: left,
+        blend_mode: BlendMode::Difference,
+        opacity: 1.,
+        effect: None,
+    });
+    list.push_quad(
+        left,
+        Color::WHITE,
+        Default::default(),
+        1.,
+        Default::default(),
+    );
+    list.push(DrawCmd::PopLayer);
+    renderer
+        .prepare_with(
+            &mut state,
+            &queue,
+            &list,
+            PassTargetKey::new(FORMAT),
+            UiSurface::ScreenOverlay {
+                width: 64.5,
+                height: 64.,
+                scale_factor: 1.,
+            },
+            crate::PrepareConfig::new().with_attachment_extent([64; 2]),
+        )
+        .unwrap();
+    assert_eq!(state.backdrop_count(), 0);
+    let layers = &state.geometry.layers.draws;
+    assert!(layers[1].pixels.is_none());
+    assert!(!layers[0].requires_capture && !layers[0].composites_scene());
+    let mut encoder = renderer.device.create_command_encoder(&Default::default());
+    renderer
+        .prepare_layers(
+            &mut state,
+            &mut encoder,
+            [64; 2],
+            BackdropSource::Clear(GRAY),
+        )
+        .unwrap();
+    let buffer = record_samples(
+        &renderer,
+        &state,
+        &mut encoder,
+        [64; 2],
+        GRAY,
+        &[[8, 8], [48, 8]],
+    );
+    let pixels = read_samples(&renderer.device, queue.submit([encoder.finish()]), &buffer);
+    assert_eq!(pixels, [[0, 0, 0, 255], [255; 4]]);
+}
+
+#[test]
+fn prepare_creates_only_the_filter_stages_used_by_the_visible_plan() {
+    use fret_render::DropShadow;
+    let Some((mut renderer, queue)) = headless_renderer() else {
+        return;
+    };
+    let mut state = renderer.create_pass_state();
+    let count = || {
+        renderer
+            .device
+            .get_internal_counters()
+            .hal
+            .render_pipelines
+            .read()
+    };
+    let before = count();
+    renderer.ensure_filter_layouts(None);
+    assert_eq!(
+        renderer
+            .device
+            .get_internal_counters()
+            .hal
+            .render_pipelines
+            .read(),
+        before
+    );
+    let bounds = Rect::new(8., 8., 40., 40.);
+    let stages = |renderer: &WgpuUiRenderer| {
+        renderer
+            .backdrop_pipelines
+            .as_ref()
+            .unwrap()
+            .initialized_stages()
+    };
+    assert_eq!(stages(&renderer), [false; 6]);
+    let mut list = DrawList::new();
+    list.push(blur(bounds, 4.));
+    prepare(&mut renderer, &mut state, &queue, &list, [64; 2]);
+    assert_eq!(stages(&renderer), [false, false, true, false, false, false]);
+    list.push(blur(bounds, 24.));
+    prepare(&mut renderer, &mut state, &queue, &list, [64; 2]);
+    assert_eq!(stages(&renderer), [false, true, true, false, false, false]);
+    let mut list = DrawList::new();
+    let effect = list.push_layer_effect(LayerEffect::default().with_drop_shadow(DropShadow::new(
+        [1., 2.],
+        0.,
+        Color::BLACK,
+    )));
+    list.push(DrawCmd::PushLayer {
+        opacity: 1.,
+        blend_mode: BlendMode::SrcOver,
+        bounds,
+        effect: Some(effect),
+    });
+    list.push_quad(
+        bounds,
+        Color::WHITE,
+        Default::default(),
+        1.,
+        Default::default(),
+    );
+    list.push(DrawCmd::PopLayer);
+    prepare(&mut renderer, &mut state, &queue, &list, [64; 2]);
+    assert_eq!(stages(&renderer), [false, true, true, false, true, false]);
+    let mut list = DrawList::new();
+    let effect = list.push_layer_effect(LayerEffect::default().with_blur(3.));
+    list.push(DrawCmd::PushLayer {
+        opacity: 1.,
+        blend_mode: BlendMode::SrcOver,
+        bounds,
+        effect: Some(effect),
+    });
+    list.push(blur(bounds, 4.));
+    list.push(DrawCmd::PopLayer);
+    prepare(&mut renderer, &mut state, &queue, &list, [64; 2]);
+    assert_eq!(stages(&renderer), [true; 6]);
+    let before = renderer
+        .device
+        .get_internal_counters()
+        .hal
+        .render_pipelines
+        .read();
+    let mut encoder = renderer.device.create_command_encoder(&Default::default());
+    renderer
+        .prepare_layers(
+            &mut state,
+            &mut encoder,
+            [64; 2],
+            BackdropSource::Clear(GRAY),
+        )
+        .unwrap();
+    let _ = record_samples(&renderer, &state, &mut encoder, [64; 2], GRAY, &[[8, 8]]);
+    assert_eq!(
+        renderer
+            .device
+            .get_internal_counters()
+            .hal
+            .render_pipelines
+            .read(),
+        before
+    );
+}
+
+#[test]
 fn only_root_scene_readers_allocate_a_full_attachment() {
     const SIZE: [u32; 2] = [64, 48];
     let Some((mut renderer, queue)) = headless_renderer() else {
@@ -475,7 +658,16 @@ fn compact_kawase_taps_zero_extend_the_used_extent_inside_a_larger_attachment() 
         return;
     };
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    renderer.ensure_layer_filters(Some(PassTargetKey::new(format)), None);
+    renderer.ensure_filter_stages(
+        Some(PassTargetKey::new(format)),
+        FilterStages {
+            reduce: true,
+            resolve: true,
+            gaussian: true,
+            ..Default::default()
+        },
+        None,
+    );
     let pipelines = renderer
         .backdrop_pipelines
         .as_ref()
@@ -518,7 +710,7 @@ fn compact_kawase_taps_zero_extend_the_used_extent_inside_a_larger_attachment() 
     queue.write_buffer(&binding.uniform, 0, bytemuck::bytes_of(&params));
     record_filter_pass(
         &mut encoder,
-        &pipelines.reduce,
+        pipelines.reduce.get().unwrap(),
         &destination,
         &binding.group,
         [9; 2],
@@ -526,7 +718,7 @@ fn compact_kawase_taps_zero_extend_the_used_extent_inside_a_larger_attachment() 
     let down = copy_samples(&renderer, &mut encoder, &output, &[[0, 0], [4, 4], [8, 8]]);
     record_filter_pass(
         &mut encoder,
-        &pipelines.layer_resolve,
+        pipelines.layer_resolve.get().unwrap(),
         &destination,
         &binding.group,
         [34; 2],

@@ -1968,7 +1968,14 @@ export component Main() {
     let parent = mount.named_node("list").unwrap();
     let _ = mount.take_delta(&mut store);
     for round in 0..6 {
-        for items in [&[4, 3, 2, 1][..], &[4, 3], &[1, 2, 3, 4]] {
+        for items in [
+            &[4, 3, 2, 1][..],
+            &[4, 3],
+            &[1, 2, 3, 4],
+            &[],
+            &[1, 2, 3, 4],
+        ] {
+            let before = tree.children(parent).len();
             assert!(store.set(rows, list(items)));
             let prepared = mount
                 .prepare_structure(
@@ -1980,7 +1987,12 @@ export component Main() {
                 )
                 .unwrap()
                 .unwrap();
-            assert!(matches!(prepared.payload, ReloadPayload::KeyedLoops(_)));
+            let ReloadPayload::KeyedLoops(keyed) = &prepared.payload else {
+                panic!("expected keyed update")
+            };
+            if round > 0 {
+                assert!(keyed.reuses_shape(&mount), "{items:?}");
+            }
             let measured = allocation_counter::measure(|| {
                 mount
                     .publish_reconciliation(*prepared, &mut tree, &mut store)
@@ -1988,8 +2000,9 @@ export component Main() {
             });
             assert_eq!(tree.children(parent).len(), items.len());
             let delta = mount.take_delta(&mut store);
-            if round >= 2 && items[0] == 4 {
-                assert_eq!(delta.removed.len(), 4 - items.len());
+            if round >= 2 && items.len() <= before {
+                assert_eq!(delta.removed.len(), before - items.len());
+                assert_eq!(measured.count_total, 0, "{items:?} {measured:?}");
                 assert_eq!(measured.bytes_total, 0, "{items:?} {measured:?}");
             }
         }
