@@ -304,8 +304,39 @@ fn presenter_layer(
     assert_eq!(&*layer.contentsGravity(), unsafe { kCAGravityTopLeft });
     assert_eq!(layer.contentsScale(), 2.0);
     assert_eq!(layer.frame(), root.bounds());
+    // SAFETY: Only the presenter sets this layer's contents, always to an
+    // IOSurface or nil. Compare object identity without interpreting pixels.
+    let contents = || unsafe { layer.contents() };
+    let paint = |pixels: &mut [u8], _: fret_platform_macos::IosurfaceFrameMeta| {
+        pixels.fill(255);
+        true
+    };
+    presenter.resize(80, 48, 2.0);
+    assert!(presenter.present(paint).unwrap());
+    assert_eq!(presenter.next_idle_purge_deadline(), None);
+    assert!(presenter.present(paint).unwrap());
+    assert!(presenter.next_idle_purge_deadline().is_some());
+    let old = contents().unwrap();
+
     view.setFrameSize(NSSize::new(50., 32.));
+    presenter.resize(50, 32, 1.0);
+    assert_eq!(presenter.next_idle_purge_deadline(), None);
+    assert!(std::ptr::eq(&*contents().unwrap(), &*old));
+    assert!(!presenter.present(|_, _| false).unwrap());
+    assert!(std::ptr::eq(&*contents().unwrap(), &*old));
+
+    // AppKit may move the parent bounds without a pixel resize notification.
+    let mut bounds = root.bounds();
+    bounds.origin = NSPoint::new(3., 5.);
+    root.setBounds(bounds);
+    assert_ne!(layer.frame(), root.bounds());
+    assert!(presenter.present(paint).unwrap());
+    assert!(!std::ptr::eq(&*contents().unwrap(), &*old));
+    assert_eq!(layer.frame(), root.bounds());
+    assert_eq!(layer.contentsScale(), 1.0);
+
     presenter.resize(50, 0, 1.0);
+    assert!(contents().is_none());
     assert!(!presenter.present(|_, _| panic!("zero height")).unwrap());
     assert_eq!(layer.contentsScale(), 1.0);
     assert_eq!(layer.frame(), root.bounds());

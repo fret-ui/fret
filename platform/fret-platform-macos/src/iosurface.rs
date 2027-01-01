@@ -20,6 +20,18 @@ const WAIT_LIMIT: Duration = Duration::from_millis(4);
 const IDLE_DELAY: Duration = Duration::from_millis(100);
 const SPARE_DELAY: Duration = Duration::from_secs(2);
 
+// A zero delay yields the CPU. Once the budget expires, drop this frame.
+fn acquire_delay(attempt: usize, elapsed: Duration) -> Option<Duration> {
+    let remaining = WAIT_LIMIT.saturating_sub(elapsed);
+    if remaining.is_zero() {
+        None
+    } else if attempt < 8 {
+        Some(Duration::ZERO)
+    } else {
+        Some(remaining.min(Duration::from_micros(250)))
+    }
+}
+
 /// Physical layout and damage history of a locked BGRA8 sRGB frame.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -46,6 +58,7 @@ pub struct IosurfacePresenter {
     layer: Retained<CALayer>,
     width: u32,
     height: u32,
+    backing_scale: f64,
     ring: Ring,
 }
 
@@ -54,6 +67,7 @@ impl fmt::Debug for IosurfacePresenter {
         f.debug_struct("IosurfacePresenter")
             .field("width", &self.width)
             .field("height", &self.height)
+            .field("backing_scale", &self.backing_scale)
             .field("surfaces", &self.ring.surfaces.len())
             .field("serial", &self.ring.serial)
             .field("shown", &self.ring.shown)
@@ -102,7 +116,9 @@ impl Drop for PresentGuard {
 
 impl IosurfacePresenter {
     /// Attach to a live AppKit window's content view or one of its descendants.
-    /// Dimensions are physical pixels and `scale_factor` is pixels per point.
+    /// Dimensions are physical pixels. Pass the window's native backing scale
+    /// in pixels per point (`window.scale_factor()` or `root.contentsScale()`).
+    /// UI zoom belongs in the painted pixels and must be excluded from this scale.
     /// Invalid scales fall back to one. Either dimension may be zero to suspend painting.
     ///
     /// Returns an error off the main thread, for a non-AppKit or unattached
@@ -111,7 +127,7 @@ impl IosurfacePresenter {
         handle: RawWindowHandle,
         width: u32,
         height: u32,
-        scale_factor: f64,
+        backing_scale: f64,
     ) -> Result<Self, String> {
         let main = MainThreadMarker::new().ok_or("presentation requires the AppKit main thread")?;
         let RawWindowHandle::AppKit(handle) = handle else {
@@ -128,7 +144,7 @@ impl IosurfacePresenter {
             // SAFETY: QuartzCore exports this immutable gravity constant.
             layer.setContentsGravity(unsafe { kCAGravityTopLeft });
             layer.setOpaque(true);
-            size_layer(&layer, &root, scale_factor);
+            size_layer(&layer, &root, backing_scale);
             root.addSublayer(&layer);
         });
         Ok(Self {
@@ -136,20 +152,24 @@ impl IosurfacePresenter {
             layer,
             width,
             height,
+            backing_scale,
             ring: Ring::default(),
         })
     }
 
-    /// Match the parent bounds and update the number of pixels per point.
-    /// A change in physical size releases the ring and forces a full repaint.
+    /// Match the parent bounds using the window's native backing scale in pixels
+    /// per point (`window.scale_factor()` or `root.contentsScale()`), excluding UI zoom.
+    /// A physical resize forces a full repaint. The last frame stays visible
+    /// until the next successful presentation unless either dimension is zero.
     /// A scale-only change preserves the pixels. Invalid scales fall back to one.
-    pub fn resize(&mut self, width: u32, height: u32, scale_factor: f64) {
+    pub fn resize(&mut self, width: u32, height: u32, backing_scale: f64) {
         let changed = (width, height) != (self.width, self.height);
+        self.backing_scale = backing_scale;
         transaction(|| {
             if let Some(root) = self.layer.superlayer() {
-                size_layer(&self.layer, &root, scale_factor);
+                size_layer(&self.layer, &root, self.backing_scale);
             }
-            if changed {
+            if width == 0 || height == 0 {
                 // SAFETY: nil clears the layer's retained contents.
                 unsafe { self.layer.setContents(None) };
             }
@@ -157,6 +177,7 @@ impl IosurfacePresenter {
         if changed {
             self.width = width;
             self.height = height;
+            // The layer retains its displayed IOSurface independently of the ring.
             self.ring = Ring::default();
         }
     }
@@ -190,12 +211,22 @@ impl IosurfacePresenter {
             return Ok(false);
         }
         transaction(|| {
+            // The parent can move or resize without a change in pixel dimensions.
+            if let Some(root) = self.layer.superlayer() {
+                size_layer(&self.layer, &root, self.backing_scale);
+            }
             // SAFETY: CALayer accepts and retains a bridged IOSurface. The
             // write lock and the exclusive pixel borrow ended inside paint.
             unsafe { self.layer.setContents(Some((*surface.raw).as_ref())) };
         });
         self.ring.committed(index, Instant::now());
         Ok(true)
+    }
+
+    /// Next time to call [`Self::mark_idle_purgeable`], or `None` when no
+    /// undisplayed buffer needs reclamation. Busy buffers retry after 100 ms.
+    pub fn next_idle_purge_deadline(&self) -> Option<Instant> {
+        self.ring.next_idle_purge_deadline()
     }
 
     /// After 100 ms idle, allow reclamation of cold buffers. After two seconds
@@ -205,12 +236,10 @@ impl IosurfacePresenter {
         self.ring.mark_idle(now)
     }
 
-    /// Allow the OS to reclaim every buffer, including the visible one, while
-    /// the window is hidden. Present again on reveal to restore its contents.
+    /// Invalidate all buffers while hidden and allow reclamation of any buffer
+    /// no longer in use, including the visible one. Present again on reveal.
     pub fn mark_occluded_purgeable(&mut self) {
-        for surface in &mut self.ring.surfaces {
-            surface.mark_volatile();
-        }
+        self.ring.mark_occluded();
     }
 }
 
@@ -232,6 +261,7 @@ struct Ring {
     next: usize,
     serial: usize,
     last_present: Option<Instant>,
+    last_idle_check: Option<Instant>,
 }
 
 impl Ring {
@@ -243,6 +273,7 @@ impl Ring {
 
     fn acquire(&mut self, width: u32, height: u32) -> Result<Option<usize>, String> {
         let start = Instant::now();
+        let mut attempt = 0;
         loop {
             // A just-committed layer can still be pending submission even if
             // WindowServer hasn't incremented the surface use count yet.
@@ -259,10 +290,12 @@ impl Ring {
                 self.surfaces.push(Surface::new(width, height)?);
                 return Ok(Some(len));
             }
-            if start.elapsed() >= WAIT_LIMIT {
-                return Ok(None);
+            match acquire_delay(attempt, start.elapsed()) {
+                None => return Ok(None),
+                Some(Duration::ZERO) => std::thread::yield_now(),
+                Some(delay) => std::thread::sleep(delay),
             }
-            std::thread::yield_now();
+            attempt += 1;
         }
     }
 
@@ -276,6 +309,33 @@ impl Ring {
         self.spare = self.shown.replace(index);
         self.next = (index + 1) % MAX_SURFACES;
         self.last_present = Some(now);
+        self.last_idle_check = None;
+    }
+
+    fn next_idle_purge_deadline(&self) -> Option<Instant> {
+        let last = self.last_present?;
+        if self.surfaces.len() <= 1 {
+            return None;
+        }
+        self.surfaces
+            .iter()
+            .enumerate()
+            .filter(|(i, surface)| Some(*i) != self.shown && !surface.volatile)
+            .map(|(i, _)| {
+                let due = last
+                    + if Some(i) == self.spare {
+                        SPARE_DELAY
+                    } else {
+                        IDLE_DELAY
+                    };
+                // Only defer buffers already due at the last attempt. A busy
+                // cold buffer must not delay the spare's first opportunity.
+                match self.last_idle_check {
+                    Some(check) if check >= due => check + IDLE_DELAY,
+                    _ => due,
+                }
+            })
+            .min()
     }
 
     fn mark_idle(&mut self, now: Instant) -> bool {
@@ -286,6 +346,7 @@ impl Ring {
         if idle < IDLE_DELAY {
             return false;
         }
+        self.last_idle_check = Some(now);
         let mut changed = false;
         for (i, surface) in self.surfaces.iter_mut().enumerate() {
             if Some(i) != self.shown && (Some(i) != self.spare || idle >= SPARE_DELAY) {
@@ -294,11 +355,19 @@ impl Ring {
         }
         changed
     }
+
+    fn mark_occluded(&mut self) {
+        self.invalidate();
+        for surface in &mut self.surfaces {
+            surface.mark_volatile();
+        }
+    }
 }
 
 struct Surface {
     raw: CFRetained<IOSurfaceRef>,
     drawn: usize,
+    volatile: bool,
 }
 
 impl Surface {
@@ -330,7 +399,11 @@ impl Surface {
         }
         // SAFETY: IOSurface accepts a named color space as a CFString attachment.
         unsafe { raw.set_value(kIOSurfaceColorSpace, kCGColorSpaceSRGB) };
-        Ok(Self { raw, drawn: 0 })
+        Ok(Self {
+            raw,
+            drawn: 0,
+            volatile: false,
+        })
     }
 
     fn set_purgeable(&mut self, state: Purge) -> Result<Purge, String> {
@@ -340,6 +413,7 @@ impl Surface {
         if status != 0 {
             return Err(format!("IOSurfaceSetPurgeable failed: {status}"));
         }
+        self.volatile = state == Purge::PurgeableVolatile || state == Purge::PurgeableEmpty;
         let old = Purge(old);
         if old == Purge::PurgeableEmpty {
             self.drawn = 0;
@@ -348,6 +422,9 @@ impl Surface {
     }
 
     fn mark_volatile(&mut self) -> bool {
+        if self.volatile || self.raw.is_in_use() {
+            return false;
+        }
         self.set_purgeable(Purge::PurgeableVolatile) == Ok(Purge::PurgeableNonVolatile)
     }
 
@@ -356,7 +433,9 @@ impl Surface {
         serial: usize,
         paint: impl FnOnce(&mut [u8], IosurfaceFrameMeta) -> bool,
     ) -> Result<bool, String> {
-        self.set_purgeable(Purge::PurgeableNonVolatile)?;
+        if self.volatile {
+            self.set_purgeable(Purge::PurgeableNonVolatile)?;
+        }
         let raw = &*self.raw;
         // SAFETY: A null seed is supported. The guard pairs every successful
         // lock with an unlock using the same options, including during unwind.
@@ -523,8 +602,10 @@ mod tests {
         let mut surface = Surface::new(8, 8).unwrap();
         surface.drawn = 5;
         assert!(surface.mark_volatile());
+        assert!(surface.volatile);
         assert!(!surface.mark_volatile());
         let previous = surface.set_purgeable(Purge::PurgeableNonVolatile).unwrap();
+        assert!(!surface.volatile);
         assert!(matches!(
             previous,
             Purge::PurgeableVolatile | Purge::PurgeableEmpty
@@ -540,32 +621,120 @@ mod tests {
     }
 
     #[test]
-    fn ring_prefers_spare_caps_in_flight_surfaces_and_purges_in_stages() {
+    fn cached_volatile_surface_skips_the_kernel_transition() {
+        let mut surface = Surface::new(8, 8).unwrap();
+        // Leave the native state nonvolatile as a probe for redundant calls.
+        surface.volatile = true;
+        assert!(!surface.mark_volatile());
+        assert_eq!(
+            surface.set_purgeable(Purge::PurgeableNonVolatile).unwrap(),
+            Purge::PurgeableNonVolatile
+        );
+    }
+
+    #[test]
+    fn acquire_yields_eight_times_then_sleeps_within_the_remaining_budget() {
+        for attempt in 0..8 {
+            assert_eq!(acquire_delay(attempt, Duration::ZERO), Some(Duration::ZERO));
+        }
+        assert_eq!(
+            acquire_delay(8, Duration::ZERO),
+            Some(Duration::from_micros(250))
+        );
+        let tail = Duration::from_micros(50);
+        assert_eq!(acquire_delay(9, WAIT_LIMIT - tail), Some(tail));
+        assert_eq!(acquire_delay(10, WAIT_LIMIT), None);
+        assert_eq!(acquire_delay(0, WAIT_LIMIT + tail), None);
+    }
+
+    #[test]
+    fn ring_prefers_spare_and_stops_waiting_when_all_surfaces_are_busy() {
         let mut ring = Ring::default();
         let now = Instant::now();
-        assert!(!ring.mark_idle(now));
         for i in 0..MAX_SURFACES {
             assert_eq!(ring.acquire(8, 8).unwrap(), Some(i));
             ring.committed(i, now);
             ring.surfaces[i].raw.increment_use_count();
         }
+        let start = Instant::now();
         assert_eq!(ring.acquire(8, 8).unwrap(), None);
+        assert!(start.elapsed() >= WAIT_LIMIT);
         assert_eq!(ring.surfaces.len(), MAX_SURFACES);
         for surface in &ring.surfaces {
             surface.raw.decrement_use_count();
         }
         assert_eq!(ring.acquire(8, 8).unwrap(), Some(1));
+    }
+
+    fn full_ring(now: Instant) -> Ring {
+        let mut ring = Ring::default();
+        for i in 0..MAX_SURFACES {
+            ring.surfaces.push(Surface::new(8, 8).unwrap());
+            ring.committed(i, now);
+        }
+        ring
+    }
+
+    #[test]
+    fn idle_deadlines_follow_cold_then_spare_and_reset_on_commit() {
+        let now = Instant::now();
+        let mut ring = Ring::default();
+        assert_eq!(ring.next_idle_purge_deadline(), None);
+        assert!(!ring.mark_idle(now));
+        ring.surfaces.push(Surface::new(8, 8).unwrap());
+        ring.committed(0, now);
+        assert_eq!(ring.next_idle_purge_deadline(), None);
+
+        let mut ring = full_ring(now);
+        assert_eq!(ring.next_idle_purge_deadline(), Some(now + IDLE_DELAY));
         assert!(!ring.mark_idle(now + Duration::from_millis(99)));
         assert!(ring.mark_idle(now + IDLE_DELAY));
+        assert_eq!(ring.next_idle_purge_deadline(), Some(now + SPARE_DELAY));
         assert!(!ring.mark_idle(now + Duration::from_millis(1999)));
         assert!(ring.mark_idle(now + SPARE_DELAY));
         assert!(!ring.mark_idle(now + SPARE_DELAY));
-        assert!(ring.surfaces[2].mark_volatile()); // Visible until explicitly occluded.
-        ring.invalidate();
-        assert!(
-            ring.surfaces
-                .iter()
-                .all(|s| buffer_age(ring.serial, s.drawn) == 0)
-        );
+        assert_eq!(ring.next_idle_purge_deadline(), None);
+        assert!(!ring.surfaces[2].volatile);
+
+        let resumed = now + Duration::from_secs(3);
+        ring.surfaces[1].paint(ring.serial, |_, _| true).unwrap();
+        assert!(!ring.surfaces[1].volatile);
+        ring.committed(1, resumed);
+        assert_eq!(ring.next_idle_purge_deadline(), Some(resumed + SPARE_DELAY));
+    }
+
+    #[test]
+    fn busy_cold_buffer_retries_without_postponing_the_spare() {
+        let now = Instant::now();
+        let mut ring = full_ring(now);
+        ring.surfaces[0].raw.increment_use_count();
+        assert!(!ring.mark_idle(now + IDLE_DELAY));
+        assert!(!ring.surfaces[0].volatile);
+        assert_eq!(ring.next_idle_purge_deadline(), Some(now + 2 * IDLE_DELAY));
+        assert!(!ring.mark_idle(now + Duration::from_millis(1950)));
+        assert_eq!(ring.next_idle_purge_deadline(), Some(now + SPARE_DELAY));
+        assert!(ring.mark_idle(now + SPARE_DELAY));
+        let retry = now + SPARE_DELAY + IDLE_DELAY;
+        assert_eq!(ring.next_idle_purge_deadline(), Some(retry));
+        ring.surfaces[0].raw.decrement_use_count();
+        assert!(ring.mark_idle(retry));
+        assert_eq!(ring.next_idle_purge_deadline(), None);
+    }
+
+    #[test]
+    fn occlusion_invalidates_even_busy_buffers_and_purges_them_when_free() {
+        let mut ring = full_ring(Instant::now());
+        ring.surfaces[1].raw.increment_use_count();
+        ring.surfaces[2].raw.increment_use_count();
+        ring.mark_occluded();
+        assert!(ring.surfaces.iter().all(|s| s.drawn == 0));
+        assert!(ring.surfaces[0].volatile);
+        assert!(!ring.surfaces[1].volatile);
+        assert!(!ring.surfaces[2].volatile);
+        ring.surfaces[1].raw.decrement_use_count();
+        ring.surfaces[2].raw.decrement_use_count();
+        ring.mark_occluded();
+        assert!(ring.surfaces.iter().all(|s| s.volatile));
+        assert_eq!(ring.next_idle_purge_deadline(), None);
     }
 }
