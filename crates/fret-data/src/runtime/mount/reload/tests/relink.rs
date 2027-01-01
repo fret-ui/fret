@@ -361,7 +361,8 @@ export component Main() {
         panic!("clean branch with show_btn=false must stay isolated");
     };
     assert!(candidate.isolated_candidate());
-    assert!(candidate.bundle.nodes.len() > 500);
+    assert_eq!(candidate.bundle.nodes.len(), 3);
+    assert_eq!(candidate.expanded_counts().0, 502);
 }
 
 #[test]
