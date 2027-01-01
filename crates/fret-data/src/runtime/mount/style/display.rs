@@ -215,7 +215,7 @@ impl Retained {
 #[derive(Debug)]
 pub(in crate::runtime::mount) struct InitialPlan {
     props: Box<[Property]>,
-    resting: OnceLock<Option<Resting>>,
+    resting: OnceLock<Option<Box<Resting>>>,
     pub(super) skin: Option<(u32, u32)>,
     pub(super) declarations: Vec<Declaration>,
     pub(super) inline_start: usize,
@@ -223,6 +223,8 @@ pub(in crate::runtime::mount) struct InitialPlan {
     pub(super) decorative: bool,
     winners: Vec<usize>,
 }
+
+const _: () = assert!(size_of::<InitialPlan>() <= 112);
 
 #[derive(Debug)]
 pub(super) struct Declaration {
@@ -292,7 +294,7 @@ impl Declaration {
 
 impl InitialPlan {
     pub(super) fn resting(&self) -> Option<&Resting> {
-        self.resting.get()?.as_ref()
+        self.resting.get()?.as_deref()
     }
 
     pub(in crate::runtime::mount) fn spawn_values<'a>(
@@ -320,7 +322,7 @@ impl InitialPlan {
         let node = &mount.bundle.nodes[index];
         if node.plain_display() && mount.host.mods.is_empty() {
             self.resting
-                .get_or_init(|| self.resolve(mount, node, tree, store));
+                .get_or_init(|| self.resolve(mount, node, tree, store).map(Box::new));
         }
     }
 
@@ -388,7 +390,7 @@ impl InitialPlan {
             return None;
         }
         let capture = mount.host.inputs.capture_properties;
-        let mut reads = PropertyReads::new();
+        let mut reads = ReadScratch::default();
         let mut projection = Projection::new(
             node,
             mount,
@@ -476,6 +478,18 @@ impl InitialPlan {
         self.winners
             .iter()
             .map(|&i| self.declarations[i].key.as_str())
+    }
+
+    // Presentation edits retain binding sites, but can relocate ink handles
+    // and change constant proofs. Rebuild both from the newly published image.
+    pub(super) fn relink(&self, mount: &MountedBundle, tag: &str) -> Option<Arc<Self>> {
+        let mut props = self.props.to_vec();
+        for prop in &mut props {
+            let binding = prop.binding;
+            let owner = mount.bundle.rom.owners.get(&binding.owner_id)?;
+            prop.binding = *owner.bindings.get(binding.binding_index as usize)?;
+        }
+        Self::link(mount, tag, &mut props)
     }
 
     pub(in crate::runtime::mount) fn link(

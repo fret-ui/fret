@@ -513,7 +513,7 @@ impl MountedBundle {
                 .map_or(self.bundle.root, |index| self.bundle.nodes[index].node);
             let node = &mut self.bundle.nodes[index];
             let staged = node.node;
-            node.node = node.defaults.admit_node(
+            let admitted = node.defaults.admit_node(
                 tree,
                 None,
                 &node.defaults.kind,
@@ -521,6 +521,7 @@ impl MountedBundle {
                 Some(parent),
                 staging.key(staged),
             )?;
+            admitted.install(node);
             self.attach_node(tree, store, index, super::AttachMode::Fresh);
             let node = &mut self.bundle.nodes[index];
             if node.theme_scope.is_some() {

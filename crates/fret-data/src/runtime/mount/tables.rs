@@ -30,6 +30,7 @@ macro_rules! node_tables {
             pub(super) portal_bindings: FxHashMap<NodeId, portal_binding::PortalBinding>,
             pub(super) pseudo_previews: FxHashMap<NodeId, (OccupantId, PseudoState)>,
             pub(super) inspected_node: Option<OccupantId>,
+            pub(super) read_scratch: inspection::ReadScratch,
         }
 
         impl MountNodeTables {

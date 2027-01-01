@@ -42,7 +42,9 @@ impl Features {
     pub(super) const TEXT_LEAF: u16 = 2048;
     pub(super) const DIRECTION: u16 = 4096;
     pub(super) const CONTROL: u16 = 8192;
-    const PUBLISHED: u16 = Self::SPLIT | Self::TYPOGRAPHY | Self::TEXT_LEAF;
+    pub(super) const SEEDED_FOREGROUND: u16 = 16384;
+    const PUBLISHED: u16 =
+        Self::SPLIT | Self::TYPOGRAPHY | Self::TEXT_LEAF | Self::SEEDED_FOREGROUND;
 
     pub(super) fn published(self) -> u16 {
         self.0 & Self::PUBLISHED
@@ -50,6 +52,12 @@ impl Features {
 
     pub(super) fn set_published(&mut self, mask: u16) {
         self.0 = (self.0 & !Self::PUBLISHED) | (mask & Self::PUBLISHED);
+    }
+
+    pub(super) fn relink(&mut self, props: &[Property]) {
+        let published = self.published();
+        *self = Self::read(props);
+        self.set_published(published);
     }
 
     pub(super) fn read(props: &[Property]) -> Self {

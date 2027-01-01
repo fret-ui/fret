@@ -512,7 +512,7 @@ impl MountedBundle {
                         prop.instance = frame;
                     }
                     let identity = identities.next().ok_or(rom::INVALID)?;
-                    let id = seed.defaults.admit_node(
+                    let admitted = seed.defaults.admit_node(
                         tree,
                         None,
                         &seed.defaults.kind,
@@ -520,8 +520,9 @@ impl MountedBundle {
                         Some(parent_id),
                         None,
                     )?;
+                    let id = admitted.id;
                     tree.set_item_group(id, seed.item_group);
-                    let node = seed.instantiate(id, identity, frame, parent_index);
+                    let node = seed.instantiate(admitted, identity, frame, parent_index);
                     let slot = self.bundle.nodes.insert(&mut live.vacant_nodes, node);
                     let expected = node_slots[row.nodes.len()];
                     if offset.is_none() {

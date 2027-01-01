@@ -979,7 +979,7 @@ impl MountedBundle {
             let parent = node
                 .parent
                 .map_or(self.bundle.root, |i| self.bundle.nodes[i].node);
-            node.node = node.defaults.admit_node(
+            let admitted = node.defaults.admit_node(
                 tree,
                 None,
                 &node.defaults.kind,
@@ -987,6 +987,7 @@ impl MountedBundle {
                 Some(parent),
                 staging.key(staged),
             )?;
+            admitted.install(&mut node);
             if staging.is_item_group(staged) {
                 tree.set_item_group(node.node, true);
             }

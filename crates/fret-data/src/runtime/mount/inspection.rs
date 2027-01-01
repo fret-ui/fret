@@ -263,23 +263,53 @@ pub(super) enum PublishedReads {
     Many(Box<PropertyReads>),
 }
 
+// Keep the traversal stack and retired sample buffers across flushes. The
+// stack can spill independently when guards nest more than four levels deep.
+#[derive(Default)]
+pub(super) struct ReadScratch {
+    pub(super) guards: PropertyReads,
+    pub(super) pool: ReadPool,
+}
+
+#[derive(Default)]
+pub(super) struct ReadPool(SmallVec<[Box<PropertyReads>; 1]>);
+
+impl ReadPool {
+    pub(super) fn recycle(&mut self, reads: PublishedReads) {
+        if let PublishedReads::Many(mut buf) = reads
+            && self.0.len() < 64
+        {
+            buf.clear();
+            self.0.push(buf);
+        }
+    }
+}
+
 impl FromIterator<(Option<usize>, u32)> for PublishedReads {
     fn from_iter<I: IntoIterator<Item = (Option<usize>, u32)>>(reads: I) -> Self {
-        let mut reads = reads.into_iter();
+        Self::from_iter_pooled(reads.into_iter(), &mut ReadPool::default())
+    }
+}
+
+impl PublishedReads {
+    pub(super) fn from_iter_pooled(
+        mut reads: impl Iterator<Item = (Option<usize>, u32)>,
+        pool: &mut ReadPool,
+    ) -> Self {
         let Some(first) = reads.next() else {
             return Self::None;
         };
         if let Some(second) = reads.next() {
-            return Self::Many(Box::new([first, second].into_iter().chain(reads).collect()));
+            let mut buf = pool.0.pop().unwrap_or_default();
+            buf.extend([first, second].into_iter().chain(reads));
+            return Self::Many(buf);
         }
         match first {
             (Some(frame), dag) => Self::Frame(frame, dag),
             (None, dag) => Self::Global(dag),
         }
     }
-}
 
-impl PublishedReads {
     // Controller entries survive successive projections. Reuse the existing
     // guard list when a control is repeatedly sampled under several guards.
     pub(super) fn update(&mut self, reads: impl Iterator<Item = (Option<usize>, u32)>) {
@@ -1505,9 +1535,26 @@ fn published_reads_preserve_full_width_frames_and_guard_order() {
         (Some(3), 1),
         (Some(42), u32::MAX),
         (Some(1), 9),
+        (Some(3), 1),
+        (None, 0),
     ];
     for len in 0..=reads.len() {
         let compact: PublishedReads = reads[..len].iter().copied().collect();
         assert_eq!(compact.expand(4).as_slice(), &reads[..len]);
+        let mut pool = ReadPool::default();
+        pool.recycle(compact);
+        let measured = allocation_counter::measure(|| {
+            for _ in 0..16 {
+                let sample =
+                    PublishedReads::from_iter_pooled(reads[..len].iter().copied(), &mut pool);
+                if len >= 2 {
+                    assert!(
+                        matches!(&sample, PublishedReads::Many(buf) if buf.as_slice() == &reads[..len])
+                    );
+                }
+                pool.recycle(sample);
+            }
+        });
+        assert_eq!(measured.bytes_total, 0, "{len} reads: {measured:?}");
     }
 }
