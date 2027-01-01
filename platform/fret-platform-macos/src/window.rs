@@ -2,31 +2,37 @@
 use std::num::NonZeroIsize;
 
 use objc2::{MainThreadMarker, rc::Retained};
-use objc2_app_kit::{NSApplication, NSEvent, NSWindow};
-use raw_window_handle::{RawWindowHandle, WindowHandle};
+use objc2_app_kit::{NSApplication, NSEvent, NSView, NSWindow};
+use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WindowHandle};
 
 fn find_window(handle: WindowHandle<'_>) -> Option<Retained<NSWindow>> {
     let (Some(main), RawWindowHandle::AppKit(handle)) = (MainThreadMarker::new(), handle.as_raw())
     else {
         return None;
     };
+    find_view(main, handle)?.window()
+}
+
+// Raw handles can be constructed from arbitrary addresses in safe Rust. Only
+// compare against live views retained by AppKit, never dereference the handle.
+pub(crate) fn find_view(
+    main: MainThreadMarker,
+    handle: AppKitWindowHandle,
+) -> Option<Retained<NSView>> {
     let target = handle.ns_view.as_ptr().cast_const();
-    NSApplication::sharedApplication(main)
-        .windows()
-        .iter()
-        .find(|window| {
-            let Some(root) = window.contentView() else {
-                return false;
-            };
-            let mut views = vec![root];
-            while let Some(view) = views.pop() {
-                if std::ptr::from_ref(&*view).cast::<std::ffi::c_void>() == target {
-                    return true;
-                }
-                views.extend(view.subviews().iter());
+    for window in NSApplication::sharedApplication(main).windows().iter() {
+        let Some(root) = window.contentView() else {
+            continue;
+        };
+        let mut views = vec![root];
+        while let Some(view) = views.pop() {
+            if std::ptr::from_ref(&*view).cast::<std::ffi::c_void>() == target {
+                return Some(view);
             }
-            false
-        })
+            views.extend(view.subviews().iter());
+        }
+    }
+    None
 }
 
 /// Set the opacity of a window identified by its content view, from transparent

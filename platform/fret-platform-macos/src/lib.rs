@@ -22,6 +22,10 @@ pub mod window;
 pub mod store;
 pub use store::{InsertKind, LogicalRect, MacOsImeEvent, MacOsShadowState, PreeditClauseStyle};
 #[cfg(target_os = "macos")]
+mod iosurface;
+#[cfg(target_os = "macos")]
+pub use iosurface::{IosurfaceFrameMeta, IosurfacePresenter};
+#[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::MacOsIme;

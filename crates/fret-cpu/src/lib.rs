@@ -1,6 +1,6 @@
 //! A hostless software rasterizer for [`fret_render::DrawList`].
 //!
-//! Repaint logical damage into caller-owned straight-alpha sRGB pixels. The
+//! Repaint logical damage into caller-owned sRGB pixels. The
 //! renderer replays each damaged area from its clear color in linear light.
 
 #![forbid(unsafe_code)]
@@ -14,6 +14,8 @@ mod pixel;
 mod quad;
 mod raster;
 mod scene;
+mod scroll;
+pub use scroll::scroll_pixels;
 mod span;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
@@ -39,7 +41,7 @@ use raster::{Band, Frame, Scratch};
 use scene::Setup;
 use world::WorldRaster;
 
-/// Channel order of a straight-alpha, sRGB software target.
+/// Storage format of an sRGB software target.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CpuPixelFormat {
     /// Red, green, blue, and alpha bytes in that order.
@@ -47,12 +49,23 @@ pub enum CpuPixelFormat {
     Rgba8Srgb,
     /// Blue, green, red, and alpha bytes in that order.
     Bgra8Srgb,
+    /// Native-endian `0x00RRGGBB` words, composited over black in linear light.
+    Xrgb8888,
+    /// Opaque `[B, G, R, 255]` bytes for native presentation. As with
+    /// [`Self::Xrgb8888`], RGB is composited over black in linear light.
+    Bgrx8Srgb,
 }
 
-/// The writable image, with straight alpha and any row padding owned by the caller.
+#[derive(Debug)]
+enum Pixels<'a> {
+    Bytes(&'a mut [u8]),
+    Words(&'a mut [u32]),
+}
+
+/// Caller-owned pixels and row padding. RGBA and BGRA use straight alpha.
 #[derive(Debug)]
 pub struct CpuTarget<'a> {
-    pixels: &'a mut [u8],
+    pixels: Pixels<'a>,
     width: u32,
     height: u32,
     stride: usize,
@@ -71,7 +84,7 @@ impl<'a> CpuTarget<'a> {
         scale_factor: f32,
     ) -> Self {
         Self {
-            pixels,
+            pixels: Pixels::Bytes(pixels),
             width,
             height,
             stride,
@@ -80,14 +93,59 @@ impl<'a> CpuTarget<'a> {
         }
     }
 
-    /// Pixel bytes in top-to-bottom row order.
-    pub const fn pixels(&self) -> &[u8] {
-        &*self.pixels
+    /// Wraps native-endian `0x00RRGGBB` pixels without copying or casting.
+    /// The input stride is in words. [`Self::stride`] always returns bytes.
+    pub const fn from_xrgb32(
+        pixels: &'a mut [u32],
+        width: u32,
+        height: u32,
+        stride_pixels: usize,
+        scale_factor: f32,
+    ) -> Self {
+        Self {
+            pixels: Pixels::Words(pixels),
+            width,
+            height,
+            // An unaligned sentinel fails validation even on empty targets.
+            stride: match stride_pixels.checked_mul(4) {
+                Some(bytes) => bytes,
+                None => usize::MAX,
+            },
+            format: CpuPixelFormat::Xrgb8888,
+            scale_factor,
+        }
     }
 
-    /// Mutable pixel bytes in top-to-bottom row order.
+    /// Top-to-bottom byte storage, empty for [`Self::from_xrgb32`].
+    pub const fn pixels(&self) -> &[u8] {
+        match &self.pixels {
+            Pixels::Bytes(p) => p,
+            Pixels::Words(_) => &[],
+        }
+    }
+
+    /// Mutable byte storage, empty for [`Self::from_xrgb32`].
     pub const fn pixels_mut(&mut self) -> &mut [u8] {
-        self.pixels
+        match &mut self.pixels {
+            Pixels::Bytes(p) => p,
+            Pixels::Words(_) => &mut [],
+        }
+    }
+
+    /// Top-to-bottom word storage, empty for [`Self::new`].
+    pub const fn pixels_u32(&self) -> &[u32] {
+        match &self.pixels {
+            Pixels::Words(p) => p,
+            Pixels::Bytes(_) => &[],
+        }
+    }
+
+    /// Mutable word storage, empty for [`Self::new`].
+    pub const fn pixels_u32_mut(&mut self) -> &mut [u32] {
+        match &mut self.pixels {
+            Pixels::Words(p) => p,
+            Pixels::Bytes(_) => &mut [],
+        }
     }
 
     /// Width in physical pixels.
@@ -274,6 +332,18 @@ impl CpuUiRenderer {
         }
     }
 
+    /// Uses up to four available native threads on large redraws, or one on WebAssembly.
+    pub fn set_auto_threads(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.set_threads(
+            std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(4),
+        );
+        #[cfg(target_arch = "wasm32")]
+        self.set_threads(1);
+    }
+
     /// Selects a backdrop policy for future renders. Invalidate affected buffers after a change.
     pub fn set_backdrop_policy(&mut self, policy: BackdropPolicy) {
         self.backdrop = policy;
@@ -415,6 +485,7 @@ impl CpuUiRenderer {
                 list,
                 fonts,
                 world: world_budget.is_some(),
+                clear: self.clear,
                 textures: &frame.textures,
                 material: frame.material.as_deref(),
                 replay: &dirty[..count],
@@ -429,7 +500,7 @@ impl CpuUiRenderer {
             let Some(budget) = world_budget else {
                 return Ok((stats, self.threads));
             };
-            let peak = raster::peak_canvas_bytes(&mut frame.scene, replay)?;
+            let peak = raster::peak_canvas_bytes(&mut self.scratch, &frame.scene, replay)?;
             if peak > budget {
                 return Err(CpuRenderError::AllocationLimit);
             }
@@ -471,11 +542,16 @@ fn validate_target(target: &CpuTarget<'_>) -> Result<PixelRect, CpuRenderError> 
     if !target.scale_factor.is_finite() || target.scale_factor <= 0.0 || target.stride < row {
         return Err(CpuRenderError::InvalidTarget);
     }
+    let available = match &target.pixels {
+        Pixels::Bytes(p) => p.len(),
+        Pixels::Words(p) if target.stride.is_multiple_of(4) => p.len() * 4,
+        Pixels::Words(_) => return Err(CpuRenderError::InvalidTarget),
+    };
     if width != 0 && height != 0 {
         let required = (height - 1)
             .checked_mul(target.stride)
             .and_then(|n| n.checked_add(row));
-        if required.is_none_or(|n| n > target.pixels.len()) {
+        if required.is_none_or(|n| n > available) {
             return Err(CpuRenderError::InvalidTarget);
         }
     }

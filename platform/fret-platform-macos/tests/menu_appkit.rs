@@ -204,6 +204,7 @@ fn deferred_popup(mtm: objc2::MainThreadMarker) {
         fret_platform_macos::window::screen_max_fps_for_window(detached_handle),
         None
     );
+    presenter_layer(&child, child_handle.as_raw(), detached_handle.as_raw());
     // Post a sentinel after the zero-delay popup dispatch. A timeout alone
     // cannot prove that AppKit ran the guarded timer.
     let run_posted = || {
@@ -277,4 +278,68 @@ fn deferred_popup(mtm: objc2::MainThreadMarker) {
     run_posted();
     assert!(queue.drain().is_empty());
     assert_eq!(wake_depths.borrow().as_slice(), [1]);
+}
+
+#[cfg(target_os = "macos")]
+fn presenter_layer(
+    view: &objc2_app_kit::NSView,
+    handle: raw_window_handle::RawWindowHandle,
+    detached: raw_window_handle::RawWindowHandle,
+) {
+    use fret_platform_macos::IosurfacePresenter;
+    use objc2_foundation::{NSPoint, NSSize};
+    use objc2_quartz_core::kCAGravityTopLeft;
+
+    assert!(IosurfacePresenter::new(detached, 8, 8, 1.0).is_err());
+    view.setFrameSize(NSSize::new(40., 24.));
+    let mut presenter = IosurfacePresenter::new(handle, 0, 48, 2.0).unwrap();
+    assert!(!presenter.present(|_, _| panic!("zero width")).unwrap());
+    let root = view.layer().unwrap();
+    // SAFETY: This test owns the child view. Its backing layer contains only
+    // CALayer children, with our presenter added last.
+    let layer = unsafe { root.sublayers() }.unwrap().lastObject().unwrap();
+    assert!(layer.isGeometryFlipped() && layer.isOpaque());
+    assert_eq!(layer.anchorPoint(), NSPoint::ZERO);
+    // SAFETY: QuartzCore exports this immutable gravity constant.
+    assert_eq!(&*layer.contentsGravity(), unsafe { kCAGravityTopLeft });
+    assert_eq!(layer.contentsScale(), 2.0);
+    assert_eq!(layer.frame(), root.bounds());
+    // SAFETY: Only the presenter sets this layer's contents, always to an
+    // IOSurface or nil. Compare object identity without interpreting pixels.
+    let contents = || unsafe { layer.contents() };
+    let paint = |pixels: &mut [u8], _: fret_platform_macos::IosurfaceFrameMeta| {
+        pixels.fill(255);
+        true
+    };
+    presenter.resize(80, 48, 2.0);
+    assert!(presenter.present(paint).unwrap());
+    assert_eq!(presenter.next_idle_purge_deadline(), None);
+    assert!(presenter.present(paint).unwrap());
+    assert!(presenter.next_idle_purge_deadline().is_some());
+    let old = contents().unwrap();
+
+    view.setFrameSize(NSSize::new(50., 32.));
+    presenter.resize(50, 32, 1.0);
+    assert_eq!(presenter.next_idle_purge_deadline(), None);
+    assert!(std::ptr::eq(&*contents().unwrap(), &*old));
+    assert!(!presenter.present(|_, _| false).unwrap());
+    assert!(std::ptr::eq(&*contents().unwrap(), &*old));
+
+    // AppKit may move the parent bounds without a pixel resize notification.
+    let mut bounds = root.bounds();
+    bounds.origin = NSPoint::new(3., 5.);
+    root.setBounds(bounds);
+    assert_ne!(layer.frame(), root.bounds());
+    assert!(presenter.present(paint).unwrap());
+    assert!(!std::ptr::eq(&*contents().unwrap(), &*old));
+    assert_eq!(layer.frame(), root.bounds());
+    assert_eq!(layer.contentsScale(), 1.0);
+
+    presenter.resize(50, 0, 1.0);
+    assert!(contents().is_none());
+    assert!(!presenter.present(|_, _| panic!("zero height")).unwrap());
+    assert_eq!(layer.contentsScale(), 1.0);
+    assert_eq!(layer.frame(), root.bounds());
+    drop(presenter);
+    assert!(layer.superlayer().is_none());
 }

@@ -630,10 +630,9 @@ impl<A: HostApp> Driver<A> {
                     #[cfg(feature = "backend-cpu")]
                     {
                         window.sim_frame_at = None;
-                    }
-                    #[cfg(feature = "backend-cpu")]
-                    if let Some(cpu) = &mut window.cpu {
-                        cpu.invalidate();
+                        if let Some(cpu) = &mut window.cpu {
+                            cpu.mark_occluded();
+                        }
                     }
                     self.cancel_dock_pointer(event_loop, id);
                 } else if !occluded {

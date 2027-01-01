@@ -41,7 +41,7 @@ fn render_text(
         .render(
             list,
             CpuTarget {
-                pixels,
+                pixels: crate::Pixels::Bytes(pixels),
                 width: WIDTH as u32,
                 height: HEIGHT as u32,
                 stride: WIDTH * 4,
@@ -699,5 +699,74 @@ fn spatial_text_overflow_expands_replay_before_root_draws_are_culled() {
         let i = (25 * WIDTH + 36) * 4;
         assert!(expected[i + 3] > 0);
         assert_eq!(&partial[i..i + 4], &expected[i..i + 4]);
+    }
+}
+
+#[test]
+fn empty_word_targets_reject_overflowing_byte_stride() {
+    for (width, height) in [(0, 1), (1, 0)] {
+        let target = CpuTarget::from_xrgb32(&mut [], width, height, usize::MAX / 2, 1.0);
+        assert!(matches!(
+            validate_target(&target),
+            Err(CpuRenderError::InvalidTarget)
+        ));
+    }
+}
+
+#[test]
+fn faint_stacked_glyphs_accumulate_within_one_code_of_float() {
+    let fonts = font_resolver(|_| Some(font_source(AHEM)));
+    let glyphs = [glyph(AHEM, 'A', 24.0, [8.0, 32.0]); 100];
+    let ink = Color::from_linear(1.0, 1.0, 1.0, 0.000006);
+    let alpha = (0..100).fold(0.0, |a, _| ink.a + a * (1.0 - ink.a));
+    let expected = pixel::rgba8([alpha, alpha, alpha, 1.0])[0];
+    assert_eq!(expected, 2);
+    for run in [1, 100] {
+        let mut list = DrawList::new();
+        for group in glyphs.chunks(run) {
+            list.push_glyph_run(group, ink);
+        }
+        let mut r = CpuUiRenderer::new();
+        r.set_clear_color(Color::BLACK);
+        for damage in [
+            DamageRegion::FULL,
+            DamageRegion::from(Rect::new(15.0, 24.0, 1.0, 1.0)),
+        ] {
+            let mut output = vec![99; WIDTH * HEIGHT * 4];
+            render_text(&mut r, &list, &fonts, &mut output, 1.0, damage);
+            let p = &output.as_chunks::<4>().0[24 * WIDTH + 15];
+            assert!(
+                p[..3].iter().all(|v| v.abs_diff(expected) <= 1),
+                "{p:?}, run {run}"
+            );
+        }
+    }
+}
+
+#[test]
+fn subtract_cancels_the_same_dithered_gray() {
+    let bounds = Rect::new(0.0, 0.0, WIDTH as f32, HEIGHT as f32);
+    let gray = Color::from_srgb8(128, 128, 128, 255);
+    let mut list = DrawList::new();
+    list.push_quad(bounds, gray, Default::default(), 1.0, Default::default());
+    list.push(DrawCmd::PushLayer {
+        opacity: 1.0,
+        blend_mode: BlendMode::Subtract,
+        bounds,
+        effect: None,
+    });
+    list.push_quad(bounds, gray, Default::default(), 1.0, Default::default());
+    list.push(DrawCmd::PopLayer);
+    let mut output = vec![99; WIDTH * HEIGHT * 4];
+    render_text(
+        &mut CpuUiRenderer::new(),
+        &list,
+        &font_resolver(|_| None),
+        &mut output,
+        1.0,
+        DamageRegion::FULL,
+    );
+    for &pixel in output.as_chunks::<4>().0 {
+        assert_eq!(pixel, [0, 0, 0, 255]);
     }
 }

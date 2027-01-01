@@ -3,10 +3,11 @@
 use std::time::Instant;
 
 use fret_core::text::{ParagraphShapeRequest, ShapedParagraph, TextLayoutCache, TextStyle};
-use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+use fret_cpu::{CpuFrameStats, CpuPixelFormat, CpuTarget, CpuUiRenderer, scroll_pixels};
 use fret_render::{
-    BlendMode, BorderWidths, ClipShape, Color, Corners, DamageRegion, DrawCmd, DrawList,
-    DropShadow, FontResolver, LayerEffect, QuadPaint, Rect, UiSurface, font_resolver,
+    BlendMode, BorderWidths, BoxShadow, ClipShape, Color, Corners, DamageRegion, DrawCmd, DrawList,
+    DropShadow, FontResolver, LayerEffect, QuadDecoration, QuadPaint, Rect, UiSurface,
+    font_resolver,
 };
 use serde::Serialize;
 
@@ -31,9 +32,9 @@ struct CpuBenchRow {
     checksum_fnv64: String,
 }
 
-fn fnv1a_64(bytes: &[u8]) -> u64 {
+fn fnv1a_64(bytes: impl IntoIterator<Item = u8>) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
+    for b in bytes {
         hash ^= u64::from(b);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
@@ -318,6 +319,303 @@ fn build_world_panel() -> (DrawList, UiSurface, [[f32; 4]; 4]) {
     (list, surface, view_projection)
 }
 
+fn build_cpui_hello_800x600(scale: f32) -> (DrawList, TextLayoutCache) {
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(ttf_noto_sans::REGULAR);
+    let mut list = DrawList::new();
+    list.set_font_scope(cache.font_scope());
+    let width = 800.0;
+    let height = 600.0;
+    list.push(DrawCmd::SdfQuad {
+        bounds: Rect::new(0.0, 0.0, width, height),
+        fill: color_srgb(255, 255, 255, 1.0),
+        border_width: BorderWidths::default(),
+        paint: None,
+        opacity: 1.0,
+    });
+    let mut paragraph = ShapedParagraph::default();
+    let emit = |cache: &mut TextLayoutCache,
+                paragraph: &mut ShapedParagraph,
+                list: &mut DrawList,
+                text: &str,
+                size: f32,
+                pos: [f32; 2],
+                color: Color| {
+        let style = TextStyle::default().with(|s| {
+            s.font_size = fret_core::layout::Length::Px(size);
+        });
+        cache.shape_paragraph(
+            &ParagraphShapeRequest::new(text, style).with_scale_factor(scale),
+            paragraph,
+        );
+        paragraph
+            .emit_draw_list(pos, color, list)
+            .expect("emit hello text");
+    };
+    let ink = color_srgb(24, 24, 27, 1.0);
+    let muted = color_srgb(113, 113, 122, 1.0);
+    emit(
+        &mut cache,
+        &mut paragraph,
+        &mut list,
+        "Hello, Fret CPU",
+        22.0,
+        [24.0, 24.0],
+        ink,
+    );
+    emit(
+        &mut cache,
+        &mut paragraph,
+        &mut list,
+        "Pure CPU software UI rendering without creating a GPU context.",
+        14.0,
+        [24.0, 62.0],
+        muted,
+    );
+    push_card(
+        &mut list,
+        Rect::new(24.0, 96.0, 112.0, 34.0),
+        color_srgb(37, 99, 235, 1.0),
+        Corners::all(6.0),
+        0.0,
+        Color::TRANSPARENT,
+    );
+    emit(
+        &mut cache,
+        &mut paragraph,
+        &mut list,
+        "Click 42",
+        14.0,
+        [48.0, 104.0],
+        color_srgb(255, 255, 255, 1.0),
+    );
+    push_card(
+        &mut list,
+        Rect::new(144.0, 96.0, 132.0, 34.0),
+        color_srgb(244, 244, 245, 1.0),
+        Corners::all(6.0),
+        1.0,
+        color_srgb(228, 228, 231, 1.0),
+    );
+    emit(
+        &mut cache,
+        &mut paragraph,
+        &mut list,
+        "Secondary",
+        14.0,
+        [170.0, 104.0],
+        ink,
+    );
+    push_card(
+        &mut list,
+        Rect::new(288.0, 104.0, 18.0, 18.0),
+        color_srgb(255, 255, 255, 1.0),
+        Corners::all(4.0),
+        1.0,
+        color_srgb(161, 161, 170, 1.0),
+    );
+    emit(
+        &mut cache,
+        &mut paragraph,
+        &mut list,
+        "I understand",
+        14.0,
+        [314.0, 104.0],
+        ink,
+    );
+    push_card(
+        &mut list,
+        Rect::new(24.0, 144.0, 336.0, 34.0),
+        color_srgb(255, 255, 255, 1.0),
+        Corners::all(6.0),
+        1.0,
+        color_srgb(212, 212, 216, 1.0),
+    );
+    emit(
+        &mut cache,
+        &mut paragraph,
+        &mut list,
+        "Type text here...",
+        14.0,
+        [34.0, 152.0],
+        muted,
+    );
+    push_card(
+        &mut list,
+        Rect::new(368.0, 144.0, 76.0, 34.0),
+        color_srgb(244, 244, 245, 1.0),
+        Corners::all(6.0),
+        1.0,
+        color_srgb(228, 228, 231, 1.0),
+    );
+    emit(
+        &mut cache,
+        &mut paragraph,
+        &mut list,
+        "Send",
+        14.0,
+        [388.0, 152.0],
+        ink,
+    );
+    emit(
+        &mut cache,
+        &mut paragraph,
+        &mut list,
+        "Content: deterministic CPU layout & linear rasterization",
+        14.0,
+        [24.0, 194.0],
+        muted,
+    );
+    (list, cache)
+}
+
+const LIST_TOP: f32 = 48.0;
+
+fn build_cpui_list_6k(scale: f32, scroll: Option<f32>) -> (DrawList, TextLayoutCache) {
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(ttf_noto_sans::REGULAR);
+    let mut list = DrawList::new();
+    list.set_font_scope(cache.font_scope());
+    let width = 2764.0;
+    let height = 1660.0;
+    list.push(DrawCmd::SdfQuad {
+        bounds: Rect::new(0.0, 0.0, width, height),
+        fill: color_srgb(255, 255, 255, 1.0),
+        border_width: BorderWidths::default(),
+        paint: None,
+        opacity: 1.0,
+    });
+    let mut paragraph = ShapedParagraph::default();
+    let heading_style = TextStyle::default().with(|s| {
+        s.font_size = fret_core::layout::Length::Px(20.0);
+    });
+    cache.shape_paragraph(
+        &ParagraphShapeRequest::new("100000 rows", heading_style).with_scale_factor(scale),
+        &mut paragraph,
+    );
+    paragraph
+        .emit_draw_list([16.0, 12.0], color_srgb(24, 24, 27, 1.0), &mut list)
+        .expect("emit list header");
+    let row_style = TextStyle::default().with(|s| {
+        s.font_size = fret_core::layout::Length::Px(13.0);
+    });
+    let row_h = 28.0;
+    let badge = color_srgb(53, 116, 240, 1.0);
+    let scroll = scroll.unwrap_or_default();
+    let top = LIST_TOP;
+    let visible_rows = ((height - top + scroll) / row_h).ceil() as usize;
+    list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+        0.0,
+        top,
+        width,
+        height - top,
+    ))));
+    for i in 0..visible_rows {
+        let y = top + i as f32 * row_h - scroll;
+        if i % 2 == 1 {
+            list.push(DrawCmd::SdfQuad {
+                bounds: Rect::new(0.0, y, width, row_h),
+                fill: color_srgb(246, 248, 250, 1.0),
+                border_width: BorderWidths::default(),
+                paint: None,
+                opacity: 1.0,
+            });
+        }
+        let line = format!(
+            "{:>6}  Row {}: CPU compositing, rasterize only visible rows",
+            i + 1,
+            i + 1
+        );
+        cache.shape_paragraph(
+            &ParagraphShapeRequest::new(&line, row_style.clone()).with_scale_factor(scale),
+            &mut paragraph,
+        );
+        paragraph
+            .emit_draw_list([16.0, y + 6.0], color_srgb(36, 41, 47, 1.0), &mut list)
+            .expect("emit list row");
+        push_card(
+            &mut list,
+            Rect::new(width - 76.0, y + 9.0, 60.0, 10.0),
+            badge,
+            Corners::all(3.0),
+            0.0,
+            Color::TRANSPARENT,
+        );
+    }
+    list.push(DrawCmd::PopClip);
+    (list, cache)
+}
+
+fn build_cpui_shadowed_cards_6k(scale: f32, scroll: Option<f32>) -> (DrawList, TextLayoutCache) {
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(ttf_noto_sans::REGULAR);
+    let mut list = DrawList::new();
+    list.set_font_scope(cache.font_scope());
+    let width = 2764.0;
+    let height = 1660.0;
+    list.push(DrawCmd::SdfQuad {
+        bounds: Rect::new(0.0, 0.0, width, height),
+        fill: color_srgb(244, 244, 245, 1.0),
+        border_width: BorderWidths::default(),
+        paint: None,
+        opacity: 1.0,
+    });
+    let mut paragraph = ShapedParagraph::default();
+    let title_style = TextStyle::default().with(|s| {
+        s.font_size = fret_core::layout::Length::Px(16.0);
+    });
+    let body_style = TextStyle::default().with(|s| {
+        s.font_size = fret_core::layout::Length::Px(13.0);
+    });
+    let card_h = 84.0;
+    let gap = 12.0;
+    let visible = ((height - 16.0 + scroll.unwrap_or_default()) / (card_h + gap)).ceil() as usize;
+    let mut deco = QuadDecoration::default();
+    deco.shadows.push(BoxShadow::new(
+        [0.0, 3.0],
+        8.0,
+        0.0,
+        color_srgb(0, 0, 0, 0.10),
+        false,
+    ));
+    let deco_id = list.push_decoration(&deco);
+    let mut paint = QuadPaint::default();
+    paint.corners = Corners::all(8.0);
+    paint.border_color = color_srgb(228, 228, 231, 1.0);
+    paint.decoration = Some(deco_id);
+    for i in 0..visible {
+        let y = 16.0 + i as f32 * (card_h + gap) - scroll.unwrap_or_default();
+        let bounds = Rect::new(16.0, y, width - 32.0, card_h);
+        list.push_quad(
+            bounds,
+            color_srgb(255, 255, 255, 1.0),
+            BorderWidths::all(1.0),
+            1.0,
+            paint,
+        );
+        let title = format!("Card {}", i + 1);
+        cache.shape_paragraph(
+            &ParagraphShapeRequest::new(&title, title_style.clone()).with_scale_factor(scale),
+            &mut paragraph,
+        );
+        paragraph
+            .emit_draw_list([28.0, y + 12.0], color_srgb(24, 24, 27, 1.0), &mut list)
+            .expect("emit card title");
+        cache.shape_paragraph(
+            &ParagraphShapeRequest::new(
+                "CPU compositing with rounded cards, borders and soft elevation shadows",
+                body_style.clone(),
+            )
+            .with_scale_factor(scale),
+            &mut paragraph,
+        );
+        paragraph
+            .emit_draw_list([28.0, y + 42.0], color_srgb(113, 113, 122, 1.0), &mut list)
+            .expect("emit card body");
+    }
+    (list, cache)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn bench_2d(
     workload: &'static str,
@@ -360,24 +658,8 @@ fn bench_2d(
     if let Some((hidden, _)) = blink {
         draw(&mut pixels, hidden, DamageRegion::FULL);
     }
-    let mut last_stats = Default::default();
-    for i in 0..WARMUP_FRAMES {
-        last_stats = draw(&mut pixels, frame(i), damage);
-    }
-
-    let mut times_ms = Vec::with_capacity(SAMPLE_FRAMES);
-    let mut max_alloc_bytes = 0u64;
-    let mut max_alloc_count = 0u64;
-    for i in 0..SAMPLE_FRAMES {
-        let list = frame(WARMUP_FRAMES + i);
-        let start = Instant::now();
-        let info = allocation_counter::measure(|| {
-            last_stats = draw(&mut pixels, list, damage);
-        });
-        times_ms.push(start.elapsed().as_secs_f64() * 1_000.0);
-        max_alloc_bytes = max_alloc_bytes.max(info.bytes_total);
-        max_alloc_count = max_alloc_count.max(info.count_total);
-    }
+    let samples = sample_frames(|i| draw(&mut pixels, frame(i), damage));
+    samples.assert_no_allocations(workload);
     if blink.is_some() {
         let mut expected = vec![0; pixels.len()];
         let next = WARMUP_FRAMES + SAMPLE_FRAMES;
@@ -393,31 +675,200 @@ fn bench_2d(
             "opposite cursor state differs from full repaint"
         );
     }
-    times_ms.sort_by(f64::total_cmp);
-    let median_ms = percentile(&times_ms, 0.50);
-    let p95_ms = percentile(&times_ms, 0.95);
-    let min_ms = times_ms[0];
-    let mpx_per_sec = if median_ms > 0.0 {
-        (last_stats.pixels_touched as f64 / 1_000_000.0) / (median_ms / 1_000.0)
-    } else {
-        0.0
+    samples.row(workload, [width, height], scale, threads, fnv1a_64(pixels))
+}
+
+struct Samples {
+    times_ms: Vec<f64>,
+    max_alloc_bytes: u64,
+    max_alloc_count: u64,
+    last_stats: CpuFrameStats,
+}
+
+fn sample_frames(mut draw: impl FnMut(usize) -> CpuFrameStats) -> Samples {
+    let mut last_stats = Default::default();
+    for i in 0..WARMUP_FRAMES {
+        last_stats = draw(i);
+    }
+
+    let mut times_ms = Vec::with_capacity(SAMPLE_FRAMES);
+    let mut max_alloc_bytes = 0u64;
+    let mut max_alloc_count = 0u64;
+    for i in 0..SAMPLE_FRAMES {
+        let start = Instant::now();
+        let info = allocation_counter::measure(|| {
+            last_stats = draw(WARMUP_FRAMES + i);
+        });
+        times_ms.push(start.elapsed().as_secs_f64() * 1_000.0);
+        max_alloc_bytes = max_alloc_bytes.max(info.bytes_total);
+        max_alloc_count = max_alloc_count.max(info.count_total);
+    }
+    Samples {
+        times_ms,
+        max_alloc_bytes,
+        max_alloc_count,
+        last_stats,
+    }
+}
+
+impl Samples {
+    fn assert_no_allocations(&self, workload: &str) {
+        assert_eq!(
+            (self.max_alloc_bytes, self.max_alloc_count),
+            (0, 0),
+            "{workload} allocated on the caller during steady state"
+        );
+    }
+
+    fn row(
+        self,
+        workload: &'static str,
+        [width, height]: [u32; 2],
+        scale: f32,
+        threads: usize,
+        checksum: u64,
+    ) -> CpuBenchRow {
+        let Self {
+            mut times_ms,
+            max_alloc_bytes,
+            max_alloc_count,
+            last_stats,
+        } = self;
+        times_ms.sort_by(f64::total_cmp);
+        let median_ms = percentile(&times_ms, 0.50);
+        let p95_ms = percentile(&times_ms, 0.95);
+        let min_ms = times_ms[0];
+        let mpx_per_sec = if median_ms > 0.0 {
+            (last_stats.pixels_touched as f64 / 1_000_000.0) / (median_ms / 1_000.0)
+        } else {
+            0.0
+        };
+        CpuBenchRow {
+            workload,
+            width,
+            height,
+            scale,
+            threads,
+            median_ms,
+            p95_ms,
+            min_ms,
+            mpx_per_sec,
+            pixels_touched: last_stats.pixels_touched,
+            commands_drawn: last_stats.commands_drawn,
+            steady_max_alloc_bytes: max_alloc_bytes,
+            steady_max_alloc_count: max_alloc_count,
+            checksum_fnv64: format!("{checksum:016x}"),
+        }
+    }
+}
+
+fn bench_scroll(
+    workload: &'static str,
+    top: f32,
+    build: impl Fn(f32) -> (DrawList, TextLayoutCache),
+) -> CpuBenchRow {
+    const WIDTH: u32 = 5528;
+    const HEIGHT: u32 = 3320;
+    const SCALE: f32 = 2.0;
+    // The 14-row exposed strip (77,392 px) stays below BandPool's 2-band threshold,
+    // so scroll rasterization runs cleanly on the calling thread.
+    const THREADS: usize = 1;
+    const STEP_PX: i32 = 14;
+    let viewport = Rect::new(0.0, top, WIDTH as f32 / SCALE, HEIGHT as f32 / SCALE - top);
+    let frames = [build(0.0), build(STEP_PX as f32 / SCALE)];
+    let mut renderer = CpuUiRenderer::new();
+    renderer.set_threads(THREADS);
+    let stride = WIDTH as usize * 4;
+    let mut pixels = vec![0u8; stride * HEIGHT as usize];
+    let mut draw = |pixels: &mut [u8], i: usize, scroll: bool| {
+        let (list, fonts) = &frames[i % 2];
+        let mut target = CpuTarget::new(
+            pixels,
+            WIDTH,
+            HEIGHT,
+            stride,
+            CpuPixelFormat::Rgba8Srgb,
+            SCALE,
+        );
+        let damage = if scroll {
+            let dy = if i % 2 == 1 { -STEP_PX } else { STEP_PX };
+            scroll_pixels(&mut target, viewport, [0, dy]).expect("scroll viewport")
+        } else {
+            DamageRegion::FULL
+        };
+        renderer
+            .render(list, target, damage, fonts)
+            .expect("render scroll frame")
     };
-    CpuBenchRow {
-        workload,
+    // Start at the scrolled offset so the final measured step moves up by 7 logical pixels.
+    draw(&mut pixels, 1, false);
+    let samples = sample_frames(|i| draw(&mut pixels, i, true));
+    samples.assert_no_allocations(workload);
+    assert_eq!(
+        samples.last_stats.pixels_touched,
+        WIDTH as usize * STEP_PX as usize
+    );
+    let mut expected = vec![0; pixels.len()];
+    let last = WARMUP_FRAMES + SAMPLE_FRAMES - 1;
+    let checksum = fnv1a_64(pixels.iter().copied());
+    for i in [last, last + 1] {
+        if i != last {
+            draw(&mut pixels, i, true);
+        }
+        draw(&mut expected, i, false);
+        // Allow <= 1 sRGB code delta on screen-space IGN-dithered AA edges while
+        // rejecting any geometry, scroll-offset, or seam error.
+        if let Some((index, (&a, &b))) = pixels
+            .iter()
+            .zip(&expected)
+            .enumerate()
+            .find(|(_, (a, b))| a.abs_diff(**b) > 1)
+        {
+            panic!(
+                "{workload} frame {i} differs by >1 LSB from full repaint at ({}, {}): {} vs {}",
+                index % stride / 4,
+                index / stride,
+                a,
+                b
+            );
+        }
+    }
+    samples.row(workload, [WIDTH, HEIGHT], SCALE, THREADS, checksum)
+}
+
+fn bench_xrgb(list: &DrawList, fonts: &dyn FontResolver) -> CpuBenchRow {
+    const WORKLOAD: &str = "CpuiHello800x600_2x_Xrgb32";
+    let [width, height] = [1600, 1200];
+    let mut renderer = CpuUiRenderer::new();
+    let mut pixels = vec![0u32; (width * height) as usize];
+    let samples = sample_frames(|_| {
+        let target = CpuTarget::from_xrgb32(&mut pixels, width, height, width as usize, 2.0);
+        renderer
+            .render(list, target, DamageRegion::FULL, fonts)
+            .expect("render XRGB frame")
+    });
+    samples.assert_no_allocations(WORKLOAD);
+    let mut expected = vec![0u8; pixels.len() * 4];
+    let target = CpuTarget::new(
+        &mut expected,
         width,
         height,
-        scale,
-        threads,
-        median_ms,
-        p95_ms,
-        min_ms,
-        mpx_per_sec,
-        pixels_touched: last_stats.pixels_touched,
-        commands_drawn: last_stats.commands_drawn,
-        steady_max_alloc_bytes: max_alloc_bytes,
-        steady_max_alloc_count: max_alloc_count,
-        checksum_fnv64: format!("{:016x}", fnv1a_64(&pixels)),
-    }
+        width as usize * 4,
+        CpuPixelFormat::Rgba8Srgb,
+        2.0,
+    );
+    renderer
+        .render(list, target, DamageRegion::FULL, fonts)
+        .expect("render reference frame");
+    assert!(
+        pixels
+            .iter()
+            .zip(expected.as_chunks::<4>().0)
+            .all(|(&word, rgba)| word == u32::from_be_bytes([0, rgba[0], rgba[1], rgba[2]])),
+        "opaque XRGB frame differs from RGBA repaint"
+    );
+    let checksum = fnv1a_64(pixels.into_iter().flat_map(u32::to_le_bytes));
+    samples.row(WORKLOAD, [width, height], 2.0, 1, checksum)
 }
 
 fn bench_world(
@@ -479,6 +930,11 @@ fn bench_world(
         max_alloc_bytes = max_alloc_bytes.max(info.bytes_total);
         max_alloc_count = max_alloc_count.max(info.count_total);
     }
+    assert_eq!(
+        (max_alloc_bytes, max_alloc_count),
+        (0, 0),
+        "{workload} allocated in steady state"
+    );
     times_ms.sort_by(f64::total_cmp);
     let median_ms = percentile(&times_ms, 0.50);
     let p95_ms = percentile(&times_ms, 0.95);
@@ -502,7 +958,7 @@ fn bench_world(
         commands_drawn: last_stats.commands_drawn,
         steady_max_alloc_bytes: max_alloc_bytes,
         steady_max_alloc_count: max_alloc_count,
-        checksum_fnv64: format!("{:016x}", fnv1a_64(&pixels)),
+        checksum_fnv64: format!("{:016x}", fnv1a_64(pixels)),
     }
 }
 
@@ -518,6 +974,9 @@ fn main() {
     let backdrop_list = build_backdrop_blur_cards(1920.0, 1080.0);
     let gaussian_list = build_layer_gaussian_drop_shadow(1920.0, 1080.0);
     let (world_list, world_surface, world_vp) = build_world_panel();
+    let (cpui_hello, cpui_hello_cache) = build_cpui_hello_800x600(2.0);
+    let (cpui_list_6k, cpui_list_6k_cache) = build_cpui_list_6k(2.0, None);
+    let (cpui_cards_6k, cpui_cards_6k_cache) = build_cpui_shadowed_cards_6k(2.0, None);
 
     let rows = vec![
         bench_2d(
@@ -609,6 +1068,53 @@ fn main() {
             720,
             &empty_fonts,
         ),
+        bench_2d(
+            "CpuiHello800x600_2x",
+            &cpui_hello,
+            1600,
+            1200,
+            2.0,
+            1,
+            None,
+            &cpui_hello_cache,
+        ),
+        bench_2d(
+            "CpuiList6K_2x",
+            &cpui_list_6k,
+            5528,
+            3320,
+            2.0,
+            1,
+            None,
+            &cpui_list_6k_cache,
+        ),
+        bench_2d(
+            "CpuiList6K_2x_MT4",
+            &cpui_list_6k,
+            5528,
+            3320,
+            2.0,
+            4,
+            None,
+            &cpui_list_6k_cache,
+        ),
+        bench_2d(
+            "CpuiShadowedCards6K_2x_MT4",
+            &cpui_cards_6k,
+            5528,
+            3320,
+            2.0,
+            4,
+            None,
+            &cpui_cards_6k_cache,
+        ),
+        bench_scroll("CpuiListScroll6K_2x", LIST_TOP, |scroll| {
+            build_cpui_list_6k(2.0, Some(scroll))
+        }),
+        bench_scroll("CpuiShadowedCardsScroll6K_2x", 0.0, |scroll| {
+            build_cpui_shadowed_cards_6k(2.0, Some(scroll))
+        }),
+        bench_xrgb(&cpui_hello, &cpui_hello_cache),
     ];
 
     if std::env::args().any(|a| a == "--json") {

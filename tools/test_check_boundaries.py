@@ -3026,7 +3026,8 @@ class BoundaryReportTests(unittest.TestCase):
     def test_host_bans_raw_os_packages_even_when_renamed_or_target_specific(self):
         names = ("objc2", "objc2-app-kit", "objc2-foundation", "kqueue", "windows", "windows-core",
                  "windows-sys", "windows-registry", "winsafe", "clipboard-win", "wl-clipboard-rs",
-                 "x11rb", "zbus")
+                 "x11rb", "zbus", "objc2-core-foundation", "objc2-core-graphics", "objc2-io-surface",
+                 "objc2-quartz-core")
         for kind in (None, "build", "dev"):
             with self.subTest(kind=kind):
                 status, _, stderr, _ = self.report(dependencies={"fret-host": [
@@ -4050,6 +4051,35 @@ fn test_helper() {}
                 (16, "#![allow(missing_docs)]"),
             ],
         )
+
+    def test_platform_public_os_type_leaks_through_cargo_rename(self):
+        crate = check_boundaries.ROOT / "platform/fret-platform-macos"
+        packages = [{
+            "manifest_path": str(crate / "Cargo.toml"),
+            "dependencies": [{"name": "objc2-io-surface", "rename": "native-surface"}],
+        }]
+        source = "pub fn raw() -> native_surface::IOSurfaceRef { todo!() }"
+        errors = []
+        check_boundaries.check_platform_public_os_types({
+            crate / "src/iosurface.rs": source,
+            crate.parent / "fret-platform-linux/src/lib.rs": source,
+        }, errors, packages)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("fret-platform-macos/src/iosurface.rs:1:", errors[0])
+        self.assertIn("keep raw OS dependency native_surface out", errors[0])
+
+    def test_macos_presentation_dependencies_must_stay_private(self):
+        path = check_boundaries.ROOT / "platform/fret-platform-macos/src/iosurface.rs"
+        for package, native in (
+            ("objc2_core_foundation", "CFString"), ("objc2_core_graphics", "CGColorSpace"),
+            ("objc2_io_surface", "IOSurfaceRef"), ("objc2_quartz_core", "CALayer"),
+        ):
+            with self.subTest(package=package):
+                errors = []
+                source = f"use {package}::{native} as Native;\npub fn raw() -> Native {{ todo!() }}"
+                check_boundaries.check_platform_public_os_types({path: source}, errors)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(f"keep raw OS dependency {package} out", errors[0])
 
     def test_platform_public_os_type_leak_ratchet_passes_repo_and_catches_leaks(self):
         files = check_boundaries.SourceFiles()

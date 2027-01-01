@@ -101,7 +101,7 @@ impl GuiTarget {
             Self::Wgpu(gpu) => gpu.receipt(),
             #[cfg(feature = "gui_cpu")]
             Self::Cpu(cpu) => json!({
-                "backend": "fret-cpu", "threads": 1, "attachment": "Rgba8Srgb, scale 1.0",
+                "backend": "fret-cpu", "threads": cpu.threads, "attachment": "Rgba8Srgb, scale 1.0",
                 "damage": "full", "commands_drawn_last_frame": cpu.last.commands_drawn,
                 "pixels_touched_last_frame": cpu.last.pixels_touched,
             }),
@@ -122,7 +122,17 @@ impl GuiTarget {
 }
 
 #[cfg(feature = "gui_cpu")]
+#[derive(serde::Serialize)]
+enum CpuThreads {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(untagged)]
+    Fixed(usize),
+}
+
+#[cfg(feature = "gui_cpu")]
 struct SoftwareTarget {
+    threads: CpuThreads,
     renderer: CpuUiRenderer,
     size: [u32; 2],
     pixels: Vec<u8>,
@@ -132,8 +142,25 @@ struct SoftwareTarget {
 #[cfg(feature = "gui_cpu")]
 impl SoftwareTarget {
     fn new(size: [u32; 2]) -> Self {
+        let threads = match std::env::var("FRET_BENCH_CPU_THREADS").as_deref() {
+            Err(std::env::VarError::NotPresent) => CpuThreads::Fixed(1),
+            Ok("auto") => CpuThreads::Auto,
+            value => CpuThreads::Fixed(
+                value
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .filter(|&n| n > 0)
+                    .expect("FRET_BENCH_CPU_THREADS must be auto or a positive integer"),
+            ),
+        };
+        let mut renderer = CpuUiRenderer::new();
+        match threads {
+            CpuThreads::Auto => renderer.set_auto_threads(),
+            CpuThreads::Fixed(n) => renderer.set_threads(n),
+        }
         let mut target = Self {
-            renderer: CpuUiRenderer::new(),
+            threads,
+            renderer,
             size: [0, 0],
             pixels: Vec::new(),
             last: CpuFrameStats::default(),

@@ -150,7 +150,7 @@ impl CpuUiRenderer {
         self.render_with_budget(
             list,
             CpuTarget {
-                pixels: &mut world.pixels,
+                pixels: crate::Pixels::Bytes(&mut world.pixels),
                 width,
                 height,
                 stride: width as usize * 4,
@@ -458,25 +458,43 @@ fn composite_world(
     clear: pixel::Pixel,
     image: Option<&WorldImage<'_>>,
 ) {
-    let [dx, dy] = [target.width, target.height].map(|size| 2.0 / size as f32);
+    let stride = target.stride;
+    let format = target.format;
+    match &mut target.pixels {
+        crate::Pixels::Words(p) => composite_rows(
+            extent,
+            clear,
+            image,
+            pixel::xrgb,
+            p.chunks_mut((stride / 4).max(1))
+                .map(|row| &mut row[..extent.width()]),
+        ),
+        crate::Pixels::Bytes(p) => composite_rows(
+            extent,
+            clear,
+            image,
+            |c| pixel::encode_bytes(c, format),
+            p.chunks_mut(stride.max(1))
+                .map(|row| row[..extent.width() * 4].as_chunks_mut::<4>().0),
+        ),
+    }
+}
+
+fn composite_rows<'a, T: Copy + Eq + 'a>(
+    extent: PixelRect,
+    clear: pixel::Pixel,
+    image: Option<&WorldImage<'_>>,
+    encode: impl Fn(pixel::Pixel) -> T,
+    rows: impl Iterator<Item = &'a mut [T]>,
+) {
+    let [dx, dy] = [extent.width(), extent.height()].map(|size| 2.0 / size as f32);
     let aabb = image.map_or_else(PixelRect::default, |image| image.screen_bounds(extent));
-    let encode = |color| {
-        let mut rgba = pixel::rgba8(color);
-        if target.format == CpuPixelFormat::Bgra8Srgb {
-            rgba.swap(0, 2);
-        }
-        rgba
-    };
     let amp = pixel::dither_amp(clear);
     let flat = amp == [0.0; 3]
         || encode(pixel::dither(clear, amp, -1.0)) == encode(pixel::dither(clear, amp, 1.0));
     let encoded = encode(clear);
-    for y in 0..extent.height() {
-        let start = y * target.stride;
-        let row = target.pixels[start..start + extent.width() * 4]
-            .as_chunks_mut::<4>()
-            .0;
-        let exterior = |span: &mut [[u8; 4]], x0: usize| {
+    for (y, row) in rows.take(extent.height()).enumerate() {
+        let exterior = |span: &mut [T], x0: usize| {
             if flat {
                 span.fill(encoded);
             } else {
@@ -580,6 +598,7 @@ mod tests {
             for (clear, format) in [
                 ([0.0; 4], CpuPixelFormat::Rgba8Srgb),
                 ([0.123, 0.345, 0.05, 0.7], CpuPixelFormat::Bgra8Srgb),
+                ([0.123, 0.345, 0.05, 0.7], CpuPixelFormat::Bgrx8Srgb),
                 (
                     pixel::premultiply(Color::from_srgb8(16, 18, 22, 255)),
                     CpuPixelFormat::Rgba8Srgb,
@@ -587,6 +606,13 @@ mod tests {
             ] {
                 let mut pixels = vec![99; stride * extent.height()];
                 let mut expected = pixels.clone();
+                let mut words = vec![u32::MAX; 129 * 83];
+                composite_world(
+                    &mut CpuTarget::from_xrgb32(&mut words, 127, 83, 129, 1.0),
+                    extent,
+                    clear,
+                    Some(&image),
+                );
                 composite_world(
                     &mut CpuTarget::new(&mut pixels, 127, 83, stride, format, 1.0),
                     extent,
@@ -600,9 +626,14 @@ mod tests {
                             1.0 - (y as f32 + 0.5) * (2.0 / 83.0),
                         ];
                         let c = image.sample(p).map_or(clear, |s| pixel::src_over(s, clear));
-                        let mut rgba = pixel::rgba8(pixel::dither_srgb(c, x, y));
+                        let dithered = pixel::dither_srgb(c, x, y);
+                        assert_eq!(words[y * 129 + x], pixel::xrgb(dithered));
+                        let mut rgba = pixel::rgba8(dithered);
                         if format == CpuPixelFormat::Bgra8Srgb {
                             rgba.swap(0, 2);
+                        } else if format == CpuPixelFormat::Bgrx8Srgb {
+                            let [_, r, g, b] = words[y * 129 + x].to_be_bytes();
+                            rgba = [b, g, r, 255];
                         }
                         let i = y * stride + x * 4;
                         expected[i..i + 4].copy_from_slice(&rgba);

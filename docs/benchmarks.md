@@ -583,5 +583,30 @@ The [cpu-bench](../benches/fret-bench/src/bin/cpu_bench.rs) harness (`--features
 ### Reproduce the CPU rasterizer benchmark run
 
 ```bash
-cargo +1.100.0 run --manifest-path benches/fret-bench/Cargo.toml --release --features cpu --bin cpu-bench
+cargo +1.100.0 run --manifest-path benches/fret-bench/Cargo.toml --release --no-default-features --features cpu --bin cpu-bench
 ```
+
+### Second-wave software rasterization & `cpui`-parity workloads (`cpu-bench`, Plan 111)
+
+[Plan 111](plans/111-fret-cpu-v2-cpui-parity-and-native-present.md) added L2-resident horizontal strip tiling (`~1.98 MiB/thread` linear strip canvas at 6K vs. `~280 MiB` full-frame float; worker packed band output remains sized to the active band to keep single-wakeup 4T throughput), zero-alloc CSR strip command binning, a per-strip SDR linear premultiplied `[u16; 4]` fast path with a 65,536-entry exact `LINEAR16_TO_SRGB8` LUT, no-op IGN dithering elision on exact opaque `from_srgb8` fills (preserving IGN under destination-reading blends), horizontal constant-peak spans for both opaque and translucent outer-shadow `SdfQuad`s, alpha-only single-channel `LayerEffect` drop-shadow Gaussian convolution, root opaque occlusion skipping, safe zero-copy `CpuTarget::from_xrgb32` and `CpuPixelFormat::Bgrx8Srgb`, `CpuUiRenderer::set_auto_threads()`, and `fret_cpu::scroll_pixels` (plus zero-copy macOS `IOSurface` + `CALayer` + `PurgeableVolatile` presentation in `platform/fret-platform-macos` and `fret-host`).
+
+Measured on the same quiet Apple M4 Pro (`--release`, 6 warm-up / 24 sampled frames, `<= 1 LSB` Metal GPU parity verified across `382/382` `pixel_tests` + `gpu_regressions` + `vello_layer`, all 16 workloads asserted `0 B (0)` steady-state caller allocation; scroll rows measure pre-built raster-only scroll blit + exposed 14-px strip repaint):
+
+| Workload | Physical px | Scale | T | Plan 110 p50 | Post-Plan 111 p50 / p95 | Wave-2 Speedup | Throughput (Mpx/s) | Caller Alloc |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `SolidCards200` | `1920×1080` | 1.0× | 1 | 11.282 ms | **4.946 / 5.410 ms** | **2.28×** (`29.1×` vs Pre-110) | `183.8 → 419.2` | **0 B (0)** |
+| `SolidCards200_MT4` | `1920×1080` | 1.0× | 4 | 3.158 ms | **1.449 / 1.531 ms** | **2.18×** (`26.4×` vs Pre-110) | `656.6 → 1,430.8` | **0 B (0)** |
+| `DenseTextPage` | `1920×1080` | 1.0× | 1 | 6.644 ms | **2.014 / 2.143 ms** | **3.30×** (`26.5×` vs Pre-110) | `312.1 → 1,029.5` | **0 B (0)** |
+| `SolidCards200_2x` | `1920×1080` | 2.0× | 1 | 34.279 ms | **6.005 / 6.123 ms** | **5.71×** | `60.5 → 345.3` | **0 B (0)** |
+| `DenseTextPage_2x` | `1920×1080` | 2.0× | 1 | 7.019 ms | **1.900 / 2.024 ms** | **3.69×** | `295.4 → 1,091.6` | **0 B (0)** |
+| `CursorDamageWithShadow` (`36 px`) | `1920×1080` | 1.0× | 1 | 0.029 ms | **0.035 / 0.044 ms** | — (`3,367×` vs Pre-110) | 36 px untouched halo | **0 B (0)** |
+| `BackdropBlurCards` | `1920×1080` | 1.0× | 1 | 20.450 ms | **19.379 / 19.673 ms** | **1.06×** (`9.7×` vs Pre-110) | `101.4 → 107.0` | **0 B (0)** |
+| `LayerGaussianDropShadow` | `1920×1080` | 1.0× | 1 | 27.484 ms | **22.009 / 22.206 ms** | **1.25×** (`6.1×` vs Pre-110) | `75.4 → 94.2` | **0 B (0)** |
+| `WorldSpacePanel3D` | `1280×720` | 1.0× | 1 | 3.601 ms | **4.138 / 4.233 ms** | — (`8.9×` vs Pre-110) | `222.7` | **0 B (0)** |
+| `CpuiHello800x600_2x` | `1600×1200` | 2.0× | 1 | 6.577 ms | **0.693 / 0.764 ms** | **9.49×** | `291.9 → 2,771.6` | **0 B (0)** |
+| `CpuiHello800x600_2x_Xrgb32` | `1600×1200` | 2.0× | 1 | — | **0.639 / 0.686 ms** | — | **`3,005.7`** | **0 B (0)** |
+| `CpuiList6K_2x` | `5528×3320` | 2.0× | 1 | 73.376 ms | **12.818 / 13.063 ms** | **5.72×** | `250.1 → 1,431.8` | **0 B (0)** |
+| `CpuiList6K_2x_MT4` | `5528×3320` | 2.0× | 4 | 20.655 ms | **4.439 / 4.727 ms** | **4.65×** | `888.5 → 4,134.8` | **0 B (0)** |
+| `CpuiShadowedCards6K_2x_MT4` | `5528×3320` | 2.0× | 4 | 270.308 ms | **21.919 / 22.187 ms** | **12.33×** | `67.9 → 837.3` | **0 B (0)** |
+| `CpuiListScroll6K_2x` (`14 px` strip) | `5528×3320` | 2.0× | 1 | — | **2.406 / 2.709 ms** | — | 77,392 repainted + ~18.28M copied | **0 B (0)** |
+| `CpuiShadowedCardsScroll6K_2x` (`14 px` strip) | `5528×3320` | 2.0× | 1 | — | **2.671 / 3.131 ms** | — | 77,392 repainted + ~18.28M copied | **0 B (0)** |

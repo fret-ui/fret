@@ -235,11 +235,16 @@ impl<A: HostApp> Driver<A> {
                 damage,
                 fonts: &host.text,
             };
-            let stats = window
+            let window_cpu = window
                 .cpu
                 .as_mut()
-                .ok_or(HostError::WindowUnavailable(HostWindowId::PRIMARY))?
-                .present(cpu, None, window.options.clear_color, frame, || true)?;
+                .ok_or(HostError::WindowUnavailable(HostWindowId::PRIMARY))?;
+            let stats =
+                window_cpu.present(cpu, None, window.options.clear_color, frame, || true)?;
+            if stats.is_none() && window_cpu.has_pending_present() {
+                composed.abort(&mut dock.staged_panes);
+                return Ok(None);
+            }
             dock.cpu_damage.commit();
             schedule_cpu_sim(window, continuous);
             if stats.is_some() {

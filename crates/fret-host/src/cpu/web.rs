@@ -35,6 +35,11 @@ impl CpuPresenter {
         self.frame.presented = None;
     }
 
+    /// Forces a complete repaint when the canvas becomes visible again.
+    pub fn mark_occluded_purgeable(&mut self) {
+        self.invalidate();
+    }
+
     /// Renders logical `damage` at `scale_factor` and presents to the physical canvas `size`.
     /// Returns `None` when the canvas needs no update.
     pub fn present(
