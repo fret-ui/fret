@@ -459,15 +459,18 @@ impl Accessibility {
 
     /// Whether another accepted update is needed to finish projection or resolve links.
     pub fn has_pending_projection(&self) -> bool {
-        !self.deferred_frontier.is_empty()
-            || !self.demands.is_empty()
-            || !self.retry_links.is_empty()
+        self.active
+            && (!self.deferred_frontier.is_empty()
+                || !self.demands.is_empty()
+                || !self.retry_links.is_empty())
     }
 
     /// Requests this node and its exposed ancestry in the next accepted update.
     /// Hidden, removed and out-of-scope nodes cannot be forced into the presentation.
     pub fn ensure_node_projected(&mut self, node: NodeId) {
-        self.demands.insert(node);
+        if self.active {
+            self.demands.insert(node);
+        }
     }
 
     fn track_virtual_live(
@@ -935,7 +938,7 @@ impl Accessibility {
             .drain(..)
             .chain(changes.into_iter().flatten());
         let mut semantics = tree.semantics_projection();
-        let scope = SemanticPresentation::new(tree, root, &mut semantics);
+        let mut scope = SemanticPresentation::branches(tree, root, &mut semantics);
         let mut roots_changed = scope.roots != self.roots;
         let mut windows = std::mem::take(&mut self.virtual_windows);
         let mut scratch = std::mem::take(&mut self.scratch);
@@ -952,8 +955,17 @@ impl Accessibility {
                 windows.revoke_stale(tree, &scope);
             }
         }
+        scope.attach_submenus(tree, &mut semantics, &windows);
         if let Some(frame) = frame {
             for &(node, policy) in frame.values {
+                // Deferred nodes have no prior value to mask. Admission reads the live value.
+                if self.scope.is_some()
+                    && self.frame_node_budget.is_some()
+                    && !self.nodes.contains_key(&node)
+                {
+                    self.scheduler.retire(node);
+                    continue;
+                }
                 let flags = semantics.flags(node);
                 if let Some(root) = scope.presented_root(tree, node)
                     && NodeEligibility::projects_semantics(flags)
@@ -1179,13 +1191,16 @@ impl Accessibility {
         ) {
             // A resize can move a cell to a different synthetic row without
             // changing its retained parent or semantic identity.
-            if let Some(parent) = self
-                .nodes
-                .get(&id)
-                .filter(|node| {
-                    change != A11yChange::Transform || node.shell.role() == Role::GridCell
-                })
-                .and_then(|node| node.parent)
+            let grid_parent = match self.nodes.get(&id) {
+                Some(node)
+                    if change != A11yChange::Transform || node.shell.role() == Role::GridCell =>
+                {
+                    node.parent
+                }
+                None if change == A11yChange::Transform => scope.parent(tree, id),
+                _ => None,
+            };
+            if let Some(parent) = grid_parent
                 && self
                     .nodes
                     .get(&parent)
@@ -1216,7 +1231,11 @@ impl Accessibility {
                 }
             }
             if let Some(users) = self.link_users.get(&id)
-                && tree.scroll_viewport_rect(id).is_some()
+                && (tree.scroll_viewport_rect(id).is_some()
+                    || self
+                        .nodes
+                        .get(&id)
+                        .is_some_and(|old| old.shell.scroll_x().is_some()))
             {
                 queue.rebuild(users.iter().copied().filter(|user| {
                     self.nodes
@@ -1263,7 +1282,7 @@ impl Accessibility {
             let old = self.nodes.get(&id);
             let rotated = old.is_some_and(|old| old.exposure != exposure);
             let prior_live = old.and_then(|old| old.virtual_live);
-            let links = link_targets(tree, id, &semantic);
+            let links = link_targets(tree, id, &semantic, pass.windows.get(id));
             Self::track_links(
                 &mut self.link_users,
                 id,
@@ -1625,7 +1644,7 @@ impl Accessibility {
         loop {
             let published = self.nodes.get(&id)?;
             match published.shell.role() {
-                Role::Table | Role::Grid | Role::TreeGrid => return Some(id),
+                role if table_like(role) => return Some(id),
                 Role::Row => return None,
                 _ => id = published.parent?,
             }
@@ -2075,7 +2094,12 @@ fn ancestors(tree: &UiTree, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
     })
 }
 
-fn link_targets(tree: &UiTree, id: NodeId, semantic: &SemanticsNode) -> Vec<NodeId> {
+fn link_targets(
+    tree: &UiTree,
+    id: NodeId,
+    semantic: &SemanticsNode,
+    window: Option<&Window>,
+) -> Vec<NodeId> {
     // Track unresolved links too so an eligible target can be published later.
     let relations = tree.authored_semantics(id).unwrap_or(semantic);
     let mut targets: Vec<_> = [
@@ -2086,10 +2110,9 @@ fn link_targets(tree: &UiTree, id: NodeId, semantic: &SemanticsNode) -> Vec<Node
     .flatten()
     .chain(relations.column_header_targets())
     .chain(relations.row_parent)
-    .chain(relations.labelled_by_targets())
-    .chain(relations.described_by_targets())
-    .chain(semantic.labelled_by_targets())
-    .chain(semantic.described_by_targets())
+    .chain(tree.semantic_relation_targets(id))
+    // A virtual owner refers directly to the realized address, even through wrappers.
+    .chain(window.into_iter().flat_map(Window::exposure_dependencies))
     .chain(semantic.controls.iter().copied())
     .chain(semantic.owns.iter().copied())
     .filter(|&target| target != id)

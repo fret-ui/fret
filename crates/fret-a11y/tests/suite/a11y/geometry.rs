@@ -402,6 +402,24 @@ fn scrollbar_relative_actions_and_projection_follow_the_live_viewport() {
     );
     assert!(!contains(&bridge, &scrolled, content));
 
+    for (overflow, max) in [(Overflow::Visible, 100.), (Overflow::Scroll, 300.)] {
+        tree.node_mut(viewport)
+            .unwrap()
+            .edit_style(|s| s.overflow_y = overflow)
+            .unwrap();
+        layout(&mut tree);
+        let delta = update(&mut bridge, &tree, root, &mut text);
+        let current = node(&delta, access_id(&bridge, track));
+        let mut fresh = Accessibility::default();
+        fresh.set_active(true);
+        let full = update(&mut fresh, &tree, root, &mut text);
+        let expected = node(&full, access_id(&fresh, track));
+        assert_eq!(current.max_numeric_value(), Some(max));
+        assert_eq!(current.max_numeric_value(), expected.max_numeric_value());
+        assert_eq!(current.numeric_value(), expected.numeric_value());
+        assert_eq!(current.min_numeric_value(), expected.min_numeric_value());
+    }
+
     tree.node_mut(content)
         .and_then(|mut node| node.edit_style(|style| style.height = Length::Px(50.0)))
         .unwrap();

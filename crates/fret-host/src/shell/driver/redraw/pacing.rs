@@ -205,35 +205,19 @@ impl<A: HostApp> Driver<A> {
                 || modal.is_some_and(|lock| lock.blocks_target(&self.session, id, window.active));
             blocked.then_some(id)
         }));
-        if dock_semantics_changed
-            || self
-                .session
-                .dock
-                .as_ref()
-                .is_some_and(|dock| dock.a11y.needs_publish())
+        if self
+            .session
+            .dock
+            .as_ref()
+            .is_some_and(|dock| dock.a11y.publish_on_wait(dock_semantics_changed))
         {
-            if let Some(dock) = &mut self.session.dock {
-                dock.a11y.pending_projection = false;
-            }
             self.publish_dock_accessibility(now);
         }
         let host = &mut self.session;
-        let mut a11y_deadline = host.dock.as_mut().and_then(|dock| {
-            if host
-                .windows
-                .get_mut(&HostWindowId::PRIMARY)
-                .is_some_and(|window| std::mem::take(&mut window.accesskit.declined))
-            {
-                // Dock publication is eager. Rebuild on the next external event
-                // instead of advancing a projection the adapter never received.
-                dock.a11y.retry_projection();
-                return None;
-            }
-            dock.a11y
-                .pending_projection
-                .then_some(now)
-                .or(dock.a11y.next_scroll_update)
-        });
+        let mut a11y_deadline = host
+            .dock
+            .as_mut()
+            .and_then(|dock| dock.a11y.take_deadline(now));
         let mut retry_platform_release = host.pointer_lock.retry(&mut host.windows);
         for (&id, window) in &mut host.windows {
             if !(window.retiring || id == HostWindowId::PRIMARY && host.dock.is_some())

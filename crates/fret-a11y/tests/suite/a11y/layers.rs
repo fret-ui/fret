@@ -551,3 +551,68 @@ fn native_root_grafts_a_logical_surface_before_focusing_it() {
     stale.target_tree = tree_id;
     assert_eq!(bridge.action(&mut tree, stale), ActionResult::Ignored);
 }
+
+#[test]
+fn virtual_menu_owns_the_open_submenu_while_its_anchor_is_filtered() {
+    use fret_a11y::{VirtualItem, VirtualViewport};
+    use fret_core::behaviors::OpenPresentation;
+    for budget in [None, std::num::NonZeroUsize::new(1)] {
+        let mut tree = UiTree::new();
+        let [root, menu, trigger, submenu] = std::array::from_fn(|_| spawn_box(&mut tree));
+        tree.append_child(menu, trigger).unwrap();
+        tree.append_child(trigger, submenu).unwrap();
+        tree.park_layer(submenu).unwrap();
+        for (id, role) in [
+            (menu, SemanticsRole::Menu),
+            (trigger, SemanticsRole::MenuItem),
+            (submenu, SemanticsRole::Menu),
+        ] {
+            tree.node_mut(id)
+                .unwrap()
+                .set_semantics(Some(SemanticsNode::new(role)))
+                .unwrap();
+        }
+        tree.open_presentation(OpenPresentation::surface(
+            root,
+            Layer::new(menu, LayerKind::Menu),
+        ))
+        .unwrap();
+        let mut bridge = Accessibility::default();
+        bridge.set_active(true);
+        bridge.set_frame_node_budget(budget);
+        let mut text = TextLayoutCache::new();
+        let stage = |bridge: &mut Accessibility, tree: &UiTree, visible| {
+            bridge.set_virtual_viewport(tree, VirtualViewport::new(menu, 1, visible), |_| {
+                Some(VirtualItem::new("trigger", Some(trigger)))
+            });
+        };
+        stage(&mut bridge, &tree, 0..0);
+        let mut consumer = Tree::new(update(&mut bridge, &tree, root, &mut text), true);
+        tree.open_presentation(OpenPresentation::surface(
+            root,
+            Layer::new(submenu, LayerKind::Menu).with(|layer| {
+                layer.parent_layer = Some(menu);
+                layer.anchor = Some(trigger);
+            }),
+        ))
+        .unwrap();
+        for visible in [false, true, false, true] {
+            stage(&mut bridge, &tree, 0..usize::from(visible));
+            consumer.update_and_process_changes(
+                update(&mut bridge, &tree, root, &mut text),
+                &mut IgnoreChanges,
+            );
+            let popup = consumer
+                .state()
+                .node_by_tree_local_id(access_id(&bridge, submenu), TreeId::ROOT)
+                .unwrap();
+            let parent = if visible { trigger } else { menu };
+            assert_eq!(
+                popup.parent().unwrap().locate().0,
+                access_id(&bridge, parent)
+            );
+            assert_eq!(bridge.published_id(trigger).is_some(), visible);
+            assert!(!bridge.has_pending_projection());
+        }
+    }
+}

@@ -86,8 +86,15 @@ impl Queue {
 // ranks in place, retaining the container's FIFO position.
 #[derive(Debug, Default)]
 pub(super) struct Frontier {
-    order: VecDeque<NodeId>,
-    remaining: FxHashMap<NodeId, VecDeque<(usize, NodeId)>>,
+    order: VecDeque<(NodeId, u64)>,
+    remaining: FxHashMap<NodeId, DeferredChildren>,
+    generation: u64,
+}
+
+#[derive(Debug)]
+struct DeferredChildren {
+    generation: u64,
+    edges: VecDeque<(usize, NodeId)>,
 }
 
 impl Frontier {
@@ -95,24 +102,59 @@ impl Frontier {
         self.remaining.is_empty()
     }
 
-    fn replace(&mut self, parent: NodeId, missing: VecDeque<(usize, NodeId)>) {
-        if missing.is_empty() {
-            self.remaining.remove(&parent);
-        } else if self.remaining.insert(parent, missing).is_none() {
-            self.order.push_back(parent);
+    fn lost_edges(&self, parent: NodeId, children: &[NodeId]) -> bool {
+        self.remaining.get(&parent).is_some_and(|entry| {
+            entry
+                .edges
+                .iter()
+                .any(|&(rank, child)| children.get(rank) != Some(&child))
+        })
+    }
+
+    fn compact(&mut self) {
+        if self.order.len() > self.remaining.len().saturating_mul(2).max(16) {
+            self.order.retain(|(parent, generation)| {
+                self.remaining
+                    .get(parent)
+                    .is_some_and(|entry| entry.generation == *generation)
+            });
+        }
+    }
+
+    fn replace(&mut self, parent: NodeId, edges: VecDeque<(usize, NodeId)>) {
+        if edges.is_empty() {
+            if self.remaining.remove(&parent).is_some() {
+                self.compact();
+            }
+        } else if let Some(entry) = self.remaining.get_mut(&parent) {
+            entry.edges = edges;
+        } else {
+            self.generation += 1;
+            self.order.push_back((parent, self.generation));
+            self.remaining.insert(
+                parent,
+                DeferredChildren {
+                    generation: self.generation,
+                    edges,
+                },
+            );
+            self.compact();
         }
     }
 
     fn next(&mut self, available: bool) -> Option<(NodeId, usize, NodeId)> {
-        while let Some(&parent) = self.order.front() {
-            if let Some(edges) = self.remaining.get_mut(&parent) {
+        while let Some(&(parent, generation)) = self.order.front() {
+            if let Some(entry) = self.remaining.get_mut(&parent)
+                && entry.generation == generation
+            {
                 if !available {
                     return None;
                 }
-                let (rank, child) = edges.pop_front().unwrap();
-                if edges.is_empty() {
+                let (rank, child) = entry.edges.pop_front().unwrap();
+                if entry.edges.is_empty() {
                     self.remaining.remove(&parent);
                     self.order.pop_front();
+                    self.compact();
                 }
                 return Some((parent, rank, child));
             }
@@ -145,6 +187,7 @@ impl Accessibility {
                 }
                 queue.pending.swap_remove(index);
                 queue.full.remove(&id);
+                self.scheduler.retire(id);
                 if live_node(tree, id) {
                     work.immediate.insert(id);
                 } else if let Some(parent) = scope.parent(tree, id) {
@@ -162,7 +205,7 @@ impl Accessibility {
             if let Some(focus) = pass.value_focus
                 && let Some(semantic) = pass.node(focus)
             {
-                for target in link_targets(tree, focus, &semantic) {
+                for target in link_targets(tree, focus, &semantic, None) {
                     if !self.nodes.contains_key(&target) && pass.flags(target).is_some() {
                         work.immediate.insert(target);
                         if self.nodes.contains_key(&focus) {
@@ -231,12 +274,26 @@ impl Accessibility {
             });
             if let Some((parent, rank)) = edge {
                 if scope.parent(tree, id) != Some(parent) || next.is_none() {
+                    self.scheduler.retire(id);
                     queue.rebuild([parent]);
+                    queue.rebuild(self.published_table_ancestor(parent));
                     continue;
                 }
                 left = left.saturating_sub(1);
                 queue.full.insert(id);
-                if !queue.full.contains(&parent) {
+                // Position changes need not move the layout box. Recheck grouping
+                // once at completion even if no geometry change was recorded.
+                if !self.deferred_frontier.remaining.contains_key(&parent)
+                    && self
+                        .nodes
+                        .get(&parent)
+                        .is_some_and(|n| n.shell.role() == Role::Grid)
+                    && next
+                        .as_ref()
+                        .is_some_and(|(s, _)| s.role == SemanticsRole::GridCell)
+                {
+                    queue.rebuild([parent]);
+                } else if !queue.full.contains(&parent) {
                     work.extensions.push((parent, rank, id));
                 }
             }
@@ -261,8 +318,18 @@ impl Accessibility {
             }
             if let Some(users) = self.link_users.get(&id) {
                 if old.is_none() && next.is_some() && limited {
-                    // This queue survives the current pass's de-duplication set.
-                    self.retry_links.extend(users);
+                    // Realized pins and reveal actions must be current before focus resolves.
+                    for &user in users {
+                        if pass
+                            .windows
+                            .get(user)
+                            .is_some_and(|window| window.slot(id).is_some())
+                        {
+                            queue.rebuild([user]);
+                        } else {
+                            self.retry_links.insert(user);
+                        }
+                    }
                 } else if rotated
                     || old.is_some() != next.is_some()
                     || changed.intersects(F::SECRET | F::DISABLED | F::AGENT_HIDDEN)
@@ -297,7 +364,10 @@ impl Accessibility {
                     .filter(|s| s.role == SemanticsRole::Row)
                     .and_then(|s| s.size_of_set);
                 let boundary = |r| table_like(r) || r == Role::Row;
-                if old_columns != columns
+                // Rows contribute to metadata before their edges are committed. In
+                // particular, both published and candidate lists can now be empty.
+                if self.deferred_frontier.lost_edges(id, &children)
+                    || old_columns != columns
                     || old.is_some_and(|n| boundary(n.shell.role()))
                         != semantic.is_some_and(|s| boundary(role(s, false)))
                     || old.is_some_and(|n| n.children != children || old_parent != parent)
@@ -323,7 +393,7 @@ impl Accessibility {
                 }));
             }
             let Some((semantic, exposure)) = next else {
-                self.deferred_frontier.remaining.remove(&id);
+                self.deferred_frontier.replace(id, VecDeque::new());
                 work.retired.push(id);
                 continue;
             };
@@ -399,6 +469,8 @@ impl Accessibility {
                 virtual_row,
             });
         }
+        // Emission resolves every prepared shell against the complete admission map.
+        self.retry_links.retain(|id| !queue.full.contains(id));
     }
 
     pub(super) fn commit_extensions(
@@ -490,4 +562,25 @@ fn live_node(tree: &UiTree, id: NodeId) -> bool {
         .and_then(|c| c.live)
         .or_else(|| tree.authored_semantics(id).and_then(|s| s.live))
         .is_some_and(|live| live != LiveRegion::Off)
+}
+
+#[test]
+fn frontier_requeues_at_the_tail_and_bounds_stale_tickets() {
+    use fret_core::{NodeKind, NodeStyle};
+    let mut tree = UiTree::new();
+    let [a, b, c, child] = std::array::from_fn(|_| tree.spawn(NodeKind::Box, NodeStyle::default()));
+    let mut frontier = Frontier::default();
+    for parent in [a, b, c] {
+        frontier.replace(parent, [(0, child)].into());
+    }
+    for _ in 0..100 {
+        frontier.replace(b, VecDeque::new());
+        frontier.replace(b, [(0, child)].into());
+        assert!(frontier.order.len() <= 16);
+    }
+    frontier.replace(a, [(1, child)].into());
+    for parent in [a, c, b] {
+        assert_eq!(frontier.next(true).unwrap().0, parent);
+    }
+    assert_eq!(frontier.next(true), None);
 }
