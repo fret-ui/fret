@@ -557,6 +557,7 @@ impl Scene {
             if rect == extent && fill.color[3] == 1.0)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn sdr(&self, bounds: PixelRect) -> bool {
         self.overdraw.eligible(bounds)
     }

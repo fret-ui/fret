@@ -2,11 +2,9 @@
 
 use std::{collections::BTreeSet, fmt, sync::Arc};
 
-use serde::Deserialize;
-
 use crate::{
     CompilerDiagnostic, PackageFs,
-    json::{self, JsonValue},
+    json::{self, JsonObject, JsonValue, take_optional, take_required},
 };
 
 /// Compile-time contracts exported by a host's custom controls.
@@ -241,7 +239,7 @@ impl PackageCatalogs {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug)]
 pub(crate) struct Control {
     schema: u32,
     pub(crate) package: String,
@@ -252,14 +250,64 @@ pub(crate) struct Control {
     pub(crate) events: Vec<Event>,
     pub(crate) outputs: Vec<Output>,
     pub(crate) variants: Vec<Variant>,
-    // Validate the complete descriptor on input, including runtime-only metadata.
-    #[serde(rename = "types")]
-    _types: Vec<Record>,
-    #[serde(default, rename = "property_coercions")]
-    _property_coercions: Vec<Coercion>,
+}
+
+fn parse_vec<T>(
+    value: JsonValue,
+    mut parse: impl FnMut(JsonValue) -> Result<T, json::Error>,
+) -> Result<Vec<T>, json::Error> {
+    let values = value.into_array()?;
+    let mut out = Vec::with_capacity(values.len());
+    for item in values {
+        out.push(parse(item)?);
+    }
+    Ok(out)
+}
+
+fn parse_default_vec<T>(
+    fields: &mut JsonObject,
+    key: &str,
+    parse: impl FnMut(JsonValue) -> Result<T, json::Error>,
+) -> Result<Vec<T>, json::Error> {
+    match fields.remove(key) {
+        Some(value) => parse_vec(value, parse),
+        None => Ok(Vec::new()),
+    }
 }
 
 impl Control {
+    fn from_json_value(value: JsonValue) -> Result<Self, json::Error> {
+        let mut fields = value.into_object()?;
+        let schema = take_required(&mut fields, "schema")?.into_u32()?;
+        let package = take_required(&mut fields, "package")?.into_string()?;
+        let key = take_required(&mut fields, "key")?.into_string()?;
+        let positional = take_optional(&mut fields, "positional")
+            .map(JsonValue::into_string)
+            .transpose()?;
+        let properties = parse_vec(
+            take_required(&mut fields, "properties")?,
+            Property::from_json,
+        )?;
+        let parts = parse_vec(take_required(&mut fields, "parts")?, Part::from_json)?;
+        let events = parse_vec(take_required(&mut fields, "events")?, Event::from_json)?;
+        let outputs = parse_vec(take_required(&mut fields, "outputs")?, Output::from_json)?;
+        let variants = parse_vec(take_required(&mut fields, "variants")?, Variant::from_json)?;
+        // Validate the complete descriptor on input, including runtime-only metadata.
+        let _types = parse_vec(take_required(&mut fields, "types")?, validate_record)?;
+        let _coercions = parse_default_vec(&mut fields, "property_coercions", validate_coercion)?;
+        Ok(Self {
+            schema,
+            package,
+            key,
+            positional,
+            properties,
+            parts,
+            events,
+            outputs,
+            variants,
+        })
+    }
+
     fn read(key: Option<&str>, mut value: JsonValue) -> Result<Self, CatalogError> {
         if let JsonValue::Object(fields) = &mut value
             && let Some(descriptor) = fields.remove("descriptor")
@@ -270,7 +318,7 @@ impl Control {
             }
             value = descriptor;
         }
-        let control = Self::deserialize(value)?;
+        let control = Self::from_json_value(value)?;
         if control.schema != 1 || control.key.is_empty() || control.package.is_empty() {
             return Err(CatalogError(
                 "invalid control descriptor identity or schema".into(),
@@ -308,34 +356,63 @@ pub(crate) fn source_key(name: &str) -> String {
     name.replace('-', "_")
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug)]
 pub(crate) struct Property {
     pub(crate) key: String,
-    #[serde(flatten)]
     pub(crate) ty: ValueType,
-    #[serde(default)]
     pub(crate) aliases: Vec<String>,
-    #[serde(default)]
     pub(crate) required: bool,
     pub(crate) modes: Vec<Mode>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
+impl Property {
+    fn from_json(value: JsonValue) -> Result<Self, json::Error> {
+        let mut fields = value.into_object()?;
+        Ok(Self {
+            key: take_required(&mut fields, "key")?.into_string()?,
+            ty: ValueType::from_object(&mut fields)?,
+            aliases: parse_default_vec(&mut fields, "aliases", JsonValue::into_string)?,
+            required: match fields.remove("required") {
+                Some(v) => v.into_bool()?,
+                None => false,
+            },
+            modes: parse_vec(take_required(&mut fields, "modes")?, Mode::from_json)?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
     Fixed,
     Read,
     Write,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+impl Mode {
+    fn from_json(value: JsonValue) -> Result<Self, json::Error> {
+        match value.into_string()?.as_str() {
+            "fixed" => Ok(Self::Fixed),
+            "read" => Ok(Self::Read),
+            "write" => Ok(Self::Write),
+            _ => Err(json::Error("unknown property mode".into())),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct ValueType {
-    #[serde(rename = "type")]
     pub(crate) kind: String,
     pub(crate) nullable: bool,
 }
 
 impl ValueType {
+    fn from_object(fields: &mut JsonObject) -> Result<Self, json::Error> {
+        Ok(Self {
+            kind: take_required(fields, "type")?.into_string()?,
+            nullable: take_required(fields, "nullable")?.into_bool()?,
+        })
+    }
+
     pub(crate) fn abi(&self) -> Option<u16> {
         use crate::sema::types::PrimitiveType;
         let ty = match self.kind.as_str() {
@@ -357,102 +434,193 @@ impl ValueType {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug)]
 pub(crate) struct Event {
     pub(crate) key: String,
     pub(crate) payload: Payload,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
+impl Event {
+    fn from_json(value: JsonValue) -> Result<Self, json::Error> {
+        let mut fields = value.into_object()?;
+        Ok(Self {
+            key: take_required(&mut fields, "key")?.into_string()?,
+            payload: Payload::from_json(take_required(&mut fields, "payload")?)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) enum Payload {
     None {},
     Value(ValueType),
     Fields { fields: Vec<EventField> },
 }
 
-#[derive(Clone, Debug, Deserialize)]
+impl Payload {
+    fn from_json(value: JsonValue) -> Result<Self, json::Error> {
+        let mut fields = value.into_object()?;
+        match take_required(&mut fields, "kind")?.into_string()?.as_str() {
+            "none" => Ok(Self::None {}),
+            "value" => Ok(Self::Value(ValueType::from_object(&mut fields)?)),
+            "fields" => Ok(Self::Fields {
+                fields: parse_vec(take_required(&mut fields, "fields")?, EventField::from_json)?,
+            }),
+            _ => Err(json::Error("unknown event payload kind".into())),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct EventField {
     pub(crate) name: String,
-    #[serde(flatten)]
     pub(crate) ty: ValueType,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+impl EventField {
+    fn from_json(value: JsonValue) -> Result<Self, json::Error> {
+        let mut fields = value.into_object()?;
+        Ok(Self {
+            name: take_required(&mut fields, "name")?.into_string()?,
+            ty: ValueType::from_object(&mut fields)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct Output {
     pub(crate) key: String,
-    #[serde(rename = "type")]
     pub(crate) kind: String,
     pub(crate) visibility: String,
-    #[serde(rename = "use")]
     pub(crate) usage: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+impl Output {
+    fn from_json(value: JsonValue) -> Result<Self, json::Error> {
+        let mut fields = value.into_object()?;
+        Ok(Self {
+            key: take_required(&mut fields, "key")?.into_string()?,
+            kind: take_required(&mut fields, "type")?.into_string()?,
+            visibility: take_required(&mut fields, "visibility")?.into_string()?,
+            usage: take_required(&mut fields, "use")?.into_string()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct Variant {
     pub(crate) id: String,
     pub(crate) cases: Vec<VariantCase>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+impl Variant {
+    fn from_json(value: JsonValue) -> Result<Self, json::Error> {
+        let mut fields = value.into_object()?;
+        Ok(Self {
+            id: take_required(&mut fields, "id")?.into_string()?,
+            cases: parse_vec(take_required(&mut fields, "cases")?, VariantCase::from_json)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct VariantCase {
     pub(crate) name: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-struct Record {
-    #[serde(rename = "id")]
-    _id: String,
-    #[serde(rename = "fields")]
-    _fields: Vec<RecordField>,
+impl VariantCase {
+    fn from_json(value: JsonValue) -> Result<Self, json::Error> {
+        let mut fields = value.into_object()?;
+        Ok(Self {
+            name: take_required(&mut fields, "name")?.into_string()?,
+        })
+    }
 }
 
-#[derive(Clone, Debug, Deserialize)]
-struct RecordField {
-    #[serde(rename = "key")]
-    _key: String,
-    #[serde(flatten)]
-    _ty: ValueType,
+fn validate_record(value: JsonValue) -> Result<(), json::Error> {
+    let mut fields = value.into_object()?;
+    let _ = take_required(&mut fields, "id")?.into_string()?;
+    let _ = parse_vec(take_required(&mut fields, "fields")?, |field| {
+        let mut f = field.into_object()?;
+        let _ = take_required(&mut f, "key")?.into_string()?;
+        let _ = ValueType::from_object(&mut f)?;
+        Ok(())
+    })?;
+    Ok(())
 }
 
-#[derive(Clone, Debug, Deserialize)]
-struct Coercion {
-    #[serde(rename = "property")]
-    _property: String,
-    #[serde(default, rename = "runtime")]
-    _runtime: String,
-    #[serde(rename = "conversion")]
-    _conversion: Conversion,
+fn validate_coercion(value: JsonValue) -> Result<(), json::Error> {
+    let mut fields = value.into_object()?;
+    let _ = take_required(&mut fields, "property")?.into_string()?;
+    if let Some(runtime) = fields.remove("runtime") {
+        let _ = runtime.into_string()?;
+    }
+    match take_required(&mut fields, "conversion")?
+        .into_string()?
+        .as_str()
+    {
+        "duration-to-ms" | "length-px-to-f64" => Ok(()),
+        _ => Err(json::Error("unknown coercion conversion".into())),
+    }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum Conversion {
-    DurationToMs,
-    LengthPxToF64,
-}
-
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug)]
 pub(crate) struct Part {
     pub(crate) id: String,
     pub(crate) min: usize,
     pub(crate) max: Option<usize>,
     pub(crate) placement: Placement,
-    #[serde(rename = "parent")]
-    _parent: Option<String>,
     pub(crate) required_when: Option<String>,
-    #[serde(rename = "pair")]
-    _pair: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
+impl Part {
+    fn from_json(value: JsonValue) -> Result<Self, json::Error> {
+        let mut fields = value.into_object()?;
+        let id = take_required(&mut fields, "id")?.into_string()?;
+        let min = take_required(&mut fields, "min")?.into_usize()?;
+        let max = take_optional(&mut fields, "max")
+            .map(JsonValue::into_usize)
+            .transpose()?;
+        let placement = Placement::from_json(take_required(&mut fields, "placement")?)?;
+        let _parent = take_optional(&mut fields, "parent")
+            .map(JsonValue::into_string)
+            .transpose()?;
+        let required_when = take_optional(&mut fields, "required_when")
+            .map(JsonValue::into_string)
+            .transpose()?;
+        let _pair = take_optional(&mut fields, "pair")
+            .map(JsonValue::into_string)
+            .transpose()?;
+        Ok(Self {
+            id,
+            min,
+            max,
+            placement,
+            required_when,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Placement {
     Root,
     Descendant,
     Child,
     DescendantOf,
     ChildOrChildOf,
+}
+
+impl Placement {
+    fn from_json(value: JsonValue) -> Result<Self, json::Error> {
+        match value.into_string()?.as_str() {
+            "root" => Ok(Self::Root),
+            "descendant" => Ok(Self::Descendant),
+            "child" => Ok(Self::Child),
+            "descendant-of" => Ok(Self::DescendantOf),
+            "child-or-child-of" => Ok(Self::ChildOrChildOf),
+            _ => Err(json::Error("unknown part placement".into())),
+        }
+    }
 }
 
 impl Payload {

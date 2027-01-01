@@ -539,11 +539,12 @@ impl QueryDb {
             let Some(pkg_spec) = self.package_spec(manifest.package()) else {
                 continue;
             };
-            let imports = manifest
-                .paths()
-                .iter()
-                .map(|(spec, &target)| (spec.clone(), self.file_path(target)))
-                .collect();
+            let imports = crate::collect_btree_map(
+                manifest
+                    .paths()
+                    .iter()
+                    .map(|(spec, &target)| (spec.clone(), self.file_path(target))),
+            );
             links.insert(
                 path.clone(),
                 SourceModuleLink {
@@ -557,12 +558,13 @@ impl QueryDb {
     }
 
     fn populate_interface_snapshots(&mut self, inputs: &mut Inputs) -> Result<(), QueryError> {
-        let mut needed: BTreeSet<FileId> = inputs
-            .specs
-            .values()
-            .flat_map(|spec| spec.exports.values().copied())
-            .filter(|file| !inputs.snapshots.contains_key(file))
-            .collect();
+        let mut needed: BTreeSet<FileId> = crate::collect_btree_set(
+            inputs
+                .specs
+                .values()
+                .flat_map(|spec| spec.exports.values().copied())
+                .filter(|file| !inputs.snapshots.contains_key(file)),
+        );
         for (&owner, contract) in &inputs.contracts {
             if !inputs.snapshots.contains_key(&owner.file) {
                 needed.insert(owner.file);
@@ -793,7 +795,8 @@ fn check_library_resources(
     let mut font_bytes = 0u32;
     let mut texture_bytes = 0u32;
 
-    let active_pkgs: BTreeSet<PackageId> = inputs.scopes.values().map(|s| s.package).collect();
+    let active_pkgs: BTreeSet<PackageId> =
+        crate::collect_btree_set(inputs.scopes.values().map(|s| s.package));
 
     for pkg in active_pkgs {
         let Some(spec) = inputs.specs.get(&pkg) else {
@@ -917,7 +920,7 @@ fn collect_package_usage(inputs: &Inputs) -> BTreeMap<PackageId, ManifestUsageRe
             }
         }
     }
-    let mut visited_owners: BTreeSet<OwnerId> = worklist.iter().copied().collect();
+    let mut visited_owners: BTreeSet<OwnerId> = crate::collect_btree_set(worklist.iter().copied());
     while let Some(owner) = worklist.pop() {
         let Some((_, _, body)) = u.body(owner) else {
             continue;

@@ -8,10 +8,11 @@ use super::{SourceCompilation, invalid};
 use crate::{BlueprintError, runtime::FretBundle};
 
 pub(super) fn from_compiler(sources: &BTreeMap<u16, String>) -> BTreeMap<u16, SmolStr> {
-    sources
-        .iter()
-        .map(|(&owner, path)| (owner, SmolStr::new(path)))
-        .collect()
+    crate::collect_btree_map(
+        sources
+            .iter()
+            .map(|(&owner, path)| (owner, SmolStr::new(path))),
+    )
 }
 
 pub(super) fn verify(

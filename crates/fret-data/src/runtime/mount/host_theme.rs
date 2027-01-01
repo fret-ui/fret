@@ -98,14 +98,12 @@ impl RootStyle {
             }) {
                 return result;
             }
-            let next: BTreeMap<_, _> = entries
-                .values()
-                .filter_map(|(key, token)| {
+            let next: BTreeMap<_, _> =
+                crate::collect_btree_map(entries.values().filter_map(|(key, token)| {
                     let address = pools.address(key)?;
                     (pools.tokens.get(&address)?.tag == token.tag())
                         .then(|| (address, (key.clone(), token.clone())))
-                })
-                .collect();
+                }));
             result.patch = (!next.is_empty()).then(|| Arc::new(next));
         }
         result

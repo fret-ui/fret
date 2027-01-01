@@ -1131,23 +1131,25 @@ impl FretBundle {
         {
             None
         } else {
-            use std::collections::{BTreeMap, BTreeSet};
+            use std::collections::BTreeMap;
 
             // A standalone compile has no source owner assigning document IDs.
-            let files: BTreeMap<_, _> = output
-                .emit_sources
-                .iter()
-                .map(|source| source.path())
-                .chain(
+            let files: BTreeMap<_, _> = crate::collect_btree_map(
+                crate::collect_btree_set(
                     output
-                        .node_sources
+                        .emit_sources
                         .iter()
-                        .map(|source| source.path.as_str()),
+                        .map(|source| source.path())
+                        .chain(
+                            output
+                                .node_sources
+                                .iter()
+                                .map(|source| source.path.as_str()),
+                        ),
                 )
-                .collect::<BTreeSet<_>>()
                 .into_iter()
-                .zip(0_u32..)
-                .collect();
+                .zip(0_u32..),
+            );
             let emit_spans = output
                 .emit_sources
                 .iter()

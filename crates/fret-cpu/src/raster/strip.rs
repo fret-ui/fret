@@ -65,6 +65,7 @@ impl Frame {
                     }
                     bounds = self.scene.replay_region(strip, self.extent);
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 if fixed {
                     self.flat_strip(
                         &mut scratch.sdr,
@@ -88,12 +89,31 @@ impl Frame {
                         bounds,
                     )?;
                 }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let _ = fixed;
+                    if !self.scene.layers.is_empty() {
+                        self.replay(scratch, bounds)?;
+                        band.output(&scratch.canvases[0], strip);
+                    } else {
+                        scratch.ensure_root()?;
+                        self.flat_strip(
+                            &mut scratch.canvases[0],
+                            &mut scratch.lut,
+                            &mut scratch.blur,
+                            &mut band,
+                            strip,
+                            bounds,
+                        )?;
+                    }
+                }
                 y0 = strip.y1;
             }
         }
         Ok(count)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn strip_sdr(&self, strip: PixelRect, bounds: PixelRect) -> bool {
         if !self.scene.sdr(bounds) {
             return false;
@@ -109,6 +129,11 @@ impl Frame {
             ..self.extent
         };
         self.scene.sdr(self.scene.replay_region(full, self.extent))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn strip_sdr(&self, _strip: PixelRect, _bounds: PixelRect) -> bool {
+        false
     }
 
     fn spans(&self, draw: &Draw) -> Option<Spans> {
@@ -208,7 +233,13 @@ impl Frame {
             return;
         }
         let spans = &mut candidates[..n];
-        spans.sort_unstable_by_key(|r| r.x0);
+        for i in 1..spans.len() {
+            let mut j = i;
+            while j > 0 && spans[j - 1].x0 > spans[j].x0 {
+                spans.swap(j - 1, j);
+                j -= 1;
+            }
+        }
         for y in bounds.y0..bounds.y1 {
             let mut left = bounds.x0;
             for r in spans.iter() {

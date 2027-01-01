@@ -1,7 +1,7 @@
 //! Contiguous runs of premultiplied linear pixels.
-use crate::pixel::{
-    Pixel, Pixel16, dither, dither_amp, ign, pixel16, premultiply, rgba8, src_over, src_over_u16,
-};
+use crate::pixel::{Pixel, dither, dither_amp, ign, premultiply, rgba8, src_over};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::pixel::{Pixel16, pixel16, src_over_u16};
 use fret_render::{
     Color, ColorTransfer,
     glyph::{GammaParams, GlyphCoverage},
@@ -53,6 +53,7 @@ impl Solid {
             }),
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
     #[inline]
     pub fn fill_u16(self, row: &mut [Pixel16], x: usize, y: usize) {
         let src = pixel16(self.color);
@@ -131,8 +132,10 @@ pub(crate) fn glyph_row(row: &mut [Pixel], mask: &[u8], lut: &[Pixel; 256]) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) type GlyphLut16 = GlyphLut<Pixel16>;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn glyph_row_u16(row: &mut [Pixel16], mask: &[u8], lut: &[Pixel16; 256]) {
     for (dst, &alpha) in row.iter_mut().zip(mask) {
         *dst = src_over_u16(lut[alpha as usize], *dst);

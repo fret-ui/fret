@@ -317,10 +317,11 @@ impl Queries {
         if self.scopes.is_empty() {
             return;
         }
-        self.subscribers = std::mem::take(&mut self.subscribers)
-            .into_iter()
-            .map(|(index, subscriber)| (live_index(index), subscriber))
-            .collect();
+        self.subscribers = crate::collect_btree_map(
+            std::mem::take(&mut self.subscribers)
+                .into_iter()
+                .map(|(index, subscriber)| (live_index(index), subscriber)),
+        );
         for scope in self.scopes.values_mut() {
             for subscription in &mut scope.subscribers {
                 subscription.node = live_index(subscription.node);

@@ -1,6 +1,8 @@
 use super::*;
 use crate::Pixels;
-use crate::pixel::{self, LINEAR16_TO_SRGB8, div65535, pixel16, src_over_u16};
+use crate::pixel;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::pixel::{LINEAR16_TO_SRGB8, div65535, pixel16, src_over_u16};
 
 /// Compile the draw loop for each storage type. Geometry, sampling, clipping
 /// and coverage stay in the same coordinate system and arithmetic order.
@@ -83,6 +85,7 @@ impl Storage for Pixel {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Storage for Pixel16 {
     fn convert(c: Pixel) -> Self {
         pixel16(c)
@@ -176,6 +179,7 @@ impl Storage for Pixel16 {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 fn rgb(table: &[u8; 65536], [r, g, b, _]: Pixel16) -> [u8; 3] {
     [table[r as usize], table[g as usize], table[b as usize]]

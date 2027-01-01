@@ -288,12 +288,14 @@ pub(crate) fn pixel16(p: Pixel) -> Pixel16 {
     p.map(|v| (v * 65535.0 + 0.5) as u16)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub(crate) fn div65535(x: u32) -> u16 {
     let biased = x + 32768;
     ((biased + (biased >> 16)) >> 16) as u16
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub(crate) fn src_over_u16(src: Pixel16, dst: Pixel16) -> Pixel16 {
     let keep = u32::from(!src[3]);
@@ -301,6 +303,7 @@ pub(crate) fn src_over_u16(src: Pixel16, dst: Pixel16) -> Pixel16 {
     std::array::from_fn(|i| src[i].saturating_add(div65535(u32::from(dst[i]) * keep)))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) static LINEAR16_TO_SRGB8: LazyLock<Box<[u8; 65536]>> = LazyLock::new(|| {
     (0..65536)
         .map(|v| quantize(linear_to_srgb(v as f32 / 65535.0)))

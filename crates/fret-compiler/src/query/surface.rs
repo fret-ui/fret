@@ -56,16 +56,13 @@ fn has_evaluated_prefix(prefix: &str, evaluated: &BTreeSet<&str>) -> bool {
 }
 fn prune_local(binding: &Binding, prefix: &str, evaluated: &BTreeSet<&str>) -> Binding {
     if let Some(members) = binding.members.as_deref() {
-        let pruned: Surface = members
-            .iter()
-            .map(|(name, child)| {
-                let mut child_prefix = String::with_capacity(prefix.len() + 2 + name.len());
-                child_prefix.push_str(prefix);
-                child_prefix.push_str("::");
-                child_prefix.push_str(name);
-                (name.clone(), prune_local(child, &child_prefix, evaluated))
-            })
-            .collect();
+        let pruned: Surface = crate::collect_btree_map(members.iter().map(|(name, child)| {
+            let mut child_prefix = String::with_capacity(prefix.len() + 2 + name.len());
+            child_prefix.push_str(prefix);
+            child_prefix.push_str("::");
+            child_prefix.push_str(name);
+            (name.clone(), prune_local(child, &child_prefix, evaluated))
+        }));
         Binding {
             origin: binding.origin,
             package: binding.package,

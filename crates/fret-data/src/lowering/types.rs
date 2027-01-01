@@ -551,10 +551,11 @@ pub(crate) fn bundle_types(
         (TY_STRING_ID, "String", ValueKind::Str),
     ];
     let unsupported = linker.intern(Type::Union(Vec::new()));
-    let mut ids: BTreeMap<_, _> = scalars
-        .into_iter()
-        .map(|(id, name, kind)| (id, linker.intern(Type::Scalar(name.into(), kind))))
-        .collect();
+    let mut ids: BTreeMap<_, _> = crate::collect_btree_map(
+        scalars
+            .into_iter()
+            .map(|(id, name, kind)| (id, linker.intern(Type::Scalar(name.into(), kind)))),
+    );
     ids.insert(TY_SIZE_SPEC_ID, linker.intern(Type::Size));
     // Reserve every ID before connecting members. A List can close a recursive type.
     for &id in host.nominal.keys() {

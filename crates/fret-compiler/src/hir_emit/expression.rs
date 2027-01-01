@@ -56,22 +56,19 @@ impl<'a> DefaultEnv<'a> {
         ty: u16,
         params: &BTreeMap<String, (u16, u16)>,
     ) -> Option<Expr> {
-        let locals = params
-            .iter()
-            .map(|(name, &(a, ty))| {
-                (
-                    name.clone(),
-                    Expr::new(
-                        ty,
-                        E::Load {
-                            opcode: OP_LOAD_PARAM,
-                            a,
-                            b: 0,
-                        },
-                    ),
-                )
-            })
-            .collect();
+        let locals = crate::collect_btree_map(params.iter().map(|(name, &(a, ty))| {
+            (
+                name.clone(),
+                Expr::new(
+                    ty,
+                    E::Load {
+                        opcode: OP_LOAD_PARAM,
+                        a,
+                        b: 0,
+                    },
+                ),
+            )
+        }));
         let mut owner = Owner {
             id: 0,
             origin,

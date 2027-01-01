@@ -793,12 +793,9 @@ pub(crate) fn calc_terms(expr: &Expr) -> Option<CalcTerms> {
     if values.len() > 8 || values.values().any(|val| !val.is_finite()) {
         return None;
     }
-    Some(
-        values
-            .into_iter()
-            .map(|(tag, val)| (tag, val.to_bits()))
-            .collect(),
-    )
+    Some(crate::collect_btree_map(
+        values.into_iter().map(|(tag, val)| (tag, val.to_bits())),
+    ))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

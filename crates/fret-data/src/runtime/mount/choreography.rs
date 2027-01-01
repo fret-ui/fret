@@ -871,10 +871,11 @@ impl Playback {
                 reuse
             });
             if let Some(mut sites) = streaming_sites {
-                self.players = std::mem::take(&mut self.players)
-                    .into_iter()
-                    .filter_map(|(site, player)| Some((sites.remove(&site)?, player)))
-                    .collect();
+                self.players = crate::collect_btree_map(
+                    std::mem::take(&mut self.players)
+                        .into_iter()
+                        .filter_map(|(site, player)| Some((sites.remove(&site)?, player))),
+                );
             }
         }
         for declaration in &mount.bundle.choreography {

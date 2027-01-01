@@ -44,6 +44,42 @@ pub use blueprint::{
 #[cfg(feature = "source")]
 pub use blueprint::{parse_blueprint, parse_blueprint_document, parse_blueprint_with_file_id};
 
+/// Builds a `BTreeMap` by direct insertion, avoiding `BTreeMap::from_iter`'s
+/// per-iterator `slice::sort` monomorphization bloat and temporary `Vec`.
+pub(crate) fn collect_btree_map<K: Ord, V>(
+    iter: impl IntoIterator<Item = (K, V)>,
+) -> std::collections::BTreeMap<K, V> {
+    let mut map = std::collections::BTreeMap::new();
+    for (k, v) in iter {
+        map.insert(k, v);
+    }
+    map
+}
+
+/// Builds a `BTreeMap` from fallible pairs by direct insertion.
+pub(crate) fn try_collect_btree_map<K: Ord, V, E>(
+    iter: impl IntoIterator<Item = Result<(K, V), E>>,
+) -> Result<std::collections::BTreeMap<K, V>, E> {
+    let mut map = std::collections::BTreeMap::new();
+    for item in iter {
+        let (k, v) = item?;
+        map.insert(k, v);
+    }
+    Ok(map)
+}
+
+/// Builds a `BTreeSet` by direct insertion, avoiding `BTreeSet::from_iter`'s
+/// per-iterator `slice::sort` monomorphization bloat and temporary `Vec`.
+pub(crate) fn collect_btree_set<T: Ord>(
+    iter: impl IntoIterator<Item = T>,
+) -> std::collections::BTreeSet<T> {
+    let mut set = std::collections::BTreeSet::new();
+    for item in iter {
+        set.insert(item);
+    }
+    set
+}
+
 // Keep the source limit type used by the sandbox policy available to portable hosts.
 #[cfg(not(feature = "source"))]
 pub use blueprint::ParseLimits;

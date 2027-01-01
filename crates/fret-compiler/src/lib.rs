@@ -53,6 +53,30 @@ pub use public_interface::{
 };
 pub use query::{CompiledLibrary, SharedCompiledLibraries};
 
+/// Builds a `BTreeMap` by direct insertion, avoiding `BTreeMap::from_iter`'s
+/// per-iterator `slice::sort` monomorphization bloat and temporary `Vec`.
+pub(crate) fn collect_btree_map<K: Ord, V>(
+    iter: impl IntoIterator<Item = (K, V)>,
+) -> std::collections::BTreeMap<K, V> {
+    let mut map = std::collections::BTreeMap::new();
+    for (k, v) in iter {
+        map.insert(k, v);
+    }
+    map
+}
+
+/// Builds a `BTreeSet` by direct insertion, avoiding `BTreeSet::from_iter`'s
+/// per-iterator `slice::sort` monomorphization bloat and temporary `Vec`.
+pub(crate) fn collect_btree_set<T: Ord>(
+    iter: impl IntoIterator<Item = T>,
+) -> std::collections::BTreeSet<T> {
+    let mut set = std::collections::BTreeSet::new();
+    for item in iter {
+        set.insert(item);
+    }
+    set
+}
+
 /// Parses a `.fret` source module via `fret-syntax` and converts syntax diagnostics into
 /// structured `CompilerDiagnostic` records.
 pub fn parse_module_source(

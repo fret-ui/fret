@@ -10,8 +10,10 @@ use storage::Storage;
 use crate::blur::{Blur, LayerFilters};
 use crate::clip::ClipGeometry;
 use crate::geometry::{PixelRect, contains, scanline};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::pixel::Pixel16;
 use crate::pixel::{
-    Pixel, Pixel16, blend, dither_srgb, filter, lerp, premultiply, saturate, scale, src_over, unit,
+    Pixel, blend, dither_srgb, filter, lerp, premultiply, saturate, scale, src_over, unit,
 };
 use crate::quad::Spans;
 use crate::scene::{Draw, Layer, Op, Paint, PreparedSprite, Scene, blur_radius};
@@ -44,7 +46,9 @@ pub(crate) struct Scratch {
     blur: Blur,
     filters: LayerFilters,
     lut: GlyphLut,
+    #[cfg(not(target_arch = "wasm32"))]
     lut16: span::GlyphLut16,
+    #[cfg(not(target_arch = "wasm32"))]
     sdr: Canvas<Pixel16>,
 }
 

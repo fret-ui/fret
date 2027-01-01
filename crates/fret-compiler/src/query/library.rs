@@ -351,12 +351,13 @@ impl SharedCompiledLibraries {
                 db.module_semantics_inner(file, ctx)?;
                 db.interface_hash_inner(file)?;
             }
-            let dependencies = db.packages[&id]
-                .0
-                .dependencies
-                .iter()
-                .map(|(name, dep)| (name.clone(), db.packages[dep].0.root.clone()))
-                .collect();
+            let dependencies = crate::collect_btree_map(
+                db.packages[&id]
+                    .0
+                    .dependencies
+                    .iter()
+                    .map(|(name, dep)| (name.clone(), db.packages[dep].0.root.clone())),
+            );
             shared.insert(
                 path,
                 FrozenPackage {
@@ -608,11 +609,8 @@ impl QueryDb {
                     .unwrap_or_default()
             })
             .collect();
-        let indices = packages
-            .into_iter()
-            .enumerate()
-            .map(|(i, pkg)| (pkg, i))
-            .collect();
+        let indices =
+            crate::collect_btree_map(packages.into_iter().enumerate().map(|(i, pkg)| (pkg, i)));
         self.catalogs.insert(
             root,
             LoadedCatalogs {
@@ -649,11 +647,8 @@ impl QueryDb {
                 .insert(package, db.package_spec(package)?.clone());
         }
         let files: Vec<_> = project.files_by_path.values().copied().collect();
-        let indices: BTreeMap<_, _> = files
-            .iter()
-            .enumerate()
-            .map(|(index, &file)| (file, index))
-            .collect();
+        let indices: BTreeMap<_, _> =
+            crate::collect_btree_map(files.iter().enumerate().map(|(index, &file)| (file, index)));
         for &file in &files {
             if let Ok(snapshot) = db.editor_module_snapshot(file) {
                 inputs.paths.insert(file, db.file_path(file));
@@ -1110,17 +1105,17 @@ impl QueryDb {
                         package: c.package,
                         type_parameters: c.type_parameters.len(),
                         parameters: c.parameters.clone(),
-                        outputs: c
-                            .outputs
-                            .iter()
-                            .map(|(k, v)| (k.clone(), v.ty_label.clone()))
-                            .collect(),
+                        outputs: crate::collect_btree_map(
+                            c.outputs
+                                .iter()
+                                .map(|(k, v)| (k.clone(), v.ty_label.clone())),
+                        ),
                         events: c.events.clone(),
-                        slots: c
-                            .slots
-                            .iter()
-                            .map(|(k, v)| (k.clone(), v.to_slot_contract()))
-                            .collect(),
+                        slots: crate::collect_btree_map(
+                            c.slots
+                                .iter()
+                                .map(|(k, v)| (k.clone(), v.to_slot_contract())),
+                        ),
                         parts: c.parts.clone(),
                         root_capability_mask: c.root_capability_mask,
                         single_flow_root: c.single_flow_root,
@@ -1594,11 +1589,9 @@ pub(crate) fn resolve_packages(fs: &dyn PackageFs, package_root: &str) -> Packag
     };
     PackageResolution {
         dependencies: loader.dependency_paths.unwrap_or_default(),
-        manifests: loader
-            .packages
-            .into_iter()
-            .map(|p| (p.root, p.manifest))
-            .collect(),
+        manifests: crate::collect_btree_map(
+            loader.packages.into_iter().map(|p| (p.root, p.manifest)),
+        ),
     }
 }
 
@@ -1992,10 +1985,11 @@ impl<'a> PackageGraphLoader<'a> {
             }
             let spec = &mut specs[index];
             let id_for = |index: usize| project.packages_by_root[&self.packages[index].root];
-            spec.dependencies = self.dependencies[index]
-                .iter()
-                .map(|(name, &target)| (name.clone(), id_for(target)))
-                .collect();
+            spec.dependencies = crate::collect_btree_map(
+                self.dependencies[index]
+                    .iter()
+                    .map(|(name, &target)| (name.clone(), id_for(target))),
+            );
             spec.mod_target = package.target.map(id_for);
             if spec.mod_target.is_some()
                 && let Some(target) = &package.manifest.mod_target
@@ -2725,14 +2719,11 @@ fn resource_inputs(
                 .map(|l| join_path(dir, &format!("{l}.ftl"))),
         );
     }
-    paths
-        .into_iter()
-        .filter_map(|path| {
-            let normalized = normalize_contained_path(fs, root, "", &path).ok()?;
-            let bytes = fs.read_bytes(&join_path(root, &normalized))?;
-            Some((path, Arc::from(bytes)))
-        })
-        .collect()
+    crate::collect_btree_map(paths.into_iter().filter_map(|path| {
+        let normalized = normalize_contained_path(fs, root, "", &path).ok()?;
+        let bytes = fs.read_bytes(&join_path(root, &normalized))?;
+        Some((path, Arc::from(bytes)))
+    }))
 }
 
 #[cfg(test)]

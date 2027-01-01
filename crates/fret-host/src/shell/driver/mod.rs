@@ -2288,18 +2288,18 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
         let now = Instant::now();
         #[cfg(all(target_os = "macos", feature = "backend-cpu"))]
         let cpu_idle_purge: Option<Instant> = {
-            let mut deadline: Option<Instant> = None;
+            let mut next: Option<Instant> = None;
             for window in self.session.windows.values_mut() {
                 if !window.retiring
                     && let Some(cpu) = &mut window.cpu
                 {
                     cpu.mark_idle_purgeable(now);
-                    if let Some(next) = cpu.next_idle_purge_deadline() {
-                        deadline = Some(deadline.map_or(next, |cur| cur.min(next)));
+                    if let Some(deadline) = cpu.next_idle_purge_deadline() {
+                        next = Some(next.map_or(deadline, |cur| cur.min(deadline)));
                     }
                 }
             }
-            deadline
+            next
         };
         #[cfg(not(all(target_os = "macos", feature = "backend-cpu")))]
         let cpu_idle_purge: Option<Instant> = None;

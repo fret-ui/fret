@@ -1321,11 +1321,12 @@ pub(crate) fn specialize(root: PackageId, i: &Inputs) -> Result<ThemeSkinLut<u32
         for (&owner, schema) in &table.tokens {
             lut.tokens.insert(
                 (None, owner),
-                schema
-                    .slots
-                    .iter()
-                    .filter_map(|(k, v)| Some((k.clone(), v.value.clone()?)))
-                    .collect(),
+                crate::collect_btree_map(
+                    schema
+                        .slots
+                        .iter()
+                        .filter_map(|(k, v)| Some((k.clone(), v.value.clone()?))),
+                ),
             );
         }
         for (&owner, theme) in &table.themes {

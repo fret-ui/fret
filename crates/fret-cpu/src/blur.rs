@@ -43,6 +43,7 @@ impl Blur {
         );
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn apply_u16(
         &mut self,
         pixels: &mut [Pixel16],

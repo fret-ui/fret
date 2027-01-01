@@ -524,7 +524,6 @@ pub(super) fn evaluate<'a>(
     Ok(eval)
 }
 
-#[inline(never)]
 pub(super) fn evaluate_with<'a, R>(
     bundle: &'a FretBundle,
     dag_id: u32,
@@ -532,19 +531,26 @@ pub(super) fn evaluate_with<'a, R>(
     tree: &mut UiTree,
     map: impl FnOnce(EvalView<'_, 'a>, &mut UiTree) -> R,
 ) -> VmResult<R> {
-    evaluate_in_with(
+    let mut map = Some(map);
+    let mut out = None;
+    evaluate_in_dyn(
         bundle,
         dag_id,
         inputs,
         &mut Scratch::Live(tree),
-        |view, scratch| {
-            let tree = scratch.live().ok_or(VmFault::InvalidDag)?;
-            Ok(map(view, tree))
+        &mut |view, scratch| {
+            let Some(tree) = scratch.live() else {
+                out = Some(Err(VmFault::InvalidDag));
+                return;
+            };
+            if let Some(f) = map.take() {
+                out = Some(Ok(f(view, tree)));
+            }
         },
-    )?
+    )?;
+    out.ok_or(VmFault::InvalidDag)?
 }
 
-#[inline(never)]
 pub(super) fn evaluate_in_with<'a, R>(
     bundle: &'a FretBundle,
     dag_id: u32,
@@ -552,6 +558,24 @@ pub(super) fn evaluate_in_with<'a, R>(
     tree: &mut Scratch<'_>,
     map: impl FnOnce(EvalView<'_, 'a>, &mut Scratch<'_>) -> R,
 ) -> VmResult<R> {
+    let mut map = Some(map);
+    let mut out = None;
+    evaluate_in_dyn(bundle, dag_id, inputs, tree, &mut |view, scratch| {
+        if let Some(f) = map.take() {
+            out = Some(f(view, scratch));
+        }
+    })?;
+    out.ok_or(VmFault::InvalidDag)
+}
+
+#[inline(never)]
+fn evaluate_in_dyn<'a>(
+    bundle: &'a FretBundle,
+    dag_id: u32,
+    inputs: &'a dyn VmInputs,
+    tree: &mut Scratch<'_>,
+    map: &mut dyn FnMut(EvalView<'_, 'a>, &mut Scratch<'_>),
+) -> VmResult<()> {
     let dag = bundle.dag(dag_id).ok_or(VmFault::InvalidDag)?;
     let count = dag.ops.len() / OP_BYTES;
     if count == 0 || count > MAX_DAG_LEN || dag.ops.len() != count * OP_BYTES {
@@ -571,22 +595,22 @@ pub(super) fn evaluate_in_with<'a, R>(
         .iter()
         .any(|op| op[0] == OP_LOAD_I18N);
     if !has_i18n && count <= 16 {
-        run_sized::<16, 0, R>(scope, dag_id, dag, tree, map)
+        run_sized::<16, 0>(scope, dag_id, dag, tree, map)
     } else if !has_i18n && count <= 64 {
-        run_sized::<64, 0, R>(scope, dag_id, dag, tree, map)
+        run_sized::<64, 0>(scope, dag_id, dag, tree, map)
     } else {
-        run_sized::<MAX_DAG_LEN, MAX_LOCALIZED_PIECES, R>(scope, dag_id, dag, tree, map)
+        run_sized::<MAX_DAG_LEN, MAX_LOCALIZED_PIECES>(scope, dag_id, dag, tree, map)
     }
 }
 
 #[inline(never)]
-fn run_sized<'a, const N_SLOTS: usize, const N_PIECES: usize, R>(
+fn run_sized<'a, const N_SLOTS: usize, const N_PIECES: usize>(
     scope: Scope<'a>,
     dag_id: u32,
     dag: Dag<'_>,
     tree: &mut Scratch<'_>,
-    map: impl FnOnce(EvalView<'_, 'a>, &mut Scratch<'_>) -> R,
-) -> VmResult<R> {
+    map: &mut dyn FnMut(EvalView<'_, 'a>, &mut Scratch<'_>),
+) -> VmResult<()> {
     let mut slots = [ValSlot::UNWRITTEN; N_SLOTS];
     let mut pieces = [Piece::EMPTY; N_PIECES];
     let root = run_buffers(scope, dag_id, dag, tree, &mut slots, &mut pieces)?;
@@ -595,7 +619,8 @@ fn run_sized<'a, const N_SLOTS: usize, const N_PIECES: usize, R>(
         slots: &slots,
         pieces: &pieces,
     };
-    Ok(map(EvalView { read, root }, tree))
+    map(EvalView { read, root }, tree);
+    Ok(())
 }
 
 #[inline(never)]
