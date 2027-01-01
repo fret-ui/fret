@@ -2196,6 +2196,8 @@ component BadWrappers() {
             "studio ProfilerFlameGraph eager view.bars",
             "studio ProfilerFlameGraph raw button click self::select",
             "studio StudioCommandResults eager active_adapters",
+            "studio StudioCommandResults eager items",
+            "studio StudioCommandResults eager sections",
             "studio SwatchButton raw button click self::choose",
             "studio TimelineEditor raw stack click self::range_change",
             "studio TimelineRuler raw stack click self::seek",

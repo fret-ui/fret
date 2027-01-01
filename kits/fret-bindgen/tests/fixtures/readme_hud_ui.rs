@@ -8,7 +8,7 @@ fn fret_decode_0(value: &::fret_data::UiValue) -> ::core::option::Option<::core:
     <::core::primitive::u64 as ::fret_data::UiValueCodec>::decode(value)
 }
 
-pub const HOST_SCHEMA_HASH: HostSchemaHash = [155, 181, 17, 173, 248, 210, 133, 179, 249, 212, 172, 121, 208, 216, 242, 104];
+pub const HOST_SCHEMA_HASH: HostSchemaHash = [205, 115, 165, 197, 163, 101, 223, 90, 190, 237, 227, 26, 155, 27, 46, 50];
 
 /// Fingerprint of all five verified ABI v1 host bus tables.
 pub type HostSchemaHash = [::core::primitive::u8; 16];
