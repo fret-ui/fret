@@ -160,13 +160,44 @@ impl std::ops::DerefMut for WindowOptions {
     }
 }
 
+// Dock chrome and pane updates share the native adapter. Keep a declined
+// factory observable until pacing decides whether to schedule another batch.
+pub(super) struct WindowAdapter {
+    inner: Adapter,
+    pub(super) declined: bool,
+}
+
+impl WindowAdapter {
+    pub(super) fn update_if_active(&mut self, produce: impl FnOnce() -> accesskit::TreeUpdate) {
+        let mut accepted = false;
+        self.inner.update_if_active(|| {
+            accepted = true;
+            produce()
+        });
+        self.declined |= !accepted;
+    }
+}
+
+impl std::ops::Deref for WindowAdapter {
+    type Target = Adapter;
+    fn deref(&self) -> &Adapter {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for WindowAdapter {
+    fn deref_mut(&mut self) -> &mut Adapter {
+        &mut self.inner
+    }
+}
+
 records! {
     pub(super) struct NativeWindow {
         pub(super) popout_hook: Option<PopoutHitTestRegistration>,
         // Rust drops fields in declaration order. Remove our subclass before AccessKit.
         #[cfg(target_os="macos")]
         macos_ime:Option<fret_platform_macos::MacOsIme>,
-        pub(super) accesskit: Adapter,
+        pub(super) accesskit: WindowAdapter,
         // The adapter detaches its input context and subclass while the HWND is still alive.
         #[cfg(all(target_os = "windows", not(test)))]
         windows_ime: Option<fret_platform_windows::WindowsIme>,
@@ -309,7 +340,7 @@ impl NativeWindow {
                 fake_winit_ime: false,
                 #[cfg(target_os="macos")]
                 macos_ime,
-                window, inner_size, coordinates, accesskit,
+                window, inner_size, coordinates, accesskit: WindowAdapter { inner: accesskit, declined: false },
                 #[cfg(feature = "backend-wgpu")]
                 gpu: None,
                 #[cfg(feature = "backend-wgpu")]
@@ -405,6 +436,7 @@ impl NativeWindow {
     }
 
     pub(super) fn set_accessibility_active(&mut self, active: bool) {
+        self.accesskit.declined = false;
         self.a11y.set_active(active);
         self.a11y_sampled_at = None;
     }
@@ -1073,7 +1105,7 @@ pub(super) fn publish_accessibility(
     (text, app): (&mut fret_core::text::TextLayoutCache, &mut impl HostApp),
     sampled_at: &mut Option<Instant>,
     now: Instant,
-    deliver: impl FnMut(&mut dyn FnMut() -> accesskit::TreeUpdate),
+    mut deliver: impl FnMut(&mut dyn FnMut() -> accesskit::TreeUpdate),
 ) -> Option<Instant> {
     let Some((surface, ui)) = active else {
         *sampled_at = None;
@@ -1095,7 +1127,17 @@ pub(super) fn publish_accessibility(
     bridge.begin_custom_text_publish(&ui.tree, ui.root, ui.tree_id);
     app.publish_custom_text_a11y(surface, ui, text, bridge);
     bridge.finish_custom_text_publish();
-    bridge.update_if_active_with_scroll(&ui.tree, ui.root, text, target, frame, deliver);
+    let mut accepted = false;
+    bridge.update_if_active_with_scroll(&ui.tree, ui.root, text, target, frame, |produce| {
+        accepted = false;
+        deliver(&mut || {
+            accepted = true;
+            produce()
+        });
+    });
+    if accepted && bridge.has_pending_projection() {
+        return Some(now);
+    }
     // A due update is left pending if the adapter declined its factory. Retry at its next event.
     bridge
         .next_scroll_update_after()
@@ -1136,4 +1178,44 @@ pub(super) fn pane_frame_input(
         ui.next_native_frame_epoch(),
     )
     .with_mapping(local)
+}
+
+#[cfg(test)]
+#[test]
+fn accessibility_continuation_requires_an_accepted_factory() {
+    use fret_core::{NodeKind, NodeStyle, UiTree};
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+    let mut bridge = Accessibility::default();
+    bridge.set_active(true);
+    bridge.set_frame_node_budget(std::num::NonZeroUsize::new(1));
+    let mut sampled = None;
+    let now = Instant::now();
+    let mut text = fret_core::text::TextLayoutCache::new();
+    let mut offer = |ui: &mut HostedSurface, accept: bool| {
+        publish_accessibility(
+            &mut bridge,
+            Some((SurfaceId(1), ui)),
+            SurfaceCoordinates::new([80, 80], 1., 1.),
+            (&mut text, &mut ()),
+            &mut sampled,
+            now,
+            |factory| {
+                if accept {
+                    let _ = factory();
+                }
+            },
+        )
+    };
+    assert_eq!(offer(&mut ui, true), None);
+    for _ in 0..3 {
+        ui.tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+    }
+    assert_eq!(offer(&mut ui, true), Some(now));
+    assert_eq!(offer(&mut ui, false), None);
+    assert_eq!(offer(&mut ui, true), Some(now));
+    assert_eq!(offer(&mut ui, true), None);
 }

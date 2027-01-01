@@ -11,8 +11,9 @@ pub(super) struct Slot {
     pub adapter: TextA11yAdapter,
     pub parent: AccessId,
     shell: Node,
-    runs: Nodes,
+    pub(super) runs: Nodes,
     touched: bool,
+    pub committed: bool,
 }
 
 impl Slot {
@@ -71,7 +72,11 @@ impl Slot {
         }
         children.extend_from_slice(shell.children());
         // Source geometry is surface-local. The retained slot already carries the host transform.
-        for (id, mut run) in self.runs.drain(..) {
+        if self.committed {
+            return;
+        }
+        self.committed = true;
+        for (id, mut run) in self.runs.iter().cloned() {
             if let Some(mut b) = run.bounds() {
                 b.x0 -= f64::from(origin.x);
                 b.x1 -= f64::from(origin.x);
@@ -156,6 +161,7 @@ impl Accessibility {
                 shell,
                 runs: nodes.collect(),
                 touched: true,
+                committed: false,
             },
         );
         Ok(())

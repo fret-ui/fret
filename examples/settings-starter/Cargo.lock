@@ -975,6 +975,7 @@ version = "0.1.0"
 dependencies = [
  "accesskit",
  "fret-core",
+ "rustc-hash 2.1.5",
 ]
 
 [[package]]

@@ -10,7 +10,7 @@ use crate::{NodeId, TreeId, UiTree};
 
 use super::{A11yChange, announcements::Announcements};
 
-const HISTORY_LIMIT: usize = 4096;
+const HISTORY_LIMIT: usize = 65_536;
 type Change = (NodeId, A11yChange);
 
 /// The unread history expired. Rebuild the projection from the current tree.

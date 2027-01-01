@@ -50,6 +50,7 @@ pub(in crate::session) struct DockAccessibility {
     pub(in crate::session) active: bool,
     pub(in crate::session) next_scroll_update: Option<Instant>,
     projection_dirty: bool,
+    pub(in crate::session) pending_projection: bool,
     splitter_focus: Option<dockspace::SplitterId>,
     modal_scope: DockModalScope,
     window_nodes: Vec<(accesskit::NodeId, accesskit::Node)>,
@@ -197,8 +198,24 @@ impl DockAccessibility {
         changed
     }
 
+    pub(in crate::session) fn retry_projection(&mut self) {
+        self.pending_projection = false;
+        self.next_scroll_update = None;
+        self.projection_dirty = self.active;
+        self.window_nodes.clear();
+        self.focus = None;
+        for pane in self.panes.values_mut() {
+            pane.bridge.reset();
+            pane.published_tree = None;
+            pane.sampled_at = None;
+        }
+    }
+
     pub(in crate::session) fn needs_publish(&self) -> bool {
-        self.active && (self.projection_dirty || self.next_scroll_update.is_some())
+        self.active
+            && (self.projection_dirty
+                || self.pending_projection
+                || self.next_scroll_update.is_some())
     }
 
     pub(in crate::session) fn chrome_action(
@@ -261,6 +278,7 @@ impl DockAccessibility {
     ) {
         use accesskit::{Action, Affine, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
         self.next_scroll_update = None;
+        self.pending_projection = false;
         if !self.active {
             return;
         }
@@ -579,6 +597,7 @@ impl DockAccessibility {
                 .into_iter()
                 .filter(|update| update.tree_id == ui.tree_id);
             subtree_updates.extend(pane_updates);
+            self.pending_projection |= a11y.bridge.has_pending_projection();
             self.next_scroll_update = self
                 .next_scroll_update
                 .into_iter()

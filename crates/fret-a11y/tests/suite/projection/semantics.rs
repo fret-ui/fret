@@ -205,13 +205,8 @@ fn reverse_links_follow_scope_visibility_privacy_and_removal_without_touching_si
             ))
         })
         .unwrap();
-    assert!(
-        !projection
-            .update(&mut tree, root)
-            .nodes
-            .iter()
-            .any(|(id, _)| *id == projection.id(source))
-    );
+    // The target has no public payload to withdraw and the source no longer links it.
+    assert!(projection.updates(&mut tree, root).is_empty());
 }
 
 #[test]

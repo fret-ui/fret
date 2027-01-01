@@ -1646,16 +1646,17 @@ mod tests {
                     .unwrap()
             );
         };
-        for frame in 1..=4096 {
+        const HISTORY: usize = 65_536;
+        for frame in 1..=HISTORY {
             session.track_occupants(|session| translate(session, frame));
         }
         let changes = observer.changes(&session.ui.tree).unwrap();
         assert!(changes.eq(std::iter::repeat_n(
             (moving, fret_core::semantics::A11yChange::Transform),
-            4096
+            HISTORY
         )));
         let measured = allocation_counter::measure(|| {
-            for frame in 4097..=4160 {
+            for frame in HISTORY + 1..=HISTORY + 64 {
                 session.track_occupants(|session| translate(session, frame));
             }
         });
@@ -1664,7 +1665,7 @@ mod tests {
 
         session.track_occupants(|session| {
             session.ui.tree.retire_occupant(recycled).unwrap();
-            for frame in 4161..=12_352 {
+            for frame in HISTORY + 65..=2 * HISTORY + 65 {
                 translate(session, frame);
             }
         });

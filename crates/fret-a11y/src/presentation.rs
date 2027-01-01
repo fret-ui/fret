@@ -1,7 +1,5 @@
-use std::{
-    collections::{HashMap, HashSet},
-    iter::successors,
-};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::iter::successors;
 
 use fret_core::{
     NodeEligibility, NodeId, OccupantId, ScopeKind, SeatId, SeatStamp, UiTree,
@@ -21,19 +19,19 @@ use crate::{VirtualWindows, ancestors};
 pub struct SemanticPresentation {
     surface: NodeId,
     pub(crate) roots: Vec<NodeId>,
-    pub(crate) openings: HashMap<NodeId, Option<OpeningId>>,
-    pub(crate) modals: HashSet<NodeId>,
+    pub(crate) openings: FxHashMap<NodeId, Option<OpeningId>>,
+    pub(crate) modals: FxHashSet<NodeId>,
     surface_modal: Option<NodeId>,
-    pub(crate) occluded: HashSet<NodeId>,
-    submenu_parents: HashMap<NodeId, NodeId>,
-    pub(crate) submenus: HashMap<NodeId, Vec<NodeId>>,
+    pub(crate) occluded: FxHashSet<NodeId>,
+    submenu_parents: FxHashMap<NodeId, NodeId>,
+    pub(crate) submenus: FxHashMap<NodeId, Vec<NodeId>>,
 }
 
 impl SemanticPresentation {
     /// Computes the currently exposed surface and layer roots.
     pub fn new(tree: &UiTree, surface: NodeId, semantics: &mut SemanticsProjection<'_>) -> Self {
-        let mut modals = HashSet::new();
-        let mut occluded = HashSet::new();
+        let mut modals = FxHashSet::default();
+        let mut occluded = FxHashSet::default();
         let mut layers = Vec::new();
         for layer in tree.layers().paint_order() {
             let Some(owner) = tree.layer_surface(layer.root) else {
@@ -90,7 +88,7 @@ impl SemanticPresentation {
         }
 
         let mut roots = Vec::new();
-        let mut openings = HashMap::new();
+        let mut openings = FxHashMap::default();
         for (id, opening) in std::iter::once((surface, tree.opening_id(surface))).chain(
             layers
                 .iter()
@@ -103,8 +101,8 @@ impl SemanticPresentation {
                 roots.push(id);
             }
         }
-        let mut submenu_parents = HashMap::new();
-        let mut submenus = HashMap::<_, Vec<_>>::new();
+        let mut submenu_parents = FxHashMap::default();
+        let mut submenus = FxHashMap::<_, Vec<_>>::default();
         for (layer, _) in layers {
             let Some(parent) = layer
                 .parent_layer

@@ -237,7 +237,7 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-syntax": set(),
     "fret-loader": set(),
     "fret-compiler": {"rustc-hash", "serde", "toml"},
-    "fret-a11y": {"accesskit"},
+    "fret-a11y": {"accesskit", "rustc-hash"},
     "fret-base": {"bitflags", "rustc-hash", "slotmap", "smallvec", "smol_str", "unicode-segmentation"},
     "fret-bindgen": {"syn", "quote", "thiserror"},
     "fret-canvas": set(),
