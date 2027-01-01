@@ -74,7 +74,7 @@ fn modulated_glyph_run_matches_individually_tinted_draws() {
             .render(
                 list,
                 CpuTarget {
-                    pixels: &mut pixels,
+                    pixels: crate::Pixels::Bytes(&mut pixels),
                     width: 64,
                     height: 32,
                     stride: 64 * 4,

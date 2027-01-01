@@ -205,3 +205,151 @@ fn poisoned_idle_mailbox_can_still_stop_and_join() {
     drop(worker);
     assert_eq!(Arc::strong_count(&mailbox), 1);
 }
+
+#[test]
+fn xrgb_words_match_packed_bands_and_preserve_padding_without_allocations() {
+    let mut r = CpuUiRenderer::new();
+    assert_eq!(r.threads, 1);
+    r.set_auto_threads();
+    assert_eq!(
+        r.threads,
+        thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(4)
+    );
+    let mut list = DrawList::new();
+    list.push_quad(
+        Rect::new(22.0, 27.0, 450.0, 430.0),
+        Color::from_srgb8(40, 99, 160, 132),
+        BorderWidths::all(1.0),
+        0.8,
+        QuadPaint::default().with(|p| {
+            p.corners = Corners::all(9.0);
+            p.border_color = Color::BLACK;
+        }),
+    );
+    let fonts = font_resolver(|_| None);
+    let mut words = vec![u32::MAX; 517 * 512];
+    let mut packed = vec![0u8; 512 * 512 * 4];
+    for clear in [Color::from_linear(0.5, 0.0, 1.0, 0.5), Color::WHITE] {
+        r.set_clear_color(clear);
+        r.set_threads(1);
+        r.render(
+            &list,
+            CpuTarget::new(&mut packed, 512, 512, 2048, CpuPixelFormat::Xrgb8888, 1.0),
+            DamageRegion::FULL,
+            &fonts,
+        )
+        .unwrap();
+        r.set_threads(4);
+        r.pool.parallelism = Some(4);
+        let mut draw = || {
+            let mut target = CpuTarget::from_xrgb32(&mut words, 512, 512, 517, 1.0);
+            assert!(target.pixels().is_empty() && target.pixels_mut().is_empty());
+            assert_eq!(target.stride(), 517 * 4);
+            assert_eq!(target.pixels_u32_mut().len(), 517 * 512);
+            r.render(&list, target, DamageRegion::FULL, &fonts).unwrap();
+        };
+        draw();
+        let info = allocation_counter::measure(draw);
+        assert_eq!(info.bytes_total, 0);
+        assert_eq!(r.pool.workers.len(), 3);
+        assert_eq!(
+            words[0],
+            crate::pixel::xrgb(crate::pixel::premultiply(clear))
+        );
+        for (row, bytes) in words
+            .as_chunks::<517>()
+            .0
+            .iter()
+            .zip(packed.as_chunks::<2048>().0)
+        {
+            assert!(
+                row[..512].iter().copied().eq(bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u32::from_ne_bytes))
+            );
+            assert_eq!(&row[512..], &[u32::MAX; 5]);
+        }
+    }
+}
+
+#[test]
+fn worker_reuses_fixed_and_float_filter_scratch_after_warmup() {
+    use fret_render::{BlendMode, DrawCmd, DropShadow, LayerEffect};
+    for spatial in [false, true] {
+        let mut list = DrawList::new();
+        let bounds = Rect::new(4.0, 17.0, 237.0, 195.0);
+        if spatial {
+            let effect = list.push_layer_effect(
+                LayerEffect::default()
+                    .with_blur(3.0)
+                    .with_drop_shadow(DropShadow::new([1.5, -3.0], 9.0, Color::BLACK)),
+            );
+            list.push(DrawCmd::PushLayer {
+                bounds,
+                opacity: 1.0,
+                blend_mode: BlendMode::SrcOver,
+                effect: Some(effect),
+            });
+        }
+        list.push_quad(
+            bounds,
+            Color::from_srgb8(64, 80, 92, 220),
+            Default::default(),
+            1.0,
+            QuadPaint::default().with(|p| p.corners = Corners::all(8.0)),
+        );
+        if spatial {
+            list.push(DrawCmd::PopLayer);
+        } else {
+            list.push(DrawCmd::BackdropBlur {
+                bounds,
+                corners: Corners::all(6.0),
+                opacity: 0.78,
+                radius: 7.0,
+                saturation: 1.2,
+            });
+        }
+        let mut r = CpuUiRenderer::new();
+        r.set_clear_color(Color::WHITE);
+        let mut words = vec![0; 256 * 256];
+        r.render(
+            &list,
+            CpuTarget::from_xrgb32(&mut words, 256, 256, 256, 1.0),
+            DamageRegion::FULL,
+            &font_resolver(|_| None),
+        )
+        .unwrap();
+        assert_eq!(r.frame.scene.sdr, !spatial);
+        let job = Job {
+            frame: r.frame,
+            rect: PixelRect::from_edges([[0, 37], [256, 206]]),
+            format: CpuPixelFormat::Xrgb8888,
+        };
+        thread::spawn(move || {
+            let mut scratch = Scratch::default();
+            let mut out = Vec::new();
+            job.run(&mut scratch, &mut out).unwrap();
+            let info = allocation_counter::measure(|| {
+                for _ in 0..3 {
+                    job.run(&mut scratch, &mut out).unwrap();
+                }
+            });
+            assert_eq!(info.count_total, 0, "{info:?}");
+            assert!(
+                out.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u32::from_ne_bytes)
+                    .eq(words[37 * 256..206 * 256].iter().copied())
+            );
+        })
+        .join()
+        .unwrap();
+    }
+}

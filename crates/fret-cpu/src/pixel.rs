@@ -125,8 +125,8 @@ pub(crate) static SRGB8_TO_LINEAR: LazyLock<[f32; 256]> =
 const BASE: u32 = (127 - 11) << 23;
 const HALF: u32 = 0.5f32.to_bits();
 const SPLIT: usize = 10 * 64;
-static ENCODE: [u32; SPLIT + 128] = {
-    let mut table = [0; SPLIT + 128];
+static ENCODE: [u32; SPLIT + 129] = {
+    let mut table = [0; SPLIT + 129];
     let mut code = 2;
     let mut i = 0;
     let mut start = BASE;
@@ -228,15 +228,17 @@ pub(crate) fn quantize(value: f32) -> u8 {
 #[inline]
 pub(crate) fn rgba8([r, g, b, a]: Pixel) -> [u8; 4] {
     if a == 1.0 {
-        // Opaque SDR midtones share a bucket width. A single range test
-        // avoids three sets of endpoint and exponent checks in the blit.
-        let [u, v, w] = [r, g, b].map(|x| x.to_bits().wrapping_sub(BASE));
-        if u.max(v).max(w) < HALF - BASE {
-            let encode = |bits: u32| {
-                let entry = ENCODE[(bits >> 17) as usize];
-                entry as u8 + u8::from(bits & 0x1ffff >= entry >> 8)
-            };
-            return [encode(u), encode(v), encode(w), 255];
+        // Include white via a sentinel bucket. The high bit range switches
+        // mantissa precision independently for each channel of mixed colors.
+        let bits = [r, g, b].map(|x| x.to_bits().wrapping_sub(BASE));
+        if bits[0].max(bits[1]).max(bits[2]) <= 1.0f32.to_bits() - BASE {
+            let [r, g, b] = bits.map(|v| {
+                let high = u32::from(v >= HALF - BASE);
+                let index = (v >> (17 - high)) - high * SPLIT as u32;
+                let entry = ENCODE[index as usize];
+                entry as u8 + u8::from(v & (0x1ffff >> high) >= entry >> 8)
+            });
+            return [r, g, b, 255];
         }
         return [
             linear_to_srgb8(r),
@@ -252,6 +254,57 @@ pub(crate) fn rgba8([r, g, b, a]: Pixel) -> [u8; 4] {
     let encode = |v: f32| linear_to_srgb8(v / a);
     [encode(r), encode(g), encode(b), alpha]
 }
+
+pub(crate) fn xrgb([r, g, b, _]: Pixel) -> u32 {
+    u32::from_be_bytes([
+        0,
+        linear_to_srgb8(r),
+        linear_to_srgb8(g),
+        linear_to_srgb8(b),
+    ])
+}
+
+pub(crate) fn encode_bytes(color: Pixel, format: crate::CpuPixelFormat) -> [u8; 4] {
+    use crate::CpuPixelFormat::*;
+    match format {
+        Rgba8Srgb => rgba8(color),
+        Bgra8Srgb => {
+            let [r, g, b, a] = rgba8(color);
+            [b, g, r, a]
+        }
+        Xrgb8888 => xrgb(color).to_ne_bytes(),
+    }
+}
+
+/// Premultiplied linear UNORM16. Only used with a proven opaque base.
+pub(crate) type Pixel16 = [u16; 4];
+
+#[inline]
+pub(crate) fn pixel16(p: Pixel) -> Pixel16 {
+    p.map(|v| (v * 65535.0 + 0.5) as u16)
+}
+
+#[inline]
+pub(crate) fn div65535(x: u32) -> u16 {
+    let biased = x + 32768;
+    ((biased + (biased >> 16)) >> 16) as u16
+}
+
+#[inline]
+pub(crate) fn src_over_u16(src: Pixel16, dst: Pixel16) -> Pixel16 {
+    let keep = u32::from(!src[3]);
+    // Encoded texture texels can round just above alpha.
+    std::array::from_fn(|i| src[i].saturating_add(div65535(u32::from(dst[i]) * keep)))
+}
+
+pub(crate) static LINEAR16_TO_SRGB8: LazyLock<Box<[u8; 65536]>> = LazyLock::new(|| {
+    (0..65536)
+        .map(|v| quantize(linear_to_srgb(v as f32 / 65535.0)))
+        .collect::<Vec<_>>()
+        .into_boxed_slice()
+        .try_into()
+        .unwrap()
+});
 
 #[cfg(test)]
 mod tests {
@@ -302,5 +355,33 @@ mod tests {
             assert_eq!(dither_srgb([0.0; 4], x, 5), [0.0; 4]);
         }
         assert_eq!(seen, [true; 2]);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn unorm_products_transitions_and_srgb_table_cover_the_entire_domain() {
+    let max = u32::from(u16::MAX);
+    for a in 0..=max {
+        let v = a as f32 / 65535.0;
+        assert_eq!(LINEAR16_TO_SRGB8[a as usize], quantize(linear_to_srgb(v)));
+        let [r, g, b, _] = rgba8([v, 1.0 - v, 1.0, 1.0]);
+        assert_eq!(
+            [r, g, b],
+            [linear_to_srgb8(v), linear_to_srgb8(1.0 - v), 255]
+        );
+        for b in [0, 1, 2, 255, 32767, 32768, 65534, max, a, max - a] {
+            let n = a * b;
+            assert_eq!(u32::from(div65535(n)), (n + 32767) / max);
+            let src = [a as u16, 0, 0, a as u16];
+            let dst = [b as u16, b as u16, 0, 65535];
+            let keep = ((b * (max - a) + 32767) / max) as u16;
+            assert_eq!(src_over_u16(src, dst), [a as u16 + keep, keep, 0, 65535]);
+        }
+        if a < max {
+            let edge = a * max + 32768;
+            assert_eq!(u32::from(div65535(edge - 1)), a);
+            assert_eq!(u32::from(div65535(edge)), a + 1);
+        }
     }
 }

@@ -1,14 +1,17 @@
+mod storage;
+mod strip;
 use fret_render::{
     BlendMode, ClipBox, ColorTransfer, DamageRegion, Rect, TextureId,
     glyph::{GammaParams, GlyphCoverage},
 };
 use rustc_hash::FxHashMap;
+use storage::Storage;
 
 use crate::blur::{Blur, LayerFilters};
 use crate::clip::ClipGeometry;
 use crate::geometry::{PixelRect, contains, scanline};
 use crate::pixel::{
-    Pixel, blend, dither_srgb, filter, lerp, premultiply, rgba8, saturate, scale, src_over, unit,
+    Pixel, Pixel16, blend, dither_srgb, filter, lerp, premultiply, saturate, scale, src_over, unit,
 };
 use crate::quad::Spans;
 use crate::scene::{Draw, Layer, Op, Paint, PreparedSprite, Scene, blur_radius};
@@ -39,11 +42,13 @@ pub(crate) struct Scratch {
     blur: Blur,
     filters: LayerFilters,
     lut: GlyphLut,
+    lut16: span::GlyphLut16,
+    sdr: Canvas<Pixel16>,
 }
 
 #[derive(Debug, Default)]
-struct Canvas {
-    pixels: Vec<Pixel>,
+struct Canvas<P = Pixel> {
+    pixels: Vec<P>,
     coverage: Vec<f32>,
     rect: PixelRect,
     seeded: bool,
@@ -163,20 +168,6 @@ impl Canvas {
         Ok(())
     }
 
-    fn fill(&mut self, y: i64, x0: i64, x1: i64, fill: Solid) {
-        if x0 >= x1 || fill.color[3] <= 0.0 {
-            return;
-        }
-        let start = self.rect.index(x0, y);
-        let end = start + (x1 - x0) as usize;
-        if self.seeded {
-            for c in &mut self.coverage[start..end] {
-                *c += fill.color[3] * (1.0 - *c);
-            }
-        }
-        fill.fill(&mut self.pixels[start..end], x0 as usize, y as usize);
-    }
-
     fn isolate(&mut self, parent: &Canvas) {
         let overlap = self.rect.intersection(parent.rect);
         for y in overlap.y0..overlap.y1 {
@@ -198,18 +189,33 @@ impl Canvas {
             [0.0; 4]
         }
     }
+}
+impl<P: Storage> Canvas<P> {
+    fn fill(&mut self, y: i64, x0: i64, x1: i64, fill: Solid) {
+        if x0 >= x1 || fill.color[3] <= 0.0 {
+            return;
+        }
+        let start = self.rect.index(x0, y);
+        let end = start + (x1 - x0) as usize;
+        if self.seeded {
+            for c in &mut self.coverage[start..end] {
+                *c += fill.color[3] * (1.0 - *c);
+            }
+        }
+        P::fill(&mut self.pixels[start..end], fill, x0 as usize, y as usize);
+    }
 
     fn paint(&mut self, index: usize, source: Pixel) {
         if self.seeded {
             let coverage = &mut self.coverage[index];
             *coverage += source[3] * (1.0 - *coverage);
         }
-        self.pixels[index] = src_over(source, self.pixels[index]);
+        self.pixels[index] = P::over(source, self.pixels[index]);
     }
 }
 
 pub(crate) struct Band<'a> {
-    pub pixels: &'a mut [u8],
+    pub pixels: crate::Pixels<'a>,
     pub x0: usize,
     pub y0: usize,
     pub y1: usize,
@@ -217,71 +223,16 @@ pub(crate) struct Band<'a> {
     pub format: CpuPixelFormat,
 }
 
-impl Frame {
-    pub fn render_band(
-        &self,
-        scratch: &mut Scratch,
-        band: Band<'_>,
-    ) -> Result<usize, CpuRenderError> {
-        let damage = &self.dirty[..self.count];
-        let clip = PixelRect {
-            y0: band.y0 as i64,
-            y1: band.y1 as i64,
-            ..self.extent
-        };
-        let mut count = 0;
-        for (i, &region) in damage.iter().enumerate() {
-            let dirty = region.intersection(clip);
-            if dirty.is_empty() {
-                continue;
-            }
-            let replay = if dirty == region {
-                self.replay[i]
-            } else {
-                self.scene.replay_region(dirty, self.extent)
-            };
-            self.replay(scratch, replay)?;
-            let canvas = &scratch.canvases[0];
-            for y in dirty.y0..dirty.y1 {
-                let start = (y as usize - band.y0) * band.stride;
-                let row = &mut band.pixels[start + (dirty.x0 as usize - band.x0) * 4
-                    ..start + (dirty.x1 as usize - band.x0) * 4];
-                if i == 0 {
-                    let offset = canvas.rect.index(dirty.x0, y);
-                    let src = &canvas.pixels[offset..offset + dirty.width()];
-                    let pairs = src.iter().zip(row.as_chunks_mut::<4>().0);
-                    match band.format {
-                        CpuPixelFormat::Rgba8Srgb => {
-                            for (&c, dst) in pairs {
-                                *dst = rgba8(c);
-                            }
-                        }
-                        CpuPixelFormat::Bgra8Srgb => {
-                            for (&c, dst) in pairs {
-                                let [r, g, b, a] = rgba8(c);
-                                *dst = [b, g, r, a];
-                            }
-                        }
-                    }
-                    count += dirty.width();
-                    continue;
-                }
-                for (x, pixel) in (dirty.x0..dirty.x1).zip(row.as_chunks_mut::<4>().0) {
-                    // Outward rounding can create a shared physical edge pixel.
-                    if damage[..i].iter().any(|&prior| prior.contains(x, y)) {
-                        continue;
-                    }
-                    *pixel = rgba8(canvas.pixels[canvas.rect.index(x, y)]);
-                    if band.format == CpuPixelFormat::Bgra8Srgb {
-                        pixel.swap(0, 2);
-                    }
-                    count += 1;
-                }
-            }
+impl Scratch {
+    fn ensure_root(&mut self) -> Result<(), CpuRenderError> {
+        if self.canvases.is_empty() {
+            reserve_vec(&mut self.canvases, 1)?;
+            self.canvases.push(Canvas::default());
         }
-        Ok(count)
+        Ok(())
     }
-
+}
+impl Frame {
     fn opaque_background(&self, bounds: PixelRect) -> bool {
         let mut cursor = 0;
         while let Some(op) = self.scene.ops.get(cursor) {
@@ -312,23 +263,29 @@ impl Frame {
     }
 
     fn replay(&self, scratch: &mut Scratch, bounds: PixelRect) -> Result<(), CpuRenderError> {
+        scratch.ensure_root()?;
         let Scratch {
             canvases,
             blur,
             filters,
             lut,
+            ..
         } = scratch;
-        if canvases.is_empty() {
-            canvases
-                .try_reserve_exact(1)
-                .map_err(|_| CpuRenderError::AllocationLimit)?;
-            canvases.push(Canvas::default());
-        }
         let clear = (!self.opaque_background(bounds)).then_some(self.clear);
         canvases[0].reset(bounds, clear, None)?;
         let mut depth = 0;
         let mut cursor = 0;
-        while let Some(op) = self.scene.ops.get(cursor) {
+        let mut roots = self.scene.bins.get(bounds).map(|ids| ids.iter());
+        loop {
+            if depth == 0
+                && let Some(ids) = &mut roots
+            {
+                let Some(&id) = ids.next() else { break };
+                cursor = id as usize;
+            }
+            let Some(op) = self.scene.ops.get(cursor) else {
+                break;
+            };
             match *op {
                 Op::Draw(ref draw) => self.draw(draw, &mut canvases[depth], blur, lut, depth == 0),
                 Op::Begin(id) => {
@@ -387,6 +344,27 @@ impl Frame {
     ) {
         let matrix = layer.effect.color_matrix.as_ref();
         let overlap = source.rect.intersection(parent.rect);
+        // A root source-over layer with no clip needs neither mask nor
+        // isolation logic. Iterate contiguous slices even for signed crops.
+        if underlay.is_none()
+            && !source.seeded
+            && layer.mode == BlendMode::SrcOver
+            && matrix.is_none()
+            && layer.clip.is_none()
+            && layer.opacity == 1.0
+            && !overlap.is_empty()
+        {
+            for y in overlap.y0..overlap.y1 {
+                let i = parent.rect.index(overlap.x0, y);
+                let j = source.rect.index(overlap.x0, y);
+                let src = &source.pixels[j..j + overlap.width()];
+                let dst = &mut parent.pixels[i..i + overlap.width()];
+                for (x, (&s, d)) in (overlap.x0..).zip(src.iter().zip(dst)) {
+                    *d = src_over(dither_srgb(s, x as usize, y as usize), *d);
+                }
+            }
+            return;
+        }
         for y in overlap.y0..overlap.y1 {
             for x in overlap.x0..overlap.x1 {
                 let j = source.rect.index(x, y);
@@ -487,12 +465,12 @@ impl Frame {
         }
     }
 
-    fn draw(
+    fn draw<P: Storage>(
         &self,
         draw: &Draw,
-        canvas: &mut Canvas,
+        canvas: &mut Canvas<P>,
         blur: &mut Blur,
-        lut: &mut GlyphLut,
+        lut: &mut GlyphLut<P>,
         root: bool,
     ) {
         let pixels = draw.bounds.intersection(canvas.rect);
@@ -520,9 +498,25 @@ impl Frame {
                     }
                     return;
                 }
+                let card = quad.card_edge(style, root);
                 for y in pixels.y0..pixels.y1 {
-                    let edge = |canvas: &mut Canvas, x0: i64, x1: i64| {
+                    let edge = |canvas: &mut Canvas<P>, x0: i64, x1: i64| {
+                        if x0 >= x1 {
+                            return;
+                        }
                         let mut next = scanline(draw.space, self.scale, x0, y);
+                        if let Some(card) = &card {
+                            for x in x0..x1 {
+                                let (mut src, dither) = card.paint(next());
+                                if src[3] > 0.0 {
+                                    if root && dither {
+                                        src = dither_srgb(src, x as usize, y as usize);
+                                    }
+                                    canvas.paint(canvas.rect.index(x, y), src);
+                                }
+                            }
+                            return;
+                        }
                         for x in x0..x1 {
                             let ring_clip = if draw.ring_clip_needed {
                                 self.coverage(draw.ring_clip, x, y)
@@ -544,19 +538,23 @@ impl Frame {
                         core,
                         body,
                         fill,
-                        uniform,
+                        flat,
                     }) = spans
                     {
                         let (span, paint) = if (core.y0..core.y1).contains(&y) {
                             (body, fill)
                         } else if (body.y0..body.y1).contains(&y) {
                             (core, fill)
-                        } else if uniform {
+                        } else if flat[0] < flat[1] {
                             // Both rounded contours have a flat edge across this strip.
                             (
-                                core,
+                                PixelRect {
+                                    x0: flat[0],
+                                    x1: flat[1],
+                                    ..core
+                                },
                                 Solid::new(
-                                    quad.paint_clipped(style, local(core.x0, y), 1.0, 1.0),
+                                    quad.paint_clipped(style, local(flat[0], y), 1.0, 1.0),
                                     root,
                                 ),
                             )
@@ -659,19 +657,23 @@ impl Frame {
                         && !tint
                         && let Some(rows) = mask.alpha_rows(draw.space, self.scale, pixels)
                     {
-                        let table =
-                            lut.get(color, rows.strength, self.glyph_presentation, coverage);
+                        let table = lut.get(
+                            color,
+                            rows.strength,
+                            self.glyph_presentation,
+                            coverage,
+                            P::convert,
+                        );
                         for (y, mask) in (pixels.y0..pixels.y1).zip(rows.data.chunks(rows.stride)) {
                             let start = canvas.rect.index(pixels.x0, y);
                             let end = start + pixels.width();
                             let mask = &mask[..pixels.width()];
-                            span::glyph_row(&mut canvas.pixels[start..end], mask, table);
-                            if canvas.seeded {
-                                for (c, &alpha) in canvas.coverage[start..end].iter_mut().zip(mask)
-                                {
-                                    *c += table[alpha as usize][3] * (1.0 - *c);
-                                }
-                            }
+                            P::glyph(
+                                &mut canvas.pixels[start..end],
+                                mask,
+                                table,
+                                canvas.seeded.then(|| &mut canvas.coverage[start..end]),
+                            );
                         }
                         continue;
                     }
@@ -728,32 +730,18 @@ impl Frame {
                 };
                 match self.backdrop {
                     BackdropPolicy::Blur => {
-                        let Canvas {
-                            pixels: dst,
-                            rect,
-                            seeded,
-                            coverage,
-                        } = canvas;
                         let saturation = if saturation.is_finite() {
                             saturation.max(0.0)
                         } else {
                             1.0
                         };
-                        blur.apply(
-                            dst,
-                            *rect,
+                        P::backdrop(
+                            blur,
+                            canvas,
                             pixels,
                             blur_radius(radius, self.scale, self.extent),
-                            |x, y, filtered, dst| {
-                                let weight = backdrop_coverage(x, y);
-                                if weight > 0.0 {
-                                    *dst = lerp(*dst, saturate(filtered, saturation), weight);
-                                    if *seeded {
-                                        let coverage = &mut coverage[rect.index(x, y)];
-                                        *coverage += weight * (1.0 - *coverage);
-                                    }
-                                }
-                            },
+                            saturation,
+                            backdrop_coverage,
                         );
                     }
                     BackdropPolicy::TintedFallback { tint } => {
@@ -802,7 +790,11 @@ impl Frame {
     }
 }
 
-fn paint_pixels(canvas: &mut Canvas, rect: PixelRect, mut sample: impl FnMut(i64, i64) -> Pixel) {
+fn paint_pixels<P: Storage>(
+    canvas: &mut Canvas<P>,
+    rect: PixelRect,
+    mut sample: impl FnMut(i64, i64) -> Pixel,
+) {
     for y in rect.y0..rect.y1 {
         for x in rect.x0..rect.x1 {
             let source = sample(x, y);

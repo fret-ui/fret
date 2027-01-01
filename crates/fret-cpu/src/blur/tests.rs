@@ -23,7 +23,7 @@ fn gaussian_matches_scalar_sdr_hdr_and_alpha_only() {
             let src = input(size[0] * size[1], hdr);
             for sigma in [0.01, 1.25, 4.0, 7.0, 14.0, 256.0] {
                 let plan = LayerBlur::new(sigma, 1.0).unwrap();
-                let actual = gaussian(&mut scratch.pass, &src, size, plan, alpha).unwrap();
+
                 let mut expected = src.clone();
                 let mut dims = size;
                 for pass in 0..plan.reductions() + 2 {
@@ -71,6 +71,27 @@ fn gaussian_matches_scalar_sdr_hdr_and_alpha_only() {
                     dims = next;
                     expected = out;
                 }
+                if alpha {
+                    let mut mask: Vec<_> = src.iter().map(|p| p[3]).collect();
+                    let actual = gaussian(&mut scratch.alpha, &mask, size, plan).unwrap();
+                    assert!(
+                        actual
+                            .pixels
+                            .iter()
+                            .copied()
+                            .eq(expected.iter().map(|p| p[3]))
+                    );
+                    actual.expand(&mut mask, size);
+                    for (i, &v) in mask.iter().enumerate() {
+                        let c = center(i, size);
+                        let point = std::array::from_fn(|axis| {
+                            (c[axis] / actual.stride).clamp(0.5, dims[axis] as f32 - 0.5)
+                        });
+                        assert_eq!(v, bilinear(point, |point| load(&expected, dims, point))[3]);
+                    }
+                    continue;
+                }
+                let actual = gaussian(&mut scratch.pass, &src, size, plan).unwrap();
                 assert_eq!(actual.pixels, expected);
                 let mut expanded = src.clone();
                 actual.expand(&mut expanded, size);
@@ -88,7 +109,18 @@ fn gaussian_matches_scalar_sdr_hdr_and_alpha_only() {
 
 #[test]
 fn reciprocal_is_exact_at_every_u16_transition() {
-    for radius in [0, 1, 2, 12, 257, 65535, 1 << 24, u64::from(u32::MAX)] {
+    for radius in [
+        0,
+        1,
+        2,
+        12,
+        257,
+        32767,
+        32768,
+        65535,
+        1 << 24,
+        u64::from(u32::MAX),
+    ] {
         let k = radius * 2 + 1;
         let avg = BoxAverage::new(k);
         for code in 0..=u64::from(u16::MAX) {
@@ -114,6 +146,10 @@ fn backdrop_matches_clamped_scalar_box_including_partial_rows() {
             blur.apply(&mut actual, canvas, out, r as usize, |_, _, p, dst| {
                 *dst = p
             });
+            let mut fixed: Vec<_> = src.iter().copied().map(pixel16).collect();
+            let mut direct = Blur::default();
+            direct.apply_u16(&mut fixed, canvas, out, r as usize, |_, _, p, dst| *dst = p);
+            assert_eq!(direct.row_quant.capacity(), 0);
             let k = (2 * r + 1) as u64;
             for y in out.y0..out.y1 {
                 for x in out.x0..out.x1 {
@@ -127,6 +163,7 @@ fn backdrop_matches_clamped_scalar_box_including_partial_rows() {
                             }
                             sum += (row + k / 2) / k;
                         }
+                        assert_eq!(u64::from(fixed[canvas.index(x, y)][ch]), (sum + k / 2) / k);
                         sum as f32 * (k as f32 * MAX_SAMPLE).recip()
                     });
                     assert_eq!(actual[canvas.index(x, y)], expected);

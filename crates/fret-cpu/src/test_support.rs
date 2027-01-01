@@ -33,7 +33,7 @@ pub fn render_scene(scene: &Scene) -> Vec<[u8; 4]> {
         .render(
             scene.draw_list(),
             CpuTarget {
-                pixels: pixels.as_flattened_mut(),
+                pixels: crate::Pixels::Bytes(pixels.as_flattened_mut()),
                 width,
                 height,
                 stride: width as usize * 4,

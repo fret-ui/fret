@@ -1,5 +1,7 @@
 //! Contiguous runs of premultiplied linear pixels.
-use crate::pixel::{Pixel, dither, dither_amp, ign, premultiply, src_over};
+use crate::pixel::{
+    Pixel, Pixel16, dither, dither_amp, ign, pixel16, premultiply, rgba8, src_over, src_over_u16,
+};
 use fret_render::{
     Color, ColorTransfer,
     glyph::{GammaParams, GlyphCoverage},
@@ -13,10 +15,14 @@ pub(crate) struct Solid {
 
 impl Solid {
     pub fn new(color: Pixel, root: bool) -> Self {
-        Self {
-            color,
-            amp: if root { dither_amp(color) } else { [0.0; 3] },
+        let mut amp = if root { dither_amp(color) } else { [0.0; 3] };
+        if root
+            && color[3] == 1.0
+            && rgba8(dither(color, amp, -1.0)) == rgba8(dither(color, amp, 1.0))
+        {
+            amp = [0.0; 3];
         }
+        Self { color, amp }
     }
 
     #[inline]
@@ -35,10 +41,24 @@ impl Solid {
             }),
         }
     }
+    #[inline]
+    pub fn fill_u16(self, row: &mut [Pixel16], x: usize, y: usize) {
+        let src = pixel16(self.color);
+        match (self.amp == [0.0; 3], self.color[3] == 1.0) {
+            (true, true) => row.fill(src),
+            (true, false) => unroll(row, |_, dst| *dst = src_over_u16(src, *dst)),
+            (false, true) => unroll(row, |i, dst| {
+                *dst = pixel16(dither(self.color, self.amp, ign(x + i, y)))
+            }),
+            (false, false) => unroll(row, |i, dst| {
+                *dst = src_over_u16(pixel16(dither(self.color, self.amp, ign(x + i, y))), *dst)
+            }),
+        }
+    }
 }
 
 #[inline]
-fn unroll(row: &mut [Pixel], mut paint: impl FnMut(usize, &mut Pixel)) {
+fn unroll<P>(row: &mut [P], mut paint: impl FnMut(usize, &mut P)) {
     let (chunks, tail) = row.as_chunks_mut::<4>();
     let mut x = 0;
     for group in chunks {
@@ -55,33 +75,35 @@ fn unroll(row: &mut [Pixel], mut paint: impl FnMut(usize, &mut Pixel)) {
 }
 
 #[derive(Debug)]
-pub(crate) struct GlyphLut {
+pub(crate) struct GlyphLut<P = Pixel> {
     key: Option<(Color, f32, GammaParams, ColorTransfer)>,
-    table: [Pixel; 256],
+    table: [P; 256],
 }
 
-impl Default for GlyphLut {
+impl<P: Default + Copy> Default for GlyphLut<P> {
     fn default() -> Self {
         Self {
             key: None,
-            table: [[0.0; 4]; 256],
+            table: [P::default(); 256],
         }
     }
 }
 
-impl GlyphLut {
+impl<P> GlyphLut<P> {
     pub fn get(
         &mut self,
         color: Color,
         strength: f32,
         presentation: (GammaParams, ColorTransfer),
         coverage: GlyphCoverage,
-    ) -> &[Pixel; 256] {
+        convert: impl Fn(Pixel) -> P,
+    ) -> &[P; 256] {
         let key = (color, strength, presentation.0, presentation.1);
         if self.key != Some(key) {
             for (i, pixel) in self.table.iter_mut().enumerate() {
-                *pixel =
-                    premultiply(color.modulate_alpha(coverage.apply(i as f32 / 255.0, strength)));
+                *pixel = convert(premultiply(
+                    color.modulate_alpha(coverage.apply(i as f32 / 255.0, strength)),
+                ));
             }
             self.key = Some(key);
         }
@@ -94,6 +116,14 @@ pub(crate) fn glyph_row(row: &mut [Pixel], mask: &[u8], lut: &[Pixel; 256]) {
         if alpha != 0 {
             *dst = src_over(lut[alpha as usize], *dst);
         }
+    }
+}
+
+pub(crate) type GlyphLut16 = GlyphLut<Pixel16>;
+
+pub(crate) fn glyph_row_u16(row: &mut [Pixel16], mask: &[u8], lut: &[Pixel16; 256]) {
+    for (dst, &alpha) in row.iter_mut().zip(mask) {
+        *dst = src_over_u16(lut[alpha as usize], *dst);
     }
 }
 
@@ -126,5 +156,30 @@ fn unrolled_spans_and_tails_match_scalar_ign_and_blending() {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn solid_dither_elision_follows_encoded_endpoints_even_on_the_linear_toe() {
+    for code in 0..=255 {
+        let c = premultiply(Color::from_srgb8(code, code, code, 255));
+        let solid = Solid::new(c, true);
+        let amp = dither_amp(c);
+        // Very dark values can land exactly on a half-code threshold.
+        let flat = rgba8(dither(c, amp, -1.0)) == rgba8(dither(c, amp, 1.0));
+        assert_eq!(solid.amp == [0.0; 3], flat, "{code}");
+        if !flat {
+            continue;
+        }
+        let mut row = [[0; 4]; 17];
+        solid.fill_u16(&mut row, 9, 2);
+        assert_eq!(row, [pixel16(c); 17]);
+    }
+    let mid = crate::pixel::srgb_to_linear(40.5 / 255.0);
+    let mut row = [[0.0; 4]; 32];
+    Solid::new([mid, mid, mid, 1.0], true).fill(&mut row, 0, 5);
+    for code in [40, 41] {
+        assert!(row.iter().any(|&p| rgba8(p)[0] == code));
     }
 }

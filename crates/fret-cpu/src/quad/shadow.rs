@@ -119,3 +119,34 @@ fn erf7(input: f32) -> f32 {
     let y = x + (0.24295 + (0.03395 + 0.0104 * xx) * xx) * x * xx;
     y / (1.0 + y * y).sqrt()
 }
+
+// Intersect the plateaus of every outer shadow. Besides qx <= 0 we
+// require qx <= qy even on the center line, where qy is smallest. This
+// keeps the signed *interior* distance independent of x as well. Use the
+// shader's adjusted width, and leave a rounding margin at each endpoint.
+pub(super) fn plateau(shadows: &[ResolvedShadow], shape: RoundBox, axis: usize) -> f32 {
+    let mut limit = f32::INFINITY;
+    for &shadow in shadows {
+        let spread = shadow.spread();
+        let [w, h] = std::array::from_fn(|i| 2.0 * (shape.half[i] + spread[i]));
+        if w <= 0.0 || h <= 0.0 {
+            continue;
+        }
+        if shadow.blur() <= 0.0 || !(w + h).is_finite() {
+            return 0.0;
+        }
+        let s = (shadow.blur() * SQRT_2).max(MIN_AA);
+        let [sx, sy] = [w, h].map(|side| side / (2.0 * s));
+        let delta = 1.25 * s * ((-sx * sx).exp() - (-sy * sy).exp());
+        let half = [w + delta.min(0.0), h - delta.max(0.0)].map(|v| v * 0.5);
+        // r1 is capped at half the shorter original side for every radius.
+        let margin = half[1 - axis].max(w.min(h) * 0.5);
+        let width =
+            half[axis] - margin - shadow.offset()[axis].abs() - 8.0 * f32::EPSILON * w.max(h);
+        if !width.is_finite() || width <= 0.0 {
+            return 0.0;
+        }
+        limit = limit.min(width);
+    }
+    limit
+}
