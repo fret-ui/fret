@@ -664,7 +664,7 @@ fn incompatible_display_event_sites_stage_instead_of_failing_admission() {
     assert!(
         scene
             .mount
-            .prepare_display_events(&[node], &[frame], &[12], &[2])
+            .prepare_display_events(&[node], &[frame], &[12], vec![2])
             .unwrap()
             .is_none()
     );

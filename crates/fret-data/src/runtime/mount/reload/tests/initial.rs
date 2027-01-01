@@ -209,7 +209,7 @@ fn display_rows_admit_both_cards_and_match_cold_after_restore() {
         );
         let bundle = FretBundle::compile_single_module(&source).unwrap();
         let mut view = View::new(&bundle, &all[..2], true);
-        for keep in [None, Some(&all[6..]), Some(&all[10..11])] {
+        for keep in [None, Some(&all[6..]), Some(&all[10..11]), Some(&all[..0])] {
             if let Some(keep) = keep {
                 assert!(view.store.set(view.path, int_items(keep)));
                 view.flush();
@@ -229,6 +229,7 @@ fn display_rows_admit_both_cards_and_match_cold_after_restore() {
             let ReloadPayload::KeyedLoops(keyed) = &mut plan.payload else {
                 panic!("expected keyed insertion for {call}")
             };
+            assert_eq!(keyed.staged_nodes(), 0);
             let entering = (all.len() - keep.map_or(2, <[i64]>::len)) * width;
             assert_eq!(keyed.display_slots_mut().2.len(), entering);
             let (_, trace) = traced(false, || {
@@ -1057,6 +1058,81 @@ export component Main() {{ frame &target(hit: .opaque) {{ {body} }} }}"#
         });
         assert_eq!(measured.bytes_total, 0, "{depth} guards: {measured:?}");
     }
+}
+
+#[test]
+fn empty_display_relinks_after_presentation_and_retries_failed_admission() {
+    let source = format!(
+        "{ROWS} export component Main() {{ col &table {{ for n in items key n {{ OrderItem(order: n) }} }} }}"
+    );
+    let original = FretBundle::compile_single_module(&source).unwrap();
+    let edited = FretBundle::compile_single_module(
+        &source
+            .replace("#ffffff", "#00ff00")
+            .replace("#6b7280", "#ff0000"),
+    )
+    .unwrap();
+    let mut v = View::new(&original, &[1, 2], true);
+    let table = v.mount.named_node("table").unwrap();
+    let _ = v.mount.take_delta(&mut v.store);
+    assert!(v.store.set(v.path, int_items(&[])));
+    v.flush();
+    assert_eq!(v.mount.take_delta(&mut v.store).removed.len(), 12);
+    let paths = [v.path];
+    let options = BundleMountOptions::default()
+        .with_extern_paths(&paths)
+        .with(|o| o.capture_properties = true);
+    let prepared = v
+        .mount
+        .prepare_presentation_reload(&edited, "Main", &v.tree, &v.store, options)
+        .unwrap();
+    v.mount
+        .publish_presentation_reload(prepared, &mut v.tree, &mut v.store)
+        .unwrap();
+    let generation = v.mount.structure_generation();
+    let high = (v.mount.bundle.nodes.len(), v.mount.bundle.instances.len());
+    let ids = [42, 7, 99];
+    assert!(v.store.set(v.path, int_items(&ids)));
+    for fail in [true, false] {
+        let mut plan = v
+            .mount
+            .prepare_structure(&mut v.tree, &mut v.store, None, None, Default::default())
+            .unwrap()
+            .unwrap();
+        let ReloadPayload::KeyedLoops(keyed) = &mut plan.payload else {
+            panic!("expected keyed recovery")
+        };
+        assert_eq!(keyed.staged_nodes(), 0);
+        let (_, frames, nodes) = keyed.display_slots_mut();
+        assert_eq!((frames.len(), nodes.len()), (6, 18));
+        if fail {
+            nodes[16] += 1;
+        }
+        let result = v
+            .mount
+            .publish_reconciliation(*plan, &mut v.tree, &mut v.store);
+        if fail {
+            assert!(result.is_err());
+            assert_eq!(v.mount.structure_generation(), generation);
+            assert_eq!(
+                high,
+                (v.mount.bundle.nodes.len(), v.mount.bundle.instances.len())
+            );
+            assert!(v.tree.children(table).is_empty());
+            assert_eq!(v.mount.bundle.nodes.live_len(), 1);
+            assert_eq!(v.mount.bundle.instances.live_len(), 1);
+            let delta = v.mount.take_delta(&mut v.store);
+            assert!(
+                delta.spawned.is_empty()
+                    && delta.removed.is_empty()
+                    && delta.sessions_reset.is_empty()
+            );
+        } else {
+            result.unwrap();
+            assert_eq!(v.mount.take_delta(&mut v.store).spawned.len(), 18);
+        }
+    }
+    v.check(&mut View::new(&edited, &ids, true));
 }
 
 #[test]

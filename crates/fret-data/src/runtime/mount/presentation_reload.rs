@@ -963,6 +963,35 @@ impl MountedBundle {
     }
 }
 
+impl super::Binding {
+    pub(super) fn relinked(self, mount: &MountedBundle) -> Option<Self> {
+        let owner = mount.bundle.rom.owners.get(&self.owner_id)?;
+        owner.bindings.get(self.binding_index as usize).copied()
+    }
+}
+
+impl super::build::DisplayTemplate {
+    // Empty loops have no entries in Sites. Rebuild their constant proofs
+    // lazily against the published image, including relocated ink handles.
+    pub(super) fn relink(&mut self, mount: &MountedBundle) -> Option<()> {
+        let props = if let Some(plan) = &self.initial {
+            self.initial = Some(plan.relink(mount, &self.tag)?);
+            self.initial.as_ref()?.props()
+        } else {
+            for prop in &mut self.props {
+                prop.binding = prop.binding.relinked(mount)?;
+                if !mount.display_prop_admissible(prop) {
+                    return None;
+                }
+            }
+            &self.props
+        };
+        self.direct = style::DirectPlan::link(&mount.bundle.program, props);
+        self.features = super::dirty::Features::read(props);
+        Some(())
+    }
+}
+
 // These values project appearance without rebinding a node's routes or identity.
 fn presentation_property(name: &str) -> bool {
     let prop = BuiltinProp::from_name(name);

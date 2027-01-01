@@ -2697,7 +2697,12 @@ impl<'a> Build<'a> {
             self.tree,
             None,
             &defaults.kind,
-            linked.as_ref().and_then(|record| record.initial.as_deref()),
+            // Entering-only candidates skip projection. Their live admission
+            // seeds the resting style and takes ownership of its foreground.
+            linked
+                .as_ref()
+                .filter(|_| self.entering.is_none())
+                .and_then(|record| record.initial.as_deref()),
             Some(site.parent_node),
             node_key.as_ref().and_then(UiValue::as_str),
         )?;
