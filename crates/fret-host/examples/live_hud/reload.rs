@@ -365,8 +365,8 @@ impl Worker {
 
     pub fn publish(
         &self,
-        hud: &mut Hud,
-        gpu: &mut Gpu,
+        hud: &mut hud::HudUpdate<'_>,
+        gpu: &mut gpu::GpuFrame<'_>,
         liveops: &mut LiveOpsOverlay,
     ) -> Result<Option<Reload>> {
         self.publish_candidate(|candidate| {
@@ -425,8 +425,8 @@ impl Worker {
                     hud.set_fonts(cache);
                 }
             } else {
-                struct PublishCtx<'a, 'b> {
-                    hud: &'a mut Hud,
+                struct PublishCtx<'a, 'b, 'ui> {
+                    hud: &'a mut hud::HudUpdate<'ui>,
                     page_tx: &'a mut gpu::PageTransaction<'b>,
                     applied_count: usize,
                     pending_atlas: Option<AtlasCandidate>,
@@ -541,8 +541,8 @@ impl Worker {
             let mount_time = mount_start.elapsed();
             let shader = shader.map(|shader| {
                 let change = shader.change();
-                let (material, glow) = gpu.install_shader(shader);
-                hud.set_material(material, glow);
+                let (material, glow) = gpu.resources.install_shader(shader);
+                hud.state.set_material(material, glow);
                 change
             });
             Ok((
