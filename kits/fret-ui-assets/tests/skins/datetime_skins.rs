@@ -944,7 +944,7 @@ fn capture_narrow_time_picker_in_both_directions() {
     fret_test::golden::CpuGoldenRenderer::default()
         .capture(&ui)
         .unwrap()
-        .image
+        .image()
         .save_png(&std::path::PathBuf::from(directory).join("timepicker-narrow-180dp-2x.png"))
         .unwrap();
 }
@@ -1012,9 +1012,9 @@ fn official_time_picker_routes_segments_and_slot_selection() {
             payload: Some(value),
             ..
         },
-    ] = output.actions.as_slice()
+    ] = output.actions()
     else {
-        panic!("expected one slot selection, got {:?}", output.actions);
+        panic!("expected one slot selection, got {:?}", output.actions());
     };
     let selected = value.as_str().unwrap().parse().unwrap();
     assert!(state.select_slot(selected).handled);
@@ -1140,7 +1140,7 @@ fn datetime_story_routes_its_host_views_and_authored_actions() {
     assert!((panel.x + panel.width - field.x - field.width).abs() <= 1.0);
     key(&mut ui, KeyCode::Escape);
     assert!(matches!(
-        ui.take_output().actions.as_slice(),
+        ui.take_output().actions(),
         [UiAction::Trigger { payload: None, .. }]
     ));
     let reverted = date.revert();
@@ -1169,9 +1169,12 @@ fn datetime_story_routes_its_host_views_and_authored_actions() {
             payload: Some(value),
             ..
         },
-    ] = output.actions.as_slice()
+    ] = output.actions()
     else {
-        panic!("expected the story's slot action, got {:?}", output.actions);
+        panic!(
+            "expected the story's slot action, got {:?}",
+            output.actions()
+        );
     };
     assert!(
         clock

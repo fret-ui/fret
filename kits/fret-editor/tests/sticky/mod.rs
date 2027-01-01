@@ -161,20 +161,14 @@ fn gpu_sticky_scroll_parity() {
         v.paint(bounds(), 1., &mut cache, &mut list);
         let name = if light { "light.png" } else { "dark.png" };
         let (pixels, stats) = render(name, SIZE[0], SIZE[1], &list, &cache);
-        let cpu = CpuCapture {
-            image: RgbaImage::from_rgba8(SIZE, pixels).unwrap(),
-            stats,
-        };
+        let cpu = CpuCapture::new(RgbaImage::from_rgba8(SIZE, pixels).unwrap(), stats);
         let gpu = renderer
             .capture_draw_list_with_resolver(&list, SIZE, 1., &cache)
             .unwrap();
         gpu.assert_cpu_parity(
             name,
             &cpu,
-            GoldenTolerance {
-                max_channel_delta: 24,
-                max_differing_pixels: SIZE[0] as usize * SIZE[1] as usize / 100,
-            },
+            GoldenTolerance::new(24, SIZE[0] as usize * SIZE[1] as usize / 100),
         )
         .unwrap();
     }

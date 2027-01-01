@@ -95,7 +95,7 @@ export component Fixture() {
             ui.tree
                 .execute_command(open_palette, &original, None, ChangeSource::Gamepad)
         );
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         let [
             UiAction::Trigger {
                 action,
@@ -170,7 +170,7 @@ export component Fixture() {
             .contains(SemanticsFlags::DISABLED)
     );
     ui.click(&result, false).unwrap();
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert!(ui.store.set(open, UiValue::Bool(false)));
     ui.pump_until_settled().unwrap();
     assert_eq!(ui.tree.layer_surface(panel), None);
@@ -200,14 +200,14 @@ export component Fixture() {
     assert_eq!(render_result(&mut ui, &captured, "F4"), pick);
     ui.click(&result, true).unwrap();
     let output = ui.take_output();
-    assert_trigger(&ui, &output.actions, pick, "showcase.palette.pick");
+    assert_trigger(&ui, output.actions(), pick, "showcase.palette.pick");
     let [
         UiAction::Trigger {
             payload: Some(UiValue::U64(id)),
             command_context: Some(opening),
             ..
         },
-    ] = output.actions.as_slice()
+    ] = output.actions()
     else {
         panic!("expected a palette pick with its opening context");
     };
@@ -219,7 +219,7 @@ export component Fixture() {
     );
     assert_eq!(ui.tree.focused_for_seat(seat), Some(row));
     assert!(
-        matches!(ui.take_output().actions.as_slice(), [UiAction::Trigger { source, action, payload: Some(entity), seat: origin, surface, command_context: Some(context), .. }]
+        matches!(ui.take_output().actions(), [UiAction::Trigger { source, action, payload: Some(entity), seat: origin, surface, command_context: Some(context), .. }]
         if (*source, *action, *origin) == (row, rename, seat)
             && *surface == ui.tree.surface_origin(root)
             && entity.as_str() == Some("camera")
@@ -469,7 +469,7 @@ export component Fixture() {{
         let open = |ui: &mut FretTester| {
             open_test_menu(ui, registry);
             ui.pump_until_settled().unwrap();
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
         };
         let check_state = |ui: &FretTester, name, checked| {
             let [node] = entry(name).find(&ui.snapshot()).try_into().unwrap();
@@ -484,7 +484,7 @@ export component Fixture() {{
         };
         let request = |ui: &mut FretTester, name, source, id, next| {
             ui.click(&entry(name), true).unwrap();
-            let actions = ui.take_output().actions;
+            let actions = ui.take_output().into_actions();
             assert!(
                 matches!(actions.as_slice(),
                     [UiAction::Trigger { action, source: actual, payload: Some(payload), .. }]
@@ -525,7 +525,7 @@ export component Fixture() {{
         ui.click(&entry("Local radio B"), true).unwrap();
         check_state(&ui, "Local radio A", false);
         check_state(&ui, "Local radio B", true);
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
 
         let host_radio = check_state(&ui, "Host radio B", false);
         let action = request(&mut ui, "Host radio B", host_radio, 12, true);
@@ -661,7 +661,7 @@ ContextMenu(key: "context", open <=> context_open, items: [
     key(&mut tester, KeyCode::Enter);
     let chosen = tester.take_output();
     let opening = chosen
-        .actions
+        .actions()
         .iter()
         .find_map(|action| match action {
             UiAction::Trigger {
@@ -679,7 +679,7 @@ ContextMenu(key: "context", open <=> context_open, items: [
         .unwrap_or_else(|| {
             panic!(
                 "expected menu choice with opening context: {:?}",
-                chosen.actions
+                chosen.actions()
             )
         });
     assert!(tester.tree.queue_overlay_command(
@@ -689,7 +689,7 @@ ContextMenu(key: "context", open <=> context_open, items: [
         fret_core::ChangeSource::Keyboard
     ));
     let close_write = chosen
-        .actions
+        .actions()
         .iter()
         .rfind(|action| {
             matches!(
@@ -702,7 +702,7 @@ ContextMenu(key: "context", open <=> context_open, items: [
                 } if *path == open
             )
         })
-        .unwrap_or_else(|| panic!("expected context menu close write: {:?}", chosen.actions));
+        .unwrap_or_else(|| panic!("expected context menu close write: {:?}", chosen.actions()));
     assert!(tester.store.set(open, false.into()));
     let revision = tester.store.revision(open).unwrap();
     assert!(tester.acknowledge_base_write(
@@ -766,11 +766,11 @@ fn studio_menu_bar_switches_to_the_hovered_menu() {
             .contains(PseudoState::CHECKED)
     );
     let output = tester.take_output();
-    assert!(output.actions.iter().any(|action| matches!(action,
+    assert!(output.actions().iter().any(|action| matches!(action,
         UiAction::Trigger { source, action, payload: Some(payload), .. }
             if *source == snap && tester.store.action_interner().resolve(*action) == Some("studio.command")
                 && payload.as_u64() == Some(5)
-    )), "expected the Snap command ID, got {:?}", output.actions);
+    )), "expected the Snap command ID, got {:?}", output.actions());
 }
 
 #[test]
@@ -838,7 +838,7 @@ export component Fixture() {{
                 })),
             }
             ui.pump(Duration::ZERO).unwrap();
-            let actions = ui.take_output().actions;
+            let actions = ui.take_output().into_actions();
             let keys = actions
                 .iter()
                 .filter_map(|a| match a {

@@ -33,7 +33,7 @@ fn resize_handle_discoverability() {
         assert_eq!(ui.tree.cursor_icon(PointerId::Mouse), CursorIcon::RowResize);
     }
     assert!(ui.tree.pseudo_state(handle).contains(PseudoState::HOVERED));
-    assert_eq!(ui.pump_until_settled().unwrap().wake, WakeDemand::Parked);
+    assert_eq!(ui.pump_until_settled().unwrap().wake(), WakeDemand::Parked);
 }
 
 #[test]
@@ -110,7 +110,7 @@ fn popover_nested_asset_grid_and_tile_keep_trigger_and_content() {
     assert!(ui.tree.layers().contains(panel));
     assert!(ui.tree.pseudo_state(tile).contains(PseudoState::SELECTED));
     assert_eq!(ui.tree.parent(trigger), Some(popover));
-    assert_eq!(ui.pump_until_settled().unwrap().wake, WakeDemand::Parked);
+    assert_eq!(ui.pump_until_settled().unwrap().wake(), WakeDemand::Parked);
 }
 
 #[test]

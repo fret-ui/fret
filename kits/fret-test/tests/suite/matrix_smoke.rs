@@ -24,14 +24,13 @@ fn continuous_wake_fails_with_the_matrix_coordinates() {
         )]),
         &[],
     );
-    let runner = MatrixRunner::new(MatrixConfig {
-        oracles: StepOracles {
-            mask: OracleMask::QUIESCENCE,
-            frame_budget: 2,
-            ..Default::default()
-        },
-        ..Default::default()
-    });
+    let runner = MatrixRunner::new(
+        MatrixConfig::default().with_oracles(
+            StepOracles::default()
+                .with_mask(OracleMask::QUIESCENCE)
+                .with_frame_budget(2),
+        ),
+    );
     let failure = runner
         .run("wake leak", &[fixture], |session| {
             session.step_and_audit("register continuous work", |ui| {
@@ -45,7 +44,12 @@ fn continuous_wake_fails_with_the_matrix_coordinates() {
             })
         })
         .unwrap_err();
-    assert_eq!(failure.step_index, 1);
+    assert_eq!(failure.case(), "wake leak");
+    assert_eq!(failure.skin(), SkinVariant::MinimalAlt);
+    assert_eq!(failure.modality(), Modality::Mouse);
+    assert_eq!(failure.perturbation(), Perturbation::Baseline);
+    assert_eq!(failure.step_index(), 1);
+    assert_eq!(failure.step(), "register continuous work");
     let message = failure.to_string();
     for detail in [
         "wake leak",
@@ -262,14 +266,12 @@ fn prepared_reload_validates_the_live_mount_tags_in_either_order() {
         "main.fret",
         "@fret(1)\nexport component Main() { vendor_frame() }\n",
     )]);
-    let runner = MatrixRunner::new(MatrixConfig {
-        modalities: &[Modality::Mouse],
-        perturbations: &[Perturbation::MidGestureHotReload],
-        oracles: StepOracles {
-            mask: OracleMask::NONE,
-            ..Default::default()
-        },
-    });
+    let runner = MatrixRunner::new(
+        MatrixConfig::default()
+            .with_modalities(&[Modality::Mouse])
+            .with_perturbations(&[Perturbation::MidGestureHotReload])
+            .with_oracles(StepOracles::default().with_mask(OracleMask::NONE)),
+    );
     for order in [[false, true], [true, false]] {
         let mut skins = [fixture.prepare()];
         for remove_vendor in order {
@@ -290,9 +292,9 @@ fn prepared_reload_validates_the_live_mount_tags_in_either_order() {
             });
             if remove_vendor {
                 let failure = result.unwrap_err();
-                assert_eq!(failure.step, "reload fixture");
+                assert_eq!(failure.step(), "reload fixture");
                 assert!(
-                    matches!(failure.source.as_ref(), StepError::Contract(message)
+                    matches!(failure.source(), StepError::Contract(message)
                     if message.starts_with("load main.fret:") && message.contains("vendor_frame")),
                     "{failure}"
                 );
@@ -449,10 +451,7 @@ fn check_environment(session: &MatrixSession<'_>) {
 
 #[test]
 fn app_contracts_run_on_both_skins() {
-    let runner = MatrixRunner::new(MatrixConfig {
-        perturbations: PREFERENCES,
-        ..Default::default()
-    });
+    let runner = MatrixRunner::new(MatrixConfig::default().with_perturbations(PREFERENCES));
     let mut fixtures = app_fixtures().map(SkinFixture::prepare);
     for (case, contract) in [
         (
@@ -514,16 +513,13 @@ fn scrubber_contract_runs_on_both_skins_and_tracks_host_edits() {
         .with_custom_tags(VENDOR_TAGS),
     ]
     .map(|fixture| fixture.with_reload(RELOAD).with_store(amount_store));
-    let runner = MatrixRunner::new(MatrixConfig {
-        perturbations: PREFERENCES,
-        ..Default::default()
-    });
+    let runner = MatrixRunner::new(MatrixConfig::default().with_perturbations(PREFERENCES));
     let passed = runner
         .run("Scrubber", &fixtures, |session| {
             with_revision_check(session, studio::run_scrubber_contract)?;
             let phases: Vec<_> = session
                 .output()
-                .actions
+                .actions()
                 .iter()
                 .filter_map(|action| match action {
                     UiAction::SetPath { phase, .. } => Some(*phase),
@@ -583,30 +579,30 @@ fn routed_gamepad_navigation_keeps_seat_focus_independent() {
         ],
     )
     .with_reload(RELOAD);
-    let runner = MatrixRunner::new(MatrixConfig {
-        modalities: &[Modality::MultiSeat {
-            primary: SeatId::PRIMARY,
-            secondary: SeatId(7),
-        }],
-        perturbations: PREFERENCES,
-        ..Default::default()
-    });
+    let runner = MatrixRunner::new(
+        MatrixConfig::default()
+            .with_modalities(&[Modality::MultiSeat {
+                primary: SeatId::PRIMARY,
+                secondary: SeatId(7),
+            }])
+            .with_perturbations(PREFERENCES),
+    );
     let passed = runner
         .run("Seat focus", &[fixture], |session| {
             with_revision_check(session, game::run_seat_focus_contract)?;
             let driver = MultiSeatDriver::for_session(session)?;
-            driver.confirm(session, driver.secondary)?;
+            driver.confirm(session, driver.secondary())?;
             let next = session.node("seat.next")?;
             let interner = session.tester().store.action_interner();
             assert!(
                 matches!(
-                    session.output().actions.as_slice(),
+                    session.output().actions(),
                     [UiAction::Trigger { action, source, seat, .. }]
-                        if *source == next && *seat == driver.secondary
+                        if *source == next && *seat == driver.secondary()
                             && interner.resolve(*action) == Some("matrix.show-map")
                 ),
                 "secondary seat did not publish its activation: {:?}",
-                session.output().actions
+                session.output().actions()
             );
             Ok(())
         })
@@ -897,10 +893,7 @@ fn app_menu_tabs_and_carousel_contracts_run_on_both_skins() {
         .with_custom_tags(VENDOR_TAGS),
     ]
     .map(|fixture| fixture.with_reload(RELOAD).prepare());
-    let runner = MatrixRunner::new(MatrixConfig {
-        perturbations: PREFERENCES,
-        ..Default::default()
-    });
+    let runner = MatrixRunner::new(MatrixConfig::default().with_perturbations(PREFERENCES));
     for (case, contract) in [
         (
             "Menu",
@@ -1014,10 +1007,7 @@ fn studio_tree_view_and_relative_scrubber_contracts_run_on_both_skins() {
         .with_custom_tags(VENDOR_TAGS),
     ]
     .map(|fixture| fixture.with_reload(RELOAD));
-    let runner = MatrixRunner::new(MatrixConfig {
-        perturbations: PREFERENCES,
-        ..Default::default()
-    });
+    let runner = MatrixRunner::new(MatrixConfig::default().with_perturbations(PREFERENCES));
     let passed = runner
         .run("TreeView", &tree_fixtures, |session| {
             let outline = session.node("tree.root")?;
@@ -1331,11 +1321,11 @@ fn game_hud_contracts_run_on_both_skins() {
         Modality::Keyboard,
         Modality::Gamepad(SeatId(2)),
     ];
-    let game_runner = MatrixRunner::new(MatrixConfig {
-        modalities: game_modalities,
-        perturbations: PREFERENCES,
-        ..Default::default()
-    });
+    let game_runner = MatrixRunner::new(
+        MatrixConfig::default()
+            .with_modalities(game_modalities)
+            .with_perturbations(PREFERENCES),
+    );
     for (case, template, contract) in [
         (
             "SlotTransfer",
@@ -1362,10 +1352,7 @@ fn game_hud_contracts_run_on_both_skins() {
         );
     }
 
-    let tw_runner = MatrixRunner::new(MatrixConfig {
-        perturbations: PREFERENCES,
-        ..Default::default()
-    });
+    let tw_runner = MatrixRunner::new(MatrixConfig::default().with_perturbations(PREFERENCES));
     for skin in &mut fixtures {
         skin.set_template("MainTypewriter");
     }
@@ -1508,11 +1495,9 @@ fn run_expanded_case(
 }
 
 fn expanded_axes(modalities: &[Modality]) -> MatrixConfig<'_> {
-    MatrixConfig {
-        modalities,
-        perturbations: PREFERENCES,
-        ..Default::default()
-    }
+    MatrixConfig::default()
+        .with_modalities(modalities)
+        .with_perturbations(PREFERENCES)
 }
 
 const fn part(owner_key: &'static str, part: &'static str) -> Locator<'static> {

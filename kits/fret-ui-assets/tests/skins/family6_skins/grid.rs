@@ -284,12 +284,12 @@ export component Main() {
         let output = ui.take_output();
         assert!(
             matches!(
-                output.actions.as_slice(),
+                output.actions(),
                 [UiAction::Trigger { action, payload: Some(UiValue::U64(SECOND_KEY)), .. }]
                     if ui.store.action_interner().resolve(*action) == Some("choice")
             ),
             "{branch} branch: {:?}",
-            output.actions
+            output.actions()
         );
         assert!(selected(&ui, first));
         assert!(!selected(&ui, second));
@@ -300,7 +300,7 @@ export component Main() {
     assert!(!selected(&ui, virtual_first));
     assert!(selected(&ui, normal_second));
     assert!(selected(&ui, virtual_second));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[derive(Clone, Copy, Debug)]

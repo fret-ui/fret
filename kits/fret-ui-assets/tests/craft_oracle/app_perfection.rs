@@ -25,19 +25,16 @@ export component Scene() {
     ];
     for (message, outcome, _) in cases {
         let toast = Toast::new(if outcome.is_some() {
-                "Pending"
-            } else {
-                message
-            });
+            "Pending"
+        } else {
+            message
+        });
         let id = ui.base.push_toast(&mut ui.tree, viewport, toast).unwrap();
         if let Some(outcome) = outcome {
-            assert!(ui.base.settle_toast(
-                &mut ui.tree,
-                viewport,
-                id,
-                outcome,
-                Toast::new(message),
-            ));
+            assert!(
+                ui.base
+                    .settle_toast(&mut ui.tree, viewport, id, outcome, Toast::new(message),)
+            );
         }
     }
     ui.pump(Duration::from_millis(300)).unwrap();
@@ -423,7 +420,10 @@ export component Scene() {{
                 if pressed {
                     key_down(&mut ui, KeyCode::Space);
                 }
-                let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+                let image = CpuGoldenRenderer::default()
+                    .capture(&ui)
+                    .unwrap()
+                    .into_image();
                 let x = (r.x + r.width * 0.5) as u32;
                 let y = r.y.round() as u32;
                 let pixel = |y| image.pixel(x, y).unwrap();
@@ -460,7 +460,10 @@ export component Scene() {
 }"#;
     let ui = SceneBuilder::new(source, [440, 180]).mount();
     let r = required_bounds(&ui, keyed(&ui, "remaining_track"));
-    let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+    let image = CpuGoldenRenderer::default()
+        .capture(&ui)
+        .unwrap()
+        .into_image();
     save_fixture_capture(&image, "countdown.png");
     let pixel = |x: f32, y: f32| {
         image
@@ -511,7 +514,8 @@ export component Scene() {
     .mount();
     let controller = ui.base.control(keyed(&ui, "toast_viewport")).unwrap();
     for text in ["First", "Second"] {
-        let toast = fret_base::Toast::new(text).with_action(Some(ui.store.action_interner_mut().intern("open")));
+        let toast = fret_base::Toast::new(text)
+            .with_action(Some(ui.store.action_interner_mut().intern("open")));
         ui.base.push_toast(&mut ui.tree, controller, toast).unwrap();
     }
     ui.pump(Duration::from_millis(300)).unwrap();
@@ -571,7 +575,7 @@ fn assert_parked(ui: &mut FretTester) {
     // Admit any layout-triggered animation frame request and expire pending deadlines.
     for _ in 0..4 {
         ui.tree.admit_anim_frame_requests(ui.root());
-        match ui.pump(Duration::ZERO).unwrap().wake {
+        match ui.pump(Duration::ZERO).unwrap().wake() {
             WakeDemand::Parked => break,
             WakeDemand::OneShotDeadline { deadline_ns } => {
                 let wait = deadline_ns.saturating_sub(ui.tree.frame_monotonic_ns());
@@ -588,7 +592,7 @@ fn assert_parked(ui: &mut FretTester) {
     for _ in 0..3 {
         ui.tree.admit_anim_frame_requests(ui.root());
         assert_eq!(
-            ui.pump(Duration::from_millis(16)).unwrap().wake,
+            ui.pump(Duration::from_millis(16)).unwrap().wake(),
             WakeDemand::Parked
         );
     }
@@ -936,7 +940,10 @@ export component Scene() {{
                 let rect = required_bounds(ui, panel);
                 let opacity = fret_test::ux_oracles::effective_node_opacity(&ui.tree, panel);
                 assert!(opacity >= 0.99, "{control}/{theme}: {opacity}");
-                let image = CpuGoldenRenderer::default().capture(ui).unwrap().image;
+                let image = CpuGoldenRenderer::default()
+                    .capture(ui)
+                    .unwrap()
+                    .into_image();
                 let pixel = image
                     .pixel(
                         (rect.x + rect.width / 2.) as u32,
@@ -958,7 +965,7 @@ export component Scene() {{
                 assert_eq!(first, steady);
                 assert_eq!(mid, steady);
             } else {
-                assert_ne!(mid_frame.wake, WakeDemand::Parked);
+                assert_ne!(mid_frame.wake(), WakeDemand::Parked);
                 assert!(
                     first.0.width < mid.0.width && mid.0.width < steady.0.width,
                     "{control}: {first:?} {mid:?} {steady:?}"
@@ -968,7 +975,7 @@ export component Scene() {{
             ui.pump(Duration::ZERO).unwrap();
             if !reduced && theme != "high_contrast" {
                 let frame = ui.pump(Duration::from_millis(exit / 2)).unwrap();
-                assert_ne!(frame.wake, WakeDemand::Parked);
+                assert_ne!(frame.wake(), WakeDemand::Parked);
                 let opacity = fret_test::ux_oracles::effective_node_opacity(&ui.tree, panel);
                 assert!(
                     opacity > 0. && opacity < 0.99,
@@ -1032,7 +1039,10 @@ export component Scene() {{
             let thumb = keyed(&ui, "switch_thumb");
             assert_ne!(ui.tree.style(thumb).unwrap().background, expected);
             // Sample the exposed half, away from rounded edges and the thumb shadow.
-            let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+            let image = CpuGoldenRenderer::default()
+                .capture(&ui)
+                .unwrap()
+                .into_image();
             let pixel = |id| {
                 let r = ui.tree.visual_bounds(id).unwrap();
                 image

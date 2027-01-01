@@ -497,7 +497,7 @@ export component Scene() {
     assert_eq!(ui.tree.focused(), Some(blade));
     ui.click(&Finder::Id(blade), true).unwrap();
     assert!(matches!(
-        ui.take_output().actions.as_slice(),
+        ui.take_output().actions(),
         [fret_core::UiAction::Trigger { action, payload: Some(fret_core::UiValue::U64(1)), .. }]
             if ui.store.action_interner().resolve(*action) == Some("activate")
     ));
@@ -542,7 +542,7 @@ impl InventoryShowcase {
     }
     fn input(&mut self, event: InputEvent) {
         let response = self.ui.dispatch(event.clone());
-        let actions = self.ui.take_output().actions;
+        let actions = self.ui.take_output().into_actions();
         let restore = self.host.route(&self.ui.tree, &mut self.ui.store, &actions);
         if !response.consumed {
             self.host
@@ -939,7 +939,7 @@ fn radial_wheel_shares_one_hub_across_available_and_unavailable_sectors() {
         device: ActiveInputDevice::Gamepad,
     });
     check(&mut ui, None);
-    assert!(!ui.take_output().actions.is_empty());
+    assert!(!ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -1031,7 +1031,7 @@ fn radial_wheel_aim_feedback_fits_eight_and_sixteen_sectors() {
                 &format!("p52-radial-{count}-text-{text_scale}.png"),
             );
             ui.dispatch(key_event(KeyCode::Enter));
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
 
             assert!(ui.tree.set_focus_in(root, wheel));
             ui.dispatch(InputEvent::GamepadAxis {
@@ -1045,7 +1045,7 @@ fn radial_wheel_aim_feedback_fits_eight_and_sixteen_sectors() {
                 device: ActiveInputDevice::Gamepad,
                 seat: SEAT,
             });
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
             ui.dispatch(InputEvent::GamepadAxis {
                 axis: GamepadAxis::RightStickX,
                 value: 0.0,
@@ -1059,9 +1059,9 @@ fn radial_wheel_aim_feedback_fits_eight_and_sixteen_sectors() {
             ui.dispatch(point_at(blocked, origin));
             ui.pump(Duration::ZERO).unwrap();
             assert!(ui.tree.is_painted(explanation));
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
             ui.dispatch(button(blocked, false));
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
 
             let radians = std::f32::consts::TAU / count as f32;
             let at_radius = |radius: f32| {
@@ -1075,15 +1075,15 @@ fn radial_wheel_aim_feedback_fits_eight_and_sixteen_sectors() {
             ui.dispatch(button(origin, true));
             ui.dispatch(point_at(before, origin));
             ui.pump(Duration::ZERO).unwrap();
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
             assert_eq!(ui.tree.state_attr(ready, "data-state"), Some("highlighted"));
             assert_ne!(ui.tree.style(ready).unwrap().background, ready_bg);
             ui.dispatch(point_at(after, before));
-            assert!(matches!(ui.take_output().actions.as_slice(),
+            assert!(matches!(ui.take_output().actions(),
                 [UiAction::Trigger { action, payload: Some(UiValue::Str(key)), .. }]
                     if ui.store.action_interner().resolve(*action) == Some("chosen") && key.as_ref() == "1"));
             ui.dispatch(button(after, false));
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
         }
     }
 }
@@ -1205,7 +1205,7 @@ fn radial_center_cancels_a_held_trigger_and_disabled_fallback_cannot_commit() {
         }
         ui.dispatch(axis(GamepadAxis::R2, 0.));
         ui.pump(Duration::ZERO).unwrap();
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
         ui.dispatch(axis(GamepadAxis::RightStickX, 0.));
         ui.pump(Duration::from_millis(100)).unwrap();
     }
@@ -1311,7 +1311,7 @@ export component Scene() {
         let point = center(required_bounds(&ui, node));
         ui.dispatch(button(point, true));
         ui.dispatch(button(point, false));
-        assert_eq!(ui.take_output().actions.len(), usize::from(enabled));
+        assert_eq!(ui.take_output().actions().len(), usize::from(enabled));
     }
 }
 
@@ -1589,7 +1589,7 @@ export component Scene() {{
             ui.pump(Duration::ZERO).unwrap();
             assert_eq!(ui.tree.occupant_id(enabled), Some(id));
             assert!(matches!(
-                ui.take_output().actions.as_slice(),
+                ui.take_output().actions(),
                 [UiAction::Trigger { seat: SEAT, .. }]
             ));
         }

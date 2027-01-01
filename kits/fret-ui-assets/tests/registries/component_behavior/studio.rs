@@ -220,7 +220,7 @@ PropertyRow(label: "Exposure", overridden: true, can_reset: true, can_keyframe: 
         }
         let output = ui.take_output();
         output
-            .actions
+            .into_actions()
             .into_iter()
             .filter_map(|action| match action {
                 UiAction::Trigger { action, .. } => ui
@@ -281,7 +281,7 @@ PropertyRow(label: "Exposure", overridden: true, can_reset: true, can_keyframe: 
             .intersects(SemanticsFlags::EXPANDED | SemanticsFlags::COLLAPSED)
     );
     key(&mut ui, KeyCode::Enter);
-    assert!(ui.take_output().actions.iter().any(|action| matches!(action,
+    assert!(ui.take_output().actions().iter().any(|action| matches!(action,
         UiAction::Trigger { source, action, payload: Some(payload), .. }
         if *source == reset && ui.store.action_interner().resolve(*action) == Some("reset_exposure")
             && payload.as_str() == Some("exposure")
@@ -487,7 +487,7 @@ extern expanded: Bool = "host.expanded"
     tester.click(&local, true).unwrap();
     tester.pump(Duration::ZERO).unwrap();
     assert_expanded(&tester, &local, true);
-    assert!(tester.take_output().actions.is_empty());
+    assert!(tester.take_output().actions().is_empty());
 
     tester.click(&controlled, true).unwrap();
     tester.pump(Duration::ZERO).unwrap();
@@ -548,7 +548,7 @@ InspectorSection(label: "Locked", disabled: true) {
     }
     ui.click(&Finder::Id(trigger), false).unwrap();
     ui.pump_until_settled().unwrap();
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert!(
         ui.tree
             .semantic_node(trigger)
@@ -590,7 +590,7 @@ WorkbenchInspector(model: { groups: [{
     for next in [false, true] {
         ui.click(&trigger, true).unwrap();
         ui.pump_until_settled().unwrap();
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         assert!(
             matches!(actions.as_slice(),
                 [UiAction::Trigger { action, payload: Some(UiValue::Bool(value)), .. }]
@@ -607,7 +607,7 @@ WorkbenchInspector(model: { groups: [{
     ui.pump_until_settled().unwrap();
     assert!(
         ui.take_output()
-            .actions
+            .actions()
             .iter()
             .any(|action| matches!(action,
                 UiAction::Trigger { action, payload: Some(UiValue::U64(2)), .. }
@@ -939,7 +939,7 @@ WorkbenchInspector(model: {groups: [{id: 1u64, label: "Display", fields: [
             let image = fret_test::golden::CpuGoldenRenderer::default()
                 .capture(&ui)
                 .unwrap()
-                .image;
+                .into_image();
             crate::craft_harness::save_fixture_capture(
                 &image,
                 &format!("scrub-{theme}-{editing}.png"),
@@ -1028,7 +1028,7 @@ PropertyRow(label: "Scale", can_keyframe: true) @theme(apply: touch) {
         ] {
             ui.dispatch(phase.at(PointerId::Touch(1), point));
         }
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         let matches = actions.iter().filter(|event| matches!(event,
             UiAction::Trigger {action, payload: value, ..} if ui.store.action_interner().resolve(*action) == Some(name) && *value == payload
         )).count();
@@ -1102,7 +1102,7 @@ action select_menu(RowKey)
                 ui.click(&Finder::Role(role).and(Finder::Label("Grid")), true)
                     .unwrap();
             }
-            let actions = ui.take_output().actions;
+            let actions = ui.take_output().into_actions();
             assert!(
                 matches!(actions.as_slice(), [UiAction::Trigger {action, payload: Some(UiValue::U64(2)), ..}] if ui.store.action_interner().resolve(*action) == Some("select_menu")),
                 "{kind} {checked} {code:?}: {actions:?}"
@@ -1151,7 +1151,7 @@ DevTools() {
             "{name}"
         );
         ui.click(&Finder::Id(node), true).unwrap();
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         ui.pump_until_settled().unwrap();
         assert!(
             matches!(actions.as_slice(), [UiAction::Trigger {action,..}] if ui.store.action_interner().resolve(*action) == Some("activate")),
@@ -1207,7 +1207,7 @@ PreviewInspector(open <=> picker_visible, inventory: {reference: "mesh/cube", op
     ui.pump_until_settled().unwrap();
     let option = Finder::Label("Sphere").and(Finder::Key("asset-picker-option"));
     ui.click(&option, true).unwrap();
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     ui.pump_until_settled().unwrap();
     assert!(
         option.find(&ui.snapshot()).is_empty(),
@@ -1305,7 +1305,7 @@ TreeOutliner(mode: .Inline, selection <=> chosen, items: [
                 .as_list(),
             Some(&[UiValue::U64(2)][..])
         );
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
         let _ = ui.tree.set_text_selection_utf16(editor, [0, 4]);
         assert!(ui.dispatch(InputEvent::TextCommit("Ball".into())).consumed);
         ui.pump_until_settled().unwrap();
@@ -1313,7 +1313,7 @@ TreeOutliner(mode: .Inline, selection <=> chosen, items: [
         key(&mut ui, finish.clone());
         ui.pump_until_settled().unwrap();
         assert_eq!(ui.tree.focused(), Some(list));
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         if finish == KeyCode::Escape {
             assert!(actions.is_empty(), "{actions:?}");
         } else {
@@ -1404,7 +1404,7 @@ export component Fixture() {{
         assert_eq!(ui.tree.focused(), Some(next));
         assert_eq!(ui.tree.text_edit(next).unwrap().draft(), label);
         key(&mut ui, KeyCode::Enter);
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         let [
             UiAction::Trigger {
                 payload: Some(rename),
@@ -1498,7 +1498,7 @@ AssetPickerPopover(items: [{id: 4u64, label: "Sphere"}]) {
         );
         assert!(!ui.tree.pseudo_state(item).contains(PseudoState::DISABLED));
         ui.click(&option, true).unwrap();
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         ui.pump_until_settled().unwrap();
         assert!(
             matches!(
@@ -1532,7 +1532,7 @@ PreviewInspector(open: false, inventory: {inline_items: [{id: 1u64, label: "Sphe
     ui.click(&Finder::Label("Choose Preview Mesh"), true)
         .unwrap();
     ui.pump_until_settled().unwrap();
-    assert_eq!(ui.take_output().actions.len(), 1);
+    assert_eq!(ui.take_output().actions().len(), 1);
     assert!(
         Finder::Key("asset-picker-option")
             .find(&ui.snapshot())
@@ -1565,7 +1565,7 @@ PreviewInspector(inventory: {inline_items: [
     key(&mut ui, KeyCode::Arrow(fret_core::NavDirection::Down));
     key(&mut ui, KeyCode::Enter);
     ui.pump_until_settled().unwrap();
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert!(
         matches!(
             actions.as_slice(),
@@ -1796,7 +1796,7 @@ ToolStrip(tools: [
     assert_eq!(ui.tree.focused(), Some(button(&ui, "Undo")));
     key(&mut ui, KeyCode::Enter);
     ui.pump(Duration::ZERO).unwrap();
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert!(
         matches!(
             actions.as_slice(),
@@ -1966,7 +1966,7 @@ DevTools(
     assert!(!dt.tree.pseudo_state(reset).contains(PseudoState::DISABLED));
     dt.click(&Finder::Id(reset), true).unwrap();
     dt.pump_until_settled().unwrap();
-    let actions = dt.take_output().actions;
+    let actions = dt.take_output().into_actions();
     assert!(
         actions
             .iter()
@@ -1982,7 +1982,7 @@ DevTools(
     )
     .unwrap();
     dt.pump_until_settled().unwrap();
-    let actions = dt.take_output().actions;
+    let actions = dt.take_output().into_actions();
     assert!(
         actions.iter().any(|a| matches!(
             a,
@@ -2047,7 +2047,7 @@ PropertyInspector(
     )
     .unwrap();
     insp.pump_until_settled().unwrap();
-    assert!(insp.take_output().actions.iter().any(|a| matches!(
+    assert!(insp.take_output().actions().iter().any(|a| matches!(
         a,
         UiAction::Trigger { action, payload: Some(UiValue::U64(10)), .. }
             if insp.store.action_interner().resolve(*action) == Some("toggled")
@@ -2058,7 +2058,7 @@ PropertyInspector(
     )
     .unwrap();
     insp.pump_until_settled().unwrap();
-    assert!(insp.take_output().actions.iter().any(|a| matches!(
+    assert!(insp.take_output().actions().iter().any(|a| matches!(
         a,
         UiAction::Trigger { action, payload: Some(UiValue::U64(2)), .. }
             if insp.store.action_interner().resolve(*action) == Some("chose_asset")
@@ -2069,7 +2069,7 @@ PropertyInspector(
     )
     .unwrap();
     insp.pump_until_settled().unwrap();
-    assert!(insp.take_output().actions.iter().any(|a| matches!(
+    assert!(insp.take_output().actions().iter().any(|a| matches!(
         a,
         UiAction::Trigger { action, payload: Some(UiValue::Str(s)), .. }
             if insp.store.action_interner().resolve(*action) == Some("added_item") && &**s == "tags"
@@ -2137,14 +2137,14 @@ TimelineEditor(
     )
     .unwrap();
     tl.pump_until_settled().unwrap();
-    assert!(tl.take_output().actions.iter().any(|a| matches!(
+    assert!(tl.take_output().actions().iter().any(|a| matches!(
         a,
         UiAction::Trigger { action, .. }
             if tl.store.action_interner().resolve(*action) == Some("did_play")
     )));
     tl.click(&Finder::Label("Select Position"), true).unwrap();
     tl.pump_until_settled().unwrap();
-    assert!(tl.take_output().actions.iter().any(|a| matches!(
+    assert!(tl.take_output().actions().iter().any(|a| matches!(
         a,
         UiAction::Trigger { action, payload: Some(UiValue::Str(s)), .. }
             if tl.store.action_interner().resolve(*action) == Some("picked_track") && &**s == "t1"
@@ -2192,7 +2192,7 @@ CanvasEditors(
     canvas.pump_until_settled().unwrap();
     let names: Vec<_> = canvas
         .take_output()
-        .actions
+        .actions()
         .iter()
         .filter_map(|a| match a {
             UiAction::Trigger { action, .. } => canvas
@@ -2303,7 +2303,7 @@ WorkbenchInspector(
         )
         .unwrap();
     copy_ui.pump_until_settled().unwrap();
-    let actions = copy_ui.take_output().actions;
+    let actions = copy_ui.take_output().into_actions();
     assert!(actions.iter().any(|action| matches!(
         action,
         UiAction::Trigger { action, payload: Some(UiValue::U64(13)), .. }
@@ -2401,7 +2401,7 @@ AssetPickerPopover(
     let _ = ui.take_output();
     key(&mut ui, KeyCode::Escape);
     ui.pump_until_settled().unwrap();
-    assert!(ui.take_output().actions.iter().any(|action| matches!(
+    assert!(ui.take_output().actions().iter().any(|action| matches!(
         action,
         UiAction::Trigger { action, .. }
             if ui.store.action_interner().resolve(*action) == Some("dismissed")
@@ -2468,13 +2468,13 @@ AssetPickerPopover(
     });
     assert!(!response.consumed);
     locked.pump_until_settled().unwrap();
-    assert!(locked.take_output().actions.is_empty());
+    assert!(locked.take_output().actions().is_empty());
 }
 
 fn workspace_payloads(ui: &mut FretTester) -> Vec<UiValue> {
     ui.pump_until_settled().unwrap();
     ui.take_output()
-        .actions
+        .into_actions()
         .into_iter()
         .filter_map(|action| match action {
             UiAction::Trigger {

@@ -66,10 +66,7 @@ fn mount_story(
 #[test]
 fn gpu_cpu_parity_app_controls_light_dark_hc_and_rtl() {
     let mut cpu = CpuGoldenRenderer::default();
-    let parity = GoldenTolerance {
-        max_channel_delta: 6,
-        max_differing_pixels: 900,
-    };
+    let parity = GoldenTolerance::new(6, 900);
 
     let mut seen_backgrounds = Vec::new();
     for (theme, direction, name) in [
@@ -121,7 +118,7 @@ export component Scene() {{
 
         let resting_draw = ui.draw_list().clone();
         let cpu_img = cpu.capture(&ui).unwrap();
-        let gpu_img = capture_gpu(&ui, cpu_img.image.size()).unwrap();
+        let gpu_img = capture_gpu(&ui, cpu_img.image().size()).unwrap();
         maybe_save_artifact(name, &gpu_img.image);
         gpu_img.assert_cpu_parity(name, &cpu_img, parity).unwrap();
 
@@ -133,7 +130,7 @@ export component Scene() {{
         ui.dispatch(tab);
         ui.pump(Duration::from_millis(16)).unwrap();
         let focused_draw = ui.draw_list().clone();
-        let focused_gpu = capture_gpu(&ui, cpu_img.image.size()).unwrap();
+        let focused_gpu = capture_gpu(&ui, cpu_img.image().size()).unwrap();
         if theme == "dark" && direction == Direction::Ltr {
             maybe_save_artifact("w2b_app_dark_focused", &focused_gpu.image);
         }
@@ -148,11 +145,11 @@ export component Scene() {{
         )
         .expect("focused button produces FRT-RT-009 finding");
         assert_eq!(
-            finding.verdict,
+            finding.verdict(),
             OracleVerdict::Pass,
             "{name} FRT-RT-009 failed: {finding:?}"
         );
-        assert_eq!(finding.status, OracleStatus::Enforced);
+        assert_eq!(finding.status(), OracleStatus::Enforced);
     }
     assert_ne!(
         seen_backgrounds[0].1, seen_backgrounds[1].1,
@@ -167,10 +164,7 @@ export component Scene() {{
 #[test]
 fn gpu_cpu_parity_studio_workbench_dense_rows() {
     let mut cpu = CpuGoldenRenderer::default();
-    let parity = GoldenTolerance {
-        max_channel_delta: 8,
-        max_differing_pixels: 1200,
-    };
+    let parity = GoldenTolerance::new(8, 1200);
 
     let mut seen_backgrounds = Vec::new();
     for (theme, name) in [
@@ -217,7 +211,7 @@ export component Scene() {{
         let scene_root = ui.tree.children(ui.root())[0];
         seen_backgrounds.push(ui.tree.style(scene_root).unwrap().background);
         let cpu_img = cpu.capture(&ui).unwrap();
-        let gpu_img = capture_gpu(&ui, cpu_img.image.size()).unwrap();
+        let gpu_img = capture_gpu(&ui, cpu_img.image().size()).unwrap();
         maybe_save_artifact(name, &gpu_img.image);
         gpu_img.assert_cpu_parity(name, &cpu_img, parity).unwrap();
     }
@@ -254,16 +248,13 @@ export component Scene() {
     ui.pump(Duration::ZERO).unwrap();
 
     let cpu_img = cpu.capture(&ui).unwrap();
-    let gpu_img = capture_gpu(&ui, cpu_img.image.size()).unwrap();
+    let gpu_img = capture_gpu(&ui, cpu_img.image().size()).unwrap();
     maybe_save_artifact("w2b_game_hud_surface", &gpu_img.image);
     gpu_img
         .assert_cpu_parity(
             "w2b_game_hud_surface",
             &cpu_img,
-            GoldenTolerance {
-                max_channel_delta: 6,
-                max_differing_pixels: 1200,
-            },
+            GoldenTolerance::new(6, 1200),
         )
         .unwrap();
 
@@ -770,15 +761,12 @@ export component Scene() {
     let mut gpu = GoldenRenderer::new().unwrap();
     gpu.register_rgba8_texture(tex, 2, 2, texels);
     let cpu_img = cpu.capture(&ui).unwrap();
-    let gpu_img = gpu.capture(&ui, cpu_img.image.size()).unwrap();
+    let gpu_img = gpu.capture(&ui, cpu_img.image().size()).unwrap();
     gpu_img
         .assert_cpu_parity(
             "w2b_borders_snap_nearest_scale_down",
             &cpu_img,
-            GoldenTolerance {
-                max_channel_delta: 4,
-                max_differing_pixels: 40,
-            },
+            GoldenTolerance::new(4, 40),
         )
         .unwrap();
 }

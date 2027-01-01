@@ -108,7 +108,7 @@ export component Main() {
         assert_eq!(slider.numeric_value(), Some(expected));
         assert_eq!(slider.max_numeric_value(), Some(items as f64));
         assert_eq!(ui.store.get(score), Some(&3.6.into()));
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
     }
 }
 

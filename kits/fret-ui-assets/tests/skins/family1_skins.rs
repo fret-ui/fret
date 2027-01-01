@@ -304,7 +304,7 @@ fn form_feedback_keeps_an_active_submit_stable_during_consumer_replay() {
                 assert_eq!(replay.node(&ui, "field_error").data().role(), Role::Alert);
             }
             ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, point));
-            let actions = ui.take_output().actions;
+            let actions = ui.take_output().into_actions();
             assert_eq!(
                 actions
                     .iter()
@@ -347,7 +347,7 @@ fn app_input_submits_against_the_editor_even_with_a_prefix_control() {
     }
     assert!(
         !ui.take_output()
-            .actions
+            .actions()
             .iter()
             .any(|action| matches!(action, UiAction::Trigger { .. }))
     );
@@ -460,7 +460,7 @@ fn dual_axis_and_split_publish_stable_independent_targets() {
             assert_eq!(node.data().role(), Role::Splitter);
             assert_eq!(node.data().label(), Some("Primary pane"));
             assert_eq!(node.data().numeric_value(), Some(accepted));
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
         }
     }
 }

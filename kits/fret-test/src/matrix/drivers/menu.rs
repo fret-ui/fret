@@ -8,11 +8,20 @@ use crate::matrix::{MatrixSession, Modality, StepError};
 /// Drives a menu trigger and its roving entries.
 #[derive(Clone, Copy, Debug)]
 pub struct MenuDriver<'a> {
-    /// Endpoint that opens the menu.
-    pub trigger: &'a str,
+    trigger: &'a str,
 }
 
-impl MenuDriver<'_> {
+impl<'a> MenuDriver<'a> {
+    /// Creates a driver for the specified fixture endpoint.
+    pub fn new(trigger: &'a str) -> Self {
+        Self { trigger }
+    }
+
+    /// Endpoint that opens the menu.
+    pub fn trigger(&self) -> &'a str {
+        self.trigger
+    }
+
     /// Activates the menu trigger through the current input route.
     pub fn open(self, session: &mut MatrixSession<'_>) -> Result<(), StepError> {
         activate(session, self.trigger)

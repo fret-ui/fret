@@ -58,26 +58,26 @@ fn snapshot_joins_painted_geometry_and_semantic_tokens() {
     let mut ui = tester();
     let state = ui.get_surface_state().unwrap();
     let saves: Selector = "key:panel >> role:button[Save] >> nth=0".parse().unwrap();
-    let save = state.tree.query(&saves).unwrap();
+    let save = state.tree().query(&saves).unwrap();
     assert_eq!(
         save.element_token,
-        state.tree.query(&saves).unwrap().element_token
+        state.tree().query(&saves).unwrap().element_token
     );
     assert_eq!(save.label.as_deref(), Some("Save"));
-    assert_eq!(state.capture_id.epoch(), state.epoch);
+    assert_eq!(state.capture_id().epoch(), state.epoch());
     let [x, y] = save.center();
     assert_eq!(
-        state.frame.image.pixel(x as u32, y as u32),
+        state.frame().image().pixel(x as u32, y as u32),
         Some([255, 0, 0, 255])
     );
     assert!(
         state
-            .tree
+            .tree()
             .query(&"part:rough::handle".parse().unwrap())
             .is_ok()
     );
     assert!(matches!(
-        state.tree.query(&"role:button[Save]".parse().unwrap()),
+        state.tree().query(&"role:button[Save]".parse().unwrap()),
         Err(TestError::SelectorMatch { matches: 4, .. })
     ));
     for invalid in [
@@ -100,10 +100,24 @@ fn snapshot_joins_painted_geometry_and_semantic_tokens() {
         .unwrap();
     assert_eq!(ui.store.get(count), Some(&UiValue::I64(1)));
     assert!(matches!(
-        ui.input(state.capture_id).click([x, y]),
+        ui.input(state.capture_id()).click([x, y]),
         Err(TestError::StaleCapture)
     ));
     assert_eq!(ui.store.get(count), Some(&UiValue::I64(1)));
+}
+
+#[test]
+fn splitting_a_capture_preserves_its_lease_and_pixel_buffer() {
+    let mut ui = tester();
+    let state = ui.get_surface_state().unwrap();
+    let lease = state.capture_id();
+    let pixels = state.frame().image().bytes().as_ptr();
+    let (tree, frame, motion) = state.into_parts();
+    assert_eq!(tree.capture_id(), lease);
+    assert_eq!(motion, ui.motion_settlement());
+    let image = frame.into_image();
+    assert_eq!(image.bytes().as_ptr(), pixels);
+    ui.input(lease).click([4.0, 4.0]).unwrap();
 }
 
 #[test]
@@ -183,7 +197,7 @@ fn scoping_orders_matches_and_secondary_click_keeps_existing_modifiers() {
     assert_eq!(ui.store.get(count), Some(&UiValue::I64(11)));
     assert_eq!(ui.tree.input_modifiers(), modifiers);
     assert!(matches!(
-        ui.input(state.capture_id).click([10.0, 10.0]),
+        ui.input(state.capture_id()).click([10.0, 10.0]),
         Err(TestError::StaleCapture)
     ));
     assert_eq!(ui.tree.input_modifiers(), modifiers);
@@ -310,24 +324,24 @@ fn mutations_new_observations_and_foreign_surfaces_revoke_captures() {
     let mut foreign = tester();
     let first = ui.get_surface_state().unwrap();
     let second = ui.get_surface_state().unwrap();
-    assert_ne!(first.capture_id, second.capture_id);
+    assert_ne!(first.capture_id(), second.capture_id());
     assert!(matches!(
-        ui.input(first.capture_id).press_key(KeyCode::Tab),
+        ui.input(first.capture_id()).press_key(KeyCode::Tab),
         Err(TestError::StaleCapture)
     ));
     assert!(matches!(
-        foreign.input(second.capture_id).click([4.0, 4.0]),
+        foreign.input(second.capture_id()).click([4.0, 4.0]),
         Err(TestError::StaleCapture)
     ));
     ui.tree.mark_dirty(ui.root(), DirtyFlags::LAYOUT);
     assert!(matches!(
-        ui.input(second.capture_id).click([4.0, 4.0]),
+        ui.input(second.capture_id()).click([4.0, 4.0]),
         Err(TestError::StaleCapture)
     ));
     let third = ui.get_surface_state().unwrap();
-    ui.input(third.capture_id).click([4.0, 4.0]).unwrap();
+    ui.input(third.capture_id()).click([4.0, 4.0]).unwrap();
     assert!(matches!(
-        ui.input(third.capture_id).click([4.0, 4.0]),
+        ui.input(third.capture_id()).click([4.0, 4.0]),
         Err(TestError::StaleCapture)
     ));
 }
@@ -340,7 +354,7 @@ fn role_locator_edits_the_control_and_virtual_frames_have_exact_time() {
         .unwrap();
     let state = ui.get_surface_state().unwrap();
     let spin = state
-        .tree
+        .tree()
         .query(&Selector::by_role(Role::SpinButton, "Roughness"))
         .unwrap();
     assert_eq!(spin.numeric_value, Some(0.75));
@@ -353,10 +367,11 @@ fn role_locator_edits_the_control_and_virtual_frames_have_exact_time() {
         ui.tree.frame_monotonic_ns() - monotonic_before,
         2_500_000_000
     );
-    assert_eq!(steps.work.layout_passes, 0);
-    assert_eq!(steps.work.paint_extractions, 0);
-    assert_eq!(steps.work.text_shapes, Some(0));
-    fret_test::assert_relayout_count!(steps.work, 0);
+    assert_eq!(steps.last().elapsed(), ui.elapsed());
+    assert_eq!(steps.work().layout_passes(), 0);
+    assert_eq!(steps.work().paint_extractions(), 0);
+    assert_eq!(steps.work().text_shapes(), Some(0));
+    fret_test::assert_relayout_count!(steps.work(), 0);
     assert!(ui.dump_layout_boxes().contains("[0.0, 0.0, 80.0, 20.0]"));
 }
 
@@ -429,16 +444,16 @@ export component Main() {
     let editor: Selector = "key:editor".parse().unwrap();
     let state = ui.get_semantic_state().unwrap();
     assert_eq!(
-        state.focused,
+        state.focused(),
         Some(state.query(&editor).unwrap().element_token)
     );
-    ui.input(state.capture_id).type_text("draft").unwrap();
+    ui.input(state.capture_id()).type_text("draft").unwrap();
     let modifiers = ui.tree.shortcut_platform().primary_modifiers();
-    let capture = ui.get_semantic_state().unwrap().capture_id;
+    let capture = ui.get_semantic_state().unwrap().capture_id();
     ui.input(capture)
         .hotkey(KeyCode::Character("a".into()), modifiers)
         .unwrap();
-    let capture = ui.get_semantic_state().unwrap().capture_id;
+    let capture = ui.get_semantic_state().unwrap().capture_id();
     ui.input(capture)
         .ime_compose("とう", None, Some("東"))
         .unwrap();
@@ -506,7 +521,7 @@ export component Main() {
         .set_semantics(Some(semantics))
         .unwrap();
 
-    let tree = ui.get_surface_state().unwrap().tree;
+    let tree = ui.get_surface_state().unwrap().into_tree();
     assert_eq!(tree.query(&public).unwrap().label, None);
     let diagnostic = format!("{tree:?}\n{}", ui.dump_layout_boxes());
     for value in [
@@ -520,7 +535,7 @@ export component Main() {
     }
     assert!(ui.store.set(path, "After".into()));
     assert!(matches!(
-        ui.input(tree.capture_id).click([4.0, 4.0]),
+        ui.input(tree.capture_id()).click([4.0, 4.0]),
         Err(TestError::StaleCapture)
     ));
 }
@@ -595,11 +610,11 @@ fn within_refreshes_tokens_after_a_single_use_action() {
 fn junit_formatter_escapes_attribute_values_and_is_opt_in() {
     use fret_test::{JUnitCase, write_junit_if_requested};
 
-    let cases = [JUnitCase {
-        name: "hover <menu>",
-        duration: Duration::from_millis(8),
-        failure: Some("expected \"open\" & focused\nnext line"),
-    }];
+    let cases = [JUnitCase::new(
+        "hover <menu>",
+        Duration::from_millis(8),
+        Some("expected \"open\" & focused\nnext line"),
+    )];
     let mut output = Vec::new();
     assert!(!write_junit_if_requested(["other"], &mut output, "surface", &cases).unwrap());
     assert!(output.is_empty());

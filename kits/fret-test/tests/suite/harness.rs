@@ -67,11 +67,11 @@ fn focus_find_and_reload_preserve_identity_and_separate_cues() {
     ui.click(&finder, true).unwrap();
     let output = ui.take_output();
     assert!(
-        matches!(output.actions.as_slice(), [UiAction::Trigger { source, action, .. }]
+        matches!(output.actions(), [UiAction::Trigger { source, action, .. }]
         if *source == button && ui.store.action_interner().resolve(*action) == Some("test.save"))
     );
     assert!(
-        matches!(output.cues.as_slice(), [cue] if cue.source == button && cue.trigger == CueTrigger::Click)
+        matches!(output.cues(), [cue] if cue.source == button && cue.trigger == CueTrigger::Click)
     );
 
     let changed = SOURCE.replace("#235180", "#2470a5");
@@ -79,7 +79,7 @@ fn focus_find_and_reload_preserve_identity_and_separate_cues() {
     ui.pump(Duration::ZERO).unwrap();
     assert_eq!(finder.find(&ui.snapshot()), [button]);
     assert_eq!(ui.snapshot().focused(), Some(button));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     check_a11y_invariants(&ui.snapshot()).unwrap();
     ui.check_retained_paint().unwrap();
 }
@@ -322,9 +322,9 @@ fn raw_dispatch_leaves_actions_and_cues_for_the_caller() {
     ));
     ui.pump(Duration::ZERO).unwrap();
     let output = ui.take_output();
-    assert_eq!(output.actions.len(), 1);
-    assert!(output.cues.is_empty());
-    assert!(ui.take_output().actions.is_empty());
+    assert_eq!(output.actions().len(), 1);
+    assert!(output.cues().is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -353,7 +353,7 @@ fn hover_and_drag_steps_enter_before_press_and_end_at_the_sum_of_deltas() {
     assert!(ui.tree.pseudo_state(save).contains(PseudoState::HOVERED));
     assert!(ui.tree.pointer_capture(PointerId::Mouse).is_none());
     assert!(
-        matches!(ui.take_output().actions.as_slice(), [UiAction::Trigger { action, .. }] if *action == enter)
+        matches!(ui.take_output().actions(), [UiAction::Trigger { action, .. }] if *action == enter)
     );
     ui.dispatch(InputEvent::PointerLeave {
         id: PointerId::Mouse,
@@ -363,7 +363,7 @@ fn hover_and_drag_steps_enter_before_press_and_end_at_the_sum_of_deltas() {
     ui.drag_steps(&finder, &[[8.0, 7.0], [0.0, 7.0]], true)
         .unwrap();
     assert!(matches!(
-        ui.take_output().actions.as_slice(),
+        ui.take_output().actions(),
         [UiAction::Trigger { action: first, .. }, UiAction::Trigger { action: second, .. }]
             if (*first, *second) == (enter, down)
     ));
@@ -373,8 +373,8 @@ fn hover_and_drag_steps_enter_before_press_and_end_at_the_sum_of_deltas() {
             .contains(PseudoState::HOVERED)
     );
     let frame = ui.pump(Duration::ZERO).unwrap();
-    assert_eq!(frame.stats.input_events, 5);
-    assert_eq!(frame.elapsed, Duration::ZERO);
+    assert_eq!(frame.stats().input_events, 5);
+    assert_eq!(frame.elapsed(), Duration::ZERO);
 }
 
 #[test]
@@ -404,7 +404,7 @@ fn blocked_pointer_gestures_report_the_hit_without_firing() {
         Err(TestError::Missed { .. })
     ));
     let output = ui.take_output();
-    assert!(output.actions.is_empty() && output.cues.is_empty());
+    assert!(output.actions().is_empty() && output.cues().is_empty());
 }
 
 #[test]
@@ -434,7 +434,7 @@ fn checked_pointer_gestures_cannot_take_an_existing_mouse_capture() {
         ));
     }
     assert_eq!(ui.tree.pointer_capture(PointerId::Mouse), Some(capture));
-    assert_eq!(ui.pump(Duration::ZERO).unwrap().stats.input_events, 0);
+    assert_eq!(ui.pump(Duration::ZERO).unwrap().stats().input_events, 0);
 }
 
 #[test]
@@ -461,7 +461,7 @@ fn checked_pointer_gestures_cannot_take_an_existing_mouse_drag() {
     assert_eq!(ui.tree.drag_session().unwrap().pointer(), mouse);
     assert_eq!(ui.tree.drag_over().map(|(node, _)| node), Some(container));
     assert!(ui.tree.pointer_capture(mouse).is_none());
-    assert_eq!(ui.pump(Duration::ZERO).unwrap().stats.input_events, 2);
+    assert_eq!(ui.pump(Duration::ZERO).unwrap().stats().input_events, 2);
 
     for result in [ui.click(&finder, true), ui.drag(&finder, [0.0, 40.0], true)] {
         assert!(matches!(
@@ -470,8 +470,8 @@ fn checked_pointer_gestures_cannot_take_an_existing_mouse_drag() {
         ));
     }
     assert_eq!(ui.tree.drag_session().unwrap().pointer(), mouse);
-    assert_eq!(ui.pump(Duration::ZERO).unwrap().stats.input_events, 0);
-    assert!(ui.take_output().actions.is_empty());
+    assert_eq!(ui.pump(Duration::ZERO).unwrap().stats().input_events, 0);
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -492,15 +492,15 @@ export component Test() {
     let resized = ui.pump(Duration::ZERO).unwrap();
     let node = ui.tree.children(ui.root())[0];
     assert_eq!(ui.tree.bounds(node).unwrap().width, 144.0);
-    assert!(resized.repainted);
+    assert!(resized.repainted());
     assert_ne!(
-        first.stats.draw_list_fingerprint,
-        resized.stats.draw_list_fingerprint
+        first.stats().draw_list_fingerprint,
+        resized.stats().draw_list_fingerprint
     );
     ui.check_retained_paint().unwrap();
 
     ui.set_viewport(viewport);
-    assert!(!ui.pump(Duration::ZERO).unwrap().repainted);
+    assert!(!ui.pump(Duration::ZERO).unwrap().repainted());
 
     let label = ui.tree.children(node)[0];
     let bounds = ui.tree.bounds(label);
@@ -509,7 +509,7 @@ export component Test() {
         root_font_size: 20.0,
         ..viewport
     });
-    assert!(ui.pump(Duration::ZERO).unwrap().repainted);
+    assert!(ui.pump(Duration::ZERO).unwrap().repainted());
     assert_eq!(ui.tree.bounds(label), bounds);
     assert_eq!(ui.draw_list().glyphs()[0].key.size_px_q4, 20 * 16);
 
@@ -524,11 +524,11 @@ export component Test() {
     assert!(ui.needs_paint());
     ui.layout();
     assert_eq!(ui.tree.bounds(label), bounds);
-    assert!(ui.pump(Duration::ZERO).unwrap().repainted);
+    assert!(ui.pump(Duration::ZERO).unwrap().repainted());
     assert_eq!(ui.draw_list().glyphs()[0].key.size_px_q4, 40 * 16);
     ui.check_retained_paint().unwrap();
     ui.set_scale_factor(2.0).unwrap();
-    assert!(!ui.pump(Duration::ZERO).unwrap().repainted);
+    assert!(!ui.pump(Duration::ZERO).unwrap().repainted());
 }
 
 #[test]
@@ -669,7 +669,7 @@ fn pump_keeps_the_inclusive_double_click_window_exact() {
         assert_eq!(ui.tree.input_time(), ui.elapsed().as_secs_f64());
         ui.click(&finder, true).unwrap();
         let fired =
-            ui.take_output().actions.iter().any(
+            ui.take_output().actions().iter().any(
                 |action| matches!(action, UiAction::Trigger { action, .. } if *action == double),
             );
         assert_eq!(fired, expect_double);
@@ -689,32 +689,26 @@ skin SaveSkin {
     let mut ui =
         FretTester::mount(parse_blueprint(&source).unwrap(), "Test", (96.0, 64.0), &[]).unwrap();
     let first = ui.pump(Duration::from_millis(25)).unwrap();
-    assert!(first.motion_busy);
+    assert!(first.motion_busy());
     assert!(matches!(
         ui.settle(Duration::from_millis(10), 1),
         Err(TestError::Unsettled(1))
     ));
     let settled = ui.pump_until_settled().unwrap();
-    assert!(!settled.motion_busy);
-    assert!(settled.elapsed >= Duration::from_millis(100));
+    assert!(!settled.motion_busy());
+    assert!(settled.elapsed() >= Duration::from_millis(100));
     assert_ne!(
-        first.stats.draw_list_fingerprint,
-        settled.stats.draw_list_fingerprint
+        first.stats().draw_list_fingerprint,
+        settled.stats().draw_list_fingerprint
     );
     let idle = ui.pump(Duration::ZERO).unwrap();
-    Budget {
-        spawned: Some(0),
-        layout_passes: Some(0),
-        ..Budget::default()
-    }
-    .check(idle, 0, 0, 0)
-    .unwrap();
+    Budget::default()
+        .with_spawned(0)
+        .with_layout_passes(0)
+        .check(idle, 0, 0, 0)
+        .unwrap();
     assert!(matches!(
-        Budget {
-            allocations: Some(0),
-            ..Budget::default()
-        }
-        .check(idle, 1, 0, 0),
+        Budget::default().with_allocations(0).check(idle, 1, 0, 0),
         Err(TestError::Budget {
             metric: "heap allocations",
             ..
@@ -756,11 +750,11 @@ export component Test() {
         FretTester::mount(parse_blueprint(source).unwrap(), "Test", (96.0, 64.0), &[]).unwrap();
     assert!(!ui.tree.has_active_animations());
     let settled = ui.pump_until_settled().unwrap();
-    assert!(!settled.motion_busy);
-    assert!(settled.elapsed >= Duration::from_millis(100));
+    assert!(!settled.motion_busy());
+    assert!(settled.elapsed() >= Duration::from_millis(100));
     let output = ui.take_output();
     assert!(
-        matches!(output.actions.as_slice(), [UiAction::Trigger { action, .. }]
+        matches!(output.actions(), [UiAction::Trigger { action, .. }]
         if ui.store.action_interner().resolve(*action) == Some("settled"))
     );
 }
@@ -784,15 +778,11 @@ fn paint_check_preserves_pending_observer_counters_for_the_next_pump() {
     });
     ui.check_retained_paint().unwrap();
     let frame = ui.pump(Duration::ZERO).unwrap();
-    assert_eq!(frame.stats.spawned, 1);
-    assert_eq!(frame.stats.layout_passes, 1);
-    assert_eq!(frame.stats.input_events, 1);
+    assert_eq!(frame.stats().spawned, 1);
+    assert_eq!(frame.stats().layout_passes, 1);
+    assert_eq!(frame.stats().input_events, 1);
     assert!(matches!(
-        Budget {
-            spawned: Some(0),
-            ..Budget::default()
-        }
-        .check(frame, 0, 0, 0),
+        Budget::default().with_spawned(0).check(frame, 0, 0, 0),
         Err(TestError::Budget {
             metric: "spawned nodes",
             ..

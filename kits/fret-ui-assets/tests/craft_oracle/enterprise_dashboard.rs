@@ -164,7 +164,7 @@ fn enterprise_dashboard_command_shortcut_and_task_selection() {
     };
     ui.dispatch(command);
     let output = ui.take_output();
-    let [UiAction::Trigger { action, .. }] = output.actions.as_slice() else {
+    let [UiAction::Trigger { action, .. }] = output.actions() else {
         panic!("expected one workspace shortcut action, got {output:?}");
     };
     assert_eq!(
@@ -261,7 +261,7 @@ fn enterprise_dashboard_virtualizes_tasks_and_preserves_toolbar_geometry() {
     let mut scroll = || {
         at ^= 1;
         assert!(ui.tree.set_scroll_offset(viewport, [0.0, at as f32 * 8.0]));
-        assert!(present(&mut ui, FRAME).repainted);
+        assert!(present(&mut ui, FRAME).repainted());
     };
     for _ in 0..SAMPLES {
         scroll();
@@ -302,7 +302,7 @@ fn enterprise_dashboard_virtualizes_tasks_and_preserves_toolbar_geometry() {
                 ui.tree
                     .set_scroll_offset(viewport, [0.0, first as f32 * ROW_HEIGHT])
             );
-            assert!(present(&mut ui, FRAME).repainted);
+            assert!(present(&mut ui, FRAME).repainted());
             sample += 1;
         },
         Duration::from_secs(2),
@@ -333,7 +333,7 @@ fn enterprise_dashboard_virtualizes_tasks_and_preserves_toolbar_geometry() {
         ] {
             ui.dispatch(phase.at(PointerId::Mouse, point));
         }
-        assert!(present(&mut ui, FRAME).repainted);
+        assert!(present(&mut ui, FRAME).repainted());
         assert!(ui.tree.pseudo_state(node).contains(PseudoState::SELECTED));
         next ^= 1;
     };
@@ -346,7 +346,7 @@ fn enterprise_dashboard_virtualizes_tasks_and_preserves_toolbar_geometry() {
 
     let mut idle = ui.pump_until_settled().unwrap();
     for _ in 0..8 {
-        let WakeDemand::OneShotDeadline { deadline_ns } = idle.wake else {
+        let WakeDemand::OneShotDeadline { deadline_ns } = idle.wake() else {
             break;
         };
         let remaining = deadline_ns.saturating_sub(ui.tree.frame_monotonic_ns());
@@ -354,15 +354,15 @@ fn enterprise_dashboard_virtualizes_tasks_and_preserves_toolbar_geometry() {
         idle = present(&mut ui, Duration::from_nanos(remaining) + FRAME);
     }
     assert_eq!(
-        idle.wake,
+        idle.wake(),
         WakeDemand::Parked,
         "wake sources: {:?}",
         ui.tree
             .surface_wake_snapshot(ui.root(), ui.tree.frame_monotonic_ns()),
     );
     let idle = present(&mut ui, Duration::from_secs(1));
-    assert_eq!(idle.wake, WakeDemand::Parked);
-    assert!(!idle.repainted);
+    assert_eq!(idle.wake(), WakeDemand::Parked);
+    assert!(!idle.repainted());
     eprintln!("enterprise idle=Parked hz=0");
     assert!(hover_allocations <= 80 * SAMPLES as u64);
     assert!(

@@ -121,18 +121,18 @@ fn drag_number_locks_on_press_and_coalesces_outside_updates_into_one_undo() {
     assert_eq!(up.target, Some(field));
     assert_eq!(up.pointer_lock, Some(false));
     assert_eq!(ui.tree.pointer_capture(MOUSE), None);
-    assert_eq!(ui.pump(Duration::ZERO).unwrap().stats.input_events, 4);
+    assert_eq!(ui.pump(Duration::ZERO).unwrap().stats().input_events, 4);
     ui.check_retained_paint().unwrap();
 
     use EditPhase::{Begin, Commit, Live};
     let output = ui.take_output();
-    let edits = number_edits(&output.actions, field, path.id(), ChangeSource::Mouse);
+    let edits = number_edits(output.actions(), field, path.id(), ChangeSource::Mouse);
     assert_eq!(
         edits,
         [(Begin, 10.0), (Live, 14.0), (Live, 16.0), (Commit, 16.0)]
     );
-    let [cue] = output.cues.as_slice() else {
-        panic!("expected one scrub cue, got {:?}", output.cues);
+    let [cue] = output.cues() else {
+        panic!("expected one scrub cue, got {:?}", output.cues());
     };
     assert_eq!(cue.source, field);
     assert_eq!(cue.trigger, CueTrigger::Click);
@@ -195,14 +195,14 @@ fn escape_pointer_cancel_and_window_blur_restore_the_drag_origin() {
         assert_eq!(after.target, None);
         let output = ui.take_output();
         assert_eq!(
-            number_edits(&output.actions, field, path.id(), ChangeSource::Mouse),
+            number_edits(output.actions(), field, path.id(), ChangeSource::Mouse),
             [
                 (EditPhase::Begin, 10.0),
                 (EditPhase::Live, 14.0),
                 (EditPhase::Cancel, 10.0),
             ]
         );
-        assert!(output.cues.is_empty());
+        assert!(output.cues().is_empty());
     }
 }
 
@@ -225,7 +225,7 @@ fn double_click_and_enter_use_inline_core_text_editing() {
     assert_eq!(numeric(&ui, field).value, 22.5);
     assert_eq!(
         number_edits(
-            &ui.take_output().actions,
+            ui.take_output().actions(),
             field,
             path.id(),
             ChangeSource::Keyboard
@@ -244,7 +244,7 @@ fn double_click_and_enter_use_inline_core_text_editing() {
             ui.tree.semantic_node(field).unwrap().value.as_deref(),
             Some("22.5")
         );
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
     }
 }
 
@@ -276,7 +276,7 @@ fn numeric_semantic_requests_require_the_exact_enabled_target() {
     assert!(!act(&mut number, &mut ui.tree, field, A::DECREMENT, None));
     ui.tree
         .set_pseudo_state(parent, PseudoState::DISABLED, false);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 
     for (action, data, value) in [
         (A::INCREMENT, None, 10.5),
@@ -288,19 +288,19 @@ fn numeric_semantic_requests_require_the_exact_enabled_target() {
         let output = ui.take_output();
         assert_eq!(
             number_edits(
-                &output.actions,
+                output.actions(),
                 field,
                 path.id(),
                 ChangeSource::Programmatic
             ),
             [(EditPhase::Commit, value)]
         );
-        assert!(output.cues.is_empty());
+        assert!(output.cues().is_empty());
     }
     assert_eq!(ui.tree.focused(), None);
     assert!(act(&mut number, &mut ui.tree, field, A::ACTIVATE, None));
     assert_eq!(ui.ime_query().unwrap().node, field);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     check_a11y_invariants(&ui.snapshot()).unwrap();
 }
 
@@ -345,7 +345,7 @@ fn keyed_custom_tag_reload_keeps_the_active_scrub_and_ime_draft() {
     );
     assert_eq!(
         number_edits(
-            &ui.take_output().actions,
+            ui.take_output().actions(),
             field,
             path.id(),
             ChangeSource::Mouse
@@ -393,13 +393,13 @@ fn keyed_custom_tag_reload_keeps_the_active_scrub_and_ime_draft() {
     assert_eq!(ui.tree.text_edit(field).unwrap().draft(), "２０");
     number_input(&mut ui, &mut number, InputEvent::TextCommit("20".into()));
     assert!(number_input(&mut ui, &mut number, key(KeyCode::Enter)).ime_owned);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     let stroke = KeyStroke::logical(KeyCode::Enter, Default::default());
     assert!(number_input(&mut ui, &mut number, InputEvent::KeyUp { stroke }).ime_owned);
     number_input(&mut ui, &mut number, key(KeyCode::Enter));
     assert_eq!(
         number_edits(
-            &ui.take_output().actions,
+            ui.take_output().actions(),
             field,
             path.id(),
             ChangeSource::Keyboard
@@ -469,7 +469,7 @@ export component Main() {
     number_input(&mut ui, &mut number, UP.at(MOUSE, point));
     assert_eq!(
         number_edits(
-            &ui.take_output().actions,
+            ui.take_output().actions(),
             field,
             path.id(),
             ChangeSource::Mouse
@@ -615,7 +615,7 @@ fn curve_editor_hits_individual_points_and_keeps_keyboard_nudges_local() {
         curve_parameters(&ui, material),
         [0.125, 0.25, 0.375, 0.625, 0.0, 0.0, 2.0]
     );
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     check_a11y_invariants(&ui.snapshot()).unwrap();
 }
 
@@ -715,7 +715,7 @@ fn secondary_press_cancels_an_external_scrub_without_widget_dependencies() {
     assert_eq!(numeric(&ui, field).value, 10.0);
     let output = ui.take_output();
     assert_eq!(
-        number_edits(&output.actions, field, path.id(), ChangeSource::Mouse),
+        number_edits(output.actions(), field, path.id(), ChangeSource::Mouse),
         [
             (EditPhase::Begin, 10.0),
             (EditPhase::Live, 14.0),

@@ -89,7 +89,7 @@ fn assert_no_captures(tree: &UiTree) {
 
 fn action_payloads(ui: &mut FretTester, name: &str) -> Vec<Option<UiValue>> {
     ui.take_output()
-        .actions
+        .into_actions()
         .into_iter()
         .filter_map(|action| match action {
             UiAction::Trigger {

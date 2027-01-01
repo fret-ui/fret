@@ -103,7 +103,7 @@ fn scrolling_controls_gpu_goldens() {
         if name == "hc-mid-flight" {
             ui.pump(Duration::from_millis(72)).unwrap();
         } else if name == "mid-flight" {
-            assert!(ui.pump(Duration::from_millis(72)).unwrap().motion_busy);
+            assert!(ui.pump(Duration::from_millis(72)).unwrap().motion_busy());
             assert!(ui.tree.node_ids().any(|node| {
                 ui.tree.key(node) == Some("segment_selection") && ui.tree.flip_state(node).is_some()
             }));
@@ -215,10 +215,7 @@ fn scrolling_controls_gpu_goldens() {
         }
         if let Err(error) = capture.assert_golden(
             &path(&format!("../fret-test/tests/goldens/{file}")),
-            GoldenTolerance {
-                max_channel_delta: 3,
-                max_differing_pixels: 96,
-            },
+            GoldenTolerance::new(3, 96),
         ) {
             errors.push(format!("{name}: {error}"));
         }

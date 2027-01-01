@@ -46,29 +46,95 @@ impl From<Duration> for Dt {
 /// Deterministic work sampled during a batch of frame pumps.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WorkCounts {
-    /// The atomic mount publication API currently keeps its binding counters internal.
-    pub bindings_evaluated: Option<usize>,
-    /// The cascade does not currently publish a recomputation counter.
-    pub style_recomputes: Option<usize>,
+    bindings_evaluated: Option<usize>,
+    style_recomputes: Option<usize>,
+    layout_passes: usize,
+    text_shapes: Option<usize>,
+    paint_extractions: usize,
+    draw_cmds: usize,
+    warm_heap_allocs: Option<u64>,
+}
+
+impl WorkCounts {
+    /// Records measured work, keeping unavailable counters distinct from zero.
+    pub fn new(
+        bindings_evaluated: Option<usize>,
+        style_recomputes: Option<usize>,
+        layout_passes: usize,
+        text_shapes: Option<usize>,
+        paint_extractions: usize,
+        draw_cmds: usize,
+        warm_heap_allocs: Option<u64>,
+    ) -> Self {
+        Self {
+            bindings_evaluated,
+            style_recomputes,
+            layout_passes,
+            text_shapes,
+            paint_extractions,
+            draw_cmds,
+            warm_heap_allocs,
+        }
+    }
+
+    /// Bindings evaluated, or `None` when mount publication keeps the count internal.
+    pub fn bindings_evaluated(&self) -> Option<usize> {
+        self.bindings_evaluated
+    }
+
+    /// Style recomputations, or `None` when the cascade does not publish the count.
+    pub fn style_recomputes(&self) -> Option<usize> {
+        self.style_recomputes
+    }
+
     /// Total layout passes across the sampled frames.
-    pub layout_passes: usize,
-    /// `None` indicates that the configured shape trace overflowed.
-    pub text_shapes: Option<usize>,
+    pub fn layout_passes(&self) -> usize {
+        self.layout_passes
+    }
+
+    /// Text shapes recorded, or `None` if the configured trace overflowed.
+    pub fn text_shapes(&self) -> Option<usize> {
+        self.text_shapes
+    }
+
     /// Frames that extracted paint commands.
-    pub paint_extractions: usize,
+    pub fn paint_extractions(&self) -> usize {
+        self.paint_extractions
+    }
+
     /// Peak retained draw command count per frame, including state commands.
-    pub draw_cmds: usize,
+    pub fn draw_cmds(&self) -> usize {
+        self.draw_cmds
+    }
+
     /// Allocations on the calling thread while pumping, with the `allocations` feature.
-    pub warm_heap_allocs: Option<u64>,
+    pub fn warm_heap_allocs(&self) -> Option<u64> {
+        self.warm_heap_allocs
+    }
 }
 
 /// Last frame and accumulated work from a sequence of pumps.
 #[derive(Debug, Clone, Copy)]
 pub struct FrameSteps {
+    last: Frame,
+    work: WorkCounts,
+}
+
+impl FrameSteps {
+    /// Pairs the final frame with the work across all pumps.
+    pub fn new(last: Frame, work: WorkCounts) -> Self {
+        Self { last, work }
+    }
+
     /// Final observation in the sequence.
-    pub last: Frame,
+    pub fn last(&self) -> &Frame {
+        &self.last
+    }
+
     /// Counters accumulated over the entire sequence.
-    pub work: WorkCounts,
+    pub fn work(&self) -> &WorkCounts {
+        &self.work
+    }
 }
 
 impl FretTester {
@@ -103,10 +169,7 @@ impl FretTester {
                 });
                 last = Some(frame);
             }
-            Ok(FrameSteps {
-                last: last.ok_or(TestError::Clock)?,
-                work,
-            })
+            Ok(FrameSteps::new(last.ok_or(TestError::Clock)?, work))
         };
         #[cfg(feature = "allocations")]
         {
@@ -179,7 +242,7 @@ macro_rules! assert_zero_heap_alloc {
     ($work:expr $(,)?) => {
         assert_eq!(
             $work
-                .warm_heap_allocs
+                .warm_heap_allocs()
                 .expect("allocation measurement requires the allocations feature"),
             0,
             "heap allocations"
@@ -191,7 +254,7 @@ macro_rules! assert_zero_heap_alloc {
 #[macro_export]
 macro_rules! assert_relayout_count {
     ($work:expr, $expected:expr $(,)?) => {
-        assert_eq!($work.layout_passes, $expected, "layout passes")
+        assert_eq!($work.layout_passes(), $expected, "layout passes")
     };
 }
 
@@ -199,7 +262,7 @@ macro_rules! assert_relayout_count {
 #[macro_export]
 macro_rules! assert_draw_calls {
     ($work:expr, $limit:expr $(,)?) => {{
-        let actual = $work.draw_cmds;
+        let actual = $work.draw_cmds();
         let limit = $limit;
         assert!(actual <= limit, "{actual} draw commands exceed {limit}");
     }};
@@ -208,12 +271,35 @@ macro_rules! assert_draw_calls {
 /// One test result for a JUnit XML report.
 #[derive(Debug, Clone, Copy)]
 pub struct JUnitCase<'a> {
+    name: &'a str,
+    duration: Duration,
+    failure: Option<&'a str>,
+}
+
+impl<'a> JUnitCase<'a> {
+    /// Records a test result. Pass `None` for a successful test.
+    pub fn new(name: &'a str, duration: Duration, failure: Option<&'a str>) -> Self {
+        Self {
+            name,
+            duration,
+            failure,
+        }
+    }
+
     /// Test name displayed in the suite.
-    pub name: &'a str,
+    pub fn name(&self) -> &'a str {
+        self.name
+    }
+
     /// Time spent running the case.
-    pub duration: Duration,
+    pub fn duration(&self) -> Duration {
+        self.duration
+    }
+
     /// Failure detail, absent for a passing case.
-    pub failure: Option<&'a str>,
+    pub fn failure(&self) -> Option<&'a str> {
+        self.failure
+    }
 }
 
 /// Writes XML to the supplied destination when the caller's arguments include `--junit`.

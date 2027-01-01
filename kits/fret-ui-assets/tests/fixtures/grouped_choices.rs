@@ -232,7 +232,7 @@ cpu_only! {
                 ui.click(&create, true).unwrap();
             }
             ui.pump(Duration::ZERO).unwrap();
-            assert!(matches!(ui.take_output().actions.as_slice(),
+            assert!(matches!(ui.take_output().actions(),
                 [UiAction::Trigger { action, payload: Some(payload), source_kind, .. }]
                 if ui.store.action_interner().resolve(*action) == Some("project.create")
                     && payload.as_str() == Some("bir") && *source_kind == source));

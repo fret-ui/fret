@@ -278,7 +278,7 @@ fn preedit(ui: &mut FretTester, text: &str) {
 
 fn actions(ui: &mut FretTester, name: &str) -> Vec<UiValue> {
     ui.take_output()
-        .actions
+        .into_actions()
         .into_iter()
         .filter_map(|event| {
             let UiAction::Trigger {
@@ -754,7 +754,7 @@ fn preference_proposal(action: UiAction, draft: fret_core::PathId) -> UiValue {
 fn accept_preferences(ui: &mut FretTester, path: &str, proposal: UiValue, expected: UiValue) {
     let draft = ui.store.find_path("preferences.draft").unwrap();
     let target = ui.store.find_path(path).unwrap();
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert_eq!(actions.len(), 1, "{actions:?}");
     let value = preference_proposal(actions.into_iter().next().unwrap(), target);
     assert_eq!(value, proposal);
@@ -1219,7 +1219,7 @@ fn replay_library_windows(module: Arc<CompiledModule>, direction: Direction) {
 
 fn accept_selection(ui: &mut FretTester, id: u64) {
     let selection = ui.store.find_path("list_detail.selection").unwrap();
-    let proposals = ui.take_output().actions;
+    let proposals = ui.take_output().into_actions();
     let commit = proposals
         .iter()
         .find(|proposal| {

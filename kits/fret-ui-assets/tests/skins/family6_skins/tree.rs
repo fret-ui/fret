@@ -186,11 +186,11 @@ fn compact_pooled_outliner_accessories_emit_the_bound_row_key() {
         ui.pump(Duration::ZERO).unwrap();
         let output = ui.take_output();
         assert!(
-            matches!(output.actions.as_slice(), [UiAction::Trigger { action, payload: Some(payload), .. }]
+            matches!(output.actions(), [UiAction::Trigger { action, payload: Some(payload), .. }]
                 if ui.store.action_interner().resolve(*action) == Some(expected)
                     && payload.as_str() == Some("mesh")),
             "{label}: {bounds:?} hits {hit:?}, output={:?}",
-            output.actions,
+            output.actions(),
         );
     }
 }

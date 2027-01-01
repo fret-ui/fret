@@ -145,11 +145,11 @@ export component Main() {
     for page in [gallery_pages, editor_coverage] {
         assert!(
             page.iter()
-                .any(|item| item.oracle == PageOracle::PaintDamage && item.probes > 1)
+                .any(|item| item.oracle() == PageOracle::PaintDamage && item.probes() > 1)
         );
         assert!(
             page.iter()
-                .any(|item| item.oracle == PageOracle::WindowBlur && item.probes > 0)
+                .any(|item| item.oracle() == PageOracle::WindowBlur && item.probes() > 0)
         );
     }
 }
@@ -279,7 +279,7 @@ fn each_page_oracle_exercises_a_matching_edge_case() {
     .unwrap();
     assert_eq!(coverage.len(), 8);
     for item in coverage {
-        assert!(item.probes > 0, "zero probes for {:?}", item.oracle);
+        assert!(item.probes() > 0, "zero probes for {:?}", item.oracle());
     }
 }
 

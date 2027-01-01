@@ -295,7 +295,7 @@ fn studio_tree_outliner_renames_the_active_row_inline_with_f2() {
     }
     key(&mut ui, KeyCode::Enter);
     ui.pump(Duration::ZERO).unwrap();
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert_trigger(&ui, &actions, editor, "scene.rename");
     assert!(
         matches!(actions.as_slice(), [UiAction::Trigger { payload: Some(UiValue::Object(fields)), .. }]

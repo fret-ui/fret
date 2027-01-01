@@ -12,10 +12,25 @@ use crate::{FretTester, bundled_text_cache};
 /// One issue in the settled layout of a Fret surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayoutAnomaly {
+    node: NodeId,
+    kind: LayoutAnomalyKind,
+}
+
+impl LayoutAnomaly {
+    /// Identifies the node and the condition found during inspection.
+    pub fn new(node: NodeId, kind: LayoutAnomalyKind) -> Self {
+        Self { node, kind }
+    }
+
     /// Node exhibiting the problem.
-    pub node: NodeId,
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+
     /// Geometry or text condition observed after settling.
-    pub kind: LayoutAnomalyKind,
+    pub fn kind(&self) -> LayoutAnomalyKind {
+        self.kind
+    }
 }
 
 /// Reason a settled node failed the layout inspection.
@@ -98,10 +113,7 @@ impl FretTester {
                         return None;
                     }
                 };
-                Some(LayoutAnomaly {
-                    node: issue.node(),
-                    kind,
-                })
+                Some(LayoutAnomaly::new(issue.node(), kind))
             })
             .collect()
     }

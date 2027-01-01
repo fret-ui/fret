@@ -142,7 +142,7 @@ fn tabs_replay(source: &str, ops: &[UiOp]) -> Result<(), &'static str> {
             _ => None,
         };
         let requested = if restore {
-            let actions = ui.take_output().actions;
+            let actions = ui.take_output().into_actions();
             let expected_path = ui.store.find_path("tab_selection").unwrap();
             if !matches!(actions.as_slice(), [UiAction::SetPath {
                 source, path, mode: EditMode::Absolute(value), phase: EditPhase::Commit,
@@ -231,7 +231,7 @@ fn tabs_and_dock_tab_bar_replay_host_selection_receipts() {
                 focus(&mut ui, target);
                 tap(&mut ui, KeyCode::Enter);
             }
-            let actions = ui.take_output().actions;
+            let actions = ui.take_output().into_actions();
             assert!(
                 matches!(actions.as_slice(), [
                     UiAction::SetPath { path: begun, phase: EditPhase::Begin, tx: begin, .. },
@@ -274,7 +274,7 @@ fn tabs_and_dock_tab_bar_replay_host_selection_receipts() {
                 ui.tree.focused(),
                 Some(if accept { target } else { current })
             );
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
         }
     }
 }

@@ -249,7 +249,7 @@ export component Main() {
             payload: Some(payload),
             ..
         },
-    ]: [UiAction; 1] = ui.take_output().actions.try_into().unwrap()
+    ]: [UiAction; 1] = ui.take_output().into_actions().try_into().unwrap()
     else {
         panic!("expected a view mode proposal");
     };

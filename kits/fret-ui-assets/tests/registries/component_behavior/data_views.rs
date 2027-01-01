@@ -419,7 +419,7 @@ fn datatable_empty_rows_uses_empty_slot_and_declarative_select_and_sort() {
     );
     let row = part(&ui, "row");
     ui.click(&Finder::Id(header_col), true).unwrap();
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert!(
         actions.iter().any(|action| matches!(
             action,
@@ -429,7 +429,7 @@ fn datatable_empty_rows_uses_empty_slot_and_declarative_select_and_sort() {
         "clicking sortable column header must emit sort(1): {actions:?}"
     );
     ui.click(&Finder::Id(row), true).unwrap();
-    let row_actions = ui.take_output().actions;
+    let row_actions = ui.take_output().into_actions();
     assert!(
         row_actions.iter().any(|action| matches!(
             action,
@@ -487,7 +487,7 @@ fn datatable_readonly_sort_preserves_the_indicator_without_activation() {
             )
         };
         let sorted = |ui: &mut FretTester| {
-            ui.take_output().actions.iter().filter(|event| matches!(event,
+            ui.take_output().actions().iter().filter(|event| matches!(event,
                 UiAction::Trigger { action, .. } if ui.store.action_interner().resolve(*action) == Some("sorted")
             )).count()
         };

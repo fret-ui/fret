@@ -376,7 +376,7 @@ export component Scene() {
     assert!(ui.tree.find_by_key(seat2_pane, "game-pause").is_none());
     assert!(ui.tree.find_by_key(seat1_pane, "game-pause").is_some());
     assert!(
-        ui.take_output().actions.is_empty(),
+        ui.take_output().actions().is_empty(),
         "dismissing Seat 2 pause must not leak gameplay actions"
     );
 
@@ -412,7 +412,7 @@ export component Scene() {
     assert_eq!(live_modal_count(&ui), 0);
     assert!(ui.tree.find_by_key(seat1_pane, "game-pause").is_none());
     assert!(
-        ui.take_output().actions.is_empty(),
+        ui.take_output().actions().is_empty(),
         "dismissing Seat 1 pause must not leak gameplay actions"
     );
 
@@ -635,7 +635,7 @@ export component Scene() {
             .consumed
     );
     ui.pump(Duration::ZERO).unwrap();
-    for action in ui.take_output().actions {
+    for action in ui.take_output().into_actions() {
         if let UiAction::SetPath {
             path,
             mode: fret_core::EditMode::Absolute(value),
@@ -722,7 +722,7 @@ export component Scene() {
     });
     ui.pump(Duration::ZERO).unwrap();
     assert!(
-        ui.take_output().actions.is_empty(),
+        ui.take_output().actions().is_empty(),
         "Enter during active IME preedit must not submit chat message"
     );
 
@@ -730,7 +730,7 @@ export component Scene() {
     assert!(ui.dispatch(InputEvent::TextCommit("你好".into())).consumed);
     ui.pump(Duration::ZERO).unwrap();
     let mut settled = false;
-    for action in ui.take_output().actions {
+    for action in ui.take_output().into_actions() {
         if let UiAction::SetPath {
             path,
             mode: fret_core::EditMode::Absolute(value),
@@ -932,7 +932,7 @@ export component Scene() {
     // Ensure no unexpected actions fired during prompt switches.
     assert!(
         !ui.take_output()
-            .actions
+            .actions()
             .iter()
             .any(|action| matches!(action, UiAction::Trigger { .. }))
     );

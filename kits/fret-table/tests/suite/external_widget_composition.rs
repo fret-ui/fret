@@ -48,7 +48,7 @@ fn accept_toggle_write(
     snap: PathKey<bool>,
     expected: bool,
 ) -> UiAction {
-    let [begin, commit]: [_; 2] = ui.take_output().actions.try_into().unwrap();
+    let [begin, commit]: [_; 2] = ui.take_output().into_actions().try_into().unwrap();
     assert!(matches!(
         begin,
         UiAction::SetPath {
@@ -243,7 +243,7 @@ fn drag_number_table_and_builtin_toggle_share_one_dispatch_and_focus_chain() {
     assert!(!ui.tree.pseudo_state(toggle).contains(PseudoState::CHECKED));
     assert_eq!(
         number_edits(
-            &ui.take_output().actions,
+            ui.take_output().actions(),
             field,
             exposure.id(),
             ChangeSource::Mouse
@@ -296,6 +296,6 @@ fn drag_number_table_and_builtin_toggle_share_one_dispatch_and_focus_chain() {
             if *source == toggle_control && *path == snap.id() && *value == expected && *source_kind == kind && *surface == ui.tree.surface_origin(root))
         );
     }
-    assert_eq!(ui.pump(Duration::ZERO).unwrap().stats.input_events, 9);
+    assert_eq!(ui.pump(Duration::ZERO).unwrap().stats().input_events, 9);
     check_a11y_invariants(&ui.snapshot()).unwrap();
 }

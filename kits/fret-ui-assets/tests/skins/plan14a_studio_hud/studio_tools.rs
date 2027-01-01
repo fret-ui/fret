@@ -278,7 +278,7 @@ host_slot &tools_host(key: "tools_host", w: 380px, h: 385px)
         let button = ui.tree.find_by_key(tools.root().unwrap(), "pick").unwrap();
         click(&mut ui, button);
         let output = ui.take_output();
-        assert!(output.actions.iter().any(|action| {
+        assert!(output.actions().iter().any(|action| {
             tools
                 .handle_action(&mut ui.tree, &mut ui.store, &mut [], action)
                 .unwrap()

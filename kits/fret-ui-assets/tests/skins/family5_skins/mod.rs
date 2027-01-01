@@ -585,7 +585,7 @@ fn pointer(ui: &mut FretTester, target: NodeId, phase: PointerPhase) {
 
 fn payloads(ui: &mut FretTester, name: &str) -> Vec<Option<UiValue>> {
     ui.take_output()
-        .actions
+        .into_actions()
         .into_iter()
         .map(|action| match action {
             UiAction::Trigger {

@@ -447,14 +447,14 @@ fn inventory_hero_handoff_parks_and_pause_shell_only_dismisses_at_root() {
         } else {
             assert_eq!(ui.tree.paint_bounds(detail), Some(start));
             let mid = ui.pump(Duration::from_millis(80)).unwrap();
-            assert_ne!(mid.wake, WakeDemand::Parked);
+            assert_ne!(mid.wake(), WakeDemand::Parked);
             let halfway = ui.tree.paint_bounds(detail).unwrap();
             assert!((halfway.x - (start.x + end.x) * 0.5).abs() < 0.01);
             assert!((halfway.width - (start.width + end.width) * 0.5).abs() < 0.01);
             ui.pump(Duration::from_millis(80)).unwrap();
         }
         assert_eq!(ui.tree.paint_bounds(detail), Some(end));
-        assert_eq!(ui.pump(Duration::ZERO).unwrap().wake, WakeDemand::Parked);
+        assert_eq!(ui.pump(Duration::ZERO).unwrap().wake(), WakeDemand::Parked);
         assert_idle(&mut ui, &mut host);
 
         let outcome = ui

@@ -427,7 +427,7 @@ export component Main() {
         assert!(control(&ui, "slider").draft_value().is_none());
         ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(mouse, end));
         frame(&mut ui);
-        assert!(ui.take_output().actions.iter().all(|action| !matches!(
+        assert!(ui.take_output().actions().iter().all(|action| !matches!(
             action,
             fret_core::UiAction::SetPath {
                 phase: fret_core::EditPhase::Commit,

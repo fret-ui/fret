@@ -28,7 +28,10 @@ export component Scene() {
 "##;
     for dir in [Direction::Ltr, Direction::Rtl] {
         let ui = SceneBuilder::new(source, [648, 282]).direction(dir).mount();
-        let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+        let image = CpuGoldenRenderer::default()
+            .capture(&ui)
+            .unwrap()
+            .into_image();
         if dir == Direction::Ltr {
             save_hud_capture(&image, "vitalbar-high-contrast.png");
         }
@@ -137,7 +140,10 @@ export component Scene() {{
                 }
             }
             if width == 200 && scale == 1.0 && font_scale == 1.0 {
-                let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+                let image = CpuGoldenRenderer::default()
+                    .capture(&ui)
+                    .unwrap()
+                    .into_image();
                 save_hud_capture(&image, "compass-narrow-200dp.png");
             }
         }
@@ -778,7 +784,10 @@ export component Scene() {{
 "##
         );
         let mut ui = SceneBuilder::new(&source, size).mount();
-        let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+        let image = CpuGoldenRenderer::default()
+            .capture(&ui)
+            .unwrap()
+            .into_image();
         assert_layout_clean(&mut ui, size, 1.0, name);
         assert_eq!(image.pixel(3, 3), Some([255; 4]));
         for caption in [
@@ -839,7 +848,10 @@ export component Scene() {
 "##;
     let ui = SceneBuilder::new(source, [220, 130]).mount();
     let track = required_bounds(&ui, keyed(&ui, "hud-resource"));
-    let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+    let image = CpuGoldenRenderer::default()
+        .capture(&ui)
+        .unwrap()
+        .into_image();
     let x = (track.x + track.width / 2.0) as u32;
     let y = (track.y + track.height / 2.0) as u32;
     let magenta = Some([255, 0, 255, 255]);
@@ -888,7 +900,7 @@ export component Scene() {
     assert!(release.consumed);
     assert_eq!(release.target, None);
     ui.pump(Duration::ZERO).unwrap();
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -949,10 +961,10 @@ export component Scene() {
             }
             let output = ui.take_output();
             assert_eq!(
-                output.actions.len(),
+                output.actions().len(),
                 if blocked { 0 } else { 3 },
                 "{:?}",
-                output.actions
+                output.actions()
             );
             if reduced && active == Some(false) {
                 break;
@@ -1030,7 +1042,7 @@ export component Scene() {{
                     ui.pump(Duration::ZERO).unwrap();
                     assert_action(&mut ui, "resume", None);
                 } else {
-                    assert!(ui.take_output().actions.is_empty());
+                    assert!(ui.take_output().actions().is_empty());
                 }
             }
         }
@@ -1153,7 +1165,10 @@ export component Scene() {
 fn capture_local_hud(ui: &FretTester, name: &str) {
     if let Some(dir) = std::env::var_os("FRET_CAPTURE_P46_HUD_PNG_DIR") {
         std::fs::create_dir_all(&dir).unwrap();
-        let image = CpuGoldenRenderer::default().capture(ui).unwrap().image;
+        let image = CpuGoldenRenderer::default()
+            .capture(ui)
+            .unwrap()
+            .into_image();
         craft_harness::save_capture(&image, &std::path::Path::new(&dir).join(name));
     }
 }
@@ -1637,7 +1652,7 @@ export component Scene() {
             }
         }
         assert_eq!(
-            ui.pump(Duration::ZERO).unwrap().wake,
+            ui.pump(Duration::ZERO).unwrap().wake(),
             fret_core::WakeDemand::Parked
         );
     }
@@ -1669,7 +1684,7 @@ export component Scene() {
     assert_eq!(ui.tree.state_attr(trigger, "data-state"), Some("ready"));
     let prompt = required_text(&ui, "Confirm again");
     assert_eq!(ui.tree.style(prompt).unwrap().opacity, 1.0);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     ui.dispatch(confirm);
     ui.pump(Duration::ZERO).unwrap();
     assert_action(&mut ui, "confirmed", None);
@@ -2044,7 +2059,7 @@ export component Scene() {
         assert_hud_contains(rect, charges);
         assert!(charges.y >= bottom - 0.5);
         save_hud_capture(
-            &CpuGoldenRenderer::default().capture(&ui).unwrap().image,
+            CpuGoldenRenderer::default().capture(&ui).unwrap().image(),
             &format!("cross-{width}-2x.png"),
         );
     }
@@ -2331,7 +2346,10 @@ export component Scene() {
         let ui = SceneBuilder::from_compiled(Arc::clone(&module), [108, 20])
             .direction(direction)
             .mount();
-        let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+        let image = CpuGoldenRenderer::default()
+            .capture(&ui)
+            .unwrap()
+            .into_image();
         let ink = Some([255, 0, 255, 255]);
         let start = if direction == Direction::Ltr { 4 } else { 103 };
         for x in 4..104 {
@@ -2410,7 +2428,10 @@ export component Scene() {
                     );
                 }
             }
-            let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+            let image = CpuGoldenRenderer::default()
+                .capture(&ui)
+                .unwrap()
+                .into_image();
             let rect = required_bounds(&ui, required_text(&ui, "Health"));
             let surface =
                 pixel_luminance(image.pixel(12, (rect.y + rect.height / 2.) as u32).unwrap());
@@ -2510,7 +2531,7 @@ export component Scene() {
                 );
                 if dir == Direction::Ltr && width == 448 {
                     save_hud_capture(
-                        &CpuGoldenRenderer::default().capture(&ui).unwrap().image,
+                        CpuGoldenRenderer::default().capture(&ui).unwrap().image(),
                         &format!("equipment-{theme}.png"),
                     );
                 }
@@ -2553,7 +2574,7 @@ export component Scene() {
         assert_hud_contains(kit, required_bounds(&ui, required_text(&ui, "×3")));
         if dir == Direction::Ltr {
             save_hud_capture(
-                &CpuGoldenRenderer::default().capture(&ui).unwrap().image,
+                CpuGoldenRenderer::default().capture(&ui).unwrap().image(),
                 "compact-inventory.png",
             );
         }
@@ -2638,7 +2659,10 @@ export component Scene() {
         ui.pump(Duration::from_millis(ms)).unwrap();
         let modal = package_fixtures::part(&ui, "modal");
         let card = package_fixtures::part(&ui, "dialog");
-        let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+        let image = CpuGoldenRenderer::default()
+            .capture(&ui)
+            .unwrap()
+            .into_image();
         save_fixture_capture(&image, &format!("seat-modal-{ms}.png"));
         assert_eq!(
             required_bounds(&ui, modal),

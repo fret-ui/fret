@@ -104,14 +104,14 @@ export component Scene() {
         assert!(ui.tree.pseudo_state(id).contains(PseudoState::DISABLED));
         mouse(&mut ui, PointerPhase::Down(PointerButton::Primary), id);
         mouse(&mut ui, PointerPhase::Up(PointerButton::Primary), id);
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
     }
     ui.click(
         &Finder::Label("Tonic").and(Finder::Role(SemanticsRole::Button)),
         true,
     )
     .unwrap();
-    assert!(ui.take_output().actions.iter().any(|action| matches!(
+    assert!(ui.take_output().actions().iter().any(|action| matches!(
         action,
         UiAction::Trigger {
             payload: Some(UiValue::U64(5)),
@@ -246,10 +246,7 @@ export component Scene() {
         ui.tree.visual_bounds(hold_progress_fill).unwrap().width < fill_width,
         "progress bar fill should shrink as hold decays"
     );
-    let tolerance = GoldenTolerance {
-        max_channel_delta: 4,
-        max_differing_pixels: 1800,
-    };
+    let tolerance = GoldenTolerance::new(4, 1800);
     let holding = assert_gpu_and_cpu_parity("dynamic_game_hud_holding", &mut ui, tolerance);
     assert_eq!(holding.size(), SIZE);
 
@@ -263,7 +260,7 @@ export component Scene() {
     }
     assert_eq!(sample_progress(&mut ui), 1.0);
     assert_eq!(ui.tree.state_attr(hold, "data-state"), Some("ready"));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert!(
         ui.tree
             .semantic_node(hold)
@@ -275,7 +272,7 @@ export component Scene() {
     let ready = assert_gpu_and_cpu_parity("dynamic_game_hud_ready", &mut ui, tolerance);
     assert_ne!(holding.bytes(), ready.bytes());
     ui.dispatch(confirm);
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert!(
         matches!(actions.as_slice(), [UiAction::Trigger { action, .. }]
         if ui.store.action_interner().resolve(*action) == Some("extract"))

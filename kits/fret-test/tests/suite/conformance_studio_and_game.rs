@@ -528,7 +528,8 @@ fn decorative_numeric_slot_pool_zero_relayout_and_unsafe_fallback() {
         }
         let frame = ui.pump(FRAME).unwrap();
         assert_eq!(
-            frame.stats.layout_passes, 0,
+            frame.stats().layout_passes,
+            0,
             "mutating 32 conforming decorative numeric slots to {value:?} must trigger 0 Taffy layout passes"
         );
     }
@@ -546,7 +547,7 @@ fn decorative_numeric_slot_pool_zero_relayout_and_unsafe_fallback() {
     );
     let fallback_frame = ui.pump(FRAME).unwrap();
     assert!(
-        fallback_frame.stats.layout_passes > 0,
+        fallback_frame.stats().layout_passes > 0,
         "ineligible baseline-aligned text must run Taffy layout fallback"
     );
 }
@@ -612,7 +613,7 @@ export component Main() {
     ui.pump(Duration::from_millis(200)).unwrap();
     ui.dispatch(InputEvent::WindowFocus(true));
     ui.pump(FRAME).unwrap();
-    let hold_actions = ui.take_output().actions;
+    let hold_actions = ui.take_output().into_actions();
     assert!(
         !hold_actions
             .iter()
@@ -638,7 +639,7 @@ export component Main() {
     ui.pump(FRAME).unwrap();
     assert!(
         ui.take_output()
-            .actions
+            .actions()
             .iter()
             .any(|a| matches!(a, UiAction::Trigger { .. })),
         "second advance click on completed typewriter must emit next_line"
@@ -670,7 +671,7 @@ export component Main() {
     press_key(&mut ui, KeyCode::Enter);
     ui.pump(FRAME).unwrap();
     assert!(
-        ui.take_output().actions.iter().any(|a| matches!(
+        ui.take_output().actions().iter().any(|a| matches!(
             a,
             UiAction::Trigger {
                 payload: Some(UiValue::Object(map)),

@@ -133,7 +133,7 @@ fn combobox_late_receipt_during_ime_keeps_the_popup_editor_and_commit_token() {
     begin_preedit(&mut ui, editor);
     let token = ui.tree.capture_ime_commit(editor).unwrap();
     assert!(press(&mut ui, KeyCode::Enter).consumed);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     accept(&mut ui, &write, UiValue::U64(1));
     check_preedit(&ui, editor);
     assert_eq!(ui.tree.capture_ime_commit(editor), Some(token));
@@ -146,7 +146,7 @@ fn combobox_late_receipt_during_ime_keeps_the_popup_editor_and_commit_token() {
     assert_eq!(collection(&ui, editor).filter_query(), "Birch");
     assert_eq!(ui.tree.marked_range_utf16(editor), None);
     assert_eq!(control(&ui, "combobox").accepted_value(), &UiValue::U64(1));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn tag_input_late_receipt_adds_a_chip_without_replacing_ime_preedit() {
     frame(&mut ui);
     active(&ui, editor, Some(option(&ui, "Cedar")));
     assert_eq!(control(&ui, "combobox").accepted_value(), &picked);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -253,7 +253,7 @@ fn controlled_combobox_remembers_the_opening_arrow_across_a_delayed_receipt() {
             part(&ui, "combobox", "input"),
             Some(option(&ui, expected)),
         );
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
     }
 }
 
@@ -273,7 +273,7 @@ fn combobox_replaces_remote_rows_mid_preedit_and_commits_only_the_new_query() {
     check_preedit(&ui, editor);
     assert_eq!(ui.tree.capture_ime_commit(editor), Some(token));
     assert_eq!(ui.tree.focused(), Some(editor));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 
     assert!(
         ui.dispatch(InputEvent::TextCommit("Dogwood".into()))
@@ -326,7 +326,7 @@ fn combobox_enter_neither_selects_nor_reannounces_empty_or_disabled_results() {
         assert!(ui.tree.layers().contains(part(&ui, "combobox", "content")));
         active(&ui, editor, None);
         assert!(announcements.pull(&ui.tree).is_empty());
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
         assert_eq!(control(&ui, "combobox").accepted_value(), &UiValue::Null);
     }
 }
@@ -383,7 +383,7 @@ export component Main() {
         frame(ui);
     };
     click(&mut ui, birch);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     active(&ui, editor, Some(aster));
 
     for accepted in [false, true] {
@@ -403,7 +403,7 @@ export component Main() {
         begin_preedit(&mut ui, editor);
         let token = ui.tree.capture_ime_commit(editor).unwrap();
         assert!(press(&mut ui, KeyCode::Enter).consumed);
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
         active(&ui, editor, Some(aster));
         if accepted {
             accept(&mut ui, &write, UiValue::from("Aster"));
@@ -439,7 +439,7 @@ export component Main() {
         );
         frame(&mut ui);
         assert_eq!(ui.tree.marked_range_utf16(editor), None);
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
     }
 
     assert!(
@@ -473,7 +473,7 @@ export component Main() {
     );
     assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), "Local draft");
     assert!(!ui.tree.layers().contains(popup));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 const SELECT: &str = r#"@fret(1)
@@ -575,7 +575,7 @@ fn select_keeps_a_disabled_selection_and_its_checkmark_while_navigation_skips_it
     active(&ui, trigger, Some(aster));
     press(&mut ui, KeyCode::Arrow(NavDirection::Down));
     active(&ui, trigger, Some(cedar));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 
     set(&mut ui, "locked", false);
     press(&mut ui, KeyCode::Arrow(NavDirection::Up));
@@ -616,7 +616,7 @@ fn select_keep_open_preserves_authority_on_same_value_veto_and_acceptance() {
     let aster = option(&ui, "Aster");
     let birch = option(&ui, "Birch");
     press(&mut ui, KeyCode::Enter);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     active(&ui, trigger, Some(aster));
     press(&mut ui, KeyCode::Arrow(NavDirection::Down));
     press(&mut ui, KeyCode::Enter);
@@ -640,7 +640,7 @@ fn select_keep_open_preserves_authority_on_same_value_veto_and_acceptance() {
     assert_eq!(native.node(aster).is_selected(), Some(false));
     assert_eq!(native.node(birch).is_selected(), Some(true));
     press(&mut ui, KeyCode::Enter);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert!(ui.tree.layers().contains(panel));
 }
 
@@ -730,7 +730,7 @@ fn remote_tag_matrix_retains_metadata_across_stale_pages_error_retry_and_empty()
     assert!(collection(&ui, editor).loading());
     assert_eq!(collection(&ui, editor).results_revision(), Some(1));
     press(&mut ui, KeyCode::Enter);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     set(&mut ui, "empty_page", true);
     set(&mut ui, "failure", "Search unavailable");
     set(&mut ui, "page", 1_i64);
@@ -745,7 +745,7 @@ fn remote_tag_matrix_retains_metadata_across_stale_pages_error_retry_and_empty()
     sheet.push(&mut ui);
     Projection::new(&ui).invoke(&mut ui, retry);
     assert!(
-        matches!(ui.take_output().actions.as_slice(),[UiAction::Trigger{action,..}] if ui.store.action_interner().resolve(*action)==Some("retry_search"))
+        matches!(ui.take_output().actions(),[UiAction::Trigger{action,..}] if ui.store.action_interner().resolve(*action)==Some("retry_search"))
     );
     set(&mut ui, "busy", true);
     assert!(ui.tree.is_painted(loading));
@@ -762,7 +762,7 @@ fn remote_tag_matrix_retains_metadata_across_stale_pages_error_retry_and_empty()
     focus(&mut ui, editor);
     assert_eq!(collection(&ui, editor).filter_query(), "b");
     assert!(press(&mut ui, KeyCode::Enter).consumed);
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert!(
         matches!(actions.as_slice(),[UiAction::Trigger{action,payload:Some(query),..}] if ui.store.action_interner().resolve(*action)==Some("create_tag") && query.as_str()==Some("b")),
         "{actions:?}"
@@ -792,7 +792,7 @@ export component Main() {
     frame(&mut ui);
     assert_eq!(collection(&ui, editor).filter_query(), "Travel");
     assert!(press(&mut ui, KeyCode::Enter).consumed);
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert!(
         matches!(actions.as_slice(),[UiAction::Trigger{action,payload:Some(query),..}] if ui.store.action_interner().resolve(*action)==Some("create_tag") && query.as_str()==Some("Travel")),
         "{actions:?}"
@@ -831,7 +831,7 @@ export component Main() {
         assert_eq!(collection(&ui, editor).query_revision(), revision);
         assert!(collection(&ui, editor).loading());
         press(&mut ui, KeyCode::Enter);
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
         assert!(announcements.pull(&ui.tree).is_empty());
     }
     set(&mut ui, "batch", 3_i64);
@@ -842,7 +842,7 @@ export component Main() {
         assert_eq!(collection(&ui, editor).results_revision(), Some(3));
         assert!(collection(&ui, editor).loading());
         press(&mut ui, KeyCode::Enter);
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
         assert!(announcements.pull(&ui.tree).is_empty());
     }
     set(&mut ui, "batch", 3_i64);
@@ -865,7 +865,7 @@ export component Main() {
         assert_eq!(ui.tree.state_attr(chip, "data-label"), Some(expected));
     }
     press(&mut ui, KeyCode::Delete);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     press(&mut ui, KeyCode::Arrow(NavDirection::Right));
     press(&mut ui, KeyCode::Delete);
     let retry = commit(&mut ui, "picked", remaining.clone());
@@ -959,7 +959,7 @@ export component Main() {
         );
         Projection::new(&ui).invoke(&mut ui, retry);
         assert!(
-            matches!(ui.take_output().actions.as_slice(),[UiAction::Trigger{action,..}] if ui.store.action_interner().resolve(*action)==Some("again"))
+            matches!(ui.take_output().actions(),[UiAction::Trigger{action,..}] if ui.store.action_interner().resolve(*action)==Some("again"))
         );
         set(&mut ui, "busy", true);
         check(&ui, "loading");
@@ -998,13 +998,13 @@ export component Main() {
         focus(&mut ui, input);
         begin_preedit(&mut ui, input);
         press(&mut ui, KeyCode::Enter);
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
         assert!(ui.dispatch(InputEvent::TextCommit("绿叶".into())).consumed);
         frame(&mut ui);
         assert_eq!(collection(&ui, input).filter_query(), "绿叶");
         press(&mut ui, KeyCode::Enter);
         assert!(
-            matches!(ui.take_output().actions.as_slice(),[UiAction::Trigger{action,payload:Some(value),..}] if ui.store.action_interner().resolve(*action)==Some("created") && value.as_str()==Some("绿叶"))
+            matches!(ui.take_output().actions(),[UiAction::Trigger{action,payload:Some(value),..}] if ui.store.action_interner().resolve(*action)==Some("created") && value.as_str()==Some("绿叶"))
         );
     }
 }
@@ -1075,7 +1075,7 @@ export component Main() {
     set(&mut ui, "unlocked", true);
     check(&ui, 1, "Free", false);
     check(&ui, 7, "7", false);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]

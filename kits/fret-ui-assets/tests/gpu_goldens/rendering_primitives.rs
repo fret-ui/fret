@@ -98,10 +98,7 @@ fn rendering_primitives_gpu_goldens() {
         capture
             .assert_golden(
                 &path(&format!("../fret-test/tests/goldens/{file}")),
-                GoldenTolerance {
-                    max_channel_delta: 3,
-                    max_differing_pixels: 96,
-                },
+                GoldenTolerance::new(3, 96),
             )
             .unwrap();
     }

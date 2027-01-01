@@ -40,14 +40,11 @@ fn compare_goldens(kind: &'static str, size: [u32; 2], cases: &[(&str, &str, boo
         }
         if let Err(error) = capture.assert_golden(
             &path(&format!("../fret-test/tests/goldens/{kind}-{case}.png")),
-            GoldenTolerance {
-                // Allows ±3 UNORM8 LSB variance between Apple Metal and Vulkan linear-to-sRGB
-                // ROP rounding, plus up to 96 AA toe pixels (0.009% of 1.05M px) on dark-on-light
-                // high-contrast glyphs (including solid-pill active Workspace/Overview controls)
-                // where the 12.92x linear-to-sRGB slope amplifies ±1 LSB to 4..6 (0 pixels > 6).
-                max_channel_delta: 3,
-                max_differing_pixels: 96,
-            },
+            // Allows ±3 UNORM8 LSB variance between Apple Metal and Vulkan linear-to-sRGB
+            // ROP rounding, plus up to 96 AA toe pixels (0.009% of 1.05M px) on dark-on-light
+            // high-contrast glyphs (including solid-pill active Workspace/Overview controls)
+            // where the 12.92x linear-to-sRGB slope amplifies ±1 LSB to 4..6 (0 pixels > 6).
+            GoldenTolerance::new(3, 96),
         ) {
             errors.push(format!("{kind}/{case}: {error}"));
         }
@@ -240,13 +237,10 @@ pub(super) fn dual_registry_goldens_keep_both_palettes_in_the_same_surface() {
             &path(&format!(
                 "../fret-test/tests/goldens/dual-{color_scheme}.png"
             )),
-            GoldenTolerance {
-                // Allows ±3 UNORM8 LSB variance between Apple Metal and Vulkan linear-to-sRGB
-                // ROP rounding, plus up to 64 AA toe pixels (0.006% of 1.05M px) on dark-on-light
-                // high-contrast glyphs where the 12.92x linear-to-sRGB slope amplifies ±1 LSB to 4..6.
-                max_channel_delta: 3,
-                max_differing_pixels: 64,
-            },
+            // Allows ±3 UNORM8 LSB variance between Apple Metal and Vulkan linear-to-sRGB
+            // ROP rounding, plus up to 64 AA toe pixels (0.006% of 1.05M px) on dark-on-light
+            // high-contrast glyphs where the 12.92x linear-to-sRGB slope amplifies ±1 LSB to 4..6.
+            GoldenTolerance::new(3, 64),
         ) {
             errors.push(format!("dual/{color_scheme}: {error}"));
         }
@@ -269,7 +263,7 @@ mod flagship_registries {
         let provider = BuiltinAssetProvider::new();
         let catalog = StoryCatalog::discover(provider.story_sources()).unwrap();
         let story = catalog.get(id).unwrap();
-        let size = story.header.viewport;
+        let size = story.header.viewport();
         let mut tester = FretTester::mount_with_store(
             package_fixtures::load(story.uri.as_str()),
             STORY_ENTRY,
@@ -293,10 +287,7 @@ mod flagship_registries {
         capture
             .assert_golden(
                 &path(&format!("../fret-test/tests/goldens/{name}.png")),
-                GoldenTolerance {
-                    max_channel_delta: 3,
-                    max_differing_pixels: 96,
-                },
+                GoldenTolerance::new(3, 96),
             )
             .unwrap();
     }

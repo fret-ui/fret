@@ -31,24 +31,19 @@ export component Tile() {
         Err(GoldenError::Size([0, 32]))
     ));
     let capture = renderer.capture(&tester, [48, 32]).unwrap();
-    Budget {
-        draw_calls: Some(1),
-        ..Budget::default()
-    }
-    .check(
-        frame,
-        0,
-        capture.stats.draw_calls,
-        capture.stats.instance_upload_bytes,
-    )
-    .unwrap();
+    Budget::default()
+        .with_draw_calls(1)
+        .check(
+            frame,
+            0,
+            capture.stats.draw_calls,
+            capture.stats.instance_upload_bytes,
+        )
+        .unwrap();
     capture
         .assert_golden(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/tile.png"),
-            GoldenTolerance {
-                max_channel_delta: 1,
-                max_differing_pixels: 0,
-            },
+            GoldenTolerance::new(1, 0),
         )
         .unwrap();
 
@@ -59,7 +54,7 @@ export component Tile() {
         renderer.capture(&tester, [48, 32]),
         Err(GoldenError::StalePaint)
     ));
-    assert!(tester.pump(Duration::ZERO).unwrap().repainted);
+    assert!(tester.pump(Duration::ZERO).unwrap().repainted());
     tester.set_scale_factor(1.5).unwrap();
     assert!(matches!(
         renderer.capture(&tester, [72, 48]),
@@ -119,10 +114,7 @@ export component Glass() {
     let offscreen = renderer.capture(&tester, [64, 48]).unwrap();
     // The first dark-side pixel receives about 43% linear white, encoded to sRGB.
     let seam = [([32, 24], [176, 176, 176, 255])];
-    let blur_tolerance = GoldenTolerance {
-        max_channel_delta: 5,
-        max_differing_pixels: 0,
-    };
+    let blur_tolerance = GoldenTolerance::new(5, 0);
     offscreen
         .assert_probes("popover-backdrop-offscreen", &seam, blur_tolerance)
         .unwrap();

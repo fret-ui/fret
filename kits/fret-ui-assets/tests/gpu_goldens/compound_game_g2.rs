@@ -20,8 +20,8 @@ fn settle(ui: &mut FretTester) {
     ui.pump_until_settled().unwrap();
     for _ in 0..3 {
         let idle = ui.pump(Duration::from_millis(16)).unwrap();
-        assert_eq!(idle.wake, WakeDemand::Parked);
-        assert!(!idle.repainted);
+        assert_eq!(idle.wake(), WakeDemand::Parked);
+        assert!(!idle.repainted());
     }
 }
 

@@ -173,10 +173,7 @@ export component Scene() {
         assert!(style.border_color.a > 0.7);
         assert_eq!(style.decoration.as_ref().map_or(0.0, |d| d.ring_width), 0.0);
     }
-    let tolerance = GoldenTolerance {
-        max_channel_delta: 4,
-        max_differing_pixels: 1350,
-    };
+    let tolerance = GoldenTolerance::new(4, 1350);
     assert_gpu_and_cpu_parity("dynamic_app_unfocused_validation", &mut ui, tolerance);
     for node in nodes {
         key_down(&mut ui, KeyCode::Tab);
@@ -475,11 +472,11 @@ export component Scene() {
     )
     .expect("focused Select trigger must produce focus oracle finding");
     assert_eq!(
-        focus_finding.verdict,
+        focus_finding.verdict(),
         OracleVerdict::Pass,
         "focused Select trigger must have visible focus ring: {focus_finding:?}",
     );
-    assert_eq!(focus_finding.status, OracleStatus::Enforced);
+    assert_eq!(focus_finding.status(), OracleStatus::Enforced);
 
     // Open Select via Space near bottom edge so the popup flips upward inside viewport.
     let trigger = ui.tree.focused().expect("Select trigger must be focused");
@@ -511,10 +508,7 @@ export component Scene() {
     let image = assert_gpu_and_cpu_parity(
         "dynamic_select_flip_and_focus",
         &mut ui,
-        GoldenTolerance {
-            max_channel_delta: 4,
-            max_differing_pixels: 900,
-        },
+        GoldenTolerance::new(4, 900),
     );
     assert_eq!(image.size(), [320, 220]);
 }

@@ -190,11 +190,22 @@ impl From<ReadbackError> for GoldenError {
 
 /// Per-channel and total pixel thresholds for image comparisons.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct GoldenTolerance {
     /// A pixel differs if any of its four channels exceeds this byte delta.
     pub max_channel_delta: u8,
     /// Maximum pixels allowed to exceed the channel threshold.
     pub max_differing_pixels: usize,
+}
+
+impl GoldenTolerance {
+    /// Sets the channel delta and the number of pixels allowed to exceed it.
+    pub const fn new(max_channel_delta: u8, max_differing_pixels: usize) -> Self {
+        Self {
+            max_channel_delta,
+            max_differing_pixels,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -379,13 +390,31 @@ fn capture_viewport(tester: &FretTester) -> Result<([f32; 2], [u32; 2]), GoldenE
 /// Software-rendered frame and the work required to produce it.
 #[derive(Debug)]
 pub struct CpuCapture {
-    /// Captured straight-alpha sRGB pixels.
-    pub image: RgbaImage,
-    /// CPU renderer counters for this frame.
-    pub stats: CpuFrameStats,
+    image: RgbaImage,
+    stats: CpuFrameStats,
 }
 
 impl CpuCapture {
+    /// Pairs rendered pixels with the counters from the same frame.
+    pub fn new(image: RgbaImage, stats: CpuFrameStats) -> Self {
+        Self { image, stats }
+    }
+
+    /// Captured straight-alpha sRGB pixels.
+    pub fn image(&self) -> &RgbaImage {
+        &self.image
+    }
+
+    /// Takes the captured pixels without copying the buffer.
+    pub fn into_image(self) -> RgbaImage {
+        self.image
+    }
+
+    /// CPU renderer counters for this frame.
+    pub fn stats(&self) -> CpuFrameStats {
+        self.stats
+    }
+
     /// Matches a fixture with zero tolerance on every channel of every pixel.
     pub fn assert_golden(&self, path: &Path) -> Result<(), GoldenError> {
         match_fixture(path, &self.image, GoldenTolerance::default(), "fret-cpu")
@@ -437,7 +466,7 @@ impl CpuGoldenRenderer {
             bytes: vec![0; image_len([width, height])?],
         };
         let stats = self.redraw(tester, &mut image, DamageRegion::FULL)?;
-        Ok(CpuCapture { image, stats })
+        Ok(CpuCapture::new(image, stats))
     }
 
     /// Captures the rendered backdrop without text glyph runs so pixel-based WCAG
@@ -473,7 +502,7 @@ impl CpuGoldenRenderer {
             DamageRegion::FULL,
             &tester.text,
         )?;
-        Ok(CpuCapture { image, stats })
+        Ok(CpuCapture::new(image, stats))
     }
 
     /// Replays damage into an image previously captured for the same viewport and scale.

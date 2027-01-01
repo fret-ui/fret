@@ -39,7 +39,7 @@ impl OpenRequest {
         seat: SeatId,
         next: bool,
     ) -> Self {
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         let commits: Vec<_> = actions
             .iter()
             .filter(|action| {
@@ -268,7 +268,7 @@ fn dialog_receipts_survive_focus_data_and_preferences_then_reopen_during_exit() 
         device: ActiveInputDevice::Gamepad,
         seat: PEER,
     });
-    let peer_actions = ui.take_output().actions;
+    let peer_actions = ui.take_output().into_actions();
     assert!(
         peer_actions.is_empty(),
         "peer Escape produced {peer_actions:?}"
@@ -487,7 +487,7 @@ export component Scene() {
     drag(&mut ui);
     ui.dispatch(InputEvent::PointerCancel { id: pointer });
     ui.pump_until_settled().unwrap();
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert!(ui.tree.pointer_capture(pointer).is_none());
     assert_eq!(center(&ui, panel), rest);
 

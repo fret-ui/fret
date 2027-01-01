@@ -991,7 +991,7 @@ export component Scene() {
     let report = InteractiveStorySweep::new(StorySweepConfig::default()).sweep_with_hook(
         &mut ui,
         |ui, output| {
-            if !armed && !output.actions.is_empty() {
+            if !armed && !output.actions().is_empty() {
                 armed = true;
                 ui.pump(Duration::ZERO).unwrap();
                 assert!(ui.store.set(open_delayed, true.into()));

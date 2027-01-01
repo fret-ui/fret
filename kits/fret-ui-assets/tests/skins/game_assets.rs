@@ -503,7 +503,7 @@ fn pause_projects_actions_and_honors_reduced_transparency() {
     pump(&mut ui);
     let output = ui.take_output();
     assert!(
-        output.actions.iter().any(|event| {
+        output.actions().iter().any(|event| {
             matches!(event, fret_core::UiAction::Trigger { action, .. }
                 if ui.store.action_interner().resolve(*action) == Some("game.resume"))
         }),
@@ -633,7 +633,8 @@ fn curtain_fades_in_both_directions_and_snaps_with_reduced_motion() {
     let opacity = |ui: &FretTester, curtain| ui.tree.style(curtain).unwrap().opacity;
     let live_curtain = |ui: &FretTester| ui.tree.find_by_key(ui.root(), "game-curtain");
     let mut renderer = CpuGoldenRenderer::default();
-    let mut sample = |ui: &FretTester| renderer.capture(ui).unwrap().image.pixel(2, 2).unwrap()[0];
+    let mut sample =
+        |ui: &FretTester| renderer.capture(ui).unwrap().image().pixel(2, 2).unwrap()[0];
     assert_eq!(live_curtain(&ui), None);
     let clear = sample(&ui);
     assert_eq!(clear, 255);

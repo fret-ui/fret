@@ -55,7 +55,7 @@ fn menu_node(ui: &FretTester, label: &str, role: SemanticsRole) -> NodeId {
 fn check_request(ui: &mut FretTester, item: NodeId, key: &UiValue, via: ChangeSource) -> UiAction {
     let [request]: [_; 1] = ui
         .take_output()
-        .actions
+        .into_actions()
         .try_into()
         .unwrap_or_else(|actions| panic!("expected one check request, got {actions:?}"));
     let UiAction::Trigger {
@@ -126,7 +126,7 @@ fn drag_check(ui: &mut FretTester, trigger: NodeId, item: NodeId) {
     let target = center(ui, item);
     move_to(ui, start, target);
     tick(ui);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     up(ui, target);
     tick(ui);
     assert!(ui.tree.pointer_capture(PointerId::Mouse).is_none());
@@ -164,7 +164,7 @@ fn rtl_menu_bar_skips_disabled_entries_and_retries_host_checks_by_keyboard_and_p
         assert!(native.node(blocked).is_disabled());
         assert!(!native.node(blocked).supports_action(Action::Click));
         assert_eq!(native.update.focus, native.id(grid));
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
         checked(&ui, false, false);
 
         let compact = menu_node(&ui, "Compact", SemanticsRole::MenuItemRadio);
@@ -204,7 +204,7 @@ fn rtl_menu_bar_skips_disabled_entries_and_retries_host_checks_by_keyboard_and_p
             tick(&mut ui);
             checked(&ui, initial[0], initial[1]);
             assert_eq!(AccessFrame::read(&ui).node(view).is_expanded(), Some(true));
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
 
             activate(&mut ui);
             let retry = check_request(&mut ui, target, &key, via);
@@ -226,7 +226,7 @@ fn rtl_menu_bar_skips_disabled_entries_and_retries_host_checks_by_keyboard_and_p
             ));
             tick(&mut ui);
             checked(&ui, updated[0], updated[1]);
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
         }
         press(&mut ui, KeyCode::Escape);
         ui.pump_until_settled().unwrap();
@@ -235,7 +235,7 @@ fn rtl_menu_bar_skips_disabled_entries_and_retries_host_checks_by_keyboard_and_p
         assert_eq!(native.update.focus, native.id(view));
         assert_eq!(ui.tree.focused(), Some(view));
         assert_eq!(ui.tree.pointer_capture(PointerId::Mouse), None);
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
     }
 }
 
@@ -292,10 +292,10 @@ fn plugin_menu_matrix_studio_bar_reaches_fifth_level_in_rtl() {
     }));
     press(&mut ui, KeyCode::Enter);
     assert!(
-        matches!(ui.take_output().actions.as_slice(),[UiAction::Trigger{action,payload:Some(UiValue::U64(6)),..}] if ui.store.action_interner().resolve(*action)==Some("execute"))
+        matches!(ui.take_output().actions(),[UiAction::Trigger{action,payload:Some(UiValue::U64(6)),..}] if ui.store.action_interner().resolve(*action)==Some("execute"))
     );
     ui.pump_until_settled().unwrap();
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -373,12 +373,12 @@ action execute(RowKey)"#,
             Some(native.id(leaf))
         );
         press(&mut ui, KeyCode::Enter);
-        let output = ui.take_output().actions;
+        let output = ui.take_output().into_actions();
         assert!(
             matches!(output.as_slice(),[UiAction::Trigger{action,payload:Some(UiValue::U64(8)),..}] if ui.store.action_interner().resolve(*action)==Some("execute")),
             "{output:?}"
         );
         ui.pump_until_settled().unwrap();
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
     }
 }

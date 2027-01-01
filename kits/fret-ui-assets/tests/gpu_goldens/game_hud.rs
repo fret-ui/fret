@@ -405,11 +405,8 @@ fn assert_text_contrast(
 fn assert_reference(ui: &FretTester, capture: &Capture, name: &str) -> Option<String> {
     let fixture_path = path(&format!("../fret-test/tests/goldens/{name}"));
     let cpu = CpuGoldenRenderer::default().capture(ui).unwrap();
-    let tolerance = GoldenTolerance {
-        max_channel_delta: 3,
-        max_differing_pixels: 64,
-    };
-    capture.assert_pixels(name, &cpu.image, tolerance).unwrap();
+    let tolerance = GoldenTolerance::new(3, 64);
+    capture.assert_pixels(name, cpu.image(), tolerance).unwrap();
     if std::env::var_os("FRET_UPDATE_GOLDENS").as_deref() == Some(std::ffi::OsStr::new("1")) {
         capture.image.save_png(&fixture_path).unwrap();
         return None;
@@ -557,10 +554,7 @@ fn game_hud_default_primitives_gpu_goldens() {
         capture
             .assert_golden(
                 &path(&format!("../fret-test/tests/goldens/{name}")),
-                GoldenTolerance {
-                    max_channel_delta: 3,
-                    max_differing_pixels: 64,
-                },
+                GoldenTolerance::new(3, 64),
             )
             .unwrap();
     }

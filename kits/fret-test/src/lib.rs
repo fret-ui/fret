@@ -247,27 +247,113 @@ impl ClickOptions {
 /// Timing and work observed after a frame pump.
 #[derive(Debug, Clone, Copy)]
 pub struct Frame {
+    elapsed: Duration,
+    stats: CoreFrameStats,
+    repainted: bool,
+    motion_busy: bool,
+    wake: fret_core::WakeDemand,
+}
+
+impl Frame {
+    /// Records the outcome of one virtual frame pump.
+    pub fn new(
+        elapsed: Duration,
+        stats: CoreFrameStats,
+        repainted: bool,
+        motion_busy: bool,
+        wake: fret_core::WakeDemand,
+    ) -> Self {
+        Self {
+            elapsed,
+            stats,
+            repainted,
+            motion_busy,
+            wake,
+        }
+    }
+
     /// Elapsed time on the injected test clock.
-    pub elapsed: Duration,
+    pub fn elapsed(&self) -> Duration {
+        self.elapsed
+    }
+
     /// Core work counters for this frame.
-    pub stats: CoreFrameStats,
+    pub fn stats(&self) -> &CoreFrameStats {
+        &self.stats
+    }
+
     /// Whether this pump extracted a new draw list.
-    pub repainted: bool,
+    pub fn repainted(&self) -> bool {
+        self.repainted
+    }
+
     /// Whether motion is still active after the pump.
-    pub motion_busy: bool,
+    pub fn motion_busy(&self) -> bool {
+        self.motion_busy
+    }
+
     /// Scheduling demand published by the surface.
-    pub wake: fret_core::WakeDemand,
+    pub fn wake(&self) -> fret_core::WakeDemand {
+        self.wake
+    }
 }
 
 /// Host-facing messages collected between drains.
 #[derive(Debug, Default)]
 pub struct Output {
+    actions: Vec<UiAction>,
+    cues: Vec<UiCue>,
+    confirmations: Vec<ConfirmationRequest>,
+}
+
+impl Output {
+    /// Groups the messages collected during one drain interval.
+    pub fn new(
+        actions: Vec<UiAction>,
+        cues: Vec<UiCue>,
+        confirmations: Vec<ConfirmationRequest>,
+    ) -> Self {
+        Self {
+            actions,
+            cues,
+            confirmations,
+        }
+    }
+
     /// Dispatched application actions.
-    pub actions: Vec<UiAction>,
+    pub fn actions(&self) -> &[UiAction] {
+        &self.actions
+    }
+
+    /// Takes ownership of the actions.
+    pub fn into_actions(self) -> Vec<UiAction> {
+        self.actions
+    }
+
     /// Feedback cues requested by the UI.
-    pub cues: Vec<UiCue>,
+    pub fn cues(&self) -> &[UiCue] {
+        &self.cues
+    }
+
+    /// Takes ownership of the cues.
+    pub fn into_cues(self) -> Vec<UiCue> {
+        self.cues
+    }
+
     /// Requests awaiting confirmation from the host.
-    pub confirmations: Vec<ConfirmationRequest>,
+    pub fn confirmations(&self) -> &[ConfirmationRequest] {
+        &self.confirmations
+    }
+
+    /// Takes ownership of the confirmations.
+    pub fn into_confirmations(self) -> Vec<ConfirmationRequest> {
+        self.confirmations
+    }
+
+    /// Takes all three message queues without copying their contents.
+    pub fn into_parts(self) -> (Vec<UiAction>, Vec<UiCue>, Vec<ConfirmationRequest>) {
+        (self.actions, self.cues, self.confirmations)
+    }
 }
 
 #[derive(Debug)]
@@ -1130,13 +1216,13 @@ impl FretTester {
             sample.overflowed = overflowed;
         }
         let stats = *self.observed.lock().expect("test observer");
-        Ok(Frame {
-            elapsed: self.elapsed,
+        Ok(Frame::new(
+            self.elapsed,
             stats,
-            repainted: result.repainted,
-            motion_busy: result.motion_busy,
-            wake: result.wake,
-        })
+            result.repainted,
+            result.motion_busy,
+            result.wake,
+        ))
     }
 
     fn invalidate_capture(&mut self) {
@@ -1308,6 +1394,7 @@ fn bundled_text_cache() -> TextLayoutCache {
 
 /// Checks a measured phase, including CPU-only work and independently captured GPU counters.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct Budget {
     /// Maximum nodes created during the frame.
     pub spawned: Option<usize>,
@@ -1322,6 +1409,36 @@ pub struct Budget {
 }
 
 impl Budget {
+    /// Sets the maximum nodes created during the frame.
+    pub fn with_spawned(mut self, spawned: usize) -> Self {
+        self.spawned = Some(spawned);
+        self
+    }
+
+    /// Sets the maximum layout passes during the frame.
+    pub fn with_layout_passes(mut self, layout_passes: usize) -> Self {
+        self.layout_passes = Some(layout_passes);
+        self
+    }
+
+    /// Sets the maximum measured heap allocation count.
+    pub fn with_allocations(mut self, allocations: u64) -> Self {
+        self.allocations = Some(allocations);
+        self
+    }
+
+    /// Sets the maximum submitted GPU draw calls.
+    pub fn with_draw_calls(mut self, draw_calls: u32) -> Self {
+        self.draw_calls = Some(draw_calls);
+        self
+    }
+
+    /// Sets the maximum bytes uploaded to the GPU.
+    pub fn with_uploaded_bytes(mut self, uploaded_bytes: u64) -> Self {
+        self.uploaded_bytes = Some(uploaded_bytes);
+        self
+    }
+
     /// Checks enabled ceilings and reports the first exceeded metric.
     pub fn check(
         self,

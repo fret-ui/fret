@@ -77,7 +77,7 @@ export component Fixture() {
     };
     assert_error(&ui, false);
     ui.click(&submit, true).unwrap();
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert_eq!(ui.tree.focused(), Some(trigger));
     assert_error(&ui, true);
 
@@ -94,7 +94,7 @@ export component Fixture() {
     assert!(ui.store.set(error, text("Region is unavailable")));
     ui.pump(Duration::ZERO).unwrap();
     ui.click(&submit, true).unwrap();
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert_error(&ui, true);
     assert_eq!(ui.tree.focused(), Some(trigger));
     assert!(ui.store.set(error, text("")));
@@ -107,7 +107,7 @@ export component Fixture() {
         .begin_field_validation(&mut ui.tree, control)
         .unwrap();
     ui.click(&submit, true).unwrap();
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert!(ui.base.resolve_field_validation(
         &mut ui.tree,
         validation,
@@ -130,7 +130,7 @@ export component Fixture() {
     assert_error(&ui, false);
     ui.click(&submit, true).unwrap();
     let output = ui.take_output();
-    let [submission] = output.actions.as_slice() else {
+    let [submission] = output.actions() else {
         panic!("{output:?}");
     };
     assert!(
@@ -214,9 +214,9 @@ fn check_pointer_cue(tester: &mut FretTester, label: &str, action: &str, uri: &s
     let [node] = finder.find(&tester.snapshot()).try_into().unwrap();
     tester.click(&finder, true).unwrap();
     let output = tester.take_output();
-    assert_trigger(tester, &output.actions, node, action);
-    let [cue] = output.cues.as_slice() else {
-        panic!("unexpected cues: {:?}", output.cues)
+    assert_trigger(tester, output.actions(), node, action);
+    let [cue] = output.cues() else {
+        panic!("unexpected cues: {:?}", output.cues())
     };
     assert_eq!((cue.source, cue.trigger), (node, CueTrigger::Click));
     assert_eq!(cue.cue, CueId(uri.into()));
@@ -397,11 +397,11 @@ fn app_form_publishes_edits_and_accessible_names_without_host_glue() {
     tester.dispatch(InputEvent::TextCommit("X".into()));
     let output = tester.take_output();
     assert!(
-        output.actions.is_empty(),
+        output.actions().is_empty(),
         "mounted local state settles without host actions: {:?}",
-        output.actions
+        output.actions()
     );
-    assert!(output.cues.is_empty());
+    assert!(output.cues().is_empty());
     assert!(
         tester
             .store
@@ -686,7 +686,7 @@ export component Fixture() {
     key(&mut ui, KeyCode::Tab);
     assert_eq!(ui.tree.focused(), Some(browse));
     key(&mut ui, KeyCode::Enter);
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert_trigger(&ui, &actions, browse, "browse");
 
     let hover = |ui: &mut FretTester| {
@@ -832,7 +832,7 @@ export component Fixture() {
         ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, point));
         ui.pump(Duration::ZERO).unwrap();
         let output = ui.take_output();
-        assert_trigger(&ui, &output.actions, press_trigger, "press_fired");
+        assert_trigger(&ui, output.actions(), press_trigger, "press_fired");
     }
 
     // Holdable left edge (x + 4) and right edge (x + w - 4) on HoldButton.
@@ -848,7 +848,7 @@ export component Fixture() {
         ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, point));
         ui.pump(Duration::ZERO).unwrap();
         let output = ui.take_output();
-        assert_trigger(&ui, &output.actions, hold_trigger, "hold_fired");
+        assert_trigger(&ui, output.actions(), hold_trigger, "hold_fired");
     }
 
     // Hover, loading, and disabled states must keep 0.0dp width shift.

@@ -104,7 +104,7 @@ export component Tape() {
             .is_some()
     );
     let (frame, _) = recorder.pump(Duration::from_millis(11)).unwrap();
-    assert_eq!(frame.elapsed, Duration::from_millis(11));
+    assert_eq!(frame.elapsed(), Duration::from_millis(11));
     assert!(
         recorder
             .set_extern("project.title", UiValue::Str("public-update".into()))
@@ -125,10 +125,10 @@ export component Tape() {
         assert!(!diagnostic.contains(secret));
     }
     assert!(tape.entries().iter().any(
-        |entry| matches!(&entry.delta, TapeDelta::Extern { path, .. } if path == "project.title")
-            && entry.at == Duration::from_millis(11)
+        |entry| matches!(entry.delta(), TapeDelta::Extern { path, .. } if path == "project.title")
+            && entry.at() == Duration::from_millis(11)
     ));
     let replay = tape.replay().unwrap();
-    assert_eq!(replay.frames, 3);
-    assert_eq!(replay.final_image, Some(expected));
+    assert_eq!(replay.frames(), 3);
+    assert_eq!(replay.into_final_image(), Some(expected));
 }

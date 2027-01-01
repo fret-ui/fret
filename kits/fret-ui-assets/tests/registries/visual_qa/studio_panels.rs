@@ -23,7 +23,10 @@ fn capture_panel(ui: &FretTester, name: &str) {
     if let Some(dir) = std::env::var_os("FRET_P38_W2_PNG_DIR") {
         let dir = PathBuf::from(dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let image = CpuGoldenRenderer::default().capture(ui).unwrap().image;
+        let image = CpuGoldenRenderer::default()
+            .capture(ui)
+            .unwrap()
+            .into_image();
         save_capture(&image, &dir.join(name));
     }
 }
@@ -341,7 +344,12 @@ export component Scene() {
                 && case.viewport[0] == 180
                 && case.text_scale == 2.0
             {
-                captures.push(CpuGoldenRenderer::default().capture(&ui).unwrap().image);
+                captures.push(
+                    CpuGoldenRenderer::default()
+                        .capture(&ui)
+                        .unwrap()
+                        .into_image(),
+                );
             }
         },
     );
@@ -520,12 +528,12 @@ export component Scene() {
 }
 
 fn workspace_image(ui: &FretTester) -> RgbaImage {
-    cpu_only! { let capture = CpuGoldenRenderer::default().capture(ui).unwrap(); }
+    cpu_only! { let image = CpuGoldenRenderer::default().capture(ui).unwrap().into_image(); }
     gpu_only! {
         let size = ui.viewport().size.map(|size| size as u32);
-        let capture = crate::capture_gpu(ui, size).unwrap();
+        let image = crate::capture_gpu(ui, size).unwrap().image;
     }
-    capture.image
+    image
 }
 
 fn workspace_capture(ui: &FretTester, name: &str) {
@@ -885,7 +893,7 @@ export component Scene() {
             ("target", fret_core::UiValue::U64(102)),
             ("zone", fret_core::UiValue::from("after")),
         ]);
-        assert!(ui.take_output().actions.iter().any(|action| {
+        assert!(ui.take_output().actions().iter().any(|action| {
             matches!(action, fret_core::UiAction::Trigger {payload: Some(payload), ..} if payload == &expected)
         }));
     }

@@ -342,12 +342,12 @@ export component Scene() {{
             locked
         );
         let mut renderer = CpuGoldenRenderer::default();
-        let resting = renderer.capture(&ui).unwrap().image;
+        let resting = renderer.capture(&ui).unwrap().into_image();
         crate::craft_harness::key_down(&mut ui, KeyCode::Tab);
         ui.pump_until_settled().unwrap();
         assert_eq!(ui.tree.focused(), Some(canvas));
         assert_eq!(ui.tree.hit_test(ui.root(), [0.5, 0.5]), Some(canvas));
-        let focused = renderer.capture(&ui).unwrap().image;
+        let focused = renderer.capture(&ui).unwrap().into_image();
         for (x, y) in [(0, 80), (279, 80), (140, 0), (140, 159)] {
             assert_ne!(
                 resting.pixel(x, y),

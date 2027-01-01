@@ -355,7 +355,7 @@ export component Story() {
 fn trigger(ui: &mut FretTester, finder: Finder<'_>) -> (fret_core::ActionId, Option<UiValue>) {
     ui.click(&finder, true).unwrap();
     ui.take_output()
-        .actions
+        .into_actions()
         .into_iter()
         .find_map(|action| match action {
             UiAction::Trigger {
@@ -508,7 +508,7 @@ fn replay_toggle(ui: &mut FretTester, finder: Finder<'_>, path: &str, role: Sema
         ui.click(&finder, true).unwrap();
         let output = ui.take_output();
         if ui.store.get(state) == Some(&UiValue::Bool(checked)) {
-            let action = output.actions.iter().find(|action| matches!(action, UiAction::SetPath { path, phase: fret_core::EditPhase::Commit, .. } if *path == state)).expect("a committed toggle write");
+            let action = output.actions().iter().find(|action| matches!(action, UiAction::SetPath { path, phase: fret_core::EditPhase::Commit, .. } if *path == state)).expect("a committed toggle write");
             let value = UiValue::Bool(!checked);
             assert!(ui.store.set(state, value.clone()));
             let revision = ui.store.revision(state).unwrap();

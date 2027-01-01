@@ -140,7 +140,7 @@ fn number_field_stepper_uses_the_uncommitted_display_value() {
             .contains(PseudoState::DISABLED)
     );
     ui.click(&Finder::Id(increase), true).unwrap();
-    assert!(ui.take_output().actions.iter().any(|action| matches!(
+    assert!(ui.take_output().actions().iter().any(|action| matches!(
         action,
         UiAction::SetPath { path, mode: EditMode::Absolute(value), phase: fret_core::EditPhase::Commit, .. }
             if *path == amount && value.as_f64() == Some(4.0)
@@ -205,7 +205,7 @@ Popover(open <=> opened, auto_focus: false) {
     assert_eq!(layer.kind, LayerKind::Popover);
     assert_eq!(layer.scrim_color, fret_render::Color::TRANSPARENT);
     ui.click(&Finder::Key("outside"), true).unwrap();
-    assert!(ui.take_output().actions.iter().any(|action| matches!(action,
+    assert!(ui.take_output().actions().iter().any(|action| matches!(action,
         UiAction::Trigger { action, .. } if ui.store.action_interner().resolve(*action) == Some("outside_pressed")
     )));
     let popover_trigger = Finder::Label("Show details").and(Finder::Role(SemanticsRole::Button));
@@ -483,7 +483,7 @@ extern slider_level: Number = "host.level"
             true,
         )
         .unwrap();
-    assert!(tester.take_output().actions.iter().any(|action| {
+    assert!(tester.take_output().actions().iter().any(|action| {
         matches!(action, UiAction::SetPath { path, mode: EditMode::Absolute(UiValue::F64(new)), .. }
             if *path == value && *new == 75.0)
     }));
@@ -608,7 +608,7 @@ frame(key: "primary_ink", w: 0dp, h: 0dp, bg: $AppTokens.text.primary, hit: .non
                 let image = fret_test::golden::CpuGoldenRenderer::default()
                     .capture(ui)
                     .unwrap()
-                    .image;
+                    .into_image();
                 let mut region = Vec::new();
                 for y in bounds.y as u32..(bounds.y + bounds.height) as u32 {
                     for x in bounds.x as u32..(bounds.x + bounds.width) as u32 {
@@ -651,7 +651,7 @@ frame(key: "primary_ink", w: 0dp, h: 0dp, bg: $AppTokens.text.primary, hit: .non
             tester.dispatch(PointerPhase::Down(button).at(PointerId::Mouse, point));
             let pressed_frame = tester.pump(Duration::ZERO).unwrap();
             let pressed_bounds = tester.tree.visual_bounds(control).unwrap();
-            assert_eq!(pressed_frame.elapsed, hovered_frame.elapsed);
+            assert_eq!(pressed_frame.elapsed(), hovered_frame.elapsed());
             let pressed_pixels = pixels(&tester);
             assert!(
                 pressed_pixels != hover_pixels && pressed_pixels != rest_pixels,
@@ -805,7 +805,7 @@ fn segmented_tabs_and_segments_retarget_the_pill_during_scroll_in_both_direction
             }
 
             assert!(ui.store.set(selected, 2u64.into()));
-            assert!(ui.pump(Duration::ZERO).unwrap().motion_busy);
+            assert!(ui.pump(Duration::ZERO).unwrap().motion_busy());
             let incoming = PILL_KEYS.map(|key| selection_pill(&ui, key));
             let targets = incoming.map(|node| ui.tree.bounds(node).unwrap());
             assert_ne!(targets[0].width, before[0].width);
@@ -854,7 +854,7 @@ fn segmented_tabs_and_segments_retarget_the_pill_during_scroll_in_both_direction
             for (next, elapsed) in [(1u64, 16), (3, 16), (2, 280)] {
                 let live = PILL_KEYS.map(|key| paint(&ui, selection_pill(&ui, key)));
                 assert!(ui.store.set(selected, next.into()));
-                assert!(ui.pump(Duration::ZERO).unwrap().motion_busy);
+                assert!(ui.pump(Duration::ZERO).unwrap().motion_busy());
                 for (key, prior) in PILL_KEYS.into_iter().zip(live) {
                     let pill = selection_pill(&ui, key);
                     let current = paint(&ui, pill);
@@ -890,7 +890,7 @@ fn segmented_tabs_and_segments_retarget_the_pill_during_scroll_in_both_direction
             assert_eq!(ui.tree.shared_element_key(marker), None);
             assert_eq!(ui.tree.flip_state(marker), None);
             ui.tree.admit_anim_frame_requests(ui.root());
-            assert_eq!(ui.pump(Duration::ZERO).unwrap().wake, WakeDemand::Parked);
+            assert_eq!(ui.pump(Duration::ZERO).unwrap().wake(), WakeDemand::Parked);
         }
     }
 }
@@ -919,7 +919,7 @@ fn segmented_tabs_and_segments_snap_for_high_contrast_or_reduced_motion() {
         let palette_theme = theme.replace('_', "-");
         let palette = registry_palette("app", &palette_theme);
         assert!(ui.store.set(selected, 2u64.into()));
-        assert!(!ui.pump(Duration::ZERO).unwrap().motion_busy);
+        assert!(!ui.pump(Duration::ZERO).unwrap().motion_busy());
         for key in PILL_KEYS {
             let pill = selection_pill(&ui, key);
             let owner = ui.tree.parent(pill).unwrap();
@@ -955,7 +955,7 @@ fn segmented_tabs_and_segments_snap_for_high_contrast_or_reduced_motion() {
             );
         }
         ui.tree.admit_anim_frame_requests(ui.root());
-        assert_eq!(ui.pump(Duration::ZERO).unwrap().wake, WakeDemand::Parked);
+        assert_eq!(ui.pump(Duration::ZERO).unwrap().wake(), WakeDemand::Parked);
         capture_fixture(&mut ui, &format!("p66-{theme}-snap.png"));
     }
 }
@@ -1016,7 +1016,7 @@ extern readonly matches: List<CommandOptionData> = "host.matches"
     let update_matches = |ui: &mut FretTester, expected: &str| {
         let output = ui.take_output();
         let [action] = output
-            .actions
+            .actions()
             .iter()
             .filter(|action| {
                 matches!(action,
@@ -1025,7 +1025,7 @@ extern readonly matches: List<CommandOptionData> = "host.matches"
             })
             .collect::<Vec<_>>()
             .try_into()
-            .unwrap_or_else(|_| panic!("query actions: {:?}", output.actions));
+            .unwrap_or_else(|_| panic!("query actions: {:?}", output.actions()));
         assert!(
             matches!(action, UiAction::SetPath { mode: EditMode::Absolute(value), .. }
             if value.as_str() == Some(expected))
@@ -1339,7 +1339,7 @@ ConfirmDialog(open <=> confirm_open, title: "Archive project")
         .within(Finder::Id(panel));
     let confirm_btn = only(&ui, &confirm);
     ui.click(&confirm, true).unwrap();
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert!(
         actions.iter().any(
             |action| matches!(action, UiAction::Trigger { source, .. } if *source == confirm_btn)
@@ -1745,7 +1745,7 @@ fn p32_pin_input_invalid_required_and_numeric_ime() {
     );
     ui.click(&Finder::Id(submit), true).unwrap();
     ui.pump(Duration::ZERO).unwrap();
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     let danger = registry_palette("app", "light")("$status.danger");
     assert!(
         ui.tree
@@ -1976,7 +1976,7 @@ fn p32_value_controls_emit_change_on_readonly_bindings() {
     );
     ui.pump(Duration::ZERO).unwrap();
     let take_trigger = |ui: &mut FretTester, expected_name: &str| {
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         actions
             .into_iter()
             .find_map(|a| match a {
@@ -2114,7 +2114,7 @@ export component Scene() {
     assert!(ui.tree.set_focus_in(ui.root(), email));
     key(&mut ui, KeyCode::Enter);
     ui.pump(Duration::ZERO).unwrap();
-    assert!(ui.take_output().actions.iter().any(|a| matches!(a, UiAction::Trigger { action, .. } if ui.store.action_interner().resolve(*action) == Some("input.sub"))));
+    assert!(ui.take_output().actions().iter().any(|a| matches!(a, UiAction::Trigger { action, .. } if ui.store.action_interner().resolve(*action) == Some("input.sub"))));
 
     // Unsubscribed Input inside Form still submits Form on Enter.
     let plain = only(
@@ -2124,7 +2124,7 @@ export component Scene() {
     assert!(ui.tree.set_focus_in(ui.root(), plain));
     key(&mut ui, KeyCode::Enter);
     ui.pump(Duration::ZERO).unwrap();
-    assert!(ui.take_output().actions.iter().any(|a| matches!(a, UiAction::Trigger { action, .. } if ui.store.action_interner().resolve(*action) == Some("form.sub"))));
+    assert!(ui.take_output().actions().iter().any(|a| matches!(a, UiAction::Trigger { action, .. } if ui.store.action_interner().resolve(*action) == Some("form.sub"))));
 
     // PasswordInput read_only + .readonly on frame + max_length.
     let pw_input = keyed(&ui, "password_input");
@@ -2307,7 +2307,7 @@ frame(key: "sink", w: 40dp, h: 28dp, focus_mode: .all)
     // Moving focus away cancels the active rename session.
     assert!(ui.tree.set_focus_in(ui.root(), sink));
     ui.pump_until_settled().unwrap();
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert!(
         actions.iter().any(|action| matches!(
             action,
@@ -2323,7 +2323,7 @@ frame(key: "sink", w: 40dp, h: 28dp, focus_mode: .all)
     assert!(ui.tree.set_focus_in(ui.root(), editor));
     let _ = ui.take_output();
     key(&mut ui, KeyCode::Enter);
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert!(
         actions.iter().any(|action| matches!(
             action,
@@ -2333,7 +2333,7 @@ frame(key: "sink", w: 40dp, h: 28dp, focus_mode: .all)
     );
     assert!(ui.store.set(editing, false.into()));
     ui.pump_until_settled().unwrap();
-    let after_unmount = ui.take_output().actions;
+    let after_unmount = ui.take_output().into_actions();
     assert!(
         !after_unmount.iter().any(|action| matches!(
             action,
@@ -2354,7 +2354,7 @@ frame(key: "sink", w: 40dp, h: 28dp, focus_mode: .all)
     let _ = ui.take_output();
     assert!(ui.tree.set_focus_in(ui.root(), sink));
     ui.pump_until_settled().unwrap();
-    let blur_actions = ui.take_output().actions;
+    let blur_actions = ui.take_output().into_actions();
     assert!(
         blur_actions.iter().any(|action| matches!(
             action,
@@ -2495,7 +2495,7 @@ export component Scene() {
     hover(&mut ui, bounds.x + 104.0);
     assert_eq!(required_text(&ui, "3.5 / 5"), readout);
     assert_eq!(required_bounds(&ui, readout), initial);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     capture_fixture(&mut ui, "rating-half.png");
     hover(&mut ui, 1.0);
     assert_eq!(required_text(&ui, "2 / 5"), readout);
@@ -2552,7 +2552,7 @@ export component Scene() {
         ui.click(&Finder::Id(retry), true).unwrap();
         ui.pump(Duration::ZERO).unwrap();
         assert!(
-            matches!(ui.take_output().actions.as_slice(), [UiAction::Trigger { action, .. }] if ui.store.action_interner().resolve(*action) == Some("retry_tags"))
+            matches!(ui.take_output().actions(), [UiAction::Trigger { action, .. }] if ui.store.action_interner().resolve(*action) == Some("retry_tags"))
         );
     }
 }

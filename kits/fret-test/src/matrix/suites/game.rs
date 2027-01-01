@@ -79,15 +79,15 @@ pub fn run_seat_focus_contract(session: &mut MatrixSession<'_>) -> Result<(), St
     let driver = MultiSeatDriver::for_session(session)?;
     let first = session.node("seat.first")?;
     let next = session.node("seat.next")?;
-    driver.navigate(session, driver.primary, NavDirection::Down)?;
+    driver.navigate(session, driver.primary(), NavDirection::Down)?;
     check_focus(session, driver, [Some(first), None])?;
-    driver.navigate(session, driver.secondary, NavDirection::Down)?;
+    driver.navigate(session, driver.secondary(), NavDirection::Down)?;
     check_focus(session, driver, [Some(first), Some(first)])?;
-    driver.navigate(session, driver.primary, NavDirection::Down)?;
+    driver.navigate(session, driver.primary(), NavDirection::Down)?;
     check_focus(session, driver, [Some(next), Some(first)])?;
     session.interrupt()?;
     check_focus(session, driver, [Some(next), Some(first)])?;
-    driver.navigate(session, driver.secondary, NavDirection::Down)?;
+    driver.navigate(session, driver.secondary(), NavDirection::Down)?;
     check_focus(session, driver, [Some(next), Some(next)])
 }
 
@@ -106,10 +106,7 @@ fn check_focus(
 /// pick-move-drop, verifying mid-transfer state, window-blur cancellation, and transfer payload.
 /// Maps `transfer.root`, `transfer.source`, and `transfer.dest`.
 pub fn run_slot_transfer_contract(session: &mut MatrixSession<'_>) -> Result<(), StepError> {
-    let driver = SlotTransferDriver {
-        source: "transfer.source",
-        dest: "transfer.dest",
-    };
+    let driver = SlotTransferDriver::new("transfer.source", "transfer.dest");
     let root = session.node("transfer.root")?;
     let source = session.node("transfer.source")?;
     let mut drag = driver.begin_transfer(session)?;
@@ -171,10 +168,8 @@ pub fn run_slot_transfer_contract(session: &mut MatrixSession<'_>) -> Result<(),
 /// the next device-appropriate chord/button/navigation input without leaking it.
 /// Maps `capture.root` and `capture.trigger`.
 pub fn run_input_capture_contract(session: &mut MatrixSession<'_>) -> Result<(), StepError> {
-    let driver = InputCaptureDriver {
-        trigger: "capture.trigger",
-    };
-    let trigger = session.node(driver.trigger)?;
+    let driver = InputCaptureDriver::new("capture.trigger");
+    let trigger = session.node(driver.trigger())?;
     driver.arm(session)?;
     require(
         session.tester().tree.state_attr(trigger, "data-capturing") == Some("true"),
@@ -231,9 +226,7 @@ pub fn run_input_capture_contract(session: &mut MatrixSession<'_>) -> Result<(),
 /// Exercises `typewriter` reduced-motion instant reveal, zero-reflow fast-complete, and dialogue advance.
 /// Maps `typewriter.root`, `typewriter.text`, and `typewriter.advance`.
 pub fn run_typewriter_contract(session: &mut MatrixSession<'_>) -> Result<(), StepError> {
-    let driver = TypewriterDriver {
-        advance: "typewriter.advance",
-    };
+    let driver = TypewriterDriver::new("typewriter.advance");
     let root = session.node("typewriter.root")?;
     let text_node = session.node("typewriter.text")?;
     let initial_bounds = session

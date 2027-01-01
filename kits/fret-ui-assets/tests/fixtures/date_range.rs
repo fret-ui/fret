@@ -238,7 +238,7 @@ cpu_only! {
             for popup in [false, true] {
                 let mut scene = DateRangeScene::new([800, 730], theme, Direction::Ltr, 1.0, popup);
                 let capture = renderer.capture(&scene.ui).unwrap();
-                assert_range_cap_pixels(&mut scene, &capture.image, theme, popup);
+                assert_range_cap_pixels(&mut scene, capture.image(), theme, popup);
             }
         }
     }

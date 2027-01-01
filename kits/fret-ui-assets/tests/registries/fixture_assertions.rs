@@ -17,8 +17,8 @@ pub(super) fn accept_write(
     (source_kind, reason): (ChangeSource, ChangeReason),
 ) {
     let output = ui.take_output();
-    let Some(action @ UiAction::SetPath { tx, .. }) = output.actions.last() else {
-        panic!("expected a terminal write, got {:?}", output.actions);
+    let Some(action @ UiAction::SetPath { tx, .. }) = output.actions().last() else {
+        panic!("expected a terminal write, got {:?}", output.actions());
     };
     let value = expected.into();
     let make_write = |phase, value| UiAction::SetPath {
@@ -39,7 +39,7 @@ pub(super) fn accept_write(
         ExpectedWrite::Base(baseline) => vec![make_write(EditPhase::Begin, baseline), commit],
         ExpectedWrite::AtomicBase | ExpectedWrite::Native => vec![commit],
     };
-    assert_eq!(output.actions, expected);
+    assert_eq!(output.actions(), expected);
     assert!(ui.store.set(path, value.clone()));
     let revision = ui.store.revision(path).unwrap();
     let acknowledged = ui.acknowledge_base_write(
