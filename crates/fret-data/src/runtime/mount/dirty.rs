@@ -869,27 +869,27 @@ macro_rules! registrations {
         impl Registrations {
             fn index(&mut self, readers: &Readers) {
                 $(for &target in &readers.$list {
-                    self.push(target, Source::$flag);
+                    self.edges.push(target, Source::$flag);
                 })*
                 $(for (&key, edges) in &readers.$map {
                     for &target in edges {
-                        self.push(target, Source::$source(key));
+                        self.edges.push(target, Source::$source(key));
                     }
                 })*
                 for (&path, edges) in &readers.paths {
-                    for &target in edges { self.push(target, Source::Path(path)); }
+                    for &target in edges { self.edges.push(target, Source::Path(path)); }
                 }
                 for (&id, edges) in &readers.direction {
-                    for &target in edges { self.push(target, Source::Direction(id)); }
+                    for &target in edges { self.edges.push(target, Source::Direction(id)); }
                 }
                 for (unit, edges) in readers.units.iter().enumerate() {
                     for &target in edges {
-                        self.push(target, Source::Unit(unit));
+                        self.edges.push(target, Source::Unit(unit));
                     }
                 }
                 for (&key, edges) in &readers.token_readers {
                     for &TokenReader { original, scope, target } in edges {
-                        self.push(target, Source::Token(key, original, scope));
+                        self.edges.push(target, Source::Token(key, original, scope));
                     }
                 }
             }
@@ -899,9 +899,10 @@ macro_rules! registrations {
             fn unlink_target(&mut self, mount: &MountedBundle, tree: &UiTree, store: &mut DataStore, target: Target) {
                 self.readers.keyed.targets.remove(&target);
                 self.readers.keyed.unseeded.remove(target);
-                let mut cursor = self.registrations.heads.remove(&target);
-                while let Some(index) = cursor {
-                    let source = self.registrations.release(index, &mut cursor);
+                let mut cursor = self.registrations.edges.heads.remove(&target);
+                while let Some(source) = self.registrations.edges.pop(&mut cursor) {
+                    #[cfg(test)]
+                    { self.registrations.released += 1; }
                     match source {
                         Source::Path(path) => {
                             if let Some(i) = self.subscription.as_ref().and_then(|s| s.index(path)) {
@@ -962,17 +963,31 @@ fn remove_edge<K: Copy + Eq + std::hash::Hash, T: Copy + Eq + std::hash::Hash>(
 // keeping the arena bounded by peak simultaneous fan-out across row churn.
 #[derive(Default)]
 struct Registrations {
-    heads: FxHashMap<Target, u32>,
-    slots: Vec<(Source, Option<u32>)>,
-    vacant: Option<u32>,
-    values: FxHashMap<usize, SmallVec<[usize; 2]>>,
-    controls: FxHashMap<NodeId, SmallVec<[(PathId, smol_str::SmolStr); 1]>>,
+    edges: OwnedSlots<Target, Source>,
+    values: OwnedSlots<usize, usize>,
+    controls: OwnedSlots<NodeId, (PathId, smol_str::SmolStr)>,
     #[cfg(test)]
     released: usize,
 }
 
-impl Registrations {
-    fn push(&mut self, target: Target, source: Source) {
+struct OwnedSlots<K, V> {
+    heads: FxHashMap<K, u32>,
+    slots: Vec<(Option<V>, Option<u32>)>,
+    vacant: Option<u32>,
+}
+
+impl<K, V> Default for OwnedSlots<K, V> {
+    fn default() -> Self {
+        Self {
+            heads: FxHashMap::default(),
+            slots: Vec::new(),
+            vacant: None,
+        }
+    }
+}
+
+impl<K: Eq + std::hash::Hash, V> OwnedSlots<K, V> {
+    fn push(&mut self, key: K, value: V) {
         let index = if let Some(i) = self.vacant {
             self.vacant = self.slots[i as usize].1;
             i
@@ -981,36 +996,31 @@ impl Registrations {
                 u32::try_from(self.slots.len()).is_ok(),
                 "registration slot overflow"
             );
-            let i = self.slots.len() as u32;
-            self.slots.push((source, None));
-            i
+            self.slots.push((None, None));
+            (self.slots.len() - 1) as u32
         };
-        self.slots[index as usize] = (source, self.heads.insert(target, index));
+        self.slots[index as usize] = (Some(value), self.heads.insert(key, index));
     }
 
-    fn release(&mut self, index: u32, cursor: &mut Option<u32>) -> Source {
-        let (source, next) = &mut self.slots[index as usize];
+    fn pop(&mut self, cursor: &mut Option<u32>) -> Option<V> {
+        let index = cursor.take()?;
+        let (value, next) = &mut self.slots[index as usize];
         *cursor = std::mem::replace(next, self.vacant.replace(index));
-        #[cfg(test)]
-        {
-            self.released += 1;
-        }
-        *source
+        value.take()
     }
+}
 
+impl Registrations {
     fn value(&mut self, index: usize, step: ports::ValueStep) {
         if let Some(frame) = step.target.0 {
-            self.values.entry(frame).or_default().push(index);
+            self.values.push(frame, index);
         }
     }
 
     fn controls(&mut self, readers: &FxHashMap<PathId, BTreeSet<(NodeId, smol_str::SmolStr)>>) {
         for (&path, bindings) in readers {
             for (node, key) in bindings {
-                self.controls
-                    .entry(*node)
-                    .or_default()
-                    .push((path, key.clone()));
+                self.controls.push(*node, (path, key.clone()));
             }
         }
     }
@@ -3194,10 +3204,8 @@ impl Invalidation {
     ) {
         for frame in frames {
             self.readers.keyed.rows.remove(&frame);
-            let Some(indices) = self.registrations.values.remove(&frame) else {
-                continue;
-            };
-            for index in indices {
+            let mut indices = self.registrations.values.heads.remove(&frame);
+            while let Some(index) = self.registrations.values.pop(&mut indices) {
                 let step = self.steps[index];
                 mount
                     .bundle
@@ -3471,13 +3479,12 @@ impl Invalidation {
             for &part in &node.parts {
                 remove_edge(&mut self.part_nodes, part, i as u32);
             }
-            if let Some(bindings) = self.registrations.controls.remove(&node.node) {
-                for (path, key) in bindings {
-                    if let Some(readers) = self.control_readers.get_mut(&path) {
-                        readers.remove(&(node.node, key));
-                        if readers.is_empty() {
-                            self.control_readers.remove(&path);
-                        }
+            let mut bindings = self.registrations.controls.heads.remove(&node.node);
+            while let Some((path, key)) = self.registrations.controls.pop(&mut bindings) {
+                if let Some(readers) = self.control_readers.get_mut(&path) {
+                    readers.remove(&(node.node, key));
+                    if readers.is_empty() {
+                        self.control_readers.remove(&path);
                     }
                 }
             }
@@ -5031,6 +5038,67 @@ mod scoped_removal_tests {
     }
 
     #[test]
+    fn scoped_parameters_and_control_bindings_reuse_overflow_slots() {
+        let (mut tree, mut store, mut mount) = scene(
+            r#"@fret(1)
+extern readonly shown: Bool
+extern readonly left: Bool
+extern readonly right: Bool
+component Panel(a: Bool, b: Bool, c: Bool, d: Bool) {
+    row(disabled: a || b || c || d) { text("content") }
+}
+export component Main() { col { if shown { Panel(a: left, b: right, c: left, d: right) } } }
+"#,
+            &[
+                ("shown", true.into()),
+                ("left", false.into()),
+                ("right", true.into()),
+            ],
+        );
+        let shown = store.path("shown");
+        let sizes = |mount: &MountedBundle| {
+            let regs = &graph(mount).registrations;
+            (regs.values.slots.len(), regs.controls.slots.len())
+        };
+        let peak = sizes(&mount);
+        assert!(peak.0 >= 4 && peak.1 >= 2, "{peak:?}");
+        for _ in 0..32 {
+            assert!(store.set(shown, false.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert!(graph(&mount).registrations.values.heads.is_empty());
+            assert!(graph(&mount).registrations.controls.heads.is_empty());
+            assert!(store.set(shown, true.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert_eq!(sizes(&mount), peak);
+        }
+        let mut regs = Registrations::default();
+        let id = mount.root();
+        let mut cycle = || {
+            for slot in 0..8 {
+                regs.values.push(0, slot);
+                regs.controls.push(id, (shown, "disabled".into()));
+            }
+            let mut values = regs.values.heads.remove(&0);
+            let mut bindings = regs.controls.heads.remove(&id);
+            for slot in (0..8).rev() {
+                assert_eq!(regs.values.pop(&mut values), Some(slot));
+                assert_eq!(
+                    regs.controls.pop(&mut bindings),
+                    Some((shown, "disabled".into()))
+                );
+            }
+            assert_eq!((values, bindings), (None, None));
+        };
+        cycle();
+        let stats = allocation_counter::measure(|| {
+            for _ in 0..128 {
+                cycle();
+            }
+        });
+        assert_eq!(stats.bytes_total, 0, "{stats:?}");
+    }
+
+    #[test]
     fn reused_node_slots_do_not_inherit_the_previous_branch_reader() {
         let (mut tree, mut store, mut mount) = scene(
             r#"@fret(1)
@@ -5088,9 +5156,9 @@ export component Main() { col { text &persistent(label); for item in items key i
             let cardinality = |mount: &MountedBundle| {
                 let graph = graph(mount);
                 (
-                    graph.registrations.slots.len(),
-                    graph.registrations.heads.len(),
-                    graph.registrations.values.len(),
+                    graph.registrations.edges.slots.len(),
+                    graph.registrations.edges.heads.len(),
+                    graph.registrations.values.heads.len(),
                     graph.path_readers.len(),
                 )
             };
@@ -5116,7 +5184,7 @@ export component Main() { col { text &persistent(label); for item in items key i
                 assert!(store.set(path, items(count)));
                 mount.flush(&mut tree, &mut store).unwrap();
                 assert_eq!(cardinality(&mount), peak);
-                assert!(graph(&mount).registrations.vacant.is_none());
+                assert!(graph(&mount).registrations.edges.vacant.is_none());
                 assert!(LINKED_PROPERTIES.get() > 0);
             }
         }

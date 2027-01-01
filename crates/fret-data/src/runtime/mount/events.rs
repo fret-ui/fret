@@ -236,13 +236,13 @@ impl Image {
             .contains_key(&index)
     }
 
-    fn update_snapshot(&self, update: impl FnOnce(&mut EventInputs)) {
+    fn update_snapshot<T>(&self, update: impl FnOnce(&mut EventInputs) -> T) -> T {
         let mut snapshot = self
             .snapshot
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         // Reuse published storage unless an in-flight dispatch pins this revision.
-        update(Arc::make_mut(&mut snapshot));
+        update(Arc::make_mut(&mut snapshot))
     }
 
     fn has_component_event(&self, frame: &Frame, name: &str) -> bool {
@@ -625,32 +625,69 @@ struct Expression {
 }
 
 type Frames = FxHashMap<usize, Frame>;
-type HandlerRoots = FxHashMap<usize, SmallVec<[usize; 1]>>;
+type HandlerRoots = FxHashMap<usize, SmallVec<[usize; 4]>>;
 
-// Count one reference per installed handler and one per outgoing edge of
-// each captured frame. Siblings share their callers and lexical ancestors.
+struct Routes {
+    node: usize,
+    handlers: Vec<Handler>,
+    readbacks: Arc<BTreeMap<SmolStr, Expression>>,
+}
+
+// Count owning route sites, never links between frames. A default slot can
+// consume a context from its own callee, forming a cycle through the caller.
+// Recording each site's transitive closure once also makes release independent
+// of the current occupant of a frame slot.
 fn capture_handlers(
     mount: &MountedBundle,
-    sites: &BTreeMap<usize, Vec<Handler>>,
+    sites: BTreeMap<usize, Vec<Handler>>,
     roots: &mut HandlerRoots,
     frames: &mut Frames,
-) {
+) -> Vec<Routes> {
+    let mut routes = Vec::with_capacity(sites.len());
     let mut pending = SmallVec::<[usize; 8]>::new();
-    for (&node, handlers) in sites {
-        for handler in handlers {
-            roots.entry(node).or_default().push(handler.frame);
-            pending.push(handler.frame);
-            while let Some(index) = pending.pop() {
-                if let Some(frame) = frames.get_mut(&index) {
-                    frame.references += 1;
-                    continue;
-                }
-                let frame = Frame::from_instance(mount, index, &mount.bundle.instances[index]);
-                pending.extend(frame.dependencies(index));
-                frames.insert(index, frame);
+    let mut visited = FxHashSet::default();
+    for (node, handlers) in sites {
+        let site = &mount.bundle.nodes[node];
+        let theme_scope = mount.nearest_theme_index(Some(node));
+        let readbacks = Arc::new(
+            site.props
+                .iter()
+                .filter(|prop| !site.secret && prop.guards.is_empty() && prop.directive.is_none())
+                .filter_map(|prop| {
+                    let name = mount.bundle.program.string(prop.binding.name)?;
+                    Some((
+                        SmolStr::new(name),
+                        Expression {
+                            frame: prop.instance,
+                            dag: prop.binding.dag,
+                            theme_scope,
+                        },
+                    ))
+                })
+                .collect::<BTreeMap<_, _>>(),
+        );
+        pending.extend(handlers.iter().map(|handler| handler.frame));
+        pending.extend(readbacks.values().map(|expression| expression.frame));
+        let owned = roots.entry(node).or_default();
+        visited.clear();
+        while let Some(index) = pending.pop() {
+            if !visited.insert(index) {
+                continue;
             }
+            let frame = frames.entry(index).or_insert_with(|| {
+                Frame::from_instance(mount, index, &mount.bundle.instances[index])
+            });
+            frame.references += 1;
+            owned.push(index);
+            pending.extend(frame.dependencies(index));
         }
+        routes.push(Routes {
+            node,
+            handlers,
+            readbacks,
+        });
     }
+    routes
 }
 
 impl Frame {
@@ -702,7 +739,7 @@ impl Frame {
             }
         }
         Self {
-            references: 1,
+            references: 0,
             owner: instance.owner,
             caller: instance.caller,
             lexical_parent: instance.lexical_parent,
@@ -1622,7 +1659,7 @@ impl MountedBundle {
         }
         let mut frames = Frames::default();
         let mut roots = HandlerRoots::default();
-        capture_handlers(self, &sites, &mut roots, &mut frames);
+        let routes = capture_handlers(self, sites, &mut roots, &mut frames);
         let image = Image {
             bundle: self.bundle.program.clone(),
             rom: has_handlers.then(|| Arc::clone(&self.bundle.rom)),
@@ -1684,7 +1721,7 @@ impl MountedBundle {
         }
         let image = Arc::new(image);
         let lifetime = Arc::new(());
-        self.install_routes(tree, store, sites, (&image, &lifetime, token), preserved);
+        self.install_routes(tree, store, routes, (&image, &lifetime, token), preserved);
         self.bundle.lifecycle.events.event_scope = Some(Scope {
             environment: self.host.environment,
             has_handlers,
@@ -1703,32 +1740,17 @@ impl MountedBundle {
         &self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        sites: BTreeMap<usize, Vec<Handler>>,
+        routes: Vec<Routes>,
         (image, lifetime, token): (&Arc<Image>, &Arc<()>, MountToken),
         preserved: Option<&PreservedRoutes>,
     ) {
-        for (retained_index, handlers) in sites {
+        for Routes {
+            node: retained_index,
+            handlers,
+            readbacks,
+        } in routes
+        {
             let node = &self.bundle.nodes[retained_index];
-            let theme_scope = self.nearest_theme_index(Some(retained_index));
-            let readbacks = Arc::new(
-                node.props
-                    .iter()
-                    .filter(|prop| {
-                        !node.secret && prop.guards.is_empty() && prop.directive.is_none()
-                    })
-                    .filter_map(|prop| {
-                        let name = self.bundle.program.string(prop.binding.name)?;
-                        Some((
-                            SmolStr::new(name),
-                            Expression {
-                                frame: prop.instance,
-                                dag: prop.binding.dag,
-                                theme_scope,
-                            },
-                        ))
-                    })
-                    .collect::<BTreeMap<_, _>>(),
-            );
             let containers = self
                 .bundle
                 .lifecycle
@@ -1900,13 +1922,12 @@ impl MountedBundle {
         }
         if !pending.is_empty() {
             scope.image.update_snapshot(|snapshot| {
-                while let Some(index) = pending.pop() {
+                for index in pending {
                     let Some(frame) = snapshot.frames.get_mut(&index) else {
                         continue;
                     };
                     frame.references -= 1;
                     if frame.references == 0 {
-                        pending.extend(frame.dependencies(index));
                         snapshot.frames.remove(&index);
                     }
                 }
@@ -2043,31 +2064,14 @@ impl MountedBundle {
         if entering.is_empty() {
             return Ok(());
         }
-        if !sites.is_empty() {
-            let mut roots = HandlerRoots::default();
-            scope.image.update_snapshot(|snapshot| {
-                capture_handlers(self, &sites, &mut roots, &mut snapshot.frames);
-            });
-            self.bundle
-                .lifecycle
-                .events
-                .event_scope
-                .as_mut()
-                .ok_or(rom::INVALID)?
-                .roots
-                .extend(roots);
-        }
-        let scope = self
-            .bundle
-            .lifecycle
-            .events
-            .event_scope
-            .as_ref()
-            .ok_or(rom::INVALID)?;
+        let mut roots = HandlerRoots::default();
+        let routes = scope.image.update_snapshot(|snapshot| {
+            capture_handlers(self, sites, &mut roots, &mut snapshot.frames)
+        });
         self.install_routes(
             tree,
             store,
-            sites,
+            routes,
             (&scope.image, &scope._lifetime, scope.registration.token),
             preserved,
         );
@@ -2090,6 +2094,9 @@ impl MountedBundle {
                 .or_default()
                 .push(self.bundle.lifecycle.events.event_sites.len());
             self.bundle.lifecycle.events.event_sites.push(site);
+        }
+        if let Some(scope) = &mut self.bundle.lifecycle.events.event_scope {
+            scope.roots.extend(roots);
         }
         Ok(())
     }
@@ -3617,6 +3624,99 @@ mod tests {
                 height: 16.0,
                 alt: "Enter".into(),
             })
+        }
+    }
+
+    #[test]
+    fn default_slot_context_cycles_release_before_scoped_slot_reuse() {
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+context supplied: Int = 0
+extern readonly shown: Bool
+action report(Int)
+component Provider() {
+    provide supplied: 71
+    col { slot }
+}
+component A() {
+    Provider() {
+        consume supplied as current
+        button { on click => emit report(current) }
+    }
+}
+component B() { button { on click => emit report(29) } }
+export component Main() { col &root { if shown { A() } else { B() } } }
+"#,
+        )
+        .unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let shown = store.path("shown");
+        assert!(store.set(shown, true.into()));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default()
+                    .with_actions(&["report"])
+                    .with_extern_paths(&[shown]),
+            )
+            .unwrap();
+        let image = Arc::clone(
+            &mount
+                .bundle
+                .lifecycle
+                .events
+                .event_scope
+                .as_ref()
+                .unwrap()
+                .image,
+        );
+        let root = mount.named_node("root").unwrap();
+        let mut slot = None;
+        for cycle in 0..33 {
+            let active = cycle % 2 == 0;
+            if cycle != 0 {
+                assert!(store.set(shown, active.into()));
+                mount.flush(&mut tree, &mut store).unwrap();
+            }
+            assert!(Arc::ptr_eq(
+                &image,
+                &mount
+                    .bundle
+                    .lifecycle
+                    .events
+                    .event_scope
+                    .as_ref()
+                    .unwrap()
+                    .image
+            ));
+            let snapshot = image.read_snapshot();
+            assert_eq!(snapshot.frames.len(), if active { 3 } else { 2 });
+            for (&index, frame) in &snapshot.frames {
+                assert_eq!(frame.owner, mount.bundle.instances[index].owner);
+            }
+            let child = tree.children(root)[0];
+            let button = if active {
+                tree.children(child)[0]
+            } else {
+                child
+            };
+            let instance = mount.bundle.nodes[mount.node_index(child).unwrap()].instance;
+            if active {
+                assert_eq!(*slot.get_or_insert(instance), instance);
+            }
+            assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Programmatic));
+            let actions: Vec<_> = store
+                .publish_frame(&mut tree, [&mut mount])
+                .unwrap()
+                .into_actions()
+                .collect();
+            let expected = if active { 71 } else { 29 };
+            assert!(
+                matches!(actions.as_slice(), [UiAction::Trigger {payload: Some(UiValue::I64(n)), ..}] if *n == expected),
+                "{actions:?}"
+            );
         }
     }
 

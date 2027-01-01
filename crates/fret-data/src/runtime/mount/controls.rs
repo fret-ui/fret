@@ -45,14 +45,25 @@ enum Baseline {
     Drained,
 }
 
+// The controller observes a projection before the entire batch can commit.
+// Keep the public baseline and the actual order history until then. The last
+// publication handle either drops on success or returns the rejected delta.
+#[derive(Default)]
+struct Staged {
+    retry: Arc<OnceLock<MountDelta>>,
+    baseline: Option<Baseline>,
+    acknowledged: FxHashSet<NodeId>,
+    controller_removals: FxHashSet<NodeId>,
+    structure: StructureChanges,
+}
+
 #[derive(Default)]
 pub(super) struct Pending {
     baseline: Baseline,
-    // A publication owns the drained buffers until all peers commit. Only a
-    // rejected batch fills this cell. Success reuses it without copying edges.
-    retry: Option<Arc<OnceLock<MountDelta>>>,
-    retry_baseline: Baseline,
-    retry_structure: Option<Box<MountDelta>>,
+    staged: Option<Box<Staged>>,
+    // Base can observe an entering node before its external delivery. If it
+    // leaves before delivery, only Base needs the retirement.
+    controller_removals: FxHashSet<NodeId>,
     // Late attachment after a public drain can also acknowledge incremental spawns.
     acknowledged: FxHashSet<NodeId>,
     spawned: FxHashSet<NodeId>,
@@ -223,7 +234,7 @@ impl StructureChanges {
         }
     }
 
-    fn drain_into(
+    fn project_into(
         &mut self,
         is_present: impl Fn(NodeId) -> bool,
         is_spawned: impl Fn(NodeId) -> bool,
@@ -271,6 +282,15 @@ impl StructureChanges {
                     (!retained.is_sorted()).then_some(parent)
                 },
             ));
+    }
+
+    fn drain_into(
+        &mut self,
+        is_present: impl Fn(NodeId) -> bool,
+        is_spawned: impl Fn(NodeId) -> bool,
+        delta: &mut MountDelta,
+    ) {
+        self.project_into(is_present, is_spawned, delta);
         self.clear_preserving_capacity();
     }
 }
@@ -302,9 +322,8 @@ impl ControlChanges {
         let mut guard = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         guard.restore();
         let Pending {
-            retry: _,
-            retry_baseline: _,
-            retry_structure,
+            staged,
+            controller_removals: _,
             baseline,
             acknowledged,
             spawned,
@@ -322,21 +341,20 @@ impl ControlChanges {
                 spawned.contains(&node) || acknowledged.contains(&node)
             }
         };
-        structure.drain_into(
-            |node| (node == root || self.nodes.contains_key(&node)) && !removed.contains(&node),
-            is_spawned,
-            delta,
-        );
-        if let Some(retry) = retry_structure.take() {
-            let present = |node: &NodeId| {
-                (*node == root || self.nodes.contains_key(node)) && !removed.contains(node)
-            };
-            delta
-                .dirty_parents
-                .extend(retry.dirty_parents.into_iter().filter(present));
-            delta
-                .reordered
-                .extend(retry.reordered.into_iter().filter(present));
+        let present =
+            |node| (node == root || self.nodes.contains_key(&node)) && !removed.contains(&node);
+        if let Some(stage) = staged.as_mut().filter(|s| s.baseline.is_some()) {
+            structure.project_into(present, is_spawned, delta);
+            if !structure.is_empty() {
+                if stage.structure.is_empty() {
+                    std::mem::swap(structure, &mut stage.structure);
+                } else {
+                    // Resuming suspended bindings can drain twice in one batch.
+                    stage.structure.merge(std::mem::take(structure));
+                }
+            }
+        } else {
+            structure.drain_into(present, is_spawned, delta);
         }
         let surviving = |node: &NodeId| {
             self.nodes.get(node).is_some_and(|index| index & LIVE != 0) && !is_spawned(*node)
@@ -420,6 +438,14 @@ impl MountedBundle {
             pending.acknowledged.clear();
         }
         self.take_delta_into(store, delta);
+        if self.store_id() == store.id() {
+            let pending = self.bundle.lifecycle.control_changes.pending();
+            if !pending.controller_removals.is_empty() {
+                delta.removed.extend(pending.controller_removals.drain());
+                delta.removed.sort_unstable();
+                delta.removed.dedup();
+            }
+        }
     }
 
     /// Stages a controller drain. Return the owned delta to the cell if the
@@ -431,10 +457,67 @@ impl MountedBundle {
         delta: &mut MountDelta,
     ) -> Arc<OnceLock<MountDelta>> {
         let pending = self.bundle.lifecycle.control_changes.pending();
-        pending.retry_baseline = pending.baseline;
-        let retry = Arc::clone(pending.retry.get_or_insert_with(Default::default));
+        let stage = pending.staged.get_or_insert_with(Box::default);
+        debug_assert!(stage.baseline.is_none());
+        stage.baseline = Some(pending.baseline);
+        std::mem::swap(&mut stage.acknowledged, &mut pending.acknowledged);
+        std::mem::swap(
+            &mut stage.controller_removals,
+            &mut pending.controller_removals,
+        );
+        let retry = Arc::clone(&stage.retry);
         self.take_attached_delta_into(store, delta);
+        let pending = self.bundle.lifecycle.control_changes.pending();
+        if let Some(stage) = &pending.staged
+            && !stage.controller_removals.is_empty()
+        {
+            delta
+                .removed
+                .extend(stage.controller_removals.iter().copied());
+            delta.removed.sort_unstable();
+            delta.removed.dedup();
+        }
         retry
+    }
+
+    /// Projects the successful controller drain onto the public consumer's
+    /// baseline. Only an external receiver needs the full initial snapshot.
+    #[doc(hidden)]
+    pub fn publish_attached_delta(&self, delta: &mut MountDelta) {
+        let changes = &self.bundle.lifecycle.control_changes;
+        let pending = changes
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(stage) = pending.staged.as_ref() else {
+            return;
+        };
+        if !stage.controller_removals.is_empty() {
+            delta
+                .removed
+                .retain(|node| !stage.controller_removals.contains(node));
+        }
+        if stage.baseline == Some(Baseline::Attached) {
+            delta.spawned.clear();
+            delta.spawned.extend(self.live_nodes());
+        } else if !stage.acknowledged.is_empty() {
+            delta.spawned.extend(
+                stage
+                    .acknowledged
+                    .iter()
+                    .copied()
+                    .filter(|&id| self.is_live_node(id)),
+            );
+        } else {
+            return;
+        }
+        delta.spawned.sort_unstable();
+        delta.spawned.dedup();
+        let surviving = |node: &NodeId| delta.spawned.binary_search(node).is_err();
+        delta.props_changed.retain(surviving);
+        delta.parts_changed.retain(surviving);
+        delta.sessions_reset.retain(surviving);
+        delta.dirty_parents.retain(surviving);
     }
 
     pub(crate) fn coalesce_unmount(&mut self) {
@@ -568,7 +651,11 @@ impl MountedBundle {
         }
         let changes = changes.pending();
         if live {
-            if changes.removed.remove(&node) {
+            if changes.controller_removals.remove(&node) {
+                changes.acknowledged.insert(node);
+                changes.changed_parts.insert(node);
+                changes.reset_sessions.insert(node);
+            } else if changes.removed.remove(&node) {
                 changes.changed_parts.insert(node);
                 changes.reset_sessions.insert(node);
             } else if changes.baseline != Baseline::Cold {
@@ -603,28 +690,56 @@ impl MountedBundle {
 }
 impl Pending {
     fn restore(&mut self) {
-        let Some(retry) = &mut self.retry else { return };
-        if retry.get().is_none() {
-            return;
-        }
-        let Some(mut delta) = Arc::get_mut(retry).and_then(OnceLock::take) else {
+        let Some(stage) = self.staged.as_mut() else {
             return;
         };
-        self.baseline = self.retry_baseline;
-        self.spawned.extend(delta.spawned.drain(..));
-        self.removed.extend(delta.removed.drain(..));
-        self.changed_properties
-            .extend(delta.props_changed.drain(..));
-        self.changed_parts.extend(delta.parts_changed.drain(..));
-        self.reset_sessions.extend(delta.sessions_reset.drain(..));
-        if !delta.dirty_parents.is_empty() || !delta.reordered.is_empty() {
-            self.retry_structure = Some(Box::new(delta));
+        let Some(baseline) = stage.baseline else {
+            return;
+        };
+        let Some(outcome) = Arc::get_mut(&mut stage.retry) else {
+            return;
+        };
+        stage.baseline = None;
+        if let Some(mut delta) = outcome.take() {
+            self.baseline = baseline;
+            // Reconciliation already installed these controllers. Retrying
+            // their public spawns must never cancel a subsequent retirement.
+            self.acknowledged.extend(stage.acknowledged.drain());
+            self.acknowledged.extend(delta.spawned);
+            delta
+                .removed
+                .retain(|node| !stage.controller_removals.contains(node));
+            self.controller_removals
+                .extend(stage.controller_removals.drain());
+            self.removed.extend(delta.removed);
+            self.changed_properties.extend(delta.props_changed);
+            self.changed_parts.extend(delta.parts_changed);
+            self.reset_sessions.extend(delta.sessions_reset);
+            if !stage.structure.is_empty() {
+                std::mem::swap(&mut self.structure, &mut stage.structure);
+                if !stage.structure.is_empty() {
+                    self.structure.merge(std::mem::take(&mut stage.structure));
+                }
+            }
+        } else {
+            stage.acknowledged.clear();
+            stage.controller_removals.clear();
+            if !stage.structure.is_empty() {
+                stage.structure.clear_preserving_capacity();
+                if self.structure.is_empty() {
+                    std::mem::swap(&mut self.structure, &mut stage.structure);
+                }
+            }
         }
     }
 
     fn cancel_spawn(&mut self, node: NodeId) -> bool {
         if self.acknowledged.remove(&node) {
-            return false;
+            if self.baseline == Baseline::Cold {
+                return false;
+            }
+            self.controller_removals.insert(node);
+            return true;
         }
         self.baseline == Baseline::Cold || self.spawned.remove(&node)
     }
@@ -861,6 +976,7 @@ impl MountedBundle {
     pub(crate) fn discard_control_changes(&mut self) {
         let pending = self.bundle.lifecycle.control_changes.pending();
         pending.baseline = Baseline::Drained;
+        pending.controller_removals.clear();
         pending.acknowledged.clear();
         pending.spawned.clear();
         pending.removed.clear();
@@ -977,6 +1093,58 @@ export component Main() { col { row { text("hello") }; frame &target() } }
         assert!(retried.spawned.is_empty());
         mount.take_attached_delta_into(&mut store, &mut retried);
         assert_eq!(retried, MountDelta::default());
+    }
+
+    #[cfg(feature = "source")]
+    #[test]
+    fn rejected_order_and_membership_edits_coalesce_against_the_last_success() {
+        use crate::runtime::{BundleMountOptions, FretBundle};
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() { col &list { for item in items key item { text(f"{item}") } } }
+"#,
+        )
+        .unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let path = store.path("items");
+        let items = |keys: &[i64]| {
+            UiValue::from(keys.iter().copied().map(UiValue::I64).collect::<Vec<_>>())
+        };
+        assert!(store.set(path, items(&[1, 2])));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_extern_paths(&[path]),
+            )
+            .unwrap();
+        let list = mount.named_node("list").unwrap();
+        mount.take_delta(&mut store);
+        let initial = tree.children(list).to_vec();
+        for order in [vec![2, 1], vec![1, 2, 3]] {
+            assert!(store.set(path, items(&order)));
+            mount.flush(&mut tree, &mut store).unwrap();
+            let mut delta = MountDelta::default();
+            let retry = mount.stage_attached_delta_into(&mut store, &mut delta);
+            if order.len() == 2 {
+                assert_eq!(delta.reordered, [list]);
+            } else {
+                assert_eq!(delta.dirty_parents, [list]);
+                assert_eq!(delta.spawned.len(), 1);
+            }
+            retry.set(delta).unwrap();
+            drop(retry);
+            assert!(store.set(path, items(&[1, 2])));
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert_eq!(tree.children(list), initial);
+            let mut delta = MountDelta::default();
+            let commit = mount.stage_attached_delta_into(&mut store, &mut delta);
+            mount.publish_attached_delta(&mut delta);
+            assert_eq!(delta, MountDelta::default());
+            drop(commit);
+        }
     }
 
     fn nodes<const N: usize>() -> [NodeId; N] {

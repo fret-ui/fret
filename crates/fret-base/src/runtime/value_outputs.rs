@@ -90,6 +90,7 @@ impl BaseRuntime {
             peers.iter_mut().map(|peer| &mut **peer),
             &mut publication,
         )?;
+        publication.committed = true;
         for instance in std::iter::once(mount.root_instance())
             .chain(peers.iter().map(|peer| peer.root_instance()))
         {
@@ -804,6 +805,8 @@ pub(crate) struct BasePublication<'a> {
     replacement_pools: SmallVec<[(InstanceId, TreeViewPoolMounts); 2]>,
     candidate_tree_views: SmallVec<[InstanceId; 2]>,
     attach_bundle: bool,
+    committed: bool,
+    share_snapshot: bool,
 }
 
 impl<'a> BasePublication<'a> {
@@ -819,12 +822,20 @@ impl<'a> BasePublication<'a> {
             replacement_pools: SmallVec::new(),
             candidate_tree_views: SmallVec::new(),
             attach_bundle: false,
+            committed: false,
+            share_snapshot: true,
         }
+    }
+
+    pub(super) fn internal(controls: &'a mut BaseRuntime) -> Self {
+        let mut publication = Self::new(controls);
+        publication.share_snapshot = false;
+        publication
     }
 
     pub(super) fn for_bundle_reload(controls: &'a mut BaseRuntime, mount: &MountedBundle) -> Self {
         let attach = !controls.mount_controls.contains_key(&mount.root_instance());
-        let mut publication = Self::new(controls);
+        let mut publication = Self::internal(controls);
         publication.attach_bundle = attach;
         publication
     }
@@ -867,14 +878,11 @@ impl<'a> BasePublication<'a> {
             .deltas
             .iter()
             .position(|(instance, _, _)| *instance == mount.root_instance())?;
-        let (instance, delta, _) = self.deltas.remove(index);
-        if delta == MountDelta::default() {
-            self.controls_for_mut(mount)
-                .recycle_mount_delta(instance, delta);
-            None
-        } else {
-            Some(delta)
+        let (_, mut delta, _retry) = self.deltas.remove(index);
+        if self.committed && self.share_snapshot {
+            mount.publish_attached_delta(&mut delta);
         }
+        (delta != MountDelta::default()).then_some(delta)
     }
 
     pub(crate) fn reconcile_retired_bundle(
@@ -906,6 +914,7 @@ impl<'a> BasePublication<'a> {
         settle_ime: bool,
         mut receive: impl FnMut(&mut UiTree, &DataStore, &MountedBundle, &MountDelta),
     ) {
+        self.committed = true;
         self.controls.floating.refresh(tree);
         if let Some((_, controls)) = &mut self.additional {
             controls.floating.refresh(tree);
@@ -931,10 +940,18 @@ impl<'a> BasePublication<'a> {
 impl Drop for BasePublication<'_> {
     fn drop(&mut self) {
         self.set_frame_view(None);
-        // Successful publication takes each delta before dropping the batch.
-        // On failure even earlier peers must be able to retry their drains.
-        for (_, delta, retry) in self.deltas.drain(..) {
-            let _ = retry.set(delta);
+        // Admission receives only source mounts. A successful batch still
+        // commits every binary peer, even if no callback requested its delta.
+        while let Some((instance, delta, retry)) = self.deltas.pop() {
+            if !self.committed {
+                let _ = retry.set(delta);
+            } else if delta != MountDelta::default() {
+                let controls = match &mut self.additional {
+                    Some((owner, controls)) if *owner == instance => &mut **controls,
+                    _ => &mut *self.controls,
+                };
+                controls.recycle_mount_delta(instance, delta);
+            }
         }
         self.controls.publication_deltas = std::mem::take(&mut self.deltas);
     }
@@ -1185,6 +1202,11 @@ impl MountPublication for BasePublication<'_> {
                 .retain(|node| !delta.spawned.contains(node) && !delta.removed.contains(node));
         }
         controls.flush_tree_view_selectors(tree, store, mount);
+        // An idle mount must not hold the shared unowned buffer while its
+        // changing peers are settling. Retain only its transaction handle.
+        if delta == MountDelta::default() {
+            controls.recycle_mount_delta(instance, std::mem::take(&mut delta));
+        }
         self.deltas.push((instance, delta, retry));
         Ok(())
     }
@@ -1195,6 +1217,204 @@ mod text_publication_tests {
     use super::*;
     use fret_core::{ChangeSource, InputEvent, KeyCode, KeyStroke, TextValueOrigin};
     use fret_data::{MountId, parse_blueprint, patch::MountOptions};
+
+    #[test]
+    fn rejected_add_then_delete_retires_observed_controllers_and_parts() {
+        let (mut tree, mut store, mut base) =
+            (UiTree::new(), DataStore::new(), BaseRuntime::default());
+        let shown = store.path("shown");
+        assert!(store.set(shown, false.into()));
+        let mut mount = base
+            .mount(
+                &mut tree,
+                &mut store,
+                parse_blueprint(
+                    r#"@fret(1)
+extern readonly shown: Bool
+export component Main() { col { if shown {
+    base_button &button
+    toggle &owner { row &trigger @wire(headless::Toggle::Trigger) as part trigger }
+} } }
+"#,
+                )
+                .unwrap(),
+                "Main",
+                MountOptions::default(),
+            )
+            .unwrap();
+        assert!(store.set(shown, true.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        let [button, owner, trigger] =
+            ["button", "owner", "trigger"].map(|name| mount.named_node(name).unwrap());
+        let mut publication = BasePublication::new(&mut base);
+        publication
+            .replacement_pools
+            .push((mount.root_instance(), Default::default()));
+        super::super::tree_view::pool_reload::FAIL_POOL_PUBLISH.set(true);
+        assert!(
+            publication
+                .try_commit(&mut tree, &mut store, &mut mount, &[], &[])
+                .is_err()
+        );
+        drop(publication);
+        let ids = [button, owner].map(|node| base.control(node).unwrap());
+        assert_eq!(base.part_owner(trigger).unwrap().control, ids[1]);
+        assert!(store.set(shown, false.into()));
+        base.flush_with_mount_deltas(&mut tree, &mut store, &mut mount, |_, _, _, delta| {
+            panic!("undelivered addition and removal must cancel: {delta:?}")
+        })
+        .unwrap();
+        for (node, id) in [button, owner].into_iter().zip(ids) {
+            assert!(base.control(node).is_none());
+            assert!(base.state(id).is_none());
+        }
+        assert!(base.part_owner(trigger).is_none());
+    }
+
+    #[test]
+    fn successful_admission_consumes_binary_peer_changes_without_kit_delivery() {
+        use fret_data::runtime::{BundleMountOptions, FretBundle};
+        struct Admission(Vec<InstanceId>);
+        impl MountAdmission for Admission {
+            fn prepare(
+                &mut self,
+                _: &UiTree,
+                _: &mut DataStore,
+                _: &MountedBundle,
+                _: &ResidentMountCandidate<'_>,
+            ) -> Result<(), BlueprintError> {
+                Ok(())
+            }
+            fn commit(
+                &mut self,
+                _: &mut UiTree,
+                _: &DataStore,
+                mount: &MountedBundle,
+                _: &MountDelta,
+            ) {
+                self.0.push(mount.root_instance());
+            }
+        }
+        let (mut tree, mut store, mut base) =
+            (UiTree::new(), DataStore::new(), BaseRuntime::default());
+        let shown = store.path("shown");
+        assert!(store.set(shown, false.into()));
+        let source = || {
+            parse_blueprint("@fret(1)\nexport component Main() { col { text(\"source\") } }")
+                .unwrap()
+        };
+        let mut mount = base
+            .mount(
+                &mut tree,
+                &mut store,
+                source(),
+                "Main",
+                MountOptions::default(),
+            )
+            .unwrap();
+        let bundle = FretBundle::compile_single_module(r#"@fret(1)
+extern readonly shown: Bool
+export component Peer() { col { base_button &fixed(disabled: shown); if shown { base_button &added } } }
+"#).unwrap();
+        let mut peer = bundle
+            .mount(
+                "Peer",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default()
+                    .with_tags(crate::CONTROL_TAGS)
+                    .with_extern_paths(&[shown])
+                    .with(|o| o.capture_properties = true),
+            )
+            .unwrap();
+        base.attach_bundle(&mut tree, &mut store, &peer).unwrap();
+        peer.take_delta(&mut store);
+        assert!(store.set(shown, true.into()));
+        let mut admission = Admission(Vec::new());
+        base.reload_with_mount_admission(
+            &mut tree,
+            &mut store,
+            &mut mount,
+            source(),
+            [&mut peer],
+            &mut admission,
+        )
+        .unwrap();
+        assert_eq!(admission.0, [mount.root_instance()]);
+        assert!(base.control(peer.named_node("added").unwrap()).is_some());
+        assert_eq!(peer.take_delta(&mut store), MountDelta::default());
+        base.flush_with_mount_deltas(&mut tree, &mut store, &mut peer, |_, _, _, delta| {
+            panic!("binary peer replayed {delta:?}")
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn idle_peer_returns_the_shared_delta_buffer_before_the_next_drain() {
+        let (mut tree, mut store, mut base) =
+            (UiTree::new(), DataStore::new(), BaseRuntime::default());
+        let changed = store.path("changed");
+        assert!(store.set(changed, false.into()));
+        let mut idle = base
+            .mount(
+                &mut tree,
+                &mut store,
+                parse_blueprint("@fret(1)\nexport component Idle() { row }").unwrap(),
+                "Idle",
+                MountOptions::default(),
+            )
+            .unwrap();
+        let mut active = base
+            .mount(
+                &mut tree,
+                &mut store,
+                parse_blueprint(
+                    r#"@fret(1)
+extern readonly changed: Bool
+export component Active() { row &target(disabled: changed) }
+"#,
+                )
+                .unwrap(),
+                "Active",
+                MountOptions::default(),
+            )
+            .unwrap();
+        let target = active.named_node("target").unwrap();
+        let mut tick = |flag: bool| {
+            assert!(store.set(changed, flag.into()));
+            let mut publication = BasePublication::new(&mut base);
+            store
+                .publish_mounts_with(
+                    &mut tree,
+                    [&mut idle, &mut active],
+                    None,
+                    false,
+                    &mut publication,
+                )
+                .unwrap();
+            let mut deliveries = 0;
+            publication.finish_flush(
+                &mut tree,
+                &mut store,
+                [&idle, &active].into_iter(),
+                true,
+                |_, _, _, delta| {
+                    assert_eq!(delta.props_changed, [target]);
+                    deliveries += 1;
+                },
+            );
+            assert_eq!(deliveries, 1);
+        };
+        for flag in [true, false, true, false] {
+            tick(flag);
+        }
+        let stats = allocation_counter::measure(|| {
+            for flag in [true, false].into_iter().cycle().take(32) {
+                tick(flag);
+            }
+        });
+        assert_eq!(stats.bytes_total, 0, "{stats:?}");
+    }
 
     #[test]
     fn rejected_publication_returns_the_first_controller_delta_for_retry() {

@@ -986,6 +986,79 @@ export component Root() {
 }
 
 #[test]
+fn wrapped_toggle_reads_the_callee_property_when_settling_a_local_change() {
+    let (mut tree, mut store, mut controls) =
+        (UiTree::new(), DataStore::new(), BaseRuntime::default());
+    let mut mount = controls
+        .mount(
+            &mut tree,
+            &mut store,
+            parse_blueprint(
+                r#"@fret(1)
+component Switch(value: Bool) wraps headless::Toggle {
+    event change(Bool)
+    toggle(key: "owner", value: value) {
+        row(key: "trigger") @wire(headless::Toggle::Trigger) as export part trigger
+    }
+}
+export component Root() {
+    state flag: Bool = false
+    Switch(value: flag) { on change(next) => set flag = next }
+}"#,
+            )
+            .unwrap(),
+            "Root",
+            Default::default(),
+        )
+        .unwrap();
+    let root = mount.root();
+    let owner = find_by_key(&tree, &store, &mount, root, "owner").unwrap();
+    let trigger = find_by_key(&tree, &store, &mount, root, "trigger").unwrap();
+    let flag = mount.state_path(None, "flag").unwrap();
+    let control = controls.control(owner).unwrap();
+    for expected in [true, false] {
+        let key = controls
+            .handle(
+                &mut tree,
+                &mut store,
+                root,
+                ControlInput::new(
+                    trigger,
+                    ChangeSource::Mouse,
+                    SeatId::PRIMARY,
+                    ControlEvent::Activate,
+                ),
+            )
+            .unwrap();
+        let batch = UiSurfaceRuntime::new(
+            SurfaceFrame {
+                tree: &mut tree,
+                store: &mut store,
+                text: &mut TextLayoutCache::new(),
+                paint_cache: &mut PaintCache::default(),
+                draw_list: &mut DrawList::default(),
+            },
+            &mut controls,
+        )
+        .publish([&mut mount], |_, _, _, _| {})
+        .unwrap();
+        let [receipt] = batch.settlements() else {
+            panic!("expected one receipt: {batch:?}")
+        };
+        assert_eq!(store.get(flag), Some(&UiValue::Bool(expected)));
+        assert_eq!(receipt.tx().0, key.tx());
+        assert!(
+            matches!(receipt.outcome(), SettlementOutcome::Applied { .. }),
+            "{receipt:?}"
+        );
+        assert_eq!(
+            controls.state(control).unwrap().accepted_value(),
+            &UiValue::Bool(expected)
+        );
+    }
+}
+
+#[test]
 fn authored_request_settles_only_from_its_canonical_readback() {
     let mut tree = UiTree::new();
     let mut store = DataStore::new();

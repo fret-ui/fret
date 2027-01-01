@@ -339,6 +339,47 @@ struct RuntimeScratch {
     tree_layout: Vec<ControlId>,
 }
 
+// Native editors may have no controller. Their ownership must outlive the
+// public delta, which can coalesce undelivered nodes on immediate unmount.
+#[derive(Debug, Default)]
+struct AuthoredReadOnly {
+    nodes: FxHashSet<NodeId>,
+    by_mount: FxHashMap<InstanceId, FxHashSet<NodeId>>,
+}
+
+impl AuthoredReadOnly {
+    fn contains(&self, node: &NodeId) -> bool {
+        self.nodes.contains(node)
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.nodes.is_empty() && self.by_mount.values().all(FxHashSet::is_empty)
+    }
+
+    fn set(&mut self, instance: InstanceId, node: NodeId, read_only: bool) -> bool {
+        if read_only {
+            self.by_mount.entry(instance).or_default().insert(node);
+            self.nodes.insert(node)
+        } else if self.nodes.remove(&node) {
+            if let Some(nodes) = self.by_mount.get_mut(&instance) {
+                nodes.remove(&node);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn retire(&mut self, instance: InstanceId) {
+        if let Some(nodes) = self.by_mount.remove(&instance) {
+            for node in nodes {
+                self.nodes.remove(&node);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct ControlIndex {
     drag_number_count: usize,
@@ -350,7 +391,7 @@ struct ControlIndex {
     indicators: FxHashSet<ControlId>,
     anchored_overlays: FxHashSet<ControlId>,
     spring_loads: FxHashMap<NodeId, ControlId>,
-    authored_read_only: FxHashSet<NodeId>,
+    authored_read_only: AuthoredReadOnly,
     authored_cues: FxHashMap<ControlId, (OccupantId, fret_core::CueTrigger)>,
     form_validation: FxHashMap<ControlId, form::FormValidation>,
 }
@@ -831,9 +872,6 @@ impl BaseRuntime {
     ) -> Result<(), BundleError> {
         self.check_bundle_owner_identity(tree, store, &mount)?;
         let instance = mount.root_instance();
-        for node in mount.control_candidates() {
-            self.index.authored_read_only.remove(&node);
-        }
         mount.unmount_with_delta(tree, store)?;
         self.finish_bundle_retirement(tree, store, instance);
         Ok(())
@@ -860,9 +898,6 @@ impl BaseRuntime {
         store: &mut DataStore,
         mount: &mut MountedBundle,
     ) {
-        for node in mount.pending_removals() {
-            self.index.authored_read_only.remove(&node);
-        }
         self.finish_bundle_retirement(tree, store, mount.root_instance());
     }
 
@@ -921,7 +956,11 @@ impl BaseRuntime {
         store: &mut DataStore,
         mount: &mut MountedBundle,
     ) -> Result<(), BlueprintError> {
-        self.flush_with_mount_deltas(tree, store, mount, |_, _, _, _| {})
+        self.check_owner(tree, store)?;
+        let mut publication = value_outputs::BasePublication::internal(self);
+        store.publish_mounts_with(tree, [&mut *mount], None, false, &mut publication)?;
+        publication.finish_flush(tree, store, std::iter::once(&*mount), true, |_, _, _, _| {});
+        Ok(())
     }
 
     /// Settles controls and shares authored changes with other controllers on the same mount.
@@ -1375,7 +1414,7 @@ impl BaseRuntime {
         }
         self.publish_parts(removed, added);
         for node in &delta.removed {
-            self.index.authored_read_only.remove(node);
+            self.index.authored_read_only.set(instance, *node, false);
         }
         for &node in spawned.iter().chain(&delta.props_changed) {
             // A one-way search query has no write destination. Omitted queries use
@@ -1387,11 +1426,7 @@ impl BaseRuntime {
                     .is_some_and(|config| config.ime_purpose == fret_core::ImePurpose::Search)
                     && mount.has_authored_prop(store, node, "value")
                     && mount.write_binding(node, "value").is_none();
-            let changed = if read_only {
-                self.index.authored_read_only.insert(node)
-            } else {
-                self.index.authored_read_only.remove(&node)
-            };
+            let changed = self.index.authored_read_only.set(instance, node, read_only);
             if changed {
                 tree.set_pseudo_state(node, PseudoState::READ_ONLY, read_only);
             }
@@ -2193,6 +2228,7 @@ impl BaseRuntime {
         instance: InstanceId,
         removed: &mut SmallVec<[PartBinding; 8]>,
     ) {
+        self.index.authored_read_only.retire(instance);
         self.pending_value_outputs.remove(&instance);
         if let Some(controls) = self.mount_controls.remove(&instance) {
             let mut ids: SmallVec<[_; 8]> = controls.ids.into_iter().collect();
