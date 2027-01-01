@@ -1128,13 +1128,13 @@ impl HostedSurface {
             inspector: &mut self.inspector,
         };
         UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut self.tree,
-                store: &mut self.store,
+            SurfaceFrame::new(
+                &mut self.tree,
+                &mut self.store,
                 text,
-                paint_cache: &mut self.paint_cache,
-                draw_list: &mut self.list,
-            },
+                &mut self.paint_cache,
+                &mut self.list,
+            ),
             &mut self.controls,
         )
         .layout_for_input_with_feedback(
@@ -1392,13 +1392,13 @@ impl HostedSurface {
         #[cfg(feature = "devtools")]
         let mut paint_started = None;
         let runtime = UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut self.tree,
-                store: &mut self.store,
+            SurfaceFrame::new(
+                &mut self.tree,
+                &mut self.store,
                 text,
-                paint_cache: &mut self.paint_cache,
-                draw_list: &mut self.list,
-            },
+                &mut self.paint_cache,
+                &mut self.list,
+            ),
             &mut self.controls,
         )
         .with_clock(clock);
@@ -1411,14 +1411,14 @@ impl HostedSurface {
             // Settle late invalidations before deciding whether this frame reuses the list.
             let needs_extract = |frame: &SurfaceFrame<'_>| {
                 input.force_extract
-                    || frame.tree.has_dirty_surface_visuals(input.root)
-                    || frame.draw_list.font_scope() != frame.text.font_scope()
+                    || frame.tree().has_dirty_surface_visuals(input.root)
+                    || frame.draw_list().font_scope() != frame.text().font_scope()
             };
             if !needs_extract(frame) {
-                if frame.store.material_registry().revision() != 0 {
-                    frame.tree.invalidate_revoked_material_paint();
+                if frame.store().material_registry().revision() != 0 {
+                    frame.tree_mut().invalidate_revoked_material_paint();
                 }
-                frame.tree.reconcile_active_pointer_hover();
+                frame.tree_mut().reconcile_active_pointer_hover();
             }
             if needs_extract(frame) {
                 phase.transition(fret_render::ProfileSpan::Extract);
@@ -1442,26 +1442,19 @@ impl HostedSurface {
                     if inspector.is_open() {
                         inspector.sync(_frame, root, app, surface, live_mount)?;
                         // New inspector rows or a replaced skin can dirty the panel's own geometry.
-                        if input.needs_layout(_frame.tree, _frame.text) {
-                            _frame.tree.with_deferred_pointer_hover(|tree| {
-                                input.layout_with_measure(
-                                    tree,
-                                    _frame.text,
-                                    app_measure(app, surface),
-                                );
+                        if _frame.needs_layout(input) {
+                            let (tree, text) = _frame.tree_text_mut();
+                            tree.with_deferred_pointer_hover(|tree| {
+                                input.layout_with_measure(tree, text, app_measure(app, surface));
                             });
                         }
                         paint_started = layout_started.map(|_| Instant::now());
                         before_paint(_frame);
                         return Ok((app, Some((root, &inspector.marks[..]))));
                     }
+                    let (tree, store) = _frame.tree_store_mut();
                     inspector.flush_pending_bundle_release(
-                        _frame.tree,
-                        _frame.store,
-                        root,
-                        app,
-                        surface,
-                        live_mount,
+                        tree, store, root, app, surface, live_mount,
                     )?;
                     before_paint(_frame);
                     Ok((app, None))
@@ -1504,7 +1497,7 @@ impl HostedSurface {
             self.inspector.record_paint(
                 paint.saturating_duration_since(layout),
                 paint.elapsed(),
-                result.repainted.then(|| self.paint_cache.last_stats()),
+                result.repainted().then(|| self.paint_cache.last_stats()),
             );
         }
         Ok(result)
@@ -1525,13 +1518,13 @@ impl HostedSurface {
     ) -> (UiSurfaceRuntime<'a>, Option<&'a mut crate::LiveMount>) {
         let epoch = self.tree.active_frame_epoch();
         let mut runtime = UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut self.tree,
-                store: &mut self.store,
+            SurfaceFrame::new(
+                &mut self.tree,
+                &mut self.store,
                 text,
-                paint_cache: &mut self.paint_cache,
-                draw_list: &mut self.list,
-            },
+                &mut self.paint_cache,
+                &mut self.list,
+            ),
             &mut self.controls,
         );
         if let Some(epoch) = epoch {

@@ -111,23 +111,16 @@ pub(crate) struct SourceSpanWire {
 data_records! {
     /// A named value or positional argument with its source location.
     [Clone, PartialEq, Serialize, Deserialize] pub struct BlueprintEntry {
-        /// Property name, or `None` for a positional argument.
-        pub name: Option<SmolStr>,
-        /// The fixed value of the entry.
-        pub value: PropExpr,
-        /// Location of the entry in its source module.
-        #[serde(with = "SourceSpanWire")] pub span: SourceSpan,
+        pub(crate) name: Option<SmolStr>,
+        pub(crate) value: PropExpr,
+        #[serde(with = "SourceSpanWire")] pub(crate) span: SourceSpan,
     }
     /// Metadata for a top-level source declaration.
     [Clone, PartialEq, Serialize, Deserialize] pub struct BlueprintNode {
-        /// Declaration kind.
-        pub tag: SmolStr,
-        /// Properties and positional arguments in source order.
-        pub entries: Arc<[BlueprintEntry]>,
-        /// Location of the declaration in its source module.
-        #[serde(with = "SourceSpanWire")] pub span: SourceSpan,
-        /// Whether the declaration is exported by its module.
-        pub exported: bool,
+        pub(crate) tag: SmolStr,
+        pub(crate) entries: Arc<[BlueprintEntry]>,
+        #[serde(with = "SourceSpanWire")] pub(crate) span: SourceSpan,
+        pub(crate) exported: bool,
     }
     /// Lowered declarations and their source provenance before mounting.
     [Clone, PartialEq, Default] pub struct UiBlueprint {
@@ -152,36 +145,162 @@ data_records! {
     }
     /// A declared capability or dependency with its source provenance.
     [Clone, PartialEq, Eq] pub struct ManifestEntry {
-        /// Canonical name of the dependency or exposed symbol.
-        pub name: SmolStr,
-        /// Source location that introduced the name.
-        pub span: SourceSpan,
-        /// A component access to `name`, the canonical base path.
-        pub channel: Option<VectorChannel>,
-        /// A declaration owned by a template instance.
-        pub instance_local: bool,
-        /// The declaring `state` node for an instance-local access, even when forwarded through a parameter or slot.
-        pub local_declaration: Option<SourceSpan>,
+        pub(crate) name: SmolStr,
+        pub(crate) span: SourceSpan,
+        pub(crate) channel: Option<VectorChannel>,
+        pub(crate) instance_local: bool,
+        pub(crate) local_declaration: Option<SourceSpan>,
     }
     /// Static summary of a blueprint's external interactions and entry points.
     [Clone, PartialEq, Eq, Default] pub struct BlueprintManifest {
-        /// Host paths the module may read.
-        pub read_paths: Vec<ManifestEntry>,
-        /// Host paths the module may propose edits to.
-        pub write_paths: Vec<ManifestEntry>,
-        /// Application actions the module may emit.
-        pub actions: Vec<ManifestEntry>,
-        /// Templates available to mount.
-        pub templates: Vec<ManifestEntry>,
-        /// Asset references required by the module.
-        pub assets: Vec<ManifestEntry>,
-        /// Host seat roles declared by reachable templates and retained sites.
-        pub input_roles: Vec<ManifestEntry>,
+        pub(crate) read_paths: Vec<ManifestEntry>,
+        pub(crate) write_paths: Vec<ManifestEntry>,
+        pub(crate) actions: Vec<ManifestEntry>,
+        pub(crate) templates: Vec<ManifestEntry>,
+        pub(crate) assets: Vec<ManifestEntry>,
+        pub(crate) input_roles: Vec<ManifestEntry>,
     }
     /// Value metadata retained for the authoring tools.
     [Clone, PartialEq, Serialize, Deserialize] pub enum PropExpr {
         /// A fixed runtime value.
         Literal(UiValue),
+    }
+}
+
+impl BlueprintEntry {
+    /// Replaces the entry's source location.
+    pub fn set_span(&mut self, span: SourceSpan) {
+        self.span = span;
+    }
+
+    /// Attaches a source location to a property or positional argument.
+    pub const fn new(name: Option<SmolStr>, value: PropExpr, span: SourceSpan) -> Self {
+        Self { name, value, span }
+    }
+
+    crate::macros::accessors! {
+        /// Property name, or `None` for a positional argument.
+        pub [const] fn name(&self) -> Option<&SmolStr> = self.name.as_ref();
+        /// The fixed value of the entry.
+        pub [const] fn value(&self) -> &PropExpr = &self.value;
+        /// Takes ownership of the value.
+        pub fn into_value(self) -> PropExpr = self.value;
+        /// Location of the entry in its source module.
+        pub [const] fn span(&self) -> SourceSpan = self.span;
+    }
+
+    crate::macros::refinements! {
+        fn with_value(value: PropExpr);
+    }
+}
+
+impl BlueprintManifest {
+    /// Creates an empty blueprint manifest.
+    pub const fn new() -> Self {
+        Self {
+            read_paths: Vec::new(),
+            write_paths: Vec::new(),
+            actions: Vec::new(),
+            templates: Vec::new(),
+            assets: Vec::new(),
+            input_roles: Vec::new(),
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Host paths the module may read.
+        pub [const] fn read_paths(&self) -> &[ManifestEntry] = self.read_paths.as_slice();
+        /// Host paths the module may propose edits to.
+        pub [const] fn write_paths(&self) -> &[ManifestEntry] = self.write_paths.as_slice();
+        /// Application actions the module may emit.
+        pub [const] fn actions(&self) -> &[ManifestEntry] = self.actions.as_slice();
+        /// Templates available to mount.
+        pub [const] fn templates(&self) -> &[ManifestEntry] = self.templates.as_slice();
+        /// Asset references required by the module.
+        pub [const] fn assets(&self) -> &[ManifestEntry] = self.assets.as_slice();
+        /// Host seat roles declared by reachable templates and retained sites.
+        pub [const] fn input_roles(&self) -> &[ManifestEntry] = self.input_roles.as_slice();
+    }
+
+    crate::macros::refinements! {
+        fn with_read_paths(read_paths: Vec<ManifestEntry>);
+        fn with_write_paths(write_paths: Vec<ManifestEntry>);
+        fn with_actions(actions: Vec<ManifestEntry>);
+        fn with_templates(templates: Vec<ManifestEntry>);
+        fn with_assets(assets: Vec<ManifestEntry>);
+        fn with_input_roles(input_roles: Vec<ManifestEntry>);
+    }
+}
+
+impl BlueprintNode {
+    /// Replaces the declaration's source location.
+    pub fn set_span(&mut self, span: SourceSpan) {
+        self.span = span;
+    }
+
+    /// Borrows entries for editing, copying them only when shared.
+    pub fn entries_mut(&mut self) -> &mut [BlueprintEntry] {
+        Arc::make_mut(&mut self.entries)
+    }
+
+    /// Creates a module-private declaration with entries in source order.
+    pub const fn new(tag: SmolStr, entries: Arc<[BlueprintEntry]>, span: SourceSpan) -> Self {
+        Self {
+            tag,
+            entries,
+            span,
+            exported: false,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Declaration kind.
+        pub [const] fn tag(&self) -> &SmolStr = &self.tag;
+        /// Properties and positional arguments in source order.
+        pub fn entries(&self) -> &[BlueprintEntry] = &self.entries;
+        /// Takes ownership of the entries.
+        pub fn into_entries(self) -> Arc<[BlueprintEntry]> = self.entries;
+        /// Location of the declaration in its source module.
+        pub [const] fn span(&self) -> SourceSpan = self.span;
+        /// Whether the declaration is exported by its module.
+        pub [const] fn exported(&self) -> bool = self.exported;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_exported(exported: bool);
+        fn with_entries(entries: Arc<[BlueprintEntry]>);
+    }
+}
+
+impl ManifestEntry {
+    /// Records a whole-path access outside a template instance.
+    pub const fn new(name: SmolStr, span: SourceSpan) -> Self {
+        Self {
+            name,
+            span,
+            channel: None,
+            instance_local: false,
+            local_declaration: None,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Canonical name of the dependency or exposed symbol.
+        pub [const] fn name(&self) -> &SmolStr = &self.name;
+        /// Source location that introduced the name.
+        pub [const] fn span(&self) -> SourceSpan = self.span;
+        /// A component access to `name`, the canonical base path.
+        pub [const] fn channel(&self) -> Option<VectorChannel> = self.channel;
+        /// A declaration owned by a template instance.
+        pub [const] fn instance_local(&self) -> bool = self.instance_local;
+        /// The declaring `state` node for an instance-local access, even when forwarded through a parameter or slot.
+        pub [const] fn local_declaration(&self) -> Option<SourceSpan> = self.local_declaration;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_channel(channel: Option<VectorChannel>);
+        [const] fn with_instance_local(instance_local: bool);
+        [const] fn with_local_declaration(local_declaration: Option<SourceSpan>);
     }
 }
 

@@ -154,13 +154,13 @@ fn exercise_consumer(fretb: &[u8]) -> Result<(), Box<dyn Error>> {
                 .expect("mounted cast button");
             let request =
                 SemanticActionRequest::new(ui.tree(), target, SemanticsActions::ACTIVATE, None);
-            let runtime = ui.runtime();
+            let mut runtime = ui.runtime();
+            let (tree, store) = runtime.frame.tree_store_mut();
             assert!(
                 runtime
                     .controls
                     .dispatch_semantic_detailed(
-                        runtime.frame.tree,
-                        runtime.frame.store,
+                        tree, store,
                         mount.root(),
                         SeatId::PRIMARY,
                         request,

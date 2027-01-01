@@ -188,11 +188,10 @@ impl HostedSurface {
         let (mut runtime, live_mount) = self.control_frame_with_mount(text);
         runtime.set_frame_epoch(epoch);
         if let Some(environment) = &pending_environment {
-            runtime.set_frame_environment(FrameEnvironment {
-                root,
-                surface: environment.surface,
-                system_locale: environment.locale.as_deref(),
-            });
+            runtime.set_frame_environment(
+                FrameEnvironment::new(root, environment.surface)
+                    .with_system_locale(environment.locale.as_deref()),
+            );
         }
         if let Some(input) = input {
             let input = input.with_frame_epoch(epoch);
@@ -273,7 +272,8 @@ fn acknowledge(
                 canonical,
                 revision,
             },
-            Err(WriteRejection { code, message }) => {
+            Err(issue) => {
+                let (code, message) = issue.into_parts();
                 WriteOutcome::Rejected(fret_base::WriteRejection::new(code, message))
             }
         };
@@ -348,10 +348,10 @@ impl SettleBackend for HostedSurface {
         }
         match slot {
             TargetSlot::Extern(path) => write_extern_subpath(&mut self.store, path, steps, value),
-            TargetSlot::EntryPort { .. } => Err(WriteRejection {
-                code: "stale_target".into(),
-                message: "Write target is stale".into(),
-            }),
+            TargetSlot::EntryPort { .. } => Err(WriteRejection::new(
+                "stale_target".into(),
+                "Write target is stale".into(),
+            )),
         }
     }
 

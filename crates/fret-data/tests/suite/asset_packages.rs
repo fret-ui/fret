@@ -164,17 +164,17 @@ export component Bridge() { Card() }"#,
         blueprint
             .dependencies
             .iter()
-            .all(|dep| dep.uri.package_id() == Some("@org/pkg"))
+            .all(|dep| dep.uri().package_id() == Some("@org/pkg"))
     );
     let manifest = blueprint.extract_manifest().unwrap();
     let card = manifest
-        .templates
+        .templates()
         .iter()
-        .find(|item| item.name == "Card")
+        .find(|item| item.name() == "Card")
         .unwrap();
     assert_eq!(
         blueprint
-            .source_snapshot(card.span.file_id)
+            .source_snapshot(card.span().file_id)
             .unwrap()
             .uri()
             .unwrap()
@@ -286,7 +286,7 @@ fn composite_keeps_the_pinned_owner_and_source_on_pending_or_error() {
     let mut assets = CompositeAssetProvider::new(Probe::default(), fallback).unwrap();
     let mut sources = SourceStore::default();
     let original = ready(load_blueprint_with_sources(&mut assets, &uri, &mut sources).unwrap());
-    let rev = original.dependencies[0].rev;
+    let rev = original.dependencies[0].rev();
     assert_eq!(assets.revision(name), Some(rev));
     assert!(assets.primary_mut().revisions.get_mut().is_empty());
     assets.primary_mut().fetches.clear();
@@ -320,7 +320,7 @@ fn composite_keeps_the_pinned_owner_and_source_on_pending_or_error() {
     assert!(assets.primary_mut().releases.is_empty());
     assert_eq!(assets.fallback_mut().releases, std::slice::from_ref(&uri));
     let replacement = ready(load_blueprint_with_sources(&mut assets, &uri, &mut sources).unwrap());
-    assert_ne!(replacement.dependencies[0].rev, rev);
+    assert_ne!(replacement.dependencies[0].rev(), rev);
     assert_eq!(replacement.source_snapshots[0].bytes(), REPLACEMENT);
 }
 

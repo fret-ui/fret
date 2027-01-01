@@ -45,8 +45,8 @@ pub(super) fn install(
         .externs()
         .map_err(|error| format!("preview extern metadata is unavailable: {error}"))?
         .into_iter()
-        .filter(|external| host_path(external.name))
-        .map(|external| (external.name, external))
+        .filter(|external| host_path(external.name()))
+        .map(|external| (external.name(), external))
         .collect();
     let decoder = Decoder { bundle, compiled };
     let mut supplied = BTreeMap::new();
@@ -56,7 +56,7 @@ pub(super) fn install(
     for (name, external) in &externs {
         let path = store.path(name);
         if !supplied.contains_key(*name)
-            && decoder.required_bool(external.type_id)
+            && decoder.required_bool(external.type_id())
             && store.get(path).is_none_or(|value| value == &UiValue::Null)
         {
             let _ = store.set(path, UiValue::Bool(false));
@@ -112,7 +112,7 @@ impl Decoder<'_> {
             };
             let next_depth = depth + 1;
             let ty = if let Some(external) = externs.get(name.as_str()) {
-                external.type_id
+                external.type_id()
             } else if externs.keys().any(|external| is_parent(&name, external)) {
                 let object = value
                     .as_object()
@@ -121,11 +121,11 @@ impl Decoder<'_> {
                 continue;
             } else if let Some(parent) = externs
                 .values()
-                .filter(|external| is_parent(external.name, &name))
-                .max_by_key(|external| external.name.len())
+                .filter(|external| is_parent(external.name(), &name))
+                .max_by_key(|external| external.name().len())
             {
-                let mut fields = name[parent.name.len() + 1..].split('.');
-                let ty = fields.try_fold(parent.type_id, |ty, field| self.field_type(ty, field));
+                let mut fields = name[parent.name().len() + 1..].split('.');
+                let ty = fields.try_fold(parent.type_id(), |ty, field| self.field_type(ty, field));
                 ty.ok_or_else(|| invalid(&name, "no reflected field with this host path"))?
             } else {
                 return Err(invalid(&name, "no reflected extern with this host path"));

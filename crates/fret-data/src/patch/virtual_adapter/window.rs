@@ -11,10 +11,29 @@ use crate::{UiValue, ValueKey};
 /// The provider lifetime and the immutable data/window revision within that lifetime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VirtualRevision {
-    /// Provider lifetime owning this snapshot.
-    pub generation: u64,
-    /// Data revision within the provider lifetime.
-    pub revision: u64,
+    pub(crate) generation: u64,
+    pub(crate) revision: u64,
+}
+
+impl VirtualRevision {
+    /// Pairs the provider generation with its data revision.
+    pub const fn new(generation: u64, revision: u64) -> Self {
+        Self {
+            generation,
+            revision,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Provider lifetime owning this snapshot.
+        pub [const] fn generation(&self) -> u64 = self.generation;
+        /// Data revision within the provider lifetime.
+        pub [const] fn revision(&self) -> u64 = self.revision;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_revision(revision: u64);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -29,10 +48,31 @@ pub enum VirtualAxis {
 /// A retained reading position in one axis, expressed in logical pixels.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VirtualReadingAnchor {
-    /// Stable identity of the anchor item.
-    pub key: ValueKey,
-    /// Logical offset from the start of the item on this axis.
-    pub within_item_offset: f32,
+    pub(crate) key: ValueKey,
+    pub(crate) within_item_offset: f32,
+}
+
+impl VirtualReadingAnchor {
+    /// Anchors a reading position to a stable key and a logical pixel offset.
+    pub const fn new(key: ValueKey, within_item_offset: f32) -> Self {
+        Self {
+            key,
+            within_item_offset,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Stable identity of the anchor item.
+        pub [const] fn key(&self) -> &ValueKey = &self.key;
+        /// Takes ownership of the key.
+        pub fn into_key(self) -> ValueKey = self.key;
+        /// Logical offset from the start of the item on this axis.
+        pub [const] fn within_item_offset(&self) -> f32 = self.within_item_offset;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_offset(within_item_offset: f32);
+    }
 }
 
 /// A revisioned key index maintained by the provider. The provider verifies global key uniqueness
@@ -100,19 +140,45 @@ fn axis_sizes_equal(a: &VirtualAxisSize, b: &VirtualAxisSize) -> bool {
 /// order. The admitted window includes each required index once, even when bands overlap.
 #[derive(Debug, Clone)]
 pub struct VirtualAxisWindow {
-    /// Total number of items along this axis.
-    pub count: usize,
-    /// Contiguous range intersecting the viewport.
-    pub visible: Range<usize>,
-    /// Indices held at a sticky edge while scrolling.
-    pub sticky: Vec<usize>,
-    /// Indices kept available outside the visible range.
-    pub pinned: Vec<usize>,
-    /// Logical size model for the axis.
-    pub sizes: VirtualAxisSize,
+    pub(crate) count: usize,
+    pub(crate) visible: Range<usize>,
+    pub(crate) sticky: Vec<usize>,
+    pub(crate) pinned: Vec<usize>,
+    pub(crate) sizes: VirtualAxisSize,
 }
 
 impl VirtualAxisWindow {
+    /// Creates an axis window with no sticky or pinned indices.
+    pub const fn new(count: usize, visible: Range<usize>, sizes: VirtualAxisSize) -> Self {
+        Self {
+            count,
+            visible,
+            sticky: Vec::new(),
+            pinned: Vec::new(),
+            sizes,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Total number of items along this axis.
+        pub [const] fn count(&self) -> usize = self.count;
+        /// Contiguous range intersecting the viewport.
+        pub fn visible(&self) -> Range<usize> = self.visible.clone();
+        /// Indices held at a sticky edge while scrolling.
+        pub [const] fn sticky(&self) -> &[usize] = self.sticky.as_slice();
+        /// Indices kept available outside the visible range.
+        pub [const] fn pinned(&self) -> &[usize] = self.pinned.as_slice();
+        /// Logical size model for the axis.
+        pub [const] fn sizes(&self) -> &VirtualAxisSize = &self.sizes;
+    }
+
+    crate::macros::refinements! {
+        fn with_sticky(sticky: Vec<usize>);
+        fn with_pinned(pinned: Vec<usize>);
+        fn with_visible(visible: Range<usize>);
+        fn with_sizes(sizes: VirtualAxisSize);
+    }
+
     fn validate(&self) -> Result<(), VirtualAdapterError> {
         let valid = |extent: f32| extent.is_finite() && extent > 0.0;
         let valid_band = |band: &[usize]| {
@@ -369,32 +435,128 @@ pub enum VirtualItemKey {
 /// The item binding for a two-dimensional window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VirtualCell<T> {
-    /// Stable row identity.
-    pub row_key: ValueKey,
-    /// Stable column identity.
-    pub col_key: ValueKey,
-    /// Logical row index in the adapter.
-    pub row_index: i64,
-    /// Logical column index in the adapter.
-    pub col_index: i64,
-    /// Window region occupied by the cell.
-    pub region: VirtualRegion,
-    /// Application data associated with the cell.
-    pub value: T,
+    pub(crate) row_key: ValueKey,
+    pub(crate) col_key: ValueKey,
+    pub(crate) row_index: i64,
+    pub(crate) col_index: i64,
+    pub(crate) region: VirtualRegion,
+    pub(crate) value: T,
+}
+
+impl<T> VirtualCell<T> {
+    /// Pairs a grid value with its stable keys and current logical position.
+    pub const fn new(
+        row_key: ValueKey,
+        col_key: ValueKey,
+        row_index: i64,
+        col_index: i64,
+        region: VirtualRegion,
+        value: T,
+    ) -> Self {
+        Self {
+            row_key,
+            col_key,
+            row_index,
+            col_index,
+            region,
+            value,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Stable row identity.
+        pub [const] fn row_key(&self) -> &ValueKey = &self.row_key;
+        /// Stable column identity.
+        pub [const] fn col_key(&self) -> &ValueKey = &self.col_key;
+        /// Logical row index in the adapter.
+        pub [const] fn row_index(&self) -> i64 = self.row_index;
+        /// Logical column index in the adapter.
+        pub [const] fn col_index(&self) -> i64 = self.col_index;
+        /// Window region occupied by the cell.
+        pub [const] fn region(&self) -> VirtualRegion = self.region;
+        /// Application data associated with the cell.
+        pub [const] fn value(&self) -> &T = &self.value;
+        /// Takes ownership of the value.
+        pub fn into_value(self) -> T = self.value;
+    }
+
+    crate::macros::refinements! {
+        fn with_value(value: T);
+    }
+
+    /// Returns row and column keys, both indices, the region and the owned value.
+    pub fn into_parts(self) -> (ValueKey, ValueKey, i64, i64, VirtualRegion, T) {
+        let Self {
+            row_key,
+            col_key,
+            row_index,
+            col_index,
+            region,
+            value,
+        } = self;
+        (row_key, col_key, row_index, col_index, region, value)
+    }
 }
 
 /// Sparse row or cell values for a revision. Supply values for every required intersection and
 /// any requested overscan. A row has no column coordinate.
 #[derive(Debug, Clone)]
 pub struct VirtualWindowItem {
-    /// Logical row index of the supplied item.
-    pub row: usize,
-    /// Logical column index for a two-dimensional item.
-    pub column: Option<usize>,
-    /// Runtime value of the supplied item.
-    pub value: UiValue,
-    /// Writable field sources supplied by the adapter.
-    pub fields: Vec<super::VirtualFieldSource>,
+    pub(crate) row: usize,
+    pub(crate) column: Option<usize>,
+    pub(crate) value: UiValue,
+    pub(crate) fields: Vec<super::VirtualFieldSource>,
+}
+
+impl VirtualWindowItem {
+    /// Creates a row item without column or field projections.
+    pub const fn new(row: usize, value: UiValue) -> Self {
+        Self {
+            row,
+            column: None,
+            value,
+            fields: Vec::new(),
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Logical row index of the supplied item.
+        pub [const] fn row(&self) -> usize = self.row;
+        /// Logical column index for a two-dimensional item.
+        pub [const] fn column(&self) -> Option<usize> = self.column;
+        /// Runtime value of the supplied item.
+        pub [const] fn value(&self) -> &UiValue = &self.value;
+        /// Takes ownership of the value.
+        pub fn into_value(self) -> UiValue = self.value;
+        /// Writable field sources supplied by the adapter.
+        pub [const] fn fields(&self) -> &[super::VirtualFieldSource] = self.fields.as_slice();
+        /// Takes ownership of the fields.
+        pub fn into_fields(self) -> Vec<super::VirtualFieldSource> = self.fields;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_column(column: Option<usize>);
+        fn with_fields(fields: Vec<super::VirtualFieldSource>);
+        fn with_value(value: UiValue);
+    }
+
+    /// Returns the row, optional column, value and field projections.
+    pub fn into_parts(
+        self,
+    ) -> (
+        usize,
+        Option<usize>,
+        UiValue,
+        Vec<super::VirtualFieldSource>,
+    ) {
+        let Self {
+            row,
+            column,
+            value,
+            fields,
+        } = self;
+        (row, column, value, fields)
+    }
 }
 
 #[derive(Debug)]

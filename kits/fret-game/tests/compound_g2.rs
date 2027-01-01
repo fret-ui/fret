@@ -196,13 +196,13 @@ impl Frames {
         ui.with_mount(|tree, store, _, mount| {
             tree.admit_anim_frame_requests(self.input.root);
             mount.flush(tree, store).unwrap();
-            fret_data::frame::SurfaceFrame {
+            fret_data::frame::SurfaceFrame::new(
                 tree,
                 store,
-                text: &mut self.text,
-                paint_cache: &mut self.cache,
-                draw_list: &mut self.list,
-            }
+                &mut self.text,
+                &mut self.cache,
+                &mut self.list,
+            )
             .finish(self.input, |input, tree, text| {
                 input.layout(tree, text);
                 None
@@ -220,8 +220,8 @@ fn idle(ui: &mut FretTester) {
     let (_, count) = measure_allocations(|| {
         for _ in 0..120 {
             let frame = frames.step(ui);
-            assert_eq!(frame.wake, WakeDemand::Parked);
-            assert!(!frame.repainted);
+            assert_eq!(frame.wake(), WakeDemand::Parked);
+            assert!(!frame.repainted());
         }
     });
     assert_eq!(count, 0, "parked frames");
@@ -428,7 +428,7 @@ export component Scene() {
             let (_, count) = measure_allocations(|| {
                 for _ in 0..22 {
                     let frame = frames.step(ui);
-                    assert!(frame.repainted);
+                    assert!(frame.repainted());
                     assert!(!frames.input.needs_layout(&ui.tree, &mut frames.text));
                     let x = ui.tree.paint_bounds(unit).unwrap().x;
                     assert!(
@@ -523,7 +523,7 @@ export component Scene() {
                 let _ = ui.store.set(y, UiValue::F64(edge.position()[1].into()));
                 let _ = ui.store.set(progress, UiValue::F64(f64::from(i) / 120.));
                 let frame = frames.step(ui);
-                assert!(frame.repainted);
+                assert!(frame.repainted());
                 assert!(!frames.input.needs_layout(&ui.tree, &mut frames.text));
                 assert_eq!(ui.tree.bounds(pin), Some(layout));
                 let paint = ui.tree.paint_bounds(pin).unwrap();

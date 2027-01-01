@@ -64,17 +64,17 @@ impl Field<'_> {
         let step = optional(self.options.step);
         let read_only = self.options.read_only;
         let kind = self.shape.metadata(data);
-        quote!(#data::FieldMeta {
-            path: ::core::convert::From::from(#path),
-            label: ::core::convert::From::from(#label),
-            category: #category,
-            kind: #kind,
-            read_only: #read_only,
-            unit: #unit,
-            precision: #precision,
-            step: #step,
-            tooltip: #tooltip,
-        })
+        quote!(#data::FieldMeta::new(
+            ::core::convert::From::from(#path),
+            ::core::convert::From::from(#label),
+            #kind,
+        )
+        .with_category(#category)
+        .with_read_only(#read_only)
+        .with_unit(#unit)
+        .with_precision(#precision)
+        .with_step(#step)
+        .with_tooltip(#tooltip))
     }
 
     fn access(&self, mutable: bool) -> Tokens {
@@ -159,10 +159,10 @@ fn expand(input: &DeriveInput) -> Result<Tokens> {
     let type_name = name.unraw().to_string();
     let (params, args, constraints) = input.generics.split_for_impl();
     let metadata = fields.iter().map(|field| field.metadata(&data));
-    let build_schema = quote!(#data::UiSchema {
-        type_name: ::core::convert::From::from(#type_name),
-        fields: ::std::vec![#(#metadata),*],
-    });
+    let build_schema = quote!(#data::UiSchema::new(
+        ::core::convert::From::from(#type_name),
+        ::std::vec![#(#metadata),*],
+    ));
     let schema = if input.generics.params.is_empty()
         || fields.iter().all(|field| field.shape.fixed_schema())
     {

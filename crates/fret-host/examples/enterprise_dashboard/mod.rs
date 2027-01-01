@@ -409,12 +409,12 @@ impl HostApp for Dashboard {
             self.routes.begin_frame();
             let viewport = runtime
                 .frame
-                .tree
+                .tree_mut()
                 .find_by_key(self.mount.root(), "task-list");
             if *self.routes.view().route() == Page::Tasks
                 && let Some(snapshot) = self
                     .tasks
-                    .window(runtime.frame.tree, viewport)
+                    .window(runtime.frame.tree_mut(), viewport)
                     .map_err(|e| BlueprintError::new(Default::default(), e.to_string()))?
             {
                 self.mount
@@ -423,7 +423,7 @@ impl HostApp for Dashboard {
             }
         }
         runtime.flush([&mut self.mount])?;
-        let tree = &*runtime.frame.tree;
+        let tree = runtime.frame.tree();
         let root = self.mount.root();
         if self.prompt.is_none()
             && let Some(receipt) = self.routes.pending_receipt_mut()

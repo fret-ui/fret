@@ -552,7 +552,7 @@ export component App() {
     );
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let textures = [(bundle.asset(0).unwrap().digest, TextureId(17))];
+    let textures = [(bundle.asset(0).unwrap().digest(), TextureId(17))];
     let mount = bundle
         .mount(
             "App",
@@ -666,13 +666,13 @@ export component App() {
     assert!(store.set(ready, UiValue::Bool(true)));
     mount.flush(&mut tree, &mut store).unwrap();
     let input = SurfaceFrameInput::new(mount.root(), ViewportMetrics::new([80.0, 40.0]), 1.0, 0.02);
-    SurfaceFrame {
-        tree: &mut tree,
-        store: &mut store,
-        text: &mut TextLayoutCache::new(),
-        paint_cache: &mut PaintCache::new(),
-        draw_list: &mut DrawList::new(),
-    }
+    SurfaceFrame::new(
+        &mut tree,
+        &mut store,
+        &mut TextLayoutCache::new(),
+        &mut PaintCache::new(),
+        &mut DrawList::new(),
+    )
     .finish(input, |input, tree, text| {
         input.layout(tree, text);
         None
@@ -742,7 +742,7 @@ export component App() {
         UiValue::List(vec![UiValue::Length(Length::Px(7.0)); 4].into()),
     ));
     let texture = TextureId(29);
-    let textures = [(bundle.asset(0).unwrap().digest, texture)];
+    let textures = [(bundle.asset(0).unwrap().digest(), texture)];
     let mount = bundle
         .mount(
             "App",
@@ -772,17 +772,13 @@ export component App() {
     let mut cache = PaintCache::new();
     let input =
         SurfaceFrameInput::new(mount.root(), ViewportMetrics::new([200.0, 120.0]), 1.0, 0.0);
-    SurfaceFrame {
-        tree: &mut tree,
-        store: &mut store,
-        text: &mut text,
-        paint_cache: &mut cache,
-        draw_list: &mut list,
-    }
-    .finish(input, |input, tree, text| {
-        input.layout(tree, text);
-        None
-    });
+    SurfaceFrame::new(&mut tree, &mut store, &mut text, &mut cache, &mut list).finish(
+        input,
+        |input, tree, text| {
+            input.layout(tree, text);
+            None
+        },
+    );
 
     assert!(list.commands().iter().any(|cmd| match cmd {
         DrawCmd::Sprite {
@@ -946,7 +942,7 @@ export component App() {
     let tint = Color::from_hex("#c0408080").unwrap();
     let path = store.path("tint");
     assert!(store.set(path, UiValue::Color(tint)));
-    let textures = [(bundle.asset(0).unwrap().digest, TextureId(7))];
+    let textures = [(bundle.asset(0).unwrap().digest(), TextureId(7))];
     let mount = bundle
         .mount(
             "App",

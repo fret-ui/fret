@@ -244,8 +244,8 @@ fn entry_argument_admission() {
     let source = "@fret(1)\nexport component Main(title: String) { col { text(\"header\"); text(title) } }\n";
     let bundle = image(&single(source));
     let ports = bundle.entry_ports("Main").unwrap();
-    let port = ports.iter().find(|p| p.name == Some("title")).unwrap();
-    assert_eq!(port.name, Some("title"));
+    let port = ports.iter().find(|p| p.name() == Some("title")).unwrap();
+    assert_eq!(port.name(), Some("title"));
     println!("Main.title port={port:?}");
     let pinned = bundle.host_schema_hash();
     assert!(pinned.is_some());
@@ -296,12 +296,12 @@ export component Main(detail: Details?) { col { text("header"); text(f"{detail?.
     for (case, out) in [("read", &a), ("unread", &b)] {
         let bundle = image(out);
         let ports = bundle.entry_ports("Main").unwrap();
-        let port = ports.iter().find(|p| p.name == Some("detail")).unwrap();
+        let port = ports.iter().find(|p| p.name() == Some("detail")).unwrap();
         println!(
             "case={case} reflected_type={:?} hash={:?} port_hash={:?}",
-            port.type_id,
+            port.type_id(),
             bundle.host_schema_hash(),
-            port.descriptor.type_layout_hash()
+            port.descriptor().type_layout_hash()
         );
         for (label, v) in [
             ("null", UiValue::Null),
@@ -323,7 +323,7 @@ export component Main(detail: Details?) { col { text("header"); text(f"{detail?.
                 .map(|m| view(&tree, m.root()));
             // Records use the ABI's ordered list of field values. A mismatched arity
             // and a scalar must both be rejected, even if the body never reads it.
-            assert!(port.type_id.is_some());
+            assert!(port.type_id().is_some());
             match (label, case) {
                 ("null", "read") => assert_eq!(result.unwrap(), ["header", "0"]),
                 ("list", "read") => assert_eq!(result.unwrap(), ["header", "5"]),

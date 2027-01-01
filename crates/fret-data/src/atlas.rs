@@ -39,10 +39,26 @@ pub enum AtlasError {
 /// An atlas image whose texture registration is owned by the caller.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AtlasPage {
-    /// Asset URI of the packed image.
-    pub image: AssetUri,
-    /// Dimensions of the packed page in pixels.
-    pub size: [u32; 2],
+    image: AssetUri,
+    size: [u32; 2],
+}
+
+impl AtlasPage {
+    /// Describes an image and its dimensions in pixels.
+    pub const fn new(image: AssetUri, size: [u32; 2]) -> Self {
+        Self { image, size }
+    }
+
+    crate::macros::accessors! {
+        /// Asset URI of the packed image.
+        pub [const] fn image(&self) -> &AssetUri = &self.image;
+        /// Dimensions of the packed page in pixels.
+        pub [const] fn size(&self) -> [u32; 2] = self.size;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_size(size: [u32; 2]);
+    }
 }
 
 /// An integer rectangle in packed atlas pixels.
@@ -163,21 +179,49 @@ impl AtlasSlice {
 /// A named sprite's offline metadata, without a runtime texture ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AtlasSprite {
-    /// Page index in the resource map.
-    pub page: u16,
-    /// Rectangle of the packed sprite on its page.
-    pub frame: AtlasRect,
-    /// Original, unrotated image size before trimming.
-    pub source_size: [u32; 2],
-    /// Top-left of the visible pixels in the original image.
-    pub trim_offset: [u32; 2],
-    /// The packer stored the visible pixels rotated 90 degrees clockwise.
-    pub rotated: bool,
-    /// Optional authored slice borders for scaled rendering.
-    pub slice: Option<AtlasSlice>,
+    page: u16,
+    frame: AtlasRect,
+    source_size: [u32; 2],
+    trim_offset: [u32; 2],
+    rotated: bool,
+    slice: Option<AtlasSlice>,
 }
 
 impl AtlasSprite {
+    /// Places an unrotated sprite at the origin of its untrimmed source.
+    pub const fn new(page: u16, frame: AtlasRect, source_size: [u32; 2]) -> Self {
+        Self {
+            page,
+            frame,
+            source_size,
+            trim_offset: [0, 0],
+            rotated: false,
+            slice: None,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Page index in the resource map.
+        pub [const] fn page(&self) -> u16 = self.page;
+        /// Rectangle of the packed sprite on its page.
+        pub [const] fn frame(&self) -> AtlasRect = self.frame;
+        /// Original, unrotated image size before trimming.
+        pub [const] fn source_size(&self) -> [u32; 2] = self.source_size;
+        /// Top-left of the visible pixels in the original image.
+        pub [const] fn trim_offset(&self) -> [u32; 2] = self.trim_offset;
+        /// The packer stored the visible pixels rotated 90 degrees clockwise.
+        pub [const] fn rotated(&self) -> bool = self.rotated;
+        /// Optional authored slice borders for scaled rendering.
+        pub [const] fn slice(&self) -> Option<AtlasSlice> = self.slice;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_page(page: u16);
+        [const] fn with_trim_offset(trim_offset: [u32; 2]);
+        [const] fn with_rotated(rotated: bool);
+        [const] fn with_slice(slice: Option<AtlasSlice>);
+    }
+
     /// Returns the dimensions of the visible content before packing rotation.
     pub const fn visible_size(self) -> [u32; 2] {
         self.frame.visible_size(self.rotated)
@@ -285,16 +329,41 @@ impl<'asset> AtlasTextureDescriptor<'asset> {
 /// Placement for a sprite draw, with the page index left for the caller to resolve.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AtlasPlacement {
-    /// Page index containing the sampled region.
-    pub page: u16,
-    /// Draw bounds in the coordinate space of `transform`.
-    pub bounds: Rect,
-    /// Map draw bounds into the requested destination. Identity for unrotated sprites.
-    pub transform: Affine2d,
-    /// Normalized UV bounds of the region.
-    pub uv: UvRect,
-    /// Packed-axis insets for the existing nine-slice draw path, including three-slice caps.
-    pub nine_slice: Option<NineSliceInsets>,
+    page: u16,
+    bounds: Rect,
+    transform: Affine2d,
+    uv: UvRect,
+    nine_slice: Option<NineSliceInsets>,
+}
+
+impl AtlasPlacement {
+    /// Describes a draw placement without slice insets.
+    pub const fn new(page: u16, bounds: Rect, transform: Affine2d, uv: UvRect) -> Self {
+        Self {
+            page,
+            bounds,
+            transform,
+            uv,
+            nine_slice: None,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Page index containing the sampled region.
+        pub [const] fn page(&self) -> u16 = self.page;
+        /// Draw bounds in the coordinate space of `transform`.
+        pub [const] fn bounds(&self) -> Rect = self.bounds;
+        /// Map draw bounds into the requested destination. Identity for unrotated sprites.
+        pub [const] fn transform(&self) -> Affine2d = self.transform;
+        /// Normalized UV bounds of the region.
+        pub [const] fn uv(&self) -> UvRect = self.uv;
+        /// Packed-axis insets for the existing nine-slice draw path, including three-slice caps.
+        pub [const] fn nine_slice(&self) -> Option<NineSliceInsets> = self.nine_slice;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_nine_slice(nine_slice: Option<NineSliceInsets>);
+    }
 }
 
 /// Validated atlas pages and named sprites, independent of image decoding and GPU registration.

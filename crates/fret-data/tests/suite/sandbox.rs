@@ -106,7 +106,7 @@ fn app_and_mod_share_a_tree_with_separate_authority() {
     let id = host
         .mount_mod(&overlay, &mut tree, &mut store)
         .unwrap()
-        .id
+        .id()
         .unwrap();
     host.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.style(card).unwrap().opacity, 0.35);

@@ -27,13 +27,7 @@ fn surface_flush<'a>(
     let mut paint_cache = PaintCache::default();
     let mut draw_list = DrawList::new();
     UiSurfaceRuntime::new(
-        SurfaceFrame {
-            tree,
-            store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        },
+        SurfaceFrame::new(tree, store, &mut text, &mut paint_cache, &mut draw_list),
         controls,
     )
     .flush(mounts)
@@ -650,13 +644,13 @@ fn ime_primary_and_additional_runtime_settle_independently() {
     );
     seed_prefixed(&mut store, "p", &["one"], 1, false, false);
     UiSurfaceRuntime::new(
-        SurfaceFrame {
-            tree: &mut tree,
-            store: &mut store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        },
+        SurfaceFrame::new(
+            &mut tree,
+            &mut store,
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        ),
         &mut primary,
     )
     .flush_with_controller_mount([&mut mount_p], (&mut mount_s, &mut additional))
@@ -687,13 +681,13 @@ fn ime_primary_and_additional_runtime_settle_independently() {
     );
     seed_prefixed(&mut store, "s", &[], 1, false, true);
     UiSurfaceRuntime::new(
-        SurfaceFrame {
-            tree: &mut tree,
-            store: &mut store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        },
+        SurfaceFrame::new(
+            &mut tree,
+            &mut store,
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        ),
         &mut primary,
     )
     .flush_with_controller_mount([&mut mount_p], (&mut mount_s, &mut additional))
@@ -720,13 +714,13 @@ fn ime_primary_and_additional_runtime_settle_independently() {
 
     // publish_with_controller_mount settles additional runtime exactly once.
     UiSurfaceRuntime::new(
-        SurfaceFrame {
-            tree: &mut tree,
-            store: &mut store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        },
+        SurfaceFrame::new(
+            &mut tree,
+            &mut store,
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        ),
         &mut primary,
     )
     .publish_with_controller_mount([&mut mount_p], (&mut mount_s, &mut additional))
@@ -841,13 +835,13 @@ export component Main() {
                 let mut paint_cache = PaintCache::default();
                 let mut draw_list = DrawList::new();
                 UiSurfaceRuntime::new(
-                    SurfaceFrame {
-                        tree: &mut tree,
-                        store: &mut store,
-                        text: &mut text,
-                        paint_cache: &mut paint_cache,
-                        draw_list: &mut draw_list,
-                    },
+                    SurfaceFrame::new(
+                        &mut tree,
+                        &mut store,
+                        &mut text,
+                        &mut paint_cache,
+                        &mut draw_list,
+                    ),
                     &mut runtime,
                 )
                 .flush_with_mount_deltas([&mut mount], |_, _, _, _| {})
@@ -953,13 +947,13 @@ fn ime_refresh_for_input_between_empty_preedit_and_commit_preserves_deferral() {
     let mut paint_cache = PaintCache::default();
     let mut draw_list = DrawList::new();
     UiSurfaceRuntime::new(
-        SurfaceFrame {
-            tree: &mut f.tree,
-            store: &mut f.store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        },
+        SurfaceFrame::new(
+            &mut f.tree,
+            &mut f.store,
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        ),
         &mut f.runtime,
     )
     .refresh_for_input(frame_input, [&mut f.mount])
@@ -981,13 +975,13 @@ fn ime_refresh_for_input_between_empty_preedit_and_commit_preserves_deferral() {
     let mut frame_input = input;
     frame_input.root = f.mount.root();
     UiSurfaceRuntime::new(
-        SurfaceFrame {
-            tree: &mut f.tree,
-            store: &mut f.store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        },
+        SurfaceFrame::new(
+            &mut f.tree,
+            &mut f.store,
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        ),
         &mut f.runtime,
     )
     .refresh_for_input(frame_input, [&mut f.mount])

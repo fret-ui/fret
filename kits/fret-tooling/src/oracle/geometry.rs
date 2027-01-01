@@ -318,13 +318,7 @@ mod tests {
         let input = SurfaceFrameInput::new(root, viewport, 1.0, 0.016);
         for _ in 0..3 {
             UiSurfaceRuntime::new(
-                SurfaceFrame {
-                    tree: &mut tree,
-                    store: &mut store,
-                    text: &mut text,
-                    paint_cache: &mut paint,
-                    draw_list: &mut draw,
-                },
+                SurfaceFrame::new(&mut tree, &mut store, &mut text, &mut paint, &mut draw),
                 &mut base,
             )
             .step(input, [&mut mount])

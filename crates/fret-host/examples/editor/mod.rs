@@ -1816,7 +1816,7 @@ impl HostApp for Editor {
         if self.workspace.replacements.contains_key(&id) {
             return Ok(());
         }
-        set_label(runtime.frame.store, "editor.theme", self.theme);
+        set_label(runtime.frame.store_mut(), "editor.theme", self.theme);
         match self.workspace.panels.route(id) {
             Some(Route::Scene) => {
                 let Workspace {
@@ -1830,17 +1830,14 @@ impl HostApp for Editor {
                     studio,
                     ..
                 } = self.workspace.as_mut();
-                if inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store)? {
+                let layout_feedback = runtime.is_layout_feedback();
+                let (tree, store) = runtime.frame.tree_store_mut();
+                if inspector.retire_closed_color(tree, store)? {
                     inspector.sync_eyedropper(studio.services.eyedropper());
                 }
-                if !runtime.is_layout_feedback() {
-                    report(assets.sync(
-                        runtime.frame.tree,
-                        runtime.frame.store,
-                        runtime.controls,
-                        mount,
-                    ));
-                    inspector.capture_color_text_commits(runtime.frame.tree, runtime.frame.store);
+                if !layout_feedback {
+                    report(assets.sync(tree, store, runtime.controls, mount));
+                    inspector.capture_color_text_commits(tree, store);
                 }
                 runtime.flush_with_controller_mount(
                     [&mut *mount, inspector.skin_mount()],
@@ -1850,38 +1847,31 @@ impl HostApp for Editor {
                     return Ok(());
                 }
 
-                let hud_scale = runtime
-                    .frame
-                    .store
-                    .surface_hud_scale(runtime.frame.tree.id(), mount.root());
-                report(palette::fit_results(
-                    runtime.frame.tree,
-                    *palette_results,
-                    hud_scale,
-                ));
-                report(hierarchy.project(runtime.frame.tree, runtime.frame.store, document));
-                if inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store)? {
+                let (tree, store) = runtime.frame.tree_store_mut();
+                let hud_scale = store.surface_hud_scale(tree.id(), mount.root());
+                report(palette::fit_results(tree, *palette_results, hud_scale));
+                report(hierarchy.project(tree, store, document));
+                if inspector.retire_closed_color(tree, store)? {
                     inspector.sync_eyedropper(studio.services.eyedropper());
                 }
                 report(diagnostics.sync(
-                    runtime.frame.tree,
-                    runtime.frame.store,
+                    tree,
+                    store,
                     &mut [mount, &mut hierarchy.mount, inspector.skin_mount()],
                 ));
                 Ok(())
             }
             Some(Route::Console) => {
                 runtime.flush([&mut self.console_mount])?;
-                if runtime.is_layout_feedback() {
-                    report(
-                        self.console
-                            .measure_rows(runtime.frame.tree, runtime.frame.store),
-                    );
+                let layout_feedback = runtime.is_layout_feedback();
+                let (tree, store) = runtime.frame.tree_store_mut();
+                if layout_feedback {
+                    report(self.console.measure_rows(tree, store));
                 } else {
                     let rows = &mut self.console.rows;
                     report(rows.pool.inherit_themes(
-                        runtime.frame.tree,
-                        runtime.frame.store,
+                        tree,
+                        store,
                         &self.console_mount,
                         rows.content,
                     ));
@@ -1891,12 +1881,13 @@ impl HostApp for Editor {
             Some(Route::Instance) => {
                 let studio = &mut self.workspace.studio;
                 let panel = self.workspace.panels.instances.get_mut(&id).unwrap();
+                let layout_feedback = runtime.is_layout_feedback();
+                let (tree, store) = runtime.frame.tree_store_mut();
                 if let Some(inspector) = panel.inspector() {
-                    inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store)?;
+                    inspector.retire_closed_color(tree, store)?;
                     inspector.sync_eyedropper_for(studio.services.eyedropper(), id);
-                    if !runtime.is_layout_feedback() {
-                        inspector
-                            .capture_color_text_commits(runtime.frame.tree, runtime.frame.store);
+                    if !layout_feedback {
+                        inspector.capture_color_text_commits(tree, store);
                     }
                 }
                 runtime.flush(panel.mounts().into_iter().flatten())

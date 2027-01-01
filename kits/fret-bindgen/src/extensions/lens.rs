@@ -146,7 +146,7 @@ impl Lenses<'_, '_> {
                 )
             };
             if external {
-                decode.push_str(r#"if !steps.is_empty() {return Err(::fret_data::WriteRejection { code: "unsupported_subpath".into(), message: "External codecs require a whole-value write".into() })}; "#);
+                decode.push_str(r#"if !steps.is_empty() {return Err(::fret_data::WriteRejection::new("unsupported_subpath".into(), "External codecs require a whole-value write".into()))}; "#);
             } else {
                 decode.push_str("if !steps.is_empty() {return Err(invalid_write())}; ");
             }

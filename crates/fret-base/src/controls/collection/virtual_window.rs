@@ -297,7 +297,7 @@ impl BaseRuntime {
                     tree,
                     lease.occupant().node(),
                     adapter,
-                    snapshot.revision().generation,
+                    snapshot.revision().generation(),
                 )? {
                     pins.push(pin);
                 }

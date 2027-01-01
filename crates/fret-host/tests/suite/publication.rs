@@ -766,10 +766,10 @@ fn acknowledge_port_settles_native_text_without_a_controller_key() {
         } else {
             surface.acknowledge_port(
                 &action,
-                Err(fret_data::WriteRejection {
-                    code: "invalid".into(),
-                    message: "Invalid caption".into(),
-                }),
+                Err(fret_data::WriteRejection::new(
+                    "invalid".into(),
+                    "Invalid caption".into(),
+                )),
             );
             TextSettlementStatus::Rejected
         };

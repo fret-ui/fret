@@ -455,14 +455,15 @@ impl PaneFrame {
             cpu_frame_damage(
                 ui,
                 frame,
-                input.force_extract || !frame.repainted && ui.list.revision() != previous_revision,
+                input.force_extract
+                    || !frame.repainted() && ui.list.revision() != previous_revision,
             )
         } else {
             DamageRegion::EMPTY
         };
 
         let next = redraw_after_frame(ui, requests.redraw, frame);
-        let commit = Some(ui.stage_pane(update, next, frame.repainted));
+        let commit = Some(ui.stage_pane(update, next, frame.repainted()));
         Ok(PaneOutput {
             next,
             siblings: requests.siblings,

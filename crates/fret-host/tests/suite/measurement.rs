@@ -107,7 +107,7 @@ fn hosted_frames_measure_new_and_resized_custom_leaves_before_extracting_paint()
         let frame = ui
             .step_with_app(CHART_SURFACE, input, &mut text, &mut app)
             .unwrap();
-        assert!(frame.repainted);
+        assert!(frame.repainted());
         let chart = ui.tree.children(root)[0];
         let width = authored_width as f32;
         let bounds = Rect::new(0.0, 0.0, width, (width - 16.0) * 0.5);
@@ -120,6 +120,6 @@ fn hosted_frames_measure_new_and_resized_custom_leaves_before_extracting_paint()
     assert!(
         !ui.step_with_app(CHART_SURFACE, input, &mut text, &mut app)
             .unwrap()
-            .repainted
+            .repainted()
     );
 }

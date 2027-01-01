@@ -79,26 +79,71 @@ impl PublicWriteLog {
 /// A diagnostic view of the last published value and direct graph edges of one store path.
 #[derive(Debug, PartialEq)]
 pub struct PathInspection<'a> {
-    /// Interned path in the inspected store.
-    pub id: PathId,
-    /// Synthetic row and vector projections have an ID and no name.
-    pub name: Option<&'a str>,
-    /// Origin of the retained path.
-    pub origin: PathOrigin,
-    /// The declared kind, or the current non-null kind of a public untyped path.
-    pub kind: Option<ValueKind>,
-    /// Current value or its observation status.
-    pub value: InspectedValue<'a>,
-    /// Paths read by this computed value.
-    pub dependencies: Vec<PathId>,
-    /// Computed paths that read this value.
-    pub dependents: Vec<PathId>,
-    /// Live node properties subscribed to the value.
-    pub subscribers: Vec<BindingSubscriber<'a>>,
-    /// Omitted for redacted and uninitialized values.
-    pub revision: Option<u64>,
-    /// Whether an inspector may propose a direct write.
-    pub writable: bool,
+    pub(crate) id: PathId,
+    pub(crate) name: Option<&'a str>,
+    pub(crate) origin: PathOrigin,
+    pub(crate) kind: Option<ValueKind>,
+    pub(crate) value: InspectedValue<'a>,
+    pub(crate) dependencies: Vec<PathId>,
+    pub(crate) dependents: Vec<PathId>,
+    pub(crate) subscribers: Vec<BindingSubscriber<'a>>,
+    pub(crate) revision: Option<u64>,
+    pub(crate) writable: bool,
+}
+
+impl<'a> PathInspection<'a> {
+    /// Describes a path before attaching graph edges, subscribers or write metadata.
+    pub const fn new(
+        id: PathId,
+        name: Option<&'a str>,
+        origin: PathOrigin,
+        kind: Option<ValueKind>,
+        value: InspectedValue<'a>,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            origin,
+            kind,
+            value,
+            dependencies: Vec::new(),
+            dependents: Vec::new(),
+            subscribers: Vec::new(),
+            revision: None,
+            writable: false,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Interned path in the inspected store.
+        pub [const] fn id(&self) -> PathId = self.id;
+        /// Synthetic row and vector projections have an ID and no name.
+        pub [const] fn name(&self) -> Option<&'a str> = self.name;
+        /// Origin of the retained path.
+        pub [const] fn origin(&self) -> PathOrigin = self.origin;
+        /// The declared kind, or the current non-null kind of a public untyped path.
+        pub [const] fn kind(&self) -> Option<ValueKind> = self.kind;
+        /// Current value or its observation status.
+        pub [const] fn value(&self) -> InspectedValue<'a> = self.value;
+        /// Paths read by this computed value.
+        pub [const] fn dependencies(&self) -> &[PathId] = self.dependencies.as_slice();
+        /// Computed paths that read this value.
+        pub [const] fn dependents(&self) -> &[PathId] = self.dependents.as_slice();
+        /// Live node properties subscribed to the value.
+        pub [const] fn subscribers(&self) -> &[BindingSubscriber<'a>] = self.subscribers.as_slice();
+        /// Omitted for redacted and uninitialized values.
+        pub [const] fn revision(&self) -> Option<u64> = self.revision;
+        /// Whether an inspector may propose a direct write.
+        pub [const] fn writable(&self) -> bool = self.writable;
+    }
+
+    crate::macros::refinements! {
+        fn with_dependencies(dependencies: Vec<PathId>);
+        fn with_dependents(dependents: Vec<PathId>);
+        fn with_subscribers(subscribers: Vec<BindingSubscriber<'a>>);
+        [const] fn with_revision(revision: Option<u64>);
+        [const] fn with_writable(writable: bool);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -115,12 +160,33 @@ pub enum InspectedValue<'a> {
 /// A retained node property that reads this path, including selector-bucket subscriptions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BindingSubscriber<'a> {
-    /// Tree owning the binding target.
-    pub tree: TreeId,
-    /// Node receiving the bound value.
-    pub node: NodeId,
-    /// Property on the receiving node.
-    pub property: &'a str,
+    pub(crate) tree: TreeId,
+    pub(crate) node: NodeId,
+    pub(crate) property: &'a str,
+}
+
+impl<'a> BindingSubscriber<'a> {
+    /// Identifies the retained property subscribed to a store path.
+    pub const fn new(tree: TreeId, node: NodeId, property: &'a str) -> Self {
+        Self {
+            tree,
+            node,
+            property,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Tree owning the binding target.
+        pub [const] fn tree(&self) -> TreeId = self.tree;
+        /// Node receiving the bound value.
+        pub [const] fn node(&self) -> NodeId = self.node;
+        /// Property on the receiving node.
+        pub [const] fn property(&self) -> &'a str = self.property;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_property(property: &'a str);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]

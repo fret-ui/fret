@@ -15,13 +15,27 @@ use crate::schema::sha256;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LiveOpsEntry {
-    /// Asset addressed by this manifest entry.
-    pub uri: AssetUri,
-    /// A lowercase, 64-character SHA-256 digest of the exact asset bytes.
-    pub sha256: String,
+    uri: AssetUri,
+    sha256: String,
 }
 
 impl LiveOpsEntry {
+    /// Pairs an asset URI with its expected SHA-256 digest.
+    pub const fn new(uri: AssetUri, sha256: String) -> Self {
+        Self { uri, sha256 }
+    }
+
+    crate::macros::accessors! {
+        /// Asset addressed by this manifest entry.
+        pub [const] fn uri(&self) -> &AssetUri = &self.uri;
+        /// A lowercase, 64-character SHA-256 digest of the exact asset bytes.
+        pub [const] fn sha256(&self) -> &str = self.sha256.as_str();
+    }
+
+    crate::macros::refinements! {
+        fn with_sha256(sha256: String);
+    }
+
     /// Computes an entry from the exact asset bytes.
     pub fn from_bytes(uri: AssetUri, bytes: &[u8]) -> Self {
         Self {

@@ -100,12 +100,12 @@ impl Action {
 
     /// Decodes a known host action with its declared payload contract.
     pub fn from_envelope(envelope: &::fret_data::ActionWireEnvelope) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
-        let payload = match &envelope.payload {
+        let payload = match envelope.payload() {
             ::fret_data::ActionWirePayload::NoPayload => ::core::option::Option::None,
             ::fret_data::ActionWirePayload::Payload(value) => ::core::option::Option::Some(value),
             ::fret_data::ActionWirePayload::Fields(_) => return ::core::result::Result::Err(::fret_data::ActionWireError::InvalidValue),
         };
-        Self::decode(&envelope.action, payload)
+        Self::decode(envelope.action(), payload)
     }
 
     pub(crate) fn decode(name: &::core::primitive::str, _payload: ::core::option::Option<&::fret_data::UiValue>) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {

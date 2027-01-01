@@ -191,7 +191,7 @@ impl Entry {
 
 impl UiReflect for Entry {
     fn schema(&self) -> Cow<'static, UiSchema> {
-        let mut schema = fret_schema!("Entry";
+        let schema = fret_schema!(self.schema_name;
             "title" => "Fabric", FieldKind::String, category = "Description";
             "maybe" => "Optional text", FieldKind::Optional(Box::new(FieldKind::String)), category = "Description";
             "items" => "Samples", FieldKind::List(Box::new(FieldKind::Int { min: None, max: None })), category = "Data";
@@ -205,20 +205,16 @@ impl UiReflect for Entry {
             "curve" => "Curve", FieldKind::List(Box::new(FieldKind::Vec2 { drag_speed: 1.0 })), category = "Values";
             "ramp" => "Ramp", FieldKind::List(Box::new(FieldKind::Color)), category = "Values";
         );
-        schema.type_name = self.schema_name.into();
+        let mut fields = schema.into_fields();
         if let Some(kind) = &self.weight_kind {
-            let weight = schema
-                .fields
+            let weight = fields
                 .iter_mut()
-                .find(|field| field.path == "weight")
+                .find(|field| field.path() == "weight")
                 .unwrap();
-            weight.kind = kind.clone();
-            weight.step = Some(5.0);
+            *weight = weight.clone().with_kind(kind.clone()).with_step(Some(5.0));
         }
-        schema
-            .fields
-            .retain(|field| self.omitted_field != Some(field.path.as_str()));
-        Cow::Owned(schema)
+        fields.retain(|field| self.omitted_field != Some(field.path().as_str()));
+        Cow::Owned(UiSchema::new(self.schema_name.into(), fields))
     }
 
     fn get_field(&self, path: &str) -> Option<UiValue> {
@@ -265,38 +261,35 @@ impl UiReflect for Entry {
 
     fn try_set_field(&mut self, path: &str, value: UiValue) -> Result<(), FieldRejection> {
         if self.rejects_position && path == "position" {
-            return Err(FieldRejection {
-                code: "position.rejected".into(),
-                message: "Correct the position and try again".into(),
-            });
+            return Err(FieldRejection::new(
+                "position.rejected".into(),
+                "Correct the position and try again".into(),
+            ));
         }
         if self.rejects_item && path == "items[0]" {
-            return Err(FieldRejection {
-                code: "item.locked".into(),
-                message: "The item is locked".into(),
-            });
+            return Err(FieldRejection::new(
+                "item.locked".into(),
+                "The item is locked".into(),
+            ));
         }
         if self.rejects_title && path == "title" && value.as_str() == Some("reserved") {
-            return Err(FieldRejection {
-                code: "name.reserved".into(),
-                message: "Choose another fabric name".into(),
-            });
+            return Err(FieldRejection::new(
+                "name.reserved".into(),
+                "Choose another fabric name".into(),
+            ));
         }
         if matches!(path, "curve" | "ramp") {
             if self.rejects_widget {
-                return Err(FieldRejection {
-                    code: "widget.rejected".into(),
-                    message: "The target rejected the widget draft".into(),
-                });
+                return Err(FieldRejection::new(
+                    "widget.rejected".into(),
+                    "The target rejected the widget draft".into(),
+                ));
             }
             self.widget_writes += 1;
         }
-        self.set_field(path, value)
-            .then_some(())
-            .ok_or_else(|| FieldRejection {
-                code: "fixture.no_field".into(),
-                message: "Cannot write this field".into(),
-            })
+        self.set_field(path, value).then_some(()).ok_or_else(|| {
+            FieldRejection::new("fixture.no_field".into(), "Cannot write this field".into())
+        })
     }
 
     fn field_override(&self, path: &str) -> Option<Option<UiValue>> {
@@ -1152,7 +1145,7 @@ fn view_field(ui: &Harness, path: &str) -> fret_inspector::FieldView {
         .sections
         .into_iter()
         .flat_map(fret_inspector::SectionView::into_fields)
-        .find(|field| field.meta().path == path)
+        .find(|field| field.meta().path() == path)
         .unwrap()
 }
 
@@ -1161,7 +1154,7 @@ fn favorite_paths(controller: &InspectorController) -> Vec<smol_str::SmolStr> {
         .view()
         .favorites()
         .iter()
-        .map(|field| field.meta().path.clone())
+        .map(|field| field.meta().path().clone())
         .collect()
 }
 
@@ -1214,7 +1207,7 @@ fn favorites_restore_in_host_order_across_schemas_and_search() {
         .sections
         .iter()
         .flat_map(|section| section.fields())
-        .find(|field| field.meta().path == "items")
+        .find(|field| field.meta().path() == "items")
         .unwrap();
     assert_eq!(view.favorites()[1], items.children()[0]);
     assert!(items.children()[0].favorite());

@@ -13,11 +13,7 @@ use std::collections::HashMap;
 
 pub(super) const KIT_PANEL: TagSpec = TagSpec::new(
     "kit_panel",
-    &[CustomPropSpec {
-        name: "panel_height",
-        kind: ValueKind::I64,
-        required: true,
-    }],
+    &[CustomPropSpec::new("panel_height", ValueKind::I64, true)],
 );
 pub(super) const SOURCE: &str = r#"
     @fret(1)

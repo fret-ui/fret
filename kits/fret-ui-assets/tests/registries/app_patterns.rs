@@ -1122,27 +1122,18 @@ fn save_reply(attempt: i64, id: u64, error: &str) -> UiValue {
 }
 
 fn asset_window(revision: u64, visible: Range<usize>, row_extent: f32) -> VirtualWindowSnapshot {
-    let revision = VirtualRevision {
-        generation: 1,
-        revision,
-    };
+    let revision = VirtualRevision::new(1, revision);
     let admitted = visible.start.saturating_sub(3)..(visible.end + 3).min(ITEM_COUNT);
-    let items = admitted.map(|row| VirtualWindowItem {
-        row,
-        column: None,
-        value: asset_item(row as u64 + 1, &format!("Preview {}", row + 1)),
-        fields: vec![],
+    let items = admitted.map(|row| {
+        VirtualWindowItem::new(
+            row,
+            asset_item(row as u64 + 1, &format!("Preview {}", row + 1)),
+        )
     });
     VirtualWindowSnapshot::new(
         revision,
         Arc::new(LibraryKeys(revision)),
-        VirtualAxisWindow {
-            count: ITEM_COUNT,
-            visible,
-            sticky: vec![],
-            pinned: vec![],
-            sizes: VirtualAxisSize::Fixed(row_extent),
-        },
+        VirtualAxisWindow::new(ITEM_COUNT, visible, VirtualAxisSize::Fixed(row_extent)),
         None,
         items,
     )

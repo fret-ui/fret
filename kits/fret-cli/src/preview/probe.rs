@@ -37,10 +37,11 @@ struct PublicPaintSample {
 
 impl PreviewProbe<'_> {
     pub(super) fn extract_public(&mut self, paint: &mut PaintCache, draw: &mut DrawList) {
+        let (tree, text) = self.runtime.tree_text_mut();
         extract_public_draw_list(
-            self.runtime.tree,
+            tree,
             self.input.root,
-            self.runtime.text,
+            text,
             paint,
             self.input.scale_factor(),
             draw,
@@ -51,16 +52,7 @@ impl PreviewProbe<'_> {
         runtime: &'a mut SurfaceFrame<'_>,
         base: &'a mut BaseRuntime,
     ) -> UiSurfaceRuntime<'a> {
-        UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: runtime.tree,
-                store: runtime.store,
-                text: runtime.text,
-                paint_cache: runtime.paint_cache,
-                draw_list: runtime.draw_list,
-            },
-            base,
-        )
+        UiSurfaceRuntime::new(runtime.reborrow(), base)
     }
 
     fn step(
@@ -69,35 +61,36 @@ impl PreviewProbe<'_> {
     ) -> Result<WakeObservation, BlueprintError> {
         let root = self.input.root;
         if let Some(work) = &self.work {
-            work.begin_frame(self.runtime.text);
+            work.begin_frame(self.runtime.text_mut());
         }
         let frame = Self::surface_runtime(&mut self.runtime, self.base)
             .step(self.input, [&mut *self.mounted])?;
         if let Some(work) = &mut self.work {
-            work.end_frame(self.runtime.tree, self.runtime.text, frame.repainted);
+            let (tree, text) = self.runtime.tree_text_mut();
+            work.end_frame(tree, text, frame.repainted());
         }
-        let repainted = frame.repainted
+        let repainted = frame.repainted()
             && public.is_none_or(|sample| {
                 self.extract_public(&mut sample.cache, &mut sample.draw);
                 let fingerprint = sample.draw.fingerprint();
                 sample.fingerprint.replace(fingerprint) != Some(fingerprint)
             });
         let observed =
-            WakeObservation::capture(self.runtime.tree, root, repainted, frame.motion_busy)
+            WakeObservation::capture(self.runtime.tree(), root, repainted, frame.motion_busy())
                 .with_layout_feedback(
                     self.mounted
-                        .has_pending_container_feedback(self.runtime.tree, root),
+                        .has_pending_container_feedback(self.runtime.tree(), root),
                 );
         // As on-demand hosts do, consume the request after presentation. The
         // observation must keep the request even though the tree no longer does.
-        let _ = self.runtime.tree.take_anim_frame_request();
+        let _ = self.runtime.tree_mut().take_anim_frame_request();
         Ok(observed)
     }
 
     pub(super) fn settle(&mut self, warmup: u32) -> Result<Settlement, BlueprintError> {
         const SETTLING_FRAMES: u32 = 120;
         debug_assert!(warmup <= SETTLING_FRAMES - 2);
-        let tree = &*self.runtime.tree;
+        let tree = self.runtime.tree();
         let mut public = tree
             .node_ids()
             .any(|node| !presents_public_text(tree, node))
@@ -135,7 +128,7 @@ impl PreviewProbe<'_> {
         let mut visited = std::collections::HashSet::new();
         loop {
             self.key(KeyCode::Tab)?;
-            let tree = &self.runtime.tree;
+            let tree = self.runtime.tree();
             let current = tree.focused_for_seat(self.seat);
             if current.is_some() && target.is_none_or(|target| current == Some(target)) {
                 return Ok(tree.focus_visible_for_seat(self.seat));
@@ -152,14 +145,14 @@ impl PreviewProbe<'_> {
 
     pub(super) fn node_for_key(&self, key: &str) -> Option<fret_core::NodeId> {
         self.runtime
-            .tree
+            .tree()
             .find_by_key(self.input.root, key)
             .or_else(|| self.mounted.named_node(key))
     }
 
     pub(super) fn seat_for_node(&self, node: NodeId) -> SeatId {
         self.mounted
-            .input_seat(self.runtime.tree, self.runtime.store, node)
+            .input_seat(self.runtime.tree(), self.runtime.store(), node)
             .unwrap_or(SeatId::PRIMARY)
     }
 
@@ -194,38 +187,32 @@ impl PreviewProbe<'_> {
         let mut batch = Self::surface_runtime(&mut self.runtime, self.base)
             .publish([&mut *self.mounted], |_, _, _, _| {})?;
         for request in batch.drain_confirmations() {
-            self.runtime
-                .store
-                .resolve_confirmation(self.runtime.tree, request, false);
+            let (tree, store) = self.runtime.tree_store_mut();
+            store.resolve_confirmation(tree, request, false);
         }
         Ok(batch)
     }
 
     pub(super) fn dispatch(&mut self, event: InputEvent) -> InputResponse {
         let input = self.input_context();
-        self.runtime
-            .tree
-            .set_pointer_device_seat(input.device(), input.seat());
+        let (tree, store) = self.runtime.tree_store_mut();
+        tree.set_pointer_device_seat(input.device(), input.seat());
         let response = self.base.dispatch_for_pointer(
-            self.runtime.tree,
-            self.runtime.store,
+            tree,
+            store,
             input.surface(),
             event,
             Default::default(),
             (Some(input.device()), None),
         );
-        let attempts = self.runtime.tree.take_matching_dismiss_attempts(|attempt| {
+        let attempts = tree.take_matching_dismiss_attempts(|attempt| {
             self.base
                 .part_owner(attempt.root)
                 .is_some_and(|owner| self.base.collection(owner.control()).is_some())
         });
         for attempt in attempts {
-            self.base.resolve_collection_dismissal(
-                self.runtime.tree,
-                self.runtime.store,
-                attempt,
-                true,
-            );
+            self.base
+                .resolve_collection_dismissal(tree, store, attempt, true);
         }
         response
     }
@@ -286,14 +273,11 @@ export component Main() {
             .unwrap();
         base.attach(&mut tree, &mut store, &mounted).unwrap();
         let root = mounted.root();
+        let mut text = super::super::fixture::text_cache();
+        let mut paint = PaintCache::new();
+        let mut draw = DrawList::new();
         let mut probe = PreviewProbe {
-            runtime: SurfaceFrame {
-                tree: &mut tree,
-                store: &mut store,
-                text: &mut super::super::fixture::text_cache(),
-                paint_cache: &mut PaintCache::new(),
-                draw_list: &mut DrawList::new(),
-            },
+            runtime: SurfaceFrame::new(&mut tree, &mut store, &mut text, &mut paint, &mut draw),
             base: &mut base,
             mounted: &mut mounted,
             input: SurfaceFrameInput::new(root, ViewportMetrics::new([240.0, 200.0]), 1.0, 0.016),
@@ -310,21 +294,18 @@ export component Main() {
             },
             InputEvent::KeyUp { stroke },
         ] {
-            probe.base.dispatch(
-                probe.runtime.tree,
-                probe.runtime.store,
-                root,
-                event,
-                Default::default(),
-            );
+            let (tree, store) = probe.runtime.tree_store_mut();
+            probe
+                .base
+                .dispatch(tree, store, root, event, Default::default());
         }
         probe.settle(3).unwrap();
-        assert!(probe.runtime.tree.surface_layers(root).next().is_some());
-        let item = probe.runtime.tree.find_by_key(root, "menu_item").unwrap();
-        assert_eq!(probe.runtime.tree.focused(), Some(item));
+        assert!(probe.runtime.tree().surface_layers(root).next().is_some());
+        let item = probe.runtime.tree().find_by_key(root, "menu_item").unwrap();
+        assert_eq!(probe.runtime.tree().focused(), Some(item));
         assert!(probe.focus(Some("after")).unwrap());
         probe.settle(3).unwrap();
-        assert!(probe.runtime.tree.surface_layers(root).next().is_none());
+        assert!(probe.runtime.tree().surface_layers(root).next().is_none());
     }
 
     #[test]
@@ -338,14 +319,11 @@ export component Main() {
             .mount(&mut tree, &mut store, "Main", Default::default())
             .unwrap();
         let root = mounted.root();
+        let mut text = TextLayoutCache::new();
+        let mut paint = PaintCache::new();
+        let mut draw = DrawList::new();
         let mut probe = PreviewProbe {
-            runtime: SurfaceFrame {
-                tree: &mut tree,
-                store: &mut store,
-                text: &mut TextLayoutCache::new(),
-                paint_cache: &mut PaintCache::new(),
-                draw_list: &mut DrawList::new(),
-            },
+            runtime: SurfaceFrame::new(&mut tree, &mut store, &mut text, &mut paint, &mut draw),
             base: &mut BaseRuntime::default(),
             mounted: &mut mounted,
             input: SurfaceFrameInput::new(root, ViewportMetrics::new([100.0, 100.0]), 1.0, 0.016),
@@ -353,10 +331,10 @@ export component Main() {
             seat: SeatId::PRIMARY,
         };
         probe.settle(3).unwrap();
-        probe.runtime.tree.request_anim_frame(root);
+        probe.runtime.tree_mut().request_anim_frame(root);
         let previous = probe.step(None).unwrap();
-        assert!(!probe.runtime.tree.has_anim_frame_request());
-        probe.runtime.tree.request_anim_frame(root);
+        assert!(!probe.runtime.tree().has_anim_frame_request());
+        probe.runtime.tree_mut().request_anim_frame(root);
         let current = probe.step(None).unwrap();
         assert_eq!(
             inspect_idle(&previous, current).verdict(),

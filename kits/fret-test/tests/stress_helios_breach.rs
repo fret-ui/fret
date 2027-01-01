@@ -352,15 +352,9 @@ fn moving_targets_and_damage_slots_at_120hz_keep_layout_and_work_bounded() {
     text.register_font_blob(Blob::new(Arc::new(ttf_noto_sans::REGULAR)));
     let mut paint = PaintCache::new();
     let mut draw = DrawList::new();
-    SurfaceFrame {
-        tree: &mut tree,
-        store: &mut store,
-        text: &mut text,
-        paint_cache: &mut paint,
-        draw_list: &mut draw,
-    }
-    .step(input(0), [&mut mount], |_| {})
-    .expect("initialize retained HUD layout");
+    SurfaceFrame::new(&mut tree, &mut store, &mut text, &mut paint, &mut draw)
+        .step(input(0), [&mut mount], |_| {})
+        .expect("initialize retained HUD layout");
 
     let markers = tree.find_by_key(root, "markers").expect("marker container");
     let damage = tree.find_by_key(root, "damage").expect("damage container");
@@ -398,24 +392,18 @@ fn moving_targets_and_damage_slots_at_120hz_keep_layout_and_work_bounded() {
         }
         assert!(marker_mount.project_world_markers(&mut tree, &targets));
         assert!(damage_mount.project_damage(&mut tree, &pool));
-        let result = SurfaceFrame {
-            tree: &mut tree,
-            store: &mut store,
-            text: &mut text,
-            paint_cache: &mut paint,
-            draw_list: &mut draw,
-        }
-        .finish(input(frame), |input, tree, text| {
-            input.layout(tree, text);
-            None
-        });
+        let result = SurfaceFrame::new(&mut tree, &mut store, &mut text, &mut paint, &mut draw)
+            .finish(input(frame), |input, tree, text| {
+                input.layout(tree, text);
+                None
+            });
 
         #[cfg(not(debug_assertions))]
         if frame > WARMUP {
             peak = peak.max((start.elapsed(), frame));
         }
 
-        assert!(result.repainted, "frame {frame} reused stale paint");
+        assert!(result.repainted(), "frame {frame} reused stale paint");
         let stats = *work.0.lock().expect("frame work");
         assert_eq!(stats.layout_passes, 0, "frame {frame} ran Taffy");
         assert_eq!(

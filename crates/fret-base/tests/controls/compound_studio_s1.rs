@@ -98,13 +98,13 @@ impl Workbench {
     fn flush(&mut self) {
         for _ in 0..3 {
             let batch = UiSurfaceRuntime::new(
-                SurfaceFrame {
-                    tree: &mut self.tree,
-                    store: &mut self.store,
-                    text: &mut Default::default(),
-                    paint_cache: &mut Default::default(),
-                    draw_list: &mut Default::default(),
-                },
+                SurfaceFrame::new(
+                    &mut self.tree,
+                    &mut self.store,
+                    &mut Default::default(),
+                    &mut Default::default(),
+                    &mut Default::default(),
+                ),
                 &mut self.base,
             )
             .publish([&mut self.mount], |_, _, _, _| {})
@@ -836,13 +836,13 @@ export component Main() {
                     let _ = tree.set_scroll_offset(scroll, [0.0, offset]);
                 }
                 let result = UiSurfaceRuntime::new(
-                    SurfaceFrame {
-                        tree: &mut tree,
-                        store: &mut store,
-                        text: &mut text,
-                        paint_cache: &mut paint_cache,
-                        draw_list: &mut draw_list,
-                    },
+                    SurfaceFrame::new(
+                        &mut tree,
+                        &mut store,
+                        &mut text,
+                        &mut paint_cache,
+                        &mut draw_list,
+                    ),
                     &mut base,
                 )
                 .step_with_measure(
@@ -876,7 +876,7 @@ export component Main() {
                         }
                     }
                 }
-                result.wake
+                result.wake()
             };
             tick(0);
             if resident {

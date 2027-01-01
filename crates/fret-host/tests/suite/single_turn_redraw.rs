@@ -80,7 +80,7 @@ impl LiveTurnHarness {
         let first = ui
             .step_with_app_at(SurfaceId::ROOT, input, start, &mut text, &mut app)
             .expect("initial frame");
-        assert!(first.repainted, "initial frame must paint");
+        assert!(first.repainted(), "initial frame must paint");
         Self {
             ui,
             app,
@@ -205,7 +205,7 @@ impl LiveTurnHarness {
                 &mut self.app,
             )
             .expect("present immediate frame");
-        result.repainted
+        result.repainted()
     }
 
     /// Split-frame click (P2-12): presents `Move` and `Down` frames first so their own visual

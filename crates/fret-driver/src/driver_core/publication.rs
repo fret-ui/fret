@@ -238,13 +238,13 @@ fn fallback_error_after_publication_keeps_the_committed_batch() {
     let mut draw_list = DrawList::new();
     let mut controls = BaseRuntime::default();
     let runtime = UiSurfaceRuntime::new(
-        SurfaceFrame {
-            tree: &mut tree,
-            store: &mut store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        },
+        SurfaceFrame::new(
+            &mut tree,
+            &mut store,
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        ),
         &mut controls,
     );
     let (batch, error) = admit_publication(

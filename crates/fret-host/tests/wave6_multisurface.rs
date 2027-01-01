@@ -407,18 +407,18 @@ impl MountedSurface {
             dt_seconds: 0.016,
             monotonic_ns: epoch * 16_000_000,
         });
-        let frame = SurfaceFrame {
-            tree: &mut self.tree,
+        let frame = SurfaceFrame::new(
+            &mut self.tree,
             store,
+            &mut self.text,
+            &mut self.paint,
             draw_list,
-            text: &mut self.text,
-            paint_cache: &mut self.paint,
-        };
+        );
         assert!(
             UiSurfaceRuntime::new(frame, &mut self.base)
                 .step(input, [&mut self.mount])
                 .unwrap()
-                .repainted
+                .repainted()
         );
     }
 

@@ -16,10 +16,26 @@ const SOURCE_WIDTH: usize = 8;
 /// A typed constant read from a bundle's symbol pool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Constant {
-    /// Exact ABI type ID of the constant.
-    pub ty: u16,
-    /// Encoded value for this type.
-    pub value: ConstantValue,
+    pub(crate) ty: u16,
+    pub(crate) value: ConstantValue,
+}
+
+impl Constant {
+    /// Associates a constant table value with its exact ABI type.
+    pub const fn new(ty: u16, value: ConstantValue) -> Self {
+        Self { ty, value }
+    }
+
+    crate::macros::accessors! {
+        /// Exact ABI type ID of the constant.
+        pub [const] fn ty(&self) -> u16 = self.ty;
+        /// Encoded value for this type.
+        pub [const] fn value(&self) -> ConstantValue = self.value;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_value(value: ConstantValue);
+    }
 }
 
 /// Value representations used by the ABI v1 constant table.

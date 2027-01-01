@@ -76,10 +76,10 @@ impl SpriteBundle {
                 .asset(id)
                 .ok_or("missing compiled asset descriptor")?;
             let name = bundle
-                .string(descriptor.path_id)
+                .string(descriptor.path_id())
                 .ok_or("missing compiled asset path")?;
             if let Some(&texture) = names.get(name) {
-                textures.push((descriptor.digest, texture));
+                textures.push((descriptor.digest(), texture));
                 assets.insert(texture.0, id);
             } else if cue_names.contains_key(name) {
                 cues.insert(name.to_owned(), id);

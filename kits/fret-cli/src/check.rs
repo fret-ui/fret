@@ -542,15 +542,15 @@ fn inspect_sources_with_policy(
                 let files: BTreeSet<_> = blueprint
                     .declarations
                     .iter()
-                    .map(|node| node.span.file_id)
+                    .map(|node| node.span().file_id)
                     .collect();
                 for dep in blueprint
                     .dependencies
                     .iter()
-                    .filter(|dep| dep.file_id != 0 && files.contains(&dep.file_id))
+                    .filter(|dep| dep.file_id() != 0 && files.contains(&dep.file_id()))
                 {
-                    imported.insert(dep.uri.as_str().to_owned());
-                    candidates.remove(dep.uri.as_str());
+                    imported.insert(dep.uri().as_str().to_owned());
+                    candidates.remove(dep.uri().as_str());
                 }
                 candidates.insert(uri.as_str(), blueprint);
             }

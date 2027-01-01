@@ -464,7 +464,7 @@ impl Pane {
         let path = store.find_path("caption").unwrap();
         CaptionRequest {
             target: self.target(),
-            revision: store.inspect_path(path).unwrap().revision.unwrap(),
+            revision: store.inspect_path(path).unwrap().revision().unwrap(),
         }
     }
 

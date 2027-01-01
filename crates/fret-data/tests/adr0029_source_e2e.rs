@@ -833,7 +833,11 @@ export component Main(){Demo()}"#,
                 panic!("single override expected")
             };
             let asset = b.asset(entry.payload[0]).unwrap();
-            b.string(asset.path_id).unwrap().rsplit('/').next().unwrap()
+            b.string(asset.path_id())
+                .unwrap()
+                .rsplit('/')
+                .next()
+                .unwrap()
         })
         .collect::<Vec<_>>();
     paths.sort_unstable();

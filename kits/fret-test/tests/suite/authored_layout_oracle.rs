@@ -87,13 +87,13 @@ impl Fixture {
         let input =
             SurfaceFrameInput::new(self.mount.root(), ViewportMetrics::new(size), SCALE, 0.0);
         let viewport = self.viewport();
-        SurfaceFrame {
-            tree: &mut self.tree,
-            store: &mut self.store,
-            text: &mut self.text,
-            paint_cache: &mut self.paint,
-            draw_list: &mut self.list,
-        }
+        SurfaceFrame::new(
+            &mut self.tree,
+            &mut self.store,
+            &mut self.text,
+            &mut self.paint,
+            &mut self.list,
+        )
         .step(input, [&mut self.mount], |tree| {
             if auto_overflow {
                 // The host supplies the automatic gutter policy after authored styles publish.

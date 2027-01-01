@@ -79,7 +79,7 @@ fn original_component_name_and_public_alias_enforce_the_same_arguments() {
             .entry_ports(entry)
             .unwrap()
             .into_iter()
-            .map(|port| (port.name, port.type_id, port.descriptor.flags()))
+            .map(|port| (port.name(), port.type_id(), port.descriptor().flags()))
             .collect::<Vec<_>>()
     };
     assert_eq!(reflected_types("Panel"), reflected_types("Sidebar"));
@@ -138,9 +138,9 @@ fn nominal_nullable_arguments_use_the_compiled_parameter_type_without_externs() 
         .entry_ports("Main")
         .unwrap()
         .into_iter()
-        .find(|port| port.name == Some("detail"))
+        .find(|port| port.name() == Some("detail"))
         .unwrap()
-        .type_id
+        .type_id()
         .unwrap();
     assert_ne!(ty & NULLABLE_TYPE_BIT, 0);
     assert_eq!(bundle.nominal_kind(ty), Some(NominalTypeKind::Struct));

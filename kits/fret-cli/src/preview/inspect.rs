@@ -349,7 +349,7 @@ fn authored_texture_path<'a>(
     let id = properties
         .iter()
         .find_map(|name| mounted.active_prop(store, node, name)?.as_u64())?;
-    bundle.string(bundle.asset(u32::try_from(id).ok()?)?.path_id)
+    bundle.string(bundle.asset(u32::try_from(id).ok()?)?.path_id())
 }
 
 fn texture_limit(

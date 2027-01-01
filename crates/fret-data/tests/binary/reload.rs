@@ -481,9 +481,10 @@ fn assert_atomic_admission_failure(
 fn verified_binary_mount_and_pool_reload_bind_externs_actions_records_and_tokens() {
     let initial = load(BINDINGS);
     let externs = initial.externs().unwrap();
-    let &[fret_data::runtime::BundleExtern { type_id: ty, .. }] = externs.as_slice() else {
+    let [declaration] = externs.as_slice() else {
         panic!("expected one public extern")
     };
+    let ty = declaration.type_id();
     let options = CompiledBundleOptions::default().with(|config| {
         config.bindings = BundleHostBindings::default().with(|options| {
             options.externs = vec!["host.contact".into()];
@@ -592,12 +593,14 @@ fn binary_row_templates_resolve_by_rom_site_across_modules() {
     let row_templates = handles
         .into_iter()
         .zip(INTERNAL)
-        .map(|(handle, entry)| BundleRowTemplate {
-            site: probe
-                .node_source_key(probe.named_node(handle).unwrap())
-                .unwrap(),
-            reference: "Row".into(),
-            entry: entry.into(),
+        .map(|(handle, entry)| {
+            BundleRowTemplate::new(
+                probe
+                    .node_source_key(probe.named_node(handle).unwrap())
+                    .unwrap(),
+                "Row".into(),
+                entry.into(),
+            )
         })
         .collect::<Vec<_>>();
     let options = CompiledBundleOptions::default().with(|options| {
@@ -605,12 +608,17 @@ fn binary_row_templates_resolve_by_rom_site_across_modules() {
         options.internal_row_entries = INTERNAL.into_iter().map(Into::into).collect();
     });
     let mut invalid = options.clone();
-    invalid.row_templates[0].entry = "Missing".into();
+    invalid.row_templates[0] = options.row_templates[0]
+        .clone()
+        .with_entry("Missing".into());
     assert!(
         CompiledModule::from_verified_bundle_with_options(bundle.clone(), &[], invalid).is_err()
     );
     let mut invalid = options.clone();
-    invalid.row_templates[0].site.1 = u32::MAX;
+    let site = options.row_templates[0].site();
+    invalid.row_templates[0] = options.row_templates[0]
+        .clone()
+        .with_site((site.0, u32::MAX));
     assert!(
         CompiledModule::from_verified_bundle_with_options(bundle.clone(), &[], invalid).is_err()
     );

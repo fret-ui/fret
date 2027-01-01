@@ -1821,13 +1821,13 @@ impl Showcase {
     }
 
     fn surface_runtime(&mut self) -> UiSurfaceRuntime<'_> {
-        let frame = SurfaceFrame {
-            tree: &mut self.tree,
-            store: &mut self.store,
-            text: &mut self.text,
-            paint_cache: &mut self.paint,
-            draw_list: &mut self.list,
-        };
+        let frame = SurfaceFrame::new(
+            &mut self.tree,
+            &mut self.store,
+            &mut self.text,
+            &mut self.paint,
+            &mut self.list,
+        );
         UiSurfaceRuntime::new(frame, &mut self.base)
     }
 

@@ -18,12 +18,33 @@ use crate::{DataStore, UiValue, patch::VirtualAdapters, runtime::EntryParameterE
 /// A host extern declaration and its exact bundle-local type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BundleExtern<'a> {
-    /// Host key hash, storage layout, and access flags.
-    pub descriptor: ExternSlotDesc,
-    /// Host key stored on the ROM declaration.
-    pub name: &'a str,
-    /// Exact type ID, including nullability.
-    pub type_id: u16,
+    pub(crate) descriptor: ExternSlotDesc,
+    pub(crate) name: &'a str,
+    pub(crate) type_id: u16,
+}
+
+impl<'a> BundleExtern<'a> {
+    /// Associates an extern descriptor with its host name and exact type ID.
+    pub const fn new(descriptor: ExternSlotDesc, name: &'a str, type_id: u16) -> Self {
+        Self {
+            descriptor,
+            name,
+            type_id,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Host key hash, storage layout, and access flags.
+        pub [const] fn descriptor(&self) -> ExternSlotDesc = self.descriptor;
+        /// Host key stored on the ROM declaration.
+        pub [const] fn name(&self) -> &'a str = self.name;
+        /// Exact type ID, including nullability.
+        pub [const] fn type_id(&self) -> u16 = self.type_id;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_type_id(type_id: u16);
+    }
 }
 
 impl BundleExtern<'_> {
@@ -75,26 +96,80 @@ impl<'a> UnseededExtern<'a> {
 /// A host action from the verified ABI table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BundleAction<'a> {
-    /// Host key hash, dispatch ID, and payload layout hash.
-    pub descriptor: ActionDesc,
-    /// Host key if a unique matching spelling is present in the string table.
-    pub name: Option<&'a str>,
-    /// Payload type when available. The binary ABI hash can identify built-in types.
-    /// Unit actions have no payload type.
-    pub payload_type: Option<u16>,
+    pub(crate) descriptor: ActionDesc,
+    pub(crate) name: Option<&'a str>,
+    pub(crate) payload_type: Option<u16>,
+}
+
+impl<'a> BundleAction<'a> {
+    /// Reflects an action descriptor with its optional host name and payload type.
+    pub const fn new(
+        descriptor: ActionDesc,
+        name: Option<&'a str>,
+        payload_type: Option<u16>,
+    ) -> Self {
+        Self {
+            descriptor,
+            name,
+            payload_type,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Host key hash, dispatch ID, and payload layout hash.
+        pub [const] fn descriptor(&self) -> ActionDesc = self.descriptor;
+        /// Host key if a unique matching spelling is present in the string table.
+        pub [const] fn name(&self) -> Option<&'a str> = self.name;
+        /// Payload type when available. The binary ABI hash can identify built-in types.
+        /// Unit actions have no payload type.
+        pub [const] fn payload_type(&self) -> Option<u16> = self.payload_type;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_payload_type(payload_type: Option<u16>);
+    }
 }
 
 /// An entry port and the additional information available from its ROM declaration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleEntryPort<'a> {
-    /// Port kind, ID, type layout hash, and required and inout flags.
-    pub descriptor: EntryPortDesc,
-    /// Port name, if present in the entry's declaration.
-    pub name: Option<&'a str>,
-    /// Exact declared type ID when the ABI hash or an explicit ROM declaration proves it.
-    pub type_id: Option<u16>,
-    /// Event's encoded fields in payload order, with names for named fields.
-    pub event_fields: Vec<(Option<&'a str>, u16)>,
+    pub(crate) descriptor: EntryPortDesc,
+    pub(crate) name: Option<&'a str>,
+    pub(crate) type_id: Option<u16>,
+    pub(crate) event_fields: Vec<(Option<&'a str>, u16)>,
+}
+
+impl<'a> BundleEntryPort<'a> {
+    /// Reflects an entry port before adding any event fields.
+    pub const fn new(
+        descriptor: EntryPortDesc,
+        name: Option<&'a str>,
+        type_id: Option<u16>,
+    ) -> Self {
+        Self {
+            descriptor,
+            name,
+            type_id,
+            event_fields: Vec::new(),
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Port kind, ID, type layout hash, and required and inout flags.
+        pub [const] fn descriptor(&self) -> EntryPortDesc = self.descriptor;
+        /// Port name, if present in the entry's declaration.
+        pub [const] fn name(&self) -> Option<&'a str> = self.name;
+        /// Exact declared type ID when the ABI hash or an explicit ROM declaration proves it.
+        pub [const] fn type_id(&self) -> Option<u16> = self.type_id;
+        /// Event's encoded fields in payload order, with names for named fields.
+        pub [const] fn event_fields(&self) -> &[(Option<&'a str>, u16)] = self.event_fields.as_slice();
+        /// Takes ownership of the event fields.
+        pub fn into_event_fields(self) -> Vec<(Option<&'a str>, u16)> = self.event_fields;
+    }
+
+    crate::macros::refinements! {
+        fn with_event_fields(event_fields: Vec<(Option<&'a str>, u16)>);
+    }
 }
 
 impl FretBundle {

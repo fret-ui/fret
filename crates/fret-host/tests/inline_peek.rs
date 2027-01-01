@@ -336,7 +336,7 @@ impl Scene {
             .ui
             .step_with_app(SurfaceId::ROOT, input, &mut self.cache, &mut app)
             .unwrap();
-        assert!(result.repainted);
+        assert!(result.repainted());
         self.ui.draw_list().clone()
     }
     fn wheel(&mut self, event: &InputEvent, point: [f32; 2]) -> ([f32; 2], [f32; 2], [f32; 2]) {
@@ -1056,7 +1056,7 @@ fn clean_frames_register_legacy_overlays_without_repainting() {
         let frame =
             s.ui.step_with_app(SurfaceId::ROOT, input, &mut s.cache, &mut app)
                 .unwrap();
-        assert_eq!(frame.repainted, dirty);
+        assert_eq!(frame.repainted(), dirty);
         assert_eq!((app.registration, app.legacy), (i + 1, i + 1));
         assert_eq!(app.painter.0 > before, dirty);
     }
@@ -1124,7 +1124,7 @@ fn warmed_multi_overlay_repaint_allocates_nothing() {
             assert!(
                 s.ui.step_with_app(SurfaceId::ROOT, input, &mut s.cache, &mut app)
                     .unwrap()
-                    .repainted
+                    .repainted()
             )
         };
         for _ in 0..4 {

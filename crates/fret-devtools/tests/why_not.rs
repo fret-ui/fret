@@ -778,7 +778,7 @@ fn reactive_edges_follow_computed_chains_and_redact_private_paths_in_both_views(
     };
     for path in [secret, private_mirror, private_result] {
         assert_eq!(
-            scene.store.inspect_path(path).unwrap().value,
+            scene.store.inspect_path(path).unwrap().value(),
             InspectedValue::Redacted
         );
         assert_redacted(&scene.tools.reactive_edges(&scene.store, path).unwrap());

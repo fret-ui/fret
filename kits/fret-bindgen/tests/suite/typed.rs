@@ -178,15 +178,18 @@ fn typed_actions_preserve_absent_nullable_ordinal_and_named_payloads() {
         assert_eq!(Action::from_js_safe_json(&json).unwrap(), action);
     }
     assert_eq!(
-        Action::Pause.into_envelope().unwrap().payload,
+        Action::Pause.into_envelope().unwrap().into_payload(),
         ActionWirePayload::NoPayload
     );
     assert_eq!(
-        Action::EditorNote(None).into_envelope().unwrap().payload,
+        Action::EditorNote(None)
+            .into_envelope()
+            .unwrap()
+            .into_payload(),
         ActionWirePayload::Payload(UiValue::Null)
     );
     assert!(
-        matches!(Action::HudRename { gen_: 0, name: "".into() }.into_envelope().unwrap().payload, ActionWirePayload::Fields(fields) if fields.contains_key("gen"))
+        matches!(Action::HudRename { gen_: 0, name: "".into() }.into_envelope().unwrap().payload(), ActionWirePayload::Fields(fields) if fields.contains_key("gen"))
     );
     let json =
         r#"{"action":"hud.rename","payload":{"fields":{"gen":9007199254740992,"name":"hi"}}}"#;
@@ -209,19 +212,13 @@ fn typed_decode_rejects_bad_payloads_and_unknown_actions() {
             UiValue::List([UiValue::I64(0), "wrong wrapper".into()].into()),
         ),
     ] {
-        let envelope = ActionWireEnvelope {
-            action: name.to_owned(),
-            payload: ActionWirePayload::Payload(value),
-        };
+        let envelope = ActionWireEnvelope::new(name.to_owned(), ActionWirePayload::Payload(value));
         assert!(matches!(
             Action::from_envelope(&envelope),
             Err(ActionWireError::InvalidValue)
         ));
     }
-    let envelope = ActionWireEnvelope {
-        action: "unknown".into(),
-        payload: ActionWirePayload::NoPayload,
-    };
+    let envelope = ActionWireEnvelope::new("unknown".into(), ActionWirePayload::NoPayload);
     assert!(matches!(
         Action::from_envelope(&envelope),
         Err(ActionWireError::UnknownAction)
@@ -255,10 +252,10 @@ fn actions_use_the_named_wire_shapes_and_accept_runtime_payloads() {
         assert_eq!(Action::from_js_safe_json(&json).unwrap(), expected);
         let decoded = ActionWireEnvelope::from_json_with_schema(&json, &module).unwrap();
         assert_eq!(Action::from_envelope(&decoded).unwrap(), expected);
-        let runtime = ActionWireEnvelope {
-            action: "hud.measurement".into(),
-            payload: ActionWirePayload::Payload(value.into_ui_value().unwrap()),
-        };
+        let runtime = ActionWireEnvelope::new(
+            "hud.measurement".into(),
+            ActionWirePayload::Payload(value.into_ui_value().unwrap()),
+        );
         assert_eq!(Action::from_envelope(&runtime).unwrap(), expected);
     }
 

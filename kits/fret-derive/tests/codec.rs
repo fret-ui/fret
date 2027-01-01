@@ -38,9 +38,9 @@ export component App() { row }
             .externs()
             .unwrap()
             .into_iter()
-            .find(|s| s.name == key)
+            .find(|s| s.name() == key)
             .unwrap()
-            .descriptor
+            .descriptor()
             .type_layout_hash()
     };
     assert_eq!(hash("rows"), Row::TYPE_LAYOUT_HASH);

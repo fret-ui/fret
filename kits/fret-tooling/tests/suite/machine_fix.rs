@@ -200,13 +200,13 @@ fn native_control_edit_adds_only_the_local_writer() {
             );
             store.origin(binding.path())
         });
-        (compiled.manifest("Main").unwrap().actions, writer_origin)
+        (compiled.manifest("Main").unwrap(), writer_origin)
     };
-    let (before_actions, before_writer) = inspect(source);
-    let (after_actions, after_writer) = inspect(fixed.text());
+    let (before_manifest, before_writer) = inspect(source);
+    let (after_manifest, after_writer) = inspect(fixed.text());
     assert_eq!(before_writer, None);
     assert_eq!(after_writer, Some(PathOrigin::Local));
-    assert_eq!(before_actions, after_actions);
+    assert_eq!(before_manifest.actions(), after_manifest.actions());
 
     let controlled = source.replace(
         "frame @wire(headless::Toggle::Trigger) as export part trigger",
@@ -412,7 +412,7 @@ export component Main() {
         .unwrap()
         .compile(ProjectCatalog::default().tags())
         .unwrap();
-    assert!(compiled.manifest("Main").unwrap().read_paths.is_empty());
+    assert!(compiled.manifest("Main").unwrap().read_paths().is_empty());
     let original = parse_blueprint_with_tags(source, ProjectCatalog::default().tags())
         .unwrap()
         .compile(ProjectCatalog::default().tags())

@@ -47,11 +47,11 @@ const ROW_HEIGHT_PROP: &str = "row_height";
 /// A viewport with `role: .box` can share its parent table's semantics with a fixed header.
 pub const DATA_TABLE_TAG: CustomTagSpec = CustomTagSpec::new(
     "data_table",
-    &[CustomPropSpec {
-        name: ROW_HEIGHT_PROP,
-        kind: ValueKind::Length,
-        required: false,
-    }],
+    &[CustomPropSpec::new(
+        ROW_HEIGHT_PROP,
+        ValueKind::Length,
+        false,
+    )],
 )
 .with_virtual_source_policy(VirtualSourcePolicy::SlotThenRows {
     slot: "row",

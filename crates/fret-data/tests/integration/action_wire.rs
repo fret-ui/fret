@@ -26,7 +26,7 @@ fn absent_actions_round_trip_against_the_host_bus() {
     assert_eq!(descriptor.payload_byte_size(), 0);
     let json = r#"{"action":"host.ping","payload":"absent"}"#;
     let envelope = ActionWireEnvelope::from_json_with_schema(json, &module).unwrap();
-    assert_eq!(envelope.payload, ActionWirePayload::NoPayload);
+    assert_eq!(envelope.payload(), &ActionWirePayload::NoPayload);
     let mut actions = ActionInterner::default();
     let id = actions.intern("host.ping");
     assert_eq!(
@@ -81,7 +81,7 @@ export component Main() { row }
             ActionWirePayload::Payload(value) => Some(value.clone()),
             ActionWirePayload::Fields(_) => unreachable!(),
         };
-        assert_eq!(envelope.payload, payload);
+        assert_eq!(envelope.payload(), &payload);
         assert_eq!(
             ActionWireEnvelope::from_action(&actions, id, runtime_payload).unwrap(),
             envelope,
@@ -91,7 +91,7 @@ export component Main() { row }
 
     let json = r#"{"action":"count","payload":{"fields":{"delta":-9223372036854775808,"stats":{"counters":{"total":{"$u64":"18446744073709551615"},"unseen":null}}}}}"#;
     let envelope = ActionWireEnvelope::from_json(json).unwrap();
-    let ActionWirePayload::Fields(fields) = &envelope.payload else {
+    let ActionWirePayload::Fields(fields) = envelope.payload() else {
         panic!("expected named fields");
     };
     assert_eq!(fields["delta"], UiValue::I64(i64::MIN));
@@ -577,25 +577,22 @@ fn only_canonical_unsigned_wrappers_are_valid_in_dynamic_and_unsigned_positions(
         ("unsigned", "null", UiValue::Null),
     ] {
         let json = format!(r#"{{"action":"{action}","payload":{{"value":{value}}}}}"#);
-        let expected = ActionWireEnvelope {
-            action: action.into(),
-            payload: ActionWirePayload::Payload(payload),
-        };
+        let expected = ActionWireEnvelope::new(action.into(), ActionWirePayload::Payload(payload));
         assert_eq!(
             ActionWireEnvelope::from_json_with_schema(&json, &module).unwrap(),
             expected,
         );
         assert_eq!(expected.to_json_with_schema(&module).unwrap(), json);
     }
-    let forged = ActionWireEnvelope {
-        action: "dynamic".into(),
-        payload: ActionWirePayload::Payload(UiValue::List([object([("$u64", "1".into())])].into())),
-    };
+    let forged = ActionWireEnvelope::new(
+        "dynamic".into(),
+        ActionWirePayload::Payload(UiValue::List([object([("$u64", "1".into())])].into())),
+    );
     let dynamic = r#"{"action":"dynamic","payload":{"value":[{"$u64":"1"}]}}"#;
     let envelope = ActionWireEnvelope::from_json(dynamic).unwrap();
     assert_eq!(
-        envelope.payload,
-        ActionWirePayload::Payload(UiValue::List([UiValue::U64(1)].into()))
+        envelope.payload(),
+        &ActionWirePayload::Payload(UiValue::List([UiValue::U64(1)].into()))
     );
     assert_eq!(envelope.to_json().unwrap(), dynamic);
     assert!(matches!(
@@ -683,10 +680,8 @@ fn layout_calculations_are_rejected_in_both_action_length_domains() {
         assert!(ActionWireEnvelope::from_json_with_schema(&json, &module).is_err());
         for value in [UiValue::from(CALC), UiValue::Length(length)] {
             assert!(ActionWireEnvelope::decode_length_payload(&value, allow_auto).is_none());
-            let envelope = ActionWireEnvelope {
-                action: action.into(),
-                payload: ActionWirePayload::Payload(value),
-            };
+            let envelope =
+                ActionWireEnvelope::new(action.into(), ActionWirePayload::Payload(value));
             assert!(envelope.to_json_with_schema(&module).is_err());
         }
     }

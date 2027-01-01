@@ -190,28 +190,14 @@ pub fn open_editor(ui: &mut FretTester) {
 }
 
 pub fn snapshot(rows: &[UiValue], revision: u64, visible: Range<usize>) -> VirtualWindowSnapshot {
-    let revision = VirtualRevision {
-        generation: 1,
-        revision,
-    };
+    let revision = VirtualRevision::new(1, revision);
     let start = visible.start.saturating_sub(OVERSCAN);
     let end = (visible.end + OVERSCAN).min(rows.len());
-    let items = (start..end).map(|row| VirtualWindowItem {
-        row,
-        column: None,
-        value: rows[row].clone(),
-        fields: vec![],
-    });
+    let items = (start..end).map(|row| VirtualWindowItem::new(row, rows[row].clone()));
     VirtualWindowSnapshot::new(
         revision,
         Arc::new(TaskKeys(revision)),
-        VirtualAxisWindow {
-            count: rows.len(),
-            visible,
-            sticky: vec![],
-            pinned: vec![],
-            sizes: VirtualAxisSize::Fixed(ROW_HEIGHT),
-        },
+        VirtualAxisWindow::new(rows.len(), visible, VirtualAxisSize::Fixed(ROW_HEIGHT)),
         None,
         items,
     )

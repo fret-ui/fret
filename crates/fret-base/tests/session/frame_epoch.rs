@@ -50,13 +50,13 @@ fn refresh_and_mixed_publication_keep_quota_diagnostics_for_one_tree_epoch() {
         )
         .with_frame_epoch(epoch);
         let mut surface = UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut tree,
-                store: &mut store,
-                text: &mut text,
-                paint_cache: &mut paint_cache,
-                draw_list: &mut draw_list,
-            },
+            SurfaceFrame::new(
+                &mut tree,
+                &mut store,
+                &mut text,
+                &mut paint_cache,
+                &mut draw_list,
+            ),
             &mut controls,
         );
         let check = |tree: &UiTree| {
@@ -70,11 +70,11 @@ fn refresh_and_mixed_publication_keep_quota_diagnostics_for_one_tree_epoch() {
             }
         };
         surface.refresh_for_input(input, [&mut blueprint]).unwrap();
-        check(surface.frame.tree);
+        check(surface.frame.tree_mut());
         surface
             .publish([&mut blueprint, &mut bundle], |_, _, _, _| {})
             .unwrap();
-        check(surface.frame.tree);
+        check(surface.frame.tree_mut());
         surface
             .finish_with_context(
                 input,
@@ -145,13 +145,13 @@ export component Main() {
     let mut publish = |value: f64| {
         assert!(store.set(alpha, value.into()));
         let mut surface = UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut tree,
-                store: &mut store,
-                text: &mut text,
-                paint_cache: &mut paint_cache,
-                draw_list: &mut draw_list,
-            },
+            SurfaceFrame::new(
+                &mut tree,
+                &mut store,
+                &mut text,
+                &mut paint_cache,
+                &mut draw_list,
+            ),
             &mut controls,
         );
         let batch = surface
@@ -159,11 +159,11 @@ export component Main() {
             .unwrap();
         assert!(batch.actions().is_empty());
         for &(popup, opening) in &popups {
-            assert_eq!(surface.frame.tree.opening_id(popup), Some(opening));
+            assert_eq!(surface.frame.tree_mut().opening_id(popup), Some(opening));
         }
         for &node in &cards {
             assert_eq!(
-                surface.frame.tree.style(node).unwrap().opacity,
+                surface.frame.tree_mut().style(node).unwrap().opacity,
                 value as f32
             );
         }

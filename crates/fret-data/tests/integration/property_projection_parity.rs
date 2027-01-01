@@ -203,7 +203,7 @@ fn image_app(source: &str) -> (FretBundle, [([u8; 16], TextureId); 1]) {
     let mut fs = package(source, "[assets]\ninclude = ['assets/photo.png']\n");
     fs.insert_bytes(IMAGE, image_header());
     let bundle = load(compile(&fs));
-    let textures = [(bundle.asset(0).unwrap().digest, TextureId(7))];
+    let textures = [(bundle.asset(0).unwrap().digest(), TextureId(7))];
     (bundle, textures)
 }
 
@@ -1185,11 +1185,7 @@ impl Localizer for Prompts {
     fn input_prompt(&self, action: &str, _: &str, _: bool) -> Option<InputPrompt> {
         assert_eq!(action, "accept");
         self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Some(InputPrompt {
-            width: 16.0,
-            height: 16.0,
-            alt: "Enter".into(),
-        })
+        Some(InputPrompt::new(16.0, 16.0, "Enter".into()))
     }
 }
 
@@ -1798,7 +1794,7 @@ fn mod_allowlist_and_part_guards_survive_section_0x0e() {
         .mount
         .mount_mod(&archive, &mut scene.tree, &mut scene.store)
         .unwrap();
-    assert_eq!(admitted.stale_parts, 0);
+    assert_eq!(admitted.stale_parts(), 0);
     let card = scene.node("card");
     for (hover, edge) in [(false, "#f00"), (true, "#0f0"), (false, "#f00")] {
         scene

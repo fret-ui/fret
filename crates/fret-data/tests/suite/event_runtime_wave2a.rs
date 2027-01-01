@@ -227,17 +227,17 @@ export component Main() {
     let linked = program.manifest("Main").unwrap();
     for manifest in [&extracted, &linked] {
         let mut reads: Vec<_> = manifest
-            .read_paths
+            .read_paths()
             .iter()
-            .map(|read| read.name.as_str())
+            .map(|read| read.name().as_str())
             .collect();
         reads.sort_unstable();
         assert_eq!(reads, ["host.amount", "host.suffix"]);
         assert!(
             manifest
-                .actions
+                .actions()
                 .iter()
-                .any(|action| action.name == "host.selected")
+                .any(|action| action.name() == "host.selected")
         );
     }
 
@@ -640,8 +640,8 @@ fn discards_in_bounded_loops_and_event_patterns_still_dispatch() {
     for suffix in BOUNDED_DIRECTIVES {
         let blueprint = parse_blueprint(&bounded_loop_source(suffix)).unwrap();
         let manifest = blueprint.extract_manifest().unwrap();
-        assert_eq!(manifest.read_paths.len(), 1);
-        assert_eq!(manifest.read_paths[0].name, "entries");
+        assert_eq!(manifest.read_paths().len(), 1);
+        assert_eq!(manifest.read_paths()[0].name(), "entries");
         let program = blueprint.compile(&[]).unwrap();
         let mut tree = UiTree::new();
         let mut store = DataStore::new();

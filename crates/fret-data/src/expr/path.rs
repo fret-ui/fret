@@ -7,13 +7,35 @@ pub use fret_core::value::VectorChannel;
 /// A whole path or a component of its vector value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PathAccess<P> {
-    /// Path identifying the whole source value.
-    pub base: P,
-    /// Selected component, if the access narrows a vector or color.
-    pub channel: Option<VectorChannel>,
+    pub(crate) base: P,
+    pub(crate) channel: Option<VectorChannel>,
 }
 
 impl<P> PathAccess<P> {
+    /// Selects a whole path or one of its channels.
+    pub const fn new(base: P, channel: Option<VectorChannel>) -> Self {
+        Self { base, channel }
+    }
+
+    crate::macros::accessors! {
+        /// Path identifying the whole source value.
+        pub [const] fn base(&self) -> &P = &self.base;
+        /// Takes ownership of the base.
+        pub fn into_base(self) -> P = self.base;
+        /// Selected component, if the access narrows a vector or color.
+        pub [const] fn channel(&self) -> Option<VectorChannel> = self.channel;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_channel(channel: Option<VectorChannel>);
+    }
+
+    /// Returns the base path and its optional channel.
+    pub fn into_parts(self) -> (P, Option<VectorChannel>) {
+        let Self { base, channel } = self;
+        (base, channel)
+    }
+
     /// Creates an access to the entire value.
     pub const fn whole(base: P) -> Self {
         Self {

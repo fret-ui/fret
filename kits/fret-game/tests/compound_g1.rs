@@ -386,13 +386,13 @@ fn replay(binary: bool, hz: u32, drag: bool) -> [f32; 6] {
             .unwrap()
             .set_opacity(0.5 + value * 0.5)
             .unwrap();
-        SurfaceFrame {
-            tree: &mut ui.tree,
-            store: &mut ui.store,
-            text: &mut text,
-            paint_cache: &mut cache,
-            draw_list: &mut list,
-        }
+        SurfaceFrame::new(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut text,
+            &mut cache,
+            &mut list,
+        )
         .finish(input, |input, tree, text| {
             input.layout(tree, text);
             None
@@ -418,9 +418,9 @@ fn replay(binary: bool, hz: u32, drag: bool) -> [f32; 6] {
         for i in 1..=hz {
             let result = frame(&mut ui, i, i as f32 / hz as f32, &mut strip);
             if !drag {
-                assert_eq!(result.wake, WakeDemand::Parked);
+                assert_eq!(result.wake(), WakeDemand::Parked);
             }
-            assert!(result.repainted);
+            assert!(result.repainted());
             assert_eq!(observer.0.load(Ordering::Relaxed), 0);
         }
     });
@@ -583,19 +583,19 @@ fn steady_timers(
             };
             assert!(mount.project(&mut ui.tree, sample, 16.0));
         }
-        let result = SurfaceFrame {
-            tree: &mut ui.tree,
-            store: &mut ui.store,
-            text: &mut text,
-            paint_cache: &mut cache,
-            draw_list: &mut list,
-        }
+        let result = SurfaceFrame::new(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut text,
+            &mut cache,
+            &mut list,
+        )
         .finish(input, |input, tree, text| {
             input.layout(tree, text);
             None
         });
-        assert_eq!(result.wake, WakeDemand::Parked);
-        assert!(result.repainted);
+        assert_eq!(result.wake(), WakeDemand::Parked);
+        assert!(result.repainted());
     };
     // Structural edits invalidate the paint cache. Prime every glyph in both
     // strips before replaying the live clocks, including the leading blanks.

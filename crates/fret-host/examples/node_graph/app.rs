@@ -832,20 +832,20 @@ impl HostApp for Workbench {
         _: SurfaceId,
         rt: &mut UiSurfaceRuntime<'_>,
     ) -> std::result::Result<(), BlueprintError> {
-        let tree = &mut *rt.frame.tree;
+        let tree = rt.frame.tree_mut();
         let now = tree.frame_monotonic_ns();
         if std::mem::take(&mut self.frame_pending) {
             self.bridge.advance(tree, now);
         }
-        self.publish(rt.frame.store);
+        self.publish(rt.frame.store_mut());
         rt.flush_with_mount_deltas([&mut self.mount], |tree, _, mount, delta| {
             self.bridge.sync_mount(tree, mount, delta);
         })?;
-        let tree = &mut *rt.frame.tree;
+        let (tree, text) = rt.frame.tree_text_mut();
         self.palette(tree);
         if let Some(input) = self.input {
-            input.layout(tree, rt.frame.text);
-            self.layout_cards(tree, rt.frame.text);
+            input.layout(tree, text);
+            self.layout_cards(tree, text);
         }
         tree.update_wake_lease(self.wake, self.bridge.wake_demand());
         Ok(())

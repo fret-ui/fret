@@ -207,8 +207,13 @@ fn bundle_reload_rejects_an_unsettled_controller_candidate_before_publication() 
     assert_eq!(store.get(update), Some(&"Prepared".into()));
     assert_eq!(mount.named_node("gate"), Some(gate));
     assert!(tree.children(gate).is_empty());
-    assert!(impact.survivors.iter().any(|entry| entry.previous == detail
-        && entry.decision == fret_data::patch::ReloadDecision::Remove));
+    assert!(
+        impact
+            .survivors
+            .iter()
+            .any(|entry| entry.previous() == detail
+                && entry.decision() == fret_data::patch::ReloadDecision::Remove)
+    );
 }
 
 #[test]

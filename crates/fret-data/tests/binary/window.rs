@@ -69,25 +69,31 @@ fn same_image_reload_reports_the_sessions_reset_by_a_recycled_window() {
         impact
             .survivors
             .iter()
-            .find(|entry| entry.previous == node)
+            .find(|entry| entry.previous() == node)
             .unwrap()
     };
     assert_eq!(tree.children(list), [editor]);
     assert!(!occupant.is_live_in(&tree));
     assert_eq!(tree.text_edit(editor).unwrap().draft(), "Second");
     assert_ne!(tree.focused(), Some(editor));
-    assert_eq!(entry(editor).current, Some(editor));
+    assert_eq!(entry(editor).current(), Some(editor));
     let reset = ReloadDecision::Reset(ReloadResetReason::OccupantChanged);
-    assert_eq!(entry(editor).decision, reset);
-    assert_eq!(entry(editor).resources.retained_state, reset);
-    assert_eq!(entry(editor).resources.editor, reset);
-    assert_eq!(entry(editor).resources.focus, reset);
-    assert_eq!(entry(editor).resources.event_route, reset);
-    assert_eq!(entry(fallback).decision, ReloadDecision::Preserve);
-    assert_eq!(entry(fallback).evidence.handle.as_deref(), Some("fallback"));
-    assert_eq!(entry(keyed).evidence.key.as_deref(), Some("evidence"));
-    assert_eq!(entry(unkeyed).evidence.ordinal, Some(ordinal));
-    assert_eq!(entry(unkeyed).evidence.instance, Some(instance));
+    assert_eq!(entry(editor).decision(), reset);
+    assert_eq!(entry(editor).resources().retained_state(), reset);
+    assert_eq!(entry(editor).resources().editor(), reset);
+    assert_eq!(entry(editor).resources().focus(), reset);
+    assert_eq!(entry(editor).resources().event_route(), reset);
+    assert_eq!(entry(fallback).decision(), ReloadDecision::Preserve);
+    assert_eq!(
+        entry(fallback).evidence().handle().map(|s| s.as_str()),
+        Some("fallback")
+    );
+    assert_eq!(
+        entry(keyed).evidence().key().map(|s| s.as_str()),
+        Some("evidence")
+    );
+    assert_eq!(entry(unkeyed).evidence().ordinal(), Some(ordinal));
+    assert_eq!(entry(unkeyed).evidence().instance(), Some(instance));
     assert!(impact.entering.is_empty());
     let delta = mount.take_delta(&mut store);
     assert_eq!(delta.sessions_reset, [editor]);

@@ -1632,28 +1632,28 @@ impl BaseRuntime {
                 .decorator_attachments()
                 .iter()
                 .filter_map(|edge| {
-                    let id = self.mount_control(instance, edge.decorator)?;
+                    let id = self.mount_control(instance, edge.decorator())?;
                     let node = self
-                        .mount_control(instance, edge.primary)
+                        .mount_control(instance, edge.primary())
                         .and_then(|primary| self.state(primary))
                         .map(|primary| {
                             primary
                                 .part(crate::registry::TRIGGER)
                                 .unwrap_or(primary.root)
                         })
-                        .unwrap_or(edge.primary);
+                        .unwrap_or(edge.primary());
                     tree.kind(node).is_some().then_some((id, (node, edge)))
                 })
                 .collect::<FxHashMap<_, _>>();
             self.decorator_attachments.retain(|edge| {
                 self.roots
-                    .get(&edge.decorator)
+                    .get(&edge.decorator())
                     .is_some_and(|&id| self.controls[id].mount_instance != Some(instance))
             });
             self.decorator_attachments
                 .extend(edges.values().map(|(_, edge)| (*edge).clone()));
             self.decorator_attachments
-                .sort_unstable_by_key(|edge| edge.decorator);
+                .sort_unstable_by_key(|edge| edge.decorator());
             if let Some(mounted) = self.mount_controls.get_mut(&instance) {
                 let mut changed: SmallVec<[ControlId; 8]> = mounted.attached.drain().collect();
                 mounted.attached.extend(edges.keys().copied());
@@ -1665,7 +1665,7 @@ impl BaseRuntime {
                     let next = edges.get(&id);
                     let old = control.decorator_anchor;
                     let anchor = next.map(|(node, _)| *node);
-                    let route = next.and_then(|(_, edge)| edge.route.as_ref());
+                    let route = next.and_then(|(_, edge)| edge.route());
                     if old == anchor && control.decorator_route.as_ref() == route {
                         continue;
                     }

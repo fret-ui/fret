@@ -281,27 +281,13 @@ export component Main() {
     .unwrap();
     let mut adapters = VirtualAdapters::default();
     let sparse = |revision, visible: Range<usize>| {
-        let revision = VirtualRevision {
-            generation: 1,
-            revision,
-        };
+        let revision = VirtualRevision::new(1, revision);
         VirtualWindowSnapshot::new(
             revision,
             Arc::new(Keys(revision, (0..10).collect())),
-            VirtualAxisWindow {
-                count: 10,
-                visible: visible.clone(),
-                sticky: vec![],
-                pinned: vec![],
-                sizes: VirtualAxisSize::Fixed(32.0),
-            },
+            VirtualAxisWindow::new(10, visible.clone(), VirtualAxisSize::Fixed(32.0)),
             None,
-            visible.map(|row| VirtualWindowItem {
-                row,
-                column: None,
-                value: (row as i64).into(),
-                fields: vec![],
-            }),
+            visible.map(|row| VirtualWindowItem::new(row, (row as i64).into())),
         )
         .unwrap()
     };

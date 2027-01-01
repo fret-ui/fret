@@ -49,27 +49,13 @@ pub(super) fn window(
     visible: Range<usize>,
     payloads: Range<usize>,
 ) -> VirtualWindowSnapshot {
-    let revision = VirtualRevision {
-        generation: 1,
-        revision,
-    };
+    let revision = VirtualRevision::new(1, revision);
     VirtualWindowSnapshot::new(
         revision,
         Arc::new(Keys(revision)),
-        VirtualAxisWindow {
-            count: 3,
-            visible,
-            sticky: vec![],
-            pinned: vec![],
-            sizes: VirtualAxisSize::Fixed(40.0),
-        },
+        VirtualAxisWindow::new(3, visible, VirtualAxisSize::Fixed(40.0)),
         None,
-        payloads.map(|row| VirtualWindowItem {
-            row,
-            column: None,
-            value: UiValue::U64(row as u64 + 7),
-            fields: vec![],
-        }),
+        payloads.map(|row| VirtualWindowItem::new(row, UiValue::U64(row as u64 + 7))),
     )
     .unwrap()
 }

@@ -313,13 +313,13 @@ impl UiSession {
     #[inline]
     pub fn runtime(&mut self) -> UiSurfaceRuntime<'_> {
         UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut self.tree,
-                store: &mut self.store,
-                text: &mut self.text,
-                paint_cache: &mut self.paint_cache,
-                draw_list: &mut self.draw_list,
-            },
+            SurfaceFrame::new(
+                &mut self.tree,
+                &mut self.store,
+                &mut self.text,
+                &mut self.paint_cache,
+                &mut self.draw_list,
+            ),
             &mut self.controls,
         )
     }

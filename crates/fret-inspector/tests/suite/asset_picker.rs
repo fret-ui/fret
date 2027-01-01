@@ -749,8 +749,8 @@ fn picker_reattaches_after_replacing_results_and_routes_gamepad_input() {
         ui.mount
             .virtual_adapter_revision(adapter)
             .unwrap()
-            .generation
-            > initial.generation
+            .generation()
+            > initial.generation()
     );
     let browser = ui.picker.parts().results();
     assert_ne!(browser, prior);

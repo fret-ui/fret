@@ -157,8 +157,8 @@ fn binary_mount_shares_host_input_publication_inspection_and_wake_scheduling() {
     let frame = ui
         .step_with_app_at(SurfaceId::ROOT, input, start, &mut text, &mut app)
         .unwrap();
-    assert!(frame.repainted);
-    assert_eq!(frame.wake, WakeDemand::Parked);
+    assert!(frame.repainted());
+    assert_eq!(frame.wake(), WakeDemand::Parked);
     assert_eq!(
         ui.controls.state(toggle).unwrap().accepted_value(),
         &false.into()
@@ -251,7 +251,7 @@ fn binary_mount_shares_host_input_publication_inspection_and_wake_scheduling() {
     let wake = WakeDemand::OneShotDeadline {
         deadline_ns: due_ns,
     };
-    assert_eq!(frame.wake, wake);
+    assert_eq!(frame.wake(), wake);
     assert!(!HostSessionDriver::should_present(wake, due_ns - 1));
     assert!(HostSessionDriver::should_present(wake, due_ns));
 
@@ -265,7 +265,7 @@ fn binary_mount_shares_host_input_publication_inspection_and_wake_scheduling() {
     let frame = ui
         .step_with_app_at(SurfaceId::ROOT, wall_clock, resumed, &mut text, &mut app)
         .unwrap();
-    assert_eq!(frame.wake, WakeDemand::ContinuousFrame);
+    assert_eq!(frame.wake(), WakeDemand::ContinuousFrame);
     assert!((ui.tree.style(meter).unwrap().opacity - 0.5).abs() < 0.001);
     assert!(
         (ui.tree
@@ -303,8 +303,8 @@ fn binary_mount_shares_host_input_publication_inspection_and_wake_scheduling() {
             &mut app,
         )
         .unwrap();
-    assert!(frame.repainted);
-    assert_eq!(frame.wake, WakeDemand::Parked);
+    assert!(frame.repainted());
+    assert_eq!(frame.wake(), WakeDemand::Parked);
     assert_eq!(ui.next_deadline(resumed), None);
 
     let direct_node = app.mount.named_node("direct_toggle").unwrap();
@@ -390,7 +390,7 @@ export component App() {
         let frame = ui
             .step_with_app(SurfaceId::ROOT, input, &mut text, &mut app)
             .unwrap();
-        assert!(frame.repainted);
+        assert!(frame.repainted());
         assert_eq!(ui.tree.settled_layout_revision(), layout + 1);
         assert!(!input.needs_layout(&ui.tree, &mut text));
         let style = ui.tree.style(tile).unwrap();

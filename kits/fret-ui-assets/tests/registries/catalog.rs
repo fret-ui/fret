@@ -263,7 +263,7 @@ fn live_component_names<'a>(
         .declarations("component")
         .filter(|component| component.visibility() == fret_data::asset::Visibility::Public)
         .filter_map(|component| {
-            let declaration = component.span;
+            let declaration = component.span();
             let uri = blueprint.source_snapshot(declaration.file_id)?.uri()?;
             let path = pack.relative(uri.as_str())?;
             if !path.starts_with("components/") {
@@ -1176,7 +1176,7 @@ export component Story() {
         .declarations("component")
         .filter(|node| node.visibility() == fret_data::asset::Visibility::Public)
         .filter_map(|component| {
-            let source = fixture.source_snapshot(component.span.file_id)?;
+            let source = fixture.source_snapshot(component.span().file_id)?;
             let path = pack.relative(source.uri()?.as_str())?;
             let name = component.arg(0).and_then(|entry| entry.as_str()).unwrap();
             (path.starts_with("components/") && !components.contains(&(path, name)))

@@ -39,7 +39,7 @@ export component Main() {
         .declarations("component")
         .next()
         .unwrap()
-        .span;
+        .span();
     let mut cursor = tree.subscribe_a11y();
     let _ = cursor.pull(&tree).unwrap();
     tree.clear_dirty();
@@ -62,7 +62,7 @@ export component Main() {
         .declarations("component")
         .next()
         .unwrap()
-        .span;
+        .span();
     assert_eq!(next.start, span.start + 1);
 }
 

@@ -58,13 +58,13 @@ impl Surface {
             monotonic_ns: self.epoch * 1_000_000_000 / 120,
             dt_seconds: 1.0 / 120.0,
         });
-        SurfaceFrame {
-            tree: &mut self.tree,
-            store: &mut self.store,
-            text: &mut self.text,
-            paint_cache: &mut self.paint_cache,
-            draw_list: &mut self.draw_list,
-        }
+        SurfaceFrame::new(
+            &mut self.tree,
+            &mut self.store,
+            &mut self.text,
+            &mut self.paint_cache,
+            &mut self.draw_list,
+        )
         .finish_with_mount_context(
             input,
             &mut [mount],
@@ -233,8 +233,8 @@ fn scroll_ticks_update_chrome_and_mask_without_layout_allocations_or_idle_wakes(
     assert_eq!(allocations.bytes_total, 0, "{allocations:?}");
     for _ in 0..3 {
         let idle = ui.frame(&mut mount, 100.0);
-        assert_eq!(idle.wake, WakeDemand::Parked);
-        assert!(!idle.repainted);
+        assert_eq!(idle.wake(), WakeDemand::Parked);
+        assert!(!idle.repainted());
     }
 
     // Layout publishes a new extent while keeping the physical offset fixed.

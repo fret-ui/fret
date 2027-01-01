@@ -491,7 +491,7 @@ impl TableShowcaseApp {
         if !self.initialized_table {
             self.configure_initial_table()?;
         }
-        let tree = &mut *runtime.frame.tree;
+        let (tree, text) = runtime.frame.tree_text_mut();
         let palette = Palette::read(tree, mount, table_id)?;
         let rtl = tree.root_direction() == Direction::Rtl;
         let viewport = tree
@@ -521,7 +521,7 @@ impl TableShowcaseApp {
         if let Some(request) = table.take_auto_fit_request() {
             let _ = request.apply(
                 &mut table.table,
-                runtime.frame.text,
+                text,
                 input.scale_factor(),
                 input.viewport.root_font_size(),
             );
@@ -832,7 +832,7 @@ impl TableShowcaseApp {
         self.sync_scrollbars(tree, &window)?;
         self.table_window = Some(window);
 
-        input.layout(tree, runtime.frame.text);
+        input.layout(tree, text);
         if let Some(table) = self.tables.get_mut(table_id) {
             table.settle_focus(tree);
         }
@@ -1326,7 +1326,7 @@ impl HostApp for TableShowcaseApp {
         if runtime.is_layout_feedback() {
             self.sync_table(runtime, mount)
                 .map_err(|error| BlueprintError::new(Default::default(), error.to_string()))?;
-            self.sync_store_controls(runtime.frame.store);
+            self.sync_store_controls(runtime.frame.store_mut());
         }
         Ok(())
     }

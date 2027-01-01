@@ -429,31 +429,21 @@ export component Main() {
                 draw_list: &mut DrawList,
                 graph: &mut GraphPane,
                 frame| {
-        SurfaceFrame {
-            tree,
-            store,
-            text,
-            paint_cache,
-            draw_list,
-        }
-        .finish(input(frame), |input, tree, text| {
-            input.layout(tree, text);
-            Some(graph)
-        })
+        SurfaceFrame::new(tree, store, text, paint_cache, draw_list).finish(
+            input(frame),
+            |input, tree, text| {
+                input.layout(tree, text);
+                Some(graph)
+            },
+        )
     };
-    SurfaceFrame {
-        tree: &mut tree,
-        store: &mut store,
-        text: &mut text,
-        paint_cache: &mut paint,
-        draw_list: &mut draw,
-    }
-    .step(
-        input(0),
-        mounts.iter_mut().map(|mount| &mut **mount),
-        |_| {},
-    )
-    .unwrap();
+    SurfaceFrame::new(&mut tree, &mut store, &mut text, &mut paint, &mut draw)
+        .step(
+            input(0),
+            mounts.iter_mut().map(|mount| &mut **mount),
+            |_| {},
+        )
+        .unwrap();
     assert!(tree.set_focus_in(scene, editor_focus));
     assert!(
         tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
@@ -610,7 +600,7 @@ export component Main() {
             show(
                 &mut tree, &mut store, &mut text, &mut paint, &mut draw, &mut graph, frame
             )
-            .repainted
+            .repainted()
         );
         assert_eq!(
             tree.visual_bounds(probe),

@@ -18,14 +18,42 @@ pub enum Visibility {
 /// One item in a selective import, with separate spelling and alias provenance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportItem {
-    /// Exported spelling selected by the import.
-    pub name: SmolStr,
-    /// Name to introduce in the importing scope, when renamed.
-    pub alias: Option<SmolStr>,
-    /// Source span of the selected spelling.
-    pub span: SourceSpan,
-    /// Source span of the optional local alias.
-    pub alias_span: SourceSpan,
+    pub(crate) name: SmolStr,
+    pub(crate) alias: Option<SmolStr>,
+    pub(crate) span: SourceSpan,
+    pub(crate) alias_span: SourceSpan,
+}
+
+impl ImportItem {
+    /// Records the spelling and source locations of a selected import.
+    pub const fn new(
+        name: SmolStr,
+        alias: Option<SmolStr>,
+        span: SourceSpan,
+        alias_span: SourceSpan,
+    ) -> Self {
+        Self {
+            name,
+            alias,
+            span,
+            alias_span,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Exported spelling selected by the import.
+        pub [const] fn name(&self) -> &SmolStr = &self.name;
+        /// Name to introduce in the importing scope, when renamed.
+        pub [const] fn alias(&self) -> Option<&SmolStr> = self.alias.as_ref();
+        /// Source span of the selected spelling.
+        pub [const] fn span(&self) -> SourceSpan = self.span;
+        /// Source span of the optional local alias.
+        pub [const] fn alias_span(&self) -> SourceSpan = self.alias_span;
+    }
+
+    crate::macros::refinements! {
+        fn with_alias(alias: Option<SmolStr>);
+    }
 }
 
 /// Namespace of a linked module declaration.
@@ -64,14 +92,42 @@ impl SymbolKind {
 /// A local spelling and the declaration selected for it in a file projection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VisibleBinding<'a> {
-    /// Name visible to the importing module, including any alias.
-    pub spelling: &'a str,
-    /// Kind of declaration this name refers to.
-    pub kind: SymbolKind,
-    /// Spelling in the declaration's original module.
-    pub declaration_name: &'a str,
-    /// Source span of the original declaration.
-    pub declaration: SourceSpan,
+    pub(crate) spelling: &'a str,
+    pub(crate) kind: SymbolKind,
+    pub(crate) declaration_name: &'a str,
+    pub(crate) declaration: SourceSpan,
+}
+
+impl<'a> VisibleBinding<'a> {
+    /// Associates a local spelling with its resolved declaration.
+    pub const fn new(
+        spelling: &'a str,
+        kind: SymbolKind,
+        declaration_name: &'a str,
+        declaration: SourceSpan,
+    ) -> Self {
+        Self {
+            spelling,
+            kind,
+            declaration_name,
+            declaration,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Name visible to the importing module, including any alias.
+        pub [const] fn spelling(&self) -> &'a str = self.spelling;
+        /// Kind of declaration this name refers to.
+        pub [const] fn kind(&self) -> SymbolKind = self.kind;
+        /// Spelling in the declaration's original module.
+        pub [const] fn declaration_name(&self) -> &'a str = self.declaration_name;
+        /// Source span of the original declaration.
+        pub [const] fn declaration(&self) -> SourceSpan = self.declaration;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_spelling(spelling: &'a str);
+    }
 }
 
 impl UiBlueprint {

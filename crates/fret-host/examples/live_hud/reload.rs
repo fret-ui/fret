@@ -137,8 +137,8 @@ impl Source {
 
         let atlas = if self.pending.atlas {
             let (sprite, page) = hud::atlas(&mut self.assets)?;
-            let bytes = hud::read_asset(&mut self.assets, page.image.as_str())?;
-            let image = page.image.clone();
+            let bytes = hud::read_asset(&mut self.assets, page.image().as_str())?;
+            let image = page.image().clone();
             let decoded = Gpu::decode_page(page, bytes.clone(), sprite.frame, self.limit)
                 .map_err(|error| error.to_string());
             Some(AtlasCandidate {

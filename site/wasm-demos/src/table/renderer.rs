@@ -184,19 +184,19 @@ impl Renderer {
         if !std::mem::take(&mut self.dirty) {
             return Ok(());
         }
-        let p = Palette::read(mount, frame.tree, self.canvas)?;
+        let p = Palette::read(mount, frame.tree(), self.canvas)?;
         self.list.clear();
         let mut ctx =
-            EditorPaintContext::new(&mut self.list, frame.text.font_scope(), scene.bounds, 1.);
+            EditorPaintContext::new(&mut self.list, frame.text().font_scope(), scene.bounds, 1.);
         let mut painter = Painter {
             scene,
             p,
-            rtl: frame.tree.root_direction() == Direction::Rtl,
+            rtl: frame.tree().root_direction() == Direction::Rtl,
             labels: &mut self.labels,
             scratch: &mut self.scratch,
             index: 0,
             icons: &self.icons,
-            text: frame.text,
+            text: frame.text_mut(),
             scale,
         };
         let r = scene.bounds;

@@ -606,13 +606,13 @@ export component Main() {
         let mut text = TextLayoutCache::new();
         let mut paint_cache = PaintCache::new();
         let mut draw_list = DrawList::new();
-        SurfaceFrame {
-            tree: &mut tree,
-            store: &mut store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        }
+        SurfaceFrame::new(
+            &mut tree,
+            &mut store,
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        )
         .step(
             SurfaceFrameInput::new(root, ViewportMetrics::new([800.0, 400.0]), 1.0, 0.016),
             [&mut view],
@@ -626,13 +626,13 @@ export component Main() {
         // Simultaneously switch theme to dark AND resize viewport < 500dp so container feedback
         // re-evaluates `when container.w < 500dp { bg: $Palette.narrow_bg }` AFTER advance_frame!
         let _ = store.set(dark_path, true.into());
-        SurfaceFrame {
-            tree: &mut tree,
-            store: &mut store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        }
+        SurfaceFrame::new(
+            &mut tree,
+            &mut store,
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        )
         .step(
             SurfaceFrameInput::new(root, ViewportMetrics::new([400.0, 400.0]), 1.0, 0.016),
             [&mut view],

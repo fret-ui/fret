@@ -137,17 +137,13 @@ fn damage_pool_reserves_peak_draw_storage_and_updates_without_relayout_or_alloca
                   text: &mut TextLayoutCache,
                   cache: &mut PaintCache,
                   list: &mut DrawList| {
-        SurfaceFrame {
-            tree: &mut ui.tree,
-            store: &mut ui.store,
-            text,
-            paint_cache: cache,
-            draw_list: list,
-        }
-        .finish(input, |input, tree, text| {
-            input.layout(tree, text);
-            None
-        })
+        SurfaceFrame::new(&mut ui.tree, &mut ui.store, text, cache, list).finish(
+            input,
+            |input, tree, text| {
+                input.layout(tree, text);
+                None
+            },
+        )
     };
     let glyph_runs = |list: &DrawList| {
         list.commands()
@@ -166,7 +162,7 @@ fn damage_pool_reserves_peak_draw_storage_and_updates_without_relayout_or_alloca
     pool.tick(STEP);
     assert!(mount.project_damage(&mut ui.tree, &pool));
     let mut warmup = DrawList::new();
-    assert!(finish(&mut ui, &mut text, &mut cache, &mut warmup).repainted);
+    assert!(finish(&mut ui, &mut text, &mut cache, &mut warmup).repainted());
     assert_eq!(warmup.glyphs().len(), PEAK * longest.len());
     assert!(list.capacities().1 >= warmup.glyphs().len());
     assert!(list.capacities().0 >= warmup.commands().len());
@@ -178,7 +174,7 @@ fn damage_pool_reserves_peak_draw_storage_and_updates_without_relayout_or_alloca
     for _ in 0..2 {
         pool.tick(STEP);
         assert!(mount.project_damage(&mut ui.tree, &pool));
-        assert!(finish(&mut ui, &mut text, &mut cache, &mut list).repainted);
+        assert!(finish(&mut ui, &mut text, &mut cache, &mut list).repainted());
     }
     assert_eq!(glyph_runs(&list), WARM_SLOTS);
     let warm_glyphs = (WARM_SLOTS - 1) * 3 + WARM_SLOTS.div_ceil(5) + longest.len();
@@ -201,7 +197,7 @@ fn damage_pool_reserves_peak_draw_storage_and_updates_without_relayout_or_alloca
         measure_allocations(|| finish(&mut ui, &mut text, &mut cache, &mut list));
     let burst_layouts = observer.0.swap(0, Ordering::Relaxed);
     let burst_capacities = list.capacities();
-    assert!(burst.repainted);
+    assert!(burst.repainted());
     assert_eq!(glyph_runs(&list), PEAK);
     assert_eq!(
         list.glyphs().len(),
@@ -226,14 +222,14 @@ fn damage_pool_reserves_peak_draw_storage_and_updates_without_relayout_or_alloca
     assert_eq!(text_content(&ui, labels[1]), "987");
     let (updated, updated_frame_allocs) =
         measure_allocations(|| finish(&mut ui, &mut text, &mut cache, &mut list));
-    assert!(updated.repainted);
+    assert!(updated.repainted());
     let updated_layouts = observer.0.swap(0, Ordering::Relaxed);
 
     let (_, steady_allocs) = measure_allocations(|| {
         for _ in 0..30 {
             pool.tick(STEP);
             assert!(mount.project_damage(&mut ui.tree, &pool));
-            assert!(finish(&mut ui, &mut text, &mut cache, &mut list).repainted);
+            assert!(finish(&mut ui, &mut text, &mut cache, &mut list).repainted());
         }
     });
     assert_eq!(glyph_runs(&list), PEAK);

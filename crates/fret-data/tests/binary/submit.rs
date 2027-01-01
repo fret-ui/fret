@@ -124,21 +124,21 @@ fn receipt_expires_on_editor_recycle_or_draft_only_change() {
         let submit = form.tree.occupant_id(form.submit).unwrap();
         if recycle {
             form.tree.retire_occupant(form.editor).unwrap();
-            assert!(!before.editor.is_live_in(&form.tree));
+            assert!(!before.editor().is_live_in(&form.tree));
         } else {
             form.tree
                 .node_mut(form.editor)
                 .unwrap()
                 .set_text("second")
                 .unwrap();
-            assert!(before.editor.is_live_in(&form.tree));
+            assert!(before.editor().is_live_in(&form.tree));
             assert_ne!(
                 form.tree.text_edit(form.editor).unwrap().content_revision(),
-                before.draft_revision
+                before.draft_revision()
             );
         }
         assert!(submit.is_live_in(&form.tree));
-        assert_eq!(form.store.revision(form.path), Some(before.path_revision));
+        assert_eq!(form.store.revision(form.path), Some(before.path_revision()));
         assert_eq!(
             form.consume(&grant, &mut receipt, "recipient", tx),
             Err(SubmitReceiptError::Expired)

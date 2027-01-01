@@ -1368,7 +1368,7 @@ fn native_ime_commit_revalidates_after_preflush_and_interception() {
                 assert!(
                     runtime
                         .frame
-                        .tree
+                        .tree_mut()
                         .set_text_selection_utf16(self.editor, [0, 2])
                 );
             }

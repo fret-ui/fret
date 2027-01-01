@@ -231,15 +231,14 @@ impl Inspector {
         root: NodeId,
         theme: GalleryTheme,
     ) {
-        let frame = &mut runtime.frame;
-        let Some(bounds) = frame.tree.visual_bounds(self.node) else {
+        let (tree, store, text, _, _) = runtime.frame.reborrow().into_parts();
+        let Some(bounds) = tree.visual_bounds(self.node) else {
             return;
         };
         let scale = |name| {
-            frame
-                .store
-                .surface_environment_path(frame.tree.id(), root, name)
-                .and_then(|path| frame.store.get(path))
+            store
+                .surface_environment_path(tree.id(), root, name)
+                .and_then(|path| store.get(path))
                 .and_then(UiValue::as_f64)
                 .unwrap_or(1.0) as f32
         };
@@ -252,16 +251,16 @@ impl Inspector {
                 c.scale_factor = scale_factor;
             }));
             self.bridge.invalidate_geometry();
-            frame.tree.mark_dirty(self.node, DirtyFlags::PAINT);
+            tree.mark_dirty(self.node, DirtyFlags::PAINT);
         }
-        let background = frame.tree.style(self.node).unwrap().background;
+        let background = tree.style(self.node).unwrap().background;
         if self.theme != theme || self.surface.theme().background != background {
             self.surface
                 .set_theme(code_highlight::editor_theme(theme, background));
             self.theme = theme;
-            frame.tree.mark_dirty(self.node, DirtyFlags::PAINT);
+            tree.mark_dirty(self.node, DirtyFlags::PAINT);
         }
-        self.sync_focus(frame.tree, root);
+        self.sync_focus(tree, root);
         if self.surface.layout_regions().surface_bounds != bounds {
             self.bridge.invalidate_geometry();
         }
@@ -271,15 +270,15 @@ impl Inspector {
                 .surface
                 .advance_background_work(fret_editor::StepBudget::new(256, 65536, 65536))
             {
-                frame.tree.request_anim_frame(self.node);
+                tree.request_anim_frame(self.node);
             }
-            frame.tree.mark_dirty(self.node, DirtyFlags::PAINT);
+            tree.mark_dirty(self.node, DirtyFlags::PAINT);
         }
-        self.prepare_projection(frame.text);
+        self.prepare_projection(text);
         self.bridge.sync_wake(
-            frame.tree,
+            tree,
             root,
-            self.surface.wake_demand(frame.tree.frame_monotonic_ns()),
+            self.surface.wake_demand(tree.frame_monotonic_ns()),
         );
     }
 
@@ -324,16 +323,16 @@ impl Inspector {
         self.bridge.sync_ime(ui, &mut self.surface, scroll);
     }
     pub(super) fn tick_drag(&mut self, runtime: &mut UiSurfaceRuntime<'_>, root: NodeId) {
-        let frame = &mut runtime.frame;
-        let now = frame.tree.frame_monotonic_ns();
+        let (tree, text) = runtime.frame.tree_text_mut();
+        let now = tree.frame_monotonic_ns();
         if let Some(elapsed) = self.bridge.drag_elapsed_ms(now) {
-            self.sync_focus(frame.tree, root);
+            self.sync_focus(tree, root);
             if self
                 .surface
-                .tick_drag_edge_scroll(elapsed, frame.text)
+                .tick_drag_edge_scroll(elapsed, text)
                 .needs_repaint
             {
-                frame.tree.mark_dirty(self.node, DirtyFlags::PAINT);
+                tree.mark_dirty(self.node, DirtyFlags::PAINT);
             }
         }
     }

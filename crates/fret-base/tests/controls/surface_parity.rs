@@ -112,13 +112,13 @@ export component Main() {
     let mut paint_cache = PaintCache::new();
     let mut draw_list = DrawList::new();
     let batch = UiSurfaceRuntime::new(
-        SurfaceFrame {
-            tree: &mut tree,
-            store: &mut store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        },
+        SurfaceFrame::new(
+            &mut tree,
+            &mut store,
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        ),
         &mut controls,
     )
     .publish([&mut parent, &mut child], |_, _, _, _| {})
@@ -238,17 +238,17 @@ export component Root() {
     let id = controls.control(toggle).unwrap();
     let input = SurfaceFrameInput::new(root, ViewportMetrics::new([240.0, 160.0]), 1.0, 0.016);
     let mut runtime = UiSurfaceRuntime::new(
-        SurfaceFrame {
-            tree: &mut tree,
-            store: &mut store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        },
+        SurfaceFrame::new(
+            &mut tree,
+            &mut store,
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        ),
         &mut controls,
     );
     runtime.advance(Duration::from_millis(16));
-    assert!(runtime.frame.tree.remove_subtree(retired));
+    assert!(runtime.frame.tree_mut().remove_subtree(retired));
     let mut removed = Vec::new();
     let result = runtime
         .step_with_mount_deltas(input, [&mut mount, &mut other], |_, _, mount, delta| {
@@ -256,20 +256,20 @@ export component Root() {
             removed.extend_from_slice(&delta.removed);
         })
         .unwrap();
-    assert!(result.repainted);
+    assert!(result.repainted());
     assert_eq!(controls.frame_counter(), 1);
     assert!(controls.state(id).is_none());
     assert!(removed.contains(&toggle));
     assert_eq!(other.root(), NodeId::default());
 
     let runtime = UiSurfaceRuntime::new(
-        SurfaceFrame {
-            tree: &mut tree,
-            store: &mut store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        },
+        SurfaceFrame::new(
+            &mut tree,
+            &mut store,
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        ),
         &mut controls,
     );
     runtime
@@ -321,13 +321,13 @@ export component Root() {
         if use_surface_frame {
             let root = tree.spawn(NodeKind::Box, Default::default());
             UiSurfaceRuntime::new(
-                SurfaceFrame {
-                    tree: &mut tree,
-                    store: &mut store,
-                    text: &mut TextLayoutCache::new(),
-                    paint_cache: &mut PaintCache::default(),
-                    draw_list: &mut DrawList::default(),
-                },
+                SurfaceFrame::new(
+                    &mut tree,
+                    &mut store,
+                    &mut TextLayoutCache::new(),
+                    &mut PaintCache::default(),
+                    &mut DrawList::default(),
+                ),
                 &mut controls,
             )
             .step_with_mount_deltas(
@@ -519,13 +519,13 @@ export component Root() {
         }
         let revision = store.value_revision();
         let mut runtime = UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut tree,
-                store: &mut store,
-                text: &mut text,
-                paint_cache: &mut paint_cache,
-                draw_list: &mut draw_list,
-            },
+            SurfaceFrame::new(
+                &mut tree,
+                &mut store,
+                &mut text,
+                &mut paint_cache,
+                &mut draw_list,
+            ),
             &mut controls,
         );
         let mut delivered = Vec::new();
@@ -629,13 +629,7 @@ export component Root() {
                        controls: &mut BaseRuntime,
                        mount: &mut MountedBundle| {
         UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree,
-                store,
-                text: &mut text,
-                paint_cache: &mut paint_cache,
-                draw_list: &mut draw_list,
-            },
+            SurfaceFrame::new(tree, store, &mut text, &mut paint_cache, &mut draw_list),
             controls,
         )
         .publish([mount], |_, _, _, _| deltas += 1)
@@ -956,13 +950,13 @@ export component Root() {
             store.publish_frame(&mut tree, [&mut *mount]).unwrap()
         } else {
             UiSurfaceRuntime::new(
-                SurfaceFrame {
-                    tree: &mut tree,
-                    store: &mut store,
-                    text: &mut text,
-                    paint_cache: &mut paint_cache,
-                    draw_list: &mut draw_list,
-                },
+                SurfaceFrame::new(
+                    &mut tree,
+                    &mut store,
+                    &mut text,
+                    &mut paint_cache,
+                    &mut draw_list,
+                ),
                 &mut controls,
             )
             .publish([&mut *mount], |_, _, _, _| {})
@@ -1031,13 +1025,13 @@ export component Root() {
             )
             .unwrap();
         let batch = UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut tree,
-                store: &mut store,
-                text: &mut TextLayoutCache::new(),
-                paint_cache: &mut PaintCache::default(),
-                draw_list: &mut DrawList::default(),
-            },
+            SurfaceFrame::new(
+                &mut tree,
+                &mut store,
+                &mut TextLayoutCache::new(),
+                &mut PaintCache::default(),
+                &mut DrawList::default(),
+            ),
             &mut controls,
         )
         .publish([&mut mount], |_, _, _, _| {})
@@ -1109,13 +1103,13 @@ export component Root() {
             )
             .unwrap();
         let batch = UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut tree,
-                store: &mut store,
-                text: &mut text,
-                paint_cache: &mut paint_cache,
-                draw_list: &mut draw_list,
-            },
+            SurfaceFrame::new(
+                &mut tree,
+                &mut store,
+                &mut text,
+                &mut paint_cache,
+                &mut draw_list,
+            ),
             &mut controls,
         )
         .publish([&mut mount], |_, _, _, _| {})
@@ -1153,13 +1147,13 @@ fn shared_tree_clocks_advance_once_per_epoch_after_input_refresh() {
             let before = tree.motion_time();
             for root in roots {
                 let mut runtime = UiSurfaceRuntime::new(
-                    SurfaceFrame {
-                        tree: &mut tree,
-                        store: &mut store,
-                        text: &mut text,
-                        paint_cache: &mut paint_cache,
-                        draw_list: &mut draw_list,
-                    },
+                    SurfaceFrame::new(
+                        &mut tree,
+                        &mut store,
+                        &mut text,
+                        &mut paint_cache,
+                        &mut draw_list,
+                    ),
                     &mut controls,
                 );
                 let mut input =
@@ -1173,10 +1167,10 @@ fn shared_tree_clocks_advance_once_per_epoch_after_input_refresh() {
                     });
                 }
                 let base_before = runtime.controls.frame_counter();
-                let core_before = runtime.frame.tree.motion_time();
+                let core_before = runtime.frame.tree_mut().motion_time();
                 runtime.refresh_for_input(input, []).unwrap();
                 assert_eq!(runtime.controls.frame_counter(), base_before);
-                assert_eq!(runtime.frame.tree.motion_time(), core_before);
+                assert_eq!(runtime.frame.tree_mut().motion_time(), core_before);
                 runtime.step(input, []).unwrap();
                 assert_eq!(controls.frame_counter(), epoch);
                 assert_eq!(
@@ -1236,22 +1230,25 @@ export component Root() {
     let mut paint_cache = PaintCache::default();
     let mut draw_list = DrawList::default();
     let mut runtime = UiSurfaceRuntime::new(
-        SurfaceFrame {
-            tree: &mut tree,
-            store: &mut store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        },
+        SurfaceFrame::new(
+            &mut tree,
+            &mut store,
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        ),
         &mut controls,
     );
     let input = SurfaceFrameInput::new(root, ViewportMetrics::new([100.0; 2]), 1.0, 0.0);
     runtime.refresh_for_input(input, [&mut mount]).unwrap();
-    assert_eq!(runtime.frame.store.get(flag), Some(&UiValue::Bool(true)));
+    assert_eq!(
+        runtime.frame.store_mut().get(flag),
+        Some(&UiValue::Bool(true))
+    );
     assert!(
         runtime
             .frame
-            .tree
+            .tree_mut()
             .trigger(observer, &EventKind::Click, ChangeSource::Mouse)
     );
     let actions: Vec<_> = runtime
@@ -1679,18 +1676,9 @@ export component Root() {
                  text: &mut TextLayoutCache,
                  paint: &mut PaintCache,
                  draws: &mut DrawList| {
-        UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree,
-                store,
-                text,
-                paint_cache: paint,
-                draw_list: draws,
-            },
-            base,
-        )
-        .step(frame_input(), [child, parent])
-        .unwrap();
+        UiSurfaceRuntime::new(SurfaceFrame::new(tree, store, text, paint, draws), base)
+            .step(frame_input(), [child, parent])
+            .unwrap();
     };
     flush(
         &mut base,
@@ -1795,13 +1783,13 @@ export component Root() {
             tree.retire_occupant(target).unwrap();
         }
         let mut runtime = UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut tree,
-                store: &mut store,
-                text: &mut text,
-                paint_cache: &mut paint_cache,
-                draw_list: &mut draw_list,
-            },
+            SurfaceFrame::new(
+                &mut tree,
+                &mut store,
+                &mut text,
+                &mut paint_cache,
+                &mut draw_list,
+            ),
             &mut controls,
         );
         let batch = runtime.publish([&mut mount], |_, _, _, _| {}).unwrap();

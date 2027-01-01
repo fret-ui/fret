@@ -527,7 +527,7 @@ fn prepare(compiled: &CompiledModule, options: &Options) -> Result<Prepared, Err
         .filter(|name| {
             declarations
                 .get(name)
-                .is_none_or(|node| node.exported && node.prop("@export-package").is_none())
+                .is_none_or(|node| node.exported() && node.prop("@export-package").is_none())
         })
         .filter(|name| options.entry.as_deref().is_none_or(|entry| entry == *name))
         .collect();
@@ -695,7 +695,7 @@ fn actions(
         .bundle_actions()
         .into_iter()
         .filter_map(|action| {
-            let name = action.name?;
+            let name = action.name()?;
             let &node = declarations.get(name)?;
             Some((name, (node, action)))
         })
@@ -720,10 +720,10 @@ fn actions(
                 variant.push_str("Action");
             }
             unique(&mut used, "action variant", &name.source, &variant)?;
-            if action.payload_type.is_none() != (action.descriptor.payload_layout_hash() == 0) {
+            if action.payload_type().is_none() != (action.descriptor().payload_layout_hash() == 0) {
                 return Err(Error::InvalidHostMetadata("action payload"));
             }
-            let payload = codecs.payload(action.payload_type, &variant)?;
+            let payload = codecs.payload(action.payload_type(), &variant)?;
             Ok(ActionHandle {
                 name,
                 variant,

@@ -5,9 +5,9 @@ use fret_data::{DataStore, UiValue};
 
 fn action_names(manifest: &BlueprintManifest) -> Vec<&str> {
     let mut names: Vec<_> = manifest
-        .actions
+        .actions()
         .iter()
-        .map(|entry| entry.name.as_str())
+        .map(|entry| entry.name().as_str())
         .collect();
     names.sort_unstable();
     names
@@ -43,9 +43,9 @@ export component Main() {
     assert_eq!(action_names(&document), ["host.report"]);
     assert!(
         document
-            .read_paths
+            .read_paths()
             .iter()
-            .any(|entry| entry.name == "enabled")
+            .any(|entry| entry.name() == "enabled")
     );
 
     let mut tree = UiTree::new();
@@ -138,14 +138,14 @@ export component Other() {
         module.manifest("Other").unwrap(),
     ] {
         assert_eq!(action_names(&manifest), expected);
-        for entry in &manifest.actions {
-            assert_eq!(entry.span.file_id, 27);
-            let lexeme = &source[entry.span.start..entry.span.start + entry.span.len];
+        for entry in manifest.actions() {
+            assert_eq!(entry.span().file_id, 27);
+            let lexeme = &source[entry.span().start..entry.span().start + entry.span().len];
             assert!(
-                lexeme.contains(entry.name.as_str()),
+                lexeme.contains(entry.name().as_str()),
                 "{entry:?} at {lexeme}"
             );
-            assert!(module.action_descriptor(&entry.name).is_some());
+            assert!(module.action_descriptor(entry.name()).is_some());
         }
     }
 }
@@ -201,8 +201,8 @@ export component Caller() {
     for entry in ["Main", "Caller"] {
         let manifest = module.manifest(entry).unwrap();
         assert_eq!(action_names(&manifest), ["ui.caller", "ui.entry"]);
-        assert_eq!(manifest.templates.len(), 1);
-        assert_eq!(manifest.templates[0].name, entry);
+        assert_eq!(manifest.templates().len(), 1);
+        assert_eq!(manifest.templates()[0].name(), entry);
     }
 }
 
@@ -257,12 +257,12 @@ export component Main() { Wrapper &wrapper(label: "caller") }
     let manifest = module.manifest("Main").unwrap();
     assert_eq!(action_names(&manifest), expected);
     let projected = manifest
-        .actions
+        .actions()
         .iter()
-        .find(|entry| entry.name == "ui.projected")
+        .find(|entry| entry.name() == "ui.projected")
         .unwrap();
     assert!(
-        source[projected.span.start..projected.span.start + projected.span.len]
+        source[projected.span().start..projected.span().start + projected.span().len]
             .contains(r#""ui.projected""#)
     );
 
@@ -371,7 +371,11 @@ export component Main() {
     let module = blueprint.compile(&[]).unwrap();
     for manifest in [document, module.manifest("Main").unwrap()] {
         assert_eq!(action_names(&manifest), ["ui.projected"]);
-        assert!(manifest.read_paths.is_empty(), "{:?}", manifest.read_paths);
+        assert!(
+            manifest.read_paths().is_empty(),
+            "{:?}",
+            manifest.read_paths()
+        );
     }
 
     let mut tree = UiTree::new();
@@ -409,9 +413,9 @@ export component Main() { if false { Form() } }
     let blueprint = parse_blueprint(source).unwrap();
     let manifest = blueprint.extract_manifest().unwrap();
     assert_eq!(action_names(&manifest), ["editor.save"]);
-    assert_eq!(manifest.read_paths.len(), 1);
-    assert_eq!(manifest.read_paths[0].name, "host.caption");
-    assert!(manifest.write_paths.is_empty());
+    assert_eq!(manifest.read_paths().len(), 1);
+    assert_eq!(manifest.read_paths()[0].name(), "host.caption");
+    assert!(manifest.write_paths().is_empty());
     let module = blueprint.compile(&[]).unwrap();
     let descriptor = module.action_descriptor("editor.save").unwrap();
     let bundle = FretBundle::compile_single_module(source).unwrap();
@@ -468,11 +472,11 @@ export component Other() { button { on click => emit other_open(); text("Auxilia
     assert_eq!(action_names(&document), expected);
     assert!(
         document
-            .read_paths
+            .read_paths()
             .iter()
-            .any(|path| path.name == "host.caption")
+            .any(|path| path.name() == "host.caption")
     );
-    assert!(document.write_paths.is_empty());
+    assert!(document.write_paths().is_empty());
     for name in expected {
         assert!(module.action_descriptor(name).is_some());
     }

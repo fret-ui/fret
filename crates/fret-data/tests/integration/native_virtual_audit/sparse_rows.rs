@@ -47,25 +47,14 @@ fn sparse_rows(
                 .copied()
                 .filter(|index| !visible.contains(index)),
         )
-        .map(|row| VirtualWindowItem {
-            row,
-            column: None,
-            value: (state.1[row] as i64).into(),
-            fields: vec![],
-        })
+        .map(|row| VirtualWindowItem::new(row, (state.1[row] as i64).into()))
         .collect::<Vec<_>>();
     let (revision, count) = (state.0, state.1.len());
     drop(state);
     VirtualWindowSnapshot::new(
         revision,
         oracle,
-        VirtualAxisWindow {
-            count,
-            visible,
-            sticky,
-            pinned: vec![],
-            sizes,
-        },
+        VirtualAxisWindow::new(count, visible, sizes).with_sticky(sticky),
         None,
         items,
     )
@@ -75,13 +64,7 @@ fn sparse_rows(
 #[test]
 fn scrolled_sparse_window_uses_saved_keys_when_a_shared_oracle_advances() {
     let oracle = Arc::new(AdvancingKeys {
-        current: Mutex::new(Keys(
-            VirtualRevision {
-                generation: 1,
-                revision: 1,
-            },
-            (0..12).collect(),
-        )),
+        current: Mutex::new(Keys(VirtualRevision::new(1, 1), (0..12).collect())),
         reads: AtomicUsize::new(0),
     });
     let snapshot = |visible| {
@@ -112,10 +95,7 @@ export component Main() {
     let anchor = rows(&tree, list)[1].1;
     let y = tree.visual_bounds(anchor).unwrap().y;
     *oracle.current.lock().unwrap() = Keys(
-        VirtualRevision {
-            generation: 1,
-            revision: 2,
-        },
+        VirtualRevision::new(1, 2),
         [99].into_iter().chain(0..12).collect(),
     );
     mounted
@@ -165,13 +145,7 @@ export component Main() {
 #[test]
 fn sticky_band_restores_the_first_readable_row_with_its_new_height() {
     let oracle = Arc::new(AdvancingKeys {
-        current: Mutex::new(Keys(
-            VirtualRevision {
-                generation: 1,
-                revision: 1,
-            },
-            (0..10).collect(),
-        )),
+        current: Mutex::new(Keys(VirtualRevision::new(1, 1), (0..10).collect())),
         reads: AtomicUsize::new(0),
     });
     let (mut tree, mut store, mut mounted) = mount_binary_rows(
@@ -200,10 +174,7 @@ export component Main() {
     assert_eq!(relative(&tree), -5.0);
 
     *oracle.current.lock().unwrap() = Keys(
-        VirtualRevision {
-            generation: 1,
-            revision: 2,
-        },
+        VirtualRevision::new(1, 2),
         [0, 1, 99].into_iter().chain(2..10).collect(),
     );
     let sizes = VirtualAxisSize::Estimated {
@@ -249,13 +220,7 @@ export component Main() {
     )
     .unwrap();
     let oracle = Arc::new(AdvancingKeys {
-        current: Mutex::new(Keys(
-            VirtualRevision {
-                generation: 1,
-                revision: 1,
-            },
-            (10..16).collect(),
-        )),
+        current: Mutex::new(Keys(VirtualRevision::new(1, 1), (10..16).collect())),
         reads: AtomicUsize::new(0),
     });
     let mut adapters = VirtualAdapters::default();
@@ -323,13 +288,7 @@ fn estimated_window_does_no_work_during_layout_on_another_surface() {
     use fret_core::layout::{AxisSizing, Length, RootSizing};
 
     let oracle = Arc::new(AdvancingKeys {
-        current: Mutex::new(Keys(
-            VirtualRevision {
-                generation: 1,
-                revision: 1,
-            },
-            (0..10).collect(),
-        )),
+        current: Mutex::new(Keys(VirtualRevision::new(1, 1), (0..10).collect())),
         reads: AtomicUsize::new(0),
     });
     let (mut tree, mut store, mut mounted) = mount_binary_rows(
@@ -478,30 +437,20 @@ export component Main() {
 "#,
     )
     .unwrap();
-    let revision = VirtualRevision {
-        generation: 1,
-        revision: 1,
-    };
+    let revision = VirtualRevision::new(1, 1);
     let window = VirtualWindowSnapshot::new(
         revision,
         Arc::new(Keys(revision, (0..12).collect())),
-        VirtualAxisWindow {
-            count: 12,
-            visible: 0..4,
-            sticky: vec![],
-            pinned: vec![],
-            sizes: VirtualAxisSize::Estimated {
+        VirtualAxisWindow::new(
+            12,
+            0..4,
+            VirtualAxisSize::Estimated {
                 estimate: 32.0,
                 measured: [(0, 32.0)].into_iter().collect(),
             },
-        },
+        ),
         None,
-        (0..4).map(|row| VirtualWindowItem {
-            row,
-            column: None,
-            value: (row as i64).into(),
-            fields: vec![],
-        }),
+        (0..4).map(|row| VirtualWindowItem::new(row, (row as i64).into())),
     )
     .unwrap();
     let mut adapters = VirtualAdapters::default();
@@ -542,13 +491,7 @@ export component Main() {
 #[test]
 fn raster_scale_change_invalidates_offscreen_estimated_row_heights() {
     let oracle = Arc::new(AdvancingKeys {
-        current: Mutex::new(Keys(
-            VirtualRevision {
-                generation: 1,
-                revision: 1,
-            },
-            (0..12).collect(),
-        )),
+        current: Mutex::new(Keys(VirtualRevision::new(1, 1), (0..12).collect())),
         reads: AtomicUsize::new(0),
     });
     let snapshot = |start| {
@@ -580,7 +523,10 @@ export component Main() {
     for (start, scale, cached) in [(0, 1.0, 2), (2, 1.0, 4), (2, 1.5, 2)] {
         if start == 2 && scale == 1.0 {
             assert!(tree.set_scroll_offset_for_reveal_f64(list, [0.0, 60.0]));
-            oracle.current.lock().unwrap().0.revision += 1;
+            {
+                let mut current = oracle.current.lock().unwrap();
+                current.0 = current.0.with_revision(current.0.revision() + 1);
+            }
             mount
                 .set_virtual_adapter(&mut tree, &mut store, "rows", snapshot(start))
                 .unwrap();
@@ -598,13 +544,7 @@ export component Main() {
 #[test]
 fn estimated_heights_follow_keys_and_evict_away_from_the_reading_window() {
     let oracle = Arc::new(AdvancingKeys {
-        current: Mutex::new(Keys(
-            VirtualRevision {
-                generation: 1,
-                revision: 1,
-            },
-            (0..24).collect(),
-        )),
+        current: Mutex::new(Keys(VirtualRevision::new(1, 1), (0..24).collect())),
         reads: AtomicUsize::new(0),
     });
     let snapshot = |start| {
@@ -658,7 +598,10 @@ export component Main() {
         (5, 8, 160.5, 8),
     ] {
         assert!(tree.set_scroll_offset_for_reveal_f64(list, [0.0, offset]));
-        oracle.current.lock().unwrap().0.revision = revision;
+        {
+            let mut current = oracle.current.lock().unwrap();
+            current.0 = current.0.with_revision(revision);
+        }
         mounted
             .set_virtual_adapter(&mut tree, &mut store, "rows", snapshot(start))
             .unwrap();
@@ -677,7 +620,10 @@ export component Main() {
     // Revisiting 14 before any fresh measurement sees its retained prefix. The
     // two farthest rows, 16 and 17, supplied the only discarded measurements.
     assert!(tree.set_scroll_offset_for_reveal_f64(list, [0.0, 340.5]));
-    oracle.current.lock().unwrap().0.revision = 6;
+    {
+        let mut current = oracle.current.lock().unwrap();
+        current.0 = current.0.with_revision(6);
+    }
     mounted
         .set_virtual_adapter(&mut tree, &mut store, "rows", snapshot(14))
         .unwrap();
@@ -696,13 +642,13 @@ fn step_blueprint_once(
     let mut text = fret_core::text::TextLayoutCache::new();
     let mut paint_cache = fret_core::paint::PaintCache::default();
     let mut draw_list = fret_render::DrawList::default();
-    let frame = fret_data::frame::SurfaceFrame {
+    let frame = fret_data::frame::SurfaceFrame::new(
         tree,
         store,
-        text: &mut text,
-        paint_cache: &mut paint_cache,
-        draw_list: &mut draw_list,
-    };
+        &mut text,
+        &mut paint_cache,
+        &mut draw_list,
+    );
     frame
         .step(
             fret_data::frame::SurfaceFrameInput::new(mounted.root(), viewport, 1.0, dt),
@@ -765,7 +711,7 @@ export component Main() {
         ViewportMetrics::new([200.0, 200.0]),
         0.0,
     );
-    assert_eq!(result.wake, WakeDemand::Parked);
+    assert_eq!(result.wake(), WakeDemand::Parked);
 
     let expected_heights = [28.0_f32, 84.0, 140.0, 28.0, 84.0, 140.0];
     let mut expected_y = 0.0_f32;
@@ -837,7 +783,7 @@ export component Main() {
     let row500_y = tree.local_bounds(row500).unwrap().y;
     assert!(tree.set_scroll_offset(list, [0.0, row500_y]));
     let settled = step_blueprint_once(&mut tree, &mut store, &mut mounted, viewport, 0.0);
-    assert_eq!(settled.wake, WakeDemand::Parked);
+    assert_eq!(settled.wake(), WakeDemand::Parked);
     let anchor_visual_before = tree.visual_bounds(row500).unwrap().y;
     assert_eq!(anchor_visual_before, 0.0);
 
@@ -851,7 +797,7 @@ export component Main() {
 
     // Single SurfaceFrame::step MUST measure 490..497 to 96px AND compensate scroll atomically.
     let after = step_blueprint_once(&mut tree, &mut store, &mut mounted, viewport, 0.0);
-    assert_eq!(after.wake, WakeDemand::Parked);
+    assert_eq!(after.wake(), WakeDemand::Parked);
     for idx in 490..498 {
         let node = tree.find_by_key(list, &idx.to_string()).unwrap();
         assert_eq!(tree.local_bounds(node).unwrap().height, 96.0);
@@ -916,7 +862,7 @@ export component Main() {
     let start_y = tree.local_bounds(row500).unwrap().y;
     assert!(tree.set_scroll_offset(list, [0.0, start_y]));
     let settled = step_blueprint_once(&mut tree, &mut store, &mut mounted, viewport, 0.0);
-    assert_eq!(settled.wake, WakeDemand::Parked);
+    assert_eq!(settled.wake(), WakeDemand::Parked);
     let scroll_at_500 = tree.scroll_offset_f64(list)[1];
 
     // Dispatch an upward wheel gesture with smooth wheel glide enabled.
@@ -945,7 +891,7 @@ export component Main() {
         .unwrap();
     let mid = step_blueprint_once(&mut tree, &mut store, &mut mounted, viewport, 1.0 / 60.0);
     assert_ne!(
-        mid.wake,
+        mid.wake(),
         WakeDemand::Parked,
         "wheel glide must stay active mid-flight after compensation"
     );
@@ -970,10 +916,10 @@ export component Main() {
         "mid-glide scroll offset {mid_offset} should still be approaching shifted upward target {target_after}"
     );
     // Advance frames until the wheel glide reaches its shifted target and parks deterministically.
-    let mut final_wake = mid.wake;
+    let mut final_wake = mid.wake();
     for _ in 0..180 {
         let step = step_blueprint_once(&mut tree, &mut store, &mut mounted, viewport, 1.0 / 60.0);
-        final_wake = step.wake;
+        final_wake = step.wake();
         if final_wake == WakeDemand::Parked {
             break;
         }
@@ -1132,38 +1078,25 @@ export component Main() {
     }
 
     let oracle = Arc::new(CountingOracle {
-        revision: Mutex::new(VirtualRevision {
-            generation: 1,
-            revision: 1,
-        }),
+        revision: Mutex::new(VirtualRevision::new(1, 1)),
         index_of_calls: AtomicUsize::new(0),
     });
     let make_window = |rev: u64, visible: Range<usize>| {
-        let revision = VirtualRevision {
-            generation: 1,
-            revision: rev,
-        };
+        let revision = VirtualRevision::new(1, rev);
         *oracle.revision.lock().unwrap() = revision;
         VirtualWindowSnapshot::new(
             revision,
             oracle.clone(),
-            VirtualAxisWindow {
-                count: TOTAL,
-                visible: visible.clone(),
-                sticky: vec![],
-                pinned: vec![],
-                sizes: VirtualAxisSize::Estimated {
+            VirtualAxisWindow::new(
+                TOTAL,
+                visible.clone(),
+                VirtualAxisSize::Estimated {
                     estimate: 28.0,
                     measured: Default::default(),
                 },
-            },
+            ),
             None,
-            visible.map(|row| VirtualWindowItem {
-                row,
-                column: None,
-                value: (row as i64).into(),
-                fields: vec![],
-            }),
+            visible.map(|row| VirtualWindowItem::new(row, (row as i64).into())),
         )
         .unwrap()
         .with_order_revision(1)
@@ -1227,13 +1160,7 @@ export component Main() {
 #[test]
 fn live_remeasure_updates_extent_and_visit_virtual_viewports_allocates_zero_bytes() {
     let oracle = Arc::new(AdvancingKeys {
-        current: Mutex::new(Keys(
-            VirtualRevision {
-                generation: 1,
-                revision: 1,
-            },
-            (0..20).collect(),
-        )),
+        current: Mutex::new(Keys(VirtualRevision::new(1, 1), (0..20).collect())),
         reads: AtomicUsize::new(0),
     });
     let snapshot = sparse_rows(
@@ -1331,30 +1258,20 @@ export component Main() {
     )
     .unwrap();
     let make_snapshot = |rev: u64, items: &[u64], visible: Range<usize>| {
-        let revision = VirtualRevision {
-            generation: 1,
-            revision: rev,
-        };
+        let revision = VirtualRevision::new(1, rev);
         VirtualWindowSnapshot::new(
             revision,
             Arc::new(Keys(revision, items.to_vec())),
-            VirtualAxisWindow {
-                count: items.len(),
-                visible: visible.clone(),
-                sticky: vec![],
-                pinned: vec![],
-                sizes: VirtualAxisSize::Estimated {
+            VirtualAxisWindow::new(
+                items.len(),
+                visible.clone(),
+                VirtualAxisSize::Estimated {
                     estimate: 32.0,
                     measured: Default::default(),
                 },
-            },
+            ),
             None,
-            visible.map(|row| VirtualWindowItem {
-                row,
-                column: None,
-                value: (items[row] as i64).into(),
-                fields: vec![],
-            }),
+            visible.map(|row| VirtualWindowItem::new(row, (items[row] as i64).into())),
         )
         .unwrap()
     };
@@ -1702,20 +1619,11 @@ export component Main() {
 #[test]
 fn sticky_band_toggle_reuses_measurements_and_preserves_reading_anchor() {
     let oracle = Arc::new(AdvancingKeys {
-        current: Mutex::new(Keys(
-            VirtualRevision {
-                generation: 1,
-                revision: 1,
-            },
-            (0..20).collect(),
-        )),
+        current: Mutex::new(Keys(VirtualRevision::new(1, 1), (0..20).collect())),
         reads: AtomicUsize::new(0),
     });
     let make_snap = |rev: u64, visible: Range<usize>, sticky: Vec<usize>| {
-        let revision = VirtualRevision {
-            generation: 1,
-            revision: rev,
-        };
+        let revision = VirtualRevision::new(1, rev);
         oracle.current.lock().unwrap().0 = revision;
         sparse_rows(
             oracle.clone(),
@@ -1908,13 +1816,7 @@ export component Main() {
 #[test]
 fn stable_sparse_order_preserves_leases_without_probing_offscreen_keys() {
     let oracle = Arc::new(AdvancingKeys {
-        current: Mutex::new(Keys(
-            VirtualRevision {
-                generation: 1,
-                revision: 1,
-            },
-            (0..100).collect(),
-        )),
+        current: Mutex::new(Keys(VirtualRevision::new(1, 1), (0..100).collect())),
         reads: AtomicUsize::new(0),
     });
     let snapshot = |visible| {
@@ -1927,7 +1829,10 @@ fn stable_sparse_order_preserves_leases_without_probing_offscreen_keys() {
         .lease_key("rows", VirtualItemKey::Row(ValueKey::U64(90)))
         .unwrap()
         .unwrap();
-    oracle.current.lock().unwrap().0.revision += 1;
+    {
+        let mut current = oracle.current.lock().unwrap();
+        current.0 = current.0.with_revision(current.0.revision() + 1);
+    }
     let next = snapshot(1..39);
     oracle.reads.store(0, Ordering::Relaxed);
     adapters.insert("rows", next).unwrap();

@@ -88,7 +88,7 @@ impl HostApp for VirtualListApp {
         if !runtime.is_layout_feedback() {
             self.flushes += 1;
             let viewport = self.mount.named_node("viewport").unwrap();
-            let first = (runtime.frame.tree.scroll_offset(viewport)[1] / 20.0) as usize;
+            let first = (runtime.frame.tree_mut().scroll_offset(viewport)[1] / 20.0) as usize;
             let current = self.mount.virtual_viewport_snapshot(viewport).unwrap();
             if first != current.visible().start {
                 let next = row_snapshot(first, current.revision() + 1);
@@ -589,7 +589,7 @@ fn plain_button_space_press_stays_idle_and_an_intercepted_release_cancels_it() {
     let frame = ui
         .step_with_app(SURFACE, input, &mut text, &mut app)
         .unwrap();
-    assert!(!frame.motion_busy);
+    assert!(!frame.motion_busy());
     assert!(ui.tree.pseudo_state(hit).contains(PseudoState::ACTIVE));
 
     assert!(
@@ -647,7 +647,7 @@ export component Entry() wraps headless::TreeView::Item {
             .step_with_app(SURFACE, input(height), &mut text, &mut app)
             .unwrap();
         (
-            result.repainted,
+            result.repainted(),
             redraw_after_frame(ui, RedrawPolicy::OnDemand, result),
         )
     };

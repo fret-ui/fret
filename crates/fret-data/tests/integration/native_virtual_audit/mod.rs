@@ -69,27 +69,15 @@ fn window(
     sticky: Vec<usize>,
     pinned: Vec<usize>,
 ) -> VirtualWindowSnapshot {
-    let revision = VirtualRevision {
-        generation,
-        revision,
-    };
+    let revision = VirtualRevision::new(generation, revision);
     let keys: Vec<_> = keys.collect();
-    let rows = VirtualAxisWindow {
-        count: keys.len(),
-        visible,
-        sticky,
-        pinned,
-        sizes: VirtualAxisSize::Fixed(20.0),
-    };
+    let rows = VirtualAxisWindow::new(keys.len(), visible, VirtualAxisSize::Fixed(20.0))
+        .with_sticky(sticky)
+        .with_pinned(pinned);
     let items = keys
         .iter()
         .enumerate()
-        .map(|(row, &key)| VirtualWindowItem {
-            row,
-            column: None,
-            value: UiValue::I64(i64::try_from(key).unwrap()),
-            fields: vec![],
-        });
+        .map(|(row, &key)| VirtualWindowItem::new(row, UiValue::I64(i64::try_from(key).unwrap())));
     VirtualWindowSnapshot::new(
         revision,
         Arc::new(Keys(revision, keys.clone())),
@@ -198,26 +186,19 @@ fn grid_window(
     visible_rows: Range<usize>,
     visible_columns: Range<usize>,
 ) -> VirtualWindowSnapshot {
-    let revision = VirtualRevision {
-        generation: 1,
-        revision,
-    };
-    let axis = |count, visible, size| VirtualAxisWindow {
-        count,
-        visible,
-        sticky: vec![],
-        pinned: vec![],
-        sizes: VirtualAxisSize::Fixed(size),
-    };
+    let revision = VirtualRevision::new(1, revision);
+    let axis =
+        |count, visible, size| VirtualAxisWindow::new(count, visible, VirtualAxisSize::Fixed(size));
     let row_axis = axis(rows.len(), visible_rows, 20.0);
     let column_axis = axis(columns.len(), visible_columns, 40.0);
     let items = (0..rows.len())
         .flat_map(|row| {
-            (0..columns.len()).map(move |column| VirtualWindowItem {
-                row,
-                column: Some(column),
-                value: (100 * revision.revision as i64 + (row * 10 + column) as i64).into(),
-                fields: vec![],
+            (0..columns.len()).map(move |column| {
+                VirtualWindowItem::new(
+                    row,
+                    (100 * revision.revision() as i64 + (row * 10 + column) as i64).into(),
+                )
+                .with_column(Some(column))
             })
         })
         .collect::<Vec<_>>();

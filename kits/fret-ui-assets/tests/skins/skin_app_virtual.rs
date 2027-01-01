@@ -122,10 +122,7 @@ fn window(
     visible: Range<usize>,
     pin_payloads: &[usize],
 ) -> VirtualWindowSnapshot {
-    let revision = VirtualRevision {
-        generation: 1,
-        revision,
-    };
+    let revision = VirtualRevision::new(1, revision);
     let admitted = visible.start.saturating_sub(OVERSCAN)..(visible.end + OVERSCAN).min(ROW_COUNT);
     let items = admitted.chain(pin_payloads.iter().copied()).map(|row| {
         let common = [
@@ -150,23 +147,12 @@ fn window(
         } else {
             record(common)
         };
-        VirtualWindowItem {
-            row,
-            column: None,
-            value,
-            fields: vec![],
-        }
+        VirtualWindowItem::new(row, value)
     });
     VirtualWindowSnapshot::new(
         revision,
         Arc::new(Keys(revision)),
-        VirtualAxisWindow {
-            count: ROW_COUNT,
-            visible,
-            sticky: vec![],
-            pinned: vec![],
-            sizes: VirtualAxisSize::Fixed(28.0),
-        },
+        VirtualAxisWindow::new(ROW_COUNT, visible, VirtualAxisSize::Fixed(28.0)),
         None,
         items,
     )

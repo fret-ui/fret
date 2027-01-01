@@ -295,13 +295,13 @@ impl AutoMock {
         self.tree.admit_anim_frame_requests(root);
         let surface = self.tree.surface_origin(root);
         let mut runtime = UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut self.tree,
-                store: &mut self.store,
-                text: &mut self.text,
-                paint_cache: &mut self.paint,
-                draw_list: &mut self.draw_list,
-            },
+            SurfaceFrame::new(
+                &mut self.tree,
+                &mut self.store,
+                &mut self.text,
+                &mut self.paint,
+                &mut self.draw_list,
+            ),
             &mut self.controls,
         )
         .with_clock(clock);
@@ -309,22 +309,22 @@ impl AutoMock {
         self.loopback.advance(clock.frame_epoch);
         for action in batch.into_published_actions() {
             self.events
-                .record_action(runtime.frame.store, &action.action);
+                .record_action(runtime.frame.store_mut(), &action.action);
             self.loopback.receive(
-                runtime.frame.store,
+                runtime.frame.store_mut(),
                 runtime.controls,
                 surface,
                 self.chaos,
                 action,
             );
         }
-        let settled =
-            self.loopback
-                .settle(runtime.frame.tree, runtime.frame.store, runtime.controls);
+        let (tree, store) = runtime.frame.tree_store_mut();
+        let settled = self.loopback.settle(tree, store, runtime.controls);
         if settled.changed_store {
             runtime.flush([&mut self.mount])?;
         }
-        if settled.acknowledge(runtime.frame.tree, runtime.frame.store, runtime.controls) {
+        let (tree, store) = runtime.frame.tree_store_mut();
+        if settled.acknowledge(tree, store, runtime.controls) {
             runtime.flush([&mut self.mount])?;
         }
         runtime.finish(input, |input, tree, text| {

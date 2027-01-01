@@ -25,18 +25,18 @@ fn tex_packer_hash_uses_each_pages_dimensions_for_region_and_insets() {
     )
     .unwrap();
 
-    assert_eq!(map.pages()[1].image.as_str(), "@hud/atlases/ui_3.png");
-    assert_eq!(map.pages()[1].size, [64, 32]);
+    assert_eq!(map.pages()[1].image().as_str(), "@hud/atlases/ui_3.png");
+    assert_eq!(map.pages()[1].size(), [64, 32]);
     let panel = map.sprite("panel").unwrap();
-    assert_eq!(panel.page, 1);
-    assert_eq!(panel.source_size, [16, 16]);
+    assert_eq!(panel.page(), 1);
+    assert_eq!(panel.source_size(), [16, 16]);
     let panel = map
         .placement("panel", Rect::new(8.0, 4.0, 80.0, 60.0))
         .unwrap();
-    assert_eq!(panel.bounds, Rect::new(8.0, 4.0, 80.0, 60.0));
-    assert_eq!(panel.transform, Affine2d::IDENTITY);
+    assert_eq!(panel.bounds(), Rect::new(8.0, 4.0, 80.0, 60.0));
+    assert_eq!(panel.transform(), Affine2d::IDENTITY);
     assert_eq!(
-        panel.uv,
+        panel.uv(),
         UvRect {
             u0: 0.5,
             v0: 0.25,
@@ -45,7 +45,7 @@ fn tex_packer_hash_uses_each_pages_dimensions_for_region_and_insets() {
         },
     );
     assert_eq!(
-        panel.nine_slice,
+        panel.nine_slice(),
         Some(NineSliceInsets {
             left: 2.0,
             top: 3.0,
@@ -57,9 +57,9 @@ fn tex_packer_hash_uses_each_pages_dimensions_for_region_and_insets() {
     let badge = map
         .placement("badge", Rect::new(0.0, 0.0, 8.0, 8.0))
         .unwrap();
-    assert_eq!(badge.page, 0);
-    assert_eq!(badge.uv, UvRect::FULL);
-    assert_eq!(badge.nine_slice, None);
+    assert_eq!(badge.page(), 0);
+    assert_eq!(badge.uv(), UvRect::FULL);
+    assert_eq!(badge.nine_slice(), None);
 }
 
 #[test]
@@ -74,7 +74,7 @@ fn tex_packer_rejects_invalid_geometry_and_slice_caps() {
         ResourceMap::from_tex_packer(&descriptor, json.as_bytes())
     };
     let map = parse(r#"{"x":0,"y":0,"w":32,"h":32}"#).unwrap();
-    assert_eq!(map.pages()[0].image.as_str(), "ui/panels.png");
+    assert_eq!(map.pages()[0].image().as_str(), "ui/panels.png");
     for frame in [
         r#"{"x":0,"y":0,"w":0,"h":32}"#,
         r#"{"x":31,"y":0,"w":2,"h":32}"#,
@@ -116,7 +116,7 @@ fn sprites_iterate_by_name_across_pages() {
 
     let sprites: Vec<_> = map
         .sprites()
-        .map(|(name, sprite)| (name, sprite.page))
+        .map(|(name, sprite)| (name, sprite.page()))
         .collect();
     assert_eq!(sprites, [("alpha", 1), ("middle", 0), ("zeta", 0)]);
 }
@@ -135,13 +135,16 @@ fn trimmed_rotated_sprite_round_trips_with_draw_placement_and_three_slice() {
         }"#,
     )
     .unwrap();
-    assert_eq!(map.pages()[0].image.as_str(), "@game/hud/images/panel.png");
-    let panel = map.sprite("panel").unwrap();
-    assert_eq!(panel.source_size, [16, 16]);
-    assert_eq!(panel.trim_offset, [2, 4]);
-    assert!(panel.rotated && panel.is_trimmed());
     assert_eq!(
-        panel.slice,
+        map.pages()[0].image().as_str(),
+        "@game/hud/images/panel.png"
+    );
+    let panel = map.sprite("panel").unwrap();
+    assert_eq!(panel.source_size(), [16, 16]);
+    assert_eq!(panel.trim_offset(), [2, 4]);
+    assert!(panel.rotated() && panel.is_trimmed());
+    assert_eq!(
+        panel.slice(),
         Some(AtlasSlice::Horizontal { left: 1, right: 2 })
     );
 
@@ -155,14 +158,14 @@ fn trimmed_rotated_sprite_round_trips_with_draw_placement_and_three_slice() {
     let placed = restored
         .placement("panel", Rect::new(100.0, 200.0, 80.0, 64.0))
         .unwrap();
-    assert_eq!(placed.page, 0);
-    assert_eq!(placed.bounds, Rect::new(0.0, 0.0, 32.0, 30.0));
-    assert_eq!(placed.transform.point([0.0, 0.0]), [110.0, 248.0]);
-    assert_eq!(placed.transform.point([32.0, 0.0]), [110.0, 216.0]);
-    assert_eq!(placed.transform.point([0.0, 30.0]), [140.0, 248.0]);
-    assert_eq!(placed.transform.point([32.0, 30.0]), [140.0, 216.0]);
+    assert_eq!(placed.page(), 0);
+    assert_eq!(placed.bounds(), Rect::new(0.0, 0.0, 32.0, 30.0));
+    assert_eq!(placed.transform().point([0.0, 0.0]), [110.0, 248.0]);
+    assert_eq!(placed.transform().point([32.0, 0.0]), [110.0, 216.0]);
+    assert_eq!(placed.transform().point([0.0, 30.0]), [140.0, 248.0]);
+    assert_eq!(placed.transform().point([32.0, 30.0]), [140.0, 216.0]);
     assert_eq!(
-        placed.uv,
+        placed.uv(),
         UvRect {
             u0: 0.25,
             v0: 0.25,
@@ -171,7 +174,7 @@ fn trimmed_rotated_sprite_round_trips_with_draw_placement_and_three_slice() {
         }
     );
     assert_eq!(
-        placed.nine_slice,
+        placed.nine_slice(),
         Some(NineSliceInsets {
             top: 1.0,
             bottom: 2.0,
@@ -187,45 +190,29 @@ fn builder_and_cooked_deserialization_validate_the_same_atlas() {
     let image = AssetUri::new("ui/panels.png").unwrap();
     assert!(
         builder
-            .add_page(AtlasPage {
-                image: image.clone(),
-                size: [0, 16]
-            })
+            .add_page(AtlasPage::new(image.clone(), [0, 16]))
             .is_err()
     );
-    let page = builder
-        .add_page(AtlasPage {
-            image,
-            size: [16, 16],
-        })
-        .unwrap();
+    let page = builder.add_page(AtlasPage::new(image, [16, 16])).unwrap();
     assert_eq!(page, 0);
-    let sprite = AtlasSprite {
+    let sprite = AtlasSprite::new(
         page,
-        frame: AtlasRect {
+        AtlasRect {
             x: 0,
             y: 0,
             width: 16,
             height: 16,
         },
-        source_size: [16, 16],
-        trim_offset: [0, 0],
-        rotated: false,
-        slice: Some(AtlasSlice::Vertical { top: 2, bottom: 3 }),
-    };
+        [16, 16],
+    )
+    .with_slice(Some(AtlasSlice::Vertical { top: 2, bottom: 3 }));
     for invalid in [
-        AtlasSprite { page: 1, ..sprite },
-        AtlasSprite {
-            trim_offset: [1, 0],
-            ..sprite
-        },
-        AtlasSprite {
-            slice: Some(AtlasSlice::Vertical {
-                top: u32::MAX,
-                bottom: 3,
-            }),
-            ..sprite
-        },
+        sprite.with_page(1),
+        sprite.with_trim_offset([1, 0]),
+        sprite.with_slice(Some(AtlasSlice::Vertical {
+            top: u32::MAX,
+            bottom: 3,
+        })),
     ] {
         assert!(builder.add_sprite("panel", invalid).is_err());
     }
@@ -233,13 +220,7 @@ fn builder_and_cooked_deserialization_validate_the_same_atlas() {
     builder.add_sprite("panel", sprite).unwrap();
     assert!(
         builder
-            .add_sprite(
-                "panel",
-                AtlasSprite {
-                    slice: None,
-                    ..sprite
-                }
-            )
+            .add_sprite("panel", sprite.with_slice(None))
             .is_err()
     );
     let map = builder.build().unwrap();
@@ -248,7 +229,7 @@ fn builder_and_cooked_deserialization_validate_the_same_atlas() {
         .placement("panel", Rect::new(0.0, 0.0, 32.0, 48.0))
         .unwrap();
     assert_eq!(
-        placed.nine_slice,
+        placed.nine_slice(),
         Some(NineSliceInsets {
             top: 2.0,
             bottom: 3.0,
@@ -331,4 +312,38 @@ fn tex_packer_limits_json_bytes_pages_and_total_frames() {
     }
     frames.push_str("]}");
     expect_limit(frames.as_bytes(), "sprite count limit");
+}
+
+#[test]
+fn atlas_and_live_ops_wire_fields_remain_ordered() {
+    use fret_data::atlas::LiveOpsEntry;
+
+    let uri = AssetUri::new("icons.png").unwrap();
+    let page = AtlasPage::new(uri.clone(), [16, 8]);
+    let wire = r#"{"image":[null,"icons.png"],"size":[16,8]}"#;
+    assert_eq!(serde_json::to_string(&page).unwrap(), wire);
+    assert_eq!(serde_json::from_str::<AtlasPage>(wire).unwrap(), page);
+    let sprite = AtlasSprite::new(
+        0,
+        AtlasRect {
+            x: 1,
+            y: 2,
+            width: 3,
+            height: 4,
+        },
+        [3, 4],
+    );
+    let wire = concat!(
+        r#"{"page":0,"frame":{"x":1,"y":2,"w":3,"h":4},"source_size":[3,4],"#,
+        r#""trim_offset":[0,0],"rotated":false,"slice":null}"#,
+    );
+    assert_eq!(serde_json::to_string(&sprite).unwrap(), wire);
+    assert_eq!(serde_json::from_str::<AtlasSprite>(wire).unwrap(), sprite);
+    let entry = LiveOpsEntry::from_bytes(uri, b"");
+    let wire = concat!(
+        r#"{"uri":[null,"icons.png"],"sha256":""#,
+        r#"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}"#,
+    );
+    assert_eq!(serde_json::to_string(&entry).unwrap(), wire);
+    assert_eq!(serde_json::from_str::<LiveOpsEntry>(wire).unwrap(), entry);
 }

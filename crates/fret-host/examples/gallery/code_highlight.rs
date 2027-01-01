@@ -166,10 +166,7 @@ struct TraceOracle;
 
 impl VirtualKeyOracle for TraceOracle {
     fn revision(&self) -> VirtualRevision {
-        VirtualRevision {
-            generation: 1,
-            revision: 1,
-        }
+        VirtualRevision::new(1, 1)
     }
 
     fn key_at(
@@ -233,22 +230,13 @@ fn preset_tags() -> Vec<CustomTagSpec> {
 
 fn preset_virtual_adapters() -> VirtualAdapters {
     let mut adapters = VirtualAdapters::default();
-    let revision = VirtualRevision {
-        generation: 1,
-        revision: 1,
-    };
-    let rows = VirtualAxisWindow {
-        count: 10_000,
-        visible: 0..20,
-        sticky: Vec::new(),
-        pinned: Vec::new(),
-        sizes: VirtualAxisSize::Fixed(26.0),
-    };
-    let items = (0..22).map(|i| VirtualWindowItem {
-        row: i,
-        column: None,
-        value: UiValue::from(format!("{:05}  ·  Signal recorded", i + 1)),
-        fields: Vec::new(),
+    let revision = VirtualRevision::new(1, 1);
+    let rows = VirtualAxisWindow::new(10_000, 0..20, VirtualAxisSize::Fixed(26.0));
+    let items = (0..22).map(|i| {
+        VirtualWindowItem::new(
+            i,
+            UiValue::from(format!("{:05}  ·  Signal recorded", i + 1)),
+        )
     });
     let snapshot =
         VirtualWindowSnapshot::new(revision, Arc::new(TraceOracle), rows, None, items).unwrap();
@@ -506,17 +494,17 @@ impl WebCapture<'_> {
                     fret_data::frame::SurfaceFrameInput::new(root, viewport, scale, elapsed)
                         .for_surface(screen);
                 let mut runtime = fret_base::UiSurfaceRuntime::new(
-                    fret_data::frame::SurfaceFrame {
+                    fret_data::frame::SurfaceFrame::new(
                         tree,
                         store,
-                        text: text_cache,
-                        paint_cache: &mut paint_cache,
-                        draw_list: &mut draw_list,
-                    },
+                        text_cache,
+                        &mut paint_cache,
+                        &mut draw_list,
+                    ),
                     controls,
                 );
                 // Publish authored press handlers in the same turn as the browser player.
-                runtime.frame.tree.admit_anim_frame_requests(root);
+                runtime.frame.tree_mut().admit_anim_frame_requests(root);
                 runtime.set_frame_metrics(input);
                 let _ = runtime.publish([&mut mount], |_, _, _, _| {})?;
                 runtime.finish(input, |input, tree, text| {

@@ -411,8 +411,7 @@ impl Editor {
         } else {
             (second, first)
         };
-        let tree = &mut *rt.frame.tree;
-        let store = &mut *rt.frame.store;
+        let (tree, store) = rt.frame.tree_store_mut();
         let s = &mut self.session;
         if let Some(owner) = self.gesture
             && s.active_pane() == pane.id
@@ -826,11 +825,14 @@ impl HostApp for Editor {
             .map_err(|e| BlueprintError::new(Default::default(), e.to_string()))?;
         let pane = &mut self.panes[i];
         rt.flush([&mut pane.mount])?;
-        pane.binding =
-            DopesheetPanes::bind(rt.frame.tree, &pane.mount, pane.mount.named_node("canvas"));
+        pane.binding = DopesheetPanes::bind(
+            rt.frame.tree_mut(),
+            &pane.mount,
+            pane.mount.named_node("canvas"),
+        );
         pane.target = pane
             .binding
-            .canvas(rt.frame.tree)
+            .canvas(rt.frame.tree_mut())
             .ok_or_else(|| BlueprintError::new(Default::default(), "lost animation canvas"))?;
         Ok(())
     }

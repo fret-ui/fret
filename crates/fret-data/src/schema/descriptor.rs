@@ -644,17 +644,7 @@ descriptor_records! {
     }
 }
 
-// Replacing owned fields drops the previous value. Only Copy replacements are const.
-macro_rules! refinements {
-    ($($( [$modifier:ident] )? fn $method:ident($field:ident: $ty:ty);)*) => {
-        $(#[doc = concat!("Replaces the [`", stringify!($field), "`](Self::", stringify!($field), ") field.")]
-        #[must_use]
-        pub $($modifier)? fn $method(mut self, $field: $ty) -> Self {
-            self.$field = $field;
-            self
-        })*
-    };
-}
+use crate::macros::refinements;
 
 impl PropertyCoercionDescriptor {
     /// Maps an authored property to its runtime representation.

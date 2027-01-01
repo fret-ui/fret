@@ -32,15 +32,16 @@ pub fn mobile_frame(
     if let Some(clock) = input.clock() {
         runtime = runtime.with_clock(clock);
     }
-    runtime.frame.tree.admit_anim_frame_requests(input.root);
-    input.catch_up_motion(runtime.frame.tree);
+    runtime
+        .frame
+        .tree_mut()
+        .admit_anim_frame_requests(input.root);
+    input.catch_up_motion(runtime.frame.tree_mut());
     runtime.advance(Duration::try_from_secs_f32(input.delta_seconds).unwrap_or_default());
     // Publish the full environment in this split frame. Staging basic frame metrics would
     // replace the keyboard and pointer metrics with their defaults during the flush.
-    runtime
-        .frame
-        .store
-        .set_surface_environment(runtime.frame.tree, input.root, environment);
+    let (tree, store) = runtime.frame.tree_store_mut();
+    store.set_surface_environment(tree, input.root, environment);
     flush(&mut runtime)?;
     runtime.finish_with_context(
         input,

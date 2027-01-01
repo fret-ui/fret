@@ -47,11 +47,7 @@ pub const DATA_GRID_TAG: CustomTagSpec = CustomTagSpec::new(
 .with_value_events(&[("select", "Value?")]);
 
 const fn prop(name: &'static str, kind: ValueKind) -> CustomPropSpec {
-    CustomPropSpec {
-        name,
-        kind,
-        required: false,
-    }
+    CustomPropSpec::new(name, kind, false)
 }
 
 /// Owns the runtime grids for one tree.

@@ -43,13 +43,13 @@ struct Surface {
 impl Surface {
     fn runtime(&mut self) -> UiSurfaceRuntime<'_> {
         UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut self.tree,
-                store: &mut self.store,
-                text: &mut self.text,
-                paint_cache: &mut self.paint,
-                draw_list: &mut self.list,
-            },
+            SurfaceFrame::new(
+                &mut self.tree,
+                &mut self.store,
+                &mut self.text,
+                &mut self.paint,
+                &mut self.list,
+            ),
             &mut self.controls,
         )
     }
@@ -338,18 +338,18 @@ impl TableWeb {
         let renderer = &mut self.renderer;
         let chrome_changed = std::mem::take(&mut self.chrome_dirty);
         if chrome_changed {
-            publish_chrome(rt.frame.store, scene, self.theme)?;
+            publish_chrome(rt.frame.store_mut(), scene, self.theme)?;
         }
         // Layout feedback only publishes pending container queries. Resolve
         // changed chrome geometry first, then publish the current viewport's
         // footer through the normal mount pass, including scroll-only frames.
-        if chrome_changed || input.needs_layout(rt.frame.tree, rt.frame.text) {
+        if chrome_changed || rt.frame.needs_layout(input) {
             rt.flush([&mut *mount])?;
             rt.layout_for_input(input, SurfaceFrameInput::layout)?;
         }
-        if scene.dirty || rt.frame.tree.bounds(renderer.canvas) != Some(scene.bounds) {
-            scene.layout(rt.frame.tree, renderer.canvas)?;
-            publish_status(rt.frame.store, scene)?;
+        if scene.dirty || rt.frame.tree().bounds(renderer.canvas) != Some(scene.bounds) {
+            scene.layout(rt.frame.tree_mut(), renderer.canvas)?;
+            publish_status(rt.frame.store_mut(), scene)?;
             renderer.dirty = true;
         }
         rt.flush([&mut *mount])?;
@@ -364,12 +364,12 @@ impl TableWeb {
             },
         )?;
         ui.tree.drain_cues().for_each(drop);
-        if result.repainted {
+        if result.repainted() {
             self.painted += 1;
             self.damage = ui.paint.damage_region();
         }
-        self.parked = matches!(result.wake, WakeDemand::Parked);
-        Ok(match result.wake {
+        self.parked = matches!(result.wake(), WakeDemand::Parked);
+        Ok(match result.wake() {
             WakeDemand::Parked => None,
             WakeDemand::ContinuousFrame => Some(0.),
             WakeDemand::OneShotDeadline { deadline_ns } => {

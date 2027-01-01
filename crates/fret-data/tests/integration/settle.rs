@@ -150,10 +150,10 @@ fn writes_existing_nested_leaf_and_rejects_stale_indices() {
     assert_eq!(read_extern_subpath(&store, path, &steps), Some(2.into()));
     assert_eq!(
         write_extern_subpath(&mut store, path, &[PathStep::Index(usize::MAX)], 8.into()),
-        Err(WriteRejection {
-            code: "stale_target".into(),
-            message: "Write target is stale".into(),
-        })
+        Err(WriteRejection::new(
+            "stale_target".into(),
+            "Write target is stale".into()
+        ))
     );
     assert_eq!(store.revision(path), Some(revision));
 }

@@ -80,7 +80,7 @@ impl<'a> UiSurfaceRuntime<'a> {
 
     /// Supplies a clock sample shared by every projection of this tree frame.
     pub fn with_clock(mut self, clock: FrameClockSample) -> Self {
-        self.frame.tree.sample_frame_time(clock.monotonic_ns);
+        self.frame.tree_mut().sample_frame_time(clock.monotonic_ns);
         self.clock = Some(clock);
         self
     }
@@ -89,7 +89,7 @@ impl<'a> UiSurfaceRuntime<'a> {
     pub fn set_frame_metrics(&mut self, input: SurfaceFrameInput) {
         self.clock = self.clock.or(input.clock());
         if let Some(clock) = self.clock {
-            self.frame.tree.sample_frame_time(clock.monotonic_ns);
+            self.frame.tree_mut().sample_frame_time(clock.monotonic_ns);
         }
         self.metrics = Some(input);
         self.frame_epoch = input.frame_epoch();
@@ -159,32 +159,26 @@ impl<'a> UiSurfaceRuntime<'a> {
         }
         let reduced_motion = self
             .environment
-            .and_then(|environment| environment.surface.reduced_motion)
-            .unwrap_or_else(|| self.frame.tree.reduced_motion());
+            .and_then(|environment| environment.surface().reduced_motion)
+            .unwrap_or_else(|| self.frame.tree().reduced_motion());
+        let (tree, store) = self.frame.tree_store_mut();
         self.controls.defer_typewriter_wakes = true;
         if let Some(clock) = self.clock {
             if let Some(input) = self.metrics {
-                input.with_clock(clock).catch_up_motion(self.frame.tree);
+                input.with_clock(clock).catch_up_motion(tree);
             } else {
-                self.frame.tree.catch_up_frame_step(clock);
+                tree.catch_up_frame_step(clock);
             }
-            self.controls.advance_with_frame_preferences(
-                self.frame.tree,
-                self.frame.store,
-                clock,
-                reduced_motion,
-            );
+            self.controls
+                .advance_with_frame_preferences(tree, store, clock, reduced_motion);
         } else if self
             .metrics
             .and_then(SurfaceFrameInput::frame_epoch)
-            .is_none_or(|epoch| {
-                self.controls
-                    .accept_frame_epoch(self.frame.tree.id(), epoch)
-            })
+            .is_none_or(|epoch| self.controls.accept_frame_epoch(tree.id(), epoch))
         {
             self.controls.advance_with_motion_preference(
-                self.frame.tree,
-                self.frame.store,
+                tree,
+                store,
                 self.controls.frame_counter().saturating_add(1),
                 dt,
                 reduced_motion,
@@ -284,7 +278,7 @@ impl<'a> UiSurfaceRuntime<'a> {
     }
 
     fn begin_step(&mut self, input: SurfaceFrameInput) {
-        self.frame.tree.admit_anim_frame_requests(input.root);
+        self.frame.tree_mut().admit_anim_frame_requests(input.root);
         self.set_frame_metrics(input);
         self.advance(elapsed(input));
     }
@@ -406,7 +400,7 @@ impl<'a> UiSurfaceRuntime<'a> {
         self.set_frame_metrics(input);
         if let Some(clock) = self.clock {
             self.controls
-                .sample_timer_time(self.frame.tree, clock.monotonic_ns);
+                .sample_timer_time(self.frame.tree_mut(), clock.monotonic_ns);
         }
         let mut mounts: SmallVec<[_; 16]> = mounts.into_iter().collect();
         self.flush_mounts(
@@ -426,7 +420,7 @@ impl<'a> UiSurfaceRuntime<'a> {
 
     /// Refreshes the pre-layout control projections after a caller's mount publication.
     pub fn refresh_input_state(&mut self) {
-        self.controls.settle_logical_focus(self.frame.tree);
+        self.controls.settle_logical_focus(self.frame.tree_mut());
     }
 
     /// Resolves hit geometry with caller-provided measurement after publication.
@@ -476,17 +470,18 @@ impl<'a> UiSurfaceRuntime<'a> {
             ));
         }
         self.controls
-            .check_owner(self.frame.tree, self.frame.store)?;
+            .check_owner(self.frame.tree(), self.frame.store())?;
         if let Some((_, controls)) = &additional {
-            controls.check_owner(self.frame.tree, self.frame.store)?;
+            controls.check_owner(self.frame.tree(), self.frame.store())?;
         }
         if matches!(self.mode, PublicationMode::PostLayout) {
             self.feedback_checked = true;
             if let Some((_, controls)) = additional {
-                controls.sync_control_hover_after_layout(self.frame.tree);
+                controls.sync_control_hover_after_layout(self.frame.tree_mut());
             }
             for mount in mounts {
-                mount.flush_scroll_progress(self.frame.tree, self.frame.store)?;
+                let (tree, store) = self.frame.tree_store_mut();
+                mount.flush_scroll_progress(tree, store)?;
             }
             return Ok(empty_batch(PublishBatchId(0)));
         }
@@ -507,9 +502,10 @@ impl<'a> UiSurfaceRuntime<'a> {
             allow_feedback = allow_publication;
             self.feedback_checked = true;
             for mount in &mut mounts {
-                mount.flush_scroll_progress(self.frame.tree, self.frame.store)?;
+                let (tree, store) = self.frame.tree_store_mut();
+                mount.flush_scroll_progress(tree, store)?;
             }
-            let tree = &*self.frame.tree;
+            let tree = self.frame.tree();
             let pending = mounts.iter().any(|bundle| {
                 bundle.has_pending_container_feedback(tree, root)
                     || (bundle.root() != NodeId::default() && tree.kind(bundle.root()).is_none())
@@ -522,15 +518,13 @@ impl<'a> UiSurfaceRuntime<'a> {
         }
         if !layout_feedback && stage == FrameStage::Publication && self.clock.is_some() {
             self.advance(Duration::ZERO);
-            let _ = self.frame.tree.resolve_keymap_deadlines();
+            let _ = self.frame.tree_mut().resolve_keymap_deadlines();
         }
         let epoch = self
             .clock
             .map(|clock| clock.frame_epoch)
             .or(self.frame_epoch);
-        let SurfaceFrame {
-            tree, store, text, ..
-        } = &mut self.frame;
+        let (tree, store, text, _, _) = self.frame.reborrow().into_parts();
         let previous_reduced_motion = tree.reduced_motion();
         let mut publication = BasePublication::new(self.controls).with_additional(
             additional
@@ -540,7 +534,10 @@ impl<'a> UiSurfaceRuntime<'a> {
         publication.set_frame_view(
             self.metrics
                 .map(|input| (input.root, input.viewport))
-                .or_else(|| self.environment.map(|env| (env.root, env.surface.viewport))),
+                .or_else(|| {
+                    self.environment
+                        .map(|env| (env.root(), env.surface().viewport))
+                }),
         );
         let drained_actions = !layout_feedback
             && match self.mode {
@@ -559,11 +556,10 @@ impl<'a> UiSurfaceRuntime<'a> {
             store.publish_mounts_for_frame(
                 tree,
                 mounts.iter_mut().map(|mount| &mut **mount),
-                FrameMountInputs {
-                    metrics: self.metrics,
-                    frame_epoch: epoch,
-                    environment: self.environment,
-                },
+                FrameMountInputs::new()
+                    .with_metrics(self.metrics)
+                    .with_frame_epoch(epoch)
+                    .with_environment(self.environment),
                 drained_actions,
                 &mut publication,
             )
@@ -629,7 +625,8 @@ impl<'a> UiSurfaceRuntime<'a> {
     ) -> Result<(), BlueprintError> {
         if let Some((_, controls)) = additional {
             self.additional_layout = true;
-            controls.sync_control_geometry(self.frame.tree, Some(self.frame.text));
+            let (tree, text) = self.frame.tree_text_mut();
+            controls.sync_control_geometry(tree, Some(text));
             self.feedback_pending |= sync_resident_rows(
                 controls,
                 &mut self.frame,
@@ -789,8 +786,8 @@ fn solve_surface_layout<T, E: From<BlueprintError>>(
     mut layout: impl FnMut(&mut T, SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
     mut feedback: impl FnMut(&mut T, &mut UiSurfaceRuntime<'_>) -> Result<(), E>,
 ) -> Result<(), E> {
-    controls.settle_logical_focus(frame.tree);
-    let mut context = (controls, context, false, frame.tree.scroll_revision());
+    controls.settle_logical_focus(frame.tree_mut());
+    let mut context = (controls, context, false, frame.tree().scroll_revision());
     frame.settle_layout_with_feedback(
         input,
         &mut context,
@@ -810,26 +807,21 @@ fn solve_surface_layout<T, E: From<BlueprintError>>(
             *additional_layout |= runtime.additional_layout;
             // Record scroll_revision BEFORE sync_resident_rows so reveal-induced scrolls
             // trigger the final PostLayout scroll-progress publication.
-            *scroll_revision = runtime.frame.tree.scroll_revision();
-            let mounts_settled = !runtime.feedback_pending
-                && !input.needs_layout(runtime.frame.tree, runtime.frame.text);
+            *scroll_revision = runtime.frame.tree().scroll_revision();
+            let mounts_settled = !runtime.feedback_pending && !runtime.frame.needs_layout(input);
             let rows = sync_resident_rows(
                 runtime.controls,
                 &mut runtime.frame,
                 allow_publication,
                 mounts_settled,
             )?;
-            Ok::<_, E>(
-                runtime.feedback_pending
-                    || rows
-                    || input.needs_layout(runtime.frame.tree, runtime.frame.text),
-            )
+            Ok::<_, E>(runtime.feedback_pending || rows || runtime.frame.needs_layout(input))
         },
     )?;
     let (controls, context, additional_layout, scroll_revision) = context;
-    controls.sync_control_hover_after_layout(frame.tree);
+    controls.sync_control_hover_after_layout(frame.tree_mut());
     // Focus requests can reveal a node by scrolling after the final layout feedback.
-    if additional_layout || scroll_revision != frame.tree.scroll_revision() {
+    if additional_layout || scroll_revision != frame.tree().scroll_revision() {
         let mut runtime = UiSurfaceRuntime::new(frame.reborrow(), controls);
         runtime.mode = PublicationMode::PostLayout;
         feedback(context, &mut runtime)?;
@@ -844,13 +836,14 @@ fn sync_resident_rows(
     mounts_settled: bool,
 ) -> Result<bool, BlueprintError> {
     if allow_publication {
-        let trees = controls.sync_tree_view_layout(frame.tree, frame.store)?;
-        let settled = mounts_settled && !trees && !controls.tree_view_layout_changed(frame.tree);
-        let reveals = controls.sync_collection_reveals_on_layout(frame.tree, settled);
+        let (tree, store) = frame.tree_store_mut();
+        let trees = controls.sync_tree_view_layout(tree, store)?;
+        let settled = mounts_settled && !trees && !controls.tree_view_layout_changed(tree);
+        let reveals = controls.sync_collection_reveals_on_layout(tree, settled);
         Ok(trees || reveals)
     } else {
-        Ok(controls.tree_view_layout_changed(frame.tree)
-            || controls.has_pending_collection_reveal(frame.tree))
+        Ok(controls.tree_view_layout_changed(frame.tree())
+            || controls.has_pending_collection_reveal(frame.tree()))
     }
 }
 

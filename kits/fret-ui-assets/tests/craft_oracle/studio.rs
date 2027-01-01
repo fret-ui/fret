@@ -1218,7 +1218,7 @@ export component Scene() {
     let bundle = compiled.bundle().expect("compiled studio bundle");
     let icon_id = (0u32..)
         .map_while(|id| bundle.asset(id).map(|asset| (id, asset)))
-        .find_map(|(id, asset)| (asset.kind == 1).then_some(u64::from(id)))
+        .find_map(|(id, asset)| (asset.kind() == 1).then_some(u64::from(id)))
         .expect("compiled studio icon asset");
 
     let object_asset = UiValue::from(BTreeMap::from([

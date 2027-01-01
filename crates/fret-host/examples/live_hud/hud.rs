@@ -206,9 +206,9 @@ impl Hud {
     pub(super) fn preserved_event_route(&self, node: NodeId) -> bool {
         self.state.mounted.reload_impact().is_some_and(|impact| {
             impact.survivors.iter().any(|survivor| {
-                survivor.previous == node
-                    && survivor.current == Some(node)
-                    && survivor.resources.event_route == ReloadDecision::Preserve
+                survivor.previous() == node
+                    && survivor.current() == Some(node)
+                    && survivor.resources().event_route() == ReloadDecision::Preserve
             })
         })
     }
@@ -491,13 +491,13 @@ impl Hud {
         input.force_extract = true;
         self.state
             .prepare_paint(&mut self.tree, &mut self.store, &mut self.text, input)?;
-        SurfaceFrame {
-            tree: &mut self.tree,
-            store: &mut self.store,
-            text: &mut self.text,
-            paint_cache: &mut self.paint_cache,
-            draw_list: &mut self.list,
-        }
+        SurfaceFrame::new(
+            &mut self.tree,
+            &mut self.store,
+            &mut self.text,
+            &mut self.paint_cache,
+            &mut self.list,
+        )
         .finish(input, |layout, tree, text| {
             layout.layout(tree, text);
             Some(&mut self.state)
@@ -1773,7 +1773,7 @@ pub(super) fn atlas(assets: &mut impl AssetProvider) -> Result<(PanelSprite, Atl
     };
     let missing_panel = || format!("{ATLAS} has no `{PANEL}` sprite");
     let sprite = map.sprite(PANEL).ok_or_else(missing_panel)?;
-    if sprite.rotated || sprite.is_trimmed() {
+    if sprite.rotated() || sprite.is_trimmed() {
         return Err("the HUD panel expects an unrotated, untrimmed sprite".into());
     }
     let placement = map
@@ -1781,9 +1781,9 @@ pub(super) fn atlas(assets: &mut impl AssetProvider) -> Result<(PanelSprite, Atl
         .ok_or_else(missing_panel)?;
     let panel = PanelSprite {
         texture: PANEL_TEXTURE,
-        frame: sprite.frame,
-        uv: placement.uv,
-        nine_slice: placement.nine_slice,
+        frame: sprite.frame(),
+        uv: placement.uv(),
+        nine_slice: placement.nine_slice(),
     };
     Ok((panel, page.clone()))
 }

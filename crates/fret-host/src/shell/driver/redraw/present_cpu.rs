@@ -10,7 +10,7 @@ pub(super) fn cpu_frame_damage(
 ) -> DamageRegion {
     if force {
         DamageRegion::FULL
-    } else if result.repainted {
+    } else if result.repainted() {
         ui.paint_cache.damage_region()
     } else {
         DamageRegion::EMPTY

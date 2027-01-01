@@ -80,10 +80,10 @@ mod external {
             "label" => "Label", data::FieldKind::String;
         );
         core::assert_eq!(
-            schema.fields[0].category.as_deref(),
+            schema.fields()[0].category().map(|s| s.as_str()),
             core::option::Option::Some("State")
         );
-        core::assert_eq!(schema.fields[1].category, core::option::Option::None);
+        core::assert_eq!(schema.fields()[1].category(), core::option::Option::None);
     }
 
     #[test]
@@ -121,14 +121,14 @@ fn macros_use_canonical_handles_and_schema_types() {
         "hud.health" => "Health", data::FieldKind::Int { min: Some(0), max: Some(100) },
             category = "Status", read_only = true;
     );
-    let [paused, health] = schema.fields.as_slice() else {
+    let [paused, health] = schema.fields() else {
         panic!("expected two fields")
     };
-    assert_eq!(schema.type_name, "Hud");
-    assert_eq!(paused.path, "hud.paused");
-    assert!(!paused.read_only);
-    assert!(paused.category.is_none());
-    assert_eq!(health.label, "Health");
-    assert!(health.read_only);
-    assert_eq!(health.category.as_deref(), Some("Status"));
+    assert_eq!(schema.type_name(), "Hud");
+    assert_eq!(paused.path(), "hud.paused");
+    assert!(!paused.read_only());
+    assert!(paused.category().is_none());
+    assert_eq!(health.label(), "Health");
+    assert!(health.read_only());
+    assert_eq!(health.category().map(|s| s.as_str()), Some("Status"));
 }

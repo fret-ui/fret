@@ -197,13 +197,13 @@ fn publish(
     mount: &mut MountedBundle,
 ) -> PublishedBatch {
     UiSurfaceRuntime::new(
-        SurfaceFrame {
+        SurfaceFrame::new(
             tree,
             store,
-            text: &mut TextLayoutCache::new(),
-            paint_cache: &mut PaintCache::default(),
-            draw_list: &mut DrawList::default(),
-        },
+            &mut TextLayoutCache::new(),
+            &mut PaintCache::default(),
+            &mut DrawList::default(),
+        ),
         base,
     )
     .publish([mount], |_, _, _, _| {})

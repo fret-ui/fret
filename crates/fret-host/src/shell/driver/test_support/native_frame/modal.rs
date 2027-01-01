@@ -24,7 +24,7 @@ fn modal_opened_during_publication_fences_queued_engine_motion() {
             if let Some(modal) = self.modal_to_open.take() {
                 runtime
                     .frame
-                    .tree
+                    .tree_mut()
                     .open_presentation(OpenPresentation::surface(
                         self.root,
                         Layer::new(modal, LayerKind::Modal),

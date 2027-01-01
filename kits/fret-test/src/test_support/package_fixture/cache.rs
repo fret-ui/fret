@@ -254,15 +254,18 @@ fn encode(blueprint: &UiBlueprint, module: &CompiledModule) -> Option<String> {
         writeln!(out, "row_entry\t{entry}").ok()?;
     }
     for mapping in row_templates {
-        if mapping.reference.contains(['\t', '\r', '\n'])
-            || mapping.entry.contains(['\t', '\r', '\n'])
+        if mapping.reference().contains(['\t', '\r', '\n'])
+            || mapping.entry().contains(['\t', '\r', '\n'])
         {
             return None;
         }
         writeln!(
             out,
             "row_map\t{}\t{}\t{}\t{}",
-            mapping.site.0, mapping.site.1, mapping.reference, mapping.entry
+            mapping.site().0,
+            mapping.site().1,
+            mapping.reference(),
+            mapping.entry()
         )
         .ok()?;
     }
@@ -301,11 +304,11 @@ fn decode(metadata: &str) -> Option<DecodedCache> {
                 let record = parts.next()?.parse().ok()?;
                 let reference = parts.next()?;
                 let entry = parts.next()?;
-                options.row_templates.push(BundleRowTemplate {
-                    site: (owner, record),
-                    reference: reference.into(),
-                    entry: entry.into(),
-                });
+                options.row_templates.push(BundleRowTemplate::new(
+                    (owner, record),
+                    reference.into(),
+                    entry.into(),
+                ));
             }
             "icon" => {
                 let digest_bytes = decode_hex(name)?;

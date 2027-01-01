@@ -207,7 +207,7 @@ impl GalleryCollections {
         };
         let page = usize::from(
             self.page_path
-                .and_then(|path| runtime.frame.store.get(path))
+                .and_then(|path| runtime.frame.store_mut().get(path))
                 .and_then(UiValue::as_i64)
                 == Some(2),
         );
@@ -215,9 +215,9 @@ impl GalleryCollections {
         self.page = page;
         let query = runtime
             .frame
-            .store
+            .store_mut()
             .find_path("showcase.export_query")
-            .and_then(|path| runtime.frame.store.get(path))
+            .and_then(|path| runtime.frame.store_mut().get(path))
             .and_then(UiValue::as_str)
             .unwrap_or_default()
             .trim()
@@ -227,7 +227,7 @@ impl GalleryCollections {
             self.bound_page = None;
             self.dirty = true;
         }
-        let tree = &mut *runtime.frame.tree;
+        let (tree, text_cache) = runtime.frame.tree_text_mut();
         let rtl = tree.root_direction() == fret_core::layout::Direction::Rtl;
         let palette = Palette::read(tree, mount)?;
         let viewport = |tree: &UiTree| {
@@ -237,7 +237,7 @@ impl GalleryCollections {
             })
         };
         if self.layout_pending {
-            input.layout(tree, runtime.frame.text);
+            input.layout(tree, text_cache);
             self.layout_pending = false;
             if let Some(table) = self.tables.get_mut(table_id) {
                 table.settle_focus(tree);
@@ -347,7 +347,7 @@ impl GalleryCollections {
             let before = export_widths(&table.table);
             if request.apply(
                 &mut table.table,
-                runtime.frame.text,
+                text_cache,
                 input.scale_factor(),
                 input.viewport.root_font_size(),
             ) && let Some(split) = couple_export_widths(&mut table.table, width, before)
@@ -488,7 +488,7 @@ impl GalleryCollections {
                 let _ = node.apply_property("radius", &8.into());
             }
         }
-        input.layout(tree, runtime.frame.text);
+        input.layout(tree, text_cache);
         if let Some(table) = self.tables.get_mut(table_id) {
             table.settle_focus(tree);
         }

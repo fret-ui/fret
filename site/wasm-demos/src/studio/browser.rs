@@ -138,8 +138,8 @@ struct InspectorRow<'a> {
 impl<'a> From<&'a FieldView> for InspectorRow<'a> {
     fn from(field: &'a FieldView) -> Self {
         Self {
-            path: &field.meta().path,
-            label: &field.meta().label,
+            path: field.meta().path(),
+            label: field.meta().label(),
             read_only: field.read_only(),
             reason: field.read_only_reason(),
             value: field.value().into(),

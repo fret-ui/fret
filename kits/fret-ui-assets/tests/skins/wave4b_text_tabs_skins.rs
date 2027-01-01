@@ -91,13 +91,13 @@ action save(String) = "save"
         let batch = ui
             .with_mount(|tree, store, base, mount| {
                 UiSurfaceRuntime::new(
-                    SurfaceFrame {
+                    SurfaceFrame::new(
                         tree,
                         store,
-                        text: &mut TextLayoutCache::new(),
-                        paint_cache: &mut PaintCache::default(),
-                        draw_list: &mut Default::default(),
-                    },
+                        &mut TextLayoutCache::new(),
+                        &mut PaintCache::default(),
+                        &mut Default::default(),
+                    ),
                     base,
                 )
                 .publish([mount], |_, _, _, _| {})

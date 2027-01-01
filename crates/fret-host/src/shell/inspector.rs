@@ -538,7 +538,8 @@ impl HostInspector {
         surface: SurfaceId,
         live_mount: Option<&mut LiveMount>,
     ) -> Result<(), HostError> {
-        frame.tree.flush_observer_invalidations();
+        let (tree, store) = frame.tree_store_mut();
+        tree.flush_observer_invalidations();
         let selected = if self.tools.view() == Some(DevToolsView::Style) && !self.tools.is_picking()
         {
             self.tools.selected()
@@ -549,20 +550,20 @@ impl HostInspector {
             mount_group(app.frame_mounts(surface), live_mount)
                 .partition(|mount| mount.module().is_some());
         self.bundle
-            .sync(frame.tree, frame.store, root, bundles.into_iter(), selected)?;
+            .sync(tree, store, root, bundles.into_iter(), selected)?;
         let mounts = &mut sources;
         if self.tools.is_open() {
             self.appearance
-                .refresh(&mut self.tools, frame.tree, frame.store, root, mounts)?;
-            self.present(frame.tree, root)?;
+                .refresh(&mut self.tools, tree, store, root, mounts)?;
+            self.present(tree, root)?;
         }
-        self.tools.sync(frame.tree, frame.store, mounts)?;
+        self.tools.sync(tree, store, mounts)?;
         if !self.tools.wants_batch_trace() {
-            self.clear_batches(frame.tree, root);
+            self.clear_batches(tree, root);
         }
-        let marks = self.tools.overlay_descriptors(frame.tree, frame.store);
+        let marks = self.tools.overlay_descriptors(tree, store);
         if marks != self.marks {
-            frame.tree.mark_dirty(root, DirtyFlags::PAINT);
+            tree.mark_dirty(root, DirtyFlags::PAINT);
             self.marks = marks;
         }
         Ok(())

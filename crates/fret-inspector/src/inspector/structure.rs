@@ -38,7 +38,7 @@ impl InspectorController {
             intersect_schemas(objects.iter().filter_map(|target| target.schema.as_deref()));
         let id = intersected
             .as_ref()
-            .map(|schema| SchemaId(schema.type_name.clone()));
+            .map(|schema| SchemaId(schema.type_name().clone()));
         if self.schema != id {
             self.retire_selection();
             self.schema = id;
@@ -47,8 +47,8 @@ impl InspectorController {
         self.refresh_revision = self.refresh_revision.wrapping_add(1);
         self.refresh_keys.clear();
         let mut group_count = 0;
-        for meta in &schema.fields {
-            let group = GroupId(meta.category.clone().unwrap_or_default());
+        for meta in schema.fields() {
+            let group = GroupId(meta.category().cloned().unwrap_or_default());
             let index = self
                 .groups
                 .iter()
@@ -66,7 +66,7 @@ impl InspectorController {
             } else {
                 index
             };
-            self.groups[index].1.push(meta.path.clone());
+            self.groups[index].1.push(meta.path().clone());
             self.read_field(meta.clone(), Member::Field, objects);
         }
         self.groups.truncate(group_count);
@@ -78,13 +78,13 @@ impl InspectorController {
             self.refresh_keys.contains(id)
                 || row.editing
                     && self.fields.get(&row.path).is_some_and(|field| {
-                        matches!(payload_kind(&field.meta.kind), FieldKind::Map { .. })
+                        matches!(payload_kind(field.meta.kind()), FieldKind::Map { .. })
                     })
         });
     }
 
     fn read_field(&mut self, meta: FieldMeta, member: Member, targets: &[ReadTarget<'_>]) {
-        let path = meta.path.clone();
+        let path = meta.path().clone();
         let (mut samples, mut children, existed) = self.fields.remove(&path).map_or_else(
             || (Vec::new(), Vec::new(), false),
             |old| (old.samples, old.children, true),
@@ -102,7 +102,7 @@ impl InspectorController {
         samples.truncate(targets.len());
         // Reflection exposes positions and values but no item identities. Any changed list
         // snapshot can indicate that its indices now address different items.
-        if existed && value_changed && matches!(payload_kind(&meta.kind), FieldKind::List(_)) {
+        if existed && value_changed && matches!(payload_kind(meta.kind()), FieldKind::List(_)) {
             self.retire_list_rows(&path);
         }
         children.clear();
@@ -126,11 +126,13 @@ impl InspectorController {
         let mut members = self.member_scratch.pop().unwrap_or_default();
         self.members(&field, &mut members);
         for (mut child, member) in members.drain(..) {
-            child.read_only |= locked;
+            if locked {
+                child.set_read_only(true);
+            }
             if let Member::Map(id) = member {
                 self.refresh_keys.insert(id);
             }
-            field.children.push(child.path.clone());
+            field.children.push(child.path().clone());
             self.read_field(child, member, targets);
         }
         self.member_scratch.push(members);
@@ -138,8 +140,8 @@ impl InspectorController {
     }
 
     fn members(&mut self, field: &FieldSnapshot, members: &mut Vec<(FieldMeta, Member)>) {
-        let path = &field.meta.path;
-        if matches!(field.meta.kind, FieldKind::Optional(_))
+        let path = field.meta.path();
+        if matches!(field.meta.kind(), FieldKind::Optional(_))
             && field.samples.iter().any(|sample| {
                 !sample
                     .value
@@ -149,11 +151,11 @@ impl InspectorController {
         {
             return;
         }
-        match payload_kind(&field.meta.kind) {
+        match payload_kind(field.meta.kind()) {
             FieldKind::Record(schema) => {
-                members.extend(schema.fields.iter().cloned().map(|mut meta| {
-                    meta.path = format_smolstr!("{path}.{}", meta.path);
-                    (meta, Member::Field)
+                members.extend(schema.fields().iter().cloned().map(|meta| {
+                    let path = format_smolstr!("{path}.{}", meta.path());
+                    (meta.with_path(path), Member::Field)
                 }))
             }
             FieldKind::List(kind) => {
@@ -226,7 +228,7 @@ impl InspectorController {
         sink: &mut DocumentEditSink<'_>,
     ) -> Result<EditReceipt, WriteRejection> {
         let field = self.writable_field(path)?;
-        let FieldKind::Optional(inner) = &field.meta.kind else {
+        let FieldKind::Optional(inner) = field.meta.kind() else {
             return Err(wrong_collection());
         };
         let changes = field
@@ -259,7 +261,7 @@ impl InspectorController {
         sink: &mut DocumentEditSink<'_>,
     ) -> Result<EditReceipt, WriteRejection> {
         let field = self.writable_field(path)?;
-        let FieldKind::List(inner) = payload_kind(&field.meta.kind) else {
+        let FieldKind::List(inner) = payload_kind(field.meta.kind()) else {
             return Err(wrong_collection());
         };
         let changes = field
@@ -415,7 +417,7 @@ impl InspectorController {
         path: &str,
     ) -> Result<(&FieldSnapshot, &FieldKind, &FieldKind), WriteRejection> {
         let field = self.writable_field(path)?;
-        let FieldKind::Map { key, value } = payload_kind(&field.meta.kind) else {
+        let FieldKind::Map { key, value } = payload_kind(field.meta.kind()) else {
             return Err(wrong_collection());
         };
         if field
@@ -485,17 +487,7 @@ pub(super) enum Member {
 }
 
 fn entry(path: SmolStr, label: SmolStr, kind: &FieldKind) -> FieldMeta {
-    FieldMeta {
-        path,
-        label,
-        category: None,
-        kind: kind.clone(),
-        read_only: false,
-        unit: None,
-        precision: None,
-        step: None,
-        tooltip: None,
-    }
+    FieldMeta::new(path, label, kind.clone())
 }
 
 fn wrong_collection() -> WriteRejection {
@@ -520,17 +512,17 @@ fn intersect_schemas<'a>(
     }
     let mut names: Vec<&str> = std::iter::once(first)
         .chain(schemas.clone())
-        .map(|schema| schema.type_name.as_str())
+        .map(|schema| schema.type_name().as_str())
         .collect();
     names.sort_unstable();
     names.dedup();
     let type_name = SmolStr::from(names.join("+"));
     let mut fields = Vec::new();
-    for field in &first.fields {
+    for field in first.fields() {
         let mut merged = field.clone();
         let mut present_in_all = true;
         for other in schemas.clone() {
-            let Some(candidate) = other.fields.iter().find(|f| f.path == field.path) else {
+            let Some(candidate) = other.fields().iter().find(|f| f.path() == field.path()) else {
                 present_in_all = false;
                 break;
             };
@@ -544,39 +536,37 @@ fn intersect_schemas<'a>(
             fields.push(merged);
         }
     }
-    Some(Cow::Owned(fret_data::UiSchema { type_name, fields }))
+    Some(Cow::Owned(fret_data::UiSchema::new(type_name, fields)))
 }
 
 fn intersect_field(a: &FieldMeta, b: &FieldMeta) -> Option<FieldMeta> {
-    let kind = intersect_kind(&a.kind, &b.kind)?;
-    let step = match (a.step, b.step) {
+    let kind = intersect_kind(a.kind(), b.kind())?;
+    let step = match (a.step(), b.step()) {
         (Some(sa), Some(sb)) => Some(sa.max(sb)),
         (Some(s), None) | (None, Some(s)) => Some(s),
         (None, None) => None,
     };
-    Some(FieldMeta {
-        path: a.path.clone(),
-        label: if !a.label.is_empty() {
-            a.label.clone()
-        } else {
-            b.label.clone()
-        },
-        category: if a.category == b.category {
-            a.category.clone()
-        } else {
-            a.category.clone().or_else(|| b.category.clone())
-        },
-        kind,
-        read_only: a.read_only || b.read_only,
-        unit: (a.unit == b.unit).then(|| a.unit.clone()).flatten(),
-        precision: match (a.precision, b.precision) {
+    Some(
+        FieldMeta::new(
+            a.path().clone(),
+            if !a.label().is_empty() {
+                a.label().clone()
+            } else {
+                b.label().clone()
+            },
+            kind,
+        )
+        .with_category(a.category().or(b.category()).cloned())
+        .with_read_only(a.read_only() || b.read_only())
+        .with_unit((a.unit() == b.unit()).then(|| a.unit().cloned()).flatten())
+        .with_precision(match (a.precision(), b.precision()) {
             (Some(pa), Some(pb)) => Some(pa.min(pb)),
             (Some(p), None) | (None, Some(p)) => Some(p),
             (None, None) => None,
-        },
-        step,
-        tooltip: a.tooltip.clone().or_else(|| b.tooltip.clone()),
-    })
+        })
+        .with_step(step)
+        .with_tooltip(a.tooltip().or(b.tooltip()).cloned()),
+    )
 }
 
 pub(crate) fn kinds_compatible(a: &FieldKind, b: &FieldKind) -> bool {
@@ -715,7 +705,7 @@ fn intersect_kind(a: &FieldKind, b: &FieldKind) -> Option<FieldKind> {
         }
         (FieldKind::Record(a), FieldKind::Record(b)) => {
             let schema = intersect_schemas([a, b].into_iter())?;
-            (!schema.fields.is_empty()).then(|| FieldKind::Record(schema.into_owned()))
+            (!schema.fields().is_empty()).then(|| FieldKind::Record(schema.into_owned()))
         }
         _ => None,
     }

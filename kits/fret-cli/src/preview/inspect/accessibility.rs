@@ -109,7 +109,7 @@ impl NameBindings<'_> {
                 return Some(name);
             }
             if let Some(info) = self.store.inspect_path(path) {
-                pending.extend(info.dependencies);
+                pending.extend(info.dependencies());
             }
         }
         None

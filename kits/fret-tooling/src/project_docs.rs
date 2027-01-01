@@ -283,7 +283,7 @@ impl SourceModules {
             blueprint
                 .declarations
                 .first()
-                .map_or(0, |decl| decl.span.file_id)
+                .map_or(0, |decl| decl.span().file_id)
         } else {
             0
         };
@@ -532,12 +532,15 @@ impl SourceModules {
         if let Some(edge) = blueprint
             .dependencies
             .iter()
-            .find(|dep| dep.file_id == file)
+            .find(|dep| dep.file_id() == file)
             .into_iter()
-            .flat_map(|dep| &dep.projection.imports)
-            .find(|edge| edge.directive.start == node.range().start as usize)
+            .flat_map(|dep| dep.projection().imports())
+            .find(|edge| edge.directive().start == node.range().start as usize)
         {
-            return self.files.contains_key(&edge.target).then_some(edge.target);
+            return self
+                .files
+                .contains_key(&edge.target())
+                .then_some(edge.target());
         }
         let path = import_path(node)?;
         let from = self.uri(file)?;

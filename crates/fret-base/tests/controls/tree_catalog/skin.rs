@@ -179,13 +179,13 @@ export component SeedLedger() {
     let root = scene.mount.root();
     let mut step = |scene: &mut Scene, width| {
         UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut scene.tree,
-                store: &mut scene.store,
-                text: &mut text,
-                paint_cache: &mut paint_cache,
-                draw_list: &mut draw_list,
-            },
+            SurfaceFrame::new(
+                &mut scene.tree,
+                &mut scene.store,
+                &mut text,
+                &mut paint_cache,
+                &mut draw_list,
+            ),
             &mut scene.runtime,
         )
         .step(
@@ -245,13 +245,13 @@ fn declarative_skin_retries_a_rejected_capacity_after_viewport_resize() {
     let mut draw_list = DrawList::default();
     for _ in 0..2 {
         UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut scene.tree,
-                store: &mut scene.store,
-                text: &mut text,
-                paint_cache: &mut paint_cache,
-                draw_list: &mut draw_list,
-            },
+            SurfaceFrame::new(
+                &mut scene.tree,
+                &mut scene.store,
+                &mut text,
+                &mut paint_cache,
+                &mut draw_list,
+            ),
             &mut scene.runtime,
         )
         .step(
@@ -309,13 +309,13 @@ fn standalone_publication_keeps_actions_when_neither_tree_pool_fits() {
     ));
     let publish = |scene: &mut Scene| {
         UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut scene.tree,
-                store: &mut scene.store,
-                text: &mut TextLayoutCache::new(),
-                paint_cache: &mut PaintCache::default(),
-                draw_list: &mut DrawList::new(),
-            },
+            SurfaceFrame::new(
+                &mut scene.tree,
+                &mut scene.store,
+                &mut TextLayoutCache::new(),
+                &mut PaintCache::default(),
+                &mut DrawList::new(),
+            ),
             &mut scene.runtime,
         )
         .publish([&mut scene.mount], |_, _, _, _| {})
@@ -1056,13 +1056,13 @@ fn a_failed_row_skin_admission_rolls_back_the_authored_source_write() {
             .trigger(trigger, &fret_core::EventKind::Click, ChangeSource::Mouse)
     );
     let error = UiSurfaceRuntime::new(
-        SurfaceFrame {
-            tree: &mut scene.tree,
-            store: &mut scene.store,
-            text: &mut TextLayoutCache::new(),
-            paint_cache: &mut PaintCache::default(),
-            draw_list: &mut DrawList::default(),
-        },
+        SurfaceFrame::new(
+            &mut scene.tree,
+            &mut scene.store,
+            &mut TextLayoutCache::new(),
+            &mut PaintCache::default(),
+            &mut DrawList::default(),
+        ),
         &mut scene.runtime,
     )
     .publish([&mut scene.mount], |_, _, _, _| {

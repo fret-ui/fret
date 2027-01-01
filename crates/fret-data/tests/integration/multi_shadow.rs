@@ -206,7 +206,7 @@ export component Repeated() { col { Main(); Main() } }"#,
     let id = mount
         .mount_mod(&archive, &mut tree, &mut store)
         .unwrap()
-        .id
+        .id()
         .unwrap();
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.mod_runtime_state(id), Some(ModRuntimeState::Active));
@@ -228,7 +228,7 @@ export component Repeated() { col { Main(); Main() } }"#,
     let id = mount
         .mount_mod(&archive, &mut tree, &mut store)
         .unwrap()
-        .id
+        .id()
         .unwrap();
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(

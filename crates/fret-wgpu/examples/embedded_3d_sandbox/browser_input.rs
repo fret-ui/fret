@@ -287,13 +287,13 @@ impl BrowserInputProbe {
             dt.max(0.0),
         )
         .for_surface(surface);
-        SurfaceFrame {
-            tree: &mut self.tree,
-            store: &mut self.store,
-            text: &mut self.text,
-            paint_cache: &mut self.paint,
-            draw_list: &mut self.list,
-        }
+        SurfaceFrame::new(
+            &mut self.tree,
+            &mut self.store,
+            &mut self.text,
+            &mut self.paint,
+            &mut self.list,
+        )
         .finish(input, |layout, tree, text| {
             layout.layout(tree, text);
             None

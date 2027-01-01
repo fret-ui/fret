@@ -57,7 +57,7 @@ pub(super) fn input_only(root: &Path) -> Result<()> {
         };
     }
     let (sprite, page) = hud::atlas(&mut assets)?;
-    let atlas = AssetBytes::Shared(fs::read(root.join(page.image.as_str()))?.into());
+    let atlas = AssetBytes::Shared(fs::read(root.join(page.image().as_str()))?.into());
     let (mut sources, blueprint) = initial_blueprint(&mut assets, &atlas)?;
     let mut hud = Hud::new(blueprint, hud::fonts(&mut assets)?, MaterialId(1), sprite)?;
     let now = Instant::now();
@@ -318,13 +318,13 @@ fn run_offscreen(repository: &Path) -> Result<()> {
     let root = scratch.path();
     let mut original = FsAssetProvider::new(repository)?;
     let (_, atlas_page) = hud::atlas(&mut original)?;
-    let atlas = hud::read_asset(&mut original, atlas_page.image.as_str())?;
+    let atlas = hud::read_asset(&mut original, atlas_page.image().as_str())?;
     let (sources, _) = initial_blueprint(&mut original, &atlas)?;
     for asset in sources
         .mounted_uris()
         .map(|uri| uri.as_str())
         .filter(|&uri| uri != THEMED_HUD)
-        .chain([SHADER, ATLAS, atlas_page.image.as_str()])
+        .chain([SHADER, ATLAS, atlas_page.image().as_str()])
     {
         let destination = root.join(asset);
         fs::create_dir_all(destination.parent().ok_or("missing asset directory")?)?;
@@ -604,7 +604,7 @@ fn run_offscreen(repository: &Path) -> Result<()> {
         return Err("atlas JSON reload did not update the drawn nine-slice".into());
     }
     let atlas_pixels = output.pixels(&live.gpu)?;
-    let [width, height] = atlas_page.size;
+    let [width, height] = atlas_page.size();
     let mut png_bytes = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut png_bytes, width, height);
@@ -614,7 +614,7 @@ fn run_offscreen(repository: &Path) -> Result<()> {
             .write_header()?
             .write_image_data(&[31, 55, 84, 255].repeat((width * height) as usize))?;
     }
-    let atlas_path = root.join(atlas_page.image.as_str());
+    let atlas_path = root.join(atlas_page.image().as_str());
     let base = live.liveops.generation();
     apply(&mut live, &atlas_path, &png_bytes, None)?;
     let after_atlas = output.pixels(&live.gpu)?;
@@ -628,7 +628,7 @@ fn run_offscreen(repository: &Path) -> Result<()> {
     if receipt.source_generation() != base
         || receipt.committed_generation() != base + 1
         || receipt.changed_classes() != [LiveOpsResourceClass::Texture]
-        || receipt.applied_uris() != std::slice::from_ref(&atlas_page.image)
+        || receipt.applied_uris() != std::slice::from_ref(atlas_page.image())
         || receipt.failure().is_some()
     {
         return Err(format!("unexpected atlas publication receipt: {receipt:?}").into());
@@ -648,8 +648,8 @@ fn run_offscreen(repository: &Path) -> Result<()> {
     if !receipt.rolled_back()
         || receipt.committed_generation() != base + 1
         || receipt.committed_generation() != receipt.source_generation()
-        || !matches!(receipt.failure(), Some(LiveOpsError::ApplyFailed { uri, class: LiveOpsResourceClass::Texture, .. }) if uri == &atlas_page.image)
-        || live.liveops.get(&atlas_page.image).map(AsRef::as_ref) != Some(png_bytes.as_slice())
+        || !matches!(receipt.failure(), Some(LiveOpsError::ApplyFailed { uri, class: LiveOpsResourceClass::Texture, .. }) if uri == atlas_page.image())
+        || live.liveops.get(atlas_page.image()).map(AsRef::as_ref) != Some(png_bytes.as_slice())
     {
         return Err(format!("atlas rollback lost the committed resource: {receipt:?}").into());
     }
@@ -678,11 +678,11 @@ fn run_offscreen(repository: &Path) -> Result<()> {
         || receipt.committed_generation() != base + 1
         || receipt.committed_generation() != receipt.source_generation()
         || receipt.applied_uris() != std::slice::from_ref(&font_uri)
-        || !matches!(receipt.failure(), Some(LiveOpsError::ApplyFailed { uri, class: LiveOpsResourceClass::Texture, .. }) if uri == &atlas_page.image)
+        || !matches!(receipt.failure(), Some(LiveOpsError::ApplyFailed { uri, class: LiveOpsResourceClass::Texture, .. }) if uri == atlas_page.image())
         || MountedBundle::liveops_reload_plan(receipt) != LiveOpsReloadPlan::default()
         || live.liveops.get(&font_uri).is_some()
         || live.liveops.get(&theme_uri).map(AsRef::as_ref) != Some(edited_theme.as_bytes())
-        || live.liveops.get(&atlas_page.image).map(AsRef::as_ref) != Some(png_bytes.as_slice())
+        || live.liveops.get(atlas_page.image()).map(AsRef::as_ref) != Some(png_bytes.as_slice())
         || live.hud.tree.style(note).map(|style| style.border_color)
             != Some(Color::from_srgb8(255, 174, 112, 255))
     {

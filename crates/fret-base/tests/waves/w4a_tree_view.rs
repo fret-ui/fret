@@ -153,13 +153,13 @@ impl Scene {
 
     fn frame(&mut self, elapsed: Duration) -> bool {
         UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut self.tree,
-                store: &mut self.store,
-                text: &mut TextLayoutCache::new(),
-                paint_cache: &mut PaintCache::default(),
-                draw_list: &mut DrawList::default(),
-            },
+            SurfaceFrame::new(
+                &mut self.tree,
+                &mut self.store,
+                &mut TextLayoutCache::new(),
+                &mut PaintCache::default(),
+                &mut DrawList::default(),
+            ),
             &mut self.runtime,
         )
         .step(
@@ -172,7 +172,7 @@ impl Scene {
             [&mut self.mount],
         )
         .unwrap()
-        .motion_busy
+        .motion_busy()
     }
 
     fn view(&self) -> &TreeView {

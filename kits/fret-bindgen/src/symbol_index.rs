@@ -165,7 +165,7 @@ pub(super) struct Origin {
 
 impl Origin {
     pub fn new(node: &BlueprintNode) -> Option<Self> {
-        let kind = match node.tag.as_str() {
+        let kind = match node.tag().as_str() {
             "extern" => "extern",
             "action" => "action",
             "component" => "component",
@@ -177,7 +177,7 @@ impl Origin {
             _ => None,
         };
         Some(Self {
-            span: name.span,
+            span: name.span(),
             kind,
             host_name,
         })

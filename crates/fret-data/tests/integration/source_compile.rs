@@ -50,7 +50,7 @@ fn source_mount_projects_host_updates_and_preserves_reload_survivors() {
     assert!(source.source_snapshot(7).is_some());
     let module = source.compile(&[]).unwrap();
     assert_eq!(
-        module.manifest("Main").unwrap().read_paths[0].name,
+        module.manifest("Main").unwrap().read_paths()[0].name(),
         "app.title"
     );
     let mut mounted = module

@@ -420,7 +420,7 @@ export theme special for Palette { base = 12dp }
         imount
             .mount_mod(&indirect_archive, &mut itree, &mut istore)
             .unwrap()
-            .id
+            .id()
             .is_some()
     );
     imount.flush(&mut itree, &mut istore).unwrap();
@@ -483,7 +483,7 @@ export theme special for Palette { base = 12dp }
         mount
             .mount_mod(&archive, &mut tree, &mut store)
             .unwrap()
-            .id
+            .id()
             .is_some()
     );
     mount.flush(&mut tree, &mut store).unwrap();

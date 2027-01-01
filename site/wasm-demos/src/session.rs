@@ -145,24 +145,11 @@ fn trace_window_snapshot(
     let end = (start + TRACE_VISIBLE).min(ROW_COUNT);
     let band_start = start.saturating_sub(TRACE_OVERSCAN);
     let band_end = (end + TRACE_OVERSCAN).min(ROW_COUNT);
-    let revision = VirtualRevision {
-        generation: 1,
-        revision: revision_num,
-    };
+    let revision = VirtualRevision::new(1, revision_num);
     let oracle: Arc<dyn VirtualKeyOracle> = Arc::new(TraceRowOracle { revision });
-    let rows = VirtualAxisWindow {
-        count: ROW_COUNT,
-        visible: start..end,
-        sticky: Vec::new(),
-        pinned: Vec::new(),
-        sizes: VirtualAxisSize::Fixed(row_height),
-    };
-    let items = (band_start..band_end).map(|index| VirtualWindowItem {
-        row: index,
-        column: None,
-        value: cached_trace_label(label_cache, index),
-        fields: Vec::new(),
-    });
+    let rows = VirtualAxisWindow::new(ROW_COUNT, start..end, VirtualAxisSize::Fixed(row_height));
+    let items = (band_start..band_end)
+        .map(|index| VirtualWindowItem::new(index, cached_trace_label(label_cache, index)));
     let snapshot =
         VirtualWindowSnapshot::new(revision, oracle, rows, None, items).expect("valid window");
     (snapshot, band_start)
@@ -490,22 +477,17 @@ impl Session {
                 }
             }
             for node in &impact.survivors {
-                let reset = matches!(node.decision, ReloadDecision::Reset(_))
-                    || matches!(node.resources.event_route, ReloadDecision::Reset(_));
-                match node.decision {
+                let reset = matches!(node.decision(), ReloadDecision::Reset(_))
+                    || matches!(node.resources().event_route(), ReloadDecision::Reset(_));
+                match node.decision() {
                     ReloadDecision::Remove => result.removed += 1,
                     _ if reset => result.reset += 1,
                     _ => result.preserved += 1,
                 }
-                if let Some(name) = node
-                    .evidence
-                    .key
-                    .as_deref()
-                    .or(node.evidence.handle.as_deref())
-                {
+                if let Some(name) = node.evidence().key().or(node.evidence().handle()) {
                     result.nodes.push(SurvivorRow {
-                        name: name.to_owned(),
-                        outcome: match node.decision {
+                        name: name.to_string(),
+                        outcome: match node.decision() {
                             ReloadDecision::Remove => "Removed",
                             _ if reset => "Reset",
                             _ => "Preserved",
@@ -553,11 +535,11 @@ impl Session {
     pub(crate) fn tick(&mut self, timestamp_ms: f64) -> Result<SurfaceFrameResult, BlueprintError> {
         self.seed_virtual_rows();
         let Some(mount) = self.mount.as_mut() else {
-            return Ok(SurfaceFrameResult {
-                repainted: false,
-                motion_busy: false,
-                wake: fret_core::WakeDemand::Parked,
-            });
+            return Ok(SurfaceFrameResult::new(
+                false,
+                false,
+                fret_core::WakeDemand::Parked,
+            ));
         };
         let ns = (timestamp_ms * 1_000_000.0) as u64;
         let previous = self.clock.monotonic_ns;
@@ -571,16 +553,19 @@ impl Session {
                 .with_clock(self.clock);
         input.force_extract = self.force_extract;
         let mut runtime = UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut self.tree,
-                store: &mut self.store,
-                text: &mut self.text,
-                paint_cache: &mut self.paint,
-                draw_list: &mut self.list,
-            },
+            SurfaceFrame::new(
+                &mut self.tree,
+                &mut self.store,
+                &mut self.text,
+                &mut self.paint,
+                &mut self.list,
+            ),
             &mut self.base,
         );
-        runtime.frame.tree.admit_anim_frame_requests(input.root);
+        runtime
+            .frame
+            .tree_mut()
+            .admit_anim_frame_requests(input.root);
         runtime.set_frame_metrics(input);
         // Local typed writes settle during publication. The demo does not execute host actions.
         let _ = runtime.publish([mount], |_, _, _, _| {})?;
@@ -589,7 +574,7 @@ impl Session {
             None
         })?;
         self.force_extract = false;
-        self.painted += u64::from(frame.repainted);
+        self.painted += u64::from(frame.repainted());
         self.tree.drain_cues().for_each(drop);
         Ok(frame)
     }
@@ -749,7 +734,7 @@ fn playground_presets_mount_and_paint_untrusted() {
         assert!(session.root().is_some(), "{name}");
         let frame = session.tick(16.0).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(
-            frame.repainted && !session.list.commands().is_empty(),
+            frame.repainted() && !session.list.commands().is_empty(),
             "{name}"
         );
         assert!(session.list.is_balanced(), "{name}");

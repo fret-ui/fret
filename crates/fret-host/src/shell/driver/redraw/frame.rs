@@ -221,7 +221,7 @@ pub(super) fn redraw_after_frame(
     let requested = ui.tree.take_anim_frame_request();
     requested
         || policy == RedrawPolicy::Continuous
-        || frame.motion_busy
+        || frame.motion_busy()
         || ui.tree.has_active_animations()
         || ui.wake_demand(0).demand() == WakeDemand::ContinuousFrame
 }

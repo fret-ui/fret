@@ -1250,17 +1250,17 @@ impl UiReflect for Tint {
             .1
             .is_some_and(|limit| value.as_color().is_some_and(|color| color.r > limit))
         {
-            return Err(fret_data::FieldRejection {
-                code: "tint.red_limit".into(),
-                message: "Reduce the red channel and try again".into(),
-            });
+            return Err(fret_data::FieldRejection::new(
+                "tint.red_limit".into(),
+                "Reduce the red channel and try again".into(),
+            ));
         }
-        self.set_field(path, value)
-            .then_some(())
-            .ok_or_else(|| fret_data::FieldRejection {
-                code: "tint.unavailable".into(),
-                message: "The tint field is unavailable".into(),
-            })
+        self.set_field(path, value).then_some(()).ok_or_else(|| {
+            fret_data::FieldRejection::new(
+                "tint.unavailable".into(),
+                "The tint field is unavailable".into(),
+            )
+        })
     }
 }
 

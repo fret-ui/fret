@@ -319,13 +319,13 @@ fn mount_hud(
     for id in 0..bundle.asset_count() {
         let descriptor = bundle.asset(id).ok_or("missing asset descriptor")?;
         let name = bundle
-            .string(descriptor.path_id)
+            .string(descriptor.path_id())
             .ok_or("missing asset path")?;
         if name == "assets/atlas.png" {
-            textures.push((descriptor.digest, HUD_ATLAS));
+            textures.push((descriptor.digest(), HUD_ATLAS));
             atlas_asset = Some(u64::from(id));
         } else if name == "assets/viewport.png" {
-            textures.push((descriptor.digest, VIEWPORT));
+            textures.push((descriptor.digest(), VIEWPORT));
             viewport_asset = Some(u64::from(id));
         }
     }
@@ -2146,17 +2146,13 @@ export component SandboxHud() {
             mounted.flush(tree, store).unwrap();
             let frame = SurfaceFrameInput::new(root, ViewportMetrics::new([960.0, 600.0]), 1.0, dt)
                 .for_surface(surface);
-            SurfaceFrame {
-                tree,
-                store,
-                text: &mut text,
-                paint_cache: &mut paint,
-                draw_list: &mut list,
-            }
-            .finish(frame, |layout, tree, text| {
-                layout.layout(tree, text);
-                None
-            });
+            SurfaceFrame::new(tree, store, &mut text, &mut paint, &mut list).finish(
+                frame,
+                |layout, tree, text| {
+                    layout.layout(tree, text);
+                    None
+                },
+            );
             input.collect_cues(tree);
         };
 

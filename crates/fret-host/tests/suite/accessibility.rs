@@ -1371,7 +1371,7 @@ export component Main() {
             &mut (),
         )
         .unwrap();
-    assert_eq!(frame.wake, fret_core::WakeDemand::Parked);
+    assert_eq!(frame.wake(), fret_core::WakeDemand::Parked);
 
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
@@ -1445,38 +1445,24 @@ fn auto_virtual_viewport_skips_2d_grid_clears_on_exit_and_respects_host_owned_co
             Ok(s.get(1..).and_then(|n| n.parse::<usize>().ok()))
         }
     }
-    let rev = VirtualRevision {
-        generation: 1,
-        revision: 1,
-    };
+    let rev = VirtualRevision::new(1, 1);
     let mut cells = Vec::new();
     for r in 0..2 {
         for c in 0..2 {
-            cells.push(VirtualWindowItem {
-                row: r,
-                column: Some(c),
-                value: format!("Cell {r},{c}").into(),
-                fields: vec![],
-            });
+            cells.push(
+                VirtualWindowItem::new(r, format!("Cell {r},{c}").into()).with_column(Some(c)),
+            );
         }
     }
     let grid_snap = VirtualWindowSnapshot::new(
         rev,
         Arc::new(GridOracle(rev)),
-        VirtualAxisWindow {
-            count: 2,
-            visible: 0..2,
-            sticky: vec![],
-            pinned: vec![],
-            sizes: VirtualAxisSize::Fixed(32.0),
-        },
-        Some(VirtualAxisWindow {
-            count: 2,
-            visible: 0..2,
-            sticky: vec![],
-            pinned: vec![],
-            sizes: VirtualAxisSize::Fixed(80.0),
-        }),
+        VirtualAxisWindow::new(2, 0..2, VirtualAxisSize::Fixed(32.0)),
+        Some(VirtualAxisWindow::new(
+            2,
+            0..2,
+            VirtualAxisSize::Fixed(80.0),
+        )),
         cells,
     )
     .unwrap();
@@ -1722,33 +1708,27 @@ fn auto_virtual_viewport_preserves_sticky_offscreen_focus_disjoint_keys_provider
                      visible: std::ops::Range<usize>,
                      sticky: Vec<usize>,
                      pinned: Vec<usize>| {
-        let rev = VirtualRevision {
-            generation,
-            revision,
-        };
+        let rev = VirtualRevision::new(generation, revision);
         let mut indices: Vec<usize> = sticky.iter().chain(pinned.iter()).copied().collect();
         indices.extend(visible.clone());
         indices.sort_unstable();
         indices.dedup();
-        let items = indices.into_iter().map(|row| VirtualWindowItem {
-            row,
-            column: None,
-            value: (row as i64).into(),
-            fields: vec![],
-        });
+        let items = indices
+            .into_iter()
+            .map(|row| VirtualWindowItem::new(row, (row as i64).into()));
         VirtualWindowSnapshot::new(
             rev,
             Arc::new(CollisionOracle(rev)),
-            VirtualAxisWindow {
-                count: 120,
+            VirtualAxisWindow::new(
+                120,
                 visible,
-                sticky,
-                pinned,
-                sizes: VirtualAxisSize::Estimated {
+                VirtualAxisSize::Estimated {
                     estimate: 32.0,
                     measured: Default::default(),
                 },
-            },
+            )
+            .with_sticky(sticky)
+            .with_pinned(pinned),
             None,
             items,
         )

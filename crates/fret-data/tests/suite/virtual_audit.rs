@@ -92,21 +92,12 @@ impl VirtualKeyOracle for Oracle {
 }
 
 fn axis(count: usize, visible: Range<usize>) -> VirtualAxisWindow {
-    VirtualAxisWindow {
-        count,
-        visible,
-        sticky: vec![],
-        pinned: vec![],
-        sizes: VirtualAxisSize::Fixed(20.0),
-    }
+    VirtualAxisWindow::new(count, visible, VirtualAxisSize::Fixed(20.0))
 }
 
 fn grid(revision: u64, rows: Vec<u64>, columns: Vec<u64>) -> (VirtualWindowSnapshot, Arc<Oracle>) {
     let oracle = Arc::new(Oracle {
-        revision: VirtualRevision {
-            generation: 1,
-            revision,
-        },
+        revision: VirtualRevision::new(1, revision),
         rows,
         columns,
         calls: AtomicUsize::new(0),
@@ -116,12 +107,7 @@ fn grid(revision: u64, rows: Vec<u64>, columns: Vec<u64>) -> (VirtualWindowSnaps
         oracle.clone(),
         axis(oracle.rows.len(), 1..2),
         Some(axis(oracle.columns.len(), 0..1)),
-        [VirtualWindowItem {
-            row: 1,
-            column: Some(0),
-            value: "Visible".into(),
-            fields: vec![],
-        }],
+        [VirtualWindowItem::new(1, "Visible".into()).with_column(Some(0))],
     )
     .unwrap();
     (snapshot, oracle)
@@ -132,8 +118,8 @@ fn sparse_grid_keys_track_both_axes_across_reorder() {
     let (first, oracle) = grid(1, vec![10, 20, 30], vec![100, 200]);
     assert_eq!(oracle.calls.load(Relaxed), 0);
     assert_eq!(
-        first.item(1, Some(0)).unwrap().value,
-        UiValue::from("Visible")
+        first.item(1, Some(0)).unwrap().value(),
+        &UiValue::from("Visible")
     );
     assert!(first.item(2, Some(1)).is_none());
     let cell = VirtualItemKey::Cell {
@@ -166,17 +152,14 @@ fn sparse_grid_keys_track_both_axes_across_reorder() {
     );
     let published = adapters.get("grid").unwrap().as_window().unwrap();
     assert_eq!(published.persisted_keys().collect::<Vec<_>>(), [&cell]);
-    let old_anchor = VirtualReadingAnchor {
-        key: ValueKey::U64(30),
-        within_item_offset: 25.0,
-    };
+    let old_anchor = VirtualReadingAnchor::new(ValueKey::U64(30), 25.0);
     let (index, anchor) = published
         .resolve_reading_anchor(VirtualAxis::Row, &old_anchor, &[])
         .unwrap()
         .unwrap();
     assert_eq!(
-        (index, anchor.key, anchor.within_item_offset),
-        (0, ValueKey::U64(30), 20.0)
+        (index, anchor.key(), anchor.within_item_offset()),
+        (0, &ValueKey::U64(30), 20.0)
     );
 
     let (filtered, _) = grid(3, vec![20, 10], vec![100, 200]);
@@ -188,8 +171,8 @@ fn sparse_grid_keys_track_both_axes_across_reorder() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        (index, anchor.key, anchor.within_item_offset),
-        (0, ValueKey::U64(20), 0.0)
+        (index, anchor.key(), anchor.within_item_offset()),
+        (0, &ValueKey::U64(20), 0.0)
     );
 }
 
@@ -210,16 +193,7 @@ fn invalid_keys_and_windows_are_rejected_at_their_public_boundary() {
         Err(VirtualAdapterError::InvalidWindow)
     ));
     assert!(matches!(
-        VirtualWindowSnapshot::new(
-            VirtualRevision {
-                generation: 1,
-                revision: 2
-            },
-            oracle,
-            axis(2, 0..1),
-            None,
-            []
-        ),
+        VirtualWindowSnapshot::new(VirtualRevision::new(1, 2), oracle, axis(2, 0..1), None, []),
         Err(VirtualAdapterError::StaleRevision)
     ));
 }

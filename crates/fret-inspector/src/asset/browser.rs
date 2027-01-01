@@ -274,54 +274,51 @@ impl Browser {
             return Ok(None);
         }
         let revision = if let Some(previous) = self.revision {
-            VirtualRevision {
-                generation: previous.generation,
-                revision: previous
-                    .revision
+            VirtualRevision::new(
+                previous.generation(),
+                previous
+                    .revision()
                     .checked_add(1)
                     .ok_or(VirtualAdapterError::StaleRevision)?,
-            }
+            )
         } else {
             let last = mount
                 .virtual_adapter_revision(adapter)
-                .map_or(0, |stamp| stamp.generation);
-            VirtualRevision {
-                generation: last
-                    .checked_add(1)
+                .map_or(0, |stamp| stamp.generation());
+            VirtualRevision::new(
+                last.checked_add(1)
                     .ok_or(VirtualAdapterError::StaleRevision)?,
-                revision: 1,
-            }
+                1,
+            )
         };
         let keys = Arc::new(WindowKeys {
             revision,
             order: Arc::clone(&self.visible),
         });
-        let rows = VirtualAxisWindow {
-            count: self.count(),
-            visible: window.visible.clone(),
-            sticky: Vec::new(),
-            pinned: Vec::new(),
-            sizes: VirtualAxisSize::Fixed(self.row_height),
-        };
-        let values = window.realized.clone().map(|index| VirtualWindowItem {
-            row: index,
-            column: None,
-            value: UiValue::Object(Arc::new(
-                [
-                    ("id".into(), self.visible.keys[index].0.into()),
-                    ("label".into(), self.visible.labels[index].clone().into()),
-                    (
-                        "offset".into(),
-                        UiValue::Length(Length::Px(axis.prefix(index) as f32)),
-                    ),
-                    (
-                        "height".into(),
-                        UiValue::Length(Length::Px(self.row_height)),
-                    ),
-                ]
-                .into(),
-            )),
-            fields: Vec::new(),
+        let rows = VirtualAxisWindow::new(
+            self.count(),
+            window.visible.clone(),
+            VirtualAxisSize::Fixed(self.row_height),
+        );
+        let values = window.realized.clone().map(|index| {
+            VirtualWindowItem::new(
+                index,
+                UiValue::Object(Arc::new(
+                    [
+                        ("id".into(), self.visible.keys[index].0.into()),
+                        ("label".into(), self.visible.labels[index].clone().into()),
+                        (
+                            "offset".into(),
+                            UiValue::Length(Length::Px(axis.prefix(index) as f32)),
+                        ),
+                        (
+                            "height".into(),
+                            UiValue::Length(Length::Px(self.row_height)),
+                        ),
+                    ]
+                    .into(),
+                )),
+            )
         });
         mount.stage_virtual_adapter(
             adapter,

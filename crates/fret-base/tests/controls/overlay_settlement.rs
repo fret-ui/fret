@@ -85,13 +85,13 @@ export component Main() {
             assert!(store.set(open, desired.into()));
         }
         let batch = UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut tree,
-                store: &mut store,
-                text: &mut text,
-                paint_cache: &mut paint_cache,
-                draw_list: &mut draw_list,
-            },
+            SurfaceFrame::new(
+                &mut tree,
+                &mut store,
+                &mut text,
+                &mut paint_cache,
+                &mut draw_list,
+            ),
             &mut base,
         )
         .publish([&mut blueprint, &mut mounted], |_, _, _, _| {})
@@ -229,13 +229,13 @@ impl Scene {
         let input =
             SurfaceFrameInput::new(self.root(), ViewportMetrics::new(VIEWPORT), 1.0, dt_seconds);
         UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut self.tree,
-                store: &mut self.store,
-                text: &mut TextLayoutCache::new(),
-                paint_cache: &mut PaintCache::default(),
-                draw_list: &mut DrawList::default(),
-            },
+            SurfaceFrame::new(
+                &mut self.tree,
+                &mut self.store,
+                &mut TextLayoutCache::new(),
+                &mut PaintCache::default(),
+                &mut DrawList::default(),
+            ),
             &mut self.base,
         )
         .with_clock(FrameClockSample {

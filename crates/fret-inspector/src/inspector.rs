@@ -364,7 +364,7 @@ impl InspectorController {
                 } else {
                     value
                 };
-                let (value, [lo, hi]) = match (value, payload_kind(&field.meta.kind)) {
+                let (value, [lo, hi]) = match (value, payload_kind(field.meta.kind())) {
                     (UiValue::I64(v), FieldKind::Int { min, max }) => integer_delta(
                         (*v).into(),
                         [
@@ -529,7 +529,7 @@ impl InspectorController {
         }
         self.assets.clear();
         for (path, field) in &self.fields {
-            let kind = payload_kind(&field.meta.kind);
+            let kind = payload_kind(field.meta.kind());
             if !matches!(kind, FieldKind::Asset { .. }) {
                 continue;
             }
@@ -610,7 +610,7 @@ impl InspectorController {
         favorites: &HashSet<&str>,
     ) -> Option<FieldView> {
         let field = self.fields.get(path)?;
-        let all = all || fuzzy_matches(&field.meta.label, query) || fuzzy_matches(path, query);
+        let all = all || fuzzy_matches(field.meta.label(), query) || fuzzy_matches(path, query);
         let children: Vec<_> = field
             .children
             .iter()
@@ -618,7 +618,7 @@ impl InspectorController {
             .collect();
         (all || !children.is_empty()).then(|| {
             let mut view = field.view(
-                self.widgets.resolve(schema, path, &field.meta.kind),
+                self.widgets.resolve(schema, path, field.meta.kind()),
                 self.driven.contains(path),
                 favorites.contains(path),
                 |channel| self.draft(path, channel).cloned(),
@@ -628,17 +628,18 @@ impl InspectorController {
                 let missing = summary.count(AssetResolution::Missing);
                 let incompatible = summary.count(AssetResolution::Incompatible);
                 if missing + incompatible > 0 {
-                    let label = if view.meta.label.is_empty() {
+                    let label = if view.meta.label().is_empty() {
                         path
                     } else {
-                        &view.meta.label
+                        view.meta.label()
                     };
                     let status = match (missing, incompatible) {
                         (0, _) => "Incompatible",
                         (_, 0) => "Missing",
                         _ => "Missing, Incompatible",
                     };
-                    view.meta.label = smol_str::format_smolstr!("{label} ({status})");
+                    view.meta
+                        .set_label(smol_str::format_smolstr!("{label} ({status})"));
                 }
             }
             view
@@ -690,7 +691,7 @@ impl InspectorController {
         sink: &mut DocumentEditSink<'_>,
     ) -> Result<EditReceipt, WriteRejection> {
         let field = self.writable_field(path)?;
-        let reference = catalog.resolve_assignment(&field.meta.kind, assignment)?;
+        let reference = catalog.resolve_assignment(field.meta.kind(), assignment)?;
         self.write_field(path, None, reference.into(), sink)
     }
 
@@ -714,7 +715,7 @@ impl InspectorController {
     ) -> Option<ColorEditTarget> {
         let field = self.writable_field(path).ok()?;
         (matches!(
-            payload_kind(&field.meta.kind),
+            payload_kind(field.meta.kind()),
             FieldKind::Color | FieldKind::Rgb
         ) && mount.tree_id() == tree.id()
             && mount.is_live_node(picker)
@@ -1116,7 +1117,7 @@ impl InspectorController {
         {
             return Err(edit_conflict());
         }
-        let kind = payload_kind(&field.meta.kind);
+        let kind = payload_kind(field.meta.kind());
         let mut changes = Vec::with_capacity(field.samples.len());
         for (sample, start) in field.samples.iter().zip(&baseline.samples) {
             let current = sample_value(sample)?;
@@ -1125,7 +1126,7 @@ impl InspectorController {
             }
             let mut value = current.clone();
             for (axis, mode) in axes {
-                if !kind.channels().iter().any(|c| c.channel == *axis) {
+                if !kind.channels().iter().any(|c| c.channel() == *axis) {
                     return Err(invalid_value());
                 }
                 let base = component(start.value.as_ref().ok_or_else(invalid_value)?, *axis)
@@ -1148,7 +1149,7 @@ impl InspectorController {
         if let Some(field) = self
             .fields
             .get_mut(path)
-            .filter(|field| !matches!(payload_kind(&field.meta.kind), FieldKind::List(_)))
+            .filter(|field| !matches!(payload_kind(field.meta.kind()), FieldKind::List(_)))
         {
             let accepted: HashMap<_, _> = receipt
                 .applied
@@ -1218,9 +1219,9 @@ impl InspectorController {
         {
             return Err(edit_conflict());
         }
-        let kind = payload_kind(&field.meta.kind);
+        let kind = payload_kind(field.meta.kind());
         if let Some(channel) = channel
-            && !kind.channels().iter().any(|meta| meta.channel == channel)
+            && !kind.channels().iter().any(|meta| meta.channel() == channel)
         {
             return Err(rejection("field.channel", "The channel is unavailable"));
         }
@@ -1292,7 +1293,7 @@ impl InspectorController {
                         merge_channel(current, channel, &next).ok_or_else(invalid_value)?
                     }
                     None => {
-                        coerce_value(&field.meta.kind, current, next).ok_or_else(invalid_value)?
+                        coerce_value(field.meta.kind(), current, next).ok_or_else(invalid_value)?
                     }
                 };
                 Ok(value_change(sample, current, value))
@@ -1452,7 +1453,7 @@ impl InspectorController {
         let field = self.writable_field(path)?;
         self.schema
             .as_ref()
-            .and_then(|schema| self.widgets.resolve(schema, path, &field.meta.kind))
+            .and_then(|schema| self.widgets.resolve(schema, path, field.meta.kind()))
             .filter(|widget| widget.kind == kind)
             .map(drop)
             .ok_or_else(|| rejection("field.widget", "The field has a different widget"))
@@ -1551,7 +1552,7 @@ impl InspectorController {
 fn collect_favorites<'a>(fields: &'a [FieldView], found: &mut HashMap<&'a str, &'a FieldView>) {
     for field in fields {
         if field.favorite {
-            found.insert(field.meta.path.as_str(), field);
+            found.insert(field.meta.path().as_str(), field);
         }
         collect_favorites(&field.children, found);
     }
@@ -1685,8 +1686,8 @@ fn value_change(sample: &Sample, current: &UiValue, value: UiValue) -> TargetEdi
 
 fn document_edit(field: &FieldSnapshot, changes: Vec<TargetEdit>) -> DocumentEdit {
     DocumentEdit {
-        label: field.meta.label.clone(),
-        path: field.meta.path.clone(),
+        label: field.meta.label().clone(),
+        path: field.meta.path().clone(),
         changes,
     }
 }

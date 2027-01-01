@@ -354,16 +354,16 @@ impl ProjectSchema {
     ) {
         self.add_bindings(modules, modules.visible(modules.root()).collect(), contract);
         let paths: BTreeSet<_> = manifest
-            .read_paths
+            .read_paths()
             .iter()
-            .chain(&manifest.write_paths)
-            .filter(|entry| !entry.instance_local)
-            .map(|entry| entry.name.as_str())
+            .chain(manifest.write_paths())
+            .filter(|entry| !entry.instance_local())
+            .map(|entry| entry.name().as_str())
             .collect();
         let actions: BTreeSet<_> = manifest
-            .actions
+            .actions()
             .iter()
-            .map(|entry| entry.name.as_str())
+            .map(|entry| entry.name().as_str())
             .collect();
         for file in modules.files() {
             let uri = modules.source_uri(file);
@@ -385,8 +385,8 @@ impl ProjectSchema {
                 });
             }
         }
-        for entry in &manifest.assets {
-            self.asset(entry.name.as_str());
+        for entry in manifest.assets() {
+            self.asset(entry.name().as_str());
         }
     }
 

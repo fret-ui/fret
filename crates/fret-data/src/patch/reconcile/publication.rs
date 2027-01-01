@@ -331,10 +331,7 @@ impl DataStore {
         self.publish_mounts_for_frame(
             tree,
             mounts,
-            FrameMountInputs {
-                metrics,
-                ..Default::default()
-            },
+            FrameMountInputs::new().with_metrics(metrics),
             drain_actions,
             controllers,
         )
@@ -492,10 +489,10 @@ impl DataStore {
             return Ok(SmallVec::new());
         }
         for group in &mut *groups {
-            let epoch = batch.frame.frame_epoch.or_else(|| {
+            let epoch = batch.frame.frame_epoch().or_else(|| {
                 batch
                     .frame
-                    .metrics
+                    .metrics()
                     .and_then(crate::frame::SurfaceFrameInput::frame_epoch)
             });
             let begin_frame = !batch.layout_feedback
@@ -631,8 +628,8 @@ impl DataStore {
         }
         if let Some(reduced) = batch
             .frame
-            .environment
-            .and_then(|env| env.surface.reduced_motion)
+            .environment()
+            .and_then(|env| env.surface().reduced_motion)
         {
             groups[0].tree.set_reduced_motion(reduced);
         }
@@ -648,7 +645,7 @@ impl DataStore {
                     mount.commit_staged_text_hashes(tree);
                 }
                 store.flush(tree);
-                if batch.frame.metrics.is_none() && !batch.layout_feedback {
+                if batch.frame.metrics().is_none() && !batch.layout_feedback {
                     store.settle_focus_requests(tree, None);
                 }
             });

@@ -107,7 +107,7 @@ fn platform_preference_snapshots_update_mounted_styles_and_motion() {
             .step_with_app_at(SurfaceId::ROOT, input, now, &mut text, &mut app)
             .unwrap();
         assert_eq!(
-            frame.repainted,
+            frame.repainted(),
             matches!(index, 0 | 1 | 3),
             "snapshot {index}"
         );
@@ -226,7 +226,7 @@ fn environment_changes_restyle_a_mounted_surface_and_preserve_a_wayland_theme_ev
     assert!(
         !ui.step_with_app(SurfaceId::ROOT, input, &mut text, &mut app)
             .unwrap()
-            .repainted
+            .repainted()
     );
     assert_eq!(token(&ui, "$env.color-scheme"), Some("dark".into()));
     assert_eq!(input.viewport.root_font_size(), 24.0);
@@ -246,7 +246,7 @@ fn environment_changes_restyle_a_mounted_surface_and_preserve_a_wayland_theme_ev
     assert!(
         ui.step_with_app(SurfaceId::ROOT, input, &mut text, &mut app)
             .unwrap()
-            .repainted
+            .repainted()
     );
     assert_eq!(ui.tree.style(content).unwrap().background, Color::WHITE);
     assert_eq!(ui.tree.root_direction(), Direction::Ltr);

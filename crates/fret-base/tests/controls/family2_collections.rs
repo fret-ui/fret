@@ -2298,13 +2298,13 @@ export component Row() {
     let mut paint_cache = fret_core::paint::PaintCache::default();
     let mut draw_list = fret_render::DrawList::default();
     let root = fixture.mount.root();
-    let frame = fret_data::frame::SurfaceFrame {
-        tree: &mut fixture.tree,
-        store: &mut fixture.store,
-        text: &mut text,
-        paint_cache: &mut paint_cache,
-        draw_list: &mut draw_list,
-    };
+    let frame = fret_data::frame::SurfaceFrame::new(
+        &mut fixture.tree,
+        &mut fixture.store,
+        &mut text,
+        &mut paint_cache,
+        &mut draw_list,
+    );
     let step = fret_base::UiSurfaceRuntime::new(frame, &mut fixture.runtime)
         .step(
             fret_data::frame::SurfaceFrameInput::new(
@@ -2316,7 +2316,7 @@ export component Row() {
             [&mut fixture.mount],
         )
         .unwrap();
-    assert_eq!(step.wake, fret_core::WakeDemand::Parked);
+    assert_eq!(step.wake(), fret_core::WakeDemand::Parked);
 
     let scroller = fixture.node("scroller");
     let row3_mount = pool.row_mount(&RowKey::from("opt-3")).unwrap();

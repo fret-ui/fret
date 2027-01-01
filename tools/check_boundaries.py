@@ -2613,179 +2613,8 @@ FIXED_RECORDS = {
     },
 }
 
-# Existing public literals are evolution debt. Migrate callers before removing
-# an entry. New public structs must satisfy the stability rule directly.
-EXISTING_LITERAL_SEAMS = {
-    "crates/fret-data/src/action_wire.rs": {
-        "ActionWireEnvelope": "action : String, payload : ActionWirePayload",
-    },
-    "crates/fret-data/src/asset.rs": {
-        "AssetDependency": "uri : AssetUri, rev : u64, file_id : u32, namespace : SmolStr, projection : ImportProjection",
-        "ImportEdge": (
-            "directive : SourceSpan, alias : Option < SmolStr >, exported : bool, visibility : Visibility, "
-            "selection : Option < Arc < [ ImportItem ] > >, target : u32"
-        ),
-        "ImportProjection": "activation : Option < SourceSpan >, imports : Vec < ImportEdge >",
-    },
-    "crates/fret-data/src/asset/live_ops.rs": {
-        "LiveOpsEntry": "uri : AssetUri, sha256 : String",
-    },
-    "crates/fret-data/src/asset/visibility.rs": {
-        "ImportItem": "name : SmolStr, alias : Option < SmolStr >, span : SourceSpan, alias_span : SourceSpan",
-        "VisibleBinding": "spelling : & ' a str, kind : SymbolKind, declaration_name : & ' a str, declaration : SourceSpan",
-    },
-    "crates/fret-data/src/atlas.rs": {
-        "AtlasPage": "image : AssetUri, size : [ u32 ; 2 ]",
-        "AtlasPlacement": (
-            "page : u16, bounds : Rect, transform : Affine2d, uv : UvRect, nine_slice : Option < "
-            "NineSliceInsets >"
-        ),
-        "AtlasSprite": (
-            "page : u16, frame : AtlasRect, source_size : [ u32 ; 2 ], trim_offset : [ u32 ; 2 ], rotated : "
-            "bool, slice : Option < AtlasSlice >"
-        ),
-    },
-    "crates/fret-data/src/blueprint.rs": {
-        "BlueprintEntry": "name : Option < SmolStr >, value : PropExpr, span : SourceSpan",
-        "BlueprintManifest": (
-            "read_paths : Vec < ManifestEntry >, write_paths : Vec < ManifestEntry >, actions : Vec < "
-            "ManifestEntry >, templates : Vec < ManifestEntry >, assets : Vec < ManifestEntry >, input_roles "
-            ": Vec < ManifestEntry >"
-        ),
-        "BlueprintNode": "tag : SmolStr, entries : Arc < [ BlueprintEntry ] >, span : SourceSpan, exported : bool",
-        "ManifestEntry": (
-            "name : SmolStr, span : SourceSpan, channel : Option < VectorChannel >, instance_local : bool, "
-            "local_declaration : Option < SourceSpan >"
-        ),
-    },
-    "crates/fret-data/src/expr.rs": {
-        "LocalizationCall": (
-            "key : & ' a str, attr : Option < & ' a str >, domain : Option < & ' a str >, names : & ' a [ "
-            "SmolStr ], has_context : bool, has_plural : bool, inline_count : usize, range : Option < ( u32 , "
-            "u32 ) >"
-        ),
-    },
-    "crates/fret-data/src/expr/catalog.rs": {
-        "CatalogSignature": (
-            "domain : Option < SmolStr >, key : SmolStr, attr : Option < SmolStr >, has_base_message : bool, "
-            "arguments : Arc < [ ( SmolStr , ExprType ) ] >"
-        ),
-        "ExprType": "kind : ValueKind, nullable : bool",
-        "LocalizationProfile": (
-            "default_domain : Option < SmolStr >, catalogs : Option < Arc < [ CatalogSignature ] > >, strict "
-            ": bool"
-        ),
-    },
-    "crates/fret-data/src/expr/path.rs": {
-        "PathAccess": "base : P, channel : Option < VectorChannel >",
-    },
-    "crates/fret-data/src/frame.rs": {
-        "FrameEnvironment": "root : NodeId, surface : SurfaceEnvironment, system_locale : Option < & ' a str >",
-        "FrameMountInputs": (
-            "metrics : Option < SurfaceFrameInput >, frame_epoch : Option < u64 >, environment : Option < "
-            "FrameEnvironment < ' a > >"
-        ),
-        "SurfaceFrame": (
-            "tree : & ' a mut UiTree, store : & ' a mut DataStore, text : & ' a mut TextLayoutCache, "
-            "paint_cache : & ' a mut PaintCache, draw_list : & ' a mut DrawList"
-        ),
-        "SurfaceFrameResult": "repainted : bool, motion_busy : bool, wake : fret_core :: WakeDemand",
-    },
-    "crates/fret-data/src/i18n.rs": {
-        "InputPrompt": "width : f32, height : f32, alt : SmolStr",
-    },
-    "crates/fret-data/src/patch/admission.rs": {
-        "GpuAdmissionBudget": (
-            "isolated_layers : u64, nesting_depth : u64, backdrop_blurs : u64, blur_radius : u64, clip_paths "
-            ": u64, offscreen_samples : u64"
-        ),
-    },
-    "crates/fret-data/src/patch/attachments.rs": {
-        "DecoratorAttachment": "decorator : NodeId, primary : NodeId, route : Option < SmolStr >",
-    },
-    "crates/fret-data/src/patch/mod.rs": {
-        "BundleRowTemplate": "site : ( u16 , u32 ), reference : SmolStr, entry : SmolStr",
-        "CustomPropSpec": "name : & ' static str, kind : ValueKind, required : bool",
-        "EditorSubmitProvenance": "editor : OccupantId, draft_revision : u64, path_revision : u64",
-        "MountOwnership": "parent : NodeId, child : NodeId",
-        "ReloadEvidence": (
-            "key : Option < SmolStr >, handle : Option < SmolStr >, instance : Option < InstanceId >, ordinal "
-            ": Option < usize >"
-        ),
-        "ReloadResources": (
-            "retained_state : ReloadDecision, editor : ReloadDecision, ime : ReloadDecision, focus : "
-            "ReloadDecision, capture : ReloadDecision, host_children : ReloadDecision, presence : "
-            "ReloadDecision, event_route : ReloadDecision"
-        ),
-        "ReloadSurvivor": (
-            "previous : NodeId, current : Option < NodeId >, site : Span, current_site : Option < Span >, "
-            "evidence : ReloadEvidence, decision : ReloadDecision, resources : ReloadResources"
-        ),
-    },
-    "crates/fret-data/src/patch/virtual_adapter/window.rs": {
-        "VirtualAxisWindow": (
-            "count : usize, visible : Range < usize >, sticky : Vec < usize >, pinned : Vec < usize >, sizes "
-            ": VirtualAxisSize"
-        ),
-        "VirtualCell": (
-            "row_key : ValueKey, col_key : ValueKey, row_index : i64, col_index : i64, region : "
-            "VirtualRegion, value : T"
-        ),
-        "VirtualReadingAnchor": "key : ValueKey, within_item_offset : f32",
-        "VirtualRevision": "generation : u64, revision : u64",
-        "VirtualWindowItem": (
-            "row : usize, column : Option < usize >, value : UiValue, fields : Vec < super :: "
-            "VirtualFieldSource >"
-        ),
-    },
-    "crates/fret-data/src/reflect.rs": {
-        "ChannelMeta": "channel : VectorChannel, label : & ' static str",
-        "FieldMeta": (
-            "path : SmolStr, label : SmolStr, category : Option < SmolStr >, kind : FieldKind, read_only : "
-            "bool, unit : Option < SmolStr >, precision : Option < u8 >, step : Option < f64 >, tooltip : "
-            "Option < SmolStr >"
-        ),
-        "FieldRejection": "code : SmolStr, message : SmolStr",
-        "UiSchema": "type_name : SmolStr, fields : Vec < FieldMeta >",
-    },
-    "crates/fret-data/src/runtime/bundle.rs": {
-        "DagSource": "opcode : u8, a : u16, b : u16, ty : u16",
-    },
-    "crates/fret-data/src/runtime/bundle/pools.rs": {
-        "AssetDescriptor": "digest : [ u8 ; 1 6 ], path_id : u32, byte_len : u32, decoded_bytes : u32, kind : u8",
-    },
-    "crates/fret-data/src/runtime/bundle/symbols.rs": {
-        "Constant": "ty : u16, value : ConstantValue",
-    },
-    "crates/fret-data/src/runtime/mount.rs": {
-        "ModMount": "id : Option < ModRuntimeId >, stale_parts : usize",
-    },
-    "crates/fret-data/src/runtime/mount/reflection.rs": {
-        "BundleAction": "descriptor : ActionDesc, name : Option < & ' a str >, payload_type : Option < u16 >",
-        "BundleEntryPort": (
-            "descriptor : EntryPortDesc, name : Option < & ' a str >, type_id : Option < u16 >, event_fields "
-            ": Vec < ( Option < & ' a str > , u16 ) >"
-        ),
-        "BundleExtern": "descriptor : ExternSlotDesc, name : & ' a str, type_id : u16",
-    },
-    "crates/fret-data/src/store/attribution.rs": {
-        "WriteAttribution": (
-            "source : WriteSource, root : PathId, epoch : Option < PublishBatchId >, caused_by : Option < "
-            "PathId >, transaction : Option < TransactionId >, revision : u64"
-        ),
-    },
-    "crates/fret-data/src/store/diagnostics.rs": {
-        "BindingSubscriber": "tree : TreeId, node : NodeId, property : & ' a str",
-        "PathInspection": (
-            "id : PathId, name : Option < & ' a str >, origin : PathOrigin, kind : Option < ValueKind >, "
-            "value : InspectedValue < ' a >, dependencies : Vec < PathId >, dependents : Vec < PathId >, "
-            "subscribers : Vec < BindingSubscriber < ' a > >, revision : Option < u64 >, writable : bool"
-        ),
-    },
-    "crates/fret-data/src/value.rs": {
-        "ValueKeyError": "ValueKind",
-    },
-}
+# No public literals remain to migrate. Keep the ceiling at zero.
+EXISTING_LITERAL_SEAMS = {}
 
 # These snapshots require live node identities or GPU handles.
 NON_DEFAULTABLE = {
@@ -2812,7 +2641,10 @@ DEFAULT_SEAM_SUFFIXES = (
     "AspectRatioSizing", "ControlSemantics", "TextShadow", "TextStroke", "ThemedBackground",
 )
 # Match individual names exactly so unrelated records such as BlockDropTarget stay independent.
-DEFAULT_SEAMS = (*DEFAULT_SEAM_SUFFIXES, "DropTarget", "ControlMetadata")
+DEFAULT_SEAMS = (
+    *DEFAULT_SEAM_SUFFIXES, "DropTarget", "ControlMetadata",
+    "LocalizationProfile", "GpuAdmissionBudget",
+)
 
 
 def check_public_structs(
@@ -2823,7 +2655,7 @@ def check_public_structs(
 ) -> None:
     for label, count, ceiling in (
         ("fixed ABI", sum(map(len, FIXED_RECORDS.values())), 118),
-        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 53),
+        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 0),
         ("non-defaultable", len(NON_DEFAULTABLE), 2),
     ):
         if count > ceiling:

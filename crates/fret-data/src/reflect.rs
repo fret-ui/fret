@@ -81,86 +81,175 @@ data_records! {
     }
     /// Metadata for one reflected field in a [`UiSchema`].
     [Clone, PartialEq] pub struct FieldMeta {
-        /// Path used to address the field on the object.
-        pub path: SmolStr,
-        /// Display label for the inspector.
-        pub label: SmolStr,
-        /// Optional category for grouping related fields.
-        pub category: Option<SmolStr>,
-        /// Value kind and editor constraints.
-        pub kind: FieldKind,
-        /// Whether the object exposes this field as read-only.
-        pub read_only: bool,
-        /// Optional display unit for the value.
-        pub unit: Option<SmolStr>,
-        /// Optional decimal precision for presentation.
-        pub precision: Option<u8>,
-        /// Optional increment for stepped editing.
-        pub step: Option<f64>,
-        /// Optional help text shown with the field.
-        pub tooltip: Option<SmolStr>,
+        path: SmolStr,
+        label: SmolStr,
+        category: Option<SmolStr>,
+        kind: FieldKind,
+        read_only: bool,
+        unit: Option<SmolStr>,
+        precision: Option<u8>,
+        step: Option<f64>,
+        tooltip: Option<SmolStr>,
     }
     /// Engine-agnostic reflection schema describing an inspectable struct or component.
     [Clone, PartialEq] pub struct UiSchema {
-        /// Display name of the reflected type.
-        pub type_name: SmolStr,
-        /// Fields in the adapter's display order.
-        pub fields: Vec<FieldMeta>
+        type_name: SmolStr,
+        fields: Vec<FieldMeta>
     }
     /// A stable validation code and a human-readable message for a rejected reflected write.
     [Clone, PartialEq, Eq] pub struct FieldRejection {
+        pub(crate) code: SmolStr,
+        pub(crate) message: SmolStr
+    }
+}
+
+impl FieldMeta {
+    /// Updates an inspector label without copying the other field metadata.
+    pub fn set_label(&mut self, label: SmolStr) {
+        self.label = label;
+    }
+
+    /// Updates the effective edit policy for a nested inspector field.
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
+    }
+
+    /// Describes an editable field without presentation overrides.
+    pub const fn new(path: SmolStr, label: SmolStr, kind: FieldKind) -> Self {
+        Self {
+            path,
+            label,
+            category: None,
+            kind,
+            read_only: false,
+            unit: None,
+            precision: None,
+            step: None,
+            tooltip: None,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Path used to address the field on the object.
+        pub [const] fn path(&self) -> &SmolStr = &self.path;
+        /// Display label for the inspector.
+        pub [const] fn label(&self) -> &SmolStr = &self.label;
+        /// Optional category for grouping related fields.
+        pub [const] fn category(&self) -> Option<&SmolStr> = self.category.as_ref();
+        /// Value kind and editor constraints.
+        pub [const] fn kind(&self) -> &FieldKind = &self.kind;
+        /// Moves the path and display label into an inspector row.
+        pub fn into_path_and_label(self) -> (SmolStr, SmolStr) = (self.path, self.label);
+        /// Takes ownership of the kind.
+        pub fn into_kind(self) -> FieldKind = self.kind;
+        /// Whether the object exposes this field as read-only.
+        pub [const] fn read_only(&self) -> bool = self.read_only;
+        /// Optional display unit for the value.
+        pub [const] fn unit(&self) -> Option<&SmolStr> = self.unit.as_ref();
+        /// Optional decimal precision for presentation.
+        pub [const] fn precision(&self) -> Option<u8> = self.precision;
+        /// Optional increment for stepped editing.
+        pub [const] fn step(&self) -> Option<f64> = self.step;
+        /// Optional help text shown with the field.
+        pub [const] fn tooltip(&self) -> Option<&SmolStr> = self.tooltip.as_ref();
+    }
+
+    crate::macros::refinements! {
+        fn with_category(category: Option<SmolStr>);
+        [const] fn with_read_only(read_only: bool);
+        fn with_unit(unit: Option<SmolStr>);
+        [const] fn with_precision(precision: Option<u8>);
+        [const] fn with_step(step: Option<f64>);
+        fn with_tooltip(tooltip: Option<SmolStr>);
+        fn with_path(path: SmolStr);
+        fn with_label(label: SmolStr);
+        fn with_kind(kind: FieldKind);
+    }
+}
+
+impl FieldRejection {
+    /// Reports a rejected write with a stable code and a display message.
+    pub const fn new(code: SmolStr, message: SmolStr) -> Self {
+        Self { code, message }
+    }
+
+    crate::macros::accessors! {
         /// Stable rejection code for programmatic handling.
-        pub code: SmolStr,
+        pub [const] fn code(&self) -> &SmolStr = &self.code;
         /// Human-readable description shown with the rejected draft.
-        pub message: SmolStr
+        pub [const] fn message(&self) -> &SmolStr = &self.message;
+        /// Takes ownership of the message.
+        pub fn into_message(self) -> SmolStr = self.message;
+    }
+
+    crate::macros::refinements! {
+        fn with_message(message: SmolStr);
+    }
+
+    /// Returns the rejection code and message without copying either string.
+    pub fn into_parts(self) -> (SmolStr, SmolStr) {
+        let Self { code, message } = self;
+        (code, message)
+    }
+}
+
+impl UiSchema {
+    /// Describes a reflected type with fields in display order.
+    pub const fn new(type_name: SmolStr, fields: Vec<FieldMeta>) -> Self {
+        Self { type_name, fields }
+    }
+
+    crate::macros::accessors! {
+        /// Display name of the reflected type.
+        pub [const] fn type_name(&self) -> &SmolStr = &self.type_name;
+        /// Fields in the adapter's display order.
+        pub [const] fn fields(&self) -> &[FieldMeta] = self.fields.as_slice();
+        /// Takes ownership of the fields.
+        pub fn into_fields(self) -> Vec<FieldMeta> = self.fields;
+    }
+
+    crate::macros::refinements! {
+        fn with_fields(fields: Vec<FieldMeta>);
     }
 }
 
 /// One editable component of a reflected vector or color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChannelMeta {
-    /// Channel supplied to the vector or color accessor.
-    pub channel: VectorChannel,
-    /// Display label of the component.
-    pub label: &'static str,
+    channel: VectorChannel,
+    label: &'static str,
+}
+
+impl ChannelMeta {
+    /// Names a component of a vector or color for display.
+    pub const fn new(channel: VectorChannel, label: &'static str) -> Self {
+        Self { channel, label }
+    }
+
+    crate::macros::accessors! {
+        /// Channel supplied to the vector or color accessor.
+        pub [const] fn channel(&self) -> VectorChannel = self.channel;
+        /// Display label of the component.
+        pub [const] fn label(&self) -> &'static str = self.label;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_label(label: &'static str);
+    }
 }
 
 const VECTOR_CHANNELS: [ChannelMeta; 4] = [
-    ChannelMeta {
-        channel: VectorChannel::X,
-        label: "X",
-    },
-    ChannelMeta {
-        channel: VectorChannel::Y,
-        label: "Y",
-    },
-    ChannelMeta {
-        channel: VectorChannel::Z,
-        label: "Z",
-    },
-    ChannelMeta {
-        channel: VectorChannel::W,
-        label: "W",
-    },
+    ChannelMeta::new(VectorChannel::X, "X"),
+    ChannelMeta::new(VectorChannel::Y, "Y"),
+    ChannelMeta::new(VectorChannel::Z, "Z"),
+    ChannelMeta::new(VectorChannel::W, "W"),
 ];
 
 const COLOR_CHANNELS: [ChannelMeta; 4] = [
-    ChannelMeta {
-        channel: VectorChannel::X,
-        label: "R",
-    },
-    ChannelMeta {
-        channel: VectorChannel::Y,
-        label: "G",
-    },
-    ChannelMeta {
-        channel: VectorChannel::Z,
-        label: "B",
-    },
-    ChannelMeta {
-        channel: VectorChannel::W,
-        label: "A",
-    },
+    ChannelMeta::new(VectorChannel::X, "R"),
+    ChannelMeta::new(VectorChannel::Y, "G"),
+    ChannelMeta::new(VectorChannel::Z, "B"),
+    ChannelMeta::new(VectorChannel::W, "A"),
 ];
 
 impl FieldKind {

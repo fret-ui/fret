@@ -81,7 +81,7 @@ export component Main() {
     let reads: std::collections::BTreeSet<_> = (0..)
         .map_while(|id| bundle.dag(id))
         .flat_map(|dag| dag.sources().collect::<Vec<_>>())
-        .filter_map(|source| (source.opcode == OP_LOAD_EXTERN).then_some(source.a))
+        .filter_map(|source| (source.opcode() == OP_LOAD_EXTERN).then_some(source.a()))
         .collect();
     assert_eq!(reads.len(), 2);
 

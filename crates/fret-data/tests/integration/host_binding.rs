@@ -147,10 +147,7 @@ export component Main(inout prefs: Settings = state({ checked: false, count: 7 }
                 if accept {
                     return Ok(());
                 }
-                Err(WriteRejection {
-                    code: "denied".into(),
-                    message: "Rejected".into(),
-                })
+                Err(WriteRejection::new("denied".into(), "Rejected".into()))
             });
         assert_eq!(result.is_ok(), accept);
         assert!(domain);
@@ -162,7 +159,7 @@ export component Main(inout prefs: Settings = state({ checked: false, count: 7 }
                 Ok((true.into(), store.revision(root).unwrap()))
             );
         } else {
-            assert_eq!(receipts[0].1.as_ref().unwrap_err().code, "denied");
+            assert_eq!(receipts[0].1.as_ref().unwrap_err().code(), "denied");
         }
         assert_eq!(store.get(leaf), Some(&UiValue::Bool(true)));
         if accept {

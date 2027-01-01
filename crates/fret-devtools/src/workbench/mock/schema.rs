@@ -400,11 +400,11 @@ pub(super) fn scan(
         .into_iter()
         .filter_map(|action| {
             Some(MockAction {
-                name: action.name?.into(),
+                name: action.name()?.into(),
                 bound: false,
-                payload: (action.descriptor.payload_layout_hash() != 0).then(|| {
+                payload: (action.descriptor().payload_layout_hash() != 0).then(|| {
                     action
-                        .payload_type
+                        .payload_type()
                         .map_or(MockInput::Other, |ty| MockInput::linked(module, ty))
                 }),
             })

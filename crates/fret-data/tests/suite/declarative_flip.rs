@@ -69,13 +69,13 @@ impl Scene {
         self.mount.flush(&mut self.tree, &mut self.store).unwrap();
         self.epoch += 1;
         self.now += (f64::from(dt) * 1e9).round() as u64;
-        SurfaceFrame {
-            tree: &mut self.tree,
-            store: &mut self.store,
-            text: &mut self.text,
-            paint_cache: &mut self.paint,
-            draw_list: &mut self.draw,
-        }
+        SurfaceFrame::new(
+            &mut self.tree,
+            &mut self.store,
+            &mut self.text,
+            &mut self.paint,
+            &mut self.draw,
+        )
         .finish_with_mount_context(
             SurfaceFrameInput::new(
                 self.mount.root(),
@@ -132,7 +132,7 @@ export component Main() {
     assert_eq!(scene.mount.last_flush_node_count(), 0);
     assert_eq!(scene.tree.children(table), expected);
     scene.frame(0.);
-    assert_eq!(scene.frame(0.).wake, WakeDemand::Parked);
+    assert_eq!(scene.frame(0.).wake(), WakeDemand::Parked);
 }
 
 const SAME_NODE: &str = r##"@fret(1)
@@ -200,7 +200,7 @@ fn first_frame_is_settled_and_both_modes_preserve_crisp_or_scaled_children() {
             Rect::new(100.0, 0.0, 80.0, 20.0),
         );
         assert_eq!(scene.tree.flip_state(node), None);
-        assert_eq!(scene.frame(0.0).wake, WakeDemand::Parked);
+        assert_eq!(scene.frame(0.0).wake(), WakeDemand::Parked);
     }
 }
 
@@ -225,7 +225,7 @@ fn rapid_reversal_keeps_position_and_velocity_then_parks_without_allocations() {
             scene.frame(0.01);
         }
         for _ in 0..120 {
-            assert_eq!(scene.frame(0.0).wake, WakeDemand::Parked);
+            assert_eq!(scene.frame(0.0).wake(), WakeDemand::Parked);
         }
     });
     assert_eq!(allocations.count_total, 0, "{allocations:?}");
@@ -271,7 +271,7 @@ fn constant_key_hands_off_across_loop_items_without_a_first_frame_fly_in() {
     let returned = scene.keyed(scene.mount.root())[0];
     close(scene.tree.paint_bounds(returned).unwrap(), before);
     scene.frame(0.16);
-    assert_eq!(scene.frame(0.0).wake, WakeDemand::Parked);
+    assert_eq!(scene.frame(0.0).wake(), WakeDemand::Parked);
 }
 
 #[test]
@@ -339,7 +339,7 @@ fn tree_and_surface_reduced_motion_snap_running_and_future_flights() {
             scene.tree.paint_bounds(node).unwrap(),
             Rect::new(200.0, 0.0, 20.0, 20.0),
         );
-        assert_eq!(scene.frame(0.0).wake, WakeDemand::Parked);
+        assert_eq!(scene.frame(0.0).wake(), WakeDemand::Parked);
     }
 }
 
@@ -385,7 +385,7 @@ fn both_reload_paths_preserve_flights_and_clear_removed_directives() {
                 scene.set("offset", Length::Px(200.0));
                 scene.frame(0.0);
                 assert_eq!(scene.tree.flip_state(node), None);
-                assert_eq!(scene.frame(0.0).wake, WakeDemand::Parked);
+                assert_eq!(scene.frame(0.0).wake(), WakeDemand::Parked);
             } else {
                 assert_eq!(scene.tree.shared_element_key(node), key);
                 assert_eq!(scene.tree.flip_state(node), Some(before));
@@ -422,7 +422,7 @@ fn node_and_component_root_attachments_install_before_geometry_changes() {
         assert!(scene.tree.flip_state(node).is_some());
         close(scene.tree.paint_bounds(node).unwrap(), before);
         scene.frame(0.16);
-        assert_eq!(scene.frame(0.0).wake, WakeDemand::Parked);
+        assert_eq!(scene.frame(0.0).wake(), WakeDemand::Parked);
     }
 }
 
@@ -447,7 +447,7 @@ fn hidden_items_keep_their_keys_and_handoff_only_to_a_visible_arrival() {
     assert!(scene.tree.kind(first).is_some());
     assert_eq!(scene.tree.shared_element_key(first), key);
     assert_eq!(scene.tree.flip_state(first), None);
-    assert_eq!(hidden.wake, WakeDemand::Parked);
+    assert_eq!(hidden.wake(), WakeDemand::Parked);
     scene.set("selected", UiValue::I64(2));
     scene.frame(0.0);
     let second = scene.keyed(scene.mount.root())[0];
@@ -458,7 +458,7 @@ fn hidden_items_keep_their_keys_and_handoff_only_to_a_visible_arrival() {
         scene.tree.paint_bounds(second).unwrap(),
         Rect::new(100.0, 0.0, 20.0, 4.0),
     );
-    assert_eq!(scene.frame(0.0).wake, WakeDemand::Parked);
+    assert_eq!(scene.frame(0.0).wake(), WakeDemand::Parked);
 }
 
 #[test]
@@ -507,7 +507,7 @@ fn reload_rekey_uses_the_new_namespace_without_restarting_settled_geometry() {
             Rect::new(0.0, 0.0, 20.0, 20.0),
         );
         scene.frame(0.16);
-        assert_eq!(scene.frame(0.0).wake, WakeDemand::Parked);
+        assert_eq!(scene.frame(0.0).wake(), WakeDemand::Parked);
     }
 }
 
@@ -566,7 +566,7 @@ export component Main() {{ stack {{ frame &marker(skin: flag ? Arrival : Plain, 
         assert!(scene.tree.flip_state(marker).is_some());
         assert!(!scene.tree.animation_running(marker));
         scene.frame(0.15);
-        assert_eq!(scene.frame(0.0).wake, WakeDemand::Parked, "{option}");
+        assert_eq!(scene.frame(0.0).wake(), WakeDemand::Parked, "{option}");
         assert!(!scene.tree.can_retain_exit(marker));
     }
 }

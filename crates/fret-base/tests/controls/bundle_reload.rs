@@ -229,8 +229,8 @@ fn paint_and_structural_reload_preserve_live_controls_and_report_impact() {
         impact
             .survivors
             .iter()
-            .all(|entry| entry.current == Some(entry.previous)
-                && entry.decision == ReloadDecision::Preserve)
+            .all(|entry| entry.current() == Some(entry.previous())
+                && entry.decision() == ReloadDecision::Preserve)
     );
     scene.assert_state(PAINT, "true");
 
@@ -250,18 +250,18 @@ fn paint_and_structural_reload_preserve_live_controls_and_report_impact() {
         impact
             .survivors
             .iter()
-            .any(|entry| entry.previous == obsolete
-                && entry.current.is_none()
-                && entry.decision == ReloadDecision::Remove)
+            .any(|entry| entry.previous() == obsolete
+                && entry.current().is_none()
+                && entry.decision() == ReloadDecision::Remove)
     );
     let retained = impact
         .survivors
         .iter()
-        .find(|entry| entry.previous == scene.editor)
+        .find(|entry| entry.previous() == scene.editor)
         .unwrap();
-    assert_eq!(retained.current, Some(scene.editor));
-    assert_eq!(retained.resources.focus, ReloadDecision::Preserve);
-    assert_eq!(retained.resources.editor, ReloadDecision::Preserve);
+    assert_eq!(retained.current(), Some(scene.editor));
+    assert_eq!(retained.resources().focus(), ReloadDecision::Preserve);
+    assert_eq!(retained.resources().editor(), ReloadDecision::Preserve);
     assert!(editor.is_live_in(&scene.tree) && toggle.is_live_in(&scene.tree));
     scene.assert_state(STRUCTURE, "true");
 }
@@ -447,11 +447,11 @@ fn reload_preserves_the_closing_layer_snapshot_and_restores_focus() {
     let inside = impact
         .survivors
         .iter()
-        .find(|survivor| survivor.previous == inside)
+        .find(|survivor| survivor.previous() == inside)
         .unwrap();
-    assert_eq!(inside.current, Some(inside.previous));
+    assert_eq!(inside.current(), Some(inside.previous()));
     assert_eq!(
-        inside.resources.focus,
+        inside.resources().focus(),
         ReloadDecision::Reset(ReloadResetReason::RouteChanged)
     );
 }
@@ -994,13 +994,13 @@ fn retired_bundle_keeps_final_removals_until_the_next_successful_flush() {
     let mut paint_cache = Default::default();
     let mut draw_list = fret_render::DrawList::new();
     let mut surface = fret_base::UiSurfaceRuntime::new(
-        fret_data::frame::SurfaceFrame {
-            tree: &mut tree,
-            store: &mut store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        },
+        fret_data::frame::SurfaceFrame::new(
+            &mut tree,
+            &mut store,
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        ),
         &mut base,
     );
     let error = surface
@@ -1010,7 +1010,12 @@ fn retired_bundle_keeps_final_removals_until_the_next_successful_flush() {
         .unwrap_err();
     assert!(error.to_string().contains("@bounded maximum"), "{error}");
     assert!(surface.controls.state(control).is_none());
-    assert!(surface.frame.store.set(rows, vec![UiValue::I64(1)].into()));
+    assert!(
+        surface
+            .frame
+            .store_mut()
+            .set(rows, vec![UiValue::I64(1)].into())
+    );
     let retired = mount.root_instance();
     let mut deliveries = 0;
     surface
@@ -1022,7 +1027,12 @@ fn retired_bundle_keeps_final_removals_until_the_next_successful_flush() {
         })
         .unwrap();
     assert_eq!(deliveries, 1);
-    assert!(mount.take_delta(surface.frame.store).removed.is_empty());
+    assert!(
+        mount
+            .take_delta(surface.frame.store_mut())
+            .removed
+            .is_empty()
+    );
 }
 
 #[test]
@@ -1043,13 +1053,13 @@ fn rejected_flush_retires_the_additional_controllers_in_their_own_runtime() {
     assert!(tree.remove_subtree(mount.root()));
     assert!(store.set(rows, vec![UiValue::I64(1), UiValue::I64(2)].into()));
     let error = fret_base::UiSurfaceRuntime::new(
-        fret_data::frame::SurfaceFrame {
-            tree: &mut tree,
-            store: &mut store,
-            text: &mut fret_core::text::TextLayoutCache::new(),
-            paint_cache: &mut Default::default(),
-            draw_list: &mut fret_render::DrawList::new(),
-        },
+        fret_data::frame::SurfaceFrame::new(
+            &mut tree,
+            &mut store,
+            &mut fret_core::text::TextLayoutCache::new(),
+            &mut Default::default(),
+            &mut fret_render::DrawList::new(),
+        ),
         &mut primary,
     )
     .flush_with_controller_mount([&mut sibling], (&mut mount, &mut additional))

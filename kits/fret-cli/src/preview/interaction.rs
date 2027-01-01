@@ -119,15 +119,15 @@ impl Smoke<'_, '_> {
     fn keyboard(&mut self, seat: SeatId) -> Result<(), BlueprintError> {
         self.probe.seat = seat;
         let baseline = FocusBaseline::capture_with_dpi(
-            self.probe.runtime.tree,
-            self.probe.runtime.tree.node_ids(),
+            self.probe.runtime.tree(),
+            self.probe.runtime.tree().node_ids(),
             self.report.fixture.scale,
         );
         let root = self.probe.input.root;
-        let route_expected = self.probe.runtime.tree.node_ids().any(|node| {
+        let route_expected = self.probe.runtime.tree().node_ids().any(|node| {
             self.probe.seat_for_node(node) == seat
-                && self.probe.runtime.tree.focus_mode(node) == FocusMode::All
-                && self.probe.runtime.tree.can_interact_for_seat(
+                && self.probe.runtime.tree().focus_mode(node) == FocusMode::All
+                && self.probe.runtime.tree().can_interact_for_seat(
                     root,
                     seat,
                     node,
@@ -145,7 +145,7 @@ impl Smoke<'_, '_> {
                 .extract_public(&mut before_paint, &mut before_draw);
             self.probe.key(KeyCode::Tab)?;
             self.settle()?;
-            let tree = &self.probe.runtime.tree;
+            let tree = self.probe.runtime.tree();
             let Some(node) = tree.focused_for_seat(seat) else {
                 break;
             };
@@ -165,7 +165,7 @@ impl Smoke<'_, '_> {
             self.counts.keyboard_targets += 1;
             self.probe.extract_public(&mut paint, &mut draw);
             if let Some(finding) = oracle::inspect_focus(
-                self.probe.runtime.tree,
+                self.probe.runtime.tree(),
                 (root, seat),
                 self.viewport(),
                 &baseline,
@@ -175,7 +175,7 @@ impl Smoke<'_, '_> {
                 self.report.record_oracle(finding);
             }
             if let Some(finding) = oracle::inspect_drawlist_focus(
-                self.probe.runtime.tree,
+                self.probe.runtime.tree(),
                 (root, seat),
                 self.viewport(),
                 &before_draw,
@@ -208,10 +208,10 @@ impl Smoke<'_, '_> {
         let targets: Vec<_> = self
             .probe
             .runtime
-            .tree
+            .tree()
             .node_ids()
             .filter(|&node| {
-                let tree = &self.probe.runtime.tree;
+                let tree = self.probe.runtime.tree();
                 matches!(tree.focus_mode(node), FocusMode::All | FocusMode::Click)
                     || tree.semantic_node(node).is_some_and(|node| {
                         node.actions.contains(SemanticsActions::ACTIVATE)
@@ -229,7 +229,7 @@ impl Smoke<'_, '_> {
         for node in targets {
             self.probe.seat = self.probe.seat_for_node(node);
             let route = self.probe.input_context();
-            let tree = &self.probe.runtime.tree;
+            let tree = self.probe.runtime.tree();
             if !self.probe.mounted.is_live_node(node) || !tree.eligibility(node).is_painted() {
                 continue;
             }
@@ -272,7 +272,7 @@ impl Smoke<'_, '_> {
                 delta: [8.0, 0.0],
             });
             self.settle()?;
-            let tree = &self.probe.runtime.tree;
+            let tree = self.probe.runtime.tree();
             if tree.pointer_hovers_for_device(route.device(), id, node) == disabled
                 || tree.pseudo_state(node).contains(PseudoState::HOVERED) == disabled
             {
@@ -283,7 +283,7 @@ impl Smoke<'_, '_> {
                 );
             }
             let button = PointerButton::Primary;
-            let before_focus = self.probe.runtime.tree.focused_for_seat(route.seat());
+            let before_focus = self.probe.runtime.tree().focused_for_seat(route.seat());
             self.probe.publish()?;
             self.probe
                 .dispatch(InputEvent::PointerDown { id, point, button });
@@ -291,7 +291,7 @@ impl Smoke<'_, '_> {
                 && self
                     .probe
                     .runtime
-                    .tree
+                    .tree()
                     .pseudo_state(node)
                     .contains(PseudoState::ACTIVE)
             {
@@ -306,7 +306,7 @@ impl Smoke<'_, '_> {
             self.probe.dispatch(InputEvent::PointerLeave { id });
             let actions = self.probe.publish()?;
             self.settle()?;
-            let tree = &self.probe.runtime.tree;
+            let tree = self.probe.runtime.tree();
             if tree.pointer_hovers_for_device(route.device(), id, node)
                 || tree
                     .pointer_capture_for_device(route.device(), id)
@@ -342,7 +342,7 @@ impl Smoke<'_, '_> {
             .control(node)
             .and_then(|id| self.probe.base.state(id))
             .map(|state| state.node());
-        let after_focus = self.probe.runtime.tree.focused_for_seat(self.probe.seat);
+        let after_focus = self.probe.runtime.tree().focused_for_seat(self.probe.seat);
         if (after_focus == Some(node) && before_focus != after_focus)
             || actions.iter().any(|action| match &action.action {
                 UiAction::Trigger { source, .. } | UiAction::SetPath { source, .. } => {
@@ -368,7 +368,7 @@ impl Smoke<'_, '_> {
     }
 
     fn local_toggle(&self, node: NodeId) -> Option<(ControlId, bool)> {
-        let tree = &*self.probe.runtime.tree;
+        let tree = self.probe.runtime.tree();
         let id = self.control(node)?;
         let state = self.probe.base.state(id)?;
         let owner = state
@@ -392,7 +392,7 @@ impl Smoke<'_, '_> {
         }
         let authority = self.probe.base.resolve_writer_authority(
             tree,
-            self.probe.runtime.store,
+            self.probe.runtime.store(),
             tree.occupant_id(state.node())?,
         );
         matches!(
@@ -449,12 +449,10 @@ impl Smoke<'_, '_> {
         if settled.wake.verdict() != oracle::OracleVerdict::Pass {
             self.report.record_oracle(settled.wake);
         }
-        let updates = self.bridge.update(
-            self.probe.runtime.tree,
-            self.probe.input.root,
-            self.probe.runtime.text,
-            self.target,
-        );
+        let (tree, text) = self.probe.runtime.tree_text_mut();
+        let updates = self
+            .bridge
+            .update(tree, self.probe.input.root, text, self.target);
         self.project(updates);
         Ok(())
     }
@@ -466,7 +464,7 @@ impl Smoke<'_, '_> {
                 .fail(Phase::Semantics, "accesskit_update", message, None);
             return;
         }
-        let tree = &self.probe.runtime.tree;
+        let tree = self.probe.runtime.tree();
         if let Some(node) =
             fret_a11y::SemanticPresentation::logical_focus(tree, self.probe.input.root)
             && !tree
@@ -628,12 +626,12 @@ fn select_overlay_item(
     items: &[NodeId],
     warmup: u32,
 ) -> Result<bool, BlueprintError> {
-    let expected = focused_overlay_item(probe.runtime.tree, probe.seat, items).and_then(|item| {
+    let expected = focused_overlay_item(probe.runtime.tree(), probe.seat, items).and_then(|item| {
         probe
             .mounted
-            .active_prop(probe.runtime.store, item, "item-key")
+            .active_prop(probe.runtime.store(), item, "item-key")
             .filter(|value| RowKey::from_value(value).is_some())
-            .or_else(|| probe.runtime.tree.key(item).map(UiValue::from))
+            .or_else(|| probe.runtime.tree().key(item).map(UiValue::from))
     });
     let before = probe.base.state(control).map(|state| {
         (
@@ -683,7 +681,7 @@ fn probe_overlay_outside_press(
 ) -> Result<(), BlueprintError> {
     let root = probe.input.root;
     let route = probe.input_context();
-    let tree = &*probe.runtime.tree;
+    let tree = probe.runtime.tree();
     let Some(layer) = tree
         .surface_layers(root)
         .find(|layer| layer.root == content)
@@ -752,14 +750,14 @@ fn probe_overlay_outside_press(
     });
     let _ = probe.publish()?;
     let _ = probe.settle(warmup)?;
-    let after_inside_release = probe.runtime.tree.layer_open_generation(content);
+    let after_inside_release = probe.runtime.tree().layer_open_generation(content);
     probe.dispatch(InputEvent::PointerDown {
         id,
         point: outside,
         button,
     });
     let _ = probe.publish()?;
-    let after_outside_down = probe.runtime.tree.layer_open_generation(content);
+    let after_outside_down = probe.runtime.tree().layer_open_generation(content);
     probe.dispatch(InputEvent::PointerUp {
         id,
         point: outside,
@@ -769,7 +767,7 @@ fn probe_overlay_outside_press(
     let _ = probe.publish()?;
     let _ = probe.settle(warmup)?;
     report.record_oracle(oracle::inspect_overlay_outside_press(
-        probe.runtime.tree,
+        probe.runtime.tree(),
         root,
         content,
         oracle::OverlayOutsidePressReplay::new(opening, after_inside_release, after_outside_down),
@@ -792,11 +790,11 @@ fn try_open_overlay(
     if kind == ControlKind::ContextMenu {
         let candidates: Vec<NodeId> = probe
             .runtime
-            .tree
+            .tree()
             .node_ids()
             .filter(|&node| {
-                within_node(probe.runtime.tree, node, trigger)
-                    && probe.runtime.tree.can_interact_for_seat(
+                within_node(probe.runtime.tree(), node, trigger)
+                    && probe.runtime.tree().can_interact_for_seat(
                         root,
                         seat,
                         node,
@@ -804,22 +802,27 @@ fn try_open_overlay(
                     )
             })
             .collect();
-        if let Some(target) = candidates
-            .into_iter()
-            .find(|&node| probe.runtime.tree.set_focus_for_seat(root, seat, node))
-        {
+        if let Some(target) = candidates.into_iter().find(|&node| {
+            probe
+                .runtime
+                .tree_mut()
+                .set_focus_for_seat(root, seat, node)
+        }) {
             click_target = target;
         }
     } else if probe
         .runtime
-        .tree
+        .tree()
         .can_interact_for_seat(root, seat, trigger, Interaction::Focus)
     {
-        let _ = probe.runtime.tree.set_focus_for_seat(root, seat, trigger);
+        let _ = probe
+            .runtime
+            .tree_mut()
+            .set_focus_for_seat(root, seat, trigger);
         probe.dispatch_key(KeyCode::Enter);
         actions.extend(probe.publish()?);
         let _ = probe.settle(warmup)?;
-        if is_overlay_open(probe.runtime.tree, content) {
+        if is_overlay_open(probe.runtime.tree(), content) {
             return Ok((true, actions));
         }
     }
@@ -827,7 +830,7 @@ fn try_open_overlay(
     let viewport = Rect::new(0.0, 0.0, width, height);
     if let Some(bounds) = probe
         .runtime
-        .tree
+        .tree()
         .visual_bounds(click_target)
         .and_then(|rect| rect.intersection(viewport))
     {
@@ -852,7 +855,7 @@ fn try_open_overlay(
         actions.extend(probe.publish()?);
         let _ = probe.settle(warmup)?;
     }
-    Ok((is_overlay_open(probe.runtime.tree, content), actions))
+    Ok((is_overlay_open(probe.runtime.tree(), content), actions))
 }
 
 fn scroll_overlay_to_tail(
@@ -863,13 +866,13 @@ fn scroll_overlay_to_tail(
 ) -> Result<(), BlueprintError> {
     probe.key(KeyCode::End)?;
     let _ = probe.settle(warmup)?;
-    let limit = probe.runtime.tree.scroll_limit(scroller)[1];
-    if limit <= 0.5 || probe.runtime.tree.scroll_offset(scroller)[1] + 1.0 >= limit {
+    let limit = probe.runtime.tree().scroll_limit(scroller)[1];
+    if limit <= 0.5 || probe.runtime.tree().scroll_offset(scroller)[1] + 1.0 >= limit {
         return Ok(());
     }
     let Some(bounds) = probe
         .runtime
-        .tree
+        .tree()
         .visual_bounds(scroller)
         .and_then(|rect| rect.intersection(viewport))
     else {
@@ -879,7 +882,7 @@ fn scroll_overlay_to_tail(
         bounds.x + 0.5 * bounds.width,
         bounds.y + 0.5 * bounds.height,
     ];
-    let before = probe.runtime.tree.scroll_offset(scroller)[1];
+    let before = probe.runtime.tree().scroll_offset(scroller)[1];
     let step = limit + 256.0;
     probe.dispatch(InputEvent::Wheel {
         id: PointerId::Mouse,
@@ -888,7 +891,7 @@ fn scroll_overlay_to_tail(
         modifiers: Modifiers::default(),
     });
     let _ = probe.settle(warmup)?;
-    if probe.runtime.tree.scroll_offset(scroller)[1] <= before + 0.5 {
+    if probe.runtime.tree().scroll_offset(scroller)[1] <= before + 0.5 {
         probe.dispatch(InputEvent::Wheel {
             id: PointerId::Mouse,
             point,
@@ -910,12 +913,12 @@ fn probe_overlays(
     let warmup = report.fixture.frames;
     let overlays: Vec<(ControlId, ControlKind, NodeId, NodeId, Option<NodeId>)> = probe
         .runtime
-        .tree
+        .tree()
         .node_ids()
         .filter_map(|node| {
             let id = probe.base.control(node)?;
             let state = probe.base.state(id)?;
-            if state.node() != node || probe.runtime.tree.interaction_root(node) != root {
+            if state.node() != node || probe.runtime.tree().interaction_root(node) != root {
                 return None;
             }
             let kind = state.spec().kind;
@@ -944,17 +947,17 @@ fn probe_overlays(
         }
         let seat = probe.seat_for_node(control_node);
         probe.seat = seat;
-        let was_open = is_overlay_open(probe.runtime.tree, content);
+        let was_open = is_overlay_open(probe.runtime.tree(), content);
         if was_open {
-            let items = overlay_items(probe.runtime.tree, probe.base, control_id);
+            let items = overlay_items(probe.runtime.tree(), probe.base, control_id);
             if items.len() >= 2
                 && let Some(scroller) =
-                    oracle::find_overlay_vertical_scroller(probe.runtime.tree, content, &items)
-                && probe.runtime.tree.scroll_limit(scroller)[1] > 0.5
+                    oracle::find_overlay_vertical_scroller(probe.runtime.tree(), content, &items)
+                && probe.runtime.tree().scroll_limit(scroller)[1] > 0.5
             {
                 scroll_overlay_to_tail(probe, scroller, viewport, warmup)?;
                 report.record_oracle(oracle::inspect_overlay_tail_reachability(
-                    probe.runtime.tree,
+                    probe.runtime.tree(),
                     viewport,
                     scroller,
                     (*items.last().expect("at least two items"), seat),
@@ -966,24 +969,26 @@ fn probe_overlays(
             probe.mounted.is_live_node(node)
                 && !probe
                     .runtime
-                    .tree
+                    .tree()
                     .pseudo_state(node)
                     .contains(PseudoState::DISABLED)
-                && probe
-                    .runtime
-                    .tree
-                    .can_interact_for_seat(root, seat, node, Interaction::Activate)
+                && probe.runtime.tree().can_interact_for_seat(
+                    root,
+                    seat,
+                    node,
+                    Interaction::Activate,
+                )
         }) else {
             continue;
         };
         let authority = probe
             .runtime
-            .tree
+            .tree()
             .occupant_id(control_node)
             .map(|occupant| {
                 probe.base.resolve_writer_authority(
-                    probe.runtime.tree,
-                    probe.runtime.store,
+                    probe.runtime.tree(),
+                    probe.runtime.store(),
                     occupant,
                 )
             });
@@ -1013,12 +1018,12 @@ fn probe_overlays(
                 continue;
             }
         }
-        let items = overlay_items(probe.runtime.tree, probe.base, control_id);
+        let items = overlay_items(probe.runtime.tree(), probe.base, control_id);
         let items: Vec<_> = items
             .into_iter()
             .filter(|&item| {
                 !opened
-                    || probe.runtime.tree.can_interact_for_seat(
+                    || probe.runtime.tree().can_interact_for_seat(
                         root,
                         seat,
                         item,
@@ -1029,7 +1034,7 @@ fn probe_overlays(
         if !selection_kind || items.len() < 2 {
             if opened {
                 probe_overlay_outside_press(report, probe, trigger, content, viewport, warmup)?;
-                if is_overlay_open(probe.runtime.tree, content) {
+                if is_overlay_open(probe.runtime.tree(), content) {
                     probe.key(KeyCode::Escape)?;
                     let _ = probe.settle(warmup)?;
                 }
@@ -1039,7 +1044,7 @@ fn probe_overlays(
 
         if opened && items.len() >= 2 {
             for finding in oracle::inspect_long_overlay_scrollability(
-                probe.runtime.tree,
+                probe.runtime.tree(),
                 root,
                 probe.base,
                 viewport,
@@ -1050,12 +1055,12 @@ fn probe_overlays(
                 }
             }
             if let Some(scroller) =
-                oracle::find_overlay_vertical_scroller(probe.runtime.tree, content, &items)
-                && probe.runtime.tree.scroll_limit(scroller)[1] > 0.5
+                oracle::find_overlay_vertical_scroller(probe.runtime.tree(), content, &items)
+                && probe.runtime.tree().scroll_limit(scroller)[1] > 0.5
             {
                 scroll_overlay_to_tail(probe, scroller, viewport, warmup)?;
                 report.record_oracle(oracle::inspect_overlay_tail_reachability(
-                    probe.runtime.tree,
+                    probe.runtime.tree(),
                     viewport,
                     scroller,
                     (*items.last().expect("at least two items"), seat),
@@ -1065,12 +1070,12 @@ fn probe_overlays(
             }
         }
 
-        let before_navigation = focused_overlay_item(probe.runtime.tree, seat, &items);
+        let before_navigation = focused_overlay_item(probe.runtime.tree(), seat, &items);
         if opened {
             probe.key(KeyCode::Arrow(NavDirection::Down))?;
             let _ = probe.settle(warmup)?;
         }
-        let after_navigation = focused_overlay_item(probe.runtime.tree, seat, &items);
+        let after_navigation = focused_overlay_item(probe.runtime.tree(), seat, &items);
         let navigated =
             opened && after_navigation.is_some() && after_navigation != before_navigation;
 
@@ -1079,7 +1084,7 @@ fn probe_overlays(
             .environment(fret_core::layout::ViewportMetrics::new(
                 probe.input.viewport.size(),
             ));
-        let orig_reduced = probe.runtime.tree.reduced_motion();
+        let orig_reduced = probe.runtime.tree().reduced_motion();
         let orig_rtl = report.fixture.rtl();
         let mut preference_checks = Vec::with_capacity(3);
 
@@ -1087,7 +1092,7 @@ fn probe_overlays(
                             probe: &mut PreviewProbe<'_>|
          -> Result<PreferenceSnapshot, BlueprintError> {
             let settled = probe.settle(warmup)?;
-            let tree = &*probe.runtime.tree;
+            let tree = probe.runtime.tree();
             let overlay_still_open = is_overlay_open(tree, content);
             let focus_inside_overlay = is_focus_in_overlay(tree, seat, control_node, content, kind);
             let visible_in_viewport = tree
@@ -1105,41 +1110,31 @@ fn probe_overlays(
 
         let mut hc_env = orig_env;
         hc_env.high_contrast = !orig_env.high_contrast;
-        probe
-            .runtime
-            .store
-            .set_surface_environment(probe.runtime.tree, root, hc_env);
+        let (tree, store) = probe.runtime.tree_store_mut();
+        store.set_surface_environment(tree, root, hc_env);
         preference_checks.push(capture_pref(PreferenceKind::HighContrast, probe)?);
 
         let mut rm_env = orig_env;
         rm_env.reduced_motion = Some(!orig_reduced);
-        probe.runtime.tree.set_reduced_motion(!orig_reduced);
-        probe
-            .runtime
-            .store
-            .set_surface_environment(probe.runtime.tree, root, rm_env);
+        probe.runtime.tree_mut().set_reduced_motion(!orig_reduced);
+        let (tree, store) = probe.runtime.tree_store_mut();
+        store.set_surface_environment(tree, root, rm_env);
         preference_checks.push(capture_pref(PreferenceKind::ReducedMotion, probe)?);
 
-        probe.runtime.tree.set_reduced_motion(orig_reduced);
-        probe
-            .runtime
-            .store
-            .set_surface_environment(probe.runtime.tree, root, orig_env);
-        report.fixture.set_live_rtl(
-            probe.runtime.tree,
-            probe.runtime.store,
-            !orig_rtl,
-            locale_revision,
-        );
+        probe.runtime.tree_mut().set_reduced_motion(orig_reduced);
+        let (tree, store) = probe.runtime.tree_store_mut();
+        store.set_surface_environment(tree, root, orig_env);
+        let (tree, store) = probe.runtime.tree_store_mut();
+        report
+            .fixture
+            .set_live_rtl(tree, store, !orig_rtl, locale_revision);
         locale_revision += 1;
         preference_checks.push(capture_pref(PreferenceKind::Rtl, probe)?);
 
-        report.fixture.set_live_rtl(
-            probe.runtime.tree,
-            probe.runtime.store,
-            orig_rtl,
-            locale_revision,
-        );
+        let (tree, store) = probe.runtime.tree_store_mut();
+        report
+            .fixture
+            .set_live_rtl(tree, store, orig_rtl, locale_revision);
         locale_revision += 1;
         let _ = probe.settle(warmup)?;
 
@@ -1150,13 +1145,13 @@ fn probe_overlays(
             &items,
             warmup,
         )?;
-        let select_exit_closed = !is_overlay_open(probe.runtime.tree, content);
+        let select_exit_closed = !is_overlay_open(probe.runtime.tree(), content);
         let focus_restored = |probe: &PreviewProbe<'_>| {
             let input = probe
                 .base
                 .state(control_id)
                 .and_then(|state| state.part(PartId("input")));
-            oracle::overlay_focus_restored(probe.runtime.tree, seat, trigger, input, content)
+            oracle::overlay_focus_restored(probe.runtime.tree(), seat, trigger, input, content)
         };
         let select_focus_restored = focus_restored(probe);
 
@@ -1164,12 +1159,12 @@ fn probe_overlays(
         for _ in 0..3 {
             probe.key(KeyCode::Escape)?;
             let _ = probe.publish()?;
-            if !is_overlay_open(probe.runtime.tree, content) {
+            if !is_overlay_open(probe.runtime.tree(), content) {
                 break;
             }
         }
         let final_settled = probe.settle(warmup)?;
-        let dismiss_exit_closed = reopened && !is_overlay_open(probe.runtime.tree, content);
+        let dismiss_exit_closed = reopened && !is_overlay_open(probe.runtime.tree(), content);
         let dismiss_focus_restored = reopened && focus_restored(probe);
 
         let replay =
@@ -1182,13 +1177,13 @@ fn probe_overlays(
                 .with_dismissal(dismiss_exit_closed, dismiss_focus_restored);
         report.record_oracle(oracle::inspect_interactive_preference_replay(
             &replay,
-            Some(probe.runtime.tree),
+            Some(probe.runtime.tree()),
             Some(control_node),
         ));
         let (reopened, _) = try_open_overlay(probe, kind, trigger, content, warmup)?;
         if reopened {
             probe_overlay_outside_press(report, probe, trigger, content, viewport, warmup)?;
-            if is_overlay_open(probe.runtime.tree, content) {
+            if is_overlay_open(probe.runtime.tree(), content) {
                 probe.key(KeyCode::Escape)?;
                 let _ = probe.settle(warmup)?;
             }
@@ -1214,7 +1209,7 @@ fn probe_mixed_scrub(
     }
 
     let mut groups: BTreeMap<(NodeId, SeatId, String), Vec<Member>> = BTreeMap::new();
-    for node in probe.runtime.tree.node_ids() {
+    for node in probe.runtime.tree().node_ids() {
         let Some(id) = probe.base.control(node) else {
             continue;
         };
@@ -1223,14 +1218,14 @@ fn probe_mixed_scrub(
         };
         if state.node() != node
             || state.spec().kind != ControlKind::DragNumber
-            || probe.runtime.tree.interaction_root(node) != root
+            || probe.runtime.tree().interaction_root(node) != root
         {
             continue;
         }
         let Some(group_name) = state.scrub_group() else {
             continue;
         };
-        let Some(parent) = probe.runtime.tree.parent(node) else {
+        let Some(parent) = probe.runtime.tree().parent(node) else {
             continue;
         };
         let Some(initial) = state.accepted_value().as_f64().filter(|v| v.is_finite()) else {
@@ -1241,13 +1236,13 @@ fn probe_mixed_scrub(
             fret_base::ValuePort::AuthoredControlled { .. }
         ) || probe
             .runtime
-            .tree
+            .tree()
             .occupant_id(node)
             .is_some_and(|occupant| {
                 matches!(
                     probe.base.resolve_writer_authority(
-                        probe.runtime.tree,
-                        probe.runtime.store,
+                        probe.runtime.tree(),
+                        probe.runtime.store(),
                         occupant
                     ),
                     WriterAuthority::LocalSlot | WriterAuthority::MountedLocalPath(_)
@@ -1265,19 +1260,19 @@ fn probe_mixed_scrub(
         let seat = probe.seat_for_node(handle);
         if probe
             .runtime
-            .tree
+            .tree()
             .pseudo_state(handle)
             .contains(PseudoState::DISABLED)
             || !probe
                 .runtime
-                .tree
+                .tree()
                 .can_interact_for_seat(root, seat, handle, Interaction::Edit)
         {
             continue;
         }
         let Some(bounds) = probe
             .runtime
-            .tree
+            .tree()
             .visual_bounds(handle)
             .and_then(|rect| rect.intersection(viewport))
             .filter(|rect| rect.width >= 8.0 && rect.height >= 4.0)
@@ -1386,7 +1381,7 @@ fn probe_mixed_scrub(
             MixedChannelScrubObservation::new(initial_values, edited_values, None, None, 1e-3);
         report.record_oracle(oracle::inspect_mixed_channel_scrub(
             &observation,
-            Some(probe.runtime.tree),
+            Some(probe.runtime.tree()),
             Some(members[0].node),
         ));
     }

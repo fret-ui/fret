@@ -667,13 +667,13 @@ fn mounted_120_hz_game_telemetry_paints_without_allocating_or_relayout() {
     let mut list = DrawList::new();
     let input = SurfaceFrameInput::new(ui.root(), ViewportMetrics::new(SIZE.into()), 1.0, timestep);
     let mut present = |ui: &mut FretTester| {
-        SurfaceFrame {
-            tree: &mut ui.tree,
-            store: &mut ui.store,
-            text: &mut text,
-            paint_cache: &mut cache,
-            draw_list: &mut list,
-        }
+        SurfaceFrame::new(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut text,
+            &mut cache,
+            &mut list,
+        )
         .finish(input, |input, tree, text| {
             input.layout(tree, text);
             None
@@ -698,7 +698,7 @@ fn mounted_120_hz_game_telemetry_paints_without_allocating_or_relayout() {
     assert!(threats.project_threats(&mut ui.tree, &ring, forward(1.0)));
     pool.tick(timestep);
     assert!(damage.project_damage(&mut ui.tree, &pool));
-    assert!(present(&mut ui).repainted);
+    assert!(present(&mut ui).repainted());
     let (_, allocations) = measure_allocations(|| {
         let ui = &mut ui;
         for frame in 1..=120 {
@@ -718,7 +718,7 @@ fn mounted_120_hz_game_telemetry_paints_without_allocating_or_relayout() {
             assert!(threats.project_threats(&mut ui.tree, &ring, forward(yaw)));
             assert!(damage.project_damage(&mut ui.tree, &pool));
             let presented = present(ui);
-            assert!(presented.repainted, "frame {frame} must repaint");
+            assert!(presented.repainted(), "frame {frame} must repaint");
             assert_eq!(observer.0.load(Ordering::Relaxed), 0, "frame {frame}");
         }
     });

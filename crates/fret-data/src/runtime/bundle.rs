@@ -40,14 +40,32 @@ const BOUNDS: LoadError = LoadError::ModPolicyOrBoundsViolation;
 /// An exact type in a DAG's compiler-emitted source tape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DagSource {
-    /// Opcode that reads this source.
-    pub opcode: u8,
-    /// First immediate source operand.
-    pub a: u16,
-    /// Second immediate source operand. `OP_LOAD_I18N` uses zero here.
-    pub b: u16,
-    /// Exact expected type at the source. The mount resolves scoped sources.
-    pub ty: u16,
+    pub(crate) opcode: u8,
+    pub(crate) a: u16,
+    pub(crate) b: u16,
+    pub(crate) ty: u16,
+}
+
+impl DagSource {
+    /// Describes one typed instruction in the compiler's source tape.
+    pub const fn new(opcode: u8, a: u16, b: u16, ty: u16) -> Self {
+        Self { opcode, a, b, ty }
+    }
+
+    crate::macros::accessors! {
+        /// Opcode that reads this source.
+        pub [const] fn opcode(&self) -> u8 = self.opcode;
+        /// First immediate source operand.
+        pub [const] fn a(&self) -> u16 = self.a;
+        /// Second immediate source operand. `OP_LOAD_I18N` uses zero here.
+        pub [const] fn b(&self) -> u16 = self.b;
+        /// Exact expected type at the source. The mount resolves scoped sources.
+        pub [const] fn ty(&self) -> u16 = self.ty;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_ty(ty: u16);
+    }
 }
 
 /// Why an argument supplied to a dynamic App entry was rejected.

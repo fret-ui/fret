@@ -1087,13 +1087,13 @@ impl DockUi {
         };
         let input = pane.frame_input(mount.root(), target, 0.0, epoch);
         UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut self.tree,
-                store: &mut self.store,
-                text: &mut self.text,
-                paint_cache: &mut PaintCache::default(),
-                draw_list: &mut Default::default(),
-            },
+            SurfaceFrame::new(
+                &mut self.tree,
+                &mut self.store,
+                &mut self.text,
+                &mut PaintCache::default(),
+                &mut Default::default(),
+            ),
             &mut self.base,
         )
         .with_clock(FrameClockSample {

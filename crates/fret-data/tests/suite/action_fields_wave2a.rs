@@ -169,7 +169,7 @@ fn untyped_actions_preserve_the_named_wrapper() {
     let UiValue::Object(expected) = expected else {
         unreachable!();
     };
-    assert_eq!(envelope.payload, ActionWirePayload::Fields(expected));
+    assert_eq!(envelope.payload(), &ActionWirePayload::Fields(expected));
     assert_eq!(envelope.to_json().unwrap(), canonical);
     assert_eq!(ActionWireEnvelope::from_json(canonical).unwrap(), envelope);
     for invalid in [
@@ -218,7 +218,7 @@ fn named_actions_encode_plain_runtime_objects_and_reject_other_wire_shapes() {
         let UiValue::Object(runtime) = runtime else {
             unreachable!();
         };
-        assert_eq!(envelope.payload, ActionWirePayload::Fields(runtime));
+        assert_eq!(envelope.payload(), &ActionWirePayload::Fields(runtime));
         let wire = format!(
             r#"{{"action":"host.update","payload":{{"fields":{{"col":{{"$u64":"18446744073709551615"}},"value":42,"width":"{wire_length}"}}}}}}"#
         );
@@ -228,7 +228,7 @@ fn named_actions_encode_plain_runtime_objects_and_reject_other_wire_shapes() {
         let UiValue::Object(runtime) = fields(decoded_width) else {
             unreachable!();
         };
-        assert_eq!(decoded.payload, ActionWirePayload::Fields(runtime));
+        assert_eq!(decoded.payload(), &ActionWirePayload::Fields(runtime));
         assert_eq!(decoded.to_json_with_schema(&module).unwrap(), wire);
     }
     let one = interner.intern("update_one");
@@ -308,14 +308,14 @@ fn size_is_a_schema_directed_positional_payload() {
     ] {
         let json = format!(r#"{{"action":"resize","payload":{{"value":{value}}}}}"#);
         let envelope = ActionWireEnvelope::from_json_with_schema(&json, &module).unwrap();
-        assert_eq!(envelope.payload, ActionWirePayload::Payload(expected));
+        assert_eq!(envelope.payload(), &ActionWirePayload::Payload(expected));
         let canonical = format!(r#"{{"action":"resize","payload":{{"value":{wire}}}}}"#);
         assert_eq!(envelope.to_json_with_schema(&module).unwrap(), canonical);
     }
-    let invalid = ActionWireEnvelope {
-        action: "resize".into(),
-        payload: ActionWirePayload::Payload(UiValue::Length(Length::Px(f32::INFINITY))),
-    };
+    let invalid = ActionWireEnvelope::new(
+        "resize".into(),
+        ActionWirePayload::Payload(UiValue::Length(Length::Px(f32::INFINITY))),
+    );
     assert!(invalid.to_json_with_schema(&module).is_err());
     for value in ["16777217", "16777217.0"] {
         let json = format!(r#"{{"action":"resize","payload":{{"value":{value}}}}}"#);
@@ -333,10 +333,7 @@ fn named_wire_payloads_check_the_json_domain_and_field_limit() {
     let UiValue::Object(fields) = object([("palette", UiValue::List([value].into()))]) else {
         unreachable!();
     };
-    let envelope = ActionWireEnvelope {
-        action: "tint".into(),
-        payload: ActionWirePayload::Fields(fields),
-    };
+    let envelope = ActionWireEnvelope::new("tint".into(), ActionWirePayload::Fields(fields));
     assert!(envelope.to_json().is_err());
 
     for count in [1024, 1025] {
@@ -348,7 +345,7 @@ fn named_wire_payloads_check_the_json_domain_and_field_limit() {
         let envelope = ActionWireEnvelope::from_json(&wire);
         if count == 1024 {
             let envelope = envelope.unwrap();
-            let ActionWirePayload::Fields(fields) = &envelope.payload else {
+            let ActionWirePayload::Fields(fields) = envelope.payload() else {
                 panic!("expected named payload");
             };
             assert_eq!(fields.len(), count);
@@ -374,8 +371,8 @@ fn named_enum_cases_use_their_own_shape_inside_typed_collections() {
     let wire = r#"{"action":"drag","payload":{"value":["Idle",{"Message":"hello"},{"Drop":{"fields":{"dst":[{"$u64":"2"},null],"src":{"$u64":"1"},"width":"180px"}}}]}}"#;
     let decoded = ActionWireEnvelope::from_json_with_schema(wire, &module).unwrap();
     assert_eq!(
-        decoded.payload,
-        ActionWirePayload::Payload(UiValue::List(
+        decoded.payload(),
+        &ActionWirePayload::Payload(UiValue::List(
             [
                 "Idle".into(),
                 object([("Message", "hello".into())]),

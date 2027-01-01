@@ -64,7 +64,7 @@ let mut hud = ui.mount_bundle(&bundle, "Hud", Default::default())?;
 // Repeat with the current host metrics and elapsed seconds.
 let input = SurfaceFrameInput::new(hud.root(), ViewportMetrics::new(size), scale, dt);
 let frame = ui.step_bundle(&mut hud, input)?;
-// The renderer reads ui.draw_list() and ui.text(). Use frame.wake to schedule updates.
+// The renderer reads ui.draw_list() and ui.text(). Use frame.wake() to schedule updates.
 ```
 
 Engines that already own the tree, store, caches, and controllers can borrow those

@@ -856,13 +856,13 @@ export component Row() wraps headless::TreeView::Item {
         let mut paint_cache = fret_core::paint::PaintCache::default();
         let mut draw_list = fret_render::DrawList::default();
         let root = ui.mount.root();
-        let frame = fret_data::frame::SurfaceFrame {
-            tree: &mut ui.tree,
-            store: &mut ui.store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        };
+        let frame = fret_data::frame::SurfaceFrame::new(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        );
         fret_base::UiSurfaceRuntime::new(frame, &mut ui.base)
             .step(
                 fret_data::frame::SurfaceFrameInput::new(
@@ -878,7 +878,7 @@ export component Row() wraps headless::TreeView::Item {
 
     // Single UiSurfaceRuntime::step settles initial viewport (rows 0..6 contain Tall 72px rows).
     let first = step_frame(&mut ui);
-    assert_eq!(first.wake, fret_core::WakeDemand::Parked);
+    assert_eq!(first.wake(), fret_core::WakeDemand::Parked);
     let row_node = |ui: &Ui, key: &str| {
         ui.base
             .tree_view(ui.control())
@@ -911,7 +911,7 @@ export component Row() wraps headless::TreeView::Item {
     let target_offset = 26.0 * 24.0 + 3.0 * 48.0;
     assert!(ui.tree.set_scroll_offset(scroller, [0.0, target_offset]));
     let settled = step_frame(&mut ui);
-    assert_eq!(settled.wake, fret_core::WakeDemand::Parked);
+    assert_eq!(settled.wake(), fret_core::WakeDemand::Parked);
     let row26_before = row_node(&ui, "r26");
     let row26_visual_before = ui.tree.visual_bounds(row26_before).unwrap().y;
     let scroll_before = ui.tree.scroll_offset_f64(scroller)[1];
@@ -922,7 +922,7 @@ export component Row() wraps headless::TreeView::Item {
             .set_scroll_offset(scroller, [0.0, (scroll_before - 48.0) as f32])
     );
     let after = step_frame(&mut ui);
-    assert_eq!(after.wake, fret_core::WakeDemand::Parked);
+    assert_eq!(after.wake(), fret_core::WakeDemand::Parked);
     let view = ui.base.tree_view(ui.control()).unwrap();
     // P1-3: variable-row-height TreeView must NOT accumulate unconsumed resize observer events.
     assert!(
@@ -1015,13 +1015,13 @@ export component Row() wraps headless::TreeView::Item {
         let mut paint_cache = fret_core::paint::PaintCache::default();
         let mut draw_list = fret_render::DrawList::default();
         let root = ui.mount.root();
-        let frame = fret_data::frame::SurfaceFrame {
-            tree: &mut ui.tree,
-            store: &mut ui.store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        };
+        let frame = fret_data::frame::SurfaceFrame::new(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        );
         fret_base::UiSurfaceRuntime::new(frame, &mut ui.base)
             .step(
                 fret_data::frame::SurfaceFrameInput::new(
@@ -1039,7 +1039,7 @@ export component Row() wraps headless::TreeView::Item {
     for expected in [36i64, 52, 68, 40, 84, 28] {
         assert!(ui.store.set(row0_h, expected.into()));
         let res = step_frame(&mut ui);
-        assert_eq!(res.wake, fret_core::WakeDemand::Parked);
+        assert_eq!(res.wake(), fret_core::WakeDemand::Parked);
         let view = ui.base.tree_view(ui.control()).unwrap();
         let r0 = view.row_node_by_key(&RowKey::from("r0")).unwrap();
         let r1 = view.row_node_by_key(&RowKey::from("r1")).unwrap();
@@ -1104,13 +1104,13 @@ export component Row() wraps headless::TreeView::Item {
         let mut paint_cache = fret_core::paint::PaintCache::default();
         let mut draw_list = fret_render::DrawList::default();
         let root = ui.mount.root();
-        let frame = fret_data::frame::SurfaceFrame {
-            tree: &mut ui.tree,
-            store: &mut ui.store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        };
+        let frame = fret_data::frame::SurfaceFrame::new(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        );
         fret_base::UiSurfaceRuntime::new(frame, &mut ui.base)
             .step(
                 fret_data::frame::SurfaceFrameInput::new(
@@ -1263,13 +1263,13 @@ export component Row() wraps headless::TreeView::Item {
         let mut paint_cache = fret_core::paint::PaintCache::default();
         let mut draw_list = fret_render::DrawList::default();
         let root = ui.mount.root();
-        let frame = fret_data::frame::SurfaceFrame {
-            tree: &mut ui.tree,
-            store: &mut ui.store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        };
+        let frame = fret_data::frame::SurfaceFrame::new(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        );
         fret_base::UiSurfaceRuntime::new(frame, &mut ui.base)
             .step(
                 fret_data::frame::SurfaceFrameInput::new(
@@ -1285,7 +1285,7 @@ export component Row() wraps headless::TreeView::Item {
 
     // P2-7: 20px header above tree canvas must NOT be scrolled offscreen on first measurement!
     let first = step(&mut ui);
-    assert_eq!(first.wake, fret_core::WakeDemand::Parked);
+    assert_eq!(first.wake(), fret_core::WakeDemand::Parked);
     assert_eq!(
         ui.tree.scroll_offset_f64(scroller)[1],
         0.0,
@@ -1301,7 +1301,7 @@ export component Row() wraps headless::TreeView::Item {
         .expect("acquire drag lease");
     assert!(ui.tree.write_leased_scroll(lease, 260.0));
     let during_drag = step(&mut ui);
-    assert_eq!(during_drag.wake, fret_core::WakeDemand::Parked);
+    assert_eq!(during_drag.wake(), fret_core::WakeDemand::Parked);
     assert_eq!(
         ui.tree.scroll_write_lease(scroller, 1),
         Some(lease),

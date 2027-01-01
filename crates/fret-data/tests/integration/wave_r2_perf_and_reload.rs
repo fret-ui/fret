@@ -974,8 +974,8 @@ export component Main() {
         assert!(impact.entering.is_empty());
         assert_eq!(impact.survivors.len(), 4_999);
         assert!(impact.survivors.iter().all(|entry| {
-            entry.current == Some(entry.previous)
-                && entry.decision == fret_data::patch::ReloadDecision::Preserve
+            entry.current() == Some(entry.previous())
+                && entry.decision() == fret_data::patch::ReloadDecision::Preserve
         }));
     }
 }
@@ -1413,7 +1413,7 @@ export component Main() {
     let layer = mount
         .mount_mod(&archive, &mut tree, &mut store)
         .unwrap()
-        .id
+        .id()
         .unwrap();
     tree.set_pseudo_state(card, PseudoState::HOVERED, true);
     mount.flush(&mut tree, &mut store).unwrap();
@@ -1483,7 +1483,7 @@ export component Main() {
     let layer = mount
         .mount_mod(&archive, &mut tree, &mut store)
         .unwrap()
-        .id
+        .id()
         .unwrap();
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(mount.mod_pool_base(layer).unwrap().static_ink_base, 2);

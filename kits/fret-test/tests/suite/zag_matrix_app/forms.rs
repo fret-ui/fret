@@ -893,12 +893,12 @@ export component Main() {
                 .unwrap()
                 .editor_provenance()
                 .unwrap();
-            assert_eq!(provenance.editor.node(), editor);
+            assert_eq!(provenance.editor().node(), editor);
             assert_eq!(
-                provenance.draft_revision,
+                provenance.draft_revision(),
                 ui.tree.text_edit(editor).unwrap().content_revision()
             );
-            assert_eq!(Some(provenance.path_revision), ui.store.revision(path));
+            assert_eq!(Some(provenance.path_revision()), ui.store.revision(path));
             assert!(
                 matches!(actions.as_slice(),[UiAction::Trigger {action,payload:None,..}] if ui.store.action_interner().resolve(*action)==Some("pin.complete"))
             );

@@ -419,7 +419,7 @@ fn on_demand_redraw_keeps_toast_timers_running_until_expiration() {
     );
     let _ = ui.tree.take_anim_frame_request();
     let result = step(&mut ui, &mut app, &mut text, before);
-    assert!(!result.motion_busy);
+    assert!(!result.motion_busy());
     assert!(!redraw_after_frame(&mut ui, RedrawPolicy::OnDemand, result));
     assert_eq!(ui.controls.toast_presentations(viewport).count(), 1);
     assert_eq!(
@@ -437,7 +437,7 @@ fn on_demand_redraw_keeps_toast_timers_running_until_expiration() {
     assert_eq!(control_timer_redraw([&ui], due), (true, None));
 
     let result = step(&mut ui, &mut app, &mut text, due);
-    assert!(!result.motion_busy);
+    assert!(!result.motion_busy());
     assert_eq!(ui.controls.toast_presentations(viewport).count(), 0);
     assert_eq!(ui.wake_demand(deadline).demand(), WakeDemand::Parked);
     assert_eq!(control_timer_redraw([&ui], due), (false, None));
@@ -659,7 +659,7 @@ fn embedded_default_frame_paints_the_retained_scrollbar_and_the_host_overlay() {
     assert!(
         ui.step_with_overlay(input, &mut text, [&mut mount], &mut app)
             .unwrap()
-            .repainted
+            .repainted()
     );
 
     let assert_paint = |ui: &HostedSurface, expected_payload| {
@@ -693,7 +693,7 @@ fn embedded_default_frame_paints_the_retained_scrollbar_and_the_host_overlay() {
     assert!(
         ui.step_with_app(SURFACE, input, &mut text, &mut app)
             .unwrap()
-            .repainted
+            .repainted()
     );
     assert_paint(&ui, 43);
 }
@@ -705,7 +705,7 @@ fn external_widget_requests_one_on_demand_repaint_from_input_and_from_a_frame() 
     let result = ui
         .step_with_app(SURFACE, input, &mut text, &mut app)
         .unwrap();
-    assert!(result.repainted);
+    assert!(result.repainted());
     assert_eq!(overlay_payload(&ui), &[0]);
     assert!(!redraw_after_frame(&mut ui, RedrawPolicy::OnDemand, result));
 
@@ -733,7 +733,7 @@ fn external_widget_requests_one_on_demand_repaint_from_input_and_from_a_frame() 
     let result = ui
         .step_with_app(SURFACE, input, &mut text, &mut app)
         .unwrap();
-    assert!(result.repainted);
+    assert!(result.repainted());
     assert_eq!(overlay_payload(&ui), &[1]);
     assert!(!redraw_after_frame(&mut ui, RedrawPolicy::OnDemand, result));
 
@@ -742,13 +742,13 @@ fn external_widget_requests_one_on_demand_repaint_from_input_and_from_a_frame() 
     let result = ui
         .step_with_app(SURFACE, input, &mut text, &mut app)
         .unwrap();
-    assert!(!result.repainted);
+    assert!(!result.repainted());
     assert_eq!(overlay_payload(&ui), &[1]);
     assert!(redraw_after_frame(&mut ui, RedrawPolicy::OnDemand, result));
     let result = ui
         .step_with_app(SURFACE, input, &mut text, &mut app)
         .unwrap();
-    assert!(result.repainted);
+    assert!(result.repainted());
     assert_eq!(overlay_payload(&ui), &[2]);
     assert!(!redraw_after_frame(&mut ui, RedrawPolicy::OnDemand, result));
     assert!(!redraw_after_input(&ui.tree, false));
@@ -787,7 +787,7 @@ export component Main() {
             .step_with_app(SURFACE, input, &mut text, &mut app)
             .unwrap();
         assert!(!ui.tree.has_active_animations());
-        assert!(result.repainted);
+        assert!(result.repainted());
         assert_eq!(ui.tree.text_content(label).unwrap().as_str(), text_value);
         let result = ui
             .step_with_app(SURFACE, input, &mut text, &mut app)

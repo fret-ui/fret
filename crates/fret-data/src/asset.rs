@@ -62,38 +62,25 @@ data_records! {
     }
     /// A source module and the import projection through which it was loaded.
     [Clone, PartialEq, Eq] pub struct AssetDependency {
-        /// Normalized URI of the source asset.
-        pub uri: AssetUri,
-        /// Revision resolved when this dependency was loaded.
-        pub rev: u64,
-        /// Blueprint-local file identifier.
-        pub file_id: u32,
-        /// Qualified namespace of this source projection.
-        pub namespace: SmolStr,
-        /// Exact import edges and activation scope for this file projection.
-        pub projection: ImportProjection,
+        pub(crate) uri: AssetUri,
+        pub(crate) rev: u64,
+        pub(crate) file_id: u32,
+        pub(crate) namespace: SmolStr,
+        pub(crate) projection: ImportProjection,
     }
     /// Import edges and theme ownership of one projection of a physical source file.
     [Clone, PartialEq, Eq] pub struct ImportProjection {
-        /// The projected theme declaration that owns this activation, if any.
-        pub activation: Option<SourceSpan>,
-        /// Resolved edges in authored order. In a pending load only ready targets have edges.
-        pub imports: Vec<ImportEdge>,
+        pub(crate) activation: Option<SourceSpan>,
+        pub(crate) imports: Vec<ImportEdge>,
     }
     /// An authored import resolved to a projection in the same blueprint.
     [Clone, PartialEq, Eq] pub struct ImportEdge {
-        /// Span of the importing declaration.
-        pub directive: SourceSpan,
-        /// Local namespace alias supplied by the import.
-        pub alias: Option<SmolStr>,
-        /// Whether this is a public re-export outside a named theme activation.
-        pub exported: bool,
-        /// The visibility of the import declaration in its own scope.
-        pub visibility: Visibility,
-        /// Selected names and aliases. An empty list imports only the shared sheets.
-        pub selection: Option<Arc<[ImportItem]>>,
-        /// File ID of the exact target projection in this load.
-        pub target: u32,
+        pub(crate) directive: SourceSpan,
+        pub(crate) alias: Option<SmolStr>,
+        pub(crate) exported: bool,
+        pub(crate) visibility: Visibility,
+        pub(crate) selection: Option<Arc<[ImportItem]>>,
+        pub(crate) target: u32,
     }
     #[cfg(feature = "source")]
     /// Status of a source load across the full import closure.
@@ -107,6 +94,102 @@ data_records! {
             /// Successfully read source projections and their revisions from this attempt.
             dependencies: Vec<AssetDependency>,
         },
+    }
+}
+
+impl AssetDependency {
+    /// Records the revision and projection used to load a source asset.
+    pub const fn new(
+        uri: AssetUri,
+        rev: u64,
+        file_id: u32,
+        namespace: SmolStr,
+        projection: ImportProjection,
+    ) -> Self {
+        Self {
+            uri,
+            rev,
+            file_id,
+            namespace,
+            projection,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Normalized URI of the source asset.
+        pub [const] fn uri(&self) -> &AssetUri = &self.uri;
+        /// Revision resolved when this dependency was loaded.
+        pub [const] fn rev(&self) -> u64 = self.rev;
+        /// Blueprint-local file identifier.
+        pub [const] fn file_id(&self) -> u32 = self.file_id;
+        /// Qualified namespace of this source projection.
+        pub [const] fn namespace(&self) -> &SmolStr = &self.namespace;
+        /// Exact import edges and activation scope for this file projection.
+        pub [const] fn projection(&self) -> &ImportProjection = &self.projection;
+        /// Takes ownership of the projection.
+        pub fn into_projection(self) -> ImportProjection = self.projection;
+    }
+
+    crate::macros::refinements! {
+        fn with_projection(projection: ImportProjection);
+        [const] fn with_rev(rev: u64);
+    }
+}
+
+impl ImportEdge {
+    /// Links an import directive to a file projection without an alias or selection.
+    pub const fn new(directive: SourceSpan, visibility: Visibility, target: u32) -> Self {
+        Self {
+            directive,
+            alias: None,
+            exported: false,
+            visibility,
+            selection: None,
+            target,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Span of the importing declaration.
+        pub [const] fn directive(&self) -> SourceSpan = self.directive;
+        /// Local namespace alias supplied by the import.
+        pub [const] fn alias(&self) -> Option<&SmolStr> = self.alias.as_ref();
+        /// Whether this is a public re-export outside a named theme activation.
+        pub [const] fn exported(&self) -> bool = self.exported;
+        /// The visibility of the import declaration in its own scope.
+        pub [const] fn visibility(&self) -> Visibility = self.visibility;
+        /// Selected names and aliases. An empty list imports only the shared sheets.
+        pub fn selection(&self) -> Option<&[ImportItem]> = self.selection.as_deref();
+        /// File ID of the exact target projection in this load.
+        pub [const] fn target(&self) -> u32 = self.target;
+    }
+
+    crate::macros::refinements! {
+        fn with_alias(alias: Option<SmolStr>);
+        [const] fn with_exported(exported: bool);
+        fn with_selection(selection: Option<Arc<[ImportItem]>>);
+    }
+}
+
+impl ImportProjection {
+    /// Groups resolved imports under their optional theme activation.
+    pub const fn new(activation: Option<SourceSpan>, imports: Vec<ImportEdge>) -> Self {
+        Self {
+            activation,
+            imports,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// The projected theme declaration that owns this activation, if any.
+        pub [const] fn activation(&self) -> Option<SourceSpan> = self.activation;
+        /// Resolved edges in authored order. In a pending load only ready targets have edges.
+        pub [const] fn imports(&self) -> &[ImportEdge] = self.imports.as_slice();
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_activation(activation: Option<SourceSpan>);
+        fn with_imports(imports: Vec<ImportEdge>);
     }
 }
 

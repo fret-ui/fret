@@ -1108,7 +1108,7 @@ fn code_inspector_idle_frame_is_parked_and_allocation_free() -> Result<()> {
                         gallery.app.as_mut(),
                     )
                     .unwrap();
-                assert!(!frame.repainted);
+                assert!(!frame.repainted());
             });
             assert_eq!(
                 alloc.count_total, 0,

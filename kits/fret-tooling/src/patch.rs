@@ -947,10 +947,10 @@ pub fn validate_patch_compile(
         .iter()
         .map(|dependency| {
             let bytes = sources
-                .source_snapshot(dependency.file_id)
+                .source_snapshot(dependency.file_id())
                 .ok_or("missing verified source")?
                 .bytes();
-            Ok((dependency.uri.as_str(), sha256(bytes)))
+            Ok((dependency.uri().as_str(), sha256(bytes)))
         })
         .collect::<Result<Vec<_>, String>>()?;
     Ok(sha256(

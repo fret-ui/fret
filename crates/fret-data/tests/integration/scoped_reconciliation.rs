@@ -578,11 +578,7 @@ export component Main() {
     let primary = mounted.named_node("target").unwrap();
     assert_eq!(
         mounted.decorator_attachments(),
-        &[DecoratorAttachment {
-            decorator,
-            primary,
-            route: Some("context".into()),
-        }]
+        &[DecoratorAttachment::new(decorator, primary).with_route(Some("context".into()))]
     );
     assert!(store.set(shown, false.into()));
     mounted.flush(&mut tree, &mut store).unwrap();

@@ -166,13 +166,13 @@ export component Main() { frame &target(opacity: 0.75) {
     };
     let prop = entries
         .iter()
-        .find(|entry| entry.name.as_deref() == Some("prop"))
+        .find(|entry| entry.name().map(|name| name.as_str()) == Some("prop"))
         .unwrap();
-    assert_eq!(prop.value, PropExpr::Literal("opacity".into()));
+    assert_eq!(prop.value(), &PropExpr::Literal("opacity".into()));
     assert!(
         entries
             .iter()
-            .any(|entry| entry.name.as_deref() == Some("duration"))
+            .any(|entry| entry.name().map(|name| name.as_str()) == Some("duration"))
     );
     assert!(store.set(view.state_path(None, "enabled").unwrap(), false.into()));
     view.flush(&mut tree, &mut store).unwrap();

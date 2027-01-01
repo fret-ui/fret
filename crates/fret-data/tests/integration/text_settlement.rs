@@ -314,10 +314,10 @@ fn rejected_host_text_cannot_hide_an_authoritative_ingress_write() {
     assert!(store.acknowledge_text_edit(
         &mut tree,
         &action,
-        Err(fret_data::WriteRejection {
-            code: "invalid".into(),
-            message: "Invalid draft".into(),
-        })
+        Err(fret_data::WriteRejection::new(
+            "invalid".into(),
+            "Invalid draft".into()
+        ))
     ));
     assert_eq!(
         tree.last_text_settlement(id).unwrap().2,
@@ -566,10 +566,10 @@ fn rejected_newer_write_does_not_hide_an_earlier_host_acceptance() {
     assert!(store.acknowledge_published_text_edit(
         &mut tree,
         &actions[1],
-        Err(fret_data::WriteRejection {
-            code: "invalid".into(),
-            message: "invalid".into()
-        })
+        Err(fret_data::WriteRejection::new(
+            "invalid".into(),
+            "invalid".into()
+        ))
     ));
     assert!(store.set(path, "a".into()));
     let rev = store.revision(path).unwrap();

@@ -58,11 +58,7 @@ const CONTENT: PartId = PartId("content");
 ///   layout are owned by the skin.
 pub const ASSET_PICKER_TAG: CustomTagSpec = CustomTagSpec::new(
     "asset_picker",
-    &[CustomPropSpec {
-        name: MODEL,
-        kind: ValueKind::Object,
-        required: true,
-    }],
+    &[CustomPropSpec::new(MODEL, ValueKind::Object, true)],
 )
 .with_parts(&[
     PartSpec::required(SEARCH).with_max_count(1),

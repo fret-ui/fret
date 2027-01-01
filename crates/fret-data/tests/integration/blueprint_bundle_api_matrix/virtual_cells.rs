@@ -50,27 +50,16 @@ fn virtual_row_and_cell_credentials_follow_the_published_window_and_revoke_on_re
         assert!(store.set(label, "Initial".into()));
         let mut adapters = VirtualAdapters::default();
         let snapshot = |store: &DataStore, generation| {
-            let revision = VirtualRevision {
-                generation,
-                revision: 1,
-            };
-            let axis = VirtualAxisWindow {
-                count: 1,
-                visible: 0..1,
-                sticky: vec![],
-                pinned: vec![],
-                sizes: VirtualAxisSize::Fixed(20.0),
-            };
+            let revision = VirtualRevision::new(generation, 1);
+            let axis = VirtualAxisWindow::new(1, 0..1, VirtualAxisSize::Fixed(20.0));
             VirtualWindowSnapshot::new(
                 revision,
                 Arc::new(Keys(revision)),
                 axis.clone(),
                 grid.then_some(axis),
-                [VirtualWindowItem {
-                    row: 0,
-                    column: grid.then_some(0),
-                    value: UiValue::I64(1),
-                    fields: vec![
+                [VirtualWindowItem::new(0, UiValue::I64(1))
+                    .with_column(grid.then_some(0))
+                    .with_fields(vec![
                         VirtualFieldSource::new(
                             store,
                             "label",
@@ -78,8 +67,7 @@ fn virtual_row_and_cell_credentials_follow_the_published_window_and_revoke_on_re
                             generation,
                         )
                         .unwrap(),
-                    ],
-                }],
+                    ])],
             )
             .unwrap()
         };
@@ -142,10 +130,7 @@ export component Main() {{
         );
         assert_eq!(
             mount.virtual_adapter_revision("rows"),
-            Some(VirtualRevision {
-                generation: 1,
-                revision: 1
-            })
+            Some(VirtualRevision::new(1, 1))
         );
         let lease = mount.virtual_row_lease(&tree, row).unwrap();
         assert_eq!(mount.virtual_row_lease_for_node(&tree, editor), Some(lease));

@@ -41,7 +41,7 @@ impl Bindings {
 }
 
 fn invalid_write() -> ::fret_data::WriteRejection {
-    ::fret_data::WriteRejection {code: "invalid_write".into(), message: "Invalid write proposal".into()}
+    ::fret_data::WriteRejection::new("invalid_write".into(), "Invalid write proposal".into())
 }
 
 // A domain lens may have already acknowledged a failed normalization hook.

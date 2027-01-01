@@ -793,7 +793,7 @@ ToggleButton(key: "toggle_button", label: "Snap orbit", icon: $Icons.pin, checke
             .and_then(|id| bundle.asset(u32::try_from(id).unwrap()))
             .expect("registered icon binding");
         let path = format!("assets/icons/{name}.svg");
-        assert_eq!(bundle.string(asset.path_id), Some(path.as_str()));
+        assert_eq!(bundle.string(asset.path_id()), Some(path.as_str()));
         let Some(NodeKind::Icon(icon)) = tester.tree.kind(node) else {
             panic!("expected {name} to render its registered vector icon");
         };

@@ -97,23 +97,12 @@ fn grid_window(
     [rows, cols]: [usize; 2],
     heights: VirtualAxisSize,
 ) -> VirtualWindowSnapshot {
-    let revision = VirtualRevision {
-        generation: 1,
-        revision,
-    };
-    let axis = |count, visible, sizes| VirtualAxisWindow {
-        count,
-        visible,
-        sizes,
-        sticky: vec![],
-        pinned: vec![],
-    };
+    let revision = VirtualRevision::new(1, revision);
+    let axis = |count, visible, sizes| VirtualAxisWindow::new(count, visible, sizes);
     let cells = (top.saturating_sub(1)..(top + rows + 1).min(ROWS)).flat_map(|row| {
-        (left.saturating_sub(1)..(left + cols + 1).min(COLS)).map(move |column| VirtualWindowItem {
-            row,
-            column: Some(column),
-            value: format!("{:05}", row * COLS + column).into(),
-            fields: vec![],
+        (left.saturating_sub(1)..(left + cols + 1).min(COLS)).map(move |column| {
+            VirtualWindowItem::new(row, format!("{:05}", row * COLS + column).into())
+                .with_column(Some(column))
         })
     });
     VirtualWindowSnapshot::new(

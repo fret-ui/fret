@@ -164,13 +164,13 @@ fn final_hover_retargets_pointer_focus_on_an_additional_menu_controller() {
     let input = SurfaceFrameInput::new(root, ViewportMetrics::new([760.0, 510.0]), 1.0, 0.0);
     let mut primary = BaseRuntime::default();
     UiSurfaceRuntime::new(
-        SurfaceFrame {
-            tree: &mut ui.tree,
-            store: &mut ui.store,
-            text: &mut ui.text,
-            paint_cache: &mut Default::default(),
-            draw_list: &mut Default::default(),
-        },
+        SurfaceFrame::new(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut ui.text,
+            &mut Default::default(),
+            &mut Default::default(),
+        ),
         &mut primary,
     )
     .layout_for_input_with_feedback(

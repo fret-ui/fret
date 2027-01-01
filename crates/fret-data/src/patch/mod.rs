@@ -171,12 +171,33 @@ impl EventRoute {
 /// Pins a submission to the issuing editor, draft, and destination path revision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EditorSubmitProvenance {
-    /// Live identity of the editor that produced the submit.
-    pub editor: OccupantId,
-    /// Revision of the draft captured when issuing the receipt.
-    pub draft_revision: u64,
-    /// Source path revision captured when issuing the receipt.
-    pub path_revision: u64,
+    pub(crate) editor: OccupantId,
+    pub(crate) draft_revision: u64,
+    pub(crate) path_revision: u64,
+}
+
+impl EditorSubmitProvenance {
+    /// Identifies the editor occupant and both revisions at submission.
+    pub const fn new(editor: OccupantId, draft_revision: u64, path_revision: u64) -> Self {
+        Self {
+            editor,
+            draft_revision,
+            path_revision,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Live identity of the editor that produced the submit.
+        pub [const] fn editor(&self) -> OccupantId = self.editor;
+        /// Revision of the draft captured when issuing the receipt.
+        pub [const] fn draft_revision(&self) -> u64 = self.draft_revision;
+        /// Source path revision captured when issuing the receipt.
+        pub [const] fn path_revision(&self) -> u64 = self.path_revision;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_path_revision(path_revision: u64);
+    }
 }
 
 /// Independently sized container axes proved during admission.
@@ -231,12 +252,34 @@ impl BundleHostBindings {
 /// Resolves an authored row-template reference at a controller site to a ROM entry.
 #[derive(Debug, Clone)]
 pub struct BundleRowTemplate {
-    /// Template owner ID and preorder node record index in the verified image.
-    pub site: (u16, u32),
-    /// Row-template name as supplied to the controller.
-    pub reference: SmolStr,
-    /// Canonical entry name in the bundle's TemplateRom.
-    pub entry: SmolStr,
+    pub(crate) site: (u16, u32),
+    pub(crate) reference: SmolStr,
+    pub(crate) entry: SmolStr,
+}
+
+impl BundleRowTemplate {
+    /// Maps a row template at a controller site to its compiled entry.
+    pub const fn new(site: (u16, u32), reference: SmolStr, entry: SmolStr) -> Self {
+        Self {
+            site,
+            reference,
+            entry,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Template owner ID and preorder node record index in the verified image.
+        pub [const] fn site(&self) -> (u16, u32) = self.site;
+        /// Row-template name as supplied to the controller.
+        pub [const] fn reference(&self) -> &SmolStr = &self.reference;
+        /// Canonical entry name in the bundle's TemplateRom.
+        pub [const] fn entry(&self) -> &SmolStr = &self.entry;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_site(site: (u16, u32));
+        fn with_entry(entry: SmolStr);
+    }
 }
 
 /// Host configuration for adapting a verified App to retained mounts and row pools.
@@ -317,52 +360,33 @@ data_records! {
     }
     /// Reconciliation receipt for a node in the previous mount.
     [Clone, PartialEq, Eq, Serialize] pub struct ReloadSurvivor {
-        /// Node before reconciliation.
-        pub previous: NodeId,
-        /// Matching node after reconciliation, when one survives.
-        pub current: Option<NodeId>,
+        pub(crate) previous: NodeId,
+        pub(crate) current: Option<NodeId>,
         #[serde(serialize_with = "crate::blueprint::SourceSpanWire::serialize")]
-        /// Source location of the previous node.
-        pub site: Span,
+        pub(crate) site: Span,
         #[serde(serialize_with = "serialize_optional_reload_span")]
-        /// Source location of the matching replacement.
-        pub current_site: Option<Span>,
-        /// Authored and structural evidence used to match the nodes.
-        pub evidence: ReloadEvidence,
-        /// Reconciliation decision for the node's retained identity.
-        pub decision: ReloadDecision,
-        /// Individual lifecycle decisions for the node's resources.
-        pub resources: ReloadResources,
+        pub(crate) current_site: Option<Span>,
+        pub(crate) evidence: ReloadEvidence,
+        pub(crate) decision: ReloadDecision,
+        pub(crate) resources: ReloadResources,
     }
     /// Authored identity and position considered during reconciliation.
     [Clone, PartialEq, Eq, Serialize] pub struct ReloadEvidence {
-        /// Authored reconciliation key, when available.
-        pub key: Option<SmolStr>,
-        /// Authored handle, when available.
-        pub handle: Option<SmolStr>,
-        /// Owning template instance, when known.
-        pub instance: Option<InstanceId>,
-        /// Original sibling position used by unkeyed reconciliation.
-        pub ordinal: Option<usize>,
+        pub(crate) key: Option<SmolStr>,
+        pub(crate) handle: Option<SmolStr>,
+        pub(crate) instance: Option<InstanceId>,
+        pub(crate) ordinal: Option<usize>,
     }
     /// Reconciliation decisions for resources previously owned by a node.
     [Clone, Copy, PartialEq, Eq, Serialize] pub struct ReloadResources {
-        /// Whether the node retains its state.
-        pub retained_state: ReloadDecision,
-        /// Whether an editor session continues.
-        pub editor: ReloadDecision,
-        /// Whether active IME composition continues.
-        pub ime: ReloadDecision,
-        /// Whether focus is retained.
-        pub focus: ReloadDecision,
-        /// Whether pointer capture continues.
-        pub capture: ReloadDecision,
-        /// Whether host-owned children remain attached.
-        pub host_children: ReloadDecision,
-        /// Whether a presence transition continues.
-        pub presence: ReloadDecision,
-        /// Whether the authored event route remains valid.
-        pub event_route: ReloadDecision,
+        pub(crate) retained_state: ReloadDecision,
+        pub(crate) editor: ReloadDecision,
+        pub(crate) ime: ReloadDecision,
+        pub(crate) focus: ReloadDecision,
+        pub(crate) capture: ReloadDecision,
+        pub(crate) host_children: ReloadDecision,
+        pub(crate) presence: ReloadDecision,
+        pub(crate) event_route: ReloadDecision,
     }
     /// Retained-node impact of a successful blueprint reload.
     #[non_exhaustive]
@@ -371,6 +395,219 @@ data_records! {
         pub survivors: Vec<ReloadSurvivor>,
         /// Nodes entering the mount after reconciliation.
         pub entering: Vec<NodeId>,
+    }
+}
+
+impl ReloadEvidence {
+    /// Records the authored and positional evidence for a reload match.
+    pub const fn new(
+        key: Option<SmolStr>,
+        handle: Option<SmolStr>,
+        instance: Option<InstanceId>,
+        ordinal: Option<usize>,
+    ) -> Self {
+        Self {
+            key,
+            handle,
+            instance,
+            ordinal,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Authored reconciliation key, when available.
+        pub [const] fn key(&self) -> Option<&SmolStr> = self.key.as_ref();
+        /// Authored handle, when available.
+        pub [const] fn handle(&self) -> Option<&SmolStr> = self.handle.as_ref();
+        /// Owning template instance, when known.
+        pub [const] fn instance(&self) -> Option<InstanceId> = self.instance;
+        /// Original sibling position used by unkeyed reconciliation.
+        pub [const] fn ordinal(&self) -> Option<usize> = self.ordinal;
+    }
+
+    crate::macros::refinements! {
+        fn with_key(key: Option<SmolStr>);
+        fn with_handle(handle: Option<SmolStr>);
+        [const] fn with_instance(instance: Option<InstanceId>);
+        [const] fn with_ordinal(ordinal: Option<usize>);
+    }
+
+    /// Returns the matching key, handle, instance and sibling ordinal.
+    pub fn into_parts(
+        self,
+    ) -> (
+        Option<SmolStr>,
+        Option<SmolStr>,
+        Option<InstanceId>,
+        Option<usize>,
+    ) {
+        let Self {
+            key,
+            handle,
+            instance,
+            ordinal,
+        } = self;
+        (key, handle, instance, ordinal)
+    }
+}
+
+impl ReloadResources {
+    /// Applies one decision to every resource before individual overrides.
+    pub const fn new(decision: ReloadDecision) -> Self {
+        Self {
+            retained_state: decision,
+            editor: decision,
+            ime: decision,
+            focus: decision,
+            capture: decision,
+            host_children: decision,
+            presence: decision,
+            event_route: decision,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Whether the node retains its state.
+        pub [const] fn retained_state(&self) -> ReloadDecision = self.retained_state;
+        /// Whether an editor session continues.
+        pub [const] fn editor(&self) -> ReloadDecision = self.editor;
+        /// Whether active IME composition continues.
+        pub [const] fn ime(&self) -> ReloadDecision = self.ime;
+        /// Whether focus is retained.
+        pub [const] fn focus(&self) -> ReloadDecision = self.focus;
+        /// Whether pointer capture continues.
+        pub [const] fn capture(&self) -> ReloadDecision = self.capture;
+        /// Whether host-owned children remain attached.
+        pub [const] fn host_children(&self) -> ReloadDecision = self.host_children;
+        /// Whether a presence transition continues.
+        pub [const] fn presence(&self) -> ReloadDecision = self.presence;
+        /// Whether the authored event route remains valid.
+        pub [const] fn event_route(&self) -> ReloadDecision = self.event_route;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_retained_state(retained_state: ReloadDecision);
+        [const] fn with_editor(editor: ReloadDecision);
+        [const] fn with_ime(ime: ReloadDecision);
+        [const] fn with_focus(focus: ReloadDecision);
+        [const] fn with_capture(capture: ReloadDecision);
+        [const] fn with_host_children(host_children: ReloadDecision);
+        [const] fn with_presence(presence: ReloadDecision);
+        [const] fn with_event_route(event_route: ReloadDecision);
+    }
+
+    /// Returns decisions for retained state, editor, IME, focus, capture,
+    /// host children, presence and the event route.
+    pub fn into_parts(
+        self,
+    ) -> (
+        ReloadDecision,
+        ReloadDecision,
+        ReloadDecision,
+        ReloadDecision,
+        ReloadDecision,
+        ReloadDecision,
+        ReloadDecision,
+        ReloadDecision,
+    ) {
+        let Self {
+            retained_state,
+            editor,
+            ime,
+            focus,
+            capture,
+            host_children,
+            presence,
+            event_route,
+        } = self;
+        (
+            retained_state,
+            editor,
+            ime,
+            focus,
+            capture,
+            host_children,
+            presence,
+            event_route,
+        )
+    }
+}
+
+impl ReloadSurvivor {
+    /// Records the identity, source sites and resource decisions for a previous node.
+    pub const fn new(
+        previous: NodeId,
+        current: Option<NodeId>,
+        site: Span,
+        current_site: Option<Span>,
+        evidence: ReloadEvidence,
+        decision: ReloadDecision,
+        resources: ReloadResources,
+    ) -> Self {
+        Self {
+            previous,
+            current,
+            site,
+            current_site,
+            evidence,
+            decision,
+            resources,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Node before reconciliation.
+        pub [const] fn previous(&self) -> NodeId = self.previous;
+        /// Matching node after reconciliation, when one survives.
+        pub [const] fn current(&self) -> Option<NodeId> = self.current;
+        /// Source location of the previous node.
+        pub [const] fn site(&self) -> Span = self.site;
+        /// Source location of the matching replacement.
+        pub [const] fn current_site(&self) -> Option<Span> = self.current_site;
+        /// Authored and structural evidence used to match the nodes.
+        pub [const] fn evidence(&self) -> &ReloadEvidence = &self.evidence;
+        /// Reconciliation decision for the node's retained identity.
+        pub [const] fn decision(&self) -> ReloadDecision = self.decision;
+        /// Individual lifecycle decisions for the node's resources.
+        pub [const] fn resources(&self) -> ReloadResources = self.resources;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_resources(resources: ReloadResources);
+        fn with_evidence(evidence: ReloadEvidence);
+        [const] fn with_decision(decision: ReloadDecision);
+    }
+
+    /// Returns both identities, both source sites, evidence, the node decision and resource decisions.
+    pub fn into_parts(
+        self,
+    ) -> (
+        NodeId,
+        Option<NodeId>,
+        Span,
+        Option<Span>,
+        ReloadEvidence,
+        ReloadDecision,
+        ReloadResources,
+    ) {
+        let Self {
+            previous,
+            current,
+            site,
+            current_site,
+            evidence,
+            decision,
+            resources,
+        } = self;
+        (
+            previous,
+            current,
+            site,
+            current_site,
+            evidence,
+            decision,
+            resources,
+        )
     }
 }
 
@@ -406,12 +643,9 @@ data_records! {
     }
     /// Required properties are validated on the element. Reactive consumers still check the runtime kind.
     [Clone, Copy, PartialEq, Eq] pub struct CustomPropSpec {
-        /// Author-facing property name.
-        pub name: &'static str,
-        /// Runtime value kind accepted by the property.
-        pub kind: ValueKind,
-        /// Whether a declaration must supply the property.
-        pub required: bool,
+        pub(crate) name: &'static str,
+        pub(crate) kind: ValueKind,
+        pub(crate) required: bool,
     }
     /// Coalesced changes since the last delta drain, in node ID order.
     #[non_exhaustive]
@@ -433,10 +667,8 @@ data_records! {
     }
     /// A Rust child attached directly to a blueprint container without a host slot.
     [Clone, Copy, PartialEq, Eq] pub struct MountOwnership {
-        /// Node that owns the attachment point.
-        pub parent: NodeId,
-        /// Host-owned child attached outside the declared blueprint structure.
-        pub child: NodeId
+        parent: NodeId,
+        child: NodeId
     }
     /// Configures instance-local state without mutating the compiled module.
     #[non_exhaustive]
@@ -456,6 +688,54 @@ data_records! {
         pub input_roles: Vec<(SmolStr, fret_core::SeatId)>,
         /// Host-injected initial snapshots for active `@virtual` adapters.
         pub virtual_adapters: Option<VirtualAdapters>,
+    }
+}
+
+impl CustomPropSpec {
+    /// Declares a host property and its required value kind.
+    pub const fn new(name: &'static str, kind: ValueKind, required: bool) -> Self {
+        Self {
+            name,
+            kind,
+            required,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Author-facing property name.
+        pub [const] fn name(&self) -> &'static str = self.name;
+        /// Runtime value kind accepted by the property.
+        pub [const] fn kind(&self) -> ValueKind = self.kind;
+        /// Whether a declaration must supply the property.
+        pub [const] fn required(&self) -> bool = self.required;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_required(required: bool);
+    }
+}
+
+impl MountOwnership {
+    /// Identifies a host child and the blueprint parent that owns its attachment point.
+    pub const fn new(parent: NodeId, child: NodeId) -> Self {
+        Self { parent, child }
+    }
+
+    crate::macros::accessors! {
+        /// Node that owns the attachment point.
+        pub [const] fn parent(&self) -> NodeId = self.parent;
+        /// Host-owned child attached outside the declared blueprint structure.
+        pub [const] fn child(&self) -> NodeId = self.child;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_child(child: NodeId);
+    }
+
+    /// Returns the attachment parent and its host-owned child.
+    pub fn into_parts(self) -> (NodeId, NodeId) {
+        let Self { parent, child } = self;
+        (parent, child)
     }
 }
 

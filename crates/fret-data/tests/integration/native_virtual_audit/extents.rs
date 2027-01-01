@@ -676,10 +676,7 @@ fn reload_rejects_virtual_geometry_from_the_retained_viewport_before_publication
 
     impl VirtualKeyOracle for VisibleKeys {
         fn revision(&self) -> VirtualRevision {
-            VirtualRevision {
-                generation: 1,
-                revision: 1,
-            }
+            VirtualRevision::new(1, 1)
         }
 
         fn key_at(
@@ -730,20 +727,9 @@ export component Main() {
             VirtualWindowSnapshot::new(
                 oracle.revision(),
                 oracle,
-                VirtualAxisWindow {
-                    count: 16,
-                    visible: 0..2,
-                    sticky: vec![],
-                    pinned: vec![],
-                    sizes: VirtualAxisSize::Fixed(20.0),
-                },
+                VirtualAxisWindow::new(16, 0..2, VirtualAxisSize::Fixed(20.0)),
                 None,
-                (0..2).map(|row| VirtualWindowItem {
-                    row,
-                    column: None,
-                    value: (row as i64).into(),
-                    fields: vec![],
-                }),
+                (0..2).map(|row| VirtualWindowItem::new(row, (row as i64).into())),
             )
             .unwrap(),
         )

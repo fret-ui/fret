@@ -299,12 +299,12 @@ impl Action {
 
     /// Decodes a known host action with its declared payload contract.
     pub fn from_envelope(envelope: &::fret_data::ActionWireEnvelope) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
-        let payload = match &envelope.payload {
+        let payload = match envelope.payload() {
             ::fret_data::ActionWirePayload::NoPayload => ::core::option::Option::None,
             ::fret_data::ActionWirePayload::Payload(value) => ::core::option::Option::Some(value),
             ::fret_data::ActionWirePayload::Fields(_) => return ::core::result::Result::Err(::fret_data::ActionWireError::InvalidValue),
         };
-        Self::decode(&envelope.action, payload)
+        Self::decode(envelope.action(), payload)
     }
 
     pub(crate) fn decode(name: &::core::primitive::str, _payload: ::core::option::Option<&::fret_data::UiValue>) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
@@ -431,7 +431,7 @@ impl Bindings {
 }
 
 fn invalid_write() -> ::fret_data::WriteRejection {
-    ::fret_data::WriteRejection {code: "invalid_write".into(), message: "Invalid write proposal".into()}
+    ::fret_data::WriteRejection::new("invalid_write".into(), "Invalid write proposal".into())
 }
 
 // A domain lens may have already acknowledged a failed normalization hook.

@@ -731,7 +731,7 @@ fn cross_component_stress() {
     let before = ui.tree.bounds(select).unwrap();
     assert!(before.x > ui.tree.bounds(search).unwrap().x);
     assert!(ui.store.set(rtl, true.into()));
-    assert!(frame(&mut ui, 180., 2., 1).repainted);
+    assert!(frame(&mut ui, 180., 2., 1).repainted());
     let after = ui.tree.bounds(select).unwrap();
     assert_eq!(ui.tree.bounds(ui.root).unwrap().width, 180.);
     assert_eq!(ui.tree.resolved_layout_direction(select), Direction::Rtl);
@@ -777,7 +777,7 @@ fn cross_component_stress() {
     frame(&mut ui, 180., 2., 0);
     assert!(ui.tree.is_exiting_snapshot(trigger));
     assert_ne!(ui.tree.hit_test(ui.root, hit), Some(trigger));
-    assert!(frame(&mut ui, 180., 2., 50).motion_busy);
+    assert!(frame(&mut ui, 180., 2., 50).motion_busy());
     assert!((ui.tree.style(trigger).unwrap().opacity - 0.5).abs() < 0.001);
     let mid_trigger_quads: Vec<_> = ui
         .draw_list()
@@ -822,8 +822,8 @@ fn cross_component_stress() {
         post_trigger_quads, 0,
         "exit button must be absent from DrawList after teardown"
     );
-    assert!(!idle.motion_busy);
-    assert_eq!(idle.wake, WakeDemand::Parked);
+    assert!(!idle.motion_busy());
+    assert_eq!(idle.wake(), WakeDemand::Parked);
     assert_eq!(
         ui.wake_demand(now_ms * 1_000_000).demand(),
         WakeDemand::Parked

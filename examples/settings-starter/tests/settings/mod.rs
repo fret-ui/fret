@@ -45,13 +45,13 @@ fn mount_settings(blueprint: fret_data::UiBlueprint) -> (Settings, HostedSurface
 fn publish(ui: &mut HostedSurface, text: &mut TextLayoutCache) -> PublishedBatch {
     let (tree, store, controls, mount) = ui.mount_parts_mut().unwrap();
     UiSurfaceRuntime::new(
-        SurfaceFrame {
+        SurfaceFrame::new(
             tree,
             store,
             text,
-            paint_cache: &mut Default::default(),
-            draw_list: &mut Default::default(),
-        },
+            &mut Default::default(),
+            &mut Default::default(),
+        ),
         controls,
     )
     .publish([mount], |_, _, _, _| {})

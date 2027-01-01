@@ -72,12 +72,31 @@ pub enum LocalizedPart {
 #[derive(Debug, Clone, PartialEq)]
 /// Size and alternate text of an injected input prompt.
 pub struct InputPrompt {
-    /// Logical width reserved for the prompt.
-    pub width: f32,
-    /// Logical height reserved for the prompt.
-    pub height: f32,
-    /// Accessible text describing the prompt.
-    pub alt: SmolStr,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    pub(crate) alt: SmolStr,
+}
+
+impl InputPrompt {
+    /// Sizes an inline prompt and supplies its accessible alternative.
+    pub const fn new(width: f32, height: f32, alt: SmolStr) -> Self {
+        Self { width, height, alt }
+    }
+
+    crate::macros::accessors! {
+        /// Logical width reserved for the prompt.
+        pub [const] fn width(&self) -> f32 = self.width;
+        /// Logical height reserved for the prompt.
+        pub [const] fn height(&self) -> f32 = self.height;
+        /// Accessible text describing the prompt.
+        pub [const] fn alt(&self) -> &SmolStr = &self.alt;
+        /// Takes ownership of the alt.
+        pub fn into_alt(self) -> SmolStr = self.alt;
+    }
+
+    crate::macros::refinements! {
+        fn with_alt(alt: SmolStr);
+    }
 }
 
 /// Resolves a BCP 47 language tag to its document direction. An explicit script wins.

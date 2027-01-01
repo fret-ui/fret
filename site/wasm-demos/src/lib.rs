@@ -170,8 +170,8 @@ impl WebPlayer {
         Ok(TickSample {
             tick_cpu_us: elapsed,
             steady_alloc_bytes: bytes as u32,
-            repainted: frame.repainted,
-            wake_parked: matches!(frame.wake, fret_core::WakeDemand::Parked),
+            repainted: frame.repainted(),
+            wake_parked: matches!(frame.wake(), fret_core::WakeDemand::Parked),
             draw_commands: self.session.list.commands().len() as u32,
             glyph_count: self.session.list.glyphs().len() as u32,
             live_nodes: self.session.live_node_count(),

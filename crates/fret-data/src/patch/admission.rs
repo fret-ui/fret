@@ -9,6 +9,7 @@ use fret_render::{ClipShape, DrawCmd, DrawList};
 /// Conservative simultaneous demand. Carry reservations forward for paint that can
 /// overlap the next candidate, including exiting samples and host attachments.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
 pub struct GpuAdmissionBudget {
     /// Worst-case count of isolated render layers.
     pub isolated_layers: u64,
@@ -25,6 +26,13 @@ pub struct GpuAdmissionBudget {
 }
 
 impl GpuAdmissionBudget {
+    /// Applies caller overrides to this configuration.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
     /// Combines simultaneous demands. Independent depth maxima may be added to
     /// bound a retained branch drawn inside a new or host-owned compositing scope.
     pub fn combine(self, other: Self, span: SourceSpan) -> Checked<Self> {

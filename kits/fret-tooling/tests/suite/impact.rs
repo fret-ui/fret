@@ -336,12 +336,15 @@ fn preview_preserves_a_named_descendant_when_anonymous_siblings_shift() {
     let survivor = report
         .survivors()
         .iter()
-        .find(|entry| entry.previous == editor)
+        .find(|entry| entry.previous() == editor)
         .unwrap();
-    assert_eq!(survivor.decision, ReloadDecision::Preserve);
-    assert_eq!(survivor.resources.editor, ReloadDecision::Preserve);
-    assert_eq!(survivor.current, Some(editor));
-    assert_eq!(survivor.evidence.handle.as_deref(), Some("editor"));
+    assert_eq!(survivor.decision(), ReloadDecision::Preserve);
+    assert_eq!(survivor.resources().editor(), ReloadDecision::Preserve);
+    assert_eq!(survivor.current(), Some(editor));
+    assert_eq!(
+        survivor.evidence().handle().map(|s| s.as_str()),
+        Some("editor")
+    );
     assert!(!report.entering().is_empty());
 }
 
@@ -436,9 +439,9 @@ export component Main() {
         |module| {
             let manifest = module.manifest_all().map_err(|error| error.to_string())?;
             Ok(manifest
-                .templates
-                .into_iter()
-                .map(|entry| (entry.name.to_string(), "component".into()))
+                .templates()
+                .iter()
+                .map(|entry| (entry.name().to_string(), "component".into()))
                 .collect())
         },
     )
@@ -446,17 +449,17 @@ export component Main() {
     let survivor = report
         .survivors()
         .iter()
-        .find(|entry| entry.previous == editor)
+        .find(|entry| entry.previous() == editor)
         .unwrap();
-    assert_eq!(survivor.decision, ReloadDecision::Preserve);
-    assert!(survivor.current_site.is_some());
+    assert_eq!(survivor.decision(), ReloadDecision::Preserve);
+    assert!(survivor.current_site().is_some());
     let removed = report
         .survivors()
         .iter()
-        .find(|entry| entry.previous == obsolete)
+        .find(|entry| entry.previous() == obsolete)
         .unwrap();
-    assert_eq!(removed.decision, ReloadDecision::Remove);
-    assert_eq!(removed.current, None);
+    assert_eq!(removed.decision(), ReloadDecision::Remove);
+    assert_eq!(removed.current(), None);
     let json = serde_json::to_value(&report).unwrap();
     let removed_wire = json["survivors"]
         .as_array()

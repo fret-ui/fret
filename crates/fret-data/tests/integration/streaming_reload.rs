@@ -68,9 +68,14 @@ export component Main() {
     let card = mount.named_node("card").unwrap();
     assert_eq!(tree.children(body), &[prose, card]);
     assert!(impact.entering.contains(&card));
-    assert!(impact.survivors.iter().any(|entry| entry.previous == prose
-        && entry.current == Some(prose)
-        && entry.decision == ReloadDecision::Preserve));
+    assert!(
+        impact
+            .survivors
+            .iter()
+            .any(|entry| entry.previous() == prose
+                && entry.current() == Some(prose)
+                && entry.decision() == ReloadDecision::Preserve)
+    );
 }
 
 #[test]
@@ -277,27 +282,13 @@ fn streaming_reload_keeps_a_pending_virtual_row_reveal() {
     }
 
     let snapshot = |revision, visible: Range<usize>, height| {
-        let revision = VirtualRevision {
-            generation: 1,
-            revision,
-        };
+        let revision = VirtualRevision::new(1, revision);
         VirtualWindowSnapshot::new(
             revision,
             Arc::new(RowKeys(revision)),
-            VirtualAxisWindow {
-                count: COUNT,
-                visible: visible.clone(),
-                sticky: Vec::new(),
-                pinned: Vec::new(),
-                sizes: VirtualAxisSize::Fixed(height),
-            },
+            VirtualAxisWindow::new(COUNT, visible.clone(), VirtualAxisSize::Fixed(height)),
             None,
-            visible.map(|row| VirtualWindowItem {
-                row,
-                column: None,
-                value: (row as i64).into(),
-                fields: Vec::new(),
-            }),
+            visible.map(|row| VirtualWindowItem::new(row, (row as i64).into())),
         )
         .unwrap()
     };

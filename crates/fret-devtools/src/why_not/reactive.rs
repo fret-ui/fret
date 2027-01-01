@@ -127,9 +127,9 @@ impl ReactiveBinding {
     fn new(path: PathId, subscriber: BindingSubscriber<'_>) -> Self {
         Self {
             path,
-            tree: subscriber.tree,
-            node: subscriber.node,
-            property: subscriber.property.into(),
+            tree: subscriber.tree(),
+            node: subscriber.node(),
+            property: subscriber.property().into(),
         }
     }
 
@@ -253,7 +253,7 @@ impl GraphWalk {
                 continue;
             };
             if !upstream {
-                for subscriber in info.subscribers {
+                for &subscriber in info.subscribers() {
                     if self.subscribers.len() == BINDING_LIMIT {
                         self.truncated = true;
                         break;
@@ -263,11 +263,11 @@ impl GraphWalk {
                 }
             }
             let neighbors = if upstream {
-                info.dependencies
+                info.dependencies()
             } else {
-                info.dependents
+                info.dependents()
             };
-            for neighbor in neighbors {
+            for &neighbor in neighbors {
                 if edges.len() == EDGE_LIMIT
                     || self.paths.len() == PATH_LIMIT && !self.paths.contains(&neighbor)
                 {
@@ -369,10 +369,10 @@ impl NodeDependencyTrace {
             let Some(info) = store.inspect_path(path) else {
                 continue;
             };
-            for subscriber in info
-                .subscribers
-                .into_iter()
-                .filter(|subscriber| subscriber.tree == tree.id() && subscriber.node == node)
+            for &subscriber in info
+                .subscribers()
+                .iter()
+                .filter(|subscriber| subscriber.tree() == tree.id() && subscriber.node() == node)
             {
                 if bindings.len() == BINDING_LIMIT
                     || roots.len() == PATH_LIMIT && !roots.contains(&path)
@@ -385,7 +385,7 @@ impl NodeDependencyTrace {
             }
             // inspect_paths lists named slots only. Anonymous projected paths are reached
             // through their source's outgoing edges, including nested projections.
-            for dependent in info.dependents {
+            for &dependent in info.dependents() {
                 if store.resolve_path(dependent).is_none()
                     && !schedule(&mut seen, &mut pending, dependent)
                 {

@@ -238,7 +238,7 @@ fn session_profiles_admission_layout_and_extraction_in_order() {
         })
         .unwrap()
     };
-    assert!(run(&mut host).repainted);
+    assert!(run(&mut host).repainted());
     assert_eq!(
         log.lock().unwrap().events(),
         [
@@ -251,7 +251,7 @@ fn session_profiles_admission_layout_and_extraction_in_order() {
         ]
     );
     log.lock().unwrap().clear();
-    assert!(!run(&mut host).repainted);
+    assert!(!run(&mut host).repainted());
     assert_eq!(
         log.lock().unwrap().events(),
         [Enter(Flush), Exit(Flush), Enter(Layout), Exit(Layout)]

@@ -41,13 +41,13 @@ fn warmed_bundle_frames_allocate_nothing() {
     );
     input.force_extract = true;
     for _ in 0..8 {
-        assert!(ui.step_bundle(&mut mount, input).unwrap().repainted);
+        assert!(ui.step_bundle(&mut mount, input).unwrap().repainted());
     }
     assert!(!ui.draw_list().commands().is_empty());
 
     let allocations = allocation_counter::measure(|| {
         for _ in 0..32 {
-            assert!(ui.step_bundle(&mut mount, input).unwrap().repainted);
+            assert!(ui.step_bundle(&mut mount, input).unwrap().repainted());
         }
     });
     assert_eq!(allocations.bytes_total, 0, "{allocations:?}");
@@ -64,7 +64,7 @@ fn blueprint_mount_attaches_controls_and_routes_input() {
     assert!(ui.controls().control(sound).is_some());
 
     let input = SurfaceFrameInput::new(mount.root(), ViewportMetrics::new([160.0, 80.0]), 1.0, 0.0);
-    assert!(ui.step_bundle(&mut mount, input).unwrap().repainted);
+    assert!(ui.step_bundle(&mut mount, input).unwrap().repainted());
     let down = PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, [8.0, 8.0]);
     let up = PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, [8.0, 8.0]);
     ui.dispatch(mount.root(), down, Default::default());
@@ -102,7 +102,7 @@ export component Child() { frame &card(w: 40dp, h: 20dp, bg: #17314d, opacity: a
     assert!(
         ui.step_bundles([&mut parent, &mut child], input)
             .unwrap()
-            .repainted
+            .repainted()
     );
     assert_eq!(ui.tree().style(card).unwrap().opacity, 0.5);
     assert!(!ui.draw_list().commands().is_empty());

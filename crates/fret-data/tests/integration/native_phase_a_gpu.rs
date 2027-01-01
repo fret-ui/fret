@@ -97,7 +97,7 @@ fn mod_blur_and_layer_admission_accept_exact_limits() {
         mount
             .mount_mod(&archive, &mut tree, &mut store)
             .unwrap()
-            .id
+            .id()
             .is_some()
     );
     mount.flush(&mut tree, &mut store).unwrap();
@@ -122,7 +122,7 @@ fn a_failed_mod_reservation_preserves_prior_layers_and_can_be_retried() {
     let id = mount
         .mount_mod(&prior, &mut tree, &mut store)
         .unwrap()
-        .id
+        .id()
         .unwrap();
     mount.flush(&mut tree, &mut store).unwrap();
     let watermark = mount.pool_watermark();
@@ -143,7 +143,7 @@ fn a_failed_mod_reservation_preserves_prior_layers_and_can_be_retried() {
         mount
             .mount_mod(&incoming, &mut tree, &mut store)
             .unwrap()
-            .id
+            .id()
             .is_some()
     );
     mount.flush(&mut tree, &mut store).unwrap();

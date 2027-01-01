@@ -227,17 +227,20 @@ fn copies_survivor_telemetry_without_retaining_subject_state() {
     let retained = report
         .survivors
         .iter()
-        .find(|entry| entry.previous == node)
+        .find(|entry| entry.previous() == node)
         .unwrap();
-    assert_eq!(retained.current, Some(node));
-    assert_eq!(retained.evidence.handle.as_deref(), Some("item"));
-    assert!(retained.current_site.is_some());
-    assert_eq!(retained.decision, ReloadDecision::Preserve);
+    assert_eq!(retained.current(), Some(node));
+    assert_eq!(
+        retained.evidence().handle().map(|s| s.as_str()),
+        Some("item")
+    );
+    assert!(retained.current_site().is_some());
+    assert_eq!(retained.decision(), ReloadDecision::Preserve);
     assert!(
         report
             .survivors
             .iter()
-            .any(|entry| entry.previous == old && entry.decision == ReloadDecision::Remove)
+            .any(|entry| entry.previous() == old && entry.decision() == ReloadDecision::Remove)
     );
     assert_eq!(report.entering, [mount.named_node("new").unwrap()]);
     let mut snapshot = InspectorSnapshot::new(3, Rect::new(0.0, 0.0, 100.0, 100.0));

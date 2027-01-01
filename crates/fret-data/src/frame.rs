@@ -33,24 +33,69 @@ pub struct PublishedBatch {
 #[doc(hidden)]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FrameMountInputs<'a> {
-    /// The presenting surface's layout dimensions, when supplied.
-    pub metrics: Option<SurfaceFrameInput>,
-    /// The publication epoch, including for batches without a layout pass.
-    pub frame_epoch: Option<u64>,
-    /// Sampled platform preferences and a fallback viewport.
-    pub environment: Option<FrameEnvironment<'a>>,
+    metrics: Option<SurfaceFrameInput>,
+    frame_epoch: Option<u64>,
+    environment: Option<FrameEnvironment<'a>>,
+}
+
+impl<'a> FrameMountInputs<'a> {
+    /// Starts a frame with no staged inputs.
+    pub const fn new() -> Self {
+        Self {
+            metrics: None,
+            frame_epoch: None,
+            environment: None,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// The presenting surface's layout dimensions, when supplied.
+        pub [const] fn metrics(&self) -> Option<SurfaceFrameInput> = self.metrics;
+        /// The publication epoch, including for batches without a layout pass.
+        pub [const] fn frame_epoch(&self) -> Option<u64> = self.frame_epoch;
+        /// Sampled platform preferences and a fallback viewport.
+        pub [const] fn environment(&self) -> Option<FrameEnvironment<'a>> = self.environment;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_metrics(metrics: Option<SurfaceFrameInput>);
+        [const] fn with_frame_epoch(frame_epoch: Option<u64>);
+        [const] fn with_environment(environment: Option<FrameEnvironment<'a>>);
+    }
 }
 
 /// Platform environment sampled by the host for a presenting root.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
 pub struct FrameEnvironment<'a> {
-    /// The presenting root when no frame metrics were supplied.
-    pub root: NodeId,
-    /// Platform preferences and last sampled geometry.
-    pub surface: SurfaceEnvironment,
-    /// Locale used when the application has no localizer.
-    pub system_locale: Option<&'a str>,
+    root: NodeId,
+    surface: SurfaceEnvironment,
+    system_locale: Option<&'a str>,
+}
+
+impl<'a> FrameEnvironment<'a> {
+    /// Samples the root and surface preferences without a locale override.
+    pub const fn new(root: NodeId, surface: SurfaceEnvironment) -> Self {
+        Self {
+            root,
+            surface,
+            system_locale: None,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// The presenting root when no frame metrics were supplied.
+        pub [const] fn root(&self) -> NodeId = self.root;
+        /// Platform preferences and last sampled geometry.
+        pub [const] fn surface(&self) -> SurfaceEnvironment = self.surface;
+        /// Locale used when the application has no localizer.
+        pub [const] fn system_locale(&self) -> Option<&'a str> = self.system_locale;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_system_locale(system_locale: Option<&'a str>);
+        [const] fn with_surface(surface: SurfaceEnvironment);
+    }
 }
 
 impl FrameMountInputs<'_> {
@@ -612,27 +657,132 @@ impl SurfaceFrameLayout<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Update and extraction status for a completed surface frame.
 pub struct SurfaceFrameResult {
-    /// Whether the frame rebuilt its draw list.
-    pub repainted: bool,
-    /// Whether the surface needs continuous frames.
-    pub motion_busy: bool,
-    /// Complete scheduling demand, including a future one-shot deadline.
-    pub wake: fret_core::WakeDemand,
+    repainted: bool,
+    motion_busy: bool,
+    wake: fret_core::WakeDemand,
+}
+
+impl SurfaceFrameResult {
+    /// Records extraction, motion and wake demand after a frame.
+    pub const fn new(repainted: bool, motion_busy: bool, wake: fret_core::WakeDemand) -> Self {
+        Self {
+            repainted,
+            motion_busy,
+            wake,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Whether the frame rebuilt its draw list.
+        pub [const] fn repainted(&self) -> bool = self.repainted;
+        /// Whether the surface needs continuous frames.
+        pub [const] fn motion_busy(&self) -> bool = self.motion_busy;
+        /// Complete scheduling demand, including a future one-shot deadline.
+        pub [const] fn wake(&self) -> fret_core::WakeDemand = self.wake;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_wake(wake: fret_core::WakeDemand);
+    }
 }
 
 /// Borrows the state shared by frames with or without a widget controller.
 #[derive(Debug)]
 pub struct SurfaceFrame<'a> {
-    /// Retained UI tree that owns the surface root.
-    pub tree: &'a mut UiTree,
-    /// Data store containing the mounted bindings.
-    pub store: &'a mut DataStore,
-    /// Text shaping and glyph layout cache.
-    pub text: &'a mut TextLayoutCache,
-    /// Retained paint extraction cache.
-    pub paint_cache: &'a mut PaintCache,
-    /// Destination for the extracted render commands.
-    pub draw_list: &'a mut DrawList,
+    tree: &'a mut UiTree,
+    store: &'a mut DataStore,
+    text: &'a mut TextLayoutCache,
+    paint_cache: &'a mut PaintCache,
+    draw_list: &'a mut DrawList,
+}
+
+impl<'a> SurfaceFrame<'a> {
+    /// Borrows the retained state and reusable render buffers for a frame.
+    pub const fn new(
+        tree: &'a mut UiTree,
+        store: &'a mut DataStore,
+        text: &'a mut TextLayoutCache,
+        paint_cache: &'a mut PaintCache,
+        draw_list: &'a mut DrawList,
+    ) -> Self {
+        Self {
+            tree,
+            store,
+            text,
+            paint_cache,
+            draw_list,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Retained UI tree that owns the surface root.
+        pub [const] fn tree(&self) -> &UiTree = self.tree;
+        /// Mutably borrows the frame's tree.
+        pub fn tree_mut(&mut self) -> &mut UiTree = self.tree;
+        /// Data store containing the mounted bindings.
+        pub [const] fn store(&self) -> &DataStore = self.store;
+        /// Mutably borrows the frame's store.
+        pub fn store_mut(&mut self) -> &mut DataStore = self.store;
+        /// Text shaping and glyph layout cache.
+        pub [const] fn text(&self) -> &TextLayoutCache = self.text;
+        /// Mutably borrows the frame's text.
+        pub fn text_mut(&mut self) -> &mut TextLayoutCache = self.text;
+        /// Retained paint extraction cache.
+        pub [const] fn paint_cache(&self) -> &PaintCache = self.paint_cache;
+        /// Mutably borrows the frame's paint cache.
+        pub fn paint_cache_mut(&mut self) -> &mut PaintCache = self.paint_cache;
+        /// Destination for the extracted render commands.
+        pub [const] fn draw_list(&self) -> &DrawList = self.draw_list;
+        /// Mutably borrows the frame's draw list.
+        pub fn draw_list_mut(&mut self) -> &mut DrawList = self.draw_list;
+    }
+
+    /// Redirects extraction to another cache and its matching draw list.
+    #[must_use]
+    pub const fn with_render_targets(
+        mut self,
+        paint_cache: &'a mut PaintCache,
+        draw_list: &'a mut DrawList,
+    ) -> Self {
+        self.paint_cache = paint_cache;
+        self.draw_list = draw_list;
+        self
+    }
+
+    /// Splits the tree and store for a mount or controller publication.
+    pub fn tree_store_mut(&mut self) -> (&mut UiTree, &mut DataStore) {
+        (self.tree, self.store)
+    }
+
+    /// Splits the tree and text cache for a layout pass.
+    pub fn tree_text_mut(&mut self) -> (&mut UiTree, &mut TextLayoutCache) {
+        (self.tree, self.text)
+    }
+
+    /// Checks layout against the current tree and text cache.
+    pub fn needs_layout(&mut self, input: SurfaceFrameInput) -> bool {
+        input.needs_layout(self.tree, self.text)
+    }
+
+    /// Returns the original borrows of the tree, store, text cache, paint cache and draw list.
+    pub fn into_parts(
+        self,
+    ) -> (
+        &'a mut UiTree,
+        &'a mut DataStore,
+        &'a mut TextLayoutCache,
+        &'a mut PaintCache,
+        &'a mut DrawList,
+    ) {
+        let Self {
+            tree,
+            store,
+            text,
+            paint_cache,
+            draw_list,
+        } = self;
+        (tree, store, text, paint_cache, draw_list)
+    }
 }
 
 impl SurfaceFrame<'_> {
@@ -958,7 +1108,6 @@ impl SurfaceFrame<'_> {
     }
 
     /// Borrows the same surface resources for a nested publication.
-    #[doc(hidden)]
     pub fn reborrow(&mut self) -> SurfaceFrame<'_> {
         SurfaceFrame {
             tree: self.tree,

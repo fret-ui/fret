@@ -125,13 +125,13 @@ impl Scene {
 
     fn layout(&mut self) {
         let batch = UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut self.tree,
-                store: &mut self.store,
-                text: &mut Default::default(),
-                paint_cache: &mut Default::default(),
-                draw_list: &mut Default::default(),
-            },
+            SurfaceFrame::new(
+                &mut self.tree,
+                &mut self.store,
+                &mut Default::default(),
+                &mut Default::default(),
+                &mut Default::default(),
+            ),
             &mut self.base,
         )
         .publish([&mut self.mount], |_, _, _, _| {})

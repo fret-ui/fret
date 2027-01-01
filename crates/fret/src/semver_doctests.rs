@@ -260,3 +260,46 @@ mod devtools {}
 /// fn read(manifest: fret::data::schema::EngineSchemaManifest) { let _ = manifest.tags; }
 /// ```
 mod data {}
+
+#[cfg(feature = "data")]
+/// Reflection tables, virtual windows and reload receipts can be built without literals.
+///
+/// ```
+/// use fret::data::{FieldKind, FieldMeta, UiSchema, VectorChannel, reflect::{ChannelMeta, SmolStr}};
+/// use fret::data::patch::{GpuAdmissionBudget, ReloadDecision, ReloadResources, VirtualRevision};
+/// const CHANNEL: ChannelMeta = ChannelMeta::new(VectorChannel::X, "X");
+/// const FIELD: FieldMeta = FieldMeta::new(SmolStr::new_static("x"), SmolStr::new_static(CHANNEL.label()), FieldKind::Bool).with_read_only(true);
+/// const EMPTY: UiSchema = UiSchema::new(SmolStr::new_static("Point"), Vec::new());
+/// let schema = EMPTY.with_fields(vec![FIELD]);
+/// assert!(schema.fields()[0].read_only());
+/// assert_eq!(VirtualRevision::new(1, 2).with_revision(3).revision(), 3);
+/// let resources = ReloadResources::new(ReloadDecision::Preserve).with_capture(ReloadDecision::Remove);
+/// assert_eq!(resources.capture(), ReloadDecision::Remove);
+/// assert_eq!(resources.focus(), ReloadDecision::Preserve);
+/// assert_eq!(GpuAdmissionBudget::default().isolated_layers, 0);
+/// ```
+///
+/// ```compile_fail,E0616
+/// fn change(meta: &mut fret::data::FieldMeta) { meta.read_only = false; }
+/// ```
+///
+/// ```compile_fail,E0616
+/// fn read(frame: fret::data::frame::SurfaceFrame<'_>) { let _ = frame.tree; }
+/// ```
+///
+/// ```compile_fail,E0616
+/// fn read(receipt: fret::data::patch::ReloadSurvivor) { let _ = receipt.resources; }
+/// ```
+///
+/// ```compile_fail,E0451
+/// let _ = fret::data::patch::VirtualRevision { generation: 1, revision: 2 };
+/// ```
+///
+/// ```compile_fail,E0639
+/// let _ = fret::data::patch::GpuAdmissionBudget { ..Default::default() };
+/// ```
+///
+/// ```compile_fail,E0639
+/// let _ = fret::data::expr::LocalizationProfile { ..Default::default() };
+/// ```
+mod data_records {}

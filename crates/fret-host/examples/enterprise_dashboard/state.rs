@@ -379,31 +379,16 @@ impl Tasks {
             return Ok(None);
         }
         self.revision += 1;
-        let revision = VirtualRevision {
-            generation: 1,
-            revision: self.revision,
-        };
-        let items = (start.saturating_sub(OVERSCAN)..(end + OVERSCAN).min(len)).map(|row| {
-            VirtualWindowItem {
-                row,
-                column: None,
-                value: self.rows[self.ids[row] as usize - 1].row(),
-                fields: vec![],
-            }
-        });
+        let revision = VirtualRevision::new(1, self.revision);
+        let items = (start.saturating_sub(OVERSCAN)..(end + OVERSCAN).min(len))
+            .map(|row| VirtualWindowItem::new(row, self.rows[self.ids[row] as usize - 1].row()));
         let snapshot = VirtualWindowSnapshot::new(
             revision,
             Arc::new(TaskKeys {
                 revision,
                 ids: self.ids.clone(),
             }),
-            VirtualAxisWindow {
-                count: len,
-                visible: visible.clone(),
-                sticky: vec![],
-                pinned: vec![],
-                sizes: VirtualAxisSize::Fixed(row_height),
-            },
+            VirtualAxisWindow::new(len, visible.clone(), VirtualAxisSize::Fixed(row_height)),
             None,
             items,
         )?;

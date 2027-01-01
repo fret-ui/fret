@@ -461,7 +461,11 @@ impl ElementRows {
             for (path, name) in paths.iter_mut().zip(ROW_FIELDS) {
                 *path = mount
                     .state_path(None, name)
-                    .filter(|&path| store.inspect_path(path).is_some_and(|field| field.writable))
+                    .filter(|&path| {
+                        store
+                            .inspect_path(path)
+                            .is_some_and(|field| field.writable())
+                    })
                     .ok_or(DevToolsError::InvalidPort(name))?;
             }
             tree.append_child(self.canvas, root)?;

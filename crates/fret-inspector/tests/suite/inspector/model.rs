@@ -575,7 +575,7 @@ fn studio_color_tracks_preview_cancel_and_commit_one_multi_target_undo() {
             .sections
             .iter()
             .flat_map(|section| section.fields())
-            .find(|field| field.meta().path == "tint")
+            .find(|field| field.meta().path() == "tint")
             .unwrap();
         assert_eq!(tint.value(), &Consensus::Mixed);
         let Some(EditMode::Absolute(UiValue::Color(draft))) = tint.draft().map(FieldDraft::mode)
@@ -611,7 +611,7 @@ fn studio_color_tracks_preview_cancel_and_commit_one_multi_target_undo() {
                 .sections
                 .iter()
                 .flat_map(|section| section.fields())
-                .find(|field| field.meta().path == "tint")
+                .find(|field| field.meta().path() == "tint")
                 .unwrap()
                 .draft()
                 .is_none()
@@ -638,7 +638,7 @@ fn studio_favorite_scrub_uses_the_same_route_and_undo_as_the_canonical_field() {
             .sections
             .iter()
             .flat_map(|section| section.fields())
-            .find(|field| field.meta().path == "position")
+            .find(|field| field.meta().path() == "position")
             .unwrap();
         assert!(canonical.favorite());
         assert_eq!(&view.favorites()[0], canonical);

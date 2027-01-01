@@ -148,13 +148,13 @@ impl App {
         );
         // Commit edits before another token can trigger streaming reconciliation.
         let batch = UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut ui.tree,
-                store: &mut ui.store,
-                text: &mut self.text,
-                paint_cache: &mut self.paint,
-                draw_list: &mut self.list,
-            },
+            SurfaceFrame::new(
+                &mut ui.tree,
+                &mut ui.store,
+                &mut self.text,
+                &mut self.paint,
+                &mut self.list,
+            ),
             &mut ui.controls,
         )
         .publish(self.planner.bundles(), |_, _, _, _| {})?;
@@ -214,13 +214,13 @@ impl App {
         .for_surface(surface)
         .with_frame_epoch(self.epoch);
         let frame = UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut ui.tree,
-                store: &mut ui.store,
-                text: &mut self.text,
-                paint_cache: &mut self.paint,
-                draw_list: &mut self.list,
-            },
+            SurfaceFrame::new(
+                &mut ui.tree,
+                &mut ui.store,
+                &mut self.text,
+                &mut self.paint,
+                &mut self.list,
+            ),
             &mut ui.controls,
         )
         .step_with_bundles(input, self.planner.bundles(), SurfaceFrameInput::layout)?;
@@ -233,7 +233,7 @@ impl App {
                 self.preserved = 0;
             }
         }
-        Ok(self.planner.playing || frame.motion_busy)
+        Ok(self.planner.playing || frame.motion_busy())
     }
 
     #[cfg(target_arch = "wasm32")]

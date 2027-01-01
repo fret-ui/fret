@@ -391,16 +391,21 @@ impl HostApp for Workbench {
         runtime.flush([&mut self.chrome])?;
         if runtime.is_layout_feedback() {
             let f = &mut runtime.frame;
-            self.focus(f.tree, self.chrome.root());
-            let epoch = f.tree.active_frame_epoch();
+            self.focus(f.tree_mut(), self.chrome.root());
+            let epoch = f.tree_mut().active_frame_epoch();
             let step = epoch.is_some() && epoch != self.syntax_epoch;
             if step {
                 self.syntax_epoch = epoch;
             }
-            self.prepare_surface_geometry(f.tree, f.text, step);
-            if f.store.get(self.paths[0]).and_then(UiValue::as_str) != Some(self.status.as_str()) {
-                let _ = f.store.set(self.paths[0], self.status.as_str().into());
-                f.tree.request_anim_frame(self.chrome.root());
+            let (tree, text) = f.tree_text_mut();
+            self.prepare_surface_geometry(tree, text, step);
+            if f.store_mut().get(self.paths[0]).and_then(UiValue::as_str)
+                != Some(self.status.as_str())
+            {
+                let _ = f
+                    .store_mut()
+                    .set(self.paths[0], self.status.as_str().into());
+                f.tree_mut().request_anim_frame(self.chrome.root());
             }
         }
         Ok(())

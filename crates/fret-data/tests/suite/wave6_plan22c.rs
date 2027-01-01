@@ -36,11 +36,7 @@ impl Localizer for Prompts {
             ("hud.cast", "playstation") => "叉键",
             _ => return None,
         };
-        Some(InputPrompt {
-            width: 24.0,
-            height: 16.0,
-            alt: alt.into(),
-        })
+        Some(InputPrompt::new(24.0, 16.0, alt.into()))
     }
 }
 

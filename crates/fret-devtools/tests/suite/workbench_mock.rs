@@ -51,9 +51,9 @@ fn cooked_preview_projects_record_editors_in_abi_order_and_tracks_bindings() {
         .externs()
         .unwrap()
         .into_iter()
-        .find(|entry| entry.name == "host.contact")
+        .find(|entry| entry.name() == "host.contact")
         .unwrap()
-        .type_id;
+        .type_id();
     let module = CompiledModule::from_verified_bundle_with_options(
         image,
         &[],

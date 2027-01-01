@@ -35,14 +35,14 @@ fn ingress_crosses_bitset_words_and_carries_attribution_across_ranks() {
     for path in peers.into_iter().chain([output]) {
         assert_eq!(store.get(path), Some(&11_i64.into()));
         let cause = store.write_attribution(path).unwrap();
-        assert_eq!(cause.source, WriteSource::Ingress);
-        assert_eq!(cause.epoch, Some(publication.id()));
-        assert_eq!(cause.root, source);
+        assert_eq!(cause.source(), WriteSource::Ingress);
+        assert_eq!(cause.epoch(), Some(publication.id()));
+        assert_eq!(cause.root(), source);
         assert_eq!(
-            cause.caused_by,
+            cause.caused_by(),
             Some(if path == output { last } else { source })
         );
-        assert_eq!(Some(cause.revision), store.revision(path));
+        assert_eq!(Some(cause.revision()), store.revision(path));
     }
     assert_eq!(store.flush(&mut tree).derived_evaluated, 0);
 }

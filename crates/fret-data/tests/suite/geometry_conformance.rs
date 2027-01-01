@@ -72,15 +72,9 @@ export component Main() {{
         let mut draw_list = DrawList::default();
         let input = SurfaceFrameInput::new(root, ViewportMetrics::new([320.0, 120.0]), 1.0, 0.0);
         let mut present = |tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBundle| {
-            SurfaceFrame {
-                tree,
-                store,
-                text: &mut text,
-                paint_cache: &mut paint_cache,
-                draw_list: &mut draw_list,
-            }
-            .step(input, [mount], |_| {})
-            .unwrap();
+            SurfaceFrame::new(tree, store, &mut text, &mut paint_cache, &mut draw_list)
+                .step(input, [mount], |_| {})
+                .unwrap();
         };
         present(&mut tree, &mut store, &mut mounted);
         let before = tree.bounds(cancel).unwrap();
@@ -218,19 +212,20 @@ export component Main() {
     let limits = GpuAdmissionLimits::default().with(|options| {
         options.max_isolated_layers = 1;
         options.max_nesting_depth = 1;
+        options.max_clip_paths = 1;
         options.max_backdrop_blurs = 1;
         options.max_blur_radius = 14;
         options.max_offscreen_megapixels = 4;
     });
     assert_eq!(tree.layout_metrics(panel)[0], 0.0);
     let mut draw_list = DrawList::default();
-    let result = SurfaceFrame {
-        tree: &mut tree,
-        store: &mut store,
-        text: &mut TextLayoutCache::new(),
-        paint_cache: &mut PaintCache::default(),
-        draw_list: &mut draw_list,
-    }
+    let result = SurfaceFrame::new(
+        &mut tree,
+        &mut store,
+        &mut TextLayoutCache::new(),
+        &mut PaintCache::default(),
+        &mut draw_list,
+    )
     .step(
         SurfaceFrameInput::new(root, ViewportMetrics::new([250.0, 250.0]), 2.0, 0.0),
         [&mut mount],
@@ -242,7 +237,7 @@ export component Main() {
         },
     )
     .unwrap();
-    assert!(result.repainted);
+    assert!(result.repainted());
     assert_eq!(tree.layout_metrics(panel)[0], 180.0);
     assert!(draw_list.is_balanced());
     assert!(
@@ -257,21 +252,31 @@ export component Main() {
     let demand = GpuAdmissionBudget::from_retained_draw_list(&draw_list, bounds).unwrap();
     assert_eq!(
         demand,
-        GpuAdmissionBudget {
-            isolated_layers: 1,
-            nesting_depth: 1,
-            backdrop_blurs: 1,
-            blur_radius: 14,
-            offscreen_samples: 3_250_000,
-            ..Default::default()
-        }
+        GpuAdmissionBudget::default().with(|budget| {
+            budget.isolated_layers = 1;
+            budget.nesting_depth = 1;
+            budget.backdrop_blurs = 1;
+            budget.blur_radius = 14;
+            budget.offscreen_samples = 3_250_000;
+        })
     );
     let span = SourceSpan::default();
+    demand.check(limits, span).unwrap();
+    let host_clip = GpuAdmissionBudget::default().with(|budget| budget.clip_paths = 1);
+    let demand = demand.combine(host_clip, span).unwrap();
     demand.check(limits, span).unwrap();
     for (resource, smaller) in [
         (
             GpuAdmissionResource::IsolatedLayers,
             limits.with(|options| options.max_isolated_layers = 0),
+        ),
+        (
+            GpuAdmissionResource::NestingDepth,
+            limits.with(|options| options.max_nesting_depth = 0),
+        ),
+        (
+            GpuAdmissionResource::ClipPaths,
+            limits.with(|options| options.max_clip_paths = 0),
         ),
         (
             GpuAdmissionResource::BackdropBlurs,

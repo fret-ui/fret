@@ -29,11 +29,7 @@ impl Localizer for PromptLocalizer {
         _: bool,
     ) -> Option<fret_data::i18n::InputPrompt> {
         assert_eq!(action, "accept");
-        Some(fret_data::i18n::InputPrompt {
-            width: 16.0,
-            height: 16.0,
-            alt: family.into(),
-        })
+        Some(fret_data::i18n::InputPrompt::new(16.0, 16.0, family.into()))
     }
 }
 

@@ -161,12 +161,12 @@ fn icon_bundle(source: &str) -> FretBundle {
 
 fn icon_id(bundle: &FretBundle, path: &str, svg: &str) -> u32 {
     let id = (0..bundle.asset_count())
-        .find(|&id| bundle.string(bundle.asset(id).unwrap().path_id) == Some(path))
+        .find(|&id| bundle.string(bundle.asset(id).unwrap().path_id()) == Some(path))
         .unwrap();
     let asset = bundle.asset(id).unwrap();
-    assert_eq!(asset.kind, 1);
-    assert_eq!(asset.digest, blake3_128(svg.as_bytes()));
-    assert_eq!(asset.byte_len as usize, svg.len());
+    assert_eq!(asset.kind(), 1);
+    assert_eq!(asset.digest(), blake3_128(svg.as_bytes()));
+    assert_eq!(asset.byte_len() as usize, svg.len());
     id
 }
 
@@ -187,8 +187,8 @@ export component Main() {
     let ring = icon_id(&bundle, "assets/ring.svg", RING);
     let line = icon_id(&bundle, "assets/line.svg", LINE);
     let textures = [
-        (bundle.asset(ring).unwrap().digest, TextureId(1)),
-        (bundle.asset(line).unwrap().digest, TextureId(2)),
+        (bundle.asset(ring).unwrap().digest(), TextureId(1)),
+        (bundle.asset(line).unwrap().digest(), TextureId(2)),
     ];
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
@@ -242,8 +242,8 @@ export component Main() {
     let line = icon_id(&bundle, "assets/line.svg", LINE);
     let ring = icon_id(&bundle, "assets/ring.svg", RING);
     let textures = [
-        (bundle.asset(line).unwrap().digest, TextureId(1)),
-        (bundle.asset(ring).unwrap().digest, TextureId(2)),
+        (bundle.asset(line).unwrap().digest(), TextureId(1)),
+        (bundle.asset(ring).unwrap().digest(), TextureId(2)),
     ];
     let mut tree = UiTree::new();
     let mut store = DataStore::new();

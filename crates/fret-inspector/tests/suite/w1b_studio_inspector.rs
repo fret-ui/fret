@@ -70,35 +70,22 @@ fn float_meta(
     max: Option<f64>,
     read_only: bool,
 ) -> FieldMeta {
-    FieldMeta {
-        path: path.into(),
-        label: label.into(),
-        kind: FieldKind::Float {
+    FieldMeta::new(
+        path.into(),
+        label.into(),
+        FieldKind::Float {
             min,
             max,
             drag_speed: 0.1,
         },
-        read_only,
-        category: Some(category.into()),
-        unit: None,
-        precision: None,
-        step: Some(0.1),
-        tooltip: None,
-    }
+    )
+    .with_category(Some(category.into()))
+    .with_read_only(read_only)
+    .with_step(Some(0.1))
 }
 
 fn color_meta(path: &str, label: &str, category: &str) -> FieldMeta {
-    FieldMeta {
-        path: path.into(),
-        label: label.into(),
-        kind: FieldKind::Color,
-        read_only: false,
-        category: Some(category.into()),
-        unit: None,
-        precision: None,
-        step: None,
-        tooltip: None,
-    }
+    FieldMeta::new(path.into(), label.into(), FieldKind::Color).with_category(Some(category.into()))
 }
 
 #[test]
@@ -114,9 +101,9 @@ fn heterogeneous_multi_select_intersects_schemas_and_supports_fuzzy_subsequence_
     };
 
     let light = SimpleTarget {
-        schema: UiSchema {
-            type_name: "Light".into(),
-            fields: vec![
+        schema: UiSchema::new(
+            "Light".into(),
+            vec![
                 float_meta(
                     "transform.x",
                     "Transform X",
@@ -135,7 +122,7 @@ fn heterogeneous_multi_select_intersects_schemas_and_supports_fuzzy_subsequence_
                 ),
                 color_meta("tint", "Tint", "Common"),
             ],
-        },
+        ),
         values: [
             ("transform.x", UiValue::F64(5.0)),
             ("intensity", UiValue::F64(10.0)),
@@ -147,9 +134,9 @@ fn heterogeneous_multi_select_intersects_schemas_and_supports_fuzzy_subsequence_
         .into(),
     };
     let mesh = SimpleTarget {
-        schema: UiSchema {
-            type_name: "Mesh".into(),
-            fields: vec![
+        schema: UiSchema::new(
+            "Mesh".into(),
+            vec![
                 float_meta(
                     "transform.x",
                     "Transform X",
@@ -168,7 +155,7 @@ fn heterogeneous_multi_select_intersects_schemas_and_supports_fuzzy_subsequence_
                 ),
                 color_meta("tint", "Tint", "Common"),
             ],
-        },
+        ),
         values: [
             ("transform.x", UiValue::F64(15.0)),
             ("roughness", UiValue::F64(0.5)),
@@ -190,7 +177,7 @@ fn heterogeneous_multi_select_intersects_schemas_and_supports_fuzzy_subsequence_
     let paths: Vec<&str> = view
         .sections
         .iter()
-        .flat_map(|s| s.fields().iter().map(|f| f.meta().path.as_str()))
+        .flat_map(|s| s.fields().iter().map(|f| f.meta().path().as_str()))
         .collect();
     assert!(paths.contains(&"transform.x"));
     assert!(paths.contains(&"tint"));
@@ -202,12 +189,12 @@ fn heterogeneous_multi_select_intersects_schemas_and_supports_fuzzy_subsequence_
         .sections
         .iter()
         .flat_map(|s| s.fields().iter())
-        .find(|f| f.meta().path == "transform.x")
+        .find(|f| f.meta().path() == "transform.x")
         .unwrap();
-    assert!(tx.meta().read_only);
+    assert!(tx.meta().read_only());
     assert_eq!(
-        tx.meta().kind,
-        FieldKind::Float {
+        tx.meta().kind(),
+        &FieldKind::Float {
             min: Some(-50.0),
             max: Some(100.0),
             drag_speed: 0.1,
@@ -221,7 +208,7 @@ fn heterogeneous_multi_select_intersects_schemas_and_supports_fuzzy_subsequence_
     let filtered_paths: Vec<&str> = filtered
         .sections
         .iter()
-        .flat_map(|s| s.fields().iter().map(|f| f.meta().path.as_str()))
+        .flat_map(|s| s.fields().iter().map(|f| f.meta().path().as_str()))
         .collect();
     assert_eq!(filtered_paths, vec!["transform.x"]);
     assert_eq!(filtered.sections[0].id(), &GroupId("Transform".into()));
@@ -238,10 +225,7 @@ fn color_exposure_applies_relative_ev_and_linear_scale_preserving_alpha() {
         document: doc,
         target: TargetId(2),
     };
-    let schema = UiSchema {
-        type_name: "Light".into(),
-        fields: vec![color_meta("albedo", "Albedo", "Look")],
-    };
+    let schema = UiSchema::new("Light".into(), vec![color_meta("albedo", "Albedo", "Look")]);
     let mut targets = MapTargets(
         [
             (

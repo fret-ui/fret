@@ -118,13 +118,13 @@ impl Scene {
             1.,
             0.,
         );
-        let mut frame = SurfaceFrame {
-            tree: &mut self.tree,
-            store: &mut self.store,
-            text: &mut self.output.text,
-            paint_cache: &mut self.output.paint,
-            draw_list: &mut self.output.list,
-        };
+        let mut frame = SurfaceFrame::new(
+            &mut self.tree,
+            &mut self.store,
+            &mut self.output.text,
+            &mut self.output.paint,
+            &mut self.output.list,
+        );
         // Use the production pass limit and the same layout gate after every geometry sync.
         frame
             .settle_layout_with_feedback(

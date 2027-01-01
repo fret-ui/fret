@@ -269,7 +269,7 @@ impl InspectorParts {
             };
             let view = controller.view();
             for field in &view.favorites {
-                projection.prefix = favorite_row_prefix(&field.meta.path);
+                projection.prefix = favorite_row_prefix(field.meta.path());
                 projection.field(field, 0);
             }
             projection.prefix = SmolStr::default();
@@ -767,8 +767,8 @@ impl Projection<'_> {
     }
 
     fn field(&mut self, field: &FieldView, depth: i64) {
-        let path = field.meta.path.as_str();
-        let kind = FieldKindId::of(payload_kind(&field.meta.kind));
+        let path = field.meta.path().as_str();
+        let kind = FieldKindId::of(payload_kind(field.meta.kind()));
         let item = field.list_index.and_then(|index| {
             let (parent, _) = path.rsplit_once('[')?;
             Some((parent.into(), index))
@@ -784,10 +784,10 @@ impl Projection<'_> {
             OverrideState::Inherited => "inherited",
             OverrideState::Overridden => "overridden",
         });
-        let label = if field.meta.label.is_empty() {
+        let label = if field.meta.label().is_empty() {
             path
         } else {
-            &field.meta.label
+            field.meta.label()
         };
         let draft = if kind == FieldKindId::Enum {
             None
@@ -852,7 +852,7 @@ impl Projection<'_> {
                 ),
                 (
                     "options",
-                    match payload_kind(&field.meta.kind) {
+                    match payload_kind(field.meta.kind()) {
                         FieldKind::Enum(options) => UiValue::List(
                             options
                                 .iter()
@@ -862,16 +862,16 @@ impl Projection<'_> {
                         _ => UiValue::Null,
                     },
                 ),
-                ("unit", text(field.meta.unit.as_ref())),
-                ("tooltip", text(field.meta.tooltip.as_ref())),
+                ("unit", text(field.meta.unit())),
+                ("tooltip", text(field.meta.tooltip())),
                 (
                     "precision",
                     field
                         .meta
-                        .precision
+                        .precision()
                         .map_or(UiValue::Null, |n| i64::from(n).into()),
                 ),
-                ("step", field.meta.step.map_or(UiValue::Null, Into::into)),
+                ("step", field.meta.step().map_or(UiValue::Null, Into::into)),
             ]
             .into_iter()
             .chain(typed_row_value(&value))

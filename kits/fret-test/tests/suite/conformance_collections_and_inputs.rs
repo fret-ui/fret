@@ -748,10 +748,7 @@ export component Main() {
     }
 
     let make_snap = |revision: u64, keys: &[u64], visible: Range<usize>| {
-        let rev = VirtualRevision {
-            generation: 1,
-            revision,
-        };
+        let rev = VirtualRevision::new(1, revision);
         let end = visible.end.min(keys.len());
         let start = visible.start.min(end);
         VirtualWindowSnapshot::new(
@@ -760,20 +757,9 @@ export component Main() {
                 revision: rev,
                 keys: keys.to_vec(),
             }),
-            VirtualAxisWindow {
-                count: keys.len(),
-                visible: start..end,
-                sticky: vec![],
-                pinned: vec![],
-                sizes: VirtualAxisSize::Fixed(28.0),
-            },
+            VirtualAxisWindow::new(keys.len(), start..end, VirtualAxisSize::Fixed(28.0)),
             None,
-            (start..end).map(|row| VirtualWindowItem {
-                row,
-                column: None,
-                value: UiValue::U64(keys[row]),
-                fields: vec![],
-            }),
+            (start..end).map(|row| VirtualWindowItem::new(row, UiValue::U64(keys[row]))),
         )
         .unwrap()
     };

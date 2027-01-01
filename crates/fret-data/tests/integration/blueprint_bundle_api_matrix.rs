@@ -737,13 +737,13 @@ export component Main() {
         let input =
             SurfaceFrameInput::new(view.root(), ViewportMetrics::new([160.0, 120.0]), 1.0, real)
                 .with_frame_epoch(epoch);
-        SurfaceFrame {
-            tree: &mut tree,
-            store: &mut store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        }
+        SurfaceFrame::new(
+            &mut tree,
+            &mut store,
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        )
         .step(input, [&mut view], |tree| {
             let _ = tree.tick_animations_domains_for_frame(epoch, real, sim);
         })

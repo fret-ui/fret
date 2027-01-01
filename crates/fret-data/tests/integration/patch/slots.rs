@@ -300,10 +300,11 @@ host_slot &tools(key: "viewport_tools") { text &after("after"); text &before("be
         assert_eq!(tree.children(slot), [after, a, before, b]);
         assert_eq!(tree.children(curve), [point]);
         assert_eq!(tree.children(ordinary), [stray]);
-        assert!(mounted.check_ownership(&tree).eq([MountOwnership {
-            parent: ordinary,
-            child: stray
-        }]));
+        assert!(
+            mounted
+                .check_ownership(&tree)
+                .eq([MountOwnership::new(ordinary, stray)])
+        );
     }
     mounted.take_delta(&mut store);
     patch_blueprint(

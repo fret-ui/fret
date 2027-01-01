@@ -368,7 +368,7 @@ impl BaseRuntime {
         self.roots.remove(&control.root);
         if control.decorator_anchor.is_some() {
             self.decorator_attachments
-                .retain(|edge| edge.decorator != control.root);
+                .retain(|edge| edge.decorator() != control.root);
         }
         if let Some(node) = control.decorator_anchor
             && let Some(decorators) = self.decorators.get_mut(&node)

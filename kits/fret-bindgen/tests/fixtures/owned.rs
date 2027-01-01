@@ -409,12 +409,12 @@ impl Action {
 
     /// Decodes a known host action with its declared payload contract.
     pub fn from_envelope(envelope: &::fret_data::ActionWireEnvelope) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
-        let payload = match &envelope.payload {
+        let payload = match envelope.payload() {
             ::fret_data::ActionWirePayload::NoPayload => ::core::option::Option::None,
             ::fret_data::ActionWirePayload::Payload(value) => ::core::option::Option::Some(value),
             ::fret_data::ActionWirePayload::Fields(_) => return ::core::result::Result::Err(::fret_data::ActionWireError::InvalidValue),
         };
-        Self::decode(&envelope.action, payload)
+        Self::decode(envelope.action(), payload)
     }
 
     pub(crate) fn decode(name: &::core::primitive::str, _payload: ::core::option::Option<&::fret_data::UiValue>) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
@@ -654,7 +654,7 @@ impl Bindings {
 }
 
 fn invalid_write() -> ::fret_data::WriteRejection {
-    ::fret_data::WriteRejection {code: "invalid_write".into(), message: "Invalid write proposal".into()}
+    ::fret_data::WriteRejection::new("invalid_write".into(), "Invalid write proposal".into())
 }
 
 // A domain lens may have already acknowledged a failed normalization hook.
@@ -702,7 +702,7 @@ impl Bindings {
             if root == self.paths.domain.id() {
                 let ctx = WriteContext::new(*phase,*seat,*tx).with_edit_key(action).with_projection(&projection)?;
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
-                let intent = { if !steps.is_empty() {return Err(::fret_data::WriteRejection { code: "unsupported_subpath".into(), message: "External codecs require a whole-value write".into() })}; if !ctx.is_commit() {let _settled=token.defer_raw(); return Ok(Dispatch::Handled)}; let value=token.absolute_proposal()?; let edit=::fret_data::Edit::new(fret_decode_0(value).ok_or_else(invalid_write)?,token); WriteIntent::Domain(edit) };
+                let intent = { if !steps.is_empty() {return Err(::fret_data::WriteRejection::new("unsupported_subpath".into(), "External codecs require a whole-value write".into()))}; if !ctx.is_commit() {let _settled=token.defer_raw(); return Ok(Dispatch::Handled)}; let value=token.absolute_proposal()?; let edit=::fret_data::Edit::new(fret_decode_0(value).ok_or_else(invalid_write)?,token); WriteIntent::Domain(edit) };
                 let _settled = handler(ctx,intent)?;
                 return Ok(Dispatch::Handled);
             }

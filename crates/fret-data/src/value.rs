@@ -788,7 +788,27 @@ unsigned_codecs!(u64, usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("{0:?} cannot be used as a selector or row key")]
 /// The source value kind cannot serve as a collection key.
-pub struct ValueKeyError(pub ValueKind);
+pub struct ValueKeyError(ValueKind);
+
+impl ValueKeyError {
+    /// Records the rejected source kind.
+    pub const fn new(kind: ValueKind) -> Self {
+        Self(kind)
+    }
+
+    /// Returns the value kind that cannot be a key.
+    pub const fn kind(&self) -> ValueKind {
+        self.0
+    }
+
+    /// Replaces the rejected source kind.
+    #[must_use]
+    pub const fn with_kind(mut self, kind: ValueKind) -> Self {
+        self.0 = kind;
+        self
+    }
+}
+
 impl TryFrom<&UiValue> for ValueKey {
     type Error = ValueKeyError;
     fn try_from(value: &UiValue) -> Result<Self, Self::Error> {

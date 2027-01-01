@@ -41,13 +41,13 @@ impl Scene {
 
     fn surface(&mut self) -> UiSurfaceRuntime<'_> {
         UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut self.tree,
-                store: &mut self.store,
-                text: &mut self.text,
-                paint_cache: &mut self.paint_cache,
-                draw_list: &mut self.draw_list,
-            },
+            SurfaceFrame::new(
+                &mut self.tree,
+                &mut self.store,
+                &mut self.text,
+                &mut self.paint_cache,
+                &mut self.draw_list,
+            ),
             &mut self.controls,
         )
     }
@@ -316,7 +316,7 @@ export component Main() {
                 let radius = if passes == 1 { 30.0_f32 } else { 12.0 };
                 let round_hit =
                     |node, [x, y]: [f32; 2]| node != target || (x - 20.0).hypot(y - 20.0) <= radius;
-                let tree = &mut runtime.frame.tree;
+                let tree = &mut runtime.frame.tree_mut();
                 tree.reconcile_pointer_hover_with_hit_filter(root, Some(&round_hit));
                 assert!(
                     tree.pseudo_state(target)
@@ -414,12 +414,11 @@ export component Main() {
             monotonic_ns: now,
             dt_seconds: 0.0,
         }));
-        runtime.set_frame_environment(FrameEnvironment {
+        runtime.set_frame_environment(FrameEnvironment::new(
             root,
-            surface: SurfaceEnvironment::new(frame.viewport, 1.0, 1.0)
+            SurfaceEnvironment::new(frame.viewport, 1.0, 1.0)
                 .with(|environment| environment.reduced_motion = Some(true)),
-            system_locale: None,
-        });
+        ));
         runtime.publish([mount], |_, _, _, _| {})
     };
     assert!(
@@ -570,7 +569,7 @@ export component Main() {
             })
             .unwrap();
 
-        assert!(frame.repainted);
+        assert!(frame.repainted());
         if index == 0 {
             assert!((1..=2).contains(&layouts));
         } else {
@@ -858,7 +857,7 @@ export component Main() {
                 });
             let result = scene.surface().step(input, [&mut mount]).unwrap();
             assert!(scene.tree.has_anim_frame_request());
-            assert_ne!(result.wake, WakeDemand::Parked);
+            assert_ne!(result.wake(), WakeDemand::Parked);
             let batch = scene
                 .surface()
                 .publish([&mut mount], |_, _, _, _| {})
@@ -875,7 +874,7 @@ export component Main() {
                         dt_seconds: 0.0,
                     });
             let idle = scene.surface().step(idle_input, [&mut mount]).unwrap();
-            assert_eq!(idle.wake, WakeDemand::Parked);
+            assert_eq!(idle.wake(), WakeDemand::Parked);
             assert!(!scene.tree.has_anim_frame_request());
         }
 
@@ -1092,12 +1091,11 @@ export component Main() {
                 );
                 let mut runtime = scene.surface();
                 runtime.set_frame_metrics(frame);
-                runtime.set_frame_environment(FrameEnvironment {
+                runtime.set_frame_environment(FrameEnvironment::new(
                     root,
-                    surface: SurfaceEnvironment::new(frame.viewport, 1.0, 1.0)
+                    SurfaceEnvironment::new(frame.viewport, 1.0, 1.0)
                         .with(|env| env.reduced_motion = Some(true)),
-                    system_locale: None,
-                });
+                ));
                 runtime.advance(Duration::ZERO);
                 let result = runtime.publish([&mut mount], |_, _, _, _| {});
                 drop(runtime);

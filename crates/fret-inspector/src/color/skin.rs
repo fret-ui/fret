@@ -47,21 +47,9 @@ const LAYER_PROPS: &[PropSpec] = &[
     PropSpec::new("readonly", PropType::Bool),
 ];
 const PROPS: &[CustomPropSpec] = &[
-    CustomPropSpec {
-        name: WIDE,
-        kind: ValueKind::Object,
-        required: false,
-    },
-    CustomPropSpec {
-        name: VIEW,
-        kind: ValueKind::Object,
-        required: true,
-    },
-    CustomPropSpec {
-        name: SWATCHES,
-        kind: ValueKind::Object,
-        required: false,
-    },
+    CustomPropSpec::new(WIDE, ValueKind::Object, false),
+    CustomPropSpec::new(VIEW, ValueKind::Object, true),
+    CustomPropSpec::new(SWATCHES, ValueKind::Object, false),
 ];
 const PORTS: &[ControlPortSpec] = &[
     ControlPortSpec::new(PortPhase::Value, WIDE, PortKind::Value),

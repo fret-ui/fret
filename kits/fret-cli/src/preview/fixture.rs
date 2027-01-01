@@ -236,11 +236,11 @@ pub(super) fn missing_host_data<'a>(
     mock: &BTreeSet<String>,
 ) -> BTreeSet<&'a str> {
     manifest
-        .read_paths
+        .read_paths()
         .iter()
         .filter_map(|path| {
-            let name = path.name.as_str();
-            (!path.instance_local
+            let name = path.name().as_str();
+            (!path.instance_local()
                 && host_path(name)
                 && !mock.contains(name)
                 && store.find_path(name).is_some_and(|id| {

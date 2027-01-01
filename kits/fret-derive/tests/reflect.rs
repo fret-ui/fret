@@ -60,12 +60,12 @@ fn scene() -> Scene<Vec<u8>> {
 #[test]
 fn schema_describes_types_labels_and_access_in_field_order() {
     let schema = scene().schema();
-    assert_eq!(schema.type_name, "Scene");
-    let fields = schema.into_owned().fields;
+    assert_eq!(schema.type_name(), "Scene");
+    let fields = schema.into_owned().into_fields();
     assert_eq!(
         fields
             .iter()
-            .map(|field| field.path.as_str())
+            .map(|field| field.path().as_str())
             .collect::<Vec<_>>(),
         [
             "enabled",
@@ -82,12 +82,15 @@ fn schema_describes_types_labels_and_access_in_field_order() {
             "type"
         ]
     );
-    assert_eq!(fields[1].label, "Display name");
-    assert_eq!(fields[1].category.as_deref(), Some("Identity"));
+    assert_eq!(fields[1].label(), "Display name");
+    assert_eq!(fields[1].category().map(|s| s.as_str()), Some("Identity"));
     assert_eq!(
         fields
             .into_iter()
-            .map(|field| (field.kind, field.read_only))
+            .map(|field| {
+                let read_only = field.read_only();
+                (field.into_kind(), read_only)
+            })
             .collect::<Vec<_>>(),
         [
             (FieldKind::Bool, false),
@@ -354,10 +357,10 @@ fn nested_paths_and_collection_history_restore_without_partial_writes() {
     assert!(
         matches!((&first, &second), (Cow::Borrowed(left), Cow::Borrowed(right)) if std::ptr::eq(*left, *right))
     );
-    assert!(matches!(&first.fields[0].kind,
+    assert!(matches!(first.fields()[0].kind(),
         FieldKind::Optional(inner) if matches!(&**inner,
             FieldKind::List(inner) if matches!(&**inner,
-                FieldKind::Record(schema) if schema.fields[0].label == "Count"))));
+                FieldKind::Record(schema) if schema.fields()[0].label() == "Count"))));
 
     assert_eq!(model.get_field("scene.items"), Some(UiValue::Null));
     assert!(!model.is_present("scene.items"));
@@ -507,12 +510,12 @@ fn const_generic_vector_schemas_do_not_leak_between_instantiations() {
     let mut two = Vector([0.0; 2]);
     let mut four = Vector([0.0; 4]);
     assert_eq!(
-        two.schema().fields[0].kind,
-        FieldKind::Vec2 { drag_speed: 0.1 }
+        two.schema().fields()[0].kind(),
+        &FieldKind::Vec2 { drag_speed: 0.1 }
     );
     assert_eq!(
-        four.schema().fields[0].kind,
-        FieldKind::Vec4 { drag_speed: 0.1 }
+        four.schema().fields()[0].kind(),
+        &FieldKind::Vec4 { drag_speed: 0.1 }
     );
     assert!(!two.set_field("0", UiValue::Vec4([1.0; 4])));
     assert!(!four.set_field("0", UiValue::Vec4([f32::NAN; 4])));

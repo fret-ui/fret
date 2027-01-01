@@ -292,7 +292,7 @@ impl Studio {
         )?;
         let icons: CommandIcons = (0..bundle.asset_count())
             .filter_map(|id| {
-                let path = bundle.string(bundle.asset(id)?.path_id)?;
+                let path = bundle.string(bundle.asset(id)?.path_id())?;
                 let filename = path.rsplit('/').next()?;
                 BUILTINS
                     .iter()

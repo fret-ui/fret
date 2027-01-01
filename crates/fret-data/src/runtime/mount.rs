@@ -317,13 +317,27 @@ fn spawn_root(tree: &mut UiTree) -> NodeId {
 /// Result of attempting to add a Mod to a mounted App.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModMount {
-    /// Live quota ledger registration, if any part or theme was admitted.
-    pub id: Option<ModRuntimeId>,
-    /// Number of absent export parts skipped with `W601`.
-    pub stale_parts: usize,
+    pub(crate) id: Option<ModRuntimeId>,
+    pub(crate) stale_parts: usize,
 }
 
 impl ModMount {
+    /// Reports a mount registration and the number of skipped export parts.
+    pub const fn new(id: Option<ModRuntimeId>, stale_parts: usize) -> Self {
+        Self { id, stale_parts }
+    }
+
+    crate::macros::accessors! {
+        /// Live quota ledger registration, if any part or theme was admitted.
+        pub [const] fn id(&self) -> Option<ModRuntimeId> = self.id;
+        /// Number of absent export parts skipped with `W601`.
+        pub [const] fn stale_parts(&self) -> usize = self.stale_parts;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_stale_parts(stale_parts: usize);
+    }
+
     /// Returns the soft degradation diagnostic when at least one target disappeared.
     pub fn diagnostic_code(&self) -> Option<&'static str> {
         (self.stale_parts != 0).then_some("W601")

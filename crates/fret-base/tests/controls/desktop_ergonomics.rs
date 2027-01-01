@@ -92,13 +92,13 @@ impl Scene {
             Duration::from_millis(millis).as_secs_f32(),
         );
         UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut self.tree,
-                store: &mut self.store,
-                text: &mut self.text,
-                paint_cache: &mut Default::default(),
-                draw_list: &mut Default::default(),
-            },
+            SurfaceFrame::new(
+                &mut self.tree,
+                &mut self.store,
+                &mut self.text,
+                &mut Default::default(),
+                &mut Default::default(),
+            ),
             &mut self.base,
         )
         .step(input, [&mut self.mount])
@@ -399,13 +399,13 @@ fn surface_resize_unlocks_tab_geometry_and_retargets_the_indicator_in_one_frame(
         };
         let input = SurfaceFrameInput::new(root, ViewportMetrics::new([500.0, 320.0]), 1.0, 0.0);
         UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut scene.tree,
-                store: &mut scene.store,
-                text: &mut scene.text,
-                paint_cache: &mut Default::default(),
-                draw_list: &mut Default::default(),
-            },
+            SurfaceFrame::new(
+                &mut scene.tree,
+                &mut scene.store,
+                &mut scene.text,
+                &mut Default::default(),
+                &mut Default::default(),
+            ),
             controls,
         )
         .finish_with_layout_feedback(
@@ -570,13 +570,13 @@ fn final_hover_resumes_toasts_on_an_additional_controller() {
     let mut paint_cache = Default::default();
     let mut draw_list = Default::default();
     let mut runtime = UiSurfaceRuntime::new(
-        SurfaceFrame {
-            tree: &mut scene.tree,
-            store: &mut scene.store,
-            text: &mut scene.text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        },
+        SurfaceFrame::new(
+            &mut scene.tree,
+            &mut scene.store,
+            &mut scene.text,
+            &mut paint_cache,
+            &mut draw_list,
+        ),
         &mut primary,
     );
     runtime.set_frame_metrics(input);
@@ -590,7 +590,7 @@ fn final_hover_resumes_toasts_on_an_additional_controller() {
             (&mut scene.mount, &mut scene.base),
             |_, input, tree, text| input.layout(tree, text),
             |(mount, controls), runtime| {
-                after_hover += usize::from(!runtime.frame.tree.pointer_hover_is_deferred());
+                after_hover += usize::from(!runtime.frame.tree_mut().pointer_hover_is_deferred());
                 let effects = runtime.publish_with_controller_mount([], (mount, controls))?;
                 assert_eq!(effects.id().0, 0);
                 assert!(effects.actions().is_empty());
@@ -756,7 +756,7 @@ export component Main() {"#,
     scene.frame(1);
     assert!(!scene.tree.pseudo_state(a).contains(PseudoState::EXITING));
     let parked = scene.frame(50);
-    assert!(!parked.motion_busy);
+    assert!(!parked.motion_busy());
     assert_eq!(scene.bounds("a"), old_a);
     assert_eq!(scene.bounds("b"), old_b);
     assert!(!scene.tree.is_painted(a));
@@ -839,7 +839,7 @@ fn tooltip_elision_gates_zero_delay_hover_on_the_standard_surface_frame() {
     let tip = scene.base.control(scene.node("tip")).unwrap();
     let trigger = scene.node("trigger");
     let help = scene.node("help");
-    assert!(!scene.frame(0).motion_busy);
+    assert!(!scene.frame(0).motion_busy());
     let bounds = scene.bounds("trigger");
     let point = [bounds.x + 10.0, bounds.y + bounds.height / 2.0];
     scene.hover(point);

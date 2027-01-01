@@ -15,19 +15,48 @@ const TOKEN_ABI: LoadError = LoadError::TokenAbiMismatch;
 /// Static metadata for a content-addressed asset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AssetDescriptor {
-    /// BLAKE3-128 of the asset payload.
-    pub digest: [u8; 16],
-    /// String-pool ID for the asset's relative path.
-    pub path_id: u32,
-    /// Encoded payload size in bytes.
-    pub byte_len: u32,
-    /// Declared decoded size. The mounting host probes the actual payload before use.
-    pub decoded_bytes: u32,
-    /// ABI asset kind (`1` icon, `2` image, `3` cue, `4` font, `5` cursor).
-    pub kind: u8,
+    pub(crate) digest: [u8; 16],
+    pub(crate) path_id: u32,
+    pub(crate) byte_len: u32,
+    pub(crate) decoded_bytes: u32,
+    pub(crate) kind: u8,
 }
 
 impl AssetDescriptor {
+    /// Records an asset table entry with its encoded and declared decoded sizes.
+    pub const fn new(
+        digest: [u8; 16],
+        path_id: u32,
+        byte_len: u32,
+        decoded_bytes: u32,
+        kind: u8,
+    ) -> Self {
+        Self {
+            digest,
+            path_id,
+            byte_len,
+            decoded_bytes,
+            kind,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// BLAKE3-128 of the asset payload.
+        pub [const] fn digest(&self) -> [u8; 16] = self.digest;
+        /// String-pool ID for the asset's relative path.
+        pub [const] fn path_id(&self) -> u32 = self.path_id;
+        /// Encoded payload size in bytes.
+        pub [const] fn byte_len(&self) -> u32 = self.byte_len;
+        /// Declared decoded size. The mounting host probes the actual payload before use.
+        pub [const] fn decoded_bytes(&self) -> u32 = self.decoded_bytes;
+        /// ABI asset kind (`1` icon, `2` image, `3` cue, `4` font, `5` cursor).
+        pub [const] fn kind(&self) -> u8 = self.kind;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_decoded_bytes(decoded_bytes: u32);
+    }
+
     fn decode(raw: &[u8]) -> Option<Self> {
         let bytes = SafeBytes::new(raw);
         let kind = bytes.u8_at(28)?;

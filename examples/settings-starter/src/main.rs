@@ -43,16 +43,12 @@ impl HostApp for Settings {
         if runtime.is_layout_feedback() {
             let root = mount.root();
             self.routes
-                .restore_after_layout(runtime.frame.tree, root, root);
+                .restore_after_layout(runtime.frame.tree_mut(), root, root);
             return Ok(());
         }
         self.routes.begin_frame();
-        self.after_flush(
-            runtime.frame.tree,
-            runtime.frame.store,
-            runtime.controls,
-            mount,
-        )
+        let (tree, store) = runtime.frame.tree_store_mut();
+        self.after_flush(tree, store, runtime.controls, mount)
     }
 
     fn intercept_input(
@@ -212,9 +208,12 @@ impl Settings {
                             canonical,
                             revision,
                         },
-                        Err(WriteRejection { code, message }) => fret_base::WriteOutcome::Rejected(
-                            fret_base::WriteRejection::new(code, message),
-                        ),
+                        Err(issue) => {
+                            let (code, message) = issue.into_parts();
+                            fret_base::WriteOutcome::Rejected(fret_base::WriteRejection::new(
+                                code, message,
+                            ))
+                        }
                     };
                     controls.acknowledge_write(tree, store, key, outcome);
                 }
@@ -228,10 +227,10 @@ impl Settings {
                 Write::Network(edit) => {
                     let settled = edit.settle_commit_only(&mut self.network, ctx, |_| {
                         if self.routes.view().route() != &SettingsRoute::Network {
-                            return Err(WriteRejection {
-                                code: "stale_page".into(),
-                                message: "Network page closed".into(),
-                            });
+                            return Err(WriteRejection::new(
+                                "stale_page".into(),
+                                "Network page closed".into(),
+                            ));
                         }
                         Ok(())
                     })?;

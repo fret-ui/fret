@@ -394,10 +394,34 @@ fn name_fields<'a>(names: impl Iterator<Item = &'a SmolStr>, values: &[UiValue])
 /// Portable action invocation identified by name across interner instances.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActionWireEnvelope {
-    /// Host action name resolved against the receiving module.
-    pub action: String,
-    /// Arguments in the wire representation of the declared codec, if any.
-    pub payload: ActionWirePayload,
+    pub(crate) action: String,
+    pub(crate) payload: ActionWirePayload,
+}
+
+impl ActionWireEnvelope {
+    /// Packages an action name and its wire payload without validating a host schema.
+    pub const fn new(action: String, payload: ActionWirePayload) -> Self {
+        Self { action, payload }
+    }
+
+    crate::macros::accessors! {
+        /// Host action name resolved against the receiving module.
+        pub [const] fn action(&self) -> &str = self.action.as_str();
+        /// Arguments in the wire representation of the declared codec, if any.
+        pub [const] fn payload(&self) -> &ActionWirePayload = &self.payload;
+        /// Takes ownership of the payload.
+        pub fn into_payload(self) -> ActionWirePayload = self.payload;
+    }
+
+    crate::macros::refinements! {
+        fn with_payload(payload: ActionWirePayload);
+    }
+
+    /// Returns the action name and its payload without cloning.
+    pub fn into_parts(self) -> (String, ActionWirePayload) {
+        let Self { action, payload } = self;
+        (action, payload)
+    }
 }
 
 /// Failure to resolve, validate, or serialize a host action.

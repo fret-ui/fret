@@ -500,13 +500,13 @@ export component Main() {
         0.0,
     );
     let result = fret_base::UiSurfaceRuntime::new(
-        fret_data::frame::SurfaceFrame {
-            tree: &mut tree,
-            store: &mut store,
-            text: &mut text,
-            paint_cache: &mut Default::default(),
-            draw_list: &mut Default::default(),
-        },
+        fret_data::frame::SurfaceFrame::new(
+            &mut tree,
+            &mut store,
+            &mut text,
+            &mut Default::default(),
+            &mut Default::default(),
+        ),
         &mut base,
     )
     .step(input, [&mut mount])
@@ -526,7 +526,7 @@ export component Main() {
         "initial RTL reveal must re-run layout so indicator keeps its 2px authored height"
     );
     assert!(
-        !result.motion_busy,
+        !result.motion_busy(),
         "initial RTL indicator reveal must not start a bogus slide animation"
     );
 }
@@ -559,19 +559,19 @@ export component Main() {
     assert!(store.set(sel, "b".into()));
     let input = fret_data::frame::SurfaceFrameInput::new(mount.root(), viewport, 1.0, 0.0);
     let result = fret_base::UiSurfaceRuntime::new(
-        fret_data::frame::SurfaceFrame {
-            tree: &mut tree,
-            store: &mut store,
-            text: &mut text,
-            paint_cache: &mut Default::default(),
-            draw_list: &mut Default::default(),
-        },
+        fret_data::frame::SurfaceFrame::new(
+            &mut tree,
+            &mut store,
+            &mut text,
+            &mut Default::default(),
+            &mut Default::default(),
+        ),
         &mut base,
     )
     .step(input, [&mut mount])
     .unwrap();
     assert!(
-        result.motion_busy,
+        result.motion_busy(),
         "switching to a different header after a single manual sync_layout must still animate"
     );
 }

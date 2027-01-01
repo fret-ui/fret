@@ -211,10 +211,7 @@ impl ExternalReflectAdapter for ScoreFields<'_> {
             *field = score;
             return Ok(());
         }
-        Err(FieldRejection {
-            code: "score.invalid".into(),
-            message: "Expected a positive score in a registered field".into(),
-        })
+        Err(FieldRejection::new("score.invalid".into(), "Expected a positive score in a registered field".into()))
     }
 }
 ```

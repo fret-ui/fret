@@ -197,13 +197,13 @@ impl Scene {
         let input = SurfaceFrameInput::new(root, ViewportMetrics::new([480.0, 360.0]), 1.0, 0.0);
         let mount = (root == self.mount.root()).then_some(&mut self.mount);
         let result = UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut self.tree,
-                store: &mut self.store,
-                text: &mut TextLayoutCache::new(),
-                paint_cache: &mut PaintCache::default(),
-                draw_list: &mut draw,
-            },
+            SurfaceFrame::new(
+                &mut self.tree,
+                &mut self.store,
+                &mut TextLayoutCache::new(),
+                &mut PaintCache::default(),
+                &mut draw,
+            ),
             &mut self.base,
         )
         .with_clock(clock)
@@ -515,7 +515,7 @@ fn both_root_orders_share_one_clock_and_each_surface_publishes_its_own_wake() {
                 } else {
                     WakeDemand::Parked
                 };
-                assert_eq!(frame.motion_busy, root == b);
+                assert_eq!(frame.motion_busy(), root == b);
                 assert_eq!(scene.tree.surface_wake_demand(root, now).demand(), expected);
                 decisions.push((epoch, root, expected));
                 assert_eq!(scene.tree.animation_tick_count(), ticks + epoch);
@@ -627,7 +627,7 @@ fn tooltip_wakes_at_its_absolute_dwell_deadline_and_parks_while_warm() {
             monotonic_ns: dwell,
         },
     );
-    assert!(!frame.motion_busy);
+    assert!(!frame.motion_busy());
     assert!(scene.tree.layer_open_generation(content).is_some());
     assert_eq!(scene.wake(dwell), WakeDemand::Parked);
 
@@ -904,10 +904,10 @@ fn tab_indicator_keeps_both_edge_velocities_and_animates_without_layout() {
                 );
             }
             assert_eq!(
-                frame.motion_busy,
+                frame.motion_busy(),
                 scene.wake(now) == WakeDemand::ContinuousFrame
             );
-            frame.motion_busy
+            frame.motion_busy()
         };
         assert!(!sample(&mut scene, 0.0, false), "{vertical}, {direction:?}");
         let a = actual(&scene);

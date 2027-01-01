@@ -129,13 +129,13 @@ impl Harness {
 
     fn publish(&mut self) -> PublishedBatch {
         UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut self.tree,
-                store: &mut self.store,
-                text: &mut self.text,
-                paint_cache: &mut PaintCache::default(),
-                draw_list: &mut Default::default(),
-            },
+            SurfaceFrame::new(
+                &mut self.tree,
+                &mut self.store,
+                &mut self.text,
+                &mut PaintCache::default(),
+                &mut Default::default(),
+            ),
             &mut self.runtime,
         )
         .publish([&mut self.mount], |_, _, _, _| {})

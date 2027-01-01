@@ -148,7 +148,7 @@ fn render_wire(out: &mut String, actions: &[ActionHandle], groups: &[(&str, &cra
 "#
     );
     if named.is_empty() {
-        out.push_str(r#"        let payload = match &envelope.payload {
+        out.push_str(r#"        let payload = match envelope.payload() {
             ::fret_data::ActionWirePayload::NoPayload => ::core::option::Option::None,
             ::fret_data::ActionWirePayload::Payload(value) => ::core::option::Option::Some(value),
             ::fret_data::ActionWirePayload::Fields(_) => return ::core::result::Result::Err(::fret_data::ActionWireError::InvalidValue),
@@ -158,13 +158,13 @@ fn render_wire(out: &mut String, actions: &[ActionHandle], groups: &[(&str, &cra
         let named = named.join(" | ");
         let _ = writeln!(
             out,
-            r#"        let named = ::core::matches!(envelope.action.as_str(), {named});
-        let payload = match &envelope.payload {{
+            r#"        let named = ::core::matches!(envelope.action(), {named});
+        let payload = match envelope.payload() {{
             ::fret_data::ActionWirePayload::NoPayload => {OPTION}::None,
             ::fret_data::ActionWirePayload::Payload(value) if !named => {OPTION}::Some(value),
             ::fret_data::ActionWirePayload::Fields(fields) if named => {{
                 let value = ::fret_data::UiValue::Object(::std::sync::Arc::clone(fields));
-                return Self::decode(&envelope.action, {OPTION}::Some(&value));
+                return Self::decode(envelope.action(), {OPTION}::Some(&value));
             }}
             _ => return ::core::result::Result::Err({INVALID}),
         }};"#
@@ -172,7 +172,7 @@ fn render_wire(out: &mut String, actions: &[ActionHandle], groups: &[(&str, &cra
     }
     let _ = writeln!(
         out,
-        r#"        Self::decode(&envelope.action, payload)
+        r#"        Self::decode(envelope.action(), payload)
     }}
 
     pub(crate) fn decode(name: &::core::primitive::str, {payload}: {OPTION}<&::fret_data::UiValue>) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {{"#
@@ -296,7 +296,7 @@ fn render_wire(out: &mut String, actions: &[ActionHandle], groups: &[(&str, &cra
         if all_grouped {
             out.push_str("        }\n");
         } else {
-            out.push_str("        };\n        ::core::result::Result::Ok(::fret_data::ActionWireEnvelope { action: action.into(), payload })\n");
+            out.push_str("        };\n        ::core::result::Result::Ok(::fret_data::ActionWireEnvelope::new(action.into(), payload))\n");
         }
     }
     out.push_str("    }\n}\n");

@@ -192,13 +192,13 @@ mod tests {
             let input = placement.frame_input(root, target, 0.25, epoch);
             assert_eq!(input.viewport.size(), [100.0, 80.0]);
             assert_eq!(input.scale_factor(), 2.0);
-            SurfaceFrame {
-                tree: &mut tree,
-                store: &mut store,
-                text: &mut text,
-                paint_cache: &mut paint_cache,
-                draw_list: &mut draw_list,
-            }
+            SurfaceFrame::new(
+                &mut tree,
+                &mut store,
+                &mut text,
+                &mut paint_cache,
+                &mut draw_list,
+            )
             .finish(input, |input, tree, text| {
                 input.layout(tree, text);
                 None

@@ -110,9 +110,9 @@ pub(super) fn render<'a>(
                 .ok_or(Error::InvalidHostMetadata("override"))?;
             let hash = slots
                 .iter()
-                .find(|slot| slot.name == key)
+                .find(|slot| slot.name() == key)
                 .ok_or(Error::InvalidHostMetadata("extern"))?
-                .descriptor
+                .descriptor()
                 .type_layout_hash();
             let hash = if id & 0x8000 != 0 {
                 layout::hash(source, id & 0x7fff)
@@ -188,20 +188,20 @@ pub(super) fn render<'a>(
         let mut fields = String::new();
         let mut init = String::new();
         for port in ports {
-            let desc = port.descriptor;
+            let desc = port.descriptor();
             let name = port
-                .name
+                .name()
                 .map_or_else(|| format!("port_{}", desc.port_id()), str::to_owned);
             let key = default_identifier(&name, options.edition);
             let variant = format!("{prefix}{}", type_identifier(&key));
             let id = port
-                .type_id
+                .type_id()
                 .or_else(|| layout::lookup(source, desc.type_layout_hash()));
             let ty = if let Some(id) = id {
                 lenses.codecs.codec(id, &variant)?.rust
-            } else if !port.event_fields.is_empty() {
+            } else if !port.event_fields().is_empty() {
                 let mut fields = String::new();
-                for (_, id) in port.event_fields {
+                for &(_, id) in port.event_fields() {
                     let _ = write!(fields, "{},", lenses.codecs.codec(id, &variant)?.rust);
                 }
                 format!("({fields})")

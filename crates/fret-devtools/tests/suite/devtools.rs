@@ -1035,7 +1035,7 @@ fn replacing_a_computed_expression_revokes_its_old_value_in_store_and_dag() {
     assert!(scene.store.set_privacy(credential, PathPrivacy::Secret));
     for path in [alias, downstream] {
         assert_ne!(
-            scene.store.inspect_path(path).unwrap().value,
+            scene.store.inspect_path(path).unwrap().value(),
             InspectedValue::Public(&old)
         );
     }
@@ -1046,7 +1046,7 @@ fn replacing_a_computed_expression_revokes_its_old_value_in_store_and_dag() {
     );
     for path in [alias, downstream] {
         assert_ne!(
-            scene.store.inspect_path(path).unwrap().value,
+            scene.store.inspect_path(path).unwrap().value(),
             InspectedValue::Public(&old)
         );
         scene.action(actions::SELECT_PATH, path.0);

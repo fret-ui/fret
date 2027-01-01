@@ -68,22 +68,58 @@ pub struct LocalizeArgs {
 /// Static metadata for a translation lookup in a host expression.
 #[derive(Debug, Clone, Copy)]
 pub struct LocalizationCall<'a> {
-    /// Message identifier in the catalog.
-    pub key: &'a str,
-    /// Optional message attribute.
-    pub attr: Option<&'a str>,
-    /// Explicit catalog domain, when present.
-    pub domain: Option<&'a str>,
-    /// Argument names in the authored order.
-    pub names: &'a [SmolStr],
-    /// Whether the call supplies a grammatical context.
-    pub has_context: bool,
-    /// Whether the call supplies a plural count.
-    pub has_plural: bool,
-    /// Number of declared inline placeholders.
-    pub inline_count: usize,
-    /// Absolute UTF-8 byte offsets (start, exclusive end) for a call.
-    pub range: Option<(u32, u32)>,
+    pub(crate) key: &'a str,
+    pub(crate) attr: Option<&'a str>,
+    pub(crate) domain: Option<&'a str>,
+    pub(crate) names: &'a [SmolStr],
+    pub(crate) has_context: bool,
+    pub(crate) has_plural: bool,
+    pub(crate) inline_count: usize,
+    pub(crate) range: Option<(u32, u32)>,
+}
+
+impl<'a> LocalizationCall<'a> {
+    /// Describes a message lookup with named arguments and no context or plural count.
+    pub const fn new(key: &'a str, names: &'a [SmolStr]) -> Self {
+        Self {
+            key,
+            attr: None,
+            domain: None,
+            names,
+            has_context: false,
+            has_plural: false,
+            inline_count: 0,
+            range: None,
+        }
+    }
+
+    crate::macros::accessors! {
+        /// Message identifier in the catalog.
+        pub [const] fn key(&self) -> &'a str = self.key;
+        /// Optional message attribute.
+        pub [const] fn attr(&self) -> Option<&'a str> = self.attr;
+        /// Explicit catalog domain, when present.
+        pub [const] fn domain(&self) -> Option<&'a str> = self.domain;
+        /// Argument names in the authored order.
+        pub [const] fn names(&self) -> &'a [SmolStr] = self.names;
+        /// Whether the call supplies a grammatical context.
+        pub [const] fn has_context(&self) -> bool = self.has_context;
+        /// Whether the call supplies a plural count.
+        pub [const] fn has_plural(&self) -> bool = self.has_plural;
+        /// Number of declared inline placeholders.
+        pub [const] fn inline_count(&self) -> usize = self.inline_count;
+        /// Absolute UTF-8 byte offsets (start, exclusive end) for a call.
+        pub [const] fn range(&self) -> Option<(u32, u32)> = self.range;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_domain(domain: Option<&'a str>);
+        [const] fn with_attr(attr: Option<&'a str>);
+        [const] fn with_has_plural(has_plural: bool);
+        [const] fn with_has_context(has_context: bool);
+        [const] fn with_inline_count(inline_count: usize);
+        [const] fn with_range(range: Option<(u32, u32)>);
+    }
 }
 
 pub(crate) enum FormatOperand<'a> {

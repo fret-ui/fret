@@ -441,13 +441,13 @@ impl Harness {
             Duration::from_millis(millis).as_secs_f32(),
         );
         UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut self.tree,
-                store: &mut self.store,
-                text: &mut self.text,
-                paint_cache: &mut Default::default(),
-                draw_list: &mut Default::default(),
-            },
+            SurfaceFrame::new(
+                &mut self.tree,
+                &mut self.store,
+                &mut self.text,
+                &mut Default::default(),
+                &mut Default::default(),
+            ),
             &mut self.runtime,
         )
         .step(input, [&mut self.mount])
@@ -1121,13 +1121,13 @@ fn a_hover_paused_toast_sleeps_until_pointer_leave_resumes_its_countdown() {
     let duration = Duration::from_secs(1);
     let toast = ui.push(viewport, Toast::new("Countdown").with_timeout(duration));
     let node = ui.toast(viewport, toast).node().unwrap();
-    assert!(!ui.surface_frame(0).motion_busy);
+    assert!(!ui.surface_frame(0).motion_busy());
     ui.assert_toast_wake(Some(1_000));
 
     ui.move_pointer(ui.point(node));
     let _ = ui.tree.take_anim_frame_request();
     for millis in [0, 5_000] {
-        assert!(!ui.surface_frame(millis).motion_busy);
+        assert!(!ui.surface_frame(millis).motion_busy());
         ui.assert_toast_wake(None);
         assert!(!ui.tree.take_anim_frame_request());
         assert_eq!(
@@ -1147,13 +1147,13 @@ fn a_hover_paused_toast_sleeps_until_pointer_leave_resumes_its_countdown() {
     ui.assert_toast_wake(Some(1_000));
     assert!(!ui.tree.has_anim_frame_request());
     let _ = ui.tree.tick_caret(0.25);
-    assert!(!ui.surface_frame(5_000).motion_busy);
+    assert!(!ui.surface_frame(5_000).motion_busy());
     ui.assert_toast_wake(Some(750));
     assert!(
         matches!(ui.toast(viewport, toast).timer(), ToastTimer::Running(remaining)
         if remaining == Duration::from_millis(750))
     );
-    assert!(!ui.surface_frame(750).motion_busy);
+    assert!(!ui.surface_frame(750).motion_busy());
     assert!(ui.runtime.toast_presentations(viewport).next().is_none());
 }
 
@@ -1167,9 +1167,9 @@ fn layout_sync_resumes_a_toast_after_direct_or_accessibility_focus_leaves() {
         let toast = ui.push(viewport, Toast::new("Countdown").with_timeout(duration));
         let card = ui.toast(viewport, toast).node().unwrap();
         ui.focus(ui.card_part(viewport, card, "toast_dismiss"));
-        assert!(!ui.surface_frame(0).motion_busy);
+        assert!(!ui.surface_frame(0).motion_busy());
         let _ = ui.tree.take_anim_frame_request();
-        assert!(!ui.surface_frame(5_000).motion_busy);
+        assert!(!ui.surface_frame(5_000).motion_busy());
         assert!(!ui.tree.has_anim_frame_request());
         assert_eq!(
             ui.toast(viewport, toast).timer(),
@@ -1183,14 +1183,14 @@ fn layout_sync_resumes_a_toast_after_direct_or_accessibility_focus_leaves() {
             ui.tree.set_focus(Some(outside));
         }
         assert_eq!(ui.tree.focused(), Some(outside));
-        assert!(!ui.surface_frame(5_000).motion_busy);
+        assert!(!ui.surface_frame(5_000).motion_busy());
         assert_eq!(
             ui.toast(viewport, toast).timer(),
             ToastTimer::Running(duration)
         );
         ui.assert_toast_wake(Some(1_000));
         assert!(!ui.tree.has_anim_frame_request());
-        assert!(!ui.surface_frame(1_000).motion_busy);
+        assert!(!ui.surface_frame(1_000).motion_busy());
         assert!(ui.runtime.toast_presentations(viewport).next().is_none());
     }
 }
@@ -1214,28 +1214,28 @@ fn layout_sync_resumes_a_toast_when_it_moves_away_from_a_stationary_pointer() {
     let card = ui.toast(viewport, toast).node().unwrap();
     ui.move_pointer(ui.point(card));
     let _ = ui.tree.take_anim_frame_request();
-    assert!(!ui.surface_frame(0).motion_busy);
+    assert!(!ui.surface_frame(0).motion_busy());
     assert_eq!(
         ui.toast(viewport, toast).timer(),
         ToastTimer::Paused(duration)
     );
 
     assert!(ui.store.set(shifted, UiValue::Bool(true)));
-    assert!(!ui.surface_frame(5_000).motion_busy);
+    assert!(!ui.surface_frame(5_000).motion_busy());
     assert_eq!(
         ui.toast(viewport, toast).timer(),
         ToastTimer::Running(duration)
     );
     ui.assert_toast_wake(Some(1_000));
     assert!(!ui.tree.has_anim_frame_request());
-    assert!(!ui.surface_frame(1_000).motion_busy);
+    assert!(!ui.surface_frame(1_000).motion_busy());
     assert!(ui.runtime.toast_presentations(viewport).next().is_none());
 
     let persistent = ui.push(viewport, Toast::new("Persistent"));
     ui.move_pointer(ui.point(ui.toast(viewport, persistent).node().unwrap()));
     let _ = ui.tree.take_anim_frame_request();
     assert!(ui.store.set(shifted, UiValue::Bool(false)));
-    assert!(!ui.surface_frame(5_000).motion_busy);
+    assert!(!ui.surface_frame(5_000).motion_busy());
     assert!(!ui.tree.has_anim_frame_request());
     assert_eq!(
         ui.toast(viewport, persistent).timer(),
@@ -1294,7 +1294,7 @@ export component Main() {
             ui.advance(50);
         } else {
             let _ = ui.tree.take_anim_frame_request();
-            assert!(!ui.surface_frame(200).motion_busy);
+            assert!(!ui.surface_frame(200).motion_busy());
             assert!(!ui.tree.take_anim_frame_request());
             let start = ui.point(slot);
             let end = [start[0] + 65.0, start[1]];
@@ -1337,7 +1337,7 @@ export component Main() {
         );
         assert_eq!(ui.tree.style(slot).unwrap().opacity, 1.0);
         let _ = ui.tree.take_anim_frame_request();
-        assert!(!ui.surface_frame(0).motion_busy);
+        assert!(!ui.surface_frame(0).motion_busy());
         assert!(!ui.tree.take_anim_frame_request());
         ui.focus(dismiss);
         assert!(ui.dispatch(key(KeyCode::Enter)));

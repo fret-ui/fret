@@ -897,9 +897,9 @@ export component Main() { Button() }
         .unwrap();
     assert!(
         manifest
-            .actions
+            .actions()
             .iter()
-            .any(|entry| entry.name == "overlay.click")
+            .any(|entry| entry.name() == "overlay.click")
     );
     assert_eq!(embedded(&mut assets, BUTTON), (bytes, revision));
 }

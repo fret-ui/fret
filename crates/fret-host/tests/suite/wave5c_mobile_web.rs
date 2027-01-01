@@ -107,20 +107,14 @@ export component Tablet() {
                 monotonic_ns: epoch * 16_000_000,
             });
         let runtime = UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree,
-                store,
-                text,
-                paint_cache: &mut paint_cache,
-                draw_list: &mut draw_list,
-            },
+            SurfaceFrame::new(tree, store, text, &mut paint_cache, &mut draw_list),
             &mut controls,
         );
         assert!(
             mobile_frame(runtime, input, mapping, env, |runtime| runtime
                 .flush([&mut mount]))
             .unwrap()
-            .repainted
+            .repainted()
         );
         assert_eq!(
             tree.surface_mapping(root).unwrap().logical_size(),

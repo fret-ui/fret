@@ -215,16 +215,14 @@ impl HostApp for App {
         id: SurfaceId,
         runtime: &mut fret_host::UiSurfaceRuntime<'_>,
     ) -> std::result::Result<(), fret_data::BlueprintError> {
-        if let Err(error) = self
-            .hud
-            .sync_hosted_inspector(runtime.frame.tree, runtime.frame.store)
-        {
+        let (tree, store) = runtime.frame.tree_store_mut();
+        if let Err(error) = self.hud.sync_hosted_inspector(tree, store) {
             eprintln!("HUD inspector sync failed ({error})");
         }
         runtime.flush(self.frame_mounts(id))?;
         // Layout feedback can republish the authored image after before_frame.
-        self.hud
-            .update_panel_background(runtime.frame.tree, runtime.frame.store);
+        let (tree, store) = runtime.frame.tree_store_mut();
+        self.hud.update_panel_background(tree, store);
         Ok(())
     }
 

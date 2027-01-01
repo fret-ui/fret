@@ -2213,6 +2213,21 @@ impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } 
         self.assertFalse(any(path.startswith("kits/")
                              for path in check_boundaries.EXISTING_LITERAL_SEAMS))
 
+    def test_literal_seams_remain_empty_across_all_publishable_crates(self):
+        self.assertEqual(check_boundaries.EXISTING_LITERAL_SEAMS, {})
+
+    def test_data_configuration_defaults(self):
+        for name in ("GpuAdmissionBudget", "LocalizationProfile"):
+            with self.subTest(name=name):
+                self.assertIn(name, check_boundaries.DEFAULT_SEAMS)
+                path = check_boundaries.ROOT / "crates/fret-data/src/lib.rs"
+                source = f"#[non_exhaustive] pub struct {name} {{ pub enabled: bool }}"
+                errors = []
+                check_boundaries.check_public_structs({path: source}, errors)
+                self.assertEqual(errors, [
+                    f"crates/fret-data/src/lib.rs:1: {name} needs Default for downstream configuration"
+                ])
+
     def test_public_struct_allowlists_cannot_grow(self):
         for table in (check_boundaries.FIXED_RECORDS, check_boundaries.EXISTING_LITERAL_SEAMS):
             with patch.dict(table, {"extra.rs": {"Extra": "u8"}}):
@@ -2245,7 +2260,10 @@ impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } 
             )
             self.assertEqual(
                 errors,
-                ["crates/fret-new/src/lib.rs: stale public struct evolution debt allowlist entry Ghost"],
+                [
+                    "public struct evolution debt allowlist grew from 0 to 1",
+                    "crates/fret-new/src/lib.rs: stale public struct evolution debt allowlist entry Ghost",
+                ],
             )
 
     def test_fret_node_header_skips_state_scope_and_bare_directives(self):

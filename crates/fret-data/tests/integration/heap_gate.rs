@@ -55,7 +55,7 @@ fn cells_per_row() -> impl Iterator<Item = usize> {
 }
 
 fn span_count(node: &BlueprintNode) -> usize {
-    1 + node.entries.len()
+    1 + node.entries().len()
 }
 
 fn assert_core_fixture(tree: &UiTree, root: NodeId) {
@@ -363,19 +363,13 @@ export component Main() {
             } else {
                 assert_eq!(current, slots);
             }
-            SurfaceFrame {
-                tree: &mut tree,
-                store: &mut store,
-                text: &mut text,
-                paint_cache: &mut paint,
-                draw_list: &mut draws,
-            }
-            .step(
-                SurfaceFrameInput::new(root, ViewportMetrics::new([240.0, 100.0]), 1.0, 0.0),
-                [&mut mounted],
-                |_| {},
-            )
-            .unwrap();
+            SurfaceFrame::new(&mut tree, &mut store, &mut text, &mut paint, &mut draws)
+                .step(
+                    SurfaceFrameInput::new(root, ViewportMetrics::new([240.0, 100.0]), 1.0, 0.0),
+                    [&mut mounted],
+                    |_| {},
+                )
+                .unwrap();
             assert!(!draws.glyphs().is_empty());
             assert_eq!(mounted.named_output("value"), Some(&"0.00 ms".into()));
             let label = mounted.named_node("label").unwrap();
@@ -435,14 +429,7 @@ fn large_animation_steps_publish_terminal_emits_once() {
         let mut paint_cache = PaintCache::new();
         let mut draw_list = DrawList::new();
         let mut present = |tree: &mut UiTree, store: &mut DataStore, epoch| {
-            SurfaceFrame {
-                tree,
-                store,
-                text: &mut text,
-                paint_cache: &mut paint_cache,
-                draw_list: &mut draw_list,
-            }
-            .finish(
+            SurfaceFrame::new(tree, store, &mut text, &mut paint_cache, &mut draw_list).finish(
                 SurfaceFrameInput::new(root, ViewportMetrics::new([100.0; 2]), 1.0, dt)
                     .with_frame_epoch(epoch),
                 |input, tree, text| {
@@ -462,7 +449,7 @@ fn large_animation_steps_publish_terminal_emits_once() {
             store.action_interner().resolve(action).unwrap()
         });
         assert!(actions.eq(["finished"]));
-        assert!(!present(&mut tree, &mut store, 2).motion_busy);
+        assert!(!present(&mut tree, &mut store, 2).motion_busy());
         assert!(
             store
                 .publish_frame(&mut tree, [&mut mounted])

@@ -230,15 +230,15 @@ export component Card() { row(bg: $Palette.accent) }
 "#;
     provider.sources[2].1 = Some(CARD);
     let ui = ready(&mut provider, &root);
-    let revisions: Vec<_> = ui.dependencies.iter().map(|dep| dep.rev).collect();
+    let revisions: Vec<_> = ui.dependencies.iter().map(|dep| dep.rev()).collect();
     assert_eq!(revisions, [1, 2, 3]);
     let card = ui
         .declarations("component")
         .find(|node| node.arg(0).unwrap().as_str() == Some("Card"))
         .unwrap();
-    assert!(card.exported);
-    assert_eq!(card.span.file_id, 2);
-    let snapshot = ui.source_snapshot(card.span.file_id).unwrap();
+    assert!(card.exported());
+    assert_eq!(card.span().file_id, 2);
+    let snapshot = ui.source_snapshot(card.span().file_id).unwrap();
     assert_eq!(snapshot.bytes(), CARD.as_bytes());
     assert_eq!(snapshot.revision(), Some(3));
     let mut tree = UiTree::new();
@@ -399,15 +399,15 @@ export component Main() { left::Card(); right::Card() }
         .find(|node| node.arg(0).unwrap().as_str() == Some("Card"))
         .unwrap();
     let name = card.arg(0).unwrap();
-    let file = &blueprint.dependencies[card.span.file_id as usize];
-    assert_eq!(file.file_id, name.span.file_id);
-    assert_eq!(file.uri.as_str(), fetched[3]);
-    assert_eq!(file.rev, 4);
-    let snapshot = blueprint.source_snapshot(file.file_id).unwrap();
-    assert_eq!(snapshot.uri(), Some(&file.uri));
+    let file = &blueprint.dependencies[card.span().file_id as usize];
+    assert_eq!(file.file_id(), name.span().file_id);
+    assert_eq!(file.uri().as_str(), fetched[3]);
+    assert_eq!(file.rev(), 4);
+    let snapshot = blueprint.source_snapshot(file.file_id()).unwrap();
+    assert_eq!(snapshot.uri(), Some(file.uri()));
     assert_eq!(snapshot.bytes(), SHARED.as_bytes());
     assert_eq!(
-        &SHARED[name.span.start..name.span.start + name.span.len],
+        &SHARED[name.span().start..name.span().start + name.span().len],
         "Card"
     );
 
@@ -654,7 +654,7 @@ export component Main() { a::Nested(); b::Nested() }
     assert_eq!(
         dependencies
             .iter()
-            .map(|dep| (dep.uri.as_str(), dep.file_id, dep.rev))
+            .map(|dep| (dep.uri().as_str(), dep.file_id(), dep.rev()))
             .collect::<Vec<_>>(),
         [("root.fret", 0, 1), ("sub/shared.fret", 1, 3)]
     );
@@ -677,7 +677,7 @@ export component Main() { a::Nested(); b::Nested() }
         loaded
             .dependencies
             .iter()
-            .map(|dep| dep.uri.as_str())
+            .map(|dep| dep.uri().as_str())
             .collect::<Vec<_>>(),
         fetched
     );
@@ -709,7 +709,7 @@ export component Main() { Leaf() }"#,
         load_blueprint(&mut provider, &root).unwrap(),
         LoadOutcome::Pending { uris, dependencies }
             if uris.len() == 1 && uris[0].as_str() == "parts/leaf.fret"
-                && dependencies.len() == 1 && dependencies[0].uri == root
+                && dependencies.len() == 1 && dependencies[0].uri() == &root
     ));
 
     provider.sources[1].1 = Some(
@@ -888,11 +888,11 @@ export component DialogTrigger() {
     let manifest = blueprint.extract_manifest().unwrap();
     for name in ["DialogRoot", "DialogTrigger"] {
         let entry = manifest
-            .templates
+            .templates()
             .iter()
-            .find(|entry| entry.name == name)
+            .find(|entry| entry.name() == name)
             .unwrap();
-        assert_eq!(entry.span.file_id, 1);
+        assert_eq!(entry.span().file_id, 1);
     }
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
@@ -931,28 +931,30 @@ export component Main() { widgets::Card() }
     let ui = ready(&mut provider, &AssetUri::new("ui/root.fret").unwrap());
     let manifest = ui.extract_manifest().unwrap();
     let card = manifest
-        .templates
+        .templates()
         .iter()
-        .find(|entry| entry.name == "Card")
+        .find(|entry| entry.name() == "Card")
         .unwrap();
-    assert_eq!(card.span.file_id, 1);
+    assert_eq!(card.span().file_id, 1);
     let reads: Vec<_> = manifest
-        .read_paths
+        .read_paths()
         .iter()
-        .filter(|entry| !entry.instance_local)
-        .map(|entry| entry.name.as_str())
+        .filter(|entry| !entry.instance_local())
+        .map(|entry| entry.name().as_str())
         .collect();
     assert_eq!(reads, ["player.hp"]);
-    let read = &manifest.read_paths[0];
-    assert_eq!(read.span.file_id, 1);
-    assert!(PANEL[read.span.start..read.span.start + read.span.len].contains("\"player.hp\""));
+    let read = &manifest.read_paths()[0];
+    assert_eq!(read.span().file_id, 1);
+    assert!(
+        PANEL[read.span().start..read.span().start + read.span().len].contains("\"player.hp\"")
+    );
     assert!(
         manifest
-            .write_paths
+            .write_paths()
             .iter()
-            .all(|entry| entry.instance_local)
+            .all(|entry| entry.instance_local())
     );
-    assert_eq!(ui.dependencies[1].uri.as_str(), "ui/panels/panel.fret");
+    assert_eq!(ui.dependencies[1].uri().as_str(), "ui/panels/panel.fret");
 
     let mut store = DataStore::new();
     let hp = store.path("player.hp");
@@ -1129,7 +1131,7 @@ role = "library"
         blueprint
             .dependencies
             .iter()
-            .all(|dep| dep.uri.as_str().ends_with(".fret"))
+            .all(|dep| dep.uri().as_str().ends_with(".fret"))
     );
     let files = blueprint.asset_watches().files();
     for name in [

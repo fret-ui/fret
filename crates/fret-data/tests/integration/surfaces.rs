@@ -847,19 +847,19 @@ export component Main() {{
     };
     let paint_overlay = &mut overlay;
     let mut overlay_layout = None;
-    let result = SurfaceFrame {
-        tree: &mut tree,
-        store: &mut store,
-        text: &mut TextLayoutCache::new(),
-        paint_cache: &mut PaintCache::new(),
-        draw_list: &mut DrawList::new(),
-    }
+    let result = SurfaceFrame::new(
+        &mut tree,
+        &mut store,
+        &mut TextLayoutCache::new(),
+        &mut PaintCache::new(),
+        &mut DrawList::new(),
+    )
     .finish(input, |input, tree, text| {
         input.layout_with_measure(tree, text, measure);
         overlay_layout = tree.bounds(leaf);
         Some(paint_overlay)
     });
-    assert!(result.repainted);
+    assert!(result.repainted());
     assert_eq!(tree.bounds(leaf), Some(cold), "first layout was {first:?}");
     assert_eq!(overlay_layout, Some(cold));
     assert_eq!(overlay.painted, Some(cold));
@@ -883,16 +883,16 @@ fn steady_surface_frames_and_environment_publication_do_not_allocate() {
     environment.color_scheme = Some(ColorScheme::Dark);
     environment.high_contrast = true;
     let mut step = |store: &mut DataStore| {
-        SurfaceFrame {
-            tree: &mut tree,
+        SurfaceFrame::new(
+            &mut tree,
             store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        }
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        )
         .step(input, [], |_| {})
         .unwrap()
-        .repainted
+        .repainted()
     };
     assert!(step(&mut store));
     assert!(!step(&mut store));
@@ -981,16 +981,10 @@ fn presenting_two_roots_advances_motion_once_per_tree_and_epoch() {
             let viewport = ViewportMetrics::new([40.0 + 20.0 * index as f32, 20.0]);
             let input = SurfaceFrameInput::new(root, viewport, 1.0, 0.25).with_frame_epoch(epoch);
             let (paint_cache, draw_list) = &mut surfaces[index];
-            let result = SurfaceFrame {
-                tree,
-                store: &mut store,
-                text: &mut text,
-                paint_cache,
-                draw_list,
-            }
-            .step(input, [], |_| {})
-            .unwrap();
-            assert!(result.repainted);
+            let result = SurfaceFrame::new(tree, &mut store, &mut text, paint_cache, draw_list)
+                .step(input, [], |_| {})
+                .unwrap();
+            assert!(result.repainted());
             assert_eq!(
                 tree.style(root).unwrap().opacity,
                 opacity,
@@ -1167,16 +1161,10 @@ fn setting_geometry_reextracts_the_current_surface() {
     let mut draw = DrawList::new();
     let input = SurfaceFrameInput::new(root, ViewportMetrics::new([80.0; 2]), 1.0, 0.0);
     let mut frame = |tree: &mut UiTree| {
-        SurfaceFrame {
-            tree,
-            store: &mut store,
-            text: &mut text,
-            paint_cache: &mut cache,
-            draw_list: &mut draw,
-        }
-        .step(input, [], |_| {})
-        .unwrap()
-        .repainted
+        SurfaceFrame::new(tree, &mut store, &mut text, &mut cache, &mut draw)
+            .step(input, [], |_| {})
+            .unwrap()
+            .repainted()
     };
     assert!(frame(&mut tree));
     assert!(!frame(&mut tree));

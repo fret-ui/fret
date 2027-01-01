@@ -210,10 +210,10 @@ export component Hidden() { text("Hidden") }
     let entries = module
         .manifest_all()
         .unwrap()
-        .templates
-        .into_iter()
-        .filter(|entry| module.is_entry_template(&entry.name))
-        .map(|entry| entry.name)
+        .templates()
+        .iter()
+        .filter(|entry| module.is_entry_template(entry.name()))
+        .map(|entry| entry.name().clone())
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(
         entries,
@@ -222,8 +222,8 @@ export component Hidden() { text("Hidden") }
     for (name, expected) in [("Foo", "Foo"), ("Other", "Bar")] {
         assert!(module.is_entry_template(name));
         let manifest = module.manifest(name).unwrap();
-        assert_eq!(manifest.templates.len(), 1);
-        assert_eq!(manifest.templates[0].name, name);
+        assert_eq!(manifest.templates().len(), 1);
+        assert_eq!(manifest.templates()[0].name(), name);
         let mut tree = UiTree::new();
         let mut store = DataStore::new();
         let mount = module

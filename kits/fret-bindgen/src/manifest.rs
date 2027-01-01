@@ -297,9 +297,9 @@ impl BindingManifest {
                 .dependencies
                 .iter()
                 .map(|dependency| DependencyPin {
-                    uri: dependency.uri.clone(),
-                    revision: dependency.rev,
-                    namespace: dependency.namespace.to_string(),
+                    uri: dependency.uri().clone(),
+                    revision: dependency.rev(),
+                    namespace: dependency.namespace().to_string(),
                 })
                 .collect(),
             ..Self::new(schema_hash)

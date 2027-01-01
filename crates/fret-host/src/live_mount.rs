@@ -323,11 +323,9 @@ impl LiveMount {
         #[cfg(feature = "hot-reload")]
         if !runtime.is_layout_feedback() {
             // The live reloader presents source diagnostics while the retained mount keeps running.
-            let _ = self.reload_with_deltas(
-                (runtime.frame.tree, runtime.frame.store, runtime.controls),
-                self.root(),
-                &mut receive,
-            );
+            let (tree, store) = runtime.frame.tree_store_mut();
+            let _ =
+                self.reload_with_deltas((tree, store, runtime.controls), self.root(), &mut receive);
         }
         runtime.flush_with_mount_deltas(mount_group(mounts.into_iter(), Some(self)), receive)
     }

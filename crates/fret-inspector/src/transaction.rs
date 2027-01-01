@@ -97,9 +97,10 @@ impl EditValue {
     fn apply(&self, object: &mut dyn UiReflect, path: &str) -> Result<(), WriteRejection> {
         let accepted = match self {
             Self::Field(value) => {
-                return object
-                    .try_set_field(path, value.clone())
-                    .map_err(|issue| WriteRejection::new(issue.code, issue.message));
+                return object.try_set_field(path, value.clone()).map_err(|issue| {
+                    let (code, message) = issue.into_parts();
+                    WriteRejection::new(code, message)
+                });
             }
             Self::Override(value) => object.set_field_override(path, value.clone()),
             Self::Keyframe { address, value } => {

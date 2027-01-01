@@ -166,9 +166,9 @@ mod atlas {
             .compressed_texture(&uris[1], "prompt", astc_format)
             .unwrap();
         let panel = atlas.nine_patch_texture(&uris[2], "panel").unwrap();
-        assert_eq!(bc7.page().image.as_str(), "asset://ui/menu.bc7");
+        assert_eq!(bc7.page().image().as_str(), "asset://ui/menu.bc7");
         assert_eq!(bc7.compression(), Some(AtlasCompression::Bc7));
-        assert_eq!(astc.page().image.as_str(), "asset://ui/glyphs.astc");
+        assert_eq!(astc.page().image().as_str(), "asset://ui/glyphs.astc");
         assert_eq!(astc.compression(), Some(astc_format));
         assert_eq!(panel.page(), bc7.page());
         assert!(
@@ -387,7 +387,7 @@ export component Main() {
         let changed = [ADDED, ATLAS, MESSAGES, UI];
         assert_eq!(
             plan.changed()
-                .map(|entry| entry.uri.as_str())
+                .map(|entry| entry.uri().as_str())
                 .collect::<Vec<_>>(),
             changed
         );
@@ -445,8 +445,8 @@ export component Main() {
         };
         let atlas =
             ResourceMap::from_tex_packer(&AssetUri::new(ATLAS).unwrap(), bytes.as_ref()).unwrap();
-        assert_eq!(atlas.sprite("hero").unwrap().frame.x, 8);
-        assert_eq!(atlas.pages()[0].image.as_str(), ADDED);
+        assert_eq!(atlas.sprite("hero").unwrap().frame().x, 8);
+        assert_eq!(atlas.pages()[0].image().as_str(), ADDED);
         assert_eq!(
             reload
                 .reload(&mut live, &mut tree, root, &mut store, &mut mount)
@@ -478,7 +478,7 @@ export component Main() {
             manifest
         );
         assert_eq!(
-            manifest.entries()[1].sha256,
+            manifest.entries()[1].sha256(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         let entry = &encoded["entries"][0];

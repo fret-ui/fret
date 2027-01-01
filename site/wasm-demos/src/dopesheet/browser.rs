@@ -42,13 +42,13 @@ pub(super) struct HostedSurface {
 impl HostedSurface {
     fn runtime(&mut self) -> UiSurfaceRuntime<'_> {
         UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut self.tree,
-                store: &mut self.store,
-                text: &mut self.text,
-                paint_cache: &mut self.paint,
-                draw_list: &mut self.list,
-            },
+            SurfaceFrame::new(
+                &mut self.tree,
+                &mut self.store,
+                &mut self.text,
+                &mut self.paint,
+                &mut self.list,
+            ),
             &mut self.controls,
         )
     }
@@ -72,7 +72,7 @@ impl Editor {
     }
     fn flush(&mut self, rt: &mut UiSurfaceRuntime<'_>) -> Result<()> {
         let pane = &mut self.panes[0];
-        let tree = &mut *rt.frame.tree;
+        let (tree, store) = rt.frame.tree_store_mut();
         let target = pane.target.node();
         let size = tree
             .bounds(target)
@@ -95,17 +95,20 @@ impl Editor {
             self.session.rebuild_snapshot()?;
             pane.dirty = true;
         }
-        pane.publisher.try_publish(&self.session, rt.frame.store)?;
-        publish_tools(&self.session, pane.keys, rt.frame.store);
+        pane.publisher.try_publish(&self.session, store)?;
+        publish_tools(&self.session, pane.keys, store);
         if std::mem::take(&mut pane.dirty) {
             tree.mark_dirty(target, DirtyFlags::PAINT);
         }
         rt.flush([&mut pane.mount])?;
-        pane.binding =
-            DopesheetPanes::bind(rt.frame.tree, &pane.mount, pane.mount.named_node("canvas"));
+        pane.binding = DopesheetPanes::bind(
+            rt.frame.tree(),
+            &pane.mount,
+            pane.mount.named_node("canvas"),
+        );
         pane.target = pane
             .binding
-            .canvas(rt.frame.tree)
+            .canvas(rt.frame.tree())
             .ok_or("lost animation canvas")?;
         Ok(())
     }
@@ -592,14 +595,14 @@ impl DopesheetWeb {
             )
             .map_err(|e: Box<dyn std::error::Error>| e.to_string())?;
         ui.tree.drain_cues().for_each(drop);
-        if result.repainted {
+        if result.repainted() {
             self.painted += 1;
             self.damage = ui.paint.damage_region();
         }
         if self.app.session.needs_tick() {
             return Ok(Some(0.));
         }
-        Ok(match result.wake {
+        Ok(match result.wake() {
             WakeDemand::Parked => None,
             WakeDemand::ContinuousFrame => Some(0.),
             WakeDemand::OneShotDeadline { deadline_ns } => {

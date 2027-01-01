@@ -122,11 +122,11 @@ fn runtime_fluent_overrides_real_registry_and_app_copy_with_partial_fallback_and
             _: &str,
             _: bool,
         ) -> Option<fret_data::i18n::InputPrompt> {
-            Some(fret_data::i18n::InputPrompt {
-                width: 18.0,
-                height: 12.0,
-                alt: if action == "accept" { "A" } else { "B" }.into(),
-            })
+            Some(fret_data::i18n::InputPrompt::new(
+                18.0,
+                12.0,
+                if action == "accept" { "A" } else { "B" }.into(),
+            ))
         }
         fn revision(&self) -> u64 {
             self.0.read().unwrap().revision()

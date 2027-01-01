@@ -88,10 +88,7 @@ fn rejected_graph_changes_preserve_pending_work_and_equality_cutoff() {
     let mut store = DataStore::new();
     let [source, positive, sink, spare] =
         ["source", "positive", "sink", "spare"].map(|p| store.path(p));
-    let filter = CompiledExpr::from_path_access(PathAccess {
-        base: source,
-        channel: Some(VectorChannel::X),
-    });
+    let filter = CompiledExpr::from_path_access(PathAccess::new(source, Some(VectorChannel::X)));
     assert!(store.set(source, UiValue::Vec2([1.0, 1.0])));
     store
         .replace_computed([(positive, Some(filter.clone()))])
@@ -736,13 +733,13 @@ fn keyed_projection_writes_only_its_matched_row_after_reorder() {
         .project_row(list, "meta.id", &ValueKey::I64(2), 1, "name")
         .unwrap();
     let inspected = store.inspect_path(projected).unwrap();
-    assert_eq!(inspected.dependencies, [list]);
-    assert!(inspected.writable);
+    assert_eq!(inspected.dependencies(), [list]);
+    assert!(inspected.writable());
     assert!(
         store
             .inspect_path(list)
             .unwrap()
-            .dependents
+            .dependents()
             .contains(&projected)
     );
     assert_eq!(
@@ -801,7 +798,7 @@ fn keyed_projection_writes_only_its_matched_row_after_reorder() {
     assert!(!store.set(projected, "not a replacement row".into()));
     assert!(store.set_privacy(list, PathPrivacy::Secret));
     assert_eq!(
-        store.inspect_path(sibling).unwrap().value,
+        store.inspect_path(sibling).unwrap().value(),
         InspectedValue::Redacted
     );
 }
@@ -1151,12 +1148,12 @@ fn inspection_distinguishes_null_and_lists_subscribers_across_trees() {
     let mut store = DataStore::new();
     let [empty, source, derived] = ["empty", "source", "derived"].map(|name| store.path(name));
     assert_eq!(
-        store.inspect_path(empty).unwrap().value,
+        store.inspect_path(empty).unwrap().value(),
         InspectedValue::Uninitialized
     );
     assert_eq!(store.edit_inspected_path(empty, UiValue::Null), Ok(false));
     assert_eq!(
-        store.inspect_path(empty).unwrap().value,
+        store.inspect_path(empty).unwrap().value(),
         InspectedValue::Public(&UiValue::Null)
     );
     store
@@ -1164,40 +1161,36 @@ fn inspection_distinguishes_null_and_lists_subscribers_across_trees() {
         .unwrap();
     let mut trees = [UiTree::new(), UiTree::new()];
     assert_eq!(
-        store.inspect_path(derived).unwrap().value,
+        store.inspect_path(derived).unwrap().value(),
         InspectedValue::Uninitialized
     );
     store.flush(&mut trees[0]);
     assert_eq!(store.edit_inspected_path(source, 12_i64.into()), Ok(true));
     assert_eq!(store.edit_inspected_path(source, 12_i64.into()), Ok(false));
     assert_eq!(
-        store.inspect_path(derived).unwrap().value,
+        store.inspect_path(derived).unwrap().value(),
         InspectedValue::Public(&UiValue::Null)
     );
     let expected = trees.each_mut().map(|tree| {
         let node = tree.spawn(NodeKind::Text("".into()), NodeStyle::default());
         store.replace_bindings(tree, node, [("value".into(), derived, None)]);
         store.flush(tree);
-        BindingSubscriber {
-            tree: tree.id(),
-            node,
-            property: "value",
-        }
+        BindingSubscriber::new(tree.id(), node, "value")
     });
     let source_info = store.inspect_path(source).unwrap();
-    assert_eq!(source_info.dependents, [derived]);
-    assert!(source_info.writable);
+    assert_eq!(source_info.dependents(), [derived]);
+    assert!(source_info.writable());
     let info = store.inspect_path(derived).unwrap();
-    assert_eq!(info.name, Some("derived"));
-    assert_eq!(info.kind, Some(ValueKind::I64));
-    assert_eq!(info.value, InspectedValue::Public(&UiValue::I64(12)));
-    assert_eq!(info.dependencies, [source]);
-    assert!(!info.writable);
-    assert_eq!(info.subscribers.len(), 2);
+    assert_eq!(info.name(), Some("derived"));
+    assert_eq!(info.kind(), Some(ValueKind::I64));
+    assert_eq!(info.value(), InspectedValue::Public(&UiValue::I64(12)));
+    assert_eq!(info.dependencies(), [source]);
+    assert!(!info.writable());
+    assert_eq!(info.subscribers().len(), 2);
     assert!(
         expected
             .iter()
-            .all(|reader| info.subscribers.contains(reader))
+            .all(|reader| info.subscribers().contains(reader))
     );
     assert_eq!(
         store.edit_inspected_path(derived, 13_i64.into()),
@@ -1220,29 +1213,25 @@ fn inspection_omits_host_subscriptions_for_retired_nodes() {
     let other = other_mount.named_node("label").unwrap();
     store.replace_bindings(&tree, node, [("value".into(), path, None)]);
     store.replace_bindings(&other_tree, other, [("value".into(), path, None)]);
-    assert_eq!(store.inspect_path(path).unwrap().subscribers.len(), 2);
+    assert_eq!(store.inspect_path(path).unwrap().subscribers().len(), 2);
     mount.unmount(&mut tree, &mut store);
     assert!(tree.kind(node).is_none());
-    let remaining = BindingSubscriber {
-        tree: other_tree.id(),
-        node: other,
-        property: "value",
-    };
+    let remaining = BindingSubscriber::new(other_tree.id(), other, "value");
     assert_eq!(
         store
             .inspect_path_with_tree(path, &tree)
             .unwrap()
-            .subscribers,
+            .subscribers(),
         [remaining]
     );
     store.flush(&mut tree);
-    assert_eq!(store.inspect_path(path).unwrap().subscribers, [remaining]);
+    assert_eq!(store.inspect_path(path).unwrap().subscribers(), [remaining]);
     assert!(other_tree.remove_subtree(other));
     assert!(
         store
             .inspect_path_with_tree(path, &other_tree)
             .unwrap()
-            .subscribers
+            .subscribers()
             .is_empty()
     );
 }
@@ -1254,7 +1243,7 @@ fn inspection_writes_keep_the_inferred_kind_and_computed_values_read_only() {
     let count = store.path("count");
     let locked = store.path("locked");
     assert_eq!(
-        store.inspect_path(count).unwrap().value,
+        store.inspect_path(count).unwrap().value(),
         InspectedValue::Uninitialized
     );
     assert_eq!(store.edit_inspected_path(count, 7.into()), Ok(true));
@@ -1263,8 +1252,8 @@ fn inspection_writes_keep_the_inferred_kind_and_computed_values_read_only() {
         .unwrap();
     store.flush(&mut tree);
     let info = store.inspect_path(count).unwrap();
-    assert_eq!(info.kind, Some(ValueKind::I64));
-    assert!(info.writable);
+    assert_eq!(info.kind(), Some(ValueKind::I64));
+    assert!(info.writable());
     assert_eq!(
         store.edit_inspected_path(count, true.into()),
         Err(InspectionWriteError::TypeMismatch {
@@ -1373,20 +1362,20 @@ fn inspection_redacts_projected_aliases_and_transitive_computed_paths_before_flu
     store.flush(&mut tree);
     assert_eq!(store.get(base), Some(&UiValue::from(vec![row(8)])));
     let info = store.inspect_path(channel).unwrap();
-    assert_eq!(info.name, None);
-    assert_eq!(info.dependencies, [base]);
-    assert_eq!(info.dependents, [alias]);
-    assert_eq!(info.value, InspectedValue::Public(&8.into()));
-    assert_eq!(store.inspect_path(base).unwrap().dependents, [channel]);
+    assert_eq!(info.name(), None);
+    assert_eq!(info.dependencies(), [base]);
+    assert_eq!(info.dependents(), [alias]);
+    assert_eq!(info.value(), InspectedValue::Public(&8.into()));
+    assert_eq!(store.inspect_path(base).unwrap().dependents(), [channel]);
     assert_eq!(store.get(downstream), Some(&8.into()));
 
     assert!(store.set_privacy(base, PathPrivacy::Secret));
     for path in [base, channel, alias, downstream] {
         let info = store.inspect_path(path).unwrap();
         assert!(store.is_diagnostic_redacted(path));
-        assert_eq!(info.value, InspectedValue::Redacted);
-        assert_eq!(info.revision, None);
-        assert!(!info.writable);
+        assert_eq!(info.value(), InspectedValue::Redacted);
+        assert_eq!(info.revision(), None);
+        assert!(!info.writable());
         assert_eq!(
             store.edit_inspected_path(path, 9.into()),
             Err(InspectionWriteError::Redacted)
@@ -1406,7 +1395,7 @@ fn inspection_redacts_projected_aliases_and_transitive_computed_paths_before_flu
         .unwrap();
     store.flush(&mut tree);
     assert_eq!(
-        store.inspect_path(downstream).unwrap().value,
+        store.inspect_path(downstream).unwrap().value(),
         InspectedValue::Public(&UiValue::Null)
     );
     assert!(store.is_diagnostic_redacted(PathId(u32::MAX)));
@@ -1627,9 +1616,9 @@ fn disjoint_and_shared_paths_survive_tree_removal_and_binding_replacement() {
         };
         assert_eq!(store.flush(tree).bindings_evaluated, expected);
     }
-    assert_eq!(store.inspect_path(isolated).unwrap().subscribers.len(), 2);
+    assert_eq!(store.inspect_path(isolated).unwrap().subscribers().len(), 2);
     assert_eq!(
-        store.inspect_path(shared).unwrap().subscribers.len(),
+        store.inspect_path(shared).unwrap().subscribers().len(),
         views.len() - 3
     );
 }

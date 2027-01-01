@@ -731,13 +731,13 @@ fn idle_semantic_flush_keeps_pending_work_and_withholds_partial_updates() {
         ) -> Result<(), BlueprintError> {
             assert_eq!(surface, SURFACE);
             if std::mem::take(&mut self.fail_next) {
-                set_label(runtime.frame.tree, self.status, "Partial");
+                set_label(runtime.frame.tree_mut(), self.status, "Partial");
                 return Err(BlueprintError::new(
                     Default::default(),
                     "status refresh failed",
                 ));
             }
-            set_label(runtime.frame.tree, self.status, "Saved");
+            set_label(runtime.frame.tree_mut(), self.status, "Saved");
             Ok(())
         }
     }

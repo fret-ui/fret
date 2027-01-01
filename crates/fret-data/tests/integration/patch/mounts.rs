@@ -71,21 +71,21 @@ export component Main() { Counter(label: label) }
     let manifest = module.manifest("Main").unwrap();
     assert!(
         manifest
-            .read_paths
+            .read_paths()
             .iter()
-            .any(|entry| entry.name == "host.label")
+            .any(|entry| entry.name() == "host.label")
     );
     assert!(
         !manifest
-            .read_paths
+            .read_paths()
             .iter()
-            .any(|entry| entry.name == "outside.secret")
+            .any(|entry| entry.name() == "outside.secret")
     );
     assert!(
         !manifest
-            .templates
+            .templates()
             .iter()
-            .any(|entry| entry.name == "Unused")
+            .any(|entry| entry.name() == "Unused")
     );
 
     let mut left = UiTree::new();

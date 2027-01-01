@@ -10,9 +10,9 @@ pub(super) struct Attributes {
 impl Attributes {
     pub fn new(blueprint: &UiBlueprint, node: &BlueprintNode) -> Self {
         let docs = blueprint
-            .source_snapshot(node.span.file_id)
+            .source_snapshot(node.span().file_id)
             .map_or_else(Vec::new, |snapshot| {
-                leading_docs(snapshot.bytes(), node.span.start)
+                leading_docs(snapshot.bytes(), node.span().start)
             });
         Self { docs }
     }

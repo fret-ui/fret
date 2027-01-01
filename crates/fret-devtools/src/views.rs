@@ -695,10 +695,10 @@ impl StoreView {
         let Some(info) = store.inspect_path(path) else {
             return;
         };
-        if !info.writable {
+        if !info.writable() {
             return;
         }
-        let value = match info.value {
+        let value = match info.value() {
             InspectedValue::Public(value) => format_draft(value),
             InspectedValue::Uninitialized => Some(String::new()),
             InspectedValue::Redacted => None,
@@ -723,7 +723,7 @@ impl StoreView {
             let info = store
                 .inspect_path(path)
                 .ok_or_else(|| rejection(InspectionWriteError::UnknownPath))?;
-            if matches!(info.value, InspectedValue::Redacted) {
+            if matches!(info.value(), InspectedValue::Redacted) {
                 return Err(rejection(InspectionWriteError::Redacted));
             }
             let seed = self.draft_seed.as_ref();
@@ -741,7 +741,7 @@ impl StoreView {
                         .public_value(draft)
                         .and_then(UiValue::as_str)
                         .unwrap_or_default();
-                    seed.and_then(|_| parse_draft(info.kind, text))
+                    seed.and_then(|_| parse_draft(info.kind(), text))
                         .ok_or_else(|| {
                             WriteRejection::new(
                                 "invalid-draft".into(),
@@ -822,7 +822,7 @@ impl Session {
         if self.store_view.selected != Some(path)
             && store.inspect_path(path).is_some_and(|inspection| {
                 inspection
-                    .name
+                    .name()
                     .is_none_or(|name| !name.starts_with(prefix.as_str()))
             })
         {
@@ -959,8 +959,8 @@ impl Session {
                         .map_or(UiValue::Null, invalidation)
                 };
                 path_info(store, info, |subscriber| {
-                    if subscriber.tree == tree.id() {
-                        invalidation(subscriber.node)
+                    if subscriber.tree() == tree.id() {
+                        invalidation(subscriber.node())
                     } else {
                         UiValue::Null
                     }
@@ -1007,51 +1007,47 @@ fn path_info(
     info: PathInspection<'_>,
     invalidated: impl Fn(fret_data::store::BindingSubscriber<'_>) -> UiValue,
 ) -> UiValue {
-    let (value, status, text_editable) = match info.value {
+    let (value, status, text_editable) = match info.value() {
         InspectedValue::Public(value) => (value.clone(), "public", format_draft(value).is_some()),
         InspectedValue::Redacted => (UiValue::Null, "redacted", false),
         InspectedValue::Uninitialized => (UiValue::Null, "uninitialized", true),
     };
     object([
-        ("id", info.id.0.into()),
+        ("id", info.id().0.into()),
         (
             "name",
-            if matches!(info.value, InspectedValue::Redacted) {
+            if matches!(info.value(), InspectedValue::Redacted) {
                 UiValue::Null
             } else {
-                info.name.map_or(UiValue::Null, UiValue::from)
+                info.name().map_or(UiValue::Null, UiValue::from)
             },
         ),
-        ("kind", info.kind.map_or(UiValue::Null, enum_name)),
-        ("origin", enum_name(info.origin)),
+        ("kind", info.kind().map_or(UiValue::Null, enum_name)),
+        ("origin", enum_name(info.origin())),
         ("status", status.into()),
         ("value", value),
-        ("revision", info.revision.map_or(UiValue::Null, count)),
-        ("writable", info.writable.into()),
-        ("text_editable", (text_editable && info.writable).into()),
+        ("revision", info.revision().map_or(UiValue::Null, count)),
+        ("writable", info.writable().into()),
+        ("text_editable", (text_editable && info.writable()).into()),
         (
             "dependencies",
             list(
-                info.dependencies
-                    .into_iter()
-                    .map(|path| path_edge(store, path)),
+                info.dependencies()
+                    .iter()
+                    .map(|&path| path_edge(store, path)),
             ),
         ),
         (
             "dependents",
-            list(
-                info.dependents
-                    .into_iter()
-                    .map(|path| path_edge(store, path)),
-            ),
+            list(info.dependents().iter().map(|&path| path_edge(store, path))),
         ),
         (
             "subscribers",
-            list(info.subscribers.into_iter().map(|subscriber| {
+            list(info.subscribers().iter().map(|&subscriber| {
                 object([
-                    ("node", node_value(Some(subscriber.node))),
-                    ("tree", enum_name(subscriber.tree)),
-                    ("property", subscriber.property.into()),
+                    ("node", node_value(Some(subscriber.node()))),
+                    ("tree", enum_name(subscriber.tree())),
+                    ("property", subscriber.property().into()),
                     ("last_invalidation", invalidated(subscriber)),
                 ])
             })),

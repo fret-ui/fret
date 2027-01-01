@@ -884,10 +884,8 @@ impl GalleryApp {
         runtime: &mut UiSurfaceRuntime<'_>,
         has_business_work: bool,
     ) {
-        let tree = &*runtime.frame.tree;
-        let store = &mut *runtime.frame.store;
+        let (tree, store, _, _, draw_list) = runtime.frame.reborrow().into_parts();
         let controls = &*runtime.controls;
-        let draw_list = &*runtime.frame.draw_list;
         let draw_rev = draw_list.revision();
         let cmds = draw_list.commands().len();
         if draw_rev == 0 || cmds == 0 {
@@ -1490,10 +1488,10 @@ impl HostApp for GalleryApp {
             if id == DUAL_SURFACE
                 && let Some(mount) = self.mounts.get_mut(&id)
             {
-                self.settings.refresh(runtime.frame.store, mount);
+                self.settings.refresh(runtime.frame.store_mut(), mount);
             }
             if id == APP_SURFACE {
-                let store = &mut *runtime.frame.store;
+                let store = runtime.frame.store_mut();
                 let store_rev = store.value_revision();
                 let needs_export_sync = self
                     .telemetry
@@ -1526,12 +1524,13 @@ impl HostApp for GalleryApp {
                 }
             }
             if let Some(tint) = self.gallery_tints.get_mut(&id) {
-                tint.capture(runtime.frame.tree, runtime.frame.store);
+                let (tree, store) = runtime.frame.tree_store_mut();
+                tint.capture(tree, store);
             }
             let mount_root = self.mounts[&id].root();
             let has_business_work = {
-                let store = &*runtime.frame.store;
-                let tree = &*runtime.frame.tree;
+                let store = runtime.frame.store();
+                let tree = runtime.frame.tree();
                 let state = self.telemetry.entry(id).or_default();
                 let store_changed = store.value_revision() != state.post_flush_store_revision;
                 let pending_pub = store.has_pending_publication(tree);
@@ -1582,16 +1581,17 @@ impl HostApp for GalleryApp {
             }
         })?;
         if editor_removed && !self.editors.contains_key(&id) {
-            set_bool(runtime.frame.store, code_inspector::MODIFIED, false);
+            set_bool(runtime.frame.store_mut(), code_inspector::MODIFIED, false);
         }
         if runtime.has_flushed() {
+            let (tree, store) = runtime.frame.tree_store_mut();
             if let Some(schedule) = schedule {
-                schedule.project(runtime.frame.tree, runtime.frame.store, mount);
+                schedule.project(tree, store, mount);
             }
             let mount_root = mount.root();
             sync_preview_results(
-                runtime.frame.tree,
-                runtime.frame.store,
+                tree,
+                store,
                 runtime.controls,
                 mount_root,
                 self.telemetry.entry(id).or_default(),
@@ -1606,7 +1606,8 @@ impl HostApp for GalleryApp {
             if runtime.is_layout_feedback() {
                 editor.prepare(runtime, mount.root(), self.theme);
             } else {
-                editor.publish(runtime.frame.tree, runtime.frame.store);
+                let (tree, store) = runtime.frame.tree_store_mut();
+                editor.publish(tree, store);
             }
         }
         if id == APP_SURFACE && runtime.is_layout_feedback() {
@@ -1615,7 +1616,7 @@ impl HostApp for GalleryApp {
                 .map_err(|error| BlueprintError::new(Default::default(), error.to_string()))?;
         }
         let state = self.telemetry.entry(id).or_default();
-        state.post_flush_store_revision = runtime.frame.store.value_revision();
+        state.post_flush_store_revision = runtime.frame.store_mut().value_revision();
         if !runtime.is_layout_feedback() {
             state.synced_in_prepare = false;
         }
@@ -3630,7 +3631,7 @@ fn advance_headless(
         &mut gallery.text_cache,
         gallery.app.as_mut(),
     )?;
-    if result.repainted {
+    if result.repainted() {
         let _ = gallery.app.finish_presented_telemetry(id);
     }
     Ok(())
@@ -6486,7 +6487,7 @@ export component Story() {
                     &mut gallery.text_cache,
                     gallery.app.as_mut(),
                 )?;
-                assert!(frame.repainted, "{id:?}");
+                assert!(frame.repainted(), "{id:?}");
                 assert!(!ui.draw_list().commands().is_empty(), "{id:?}");
                 assert_eq!(
                     ui.tree.root_direction(),
@@ -8587,7 +8588,10 @@ export component Story() {
             &mut gallery.text_cache,
             gallery.app.as_mut(),
         )?;
-        assert!(frame0.repainted, "frame 0 after option select must repaint");
+        assert!(
+            frame0.repainted(),
+            "frame 0 after option select must repaint"
+        );
         assert_eq!(
             ui.tree
                 .text_content(value_label)
@@ -8701,7 +8705,7 @@ export component Story() {
         let result =
             ui.step_with_app_at(story_id, frame_input, delayed_now, &mut text, app.as_mut())?;
         assert!(
-            result.repainted,
+            result.repainted(),
             "lazily mounted story must paint on frame 1"
         );
         assert!(
@@ -9067,7 +9071,7 @@ export component Story() {
                 env.color_scheme = Some(ColorScheme::Dark);
                 ui.store.set_surface_environment(&ui.tree, ui.root, env);
                 let res = ui.step_with_app_at(surface, input, now, &mut text, app.as_mut())?;
-                if res.repainted {
+                if res.repainted() {
                     let _ = app.finish_presented_telemetry(surface);
                 }
             }
@@ -9121,7 +9125,7 @@ export component Story() {
                 input.delta_seconds = 0.016;
                 let res = ui.step_with_app_at(surface, input, now, &mut text, app.as_mut())?;
                 assert!(
-                    !res.repainted,
+                    !res.repainted(),
                     "surface {surface:?} tick {tick}: idle step must not repaint"
                 );
                 assert_eq!(
@@ -9211,7 +9215,7 @@ export component Story() {
             env.color_scheme = Some(ColorScheme::Dark);
             ui.store.set_surface_environment(&ui.tree, ui.root, env);
             let res = ui.step_with_app_at(CATALOG_SURFACE, input, now, &mut text, app.as_mut())?;
-            if res.repainted {
+            if res.repainted() {
                 let _ = app.finish_presented_telemetry(CATALOG_SURFACE);
             }
         }
@@ -9224,7 +9228,7 @@ export component Story() {
             let (mut input, _) = headless_frame_input(ui.root, SCREEN, 1.0);
             input.delta_seconds = 0.016;
             let res = ui.step_with_app_at(CATALOG_SURFACE, input, now, &mut text, app.as_mut())?;
-            assert!(res.repainted, "business commit frame must repaint");
+            assert!(res.repainted(), "business commit frame must repaint");
         }
         let cmds_after_1 = app.finish_presented_telemetry(CATALOG_SURFACE);
         assert_eq!(
@@ -9247,7 +9251,7 @@ export component Story() {
             let (mut input, _) = headless_frame_input(ui.root, SCREEN, 1.0);
             input.delta_seconds = 0.016;
             let res = ui.step_with_app_at(CATALOG_SURFACE, input, now, &mut text, app.as_mut())?;
-            assert!(res.repainted, "mixed frame must repaint");
+            assert!(res.repainted(), "mixed frame must repaint");
         }
         assert!(
             !app.telemetry[&CATALOG_SURFACE].telemetry_only_frame,
@@ -9281,7 +9285,7 @@ export component Story() {
         input.delta_seconds = 0.016;
         let res = ui.step_with_app_at(CATALOG_SURFACE, input, now, &mut text, app.as_mut())?;
         assert!(
-            !res.repainted,
+            !res.repainted(),
             "settled surface must not repaint after settle frame"
         );
         let wake_path = ui.store.find_path("showcase.perf.wake").unwrap();
@@ -9314,7 +9318,7 @@ export component Story() {
             env.color_scheme = Some(ColorScheme::Dark);
             ui.store.set_surface_environment(&ui.tree, ui.root, env);
             let res = ui.step_with_app_at(APP_SURFACE, input, now, &mut text, app.as_mut())?;
-            if res.repainted {
+            if res.repainted() {
                 let _ = app.finish_presented_telemetry(APP_SURFACE);
             }
         }
@@ -9344,7 +9348,7 @@ export component Story() {
             let (mut input, _) = headless_frame_input(ui.root, SCREEN, 1.0);
             input.delta_seconds = 0.05;
             let res = ui.step_with_app_at(APP_SURFACE, input, now, &mut text, app.as_mut())?;
-            if res.repainted {
+            if res.repainted() {
                 let _ = app.finish_presented_telemetry(APP_SURFACE);
             }
         }
@@ -9370,7 +9374,7 @@ export component Story() {
             input.delta_seconds = 0.016;
             let res = ui.step_with_app_at(APP_SURFACE, input, now, &mut text, app.as_mut())?;
             assert!(
-                !res.repainted,
+                !res.repainted(),
                 "Scheduled timer HUD must not trigger spurious repaints before deadline"
             );
         }
@@ -9417,7 +9421,7 @@ export component Story() {
                 env.color_scheme = Some(ColorScheme::Dark);
                 ui.store.set_surface_environment(&ui.tree, ui.root, env);
                 let res = ui.step_with_app_at(surface, input, now, &mut text, app.as_mut())?;
-                if res.repainted {
+                if res.repainted() {
                     let _ = app.finish_presented_telemetry(surface);
                 }
             }
@@ -9441,7 +9445,7 @@ export component Story() {
                 let (mut input, _) = headless_frame_input(ui.root, SCREEN, 1.0);
                 input.delta_seconds = 0.016;
                 let res = ui.step_with_app_at(surface, input, now, &mut text, app.as_mut())?;
-                assert!(!res.repainted);
+                assert!(!res.repainted());
             }
             // Measure steady-state Gallery hooks & full frame allocations:
             // Gallery's own sync + telemetry hooks MUST incur 0 B on every surface, and the full
@@ -9461,7 +9465,7 @@ export component Story() {
                 let res = ui
                     .step_with_app_at(surface, input, now, &mut text, app.as_mut())
                     .expect("steady-state step");
-                assert!(!res.repainted);
+                assert!(!res.repainted());
                 let cmds = app.finish_presented_telemetry(surface);
                 assert!(cmds.is_empty());
             });

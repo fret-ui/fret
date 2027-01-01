@@ -1181,14 +1181,13 @@ impl FretTester {
         input.force_extract = self.force_extract;
         let surface = self.explicit_environment.then_some(self.environment);
         let (mut runtime, mounted, pending) = self.surface_runtime();
-        runtime.frame.tree.admit_anim_frame_requests(input.root);
+        runtime
+            .frame
+            .tree_mut()
+            .admit_anim_frame_requests(input.root);
         runtime.set_frame_metrics(input);
         if let Some(surface) = surface {
-            runtime.set_frame_environment(FrameEnvironment {
-                root: input.root,
-                surface,
-                system_locale: None,
-            });
+            runtime.set_frame_environment(FrameEnvironment::new(input.root, surface));
         }
         runtime.advance(dt);
         let batch = Self::publish_runtime(&mut runtime, mounted, pending, receive.as_deref_mut())?;
@@ -1219,9 +1218,9 @@ impl FretTester {
         Ok(Frame::new(
             self.elapsed,
             stats,
-            result.repainted,
-            result.motion_busy,
-            result.wake,
+            result.repainted(),
+            result.motion_busy(),
+            result.wake(),
         ))
     }
 
@@ -1239,13 +1238,13 @@ impl FretTester {
         &mut Option<MountedBundle>,
         &mut Option<MountDelta>,
     ) {
-        let frame = SurfaceFrame {
-            tree: &mut self.tree,
-            store: &mut self.store,
-            text: &mut self.text,
-            paint_cache: &mut self.paint_cache,
-            draw_list: &mut self.list,
-        };
+        let frame = SurfaceFrame::new(
+            &mut self.tree,
+            &mut self.store,
+            &mut self.text,
+            &mut self.paint_cache,
+            &mut self.list,
+        );
         (
             UiSurfaceRuntime::new(frame, &mut self.base),
             &mut self.mounted,
@@ -1268,12 +1267,8 @@ impl FretTester {
         if let (Some(receive), Some(mount)) = (receive, mounted.as_ref())
             && *pending != MountDelta::default()
         {
-            receive(
-                runtime.frame.tree,
-                runtime.frame.store,
-                mount,
-                &std::mem::take(pending),
-            );
+            let (tree, store) = runtime.frame.tree_store_mut();
+            receive(tree, store, mount, &std::mem::take(pending));
         }
         Ok(batch)
     }
@@ -1293,12 +1288,8 @@ impl FretTester {
         if let (Some(receive), Some(mount)) = (receive, mounted.as_ref())
             && *pending != MountDelta::default()
         {
-            receive(
-                runtime.frame.tree,
-                runtime.frame.store,
-                mount,
-                &std::mem::take(pending),
-            );
+            let (tree, store) = runtime.frame.tree_store_mut();
+            receive(tree, store, mount, &std::mem::take(pending));
         }
         Ok(())
     }

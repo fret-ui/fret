@@ -87,17 +87,8 @@ fn measured_offscreen_column_overflow_is_rejected_before_rebinding_the_grid() {
     let grid = mount.named_node("grid").unwrap();
     let before = rows(&tree, grid);
     let occupant = tree.occupant_id(before[0].1).unwrap();
-    let revision = VirtualRevision {
-        generation: 2,
-        revision: 2,
-    };
-    let axis = |count, sizes| VirtualAxisWindow {
-        count,
-        visible: 0..1,
-        sticky: vec![],
-        pinned: vec![],
-        sizes,
-    };
+    let revision = VirtualRevision::new(2, 2);
+    let axis = |count, sizes| VirtualAxisWindow::new(count, 0..1, sizes);
     // Provider-only geometry fits. Replacing the unmeasured column's
     // estimate with the authored width makes the combined extent overflow.
     let next = VirtualWindowSnapshot::new(
@@ -111,12 +102,7 @@ fn measured_offscreen_column_overflow_is_rejected_before_rebinding_the_grid() {
                 measured: [(1, 3.0e38)].into_iter().collect(),
             },
         )),
-        [VirtualWindowItem {
-            row: 0,
-            column: Some(0),
-            value: 200_i64.into(),
-            fields: vec![],
-        }],
+        [VirtualWindowItem::new(0, 200_i64.into()).with_column(Some(0))],
     )
     .unwrap();
     assert!(matches!(
@@ -324,28 +310,18 @@ export component Main() {
     )
     .unwrap();
     let snapshot = |rev, visible| {
-        let revision = VirtualRevision {
-            generation: 1,
-            revision: rev,
-        };
-        let axis = |size, visible| VirtualAxisWindow {
-            count: 10,
-            visible,
-            sticky: vec![],
-            pinned: vec![],
-            sizes: VirtualAxisSize::Fixed(size),
-        };
+        let revision = VirtualRevision::new(1, rev);
+        let axis =
+            |size, visible| VirtualAxisWindow::new(10, visible, VirtualAxisSize::Fixed(size));
         VirtualWindowSnapshot::new(
             revision,
             Arc::new(GridKeys(revision)),
             axis(20.0, visible),
             Some(axis(40.0, 1..3)),
             (0..4).flat_map(|row| {
-                (0..3).map(move |column| VirtualWindowItem {
-                    row,
-                    column: Some(column),
-                    value: ((row * 10 + column) as i64).into(),
-                    fields: vec![],
+                (0..3).map(move |column| {
+                    VirtualWindowItem::new(row, ((row * 10 + column) as i64).into())
+                        .with_column(Some(column))
                 })
             }),
         )

@@ -285,9 +285,9 @@ export component Main() {
 fn position_indexes_expressions_and_state_initializers_read_settled_computed_values() {
     fn erase_locations(nodes: &mut [BlueprintNode]) {
         for node in nodes {
-            node.span = SourceSpan::default();
-            for entry in Arc::make_mut(&mut node.entries) {
-                entry.span = SourceSpan::default();
+            node.set_span(SourceSpan::default());
+            for entry in node.entries_mut() {
+                entry.set_span(SourceSpan::default());
             }
         }
     }

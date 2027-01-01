@@ -137,25 +137,19 @@ export component Main() {
     let mut present = |tree: &mut UiTree, mount: &mut fret_data::runtime::MountedBundle| {
         let root = mount.root();
         tree.admit_anim_frame_requests(root);
-        SurfaceFrame {
-            tree,
-            store: &mut store,
-            text: &mut text,
-            paint_cache: &mut paint,
-            draw_list: &mut draw,
-        }
-        .finish_with_mount_context(
-            SurfaceFrameInput::new(root, ViewportMetrics::new([300.0, 120.0]), 1.0, 0.0),
-            &mut [mount],
-            (),
-            |(), input, tree, text| input.layout(tree, text),
-            |(), tree, store, bundles| {
-                store.publish_frame(tree, bundles.iter_mut().map(|bundle| &mut **bundle))?;
-                Ok(())
-            },
-            |()| None,
-        )
-        .unwrap()
+        SurfaceFrame::new(tree, &mut store, &mut text, &mut paint, &mut draw)
+            .finish_with_mount_context(
+                SurfaceFrameInput::new(root, ViewportMetrics::new([300.0, 120.0]), 1.0, 0.0),
+                &mut [mount],
+                (),
+                |(), input, tree, text| input.layout(tree, text),
+                |(), tree, store, bundles| {
+                    store.publish_frame(tree, bundles.iter_mut().map(|bundle| &mut **bundle))?;
+                    Ok(())
+                },
+                |()| None,
+            )
+            .unwrap()
     };
 
     for (sizing, width, field_width, mask) in [
@@ -183,7 +177,7 @@ export component Main() {
             let bounds = tree.local_bounds(fields).unwrap();
             assert_eq!([bounds.width, bounds.height], [field_width, 40.0]);
             assert!(!mount.has_pending_container_feedback(&tree, mount.root()));
-            assert_eq!(result.wake, WakeDemand::Parked, "{sizing:?}");
+            assert_eq!(result.wake(), WakeDemand::Parked, "{sizing:?}");
         }
     }
 }

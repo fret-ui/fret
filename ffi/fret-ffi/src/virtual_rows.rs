@@ -106,8 +106,8 @@ impl VirtualKeyOracle for RowKeys {
         let status = unsafe {
             (host.at)(
                 host.user_data,
-                revision.generation,
-                revision.revision,
+                revision.generation(),
+                revision.revision(),
                 index as u64,
                 &mut key,
             )
@@ -138,8 +138,8 @@ impl VirtualKeyOracle for RowKeys {
         let status = unsafe {
             (host.index_of)(
                 host.user_data,
-                revision.generation,
-                revision.revision,
+                revision.generation(),
+                revision.revision(),
                 key,
                 &mut index,
             )
@@ -230,10 +230,7 @@ pub(crate) unsafe fn build_virtual_window(
     if pull_count > max_rows {
         return Err(FRET_ERR_CAPACITY);
     }
-    let revision = VirtualRevision {
-        generation,
-        revision,
-    };
+    let revision = VirtualRevision::new(generation, revision);
     let host = match (key_at_fn, index_of_fn) {
         (None, None) => None,
         (Some(at), Some(index_of)) => Some(HostKeys {
@@ -274,12 +271,7 @@ pub(crate) unsafe fn build_virtual_window(
             // SAFETY: The source keeps each label readable through consumption.
             let label = unsafe { source_row.label.utf8()? };
             keys.push(source_row.key);
-            items.push(VirtualWindowItem {
-                row,
-                column: None,
-                value: UiValue::from(label),
-                fields: Vec::new(),
-            });
+            items.push(VirtualWindowItem::new(row, UiValue::from(label)));
         }
         (keys, items)
     };
@@ -291,13 +283,11 @@ pub(crate) unsafe fn build_virtual_window(
             count,
             host,
         }),
-        VirtualAxisWindow {
+        VirtualAxisWindow::new(
             count,
-            visible: first as usize..visible_end as usize,
-            sticky: Vec::new(),
-            pinned: Vec::new(),
-            sizes: VirtualAxisSize::Fixed(row_height),
-        },
+            first as usize..visible_end as usize,
+            VirtualAxisSize::Fixed(row_height),
+        ),
         None,
         items,
     )
@@ -590,7 +580,7 @@ export component Main() {
             )
             .unwrap();
         assert_eq!(
-            empty.axis(VirtualAxis::Row).unwrap().visible,
+            empty.axis(VirtualAxis::Row).unwrap().visible(),
             TOTAL as usize..TOTAL as usize
         );
         assert_eq!(source.pulls.load(Relaxed), 0);

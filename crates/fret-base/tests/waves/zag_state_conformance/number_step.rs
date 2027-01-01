@@ -120,13 +120,13 @@ export component Main() {
         (30.0, Color::WHITE),
     ] {
         UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut scene.tree,
-                store: &mut scene.store,
-                text: &mut text,
-                paint_cache: &mut paint_cache,
-                draw_list: &mut draw_list,
-            },
+            SurfaceFrame::new(
+                &mut scene.tree,
+                &mut scene.store,
+                &mut text,
+                &mut paint_cache,
+                &mut draw_list,
+            ),
             &mut scene.base,
         )
         .step(input, [&mut scene.mount])

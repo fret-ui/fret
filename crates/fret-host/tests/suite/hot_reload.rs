@@ -129,13 +129,13 @@ export component App() {
         assert!(store.set(query, "edited".into()));
         mount
             .flush(&mut fret_base::UiSurfaceRuntime::new(
-                fret_data::frame::SurfaceFrame {
-                    tree: &mut tree,
-                    store: &mut store,
-                    text: &mut TextLayoutCache::new(),
-                    paint_cache: &mut Default::default(),
-                    draw_list: &mut Default::default(),
-                },
+                fret_data::frame::SurfaceFrame::new(
+                    &mut tree,
+                    &mut store,
+                    &mut TextLayoutCache::new(),
+                    &mut Default::default(),
+                    &mut Default::default(),
+                ),
                 &mut controls,
             ))
             .unwrap();
@@ -571,7 +571,7 @@ export const color: Int = 1"#,
             panic!("the missing import should now be ready");
         };
         assert_eq!(blueprint.dependencies.len(), 3);
-        assert_eq!(blueprint.dependencies[2].rev, missing_rev + 1);
+        assert_eq!(blueprint.dependencies[2].rev(), missing_rev + 1);
 
         let mut temp = tempfile::NamedTempFile::new_in(&nested).unwrap();
         let saved = b"@fret(1)\nexport const color: Int = 2\n";
@@ -839,7 +839,7 @@ export component Status() {
             assert!(live.watches(&original));
             diagnostics.push(diagnostic.clone());
 
-            assert!(ui.step(input, &mut text, [&mut mount]).unwrap().repainted);
+            assert!(ui.step(input, &mut text, [&mut mount]).unwrap().repainted());
             let layer = ui.tree.surface_layers(surface).next().unwrap();
             assert_eq!(*banner.get_or_insert(layer.root), layer.root);
             let NodeKind::Text(text) = ui.tree.kind(layer.root).unwrap() else {
@@ -878,7 +878,7 @@ export component Status() { text &status("After") }"#,
             .unwrap(),
             ReloadOutcome::Applied,
         );
-        assert!(ui.step(input, &mut text, [&mut mount]).unwrap().repainted);
+        assert!(ui.step(input, &mut text, [&mut mount]).unwrap().repainted());
         assert!(ui.tree.surface_layers(surface).next().is_none());
         assert!(live.banner_diagnostic().is_none());
         assert!(!live.watches(&original));

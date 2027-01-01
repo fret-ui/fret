@@ -47,9 +47,9 @@ export component Main() {
     let bundle = FretBundle::compile_package(&fs, "", None, &CompileOptions::default()).unwrap();
     assert_eq!(bundle.asset_count(), 1);
     let asset = bundle.asset(0).unwrap();
-    assert_eq!(asset.kind, 2);
-    assert_eq!(bundle.string(asset.path_id), Some("assets/hero.png"));
-    assert_eq!(asset.digest, blake3_128(HERO_IMAGE));
+    assert_eq!(asset.kind(), 2);
+    assert_eq!(bundle.string(asset.path_id()), Some("assets/hero.png"));
+    assert_eq!(asset.digest(), blake3_128(HERO_IMAGE));
 
     for wrong in [r#"row(src: "assets/hero.png")"#, "image(123)"] {
         let fs = image_package(&format!("@fret(1)\nexport component Main() {{ {wrong} }}"));
@@ -153,10 +153,10 @@ export component Card() { row(bg_image: { src: "assets/next.png" }) }
         .map(|id| {
             let asset = bundle.asset(id).unwrap();
             (
-                bundle.string(asset.path_id).unwrap(),
-                asset.kind,
-                asset.decoded_bytes,
-                asset.digest,
+                bundle.string(asset.path_id()).unwrap(),
+                asset.kind(),
+                asset.decoded_bytes(),
+                asset.digest(),
             )
         })
         .collect();
@@ -348,7 +348,7 @@ export component Card() { row(w: 20px) }
             document
                 .dependencies
                 .iter()
-                .map(|dep| dep.uri.as_str())
+                .map(|dep| dep.uri().as_str())
                 .collect::<Vec<_>>(),
             uris
         );

@@ -1033,9 +1033,9 @@ fn builtin_provider_loads_hud_index_directly() {
         .extract_manifest_with_tags(&tags(ModelInspectorParts::TAG_SPEC))
         .unwrap();
     let exported: Vec<&str> = manifest
-        .templates
+        .templates()
         .iter()
-        .map(|entry| entry.name.as_str())
+        .map(|entry| entry.name().as_str())
         .collect();
     for expected in ["Hotbar", "RadialWheel", "DialogBox", "QuestTracker"] {
         assert!(

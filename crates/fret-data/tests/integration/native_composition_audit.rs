@@ -282,11 +282,10 @@ export component Main() {
     assert_eq!(mount.input_role(decorator), Some("player"));
     assert_eq!(
         mount.decorator_attachments(),
-        &[fret_data::patch::DecoratorAttachment {
-            decorator,
-            primary,
-            route: Some("context".into()),
-        }],
+        &[
+            fret_data::patch::DecoratorAttachment::new(decorator, primary)
+                .with_route(Some("context".into()))
+        ],
     );
 }
 
@@ -327,7 +326,7 @@ export component Main() {
     let decorator = mount.named_node("hint").unwrap();
     let before = mount.decorator_attachments().to_vec();
     assert!(
-        matches!(&before[..], [edge] if edge.primary == primary && edge.decorator == decorator)
+        matches!(&before[..], [edge] if edge.primary() == primary && edge.decorator() == decorator)
     );
     for (invalid, expected) in [
         (

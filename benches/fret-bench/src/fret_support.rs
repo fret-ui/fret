@@ -178,10 +178,7 @@ pub fn row_snapshot(
     revision: u64,
     value: impl Fn(usize) -> UiValue,
 ) -> VirtualWindowSnapshot {
-    let version = VirtualRevision {
-        generation: 1,
-        revision,
-    };
+    let version = VirtualRevision::new(1, revision);
     let band =
         visible.start.saturating_sub(WINDOW_OVERSCAN)..(visible.end + WINDOW_OVERSCAN).min(rows);
     assert!(band.len() <= WINDOW_CAPACITY);
@@ -191,20 +188,9 @@ pub fn row_snapshot(
             count: rows,
             version,
         }),
-        VirtualAxisWindow {
-            count: rows,
-            visible,
-            sticky: vec![],
-            pinned: vec![],
-            sizes: VirtualAxisSize::Fixed(ROW_HEIGHT),
-        },
+        VirtualAxisWindow::new(rows, visible, VirtualAxisSize::Fixed(ROW_HEIGHT)),
         None,
-        band.map(|index| VirtualWindowItem {
-            row: index,
-            column: None,
-            value: value(index),
-            fields: vec![],
-        }),
+        band.map(|index| VirtualWindowItem::new(index, value(index))),
     )
     .expect("sparse row snapshot")
     .with_order_revision(1)

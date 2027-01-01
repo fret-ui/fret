@@ -30,7 +30,10 @@ fn stage(mount: &mut MountedBundle, revision: u64) {
 
 fn settled(mount: &mut MountedBundle, tree: &mut UiTree, store: &mut DataStore, revision: u64) {
     assert_eq!(
-        mount.virtual_adapter_revision("inactive").unwrap().revision,
+        mount
+            .virtual_adapter_revision("inactive")
+            .unwrap()
+            .revision(),
         revision
     );
     let generation = mount.structure_generation();
@@ -47,7 +50,10 @@ fn settled(mount: &mut MountedBundle, tree: &mut UiTree, store: &mut DataStore, 
         .unwrap();
     mount.flush(tree, store).unwrap();
     assert_eq!(
-        mount.virtual_adapter_revision("inactive").unwrap().revision,
+        mount
+            .virtual_adapter_revision("inactive")
+            .unwrap()
+            .revision(),
         revision
     );
 }
@@ -122,7 +128,10 @@ export component Main() {{
     assert_eq!(mount.lower_faults(), history);
     assert!(mount.tracks_changes(&store));
     assert_eq!(
-        mount.virtual_adapter_revision("inactive").unwrap().revision,
+        mount
+            .virtual_adapter_revision("inactive")
+            .unwrap()
+            .revision(),
         1
     );
     assert!(

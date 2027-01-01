@@ -30,10 +30,8 @@ fn rejects_invalid_types_signatures_and_unexhaustive_matches() {
 #[test]
 fn enum_wire_and_typed_match_keep_exact_integer_payloads() {
     let payload = UiValue::List([UiValue::U64(1), UiValue::U64(u64::MAX)].into());
-    let envelope = ActionWireEnvelope {
-        action: "report".into(),
-        payload: ActionWirePayload::Payload(payload.clone()),
-    };
+    let envelope =
+        ActionWireEnvelope::new("report".into(), ActionWirePayload::Payload(payload.clone()));
     assert_eq!(
         ActionWireEnvelope::from_json(&envelope.to_json().unwrap()).unwrap(),
         envelope

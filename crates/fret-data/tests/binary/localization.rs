@@ -33,11 +33,11 @@ impl Catalog {
 
 impl Localizer for Catalog {
     fn input_prompt(&self, action: &str, _: &str, _: bool) -> Option<InputPrompt> {
-        Some(InputPrompt {
-            width: 18.0,
-            height: 12.0,
-            alt: if action == "accept" { "A" } else { "B" }.into(),
-        })
+        Some(InputPrompt::new(
+            18.0,
+            12.0,
+            if action == "accept" { "A" } else { "B" }.into(),
+        ))
     }
     fn revision(&self) -> u64 {
         self.revision.load(Ordering::Relaxed)

@@ -402,9 +402,9 @@ export component Main() { col { host_slot(key: "child") } }"#,
     let port = |name| {
         ports
             .iter()
-            .find(|port| port.name == Some(name))
+            .find(|port| port.name() == Some(name))
             .unwrap()
-            .descriptor
+            .descriptor()
             .port_id()
     };
     base.flush_bundle(&mut tree, &mut store, &mut child)

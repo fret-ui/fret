@@ -413,11 +413,11 @@ impl Gpu {
             png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
         );
         let mut reader = decoder.read_info()?;
-        let [width, height] = page.size;
+        let [width, height] = page.size();
         if reader.info().size() != (width, height) || width > max || height > max {
             return Err(format!(
                 "{} dimensions must match the atlas page and fit the device",
-                page.image
+                page.image()
             )
             .into());
         }
@@ -429,7 +429,7 @@ impl Gpu {
         if info.color_type != png::ColorType::Rgba || (info.width, info.height) != (width, height) {
             return Err(format!(
                 "{} must contain a full-size RGB or RGBA PNG frame",
-                page.image
+                page.image()
             )
             .into());
         }

@@ -11,9 +11,9 @@ fn document_keeps_literal_strings_and_utf8_spans() {
     let source = "@fret(1)\n// 東京\nexport component Main() { text &label(\"{literal} $money\") }";
     let blueprint = parse_blueprint_with_file_id(source, 17).unwrap();
     let authored = blueprint.declarations("component").next().unwrap();
-    assert_eq!(authored.span.file_id, 17);
+    assert_eq!(authored.span().file_id, 17);
     assert_eq!(
-        authored.span.start,
+        authored.span().start,
         source.find("export component").unwrap()
     );
     assert_eq!(

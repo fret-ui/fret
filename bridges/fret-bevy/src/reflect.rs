@@ -71,10 +71,10 @@ impl<T: ExternalReflectAdapter + ?Sized> UiReflect for ReflectAdapter<'_, T> {
 
     fn try_set_field(&mut self, path: &str, value: UiValue) -> Result<(), FieldRejection> {
         if !ReflectedWrite::SetField(&value).preflight_indexed(self, path, &self.schema.fields) {
-            return Err(FieldRejection {
-                code: "field.schema".into(),
-                message: format!("Schema rejects the write to {path}").into(),
-            });
+            return Err(FieldRejection::new(
+                "field.schema".into(),
+                format!("Schema rejects the write to {path}").into(),
+            ));
         }
         self.object.write_field(path, value)
     }
@@ -96,14 +96,9 @@ mod tests {
     fn concurrent_adapters_share_only_their_own_schema_index() {
         use std::sync::{Arc, Barrier, LazyLock};
 
-        static FIRST: LazyLock<UiSchema> = LazyLock::new(|| UiSchema {
-            type_name: "First".into(),
-            fields: vec![],
-        });
-        static SECOND: LazyLock<UiSchema> = LazyLock::new(|| UiSchema {
-            type_name: "Second".into(),
-            fields: vec![],
-        });
+        static FIRST: LazyLock<UiSchema> = LazyLock::new(|| UiSchema::new("First".into(), vec![]));
+        static SECOND: LazyLock<UiSchema> =
+            LazyLock::new(|| UiSchema::new("Second".into(), vec![]));
         let first = ReflectSchemaHandle::new(&FIRST);
         let second = ReflectSchemaHandle::new(&SECOND);
         let first_index = Arc::downgrade(&first.fields);
@@ -134,27 +129,23 @@ mod tests {
     #[test]
     fn reads_all_fields_of_a_wide_schema() {
         static SCHEMA: OnceLock<UiSchema> = OnceLock::new();
-        let schema = SCHEMA.get_or_init(|| UiSchema {
-            type_name: "Wide".into(),
-            fields: (0..1024)
-                .map(|index| {
-                    let path = format!("field_{index}");
-                    FieldMeta {
-                        path: path.as_str().into(),
-                        label: path.into(),
-                        category: None,
-                        kind: FieldKind::UInt {
-                            min: None,
-                            max: None,
-                        },
-                        read_only: false,
-                        unit: None,
-                        precision: None,
-                        step: None,
-                        tooltip: None,
-                    }
-                })
-                .collect(),
+        let schema = SCHEMA.get_or_init(|| {
+            UiSchema::new(
+                "Wide".into(),
+                (0..1024)
+                    .map(|index| {
+                        let path = format!("field_{index}");
+                        FieldMeta::new(
+                            path.as_str().into(),
+                            path.into(),
+                            FieldKind::UInt {
+                                min: None,
+                                max: None,
+                            },
+                        )
+                    })
+                    .collect(),
+            )
         });
         let handle = ReflectSchemaHandle::new(schema);
         let mut component = Component(7);
@@ -165,8 +156,8 @@ mod tests {
             &bridge.schema.fields,
             &next.schema.fields
         ));
-        for field in schema.fields.iter().rev() {
-            assert_eq!(bridge.get_field(&field.path), Some(UiValue::U64(7)));
+        for field in schema.fields().iter().rev() {
+            assert_eq!(bridge.get_field(field.path()), Some(UiValue::U64(7)));
         }
         assert_eq!(bridge.get_field("field_1024"), None);
     }
@@ -182,10 +173,10 @@ mod tests {
                     self.0 = value;
                     Ok(())
                 }
-                _ => Err(FieldRejection {
-                    code: "count.required".into(),
-                    message: "Count must be positive".into(),
-                }),
+                _ => Err(FieldRejection::new(
+                    "count.required".into(),
+                    "Count must be positive".into(),
+                )),
             }
         }
     }
@@ -193,25 +184,24 @@ mod tests {
     #[test]
     fn reflection_preserves_exact_values_and_host_rejections() {
         static SCHEMA: OnceLock<UiSchema> = OnceLock::new();
-        let schema = SCHEMA.get_or_init(|| UiSchema {
-            type_name: "Component".into(),
-            fields: [("count", false), ("locked", true)]
-                .into_iter()
-                .map(|(path, read_only)| FieldMeta {
-                    path: path.into(),
-                    label: path.into(),
-                    category: None,
-                    kind: FieldKind::UInt {
-                        min: None,
-                        max: None,
-                    },
-                    read_only,
-                    unit: None,
-                    precision: None,
-                    step: None,
-                    tooltip: None,
-                })
-                .collect(),
+        let schema = SCHEMA.get_or_init(|| {
+            UiSchema::new(
+                "Component".into(),
+                [("count", false), ("locked", true)]
+                    .into_iter()
+                    .map(|(path, read_only)| {
+                        FieldMeta::new(
+                            path.into(),
+                            path.into(),
+                            FieldKind::UInt {
+                                min: None,
+                                max: None,
+                            },
+                        )
+                        .with_read_only(read_only)
+                    })
+                    .collect(),
+            )
         });
         let mut component = Component(3);
         let fields: &mut dyn ExternalReflectAdapter = &mut component;
@@ -225,7 +215,7 @@ mod tests {
         assert!(reflected.set_field("count", UiValue::U64(u64::MAX)));
         for (path, value) in [("locked", UiValue::U64(4)), ("count", UiValue::I64(4))] {
             assert_eq!(
-                reflected.try_set_field(path, value).unwrap_err().code,
+                reflected.try_set_field(path, value).unwrap_err().code(),
                 "field.schema"
             );
         }
@@ -233,7 +223,7 @@ mod tests {
             reflected
                 .try_set_field("count", UiValue::U64(0))
                 .unwrap_err()
-                .code,
+                .code(),
             "count.required"
         );
         assert_eq!(component.0, u64::MAX);

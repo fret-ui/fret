@@ -153,13 +153,13 @@ impl Harness {
             dt,
         )
         .with_frame_epoch(epoch);
-        SurfaceFrame {
-            tree: &mut self.tree,
-            store: &mut self.store,
-            text: &mut self.text,
-            paint_cache: &mut self.paint,
-            draw_list: &mut self.draw,
-        }
+        SurfaceFrame::new(
+            &mut self.tree,
+            &mut self.store,
+            &mut self.text,
+            &mut self.paint,
+            &mut self.draw,
+        )
         .finish(input, |input, tree, text| {
             input.layout(tree, text);
             None
@@ -204,7 +204,7 @@ fn wait_exit_releases_on_the_finite_clock_despite_authored_infinite_animation() 
     );
     assert_eq!(ui.opacity(new), 0.0);
 
-    assert!(ui.frame(2, 0.125).motion_busy);
+    assert!(ui.frame(2, 0.125).motion_busy());
     assert_eq!(ui.tree.bounds(old), Some(old_bounds));
     assert_eq!(ui.tree.bounds(new).unwrap().x, old_bounds.x);
     assert_eq!(ui.tree.transform(old), Some(old_transform));
@@ -334,12 +334,12 @@ export component Main() {
     ui.mode("Third");
     ui.mount.flush(&mut ui.tree, &mut ui.store).unwrap();
     assert_eq!(x(&ui.tree), position);
-    assert_eq!(ui.frame(3, 0.001).wake, WakeDemand::ContinuousFrame);
+    assert_eq!(ui.frame(3, 0.001).wake(), WakeDemand::ContinuousFrame);
     let velocity = (x(&ui.tree) - position) / 0.001;
     assert!((145.0..=165.0).contains(&velocity), "velocity {velocity}");
-    assert_eq!(ui.frame(4, 0.06).wake, WakeDemand::ContinuousFrame);
+    assert_eq!(ui.frame(4, 0.06).wake(), WakeDemand::ContinuousFrame);
     assert!(x(&ui.tree) > 10.0);
-    assert_eq!(ui.frame(5, 2.0).wake, WakeDemand::Parked);
+    assert_eq!(ui.frame(5, 2.0).wake(), WakeDemand::Parked);
     assert_eq!(x(&ui.tree), 5.0);
 }
 
@@ -368,17 +368,17 @@ fn choreography_delay_wakes_for_the_next_marker_and_then_for_interpolation() {
     ui.mode("Second");
     let started = ui.frame(2, 0.0);
     assert_eq!(
-        started.wake,
+        started.wake(),
         WakeDemand::OneShotDeadline {
             deadline_ns: now + 125_000_000
         }
     );
-    assert!(!started.motion_busy);
+    assert!(!started.motion_busy());
     assert_eq!(ui.opacity(ui.node("card")), 0.25);
 
     ui.tree.sample_frame_time(now + 125_000_000);
     assert_eq!(
-        ui.frame(3, 0.125).wake,
+        ui.frame(3, 0.125).wake(),
         WakeDemand::OneShotDeadline {
             deadline_ns: now + 500_000_000
         }
@@ -388,9 +388,9 @@ fn choreography_delay_wakes_for_the_next_marker_and_then_for_interpolation() {
         "motion/arrival"
     );
     ui.tree.sample_frame_time(now + 500_000_000);
-    assert_eq!(ui.frame(4, 0.375).wake, WakeDemand::ContinuousFrame);
+    assert_eq!(ui.frame(4, 0.375).wake(), WakeDemand::ContinuousFrame);
     ui.tree.sample_frame_time(now + 750_000_000);
-    assert_eq!(ui.frame(5, 0.25).wake, WakeDemand::Parked);
+    assert_eq!(ui.frame(5, 0.25).wake(), WakeDemand::Parked);
 }
 
 #[test]
@@ -416,17 +416,13 @@ fn choreography_cue_uses_the_clock_of_the_playing_epoch() {
     let mut frame = |tree: &mut UiTree, store: &mut DataStore, epoch, dt| {
         let input = SurfaceFrameInput::new(root, ViewportMetrics::new([80.0, 40.0]), 1.0, dt)
             .with_frame_epoch(epoch);
-        SurfaceFrame {
-            tree,
-            store,
-            text: &mut text,
-            paint_cache: &mut paint,
-            draw_list: &mut draw,
-        }
-        .finish(input, |input, tree, text| {
-            input.layout(tree, text);
-            None
-        })
+        SurfaceFrame::new(tree, store, &mut text, &mut paint, &mut draw).finish(
+            input,
+            |input, tree, text| {
+                input.layout(tree, text);
+                None
+            },
+        )
     };
     frame(&mut tree, &mut store, 1, 0.5);
     let instance = mount.root_instance();
@@ -449,13 +445,13 @@ fn choreography_cue_uses_the_clock_of_the_playing_epoch() {
 
     let _ = tree.catch_up_animations(1.0, 0.0);
     assert_eq!(
-        frame(&mut tree, &mut store, 2, 0.0).wake,
+        frame(&mut tree, &mut store, 2, 0.0).wake(),
         WakeDemand::ContinuousFrame
     );
     assert!(tree.drain_cues().next().is_none());
     let _ = tree.catch_up_animations(1.0, 0.25);
     assert_eq!(
-        frame(&mut tree, &mut store, 3, 0.0).wake,
+        frame(&mut tree, &mut store, 3, 0.0).wake(),
         WakeDemand::ContinuousFrame
     );
     let cue = tree.drain_cues().next().unwrap();
@@ -466,7 +462,7 @@ fn choreography_cue_uses_the_clock_of_the_playing_epoch() {
     for epoch in 4..18 {
         let _ = tree.catch_up_animations(0.001, 1.0 / 60.0);
         assert_eq!(
-            frame(&mut tree, &mut store, epoch, 0.0).wake,
+            frame(&mut tree, &mut store, epoch, 0.0).wake(),
             WakeDemand::ContinuousFrame
         );
         assert_eq!(tree.style(card).unwrap().opacity, 0.25);
@@ -474,19 +470,19 @@ fn choreography_cue_uses_the_clock_of_the_playing_epoch() {
     // Fifteen rounded 60 Hz ticks land within nanoseconds of the start.
     let _ = tree.catch_up_animations(0.001, 1.0 / 60.0);
     assert_eq!(
-        frame(&mut tree, &mut store, 18, 0.0).wake,
+        frame(&mut tree, &mut store, 18, 0.0).wake(),
         WakeDemand::ContinuousFrame
     );
     assert!((0.25..0.250_001).contains(&tree.style(card).unwrap().opacity));
     let _ = tree.catch_up_animations(0.001, 1.0 / 60.0);
     assert_eq!(
-        frame(&mut tree, &mut store, 19, 0.0).wake,
+        frame(&mut tree, &mut store, 19, 0.0).wake(),
         WakeDemand::ContinuousFrame
     );
     assert!((0.29..0.31).contains(&tree.style(card).unwrap().opacity));
     let _ = tree.catch_up_animations(0.001, 0.5);
     assert_eq!(
-        frame(&mut tree, &mut store, 20, 0.0).wake,
+        frame(&mut tree, &mut store, 20, 0.0).wake(),
         WakeDemand::Parked
     );
     assert!(tree.drain_cues().next().is_none());
@@ -499,14 +495,14 @@ fn a_separately_presented_mount_root_observes_its_choreography_wake() {
     let outer = ui.tree.spawn(fret_core::NodeKind::Box, Default::default());
     ui.tree.append_child(outer, root).unwrap();
     assert_eq!(ui.tree.interaction_root(root), outer);
-    assert_eq!(ui.frame(1, 0.0).wake, WakeDemand::Parked);
+    assert_eq!(ui.frame(1, 0.0).wake(), WakeDemand::Parked);
 
     ui.mode("Second");
     assert!(matches!(
-        ui.frame(2, 0.0).wake,
+        ui.frame(2, 0.0).wake(),
         WakeDemand::OneShotDeadline { .. }
     ));
-    assert_eq!(ui.frame(3, 0.6).wake, WakeDemand::ContinuousFrame);
+    assert_eq!(ui.frame(3, 0.6).wake(), WakeDemand::ContinuousFrame);
     assert_eq!(
         ui.tree
             .surface_wake_demand(outer, ui.tree.frame_monotonic_ns())
@@ -514,7 +510,7 @@ fn a_separately_presented_mount_root_observes_its_choreography_wake() {
         WakeDemand::ContinuousFrame
     );
     assert!((0.54..0.56).contains(&ui.opacity(ui.node("card"))));
-    assert_eq!(ui.frame(4, 0.2).wake, WakeDemand::Parked);
+    assert_eq!(ui.frame(4, 0.2).wake(), WakeDemand::Parked);
     assert_eq!(
         ui.tree
             .surface_wake_demand(outer, ui.tree.frame_monotonic_ns())
@@ -599,11 +595,11 @@ fn delayed_enter_spring_settles_and_emits_within_the_total_track_budget() {
     ui.frame(1, 0.0);
     ui.mode("Second");
     let started = ui.frame(2, 59.5);
-    assert_eq!(started.wake, WakeDemand::ContinuousFrame);
+    assert_eq!(started.wake(), WakeDemand::ContinuousFrame);
     let card = ui.node("card");
     assert_ne!(ui.opacity(card), 0.25);
     assert!(ui.tree.drain_actions().next().is_none());
-    assert_eq!(ui.frame(3, 0.5).wake, WakeDemand::Parked);
+    assert_eq!(ui.frame(3, 0.5).wake(), WakeDemand::Parked);
     let actions: Vec<_> = ui.tree.drain_actions().collect();
     assert!(
         matches!(actions.as_slice(), [UiAction::Trigger { source, action, .. }]
@@ -1021,7 +1017,7 @@ fn saturated_exit_releases_only_its_generation_while_enter_and_sibling_continue(
         .find(|&id| ui.tree.is_exit_snapshot_root(id))
         .unwrap();
     assert_eq!(ui.tree.drain_actions().count(), 1);
-    assert!(ui.frame(2, 0.1).motion_busy);
+    assert!(ui.frame(2, 0.1).motion_busy());
     assert!((ui.opacity(survivor) - 0.5).abs() < 0.01);
     assert!((ui.opacity(new) - 0.25).abs() < 0.01);
     assert_eq!(ui.tree.drain_actions().count(), 0);

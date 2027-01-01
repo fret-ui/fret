@@ -1420,7 +1420,7 @@ mod tests {
         let first = project.checked_module().unwrap().unwrap();
         assert!(first.is_entry_template("Main"));
         assert_eq!(first.fretb_bytes(), project.fretb());
-        assert!(first.manifest("Main").unwrap().templates[0].span.start > 0);
+        assert!(first.manifest("Main").unwrap().templates()[0].span().start > 0);
         let mut tree = fret_core::UiTree::new();
         let mut store = fret_data::DataStore::new();
         let mount = first

@@ -282,11 +282,7 @@ impl Localizer for Prompts {
     }
     fn input_prompt(&self, action: &str, _: &str, _: bool) -> Option<InputPrompt> {
         assert_eq!(action, "hud.cast");
-        Some(InputPrompt {
-            width: 18.0,
-            height: 12.0,
-            alt: "Space".into(),
-        })
+        Some(InputPrompt::new(18.0, 12.0, "Space".into()))
     }
 }
 

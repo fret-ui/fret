@@ -83,34 +83,34 @@ fn host_abi_fixtures_match_the_compiler() {
 
 fn check_nullable_ports(image: &FretBundle) {
     let ports = image.entry_ports("Main").unwrap();
-    let port = |name| ports.iter().find(|port| port.name == Some(name)).unwrap();
+    let port = |name| ports.iter().find(|port| port.name() == Some(name)).unwrap();
     let externs = image.externs().unwrap();
     let contact = externs
         .iter()
-        .find(|external| external.name == "host.contact")
+        .find(|external| external.name() == "host.contact")
         .unwrap();
     let nullable = externs
         .iter()
-        .find(|external| external.name == "host.maybe_contact")
+        .find(|external| external.name() == "host.maybe_contact")
         .unwrap();
-    assert_eq!(nullable.type_id, contact.type_id | NULLABLE_TYPE_BIT);
+    assert_eq!(nullable.type_id(), contact.type_id() | NULLABLE_TYPE_BIT);
     assert_ne!(
-        nullable.descriptor.type_layout_hash(),
-        contact.descriptor.type_layout_hash()
+        nullable.descriptor().type_layout_hash(),
+        contact.descriptor().type_layout_hash()
     );
     for name in ["person", "shared"] {
-        assert_eq!(port(name).type_id, Some(nullable.type_id));
+        assert_eq!(port(name).type_id(), Some(nullable.type_id()));
         assert_eq!(
-            port(name).descriptor.type_layout_hash(),
-            nullable.descriptor.type_layout_hash()
+            port(name).descriptor().type_layout_hash(),
+            nullable.descriptor().type_layout_hash()
         );
     }
-    assert_eq!(port("shared").descriptor.port_kind(), EntryPortKind::Out);
-    assert_eq!(port("changed").event_fields, [(None, nullable.type_id)]);
-    assert_eq!(port("changed").type_id, Some(nullable.type_id));
+    assert_eq!(port("shared").descriptor().port_kind(), EntryPortKind::Out);
+    assert_eq!(port("changed").event_fields(), [(None, nullable.type_id())]);
+    assert_eq!(port("changed").type_id(), Some(nullable.type_id()));
     for (name, variants) in [("mode", 2), ("unread", 1)] {
-        assert!(port(name).descriptor.type_layout_hash() != 0);
-        let ty = port(name).type_id.unwrap();
+        assert!(port(name).descriptor().type_layout_hash() != 0);
+        let ty = port(name).type_id().unwrap();
         assert_ne!(ty & NULLABLE_TYPE_BIT, 0, "{name}");
         assert_eq!(
             image.nominal_kind(ty),
@@ -119,16 +119,19 @@ fn check_nullable_ports(image: &FretBundle) {
         );
         assert_eq!(image.child_count(ty), Some(variants), "{name}");
     }
-    assert!(port("selected").descriptor.type_layout_hash() != 0);
-    assert_eq!(port("selected").type_id, None);
-    assert_eq!(port("selected").descriptor.port_kind(), EntryPortKind::Out);
+    assert!(port("selected").descriptor().type_layout_hash() != 0);
+    assert_eq!(port("selected").type_id(), None);
     assert_eq!(
-        port("selected").descriptor.type_layout_hash(),
-        port("mode").descriptor.type_layout_hash()
+        port("selected").descriptor().port_kind(),
+        EntryPortKind::Out
+    );
+    assert_eq!(
+        port("selected").descriptor().type_layout_hash(),
+        port("mode").descriptor().type_layout_hash()
     );
     assert_ne!(
-        port("unread").descriptor.type_layout_hash(),
-        port("mode").descriptor.type_layout_hash()
+        port("unread").descriptor().type_layout_hash(),
+        port("mode").descriptor().type_layout_hash()
     );
 }
 
@@ -157,7 +160,9 @@ fn nullable_entry_port_reflection_matches_the_compiler_abi() {
     let read = compiled.entry_ports("Main").unwrap();
     let bus = compiled.host_bus().unwrap();
     assert_eq!(
-        read.iter().map(|port| port.descriptor).collect::<Vec<_>>(),
+        read.iter()
+            .map(|port| port.descriptor())
+            .collect::<Vec<_>>(),
         (0..bus.header.entry_port_count as usize)
             .map(|index| bus.entry_port(index).unwrap())
             .collect::<Vec<_>>()
@@ -178,16 +183,16 @@ fn cooked_manifests_keep_host_declarations_and_report_unavailable_source_contrac
     let names = |entries: &[fret_data::blueprint::ManifestEntry]| {
         entries
             .iter()
-            .map(|entry| entry.name.clone())
+            .map(|entry| entry.name().clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(names(&manifest.templates), ["Main"]);
+    assert_eq!(names(manifest.templates()), ["Main"]);
     assert_eq!(
-        names(&manifest.read_paths),
+        names(manifest.read_paths()),
         ["host.contact", "host.credential", "host.enabled"]
     );
-    assert_eq!(names(&manifest.write_paths), ["host.enabled"]);
-    assert_eq!(names(&manifest.actions), ["host.choose", "host.fault"]);
+    assert_eq!(names(manifest.write_paths()), ["host.enabled"]);
+    assert_eq!(names(manifest.actions()), ["host.choose", "host.fault"]);
     assert!(
         !module
             .analyze_with_tokens(["palette.color"])
@@ -224,24 +229,24 @@ fn binary_tables_reflect_unbound_declarations_and_mounted_authority() {
         .iter()
         .zip(["host.contact", "host.credential", "host.enabled"])
     {
-        assert_eq!(decl.name, name);
-        assert_eq!(decl.descriptor.key_hash(), blake3_64(name.as_bytes()));
-        assert_ne!(decl.descriptor.type_layout_hash(), 0);
+        assert_eq!(decl.name(), name);
+        assert_eq!(decl.descriptor().key_hash(), blake3_64(name.as_bytes()));
+        assert_ne!(decl.descriptor().type_layout_hash(), 0);
     }
     assert!(contact.is_read_only() && !contact.allows_writeback());
     assert!(credential.is_read_only() && !credential.allows_writeback());
-    assert_eq!(credential.type_id, TY_STRING_ID);
-    assert_eq!(enabled.type_id, TY_BOOL_ID);
+    assert_eq!(credential.type_id(), TY_STRING_ID);
+    assert_eq!(enabled.type_id(), TY_BOOL_ID);
     assert!(!enabled.is_read_only() && enabled.allows_writeback());
     assert_eq!(
         module.public_bundle_externs().unwrap(),
         [
-            ("host.contact", true, contact.type_id),
+            ("host.contact", true, contact.type_id()),
             ("host.credential", true, TY_STRING_ID),
             ("host.enabled", false, TY_BOOL_ID),
         ]
     );
-    let record = module.bundle_host_type(contact.type_id).unwrap();
+    let record = module.bundle_host_type(contact.type_id()).unwrap();
     assert_eq!(record.kind(), Some(NominalTypeKind::Struct));
     assert_eq!(record.child_count(), Some(2));
     assert_eq!(record.child_type(0), Some(TY_STRING_ID));
@@ -253,19 +258,19 @@ fn binary_tables_reflect_unbound_declarations_and_mounted_authority() {
     let [choose, fault, unused] = actions.as_slice() else {
         panic!("unexpected action table {actions:?}");
     };
-    assert_eq!(choose.name, Some("host.choose"));
-    assert_eq!(choose.payload_type, Some(TY_INT_ID | NULLABLE_TYPE_BIT));
+    assert_eq!(choose.name(), Some("host.choose"));
+    assert_eq!(choose.payload_type(), Some(TY_INT_ID | NULLABLE_TYPE_BIT));
     assert_eq!(
         module.bundle_action_type("host.choose"),
-        choose.payload_type
+        choose.payload_type()
     );
-    assert_eq!(fault.name, Some("host.fault"));
-    assert_eq!(fault.payload_type, None);
-    assert_eq!(unused.name, None);
-    assert_ne!(unused.descriptor.payload_layout_hash(), 0);
+    assert_eq!(fault.name(), Some("host.fault"));
+    assert_eq!(fault.payload_type(), None);
+    assert_eq!(unused.name(), None);
+    assert_ne!(unused.descriptor().payload_layout_hash(), 0);
     assert_eq!(
         module.action_descriptor("host.unused"),
-        Some(unused.descriptor)
+        Some(unused.descriptor())
     );
     assert_eq!(module.action_descriptor("host.missing"), None);
 
@@ -273,7 +278,7 @@ fn binary_tables_reflect_unbound_declarations_and_mounted_authority() {
     assert_eq!(
         ports
             .iter()
-            .map(|port| port.name.unwrap())
+            .map(|port| port.name().unwrap())
             .collect::<Vec<_>>(),
         ["limit", "selected", "selection", "total"]
     );
@@ -281,23 +286,23 @@ fn binary_tables_reflect_unbound_declarations_and_mounted_authority() {
         panic!("unexpected port table {ports:?}");
     };
     for port in &ports {
-        assert_eq!(port.descriptor.comp_name_hash(), blake3_64(b"Main"));
+        assert_eq!(port.descriptor().comp_name_hash(), blake3_64(b"Main"));
         assert_eq!(
-            port.descriptor.port_name_hash(),
-            blake3_64(port.name.unwrap().as_bytes())
+            port.descriptor().port_name_hash(),
+            blake3_64(port.name().unwrap().as_bytes())
         );
     }
-    assert_eq!(limit.descriptor.port_kind(), EntryPortKind::CompParam);
-    assert_eq!(limit.type_id, Some(TY_INT_ID));
-    assert_eq!(selected.descriptor.flags(), ENTRY_PORT_FLAG_INOUT);
-    assert_eq!(selected.type_id, Some(TY_BOOL_ID));
-    assert_eq!(selection.descriptor.port_kind(), EntryPortKind::Event);
+    assert_eq!(limit.descriptor().port_kind(), EntryPortKind::CompParam);
+    assert_eq!(limit.type_id(), Some(TY_INT_ID));
+    assert_eq!(selected.descriptor().flags(), ENTRY_PORT_FLAG_INOUT);
+    assert_eq!(selected.type_id(), Some(TY_BOOL_ID));
+    assert_eq!(selection.descriptor().port_kind(), EntryPortKind::Event);
     assert_eq!(
-        selection.event_fields,
+        selection.event_fields(),
         [(Some("name"), TY_STRING_ID), (Some("count"), TY_INT_ID)]
     );
-    assert_eq!(total.descriptor.port_kind(), EntryPortKind::Out);
-    assert_eq!(total.type_id, Some(TY_INT_ID));
+    assert_eq!(total.descriptor().port_kind(), EntryPortKind::Out);
+    assert_eq!(total.type_id(), Some(TY_INT_ID));
 
     let mut tree = UiTree::new();
     let (mut store, paths) = host_store();
@@ -319,23 +324,23 @@ fn binary_tables_reflect_unbound_declarations_and_mounted_authority() {
     assert_eq!(mount.reflected_entry_ports().unwrap(), ports);
     assert_eq!(
         mount.entry_ports(),
-        ports.iter().map(|p| p.descriptor).collect::<Vec<_>>()
+        ports.iter().map(|p| p.descriptor()).collect::<Vec<_>>()
     );
     assert_eq!(
-        mount.extern_path(contact.descriptor.slot_id().try_into().unwrap()),
+        mount.extern_path(contact.descriptor().slot_id().try_into().unwrap()),
         Some(paths[0])
     );
     assert_eq!(
-        mount.writeback_channel(contact.descriptor.slot_id().try_into().unwrap()),
+        mount.writeback_channel(contact.descriptor().slot_id().try_into().unwrap()),
         None
     );
     assert_eq!(
-        mount.writeback_channel(enabled.descriptor.slot_id().try_into().unwrap()),
+        mount.writeback_channel(enabled.descriptor().slot_id().try_into().unwrap()),
         Some(paths[1])
     );
-    assert!(mount.action(choose.descriptor.action_id()).is_some());
-    assert!(mount.action(fault.descriptor.action_id()).is_none());
-    assert_eq!(mount.output(total.descriptor.port_id()), Some(&9.into()));
+    assert!(mount.action(choose.descriptor().action_id()).is_some());
+    assert!(mount.action(fault.descriptor().action_id()).is_none());
+    assert_eq!(mount.output(total.descriptor().port_id()), Some(&9.into()));
 }
 
 #[test]
@@ -376,11 +381,11 @@ fn binary_hot_swap_reports_paint_and_structural_impact_and_rejects_bad_images() 
         paint_report
             .survivors
             .iter()
-            .all(|item| item.current == Some(item.previous)
-                && item.decision == ReloadDecision::Preserve
-                && item.resources.event_route == ReloadDecision::Preserve
-                && item.evidence.instance.is_none()
-                && item.current_site.is_none())
+            .all(|item| item.current() == Some(item.previous())
+                && item.decision() == ReloadDecision::Preserve
+                && item.resources().event_route() == ReloadDecision::Preserve
+                && item.evidence().instance().is_none()
+                && item.current_site().is_none())
     );
 
     assert!(tree.trigger(choose, &EventKind::Click, ChangeSource::Programmatic));
@@ -395,19 +400,19 @@ fn binary_hot_swap_reports_paint_and_structural_impact_and_rejects_bad_images() 
     let removed = report
         .survivors
         .iter()
-        .find(|item| item.previous == obsolete)
+        .find(|item| item.previous() == obsolete)
         .unwrap();
-    assert_eq!(removed.decision, ReloadDecision::Remove);
-    assert_eq!(removed.current, None);
+    assert_eq!(removed.decision(), ReloadDecision::Remove);
+    assert_eq!(removed.current(), None);
     let route = report
         .survivors
         .iter()
-        .find(|item| item.previous == choose)
+        .find(|item| item.previous() == choose)
         .unwrap();
-    assert_eq!(route.current, Some(choose));
-    assert_eq!(route.evidence.instance, None);
+    assert_eq!(route.current(), Some(choose));
+    assert_eq!(route.evidence().instance(), None);
     assert_eq!(
-        route.resources.event_route,
+        route.resources().event_route(),
         ReloadDecision::Reset(ReloadResetReason::RouteChanged)
     );
     assert!(
@@ -525,7 +530,7 @@ fn source_free_facade_reloads_and_inspects_without_source_locations() {
         report
             .survivors
             .iter()
-            .all(|item| item.current_site.is_none())
+            .all(|item| item.current_site().is_none())
     );
     assert_eq!(mount.local_path(instance, "draft"), Some(path));
     assert_eq!(store.get(path), Some(&"Edited".into()));
@@ -562,4 +567,34 @@ fn source_free_facade_reloads_and_inspects_without_source_locations() {
     }] if *node == fault),
         "{faults:?}"
     );
+}
+
+#[test]
+fn public_constructors_preserve_blueprint_and_action_wire_formats() {
+    use fret_data::{ActionWirePayload, BlueprintEntry, BlueprintNode, PropExpr, SourceSpan};
+
+    let span = SourceSpan {
+        file_id: 2,
+        start: 7,
+        len: 3,
+    };
+    let entry = BlueprintEntry::new(
+        Some("enabled".into()),
+        PropExpr::Literal(UiValue::Bool(true)),
+        span,
+    );
+    let node = BlueprintNode::new("button".into(), Arc::from([entry]), span).with_exported(true);
+    let wire = concat!(
+        r#"{"tag":"button","entries":[{"name":"enabled","value":{"Literal":{"Bool":true}},"#,
+        r#""span":{"file_id":2,"start":7,"len":3}}],"span":{"file_id":2,"start":7,"len":3},"exported":true}"#,
+    );
+    assert_eq!(serde_json::to_string(&node).unwrap(), wire);
+    assert_eq!(serde_json::from_str::<BlueprintNode>(wire).unwrap(), node);
+    let action = ActionWireEnvelope::new(
+        "save".into(),
+        ActionWirePayload::Payload(UiValue::Bool(true)),
+    );
+    let json = r#"{"action":"save","payload":{"value":true}}"#;
+    assert_eq!(action.to_json().unwrap(), json);
+    assert_eq!(ActionWireEnvelope::from_json(json).unwrap(), action);
 }

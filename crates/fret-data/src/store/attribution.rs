@@ -22,22 +22,39 @@ pub enum WriteSource {
 /// The most recent cause of a published change to a public store path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WriteAttribution {
-    /// Source that last changed the value.
-    pub source: WriteSource,
-    /// The canonical source or runtime path that started the change.
-    pub root: PathId,
-    /// The publication that applied the original write, if any.
-    pub epoch: Option<PublishBatchId>,
-    /// The immediate input that dirtied a computed path or updated a projection.
-    pub caused_by: Option<PathId>,
-    /// The local edit transaction, when the write came from a routed edit.
-    pub transaction: Option<TransactionId>,
-    /// Store revision assigned to the write.
-    pub revision: u64,
+    pub(crate) source: WriteSource,
+    pub(crate) root: PathId,
+    pub(crate) epoch: Option<PublishBatchId>,
+    pub(crate) caused_by: Option<PathId>,
+    pub(crate) transaction: Option<TransactionId>,
+    pub(crate) revision: u64,
 }
 
 impl WriteAttribution {
-    pub(super) fn new(
+    crate::macros::accessors! {
+        /// Source that last changed the value.
+        pub [const] fn source(&self) -> WriteSource = self.source;
+        /// The canonical source or runtime path that started the change.
+        pub [const] fn root(&self) -> PathId = self.root;
+        /// The publication that applied the original write, if any.
+        pub [const] fn epoch(&self) -> Option<PublishBatchId> = self.epoch;
+        /// The immediate input that dirtied a computed path or updated a projection.
+        pub [const] fn caused_by(&self) -> Option<PathId> = self.caused_by;
+        /// The local edit transaction, when the write came from a routed edit.
+        pub [const] fn transaction(&self) -> Option<TransactionId> = self.transaction;
+        /// Store revision assigned to the write.
+        pub [const] fn revision(&self) -> u64 = self.revision;
+    }
+
+    crate::macros::refinements! {
+        [const] fn with_revision(revision: u64);
+        [const] fn with_epoch(epoch: Option<PublishBatchId>);
+        [const] fn with_caused_by(caused_by: Option<PathId>);
+        [const] fn with_transaction(transaction: Option<TransactionId>);
+    }
+
+    /// Records a write before the store assigns its revision.
+    pub const fn new(
         source: WriteSource,
         root: PathId,
         epoch: Option<PublishBatchId>,

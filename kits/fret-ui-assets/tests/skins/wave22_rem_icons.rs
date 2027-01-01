@@ -221,7 +221,7 @@ export component Fixture() {
             .and_then(|id| bundle.asset(u32::try_from(id).unwrap()))
             .expect("registered keycap asset");
         let asset_path = format!("assets/icons/{name}.svg");
-        assert_eq!(bundle.string(asset.path_id), Some(asset_path.as_str()));
+        assert_eq!(bundle.string(asset.path_id()), Some(asset_path.as_str()));
         let Some(NodeKind::Icon(mounted_icon)) = ui.tree.kind(node) else {
             panic!("{name} must mount as a vector icon");
         };

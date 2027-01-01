@@ -254,7 +254,7 @@ export component Main() { Icon(glyph: mixed, size: 24dp, key: "mixed") }"#,
         let bundle =
             FretBundle::compile_package(&fs, "", None, &CompileOptions::default()).unwrap();
         let vectors = [(
-            bundle.asset(0).unwrap().digest,
+            bundle.asset(0).unwrap().digest(),
             Icon::from_svg_bytes(svg.as_bytes()).unwrap(),
         )];
         let mut options = BundleMountOptions::default();

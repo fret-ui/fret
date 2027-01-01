@@ -203,7 +203,12 @@ export component Main() { Form &save(left <=> host_left, right <=> host_right) }
     assert!(store.set(right, 0_i64.into()));
     let manifest = module.manifest("Main").unwrap();
     for name in ["host.left", "host.right"] {
-        assert!(manifest.write_paths.iter().any(|entry| entry.name == name));
+        assert!(
+            manifest
+                .write_paths()
+                .iter()
+                .any(|entry| entry.name() == name)
+        );
     }
     let mut mount = module
         .mount(&mut tree, &mut store, "Main", MountOptions::default())
@@ -600,9 +605,10 @@ export component Main() {
     assert!(store.set(path, position.clone()));
     assert!(store.set(flat, 99_i64.into()));
     let module = compiled(source);
-    let writes = module.manifest("Main").unwrap().write_paths;
+    let manifest = module.manifest("Main").unwrap();
+    let writes = manifest.write_paths();
     assert_eq!(writes.len(), 1);
-    assert_eq!(writes[0].name, "host.position");
+    assert_eq!(writes[0].name(), "host.position");
     let mut mount = module
         .mount(&mut tree, &mut store, "Main", MountOptions::default())
         .unwrap();
@@ -937,11 +943,7 @@ impl Localizer for Prompts {
         if let Some(seen) = &self.0 {
             seen.lock().unwrap().push(family.into());
         }
-        Some(InputPrompt {
-            width: 16.0,
-            height: 16.0,
-            alt: family.into(),
-        })
+        Some(InputPrompt::new(16.0, 16.0, family.into()))
     }
 }
 

@@ -1040,13 +1040,13 @@ export component Main() {
 
             if refresh_first {
                 fret_base::UiSurfaceRuntime::new(
-                    SurfaceFrame {
-                        tree: &mut ui.tree,
-                        store: &mut ui.store,
-                        text: &mut Default::default(),
-                        paint_cache: &mut Default::default(),
-                        draw_list: &mut Default::default(),
-                    },
+                    SurfaceFrame::new(
+                        &mut ui.tree,
+                        &mut ui.store,
+                        &mut Default::default(),
+                        &mut Default::default(),
+                        &mut Default::default(),
+                    ),
                     &mut ui.base,
                 )
                 .refresh_input_state();

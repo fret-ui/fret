@@ -253,19 +253,13 @@ export component Main() {
         let viewport = ViewportMetrics::new([width, 360.0]);
         let mut paint_cache = PaintCache::default();
         let mut draw_list = DrawList::default();
-        SurfaceFrame {
-            tree,
-            store,
-            text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        }
-        .step(
-            SurfaceFrameInput::new(root, viewport, 1.0, 0.0),
-            [&mut *mounted],
-            |_| {},
-        )
-        .unwrap();
+        SurfaceFrame::new(tree, store, text, &mut paint_cache, &mut draw_list)
+            .step(
+                SurfaceFrameInput::new(root, viewport, 1.0, 0.0),
+                [&mut *mounted],
+                |_| {},
+            )
+            .unwrap();
         let bounds = tree.bounds(label).unwrap();
         assert_eq!([bounds.width, bounds.height], [width, width]);
         let lines = text.semantic_lines(tree, label).collect::<Vec<_>>();
@@ -416,13 +410,13 @@ export component Main() {
             for index in (0..WIDTHS.len()).chain((0..WIDTHS.len() - 1).rev()) {
                 let width = WIDTHS[index];
                 let input = input(root, width);
-                SurfaceFrame {
-                    tree: &mut tree,
-                    store: &mut store,
-                    text: &mut text,
-                    paint_cache: &mut paint_cache,
-                    draw_list: &mut draw_list,
-                }
+                SurfaceFrame::new(
+                    &mut tree,
+                    &mut store,
+                    &mut text,
+                    &mut paint_cache,
+                    &mut draw_list,
+                )
                 .step(input, [&mut mounted], |tree| {
                     gutter_policy(tree, scroller, caption, gutter)
                 })

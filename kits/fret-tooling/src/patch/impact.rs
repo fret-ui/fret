@@ -361,10 +361,10 @@ fn projection_identity(
     &fret_data::asset::ImportProjection,
 ) {
     (
-        &dependency.uri,
-        dependency.file_id,
-        &dependency.namespace,
-        &dependency.projection,
+        dependency.uri(),
+        dependency.file_id(),
+        dependency.namespace(),
+        dependency.projection(),
     )
 }
 

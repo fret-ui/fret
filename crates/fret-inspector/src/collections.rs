@@ -125,9 +125,9 @@ pub(crate) fn initial_value(kind: &FieldKind) -> Option<UiValue> {
         FieldKind::Map { .. } => UiValue::Object(Default::default()),
         FieldKind::Record(schema) => UiValue::Object(
             schema
-                .fields
+                .fields()
                 .iter()
-                .map(|meta| Some((meta.path.clone(), initial_value(&meta.kind)?)))
+                .map(|meta| Some((meta.path().clone(), initial_value(meta.kind())?)))
                 .collect::<Option<BTreeMap<_, _>>>()?
                 .into(),
         ),

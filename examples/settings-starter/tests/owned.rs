@@ -125,7 +125,7 @@ fn external_record_accepts_only_a_complete_domain_proposal() {
         SettleDispatch::Handled
     );
     assert_eq!(
-        backend.receipt.unwrap().unwrap_err().code,
+        backend.receipt.unwrap().unwrap_err().code(),
         "unsupported_subpath"
     );
 }
@@ -231,7 +231,7 @@ fn malformed_owned_proposals_are_rejected_once_without_mutating_the_target() {
         assert!(invoked);
         assert_eq!(result, SettleDispatch::Handled);
         assert_eq!(
-            backend.receipt.take().unwrap().unwrap_err().code,
+            backend.receipt.take().unwrap().unwrap_err().code(),
             "invalid_write"
         );
         assert_eq!(target, original);

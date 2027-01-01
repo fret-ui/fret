@@ -439,7 +439,7 @@ impl ModelInspectorParts {
             let view = controller.view();
             let filter_query = view.filter.trim().to_lowercase();
             for field in view.favorites {
-                let prefix = favorite_row_prefix(&field.meta.path);
+                let prefix = favorite_row_prefix(field.meta.path());
                 project_field(
                     controller,
                     field,
@@ -1488,7 +1488,7 @@ pub(crate) fn numeric_settings(
 ) -> UiValue {
     // Preserve the schema's decimal speed when integrating pointer deltas in f64.
     let speed = |v: f32| v.to_string().parse::<f64>().unwrap_or(f64::from(v));
-    let (kind, min, max, speed) = match *crate::collections::payload_kind(&meta.kind) {
+    let (kind, min, max, speed) = match *crate::collections::payload_kind(meta.kind()) {
         FieldKind::Int { min, max } => ("int", min.map(|v| v as f64), max.map(|v| v as f64), 1.),
         FieldKind::UInt { min, max } => (
             "uint",
@@ -1508,9 +1508,9 @@ pub(crate) fn numeric_settings(
     };
     let [soft_min, soft_max] = controller
         .soft_bounds
-        .get(&meta.path)
+        .get(meta.path())
         .map_or([min, max], |bounds| bounds.map(Some));
-    let [mixed_min, mixed_max] = controller.relative_bounds(&meta.path, None, min, max);
+    let [mixed_min, mixed_max] = controller.relative_bounds(meta.path(), None, min, max);
     let number = |n: Option<f64>| n.map_or(UiValue::Null, UiValue::F64);
     let integer = kind != "float";
     object([
@@ -1521,13 +1521,16 @@ pub(crate) fn numeric_settings(
         ("max", number(max)),
         ("soft_min", number(soft_min)),
         ("soft_max", number(soft_max)),
-        ("unit", meta.unit.clone().map_or(UiValue::Null, Into::into)),
+        (
+            "unit",
+            meta.unit().cloned().map_or(UiValue::Null, Into::into),
+        ),
         (
             "step",
             number(if integer {
-                Some(meta.step.unwrap_or(1.).round().max(1.))
+                Some(meta.step().unwrap_or(1.).round().max(1.))
             } else {
-                meta.step
+                meta.step()
             }),
         ),
         (
@@ -1535,7 +1538,7 @@ pub(crate) fn numeric_settings(
             UiValue::I64(if integer {
                 0
             } else {
-                i64::from(meta.precision.unwrap_or(2))
+                i64::from(meta.precision().unwrap_or(2))
             }),
         ),
         ("speed", speed.into()),
@@ -1555,7 +1558,7 @@ fn project_field(
     rows: &mut Vec<UiValue>,
     routes: &mut HashMap<SmolStr, ChannelRoute>,
 ) {
-    let path = &field.meta.path;
+    let path = field.meta.path();
     let generation = controller.row_generation(path);
     let row = format_smolstr!("{}/{}/{prefix}field/{path}", generation.0, generation.1);
     // Presence is independent of consensus: mixed numeric values can be edited, while
@@ -1605,7 +1608,7 @@ fn project_field(
             record
         })
         .collect();
-    let payload = crate::collections::payload_kind(&field.meta.kind);
+    let payload = crate::collections::payload_kind(field.meta.kind());
     let (kind, choices, asset_types) = match payload {
         FieldKind::Float { .. } => ("number", Vec::new(), Vec::new()),
         FieldKind::Int { .. } => ("int", Vec::new(), Vec::new()),
@@ -1714,10 +1717,11 @@ fn project_field(
         ])
     };
     let numeric = numeric_settings(controller, &field.meta);
-    let label = if field.meta.label.is_empty() {
+    let (path, label) = field.meta.into_path_and_label();
+    let label = if label.is_empty() {
         path.clone()
     } else {
-        field.meta.label
+        label
     };
     let (match_start, match_end) = fuzzy_match_span(&label, filter_query);
     let override_state = match field.override_state {
@@ -1737,7 +1741,7 @@ fn project_field(
     rows.push(object([
         ("id", row.into()),
         ("label", label.into()),
-        ("path", path.clone().into()),
+        ("path", path.into()),
         ("section", section_name.into()),
         ("section_expanded", section_expanded.into()),
         // Studio hosts may consume color and reset events directly. Only the native

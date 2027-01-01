@@ -279,26 +279,28 @@ export component Main() { ui::Leaf() }
     assert_eq!(provider.fetched, order);
     let deps = &blueprint.dependencies;
     assert_eq!(
-        deps.iter().map(|dep| dep.uri.as_str()).collect::<Vec<_>>(),
+        deps.iter()
+            .map(|dep| dep.uri().as_str())
+            .collect::<Vec<_>>(),
         order
     );
     let leaf = &deps[3];
-    assert_eq!(leaf.rev, rev);
-    let snapshot = blueprint.source_snapshot(leaf.file_id).unwrap();
-    assert_eq!(snapshot.uri(), Some(&leaf.uri));
+    assert_eq!(leaf.rev(), rev);
+    let snapshot = blueprint.source_snapshot(leaf.file_id()).unwrap();
+    assert_eq!(snapshot.uri(), Some(leaf.uri()));
     let [declaration]: [_; 1] = blueprint
         .declarations("component")
-        .filter(|node| node.span.file_id == leaf.file_id)
+        .filter(|node| node.span().file_id == leaf.file_id())
         .collect::<Vec<_>>()
         .try_into()
         .unwrap();
-    assert!(declaration.exported);
-    let span = declaration.arg(0).unwrap().span;
+    assert!(declaration.exported());
+    let span = declaration.arg(0).unwrap().span();
     assert_eq!(&LEAF[span.start..span.start + span.len], "Leaf");
 
     let retry = ready(load_blueprint_with_sources(&mut provider, &uri, &mut sources).unwrap());
     assert!(std::ptr::eq(
-        retry.source_snapshot(leaf.file_id).unwrap(),
+        retry.source_snapshot(leaf.file_id()).unwrap(),
         snapshot
     ));
 }
@@ -327,8 +329,8 @@ export component Main() { first::Early(); second::Early(); Late() }
     };
     assert_eq!(uris, [AssetUri::new("early.fret").unwrap()]);
     assert_eq!(provider.fetched, ["root.fret", "early.fret", "late.fret"]);
-    assert_eq!(dependencies[1].uri.as_str(), "late.fret");
-    assert_eq!(dependencies[1].rev, late);
+    assert_eq!(dependencies[1].uri().as_str(), "late.fret");
+    assert_eq!(dependencies[1].rev(), late);
 
     provider.pending = None;
     let blueprint = ready(load_blueprint(&mut provider, &root).unwrap());
@@ -337,8 +339,8 @@ export component Main() { first::Early(); second::Early(); Late() }
         (&blueprint.dependencies[1], "early.fret", early),
         (&blueprint.dependencies[2], "late.fret", late),
     ] {
-        assert_eq!(dep.uri.as_str(), name);
-        assert_eq!(dep.rev, rev);
+        assert_eq!(dep.uri().as_str(), name);
+        assert_eq!(dep.rev(), rev);
     }
 }
 
@@ -488,7 +490,7 @@ export component Card() { row(bg: $Palette.paint) }
     let cards: Vec<_> = blueprint
         .declarations("component")
         .filter(|component| component.arg(0).unwrap().as_str() == Some("Card"))
-        .map(|item| item.exported)
+        .map(|item| item.exported())
         .collect();
     assert_eq!(cards, [false, true]);
     assert_eq!(blueprint.declarations("tokens").count(), 2);
@@ -702,17 +704,15 @@ mod reload_config {
     }
 
     fn profile(domain: &str) -> LocalizationProfile {
-        LocalizationProfile {
-            default_domain: Some(domain.into()),
-            catalogs: Some(Arc::from([CatalogSignature {
-                domain: Some(domain.into()),
-                key: "label".into(),
-                attr: None,
-                has_base_message: true,
-                arguments: Arc::default(),
-            }])),
-            strict: false,
-        }
+        LocalizationProfile::default().with(|profile| {
+            profile.default_domain = Some(domain.into());
+            profile.catalogs = Some(Arc::from([CatalogSignature::new(
+                "label".into(),
+                true,
+                Arc::default(),
+            )
+            .with_domain(Some(domain.into()))]));
+        })
     }
 
     fn catalog_config() -> AssetLoaderConfig {

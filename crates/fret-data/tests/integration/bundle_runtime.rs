@@ -1341,7 +1341,7 @@ export component ModHost() { Items() { export part card = item } }
         let mut store = DataStore::new();
         let mut mount = mod_mount_host(host, &mut tree, &mut store, profile)?;
         let admitted = mount.mount_mod(&archive, &mut tree, &mut store)?;
-        assert_eq!(admitted.stale_parts, 0);
+        assert_eq!(admitted.stale_parts(), 0);
         mount.flush(&mut tree, &mut store)?;
         for key in ["first", "second"] {
             let node = tree.find_by_key(mount.root(), key).ok_or(BAD_FIXTURE)?;
@@ -1388,7 +1388,7 @@ export component ModHost() { Items() { export part card = item } }
                 )
                 .unwrap();
             let admitted = mount.mount_mod(&archive, &mut tree, &mut store).unwrap();
-            assert_eq!(admitted.stale_parts, 0);
+            assert_eq!(admitted.stale_parts(), 0);
             mount.flush(&mut tree, &mut store).unwrap();
             for (key, opacity) in [("inventory", 0.25), ("shop", shop_opacity)] {
                 let node = tree.find_by_key(mount.root(), key).unwrap();
@@ -1480,7 +1480,7 @@ export component ModHost() { Items() { export part card = item } }
                     mounted
                         .mount_mod(&archive, &mut tree, &mut store)
                         .unwrap()
-                        .stale_parts,
+                        .stale_parts(),
                     0
                 );
                 mounted.flush(&mut tree, &mut store).unwrap();
@@ -1530,7 +1530,7 @@ export component ModHost() { Items() { export part card = item } }
         let baseline = mount.pool_watermark();
         let id = mount
             .mount_mod(&archive, tree, store)?
-            .id
+            .id()
             .ok_or(BAD_FIXTURE)?;
         mount.flush(tree, store)?;
         assert_ne!(mount.pool_watermark(), baseline);
@@ -1608,8 +1608,8 @@ export component ModHost() { Items() { export part card = item } }
         let initial = mount.pool_watermark();
         let admitted = mount.mount_mod(&archive, &mut tree, &mut store)?;
         assert_eq!(admitted.diagnostic_code(), Some("W601"));
-        assert_eq!(admitted.stale_parts, 1);
-        let id = admitted.id.ok_or(BAD_FIXTURE)?;
+        assert_eq!(admitted.stale_parts(), 1);
+        let id = admitted.id().ok_or(BAD_FIXTURE)?;
         mount.flush(&mut tree, &mut store)?;
         assert_eq!(mod_opacity(&tree, &mount, "card")?, 0.5);
         assert_eq!(mod_opacity(&tree, &mount, "badge")?, 0.875);
@@ -1686,7 +1686,7 @@ export component ModHost() { Items() { export part card = item } }
         let mut store = DataStore::new();
         let mut mount = mod_mount_host(MOD_HOST, &mut tree, &mut store, profile)?;
         let valid = mount.mount_mod(&archive, &mut tree, &mut store)?;
-        assert!(valid.id.is_some());
+        assert!(valid.id().is_some());
         mount.flush(&mut tree, &mut store)?;
         assert_eq!(mod_opacity(&tree, &mount, "card")?, 0.5);
 
@@ -1761,7 +1761,7 @@ export component ModHost() { Items() { export part card = item } }
         let mut mount = mod_mount_host(MOD_HOST, &mut tree, &mut store, profile)?;
         let first = mount
             .mount_mod(&a, &mut tree, &mut store)?
-            .id
+            .id()
             .ok_or(BAD_FIXTURE)?;
         mount.flush(&mut tree, &mut store)?;
         let watermark = mount.pool_watermark();
@@ -1776,7 +1776,7 @@ export component ModHost() { Items() { export part card = item } }
         let c = mod_archive(MOD_TWO_PARTS, &profile)?;
         let second = mount
             .mount_mod(&c, &mut tree, &mut store)?
-            .id
+            .id()
             .ok_or(BAD_FIXTURE)?;
         mount.flush(&mut tree, &mut store)?;
         let before_frame = mount.pool_watermark();
@@ -1920,7 +1920,7 @@ export component ModHost() { Items() { export part card = item } }
         let watermark = mount.pool_watermark();
         let id = mount
             .mount_mod(&archive, &mut tree, &mut store)?
-            .id
+            .id()
             .ok_or(BAD_FIXTURE)?;
         mount.flush(&mut tree, &mut store)?;
         assert_eq!(
@@ -1952,7 +1952,7 @@ export component ModHost() { Items() { export part card = item } }
         let archive = mod_archive(MOD_PRIOR, &MountProfile::default())?;
         mount
             .mount_mod(&archive, tree, store)?
-            .id
+            .id()
             .ok_or_else(|| BAD_FIXTURE.into())
     }
 }

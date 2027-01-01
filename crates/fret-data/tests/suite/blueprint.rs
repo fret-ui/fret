@@ -44,12 +44,12 @@ export component EditorWorkspace() {
     for (blueprint, name) in [(&hud, "PlayerHud"), (&editor, "EditorWorkspace")] {
         let component = declaration(blueprint, "component");
         assert_eq!(component.arg(0).unwrap().as_str(), Some(name));
-        assert!(component.exported);
+        assert!(component.exported());
     }
     let manifest = hud.extract_manifest().unwrap();
-    assert_eq!(manifest.actions[0].name, "hud.pause");
-    assert_eq!(manifest.read_paths[0].name, "player.health");
-    assert!(manifest.write_paths.is_empty());
+    assert_eq!(manifest.actions()[0].name(), "hud.pause");
+    assert_eq!(manifest.read_paths()[0].name(), "player.health");
+    assert!(manifest.write_paths().is_empty());
 
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
@@ -94,9 +94,9 @@ export component Main() { row(skin: Panel) }
 "##;
     let ui = parse_blueprint_with_file_id(source, 27).unwrap();
     let component = declaration(&ui, "component");
-    assert_eq!(component.span.file_id, 27);
+    assert_eq!(component.span().file_id, 27);
     assert_eq!(
-        component.span.start,
+        component.span().start,
         source.find("export component").unwrap()
     );
     assert_eq!(ui.source_snapshot(27).unwrap().bytes(), source.as_bytes());
@@ -150,20 +150,20 @@ export component Hud() {
     let blueprint = parse_blueprint(source).unwrap();
     let manifest = blueprint.extract_manifest().unwrap();
     let reads: Vec<_> = manifest
-        .read_paths
+        .read_paths()
         .iter()
-        .map(|entry| entry.name.as_str())
+        .map(|entry| entry.name().as_str())
         .collect();
     assert_eq!(reads, ["player.hp", "player.bonus", "player.name"]);
-    let [write] = manifest.write_paths.as_slice() else {
+    let [write] = manifest.write_paths() else {
         panic!("expected a writable extern")
     };
-    assert_eq!(write.name, "player.name");
+    assert_eq!(write.name(), "player.name");
     assert_eq!(
-        source[write.span.start..write.span.start + write.span.len].trim_end(),
+        source[write.span().start..write.span().start + write.span().len].trim_end(),
         r#"extern name: String = "player.name""#
     );
-    assert_eq!(manifest.actions[0].name, "hud.rename");
+    assert_eq!(manifest.actions()[0].name(), "hud.rename");
 
     let bundle = FretBundle::compile_single_module(source).unwrap();
     let bus = bundle.host_bus().unwrap();
@@ -403,8 +403,8 @@ export component Main() { Form &form(field <=> name) }
 "#;
     let blueprint = parse_blueprint(source).unwrap();
     let manifest = blueprint.extract_manifest().unwrap();
-    assert_eq!(manifest.write_paths.len(), 1);
-    assert_eq!(manifest.write_paths[0].name, "player.name");
+    assert_eq!(manifest.write_paths().len(), 1);
+    assert_eq!(manifest.write_paths()[0].name(), "player.name");
 
     let bundle = FretBundle::compile_single_module(source).unwrap();
     let mut tree = UiTree::new();
@@ -482,8 +482,8 @@ export component Main() {
     let program = parse_blueprint(source).unwrap().compile(&[]).unwrap();
     for entry in ["Main", "Inactive"] {
         let manifest = program.manifest(entry).unwrap();
-        assert_eq!(manifest.templates.len(), 1);
-        assert_eq!(manifest.templates[0].name, entry);
+        assert_eq!(manifest.templates().len(), 1);
+        assert_eq!(manifest.templates()[0].name(), entry);
     }
     assert!(program.manifest("Missing").is_err());
     let bundle = FretBundle::compile_single_module(source).unwrap();
@@ -598,8 +598,8 @@ export component Main() {
     );
     assert_eq!(bundle.asset_count(), 1);
     let asset = bundle.asset(0).unwrap();
-    assert_eq!(bundle.string(asset.path_id), Some("assets/accept.png"));
-    assert_eq!(asset.kind, 2);
+    assert_eq!(bundle.string(asset.path_id()), Some("assets/accept.png"));
+    assert_eq!(asset.kind(), 2);
 }
 
 #[test]

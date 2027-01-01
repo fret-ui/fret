@@ -72,12 +72,12 @@ export component Main() {
     )
     .unwrap();
     let manifest = blueprint.extract_manifest().unwrap();
-    assert_eq!(manifest.write_paths[0].name, "table.filter_text");
+    assert_eq!(manifest.write_paths()[0].name(), "table.filter_text");
     assert_eq!(
         manifest
-            .actions
+            .actions()
             .iter()
-            .map(|action| action.name.as_str())
+            .map(|action| action.name().as_str())
             .collect::<Vec<_>>(),
         ["table.sort", "legacy.focus"]
     );

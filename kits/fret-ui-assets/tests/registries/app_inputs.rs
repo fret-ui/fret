@@ -355,7 +355,10 @@ fn app_form_publishes_edits_and_accessible_names_without_host_glue() {
         .unwrap();
     for name in ["stop", "option", "value"] {
         assert!(
-            !manifest.read_paths.iter().any(|entry| entry.name == name),
+            !manifest
+                .read_paths()
+                .iter()
+                .any(|entry| entry.name() == name),
             "leaked {name}"
         );
     }

@@ -38,27 +38,13 @@ fn large_virtual_scroll_projects_fractional_rows_and_scroll_steps() {
     let count = start + 100;
     let height = 40.125_f32;
     let snapshot = |revision, height| {
-        let revision = VirtualRevision {
-            generation: 1,
-            revision,
-        };
+        let revision = VirtualRevision::new(1, revision);
         VirtualWindowSnapshot::new(
             revision,
             Arc::new(IndexKeys(revision, count)),
-            VirtualAxisWindow {
-                count,
-                visible: start..start + 3,
-                sticky: vec![],
-                pinned: vec![],
-                sizes: VirtualAxisSize::Fixed(height),
-            },
+            VirtualAxisWindow::new(count, start..start + 3, VirtualAxisSize::Fixed(height)),
             None,
-            (start..start + 3).map(|row| VirtualWindowItem {
-                row,
-                column: None,
-                value: (row as i64).into(),
-                fields: vec![],
-            }),
+            (start..start + 3).map(|row| VirtualWindowItem::new(row, (row as i64).into())),
         )
         .unwrap()
     };

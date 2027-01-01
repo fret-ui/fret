@@ -770,10 +770,7 @@ fn channel_proposals_preserve_siblings_and_acknowledge_the_canonical_scalar_once
                     WriteIntent::Point(PointWrite::X(edit) | PointWrite::Y(edit)) => {
                         if expected.is_none() {
                             assert_eq!(edit.copied(), 12.);
-                            return Err(WriteRejection {
-                                code: "veto".into(),
-                                message: "locked".into(),
-                            });
+                            return Err(WriteRejection::new("veto".into(), "locked".into()));
                         }
                         Ok(edit.commit_only(Ok))
                     }

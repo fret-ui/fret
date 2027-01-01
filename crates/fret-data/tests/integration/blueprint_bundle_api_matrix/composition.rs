@@ -248,11 +248,7 @@ export component Main() {
     assert_eq!(view.resolve_entry_template(check, "Unknown"), None);
     assert_eq!(
         view.decorator_attachments(),
-        &[DecoratorAttachment {
-            decorator: hint,
-            primary: save,
-            route: Some("context".into())
-        }]
+        &[DecoratorAttachment::new(hint, save).with_route(Some("context".into()))]
     );
 
     let catalog = |parts| {

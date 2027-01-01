@@ -1,15 +1,12 @@
 use std::borrow::Cow;
 
-use fret_data::{UiReflect, UiSchema, UiValue, reflect::FieldRejection};
+use fret_data::{UiReflect, UiSchema, UiValue};
 
 struct LegacyField(bool);
 
 impl UiReflect for LegacyField {
     fn schema(&self) -> Cow<'static, UiSchema> {
-        Cow::Owned(UiSchema {
-            type_name: "LegacyField".into(),
-            fields: Vec::new(),
-        })
+        Cow::Owned(UiSchema::new("LegacyField".into(), Vec::new()))
     }
 
     fn get_field(&self, path: &str) -> Option<UiValue> {
@@ -30,9 +27,10 @@ impl UiReflect for LegacyField {
 fn structured_write_defaults_to_the_legacy_setter() {
     let mut object = LegacyField(false);
     assert_eq!(object.try_set_field("visible", true.into()), Ok(()));
-    let FieldRejection { code, message } = object
+    let (code, message) = object
         .try_set_field("visible", "invalid".into())
-        .unwrap_err();
+        .unwrap_err()
+        .into_parts();
     assert_eq!(code, "field.rejected");
     assert!(message.contains("visible"));
     assert_eq!(object.get_field("visible"), Some(true.into()));

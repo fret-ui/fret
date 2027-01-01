@@ -2,24 +2,11 @@ use fret_data::{UiValue, reflect::*};
 use std::borrow::Cow;
 
 fn field(path: &str, kind: FieldKind, read_only: bool) -> FieldMeta {
-    FieldMeta {
-        path: path.into(),
-        label: path.into(),
-        kind,
-        read_only,
-        category: None,
-        unit: None,
-        precision: None,
-        step: None,
-        tooltip: None,
-    }
+    FieldMeta::new(path.into(), path.into(), kind).with_read_only(read_only)
 }
 
 fn schema(fields: Vec<FieldMeta>) -> UiSchema {
-    UiSchema {
-        type_name: "Settings".into(),
-        fields,
-    }
+    UiSchema::new("Settings".into(), fields)
 }
 
 fn settings() -> FieldKind {
@@ -84,10 +71,7 @@ fn indexed_preflight_preserves_schema_and_object_write_restrictions() {
             "{path}"
         );
     }
-    let different = UiSchema {
-        type_name: "Unrelated".into(),
-        fields: Vec::new(),
-    };
+    let different = UiSchema::new("Unrelated".into(), Vec::new());
     assert!(
         ReflectedWrite::SetField(&UiValue::Bool(true)).preflight_indexed(
             &object,

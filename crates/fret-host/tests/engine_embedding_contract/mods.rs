@@ -63,7 +63,7 @@ fn sandbox_rejection_and_frame_quarantine_preserve_live_host_bindings() {
     let popup = admitted.named_node("popup").unwrap();
     store.replace_bindings(&tree, popup, [("value".into(), path, None)]);
     store.flush(&mut tree);
-    assert_eq!(store.inspect_path(path).unwrap().subscribers.len(), 2);
+    assert_eq!(store.inspect_path(path).unwrap().subscribers().len(), 2);
     let id = tree.register_mod_runtime(ModFrameUsage::default());
     assert!(tree.mount_mod_runtime(id, admitted.root()));
     tree.open_presentation(OpenPresentation::surface(
@@ -104,7 +104,7 @@ fn sandbox_rejection_and_frame_quarantine_preserve_live_host_bindings() {
         "updated"
     );
     assert_eq!(tree.text_content(sentinel).unwrap().as_str(), "updated");
-    assert_eq!(store.inspect_path(path).unwrap().subscribers.len(), 1);
+    assert_eq!(store.inspect_path(path).unwrap().subscribers().len(), 1);
     assert_eq!(
         host.flush_with_stats(&mut tree, &mut store)
             .unwrap()
@@ -148,7 +148,7 @@ fn verified_mod_quarantine_restores_paint_and_pool_watermark() {
     let id = mount
         .mount_mod(&archive, &mut tree, &mut store)
         .unwrap()
-        .id
+        .id()
         .unwrap();
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.style(card).unwrap().opacity, 0.5);

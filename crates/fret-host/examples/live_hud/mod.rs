@@ -158,11 +158,11 @@ impl Initial {
         let font_files = hud::read_fonts(&mut assets)?;
         let text = hud::build_fonts(&font_files)?;
         let (sprite, page) = hud::atlas(&mut assets)?;
-        let atlas_bytes = hud::read_asset(&mut assets, page.image.as_str())?;
+        let atlas_bytes = hud::read_asset(&mut assets, page.image().as_str())?;
         let theme_bytes = hud::read_asset(&mut assets, THEME)?;
         let (sources, blueprint) = initial_blueprint(&mut assets, &atlas_bytes)?;
         let shader = Gpu::shader_source(&mut assets)?;
-        let image = page.image.clone();
+        let image = page.image().clone();
         let mut initial_entries = Vec::with_capacity(2 + font_files.len());
         initial_entries.push(reload::LiveOpsEntryPayload {
             uri: image,

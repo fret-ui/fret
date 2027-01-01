@@ -283,13 +283,13 @@ impl InspectorSnapshot {
         mut bounds: impl FnMut(NodeId) -> Option<Rect>,
     ) {
         for survivor in &report.survivors {
-            if let Some(node) = survivor.current
+            if let Some(node) = survivor.current()
                 && let Some(bounds) = bounds(node)
             {
                 self.record(
                     node.semantics_id(),
                     bounds,
-                    FrameOverlayKind::Survivor(survivor.decision),
+                    FrameOverlayKind::Survivor(survivor.decision()),
                 );
             }
         }

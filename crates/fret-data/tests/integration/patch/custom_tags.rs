@@ -14,18 +14,12 @@ use super::helpers::track_changes;
 fn custom_tag_contract_rejects_invalid_mounts_and_patches_atomically() {
     let tags = [CustomTagSpec::new(
         "gauge",
-        &[
-            CustomPropSpec {
-                name: "level",
-                kind: ValueKind::I64,
-                required: true,
-            },
-            CustomPropSpec {
-                name: "unit",
-                kind: ValueKind::Str,
-                required: false,
-            },
-        ],
+        const {
+            &[
+                CustomPropSpec::new("level", ValueKind::I64, true),
+                CustomPropSpec::new("unit", ValueKind::Str, false),
+            ]
+        },
     )];
     let missing = r#"@fret(1)
 export component Main() { gauge(unit: "kg") }"#;
@@ -92,18 +86,12 @@ export component Main() {
 fn custom_tag_render_property_names_keep_the_types_declared_by_the_tag() {
     let tags = [CustomTagSpec::new(
         "gauge",
-        &[
-            CustomPropSpec {
-                name: "fit",
-                kind: ValueKind::Str,
-                required: true,
-            },
-            CustomPropSpec {
-                name: "view-box",
-                kind: ValueKind::I64,
-                required: true,
-            },
-        ],
+        const {
+            &[
+                CustomPropSpec::new("fit", ValueKind::Str, true),
+                CustomPropSpec::new("view-box", ValueKind::I64, true),
+            ]
+        },
     )];
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
@@ -131,38 +119,16 @@ export component Main() { gauge(fit: "width", view_box: 4) }
 fn custom_props_survive_edge_names_aliases_and_typed_reload() {
     let tags = [CustomTagSpec::new(
         "gauge",
-        &[
-            CustomPropSpec {
-                name: "bg",
-                kind: ValueKind::Color,
-                required: true,
-            },
-            CustomPropSpec {
-                name: "fill",
-                kind: ValueKind::Color,
-                required: true,
-            },
-            CustomPropSpec {
-                name: "padding_extra",
-                kind: ValueKind::Length,
-                required: true,
-            },
-            CustomPropSpec {
-                name: "inset_offset",
-                kind: ValueKind::Length,
-                required: true,
-            },
-            CustomPropSpec {
-                name: "inset_area",
-                kind: ValueKind::Str,
-                required: false,
-            },
-            CustomPropSpec {
-                name: "margin_label",
-                kind: ValueKind::Str,
-                required: true,
-            },
-        ],
+        const {
+            &[
+                CustomPropSpec::new("bg", ValueKind::Color, true),
+                CustomPropSpec::new("fill", ValueKind::Color, true),
+                CustomPropSpec::new("padding_extra", ValueKind::Length, true),
+                CustomPropSpec::new("inset_offset", ValueKind::Length, true),
+                CustomPropSpec::new("inset_area", ValueKind::Str, false),
+                CustomPropSpec::new("margin_label", ValueKind::Str, true),
+            ]
+        },
     )];
     let source = r##"@fret(1)
 extern readonly hint: String

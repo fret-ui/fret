@@ -571,13 +571,7 @@ fn main() -> Result<()> {
                     store: &mut DataStore,
                     base: &mut BaseRuntime,
                     mount: &mut fret_data::runtime::MountedBundle| {
-        let frame = SurfaceFrame {
-            tree,
-            store,
-            text: &mut text,
-            paint_cache: &mut paint,
-            draw_list: &mut list,
-        };
+        let frame = SurfaceFrame::new(tree, store, &mut text, &mut paint, &mut list);
         UiSurfaceRuntime::new(frame, base).step(input, [mount])
     };
     draw(&mut tree, &mut store, &mut base, &mut mount)?;

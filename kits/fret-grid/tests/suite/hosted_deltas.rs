@@ -51,13 +51,13 @@ impl FrameState {
         store: &'a mut DataStore,
     ) -> UiSurfaceRuntime<'a> {
         UiSurfaceRuntime::new(
-            SurfaceFrame {
+            SurfaceFrame::new(
                 tree,
                 store,
-                text: &mut self.text,
-                paint_cache: &mut self.paint_cache,
-                draw_list: &mut self.draw_list,
-            },
+                &mut self.text,
+                &mut self.paint_cache,
+                &mut self.draw_list,
+            ),
             &mut self.controls,
         )
     }

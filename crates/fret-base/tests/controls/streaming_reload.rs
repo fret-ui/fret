@@ -351,9 +351,9 @@ fn assert_progressive_drag(
             report
                 .survivors
                 .iter()
-                .any(|survivor| survivor.previous == target
-                    && survivor.current == Some(target)
-                    && survivor.resources.capture == ReloadDecision::Preserve)
+                .any(|survivor| survivor.previous() == target
+                    && survivor.current() == Some(target)
+                    && survivor.resources().capture() == ReloadDecision::Preserve)
         );
         scene.layout();
         let next = [point[0] + 3.0, point[1]];

@@ -340,12 +340,12 @@ impl ReadTarget<'_> {
         let Some(object) = self.object else {
             return sample;
         };
-        let path = meta.path.as_str();
+        let path = meta.path().as_str();
         let Some(target_kind) = self
             .schema
             .as_ref()
             .and_then(|schema| schema.field_kind(path))
-            .filter(|target_kind| crate::inspector::kinds_compatible(target_kind, &meta.kind))
+            .filter(|target_kind| crate::inspector::kinds_compatible(target_kind, meta.kind()))
         else {
             sample.value = Err(ReasonId("field.incompatible".into()));
             return sample;
@@ -380,7 +380,7 @@ pub(crate) struct FieldSnapshot {
 
 impl FieldSnapshot {
     pub(crate) fn read_only(&self) -> bool {
-        self.meta.read_only
+        self.meta.read_only()
             || self
                 .samples
                 .iter()
@@ -405,25 +405,25 @@ impl FieldSnapshot {
                 .iter()
                 .find_map(|sample| sample.read_only.clone()),
             value: Consensus::reflect(self.samples.iter().map(|sample| sample.value.clone())),
-            channels: payload_kind(&self.meta.kind)
+            channels: payload_kind(self.meta.kind())
                 .channels()
                 .iter()
                 .map(|meta| ChannelView {
-                    channel: meta.channel,
-                    label: meta.label,
+                    channel: meta.channel(),
+                    label: meta.label(),
                     value: Consensus::reflect(self.samples.iter().map(|sample| {
                         let value = sample.value.as_ref().map_err(Clone::clone)?;
                         if *value == UiValue::Null {
                             Ok(UiValue::Null)
                         } else {
-                            component(value, meta.channel)
+                            component(value, meta.channel())
                                 .ok_or_else(|| ReasonId("channel.unavailable".into()))
                         }
                     })),
-                    draft: draft(Some(meta.channel)),
+                    draft: draft(Some(meta.channel())),
                 })
                 .collect(),
-            presence: matches!(self.meta.kind, FieldKind::Optional(_))
+            presence: matches!(self.meta.kind(), FieldKind::Optional(_))
                 .then(|| self.consensus(|value| *value != UiValue::Null)),
             keyframe: Consensus::agree(self.samples.iter().map(|sample| {
                 sample.value.as_ref().map_err(Clone::clone)?;

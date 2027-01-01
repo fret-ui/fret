@@ -1,9 +1,22 @@
 macro_rules! accessors {
-    ($($(#[$attr:meta])* $vis:vis fn $name:ident $(<$param:tt $(: $bound:path)?>)? ($($args:tt)*) -> $ty:ty = $value:expr;)*) => {
-        $($(#[$attr])* $vis fn $name $(<$param $(: $bound)?>)? ($($args)*) -> $ty { $value })*
+    ($($(#[$attr:meta])* $vis:vis $( [$modifier:ident] )? fn $name:ident $(<$param:tt $(: $bound:path)?>)? ($($args:tt)*) -> $ty:ty = $value:expr;)*) => {
+        $($(#[$attr])* $vis $($modifier)? fn $name $(<$param $(: $bound)?>)? ($($args)*) -> $ty { $value })*
     };
 }
 pub(crate) use accessors;
+
+// Replacing owned fields drops the previous value. Only Copy replacements are const.
+macro_rules! refinements {
+    ($($( [$modifier:ident] )? fn $method:ident($field:ident: $ty:ty);)*) => {
+        $(#[doc = concat!("Replaces the [`", stringify!($field), "`](Self::", stringify!($field), ") field.")]
+        #[must_use]
+        pub $($modifier)? fn $method(mut self, $field: $ty) -> Self {
+            self.$field = $field;
+            self
+        })*
+    };
+}
+pub(crate) use refinements;
 
 macro_rules! data_records {
     ($($(#[$doc:meta])* [$($derive:ident),*] $vis:vis $kind:ident $name:ident $fields:tt)+) => {
@@ -98,22 +111,15 @@ macro_rules! fret_schema {
         $path:literal => $label:expr, $kind:expr
         $(, category = $category:expr)? $(, read_only = $read_only:expr)? ;
     )*) => {
-        $crate::UiSchema {
-            type_name: ::core::convert::Into::into($type_name),
-            fields: ::std::vec![$($crate::FieldMeta {
-                path: ::core::convert::Into::into($path),
-                label: ::core::convert::Into::into($label),
-                kind: $kind,
-                category: $crate::fret_schema!(@default ::core::option::Option::None
-                    $(, ::core::option::Option::Some(::core::convert::Into::into($category)))?),
-                read_only: $crate::fret_schema!(@default false $(, $read_only)?),
-                unit: ::core::option::Option::None,
-                precision: ::core::option::Option::None,
-                step: ::core::option::Option::None,
-                tooltip: ::core::option::Option::None,
-            },)*],
-        }
+        $crate::UiSchema::new(
+            ::core::convert::Into::into($type_name),
+            ::std::vec![$($crate::FieldMeta::new(
+                ::core::convert::Into::into($path),
+                ::core::convert::Into::into($label),
+                $kind,
+            )
+            $(.with_category(::core::option::Option::Some(::core::convert::Into::into($category))))?
+            $(.with_read_only($read_only))?,)*],
+        )
     };
-    (@default $default:expr) => { $default };
-    (@default $default:expr, $value:expr) => { $value };
 }

@@ -67,7 +67,7 @@ fn hosted_surface_dispatches_tracked_mounts_before_layout_and_overlay() {
             panels.receive(),
         )
         .unwrap()
-        .repainted
+        .repainted()
     );
     assert_eq!(overlay.painted_height, Some(32.0));
 

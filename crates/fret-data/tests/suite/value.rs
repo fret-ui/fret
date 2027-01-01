@@ -34,7 +34,7 @@ fn selector_keys_share_numeric_and_string_equality() {
     );
     assert_eq!(
         ValueKey::try_from(&1.5_f64.encode().unwrap()),
-        Err(ValueKeyError(ValueKind::F64))
+        Err(ValueKeyError::new(ValueKind::F64))
     );
     assert_eq!(
         ValueKey::try_from(&UiValue::F64(-0.0)),
@@ -47,7 +47,7 @@ fn selector_keys_share_numeric_and_string_equality() {
     for value in [i64::MAX as f64, f64::INFINITY, f64::NAN] {
         assert_eq!(
             ValueKey::try_from(&UiValue::F64(value)),
-            Err(ValueKeyError(ValueKind::F64))
+            Err(ValueKeyError::new(ValueKind::F64))
         );
     }
 }

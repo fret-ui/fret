@@ -137,11 +137,7 @@ pub fn captured_input(
 /// Custom tag and required caption for the external numeric editor fixture.
 pub const DRAG_NUMBER_TAG: CustomTagSpec = CustomTagSpec::new(
     "external_drag_number",
-    &[CustomPropSpec {
-        name: "caption",
-        kind: ValueKind::Str,
-        required: true,
-    }],
+    &[CustomPropSpec::new("caption", ValueKind::Str, true)],
 );
 
 const MIN: f64 = 0.0;

@@ -174,10 +174,6 @@ impl Localizer for PreviewLocalizer {
     }
 
     fn input_prompt(&self, _: &str, family: &str, _: bool) -> Option<InputPrompt> {
-        Some(InputPrompt {
-            width: 16.0,
-            height: 16.0,
-            alt: family.into(),
-        })
+        Some(InputPrompt::new(16.0, 16.0, family.into()))
     }
 }

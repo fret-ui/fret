@@ -569,9 +569,9 @@ impl LoadedPatch {
             .dependencies
             .iter()
             .map(|dependency| {
-                let uri = &dependency.uri;
+                let uri = dependency.uri();
                 let snapshot = blueprint
-                    .source_snapshot(dependency.file_id)
+                    .source_snapshot(dependency.file_id())
                     .ok_or("missing patch source snapshot")?;
                 let source = Source::new(uri.as_str(), std::str::from_utf8(snapshot.bytes())?);
                 Ok((uri.clone(), source))
@@ -637,7 +637,12 @@ fn backing_paths(files: &Files, blueprint: &UiBlueprint) -> BackingPaths {
     blueprint
         .dependencies
         .iter()
-        .map(|dependency| (dependency.uri.clone(), backing_path(files, &dependency.uri)))
+        .map(|dependency| {
+            (
+                dependency.uri().clone(),
+                backing_path(files, dependency.uri()),
+            )
+        })
         .collect()
 }
 
@@ -714,14 +719,14 @@ fn verify_read_only_sources(
     let mut provider = files.provider()?;
     let mut checked = BTreeSet::new();
     for dependency in &baseline.dependencies {
-        let uri = &dependency.uri;
+        let uri = dependency.uri();
         if written(uri.as_str()) || !checked.insert(uri) {
             continue;
         }
         let stale =
             || format!("stale patch baseline: unwritten source {uri} changed during publication");
         let original = baseline
-            .source_snapshot(dependency.file_id)
+            .source_snapshot(dependency.file_id())
             .ok_or_else(stale)?;
         if backing_path(files, uri) != backing[uri] {
             return Err(stale().into());

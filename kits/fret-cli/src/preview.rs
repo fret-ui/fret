@@ -476,14 +476,16 @@ impl PreviewReport {
             return;
         };
         let quads = oracle::inspect_resting_quads(public_draw, probe.input.scale_factor());
+        let (tree, _, text, _, draw) = probe.runtime.reborrow().into_parts();
         let glyphs = oracle::inspect_glyph_descenders(
-            probe.runtime.tree,
+            tree,
             probe.input.root,
-            probe.runtime.text,
-            probe.runtime.draw_list,
+            text,
+            draw,
             probe.input.scale_factor(),
         );
-        let zero_ink = oracle::inspect_zero_ink(probe.runtime.tree, probe.input.root, public_draw);
+        let zero_ink =
+            oracle::inspect_zero_ink(probe.runtime.tree(), probe.input.root, public_draw);
         metrics.fs_simple_ratio = quads.ratio();
         metrics.glyph_descender_self_clip =
             (glyphs.sampled_glyphs() > 0).then_some(if glyphs.findings().is_empty() {
@@ -1284,11 +1286,11 @@ fn entry_name<'a>(
     }
     let entries: Vec<_> = blueprint
         .declarations("component")
-        .filter(|entry| entry.span.file_id == 0)
+        .filter(|entry| entry.span().file_id == 0)
         .filter_map(|entry| {
             Some((
                 entry.arg(0)?.as_str()?,
-                entry.exported && entry.prop("@export-package").is_none(),
+                entry.exported() && entry.prop("@export-package").is_none(),
             ))
         })
         .collect();
@@ -1401,8 +1403,9 @@ fn render_entry(
         let namespace = MountId("ai.preview".into());
         let mut policy = SandboxPolicy::for_mount(namespace.clone());
         for external in blueprint.declarations("extern").filter(|node| {
-            node.prop("read-only")
-                .is_some_and(|entry| matches!(entry.value, PropExpr::Literal(UiValue::Bool(true))))
+            node.prop("read-only").is_some_and(|entry| {
+                matches!(entry.value(), PropExpr::Literal(UiValue::Bool(true)))
+            })
         }) {
             if let Some(path) = external.arg(0).and_then(|arg| arg.as_str()) {
                 policy.allow_read(path);
@@ -1493,13 +1496,13 @@ fn render_entry(
     let input = SurfaceFrameInput::new(root, viewport, options.scale, fixture.step_seconds())
         .for_surface(surface);
     let mut probe = probe::PreviewProbe {
-        runtime: SurfaceFrame {
-            tree: &mut tree,
-            store: &mut store,
-            text: &mut text,
-            paint_cache: &mut paint_cache,
-            draw_list: &mut draw_list,
-        },
+        runtime: SurfaceFrame::new(
+            &mut tree,
+            &mut store,
+            &mut text,
+            &mut paint_cache,
+            &mut draw_list,
+        ),
         base: &mut base,
         mounted: &mut mounted,
         input,
@@ -1520,7 +1523,7 @@ fn render_entry(
     report.record_oracle(settled.wake);
     if let Some(key) = &options.resting_border {
         if let Some(finding) = probe.node_for_key(key).and_then(|node| {
-            oracle::inspect_resting_border(probe.runtime.tree, node, Color::TRANSPARENT)
+            oracle::inspect_resting_border(probe.runtime.tree(), node, Color::TRANSPARENT)
         }) {
             report.record_oracle(finding);
         } else {
@@ -1544,8 +1547,8 @@ fn render_entry(
     let mut focus_sample = None;
     if probes_focus {
         let baseline = oracle::FocusBaseline::capture_with_dpi(
-            probe.runtime.tree,
-            probe.runtime.tree.node_ids(),
+            probe.runtime.tree(),
+            probe.runtime.tree().node_ids(),
             options.scale,
         );
         public_extracted = false;
@@ -1573,7 +1576,7 @@ fn render_entry(
         };
         if let Some(settled) = focus_settlement.filter(|_| focused) {
             report.fixture.sampled_frames = settled.sampled_frames;
-            let tree = &*probe.runtime.tree;
+            let tree = probe.runtime.tree();
             let key = tree
                 .focused_for_seat(probe.seat)
                 .and_then(|node| oracle::public_key(tree, node))
@@ -1603,7 +1606,7 @@ fn render_entry(
     }
     if let Some((baseline, resting_draw, repro)) = focus_sample {
         if let Some(finding) = oracle::inspect_focus(
-            probe.runtime.tree,
+            probe.runtime.tree(),
             (root, probe.seat),
             Rect::new(0.0, 0.0, width, height),
             &baseline,
@@ -1613,7 +1616,7 @@ fn render_entry(
             report.record_oracle(finding.with_repro(repro.clone()));
         }
         if let Some(finding) = oracle::inspect_drawlist_focus(
-            probe.runtime.tree,
+            probe.runtime.tree(),
             (root, probe.seat),
             Rect::new(0.0, 0.0, width, height),
             &resting_draw,
@@ -1632,6 +1635,8 @@ fn render_entry(
     } else {
         report.phases.mount = Status::Passed;
     }
+    let (frame_tree, frame_store, frame_text, _, frame_draw) =
+        probe.runtime.reborrow().into_parts();
     if matches!(
         mode,
         RenderMode::Preview {
@@ -1640,35 +1645,35 @@ fn render_entry(
         }
     ) {
         report.text_sample = Some(oracle::TextScaleSample::capture_with_authored_font_sizes(
-            probe.runtime.tree,
+            frame_tree,
             root,
-            probe.runtime.text,
-            probe.runtime.draw_list,
+            frame_text,
+            frame_draw,
             viewport.root_font_size(),
             options.scale,
             |node| {
                 probe
                     .mounted
-                    .active_prop(probe.runtime.store, node, "font_size")
+                    .active_prop(frame_store, node, "font_size")
                     .is_some()
             },
         ));
     }
-    let missing = fixture::missing_host_data(manifest, probe.mounted, probe.runtime.store, &mock);
+    let missing = fixture::missing_host_data(manifest, probe.mounted, frame_store, &mock);
     fixture::report_limits(report, &missing, &locale, candidate.bundle());
     let file_uris = candidate.source_uris();
     let locations = inspect::collect_layout(
         report,
-        probe.runtime.tree,
-        probe.runtime.store,
+        frame_tree,
+        frame_store,
         probe.mounted,
         probe.base,
-        probe.runtime.text,
+        frame_text,
         inspect::LayoutFixture {
             blueprint,
             catalog: &options.catalog,
             file_uris: &file_uris,
-            draw: probe.runtime.draw_list,
+            draw: frame_draw,
             bundle: candidate.bundle(),
             root_font_size: viewport.root_font_size(),
             text_scale: options.text_scale,
@@ -1681,11 +1686,11 @@ fn render_entry(
         report.limit(PIXEL_PHASE, "layout_only", "rasterization", None);
         return Ok(None);
     }
-    for finding in oracle::inspect_geometry(probe.runtime.tree, root, probe.base) {
+    for finding in oracle::inspect_geometry(probe.runtime.tree(), root, probe.base) {
         report.record_oracle(finding);
     }
     for finding in oracle::inspect_long_overlay_scrollability(
-        probe.runtime.tree,
+        probe.runtime.tree(),
         root,
         probe.base,
         Rect::new(0.0, 0.0, width, height),
@@ -1716,13 +1721,14 @@ fn render_entry(
     let mut accessibility = Accessibility::default();
     accessibility.set_active(true);
     let target = GraftTarget::new(TreeId::ROOT, f64::from(options.scale));
-    let updates = accessibility.update(probe.runtime.tree, root, probe.runtime.text, target);
+    let (frame_tree, frame_store, frame_text, _, _) = probe.runtime.reborrow().into_parts();
+    let updates = accessibility.update(frame_tree, root, frame_text, target);
     inspect::collect_accessibility(
         report,
-        probe.runtime.tree,
+        frame_tree,
         &locations,
         inspect::NameBindings {
-            store: probe.runtime.store,
+            store: frame_store,
             mounted: probe.mounted,
             missing: &missing,
         },
@@ -1755,7 +1761,7 @@ fn render_entry(
         report,
         surface,
         &mut public_draw,
-        probe.runtime.text,
+        probe.runtime.text_mut(),
         options.png,
         renderer_warm,
     );

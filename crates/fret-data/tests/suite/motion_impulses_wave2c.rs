@@ -71,13 +71,13 @@ fn choreography_resolves_the_two_ranks_in_both_directions() {
             1.0,
             0.025,
         );
-        SurfaceFrame {
-            tree: &mut tree,
-            store: &mut store,
-            text: &mut Default::default(),
-            paint_cache: &mut Default::default(),
-            draw_list: &mut Default::default(),
-        }
+        SurfaceFrame::new(
+            &mut tree,
+            &mut store,
+            &mut Default::default(),
+            &mut Default::default(),
+            &mut Default::default(),
+        )
         .finish(input, |input, tree, text| {
             input.layout(tree, text);
             None
@@ -232,13 +232,13 @@ fn opacity(tree: &UiTree, node: NodeId) -> f32 {
 }
 
 fn step(tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBundle, size: [f32; 2]) {
-    SurfaceFrame {
+    SurfaceFrame::new(
         tree,
         store,
-        text: &mut Default::default(),
-        paint_cache: &mut Default::default(),
-        draw_list: &mut Default::default(),
-    }
+        &mut Default::default(),
+        &mut Default::default(),
+        &mut Default::default(),
+    )
     .step(
         SurfaceFrameInput::new(mount.root(), ViewportMetrics::new(size), 1.0, 0.0),
         [mount],
@@ -836,13 +836,13 @@ fn retiring_a_seat_discards_queued_and_future_focus_requests_for_its_old_route()
     enable_focus(&mut tree, [first, second, other]);
     let layout = |tree: &mut UiTree, store: &mut DataStore| {
         let input = SurfaceFrameInput::new(root, ViewportMetrics::new([200.0, 200.0]), 1.0, 0.0);
-        SurfaceFrame {
+        SurfaceFrame::new(
             tree,
             store,
-            text: &mut Default::default(),
-            paint_cache: &mut Default::default(),
-            draw_list: &mut Default::default(),
-        }
+            &mut Default::default(),
+            &mut Default::default(),
+            &mut Default::default(),
+        )
         .finish(input, |input, tree, text| {
             input.layout(tree, text);
             None

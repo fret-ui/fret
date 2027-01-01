@@ -529,7 +529,7 @@ fn second_successful_flush_cannot_split_host_publication() {
             runtime: &mut UiSurfaceRuntime<'_>,
         ) -> Result<(), BlueprintError> {
             runtime.publish([&mut self.0.source, &mut self.0.bundle], |_, _, _, _| {})?;
-            assert!(runtime.frame.tree.trigger(
+            assert!(runtime.frame.tree_mut().trigger(
                 self.0.bundle.named_node("write").unwrap(),
                 &EventKind::Click,
                 ChangeSource::Programmatic,

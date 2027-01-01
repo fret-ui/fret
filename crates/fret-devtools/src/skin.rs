@@ -281,7 +281,7 @@ impl Ports {
                 .filter(|&path| {
                     store
                         .inspect_path(path)
-                        .is_some_and(|inspection| inspection.writable)
+                        .is_some_and(|inspection| inspection.writable())
                         && store.public_value(path).is_some_and(|value| {
                             let kind = ValueKind::from(value);
                             kind == initial

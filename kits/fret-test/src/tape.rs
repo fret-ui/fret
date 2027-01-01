@@ -221,9 +221,9 @@ impl TapeRecorder {
         let secret_externs = module
             .manifest(template)
             .map_err(TestError::from)?
-            .read_paths
-            .into_iter()
-            .map(|entry| entry.name)
+            .read_paths()
+            .iter()
+            .map(|entry| entry.name())
             .filter(|name| {
                 admitted
                     .store

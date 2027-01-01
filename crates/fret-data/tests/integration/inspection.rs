@@ -217,27 +217,13 @@ export component VirtualEntry(show: Bool = false) {
             .unwrap(),
         missing_virtual
     );
-    let revision = VirtualRevision {
-        generation: 1,
-        revision: 1,
-    };
+    let revision = VirtualRevision::new(1, 1);
     let snapshot = VirtualWindowSnapshot::new(
         revision,
         Arc::new(SingleRowOracle(revision)),
-        VirtualAxisWindow {
-            count: 1,
-            visible: 0..1,
-            sticky: Vec::new(),
-            pinned: Vec::new(),
-            sizes: VirtualAxisSize::Fixed(20.0),
-        },
+        VirtualAxisWindow::new(1, 0..1, VirtualAxisSize::Fixed(20.0)),
         None,
-        [VirtualWindowItem {
-            row: 0,
-            column: None,
-            value: UiValue::I64(1),
-            fields: Vec::new(),
-        }],
+        [VirtualWindowItem::new(0, UiValue::I64(1))],
     )
     .unwrap();
     adapters.insert("host.rows", snapshot).unwrap();
@@ -370,7 +356,7 @@ export component App() {
     let layer = mount
         .mount_mod(&archive, &mut tree, &mut store)
         .unwrap()
-        .id
+        .id()
         .unwrap();
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(
@@ -462,7 +448,7 @@ export component App() {
     let layer = mount
         .mount_mod(&archive, &mut tree, &mut store)
         .unwrap()
-        .id
+        .id()
         .unwrap();
     let [edit, first, second] =
         ["edit", "first", "second"].map(|name| mount.named_node(name).unwrap());
@@ -615,7 +601,7 @@ const params: Params = {a: 3.0, z: 4.0}
     let layer = mount
         .mount_mod(&patch, &mut tree, &mut store)
         .unwrap()
-        .id
+        .id()
         .unwrap();
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(material_draws(&mut tree, root), [(override_id, [4.0, 3.0])]);

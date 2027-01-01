@@ -226,14 +226,14 @@ pub(super) fn mounted_path(tester: &FretTester, name: &str) -> fret_data::PathId
     let local = name.rsplit("::").next().unwrap();
     let suffix = format!("::{local}");
     manifest
-        .read_paths
+        .read_paths()
         .iter()
-        .chain(&manifest.write_paths)
-        .filter(|entry| entry.name.starts_with("@local:") && entry.name.ends_with(&suffix))
+        .chain(manifest.write_paths())
+        .filter(|entry| entry.name().starts_with("@local:") && entry.name().ends_with(&suffix))
         .find_map(|entry| {
             tester
                 .store
-                .find_path(&mount.namespace().unwrap().qualify(&entry.name))
+                .find_path(&mount.namespace().unwrap().qualify(entry.name()))
         })
         .unwrap_or_else(|| panic!("missing mounted path {name}"))
 }

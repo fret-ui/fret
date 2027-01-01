@@ -615,7 +615,7 @@ export component App(inout query: String = state("default")) { text &output(quer
 "#,
         )
         .unwrap();
-        let port_id = bundle.entry_ports("App").unwrap()[0].descriptor.port_id();
+        let port_id = bundle.entry_ports("App").unwrap()[0].descriptor().port_id();
         let mut app = AppHost::with_mount(HostConfig::new("App", 320, 200), |parts| {
             LiveMount::mount_bundle(
                 parts,
@@ -667,7 +667,9 @@ export component Panel(inout settings: Settings) { row &editor(value <=>? settin
 "#,
         )
         .unwrap();
-        let port_id = bundle.entry_ports("Panel").unwrap()[0].descriptor.port_id();
+        let port_id = bundle.entry_ports("Panel").unwrap()[0]
+            .descriptor()
+            .port_id();
         let mut app = AppHost::with_mount(HostConfig::new("Panel", 320, 200), |parts| {
             LiveMount::mount_bundle(
                 parts,
@@ -764,7 +766,7 @@ export component App(inout checked: Bool = state(false)) {
 "#,
         )
         .unwrap();
-        let port_id = bundle.entry_ports("App").unwrap()[0].descriptor.port_id();
+        let port_id = bundle.entry_ports("App").unwrap()[0].descriptor().port_id();
         let mut app = AppHost::with_mount(HostConfig::new("App", 320, 200), |parts| {
             LiveMount::mount_bundle(
                 parts,

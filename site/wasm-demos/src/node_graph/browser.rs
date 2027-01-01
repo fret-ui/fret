@@ -42,13 +42,13 @@ pub(super) struct HostedSurface {
 impl HostedSurface {
     fn runtime(&mut self) -> UiSurfaceRuntime<'_> {
         UiSurfaceRuntime::new(
-            SurfaceFrame {
-                tree: &mut self.tree,
-                store: &mut self.store,
-                text: &mut self.text,
-                paint_cache: &mut self.paint,
-                draw_list: &mut self.list,
-            },
+            SurfaceFrame::new(
+                &mut self.tree,
+                &mut self.store,
+                &mut self.text,
+                &mut self.paint,
+                &mut self.list,
+            ),
             &mut self.controls,
         )
     }
@@ -584,7 +584,7 @@ impl NodeGraphWeb {
             .map_err(|e: BlueprintError| e.to_string())?;
         ui.tree.drain_cues().for_each(drop);
         let changed = self.sphere.update(self.app.material);
-        if result.repainted || changed {
+        if result.repainted() || changed {
             self.painted += 1;
             self.damage = if changed {
                 DamageRegion::FULL
@@ -593,7 +593,7 @@ impl NodeGraphWeb {
             };
         }
         self.refresh_announcement();
-        self.wake = result.wake.combine(self.app.bridge.wake_demand());
+        self.wake = result.wake().combine(self.app.bridge.wake_demand());
         // The first layout resolves the retained card measurements. Publish
         // those positions and the settled status on the following frame.
         if self.epoch == 1 {
