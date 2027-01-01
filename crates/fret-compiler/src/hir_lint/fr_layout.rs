@@ -41,6 +41,7 @@ pub(super) enum FlexKind {
     Row,
     Col,
     Flow,
+    GridLanes,
 }
 
 impl FlexKind {
@@ -49,6 +50,7 @@ impl FlexKind {
             Self::Row => "row",
             Self::Col => "col",
             Self::Flow => "flow",
+            Self::GridLanes => "grid_lanes",
             Self::None => "container",
         }
     }
@@ -2062,7 +2064,7 @@ pub(super) fn analyze_node_layout<'a>(
         }
     }
 
-    // Flex kind & main-axis masks (including conditional `flow` `dir`).
+    // Flex kind & main-axis masks (including conditional `flow` `dir` and `grid_lanes` stacking axis).
     let (flex_kind, flex_main_masks) = if is_contents {
         (parent.flex_kind, parent.flex_main_masks)
     } else {
@@ -2075,7 +2077,7 @@ pub(super) fn analyze_node_layout<'a>(
                 let mut col_mask = 0u64;
                 for (eff, val) in dir_entries {
                     for x in value_variants_in_env(u, val, envs) {
-                        if matches!(x.dot(), Some("col" | "column" | "col_reverse")) {
+                        if matches!(x.dot(), Some("col" | "col_reverse")) {
                             col_mask |= eff;
                         } else {
                             row_mask |= eff;
@@ -2083,6 +2085,45 @@ pub(super) fn analyze_node_layout<'a>(
                     }
                 }
                 (FlexKind::Flow, [row_mask, col_mask])
+            }
+            "grid_lanes" => {
+                // Match `fret_core::layout::grid` stacking axis:
+                // - `dir: .row` -> horizontal stacking (X)
+                // - `dir: .col` -> vertical stacking (Y)
+                // - `dir: .normal` / unset -> X iff `rows:` is declared without `cols:`, else Y.
+                let (dir_entries, dir_unset) = effective_prop_states(styles, |p| p.key == "dir");
+                let has_cols = styles.props.iter().any(|p| p.key == "cols");
+                let has_rows = styles.props.iter().any(|p| p.key == "rows");
+                let normal_is_x = has_rows && !has_cols;
+                let mut stack_x_mask = if normal_is_x { dir_unset } else { 0u64 };
+                let mut stack_y_mask = if normal_is_x { 0u64 } else { dir_unset };
+                for (eff, val) in dir_entries {
+                    for x in value_variants_in_env(u, val, envs) {
+                        match x.dot() {
+                            Some("row") => stack_x_mask |= eff,
+                            Some("col") => stack_y_mask |= eff,
+                            _ => {
+                                if normal_is_x {
+                                    stack_x_mask |= eff;
+                                } else {
+                                    stack_y_mask |= eff;
+                                }
+                            }
+                        }
+                    }
+                }
+                // `grid_lanes` always supplies an intrinsic size along its masonry stacking axis.
+                if stack_x_mask != 0 {
+                    intrinsic_masks[0] |= stack_x_mask;
+                    own_main_intrinsic_masks[0] |= stack_x_mask;
+                    intrinsic_causes[0] = IntrinsicCause::ExplicitIntrinsic;
+                }
+                if stack_y_mask != 0 {
+                    intrinsic_masks[1] |= stack_y_mask;
+                    own_main_intrinsic_masks[1] |= stack_y_mask;
+                    intrinsic_causes[1] = IntrinsicCause::ExplicitIntrinsic;
+                }
+                (FlexKind::GridLanes, [stack_x_mask, stack_y_mask])
             }
             _ => (FlexKind::None, [0, 0]),
         }
@@ -2151,6 +2192,7 @@ pub(super) fn analyze_node_layout<'a>(
                 if scroll[0] { 0 } else { ax },
                 if scroll[1] { 0 } else { ay },
             ],
+            "grid_lanes" => [ax & !flex_main_masks[0], ay & !flex_main_masks[1]],
             _ => [ax, ay],
         }
     };
@@ -2270,6 +2312,15 @@ pub(super) fn unbounded_fr_diagnostic_text(
         Axis::X => ("width", "w", "align_x: .stretch on the enclosing col"),
         Axis::Y => ("height", "h", "align_y: .stretch on the enclosing row"),
     };
+    if flex_kind == FlexKind::GridLanes {
+        let msg = format!(
+            "fractional {dim_word} on a grid_lanes stacking axis collapses or overflows content"
+        );
+        let suggestion = format!(
+            "give the item a definite or intrinsic {dim_word} on the grid_lanes stacking axis (e.g., {prop_name}: .fit or {prop_name}: 160dp)"
+        );
+        return (msg, suggestion);
+    }
     let msg = format!(
         "fractional {dim_word} on an intrinsic flex {parent_name} collapses or overflows content"
     );

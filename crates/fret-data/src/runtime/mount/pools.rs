@@ -9,7 +9,7 @@ use fret_core::{
 use fret_loader::{
     BundleRole, ImportedTokenSlotDesc, LEN_TAG_DP, LEN_TAG_PX, LEN_TAG_REM, LEN_TAG_VH,
     LEN_TAG_VMAX, LEN_TAG_VMIN, LEN_TAG_VW, LoadError, PoolRelocationBase, SafeBytes, SectionKind,
-    StaticAdmissionSummary, blake3_64, verify_and_relocate_rom_ink, verify_static_rgba_slot,
+    StaticAdmissionSummary, blake3_64, verify_static_rgba_slot,
 };
 
 use crate::runtime::FretBundle;
@@ -850,9 +850,12 @@ impl Pools {
                 1 if handle < self.counts.sizing_clamp_base => {}
                 2 if handle < self.counts.calc_base => {}
                 3 => {
-                    verify_and_relocate_rom_ink(
+                    let allow_inherit =
+                        binding.key.builtin() != Some(fret_loader::schema::BuiltinProp::Outline);
+                    fret_loader::verify_and_relocate_rom_ink_with_sentinels(
                         fret_loader::InkSlotId(handle),
                         true,
+                        allow_inherit,
                         self.counts.static_ink_base,
                         self.counts.static_grad_base,
                         &base,

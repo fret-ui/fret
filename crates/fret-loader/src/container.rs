@@ -475,12 +475,6 @@ pub fn verify_fretb_envelope_for_role(
         .bytes16(FRETB_DIGEST_OFFSET)
         .ok_or(LoadError::InvalidHeaderOrDigest)?;
 
-    if let Some(expected) = expected_binding_hash
-        && binding_hash != expected
-    {
-        return Err(LoadError::BindingOrVersionMismatch);
-    }
-
     let header_prefix = r
         .slice(0, FRETB_DIGEST_OFFSET)
         .ok_or(LoadError::InvalidHeaderOrDigest)?;
@@ -507,6 +501,15 @@ pub fn verify_fretb_envelope_for_role(
             return Err(LoadError::SignatureRequiredOrInvalid);
         }
         signature_verified = true;
+    }
+
+    // Authenticate integrity (BLAKE3) and provenance (Ed25519) before inspecting
+    // header business fields so corrupted local cache headers report recoverable
+    // `InvalidHeaderOrDigest` instead of fatal `BindingOrVersionMismatch`.
+    if let Some(expected) = expected_binding_hash
+        && binding_hash != expected
+    {
+        return Err(LoadError::BindingOrVersionMismatch);
     }
 
     if expected_role.is_some_and(|expected| role != expected) {

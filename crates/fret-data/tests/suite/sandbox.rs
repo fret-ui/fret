@@ -634,7 +634,7 @@ fn environment_grants_survive_compilation_verification_and_mount() {
         ("pointer_coarse", false),
         ("keyboard_inset_bottom > 0dp", false),
         ("prefers_reduced_transparency", true),
-        ("color_scheme == .dark", false),
+        ("color_scheme == .dark", true),
         ("shortcut_uses_command", false),
     ];
     for hdr in [false, true] {

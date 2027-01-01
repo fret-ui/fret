@@ -1608,3 +1608,46 @@ fn size_shorthands_preserve_fractional_axis_provenance() {
         );
     }
 }
+
+#[test]
+fn grid_lanes_stacking_axis_is_always_intrinsic_for_fractional_items() {
+    for (label, source, expected_count) in [
+        (
+            "cols_vertical_stacking_rejects_h_1fr",
+            "export component App() { grid_lanes(w: 400dp, h: 400dp, cols: [1fr, 1fr]) { frame(h: 1fr) } }",
+            1,
+        ),
+        (
+            "cols_vertical_stacking_allows_track_axis_w_1fr",
+            "export component App() { grid_lanes(w: 400dp, h: 400dp, cols: [1fr, 1fr]) { frame(w: 1fr, h: 80dp) } }",
+            0,
+        ),
+        (
+            "dir_row_horizontal_stacking_rejects_w_1fr",
+            "export component App() { grid_lanes(w: 400dp, h: 400dp, dir: .row, rows: [1fr, 1fr]) { frame(w: 1fr) } }",
+            1,
+        ),
+        (
+            "dir_row_horizontal_stacking_allows_track_axis_h_1fr",
+            "export component App() { grid_lanes(w: 400dp, h: 400dp, dir: .row, rows: [1fr, 1fr]) { frame(w: 80dp, h: 1fr) } }",
+            0,
+        ),
+        (
+            "normal_rows_only_horizontal_stacking_rejects_w_1fr",
+            "export component App() { grid_lanes(w: 400dp, h: 400dp, rows: [1fr, 1fr]) { frame(w: 1fr) } }",
+            1,
+        ),
+    ] {
+        let out = check(source, "");
+        assert!(out.fretb.is_some(), "{label}: {:?}", out.diagnostics);
+        assert_eq!(
+            out.diagnostics
+                .iter()
+                .filter(|d| d.code == "unbounded_fr_in_intrinsic_flex")
+                .count(),
+            expected_count,
+            "{label}: {:?}",
+            out.diagnostics
+        );
+    }
+}

@@ -56,7 +56,7 @@ pub const ENV_SLOT_MOD_POLICIES: [EnvSlotPolicy; 9] = [
     EnvSlotPolicy::Private, // pointer_coarse
     EnvSlotPolicy::Private, // keyboard_inset_bottom
     EnvSlotPolicy::Public,  // prefers_reduced_transparency
-    EnvSlotPolicy::Private, // color_scheme
+    EnvSlotPolicy::Public,  // color_scheme
     EnvSlotPolicy::Private, // shortcut_uses_command
 ];
 
