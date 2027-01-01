@@ -138,10 +138,9 @@ export component Main() {
         .unwrap();
     let mut calendar = CalendarState::new(
         Date::new(2024, 2, 29).unwrap(),
-        CalendarOptions {
-            number_of_months: months,
-            ..Default::default()
-        },
+        CalendarOptions::default().with(|opts| {
+            opts.number_of_months = months;
+        }),
     );
     let labels = CalendarLocaleLabels::default();
     let path = ui.store.path("date.calendar");

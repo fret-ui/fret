@@ -46,12 +46,8 @@ fn quick_taste_compiles_with_generated_bindings_and_casts() {
     let fretb = compiled
         .fretb()
         .unwrap_or_else(|| panic!("{:?}", compiled.diagnostics));
-    let mut fixture =
-        generate(&compiled.blueprint().unwrap().unwrap(), &Options::default()).unwrap();
-    fixture.code = fixture
-        .code
-        .replace("#[allow(dead_code)]\n", "")
-        .replace("#[allow(deprecated)]\n", "");
+    let fixture = generate(&compiled.blueprint().unwrap().unwrap(), &Options::default()).unwrap();
+    let fixture = super::support::without_lint_attributes(fixture);
     super::support::assert_fixture("readme_hud_ui.rs", &fixture);
 
     let mut rust = snippets(quick_taste, "rust");
@@ -227,7 +223,7 @@ fn modular_workbench_recipe_generates_stable_typed_bindings() -> Result<(), Box<
         "pub enum Action",
         "DocumentSave",
     ] {
-        assert!(generated.code.contains(token), "{token}");
+        assert!(generated.code().contains(token), "{token}");
     }
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("ui.rs");

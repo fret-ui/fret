@@ -64,7 +64,7 @@ fn assert_gallery_actions(input: &str, entry: &str, actions: &[&str]) {
         generate_project_bindings(&*provider, &project, &uri, catalog, &options).unwrap();
     for action in actions {
         assert!(
-            bindings.code.contains(&format!("{action:?}")),
+            bindings.code().contains(&format!("{action:?}")),
             "missing {action} in {input}"
         );
     }

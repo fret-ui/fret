@@ -81,14 +81,14 @@ fn rasterize(
     let mut pixels = vec![0u8; (width * height * 4) as usize];
     renderer.render(
         ui.draw_list(),
-        CpuTarget {
-            pixels: &mut pixels,
+        CpuTarget::new(
+            &mut pixels,
             width,
             height,
-            stride: (width * 4) as usize,
-            format: CpuPixelFormat::Rgba8Srgb,
-            scale_factor: 1.0,
-        },
+            (width * 4) as usize,
+            CpuPixelFormat::Rgba8Srgb,
+            1.0,
+        ),
         DamageRegion::FULL,
         ui.text(),
     )?;

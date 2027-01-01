@@ -110,12 +110,12 @@ fn imm32_candidate_area_uses_fractional_client_mapping_and_the_presented_pane_cl
         clipped: false,
         marked_range_utf16: None,
     };
-    let mut pane = fret_dockspace::PanePlacement {
-        surface: dockspace::SurfaceId::const_new::<1>(),
-        item: dockspace::ItemId::try_new(1).unwrap(),
-        layout_bounds: Rect::new(20.0, 10.0, 70.0, 60.0),
-        clip: Rect::new(20.0, 10.0, 70.0, 60.0),
-    };
+    let mut pane = fret_dockspace::PanePlacement::new(
+        dockspace::SurfaceId::const_new::<1>(),
+        dockspace::ItemId::try_new(1).unwrap(),
+        Rect::new(20.0, 10.0, 70.0, 60.0),
+        Rect::new(20.0, 10.0, 70.0, 60.0),
+    );
     assert_eq!(
         candidate_area(query.clone(), mapping, Some(pane)),
         Some(PhysicalRect {
@@ -125,7 +125,10 @@ fn imm32_candidate_area_uses_fractional_client_mapping_and_the_presented_pane_cl
             bottom: 54
         })
     );
-    pane.clip.x = 30.0;
+    let mut clip = pane.clip();
+    clip.x = 30.0;
+    pane =
+        fret_dockspace::PanePlacement::new(pane.surface(), pane.item(), pane.layout_bounds(), clip);
     assert_eq!(candidate_area(query.clone(), mapping, Some(pane)), None);
     query.clipped = true;
     assert_eq!(candidate_area(query, mapping, None), None);

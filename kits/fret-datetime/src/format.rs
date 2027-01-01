@@ -182,6 +182,7 @@ pub enum HourCycle {
 
 /// Clock notation and precision shared by time input and display.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TimeFormatSpec {
     /// Determines the hour range and whether a meridiem label is required.
     pub hour_cycle: HourCycle,
@@ -190,6 +191,14 @@ pub struct TimeFormatSpec {
 }
 
 impl TimeFormatSpec {
+    /// Selects the hour cycle and whether to include seconds.
+    pub const fn new(hour_cycle: HourCycle, show_seconds: bool) -> Self {
+        Self {
+            hour_cycle,
+            show_seconds,
+        }
+    }
+
     pub(crate) fn last_editable_time(self, current: Time) -> Time {
         let second = if self.show_seconds {
             59
@@ -273,6 +282,7 @@ impl TimeFormatSpec {
 
 /// Weekday labels are in Monday-first order and month labels are in January-first order.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CalendarLocaleLabels {
     /// Abbreviated weekday headings indexed from Monday.
     pub weekdays_short: [SmolStr; 7],
@@ -290,6 +300,15 @@ pub struct CalendarLocaleLabels {
     pub first_day_of_week: Weekday,
 }
 
+impl CalendarLocaleLabels {
+    /// Applies overrides while retaining all other settings.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+}
+
 impl Default for CalendarLocaleLabels {
     fn default() -> Self {
         Self::for_locale("en-US")
@@ -302,12 +321,12 @@ impl CalendarLocaleLabels {
     pub fn for_locale(locale: &str) -> Self {
         let data = CalendarData::for_locale(locale);
         Self {
-            weekdays_short: data.weekdays_short.map(SmolStr::new_static),
-            weekdays_full: data.weekdays_full.map(SmolStr::new_static),
-            months: data.months.map(SmolStr::new_static),
-            am: SmolStr::new_static(data.am),
-            pm: SmolStr::new_static(data.pm),
-            eras: data.eras.map(SmolStr::new_static),
+            weekdays_short: data.weekdays_short().map(SmolStr::new_static),
+            weekdays_full: data.weekdays_full().map(SmolStr::new_static),
+            months: data.months().map(SmolStr::new_static),
+            am: SmolStr::new_static(data.am()),
+            pm: SmolStr::new_static(data.pm()),
+            eras: data.eras().map(SmolStr::new_static),
             first_day_of_week: Weekday::Monday.wrapping_add(i32::from(data.week_start(locale))),
         }
     }

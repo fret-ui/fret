@@ -51,7 +51,7 @@ pub(in crate::session::driver) fn window_control_timer(
             .iter()
             .flat_map(|frame| frame.surface.all_panes());
         control_timer_redraw(
-            visible.filter_map(|pane| surface(dock.surface(pane.item))),
+            visible.filter_map(|pane| surface(dock.surface(pane.item()))),
             now,
         )
     } else {

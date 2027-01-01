@@ -19,11 +19,8 @@ const SOURCE: &str = include_str!("../fixtures/wide_tuples.fret");
 #[test]
 fn wide_tuple_bindings_compile_and_keep_ordinal_wire_shapes() {
     let blueprint = parse_blueprint(SOURCE).unwrap();
-    let mut bindings = generate(&blueprint, &Options::default()).unwrap();
-    bindings.code = bindings
-        .code
-        .replace("#[allow(dead_code)]\n", "")
-        .replace("#[allow(deprecated)]\n", "");
+    let bindings = generate(&blueprint, &Options::default()).unwrap();
+    let bindings = super::support::without_lint_attributes(bindings);
     super::support::assert_fixture("wide_tuples.rs", &bindings);
     let module = blueprint.compile(&[]).unwrap();
     let twelve = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
@@ -87,7 +84,7 @@ fn wide_tuple_bindings_compile_and_keep_ordinal_wire_shapes() {
     }
 
     assert!(matches!(
-        &bindings.manifest.actions["thirteen"],
+        &bindings.manifest().actions()["thirteen"],
         BindingPayload::Tuple { source_type, rust_type }
             if source_type.ends_with("Size, )") && rust_type == "SamplesTuple"
     ));

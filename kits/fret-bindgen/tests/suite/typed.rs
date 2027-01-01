@@ -149,7 +149,7 @@ fn known_ordinal_override_can_read_unit_enum_variants() {
             .with(|options| options.path_types = [("hud.pending".into(), "u64".into())].into()),
     )
     .unwrap();
-    assert!(output.code.contains("pub hud_pending: ReadKey<u64>,"));
+    assert!(output.code().contains("pub hud_pending: ReadKey<u64>,"));
 }
 
 #[test]
@@ -938,9 +938,12 @@ fn schema_mismatch_is_rejected_before_interning_and_source_matches_binary() {
     let generated = generate(&source, &Options::default()).unwrap();
     let module = source.compile(&[]).unwrap();
     let bundle = support::bundle(&module);
-    assert_eq!(generated.manifest.schema_hash, bundle.header().binding_hash);
+    assert_eq!(
+        generated.manifest().schema_hash(),
+        bundle.header().binding_hash
+    );
     assert!(
-        matches!(generated.manifest.actions["hud.rename"], BindingPayload::NamedFields(ref fields) if fields[0].name == "gen")
+        matches!(generated.manifest().actions()["hud.rename"], BindingPayload::NamedFields(ref fields) if fields[0].name() == "gen")
     );
     Bindings::verify_schema(&bundle).unwrap();
 
@@ -1057,7 +1060,9 @@ export component Main() { row }
 "#,
     )
     .unwrap();
-    let code = generate(&blueprint, &Options::default()).unwrap().code;
+    let (code, _, _) = generate(&blueprint, &Options::default())
+        .unwrap()
+        .into_parts();
     assert!(code.contains("::fret_data::KeyedTableId"), "{code}");
     assert!(code.contains("KeyedTableId::from_raw(*id)"));
     assert!(code.contains("::U64(value.get())"));

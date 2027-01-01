@@ -36,14 +36,14 @@ fn unorm_surface_composites_in_linear_light_with_or_without_an_srgb_view() {
     let mut expected = vec![[0; 4]; (SIDE * SIDE) as usize];
     cpu.render(
         &list,
-        CpuTarget {
-            pixels: expected.as_flattened_mut(),
-            width: SIDE,
-            height: SIDE,
-            stride: SIDE as usize * 4,
-            scale_factor: 1.0,
-            format: CpuPixelFormat::Rgba8Srgb,
-        },
+        CpuTarget::new(
+            expected.as_flattened_mut(),
+            SIDE,
+            SIDE,
+            SIDE as usize * 4,
+            CpuPixelFormat::Rgba8Srgb,
+            1.0,
+        ),
         DamageRegion::FULL,
         &fonts,
     )
@@ -207,14 +207,14 @@ fn transparent_unorm_presentation_matches_cpu_and_targets_only_the_base_mip() {
         let mut expected = vec![[0; 4]; (SIDE * SIDE) as usize];
         cpu.render(
             &list,
-            CpuTarget {
-                pixels: expected.as_flattened_mut(),
-                width: SIDE,
-                height: SIDE,
-                stride: SIDE as usize * 4,
-                scale_factor: 1.0,
-                format: CpuPixelFormat::Rgba8Srgb,
-            },
+            CpuTarget::new(
+                expected.as_flattened_mut(),
+                SIDE,
+                SIDE,
+                SIDE as usize * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                1.0,
+            ),
             DamageRegion::FULL,
             &fonts,
         )
@@ -417,14 +417,14 @@ fn cpu_matches_hardware_srgb_on_decorated_cards_and_text() {
     let cpu = CpuUiRenderer::new()
         .render(
             &list,
-            CpuTarget {
-                pixels: &mut cpus,
-                width: SIDE,
-                height: SIDE,
-                stride: (SIDE * 4) as usize,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: 1.0,
-            },
+            CpuTarget::new(
+                &mut cpus,
+                SIDE,
+                SIDE,
+                (SIDE * 4) as usize,
+                CpuPixelFormat::Rgba8Srgb,
+                1.0,
+            ),
             DamageRegion::FULL,
             &fonts,
         )

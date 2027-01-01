@@ -425,9 +425,9 @@ impl DockAccessibility {
                     let popup_row =
                         dock_surface
                             .popup()
-                            .filter(|popup| popup.tabs_node == solved_tabs.node)
+                            .filter(|popup| popup.tabs_node() == solved_tabs.node)
                             .and_then(|popup| {
-                                popup.menu.rows.iter().find(|row| {
+                                popup.menu().rows.iter().find(|row| {
                                     row.key == member.key && row.visible_bounds.is_some()
                                 })
                             });
@@ -483,7 +483,7 @@ impl DockAccessibility {
                     overflow.set_expanded(
                         dock_surface
                             .popup()
-                            .is_some_and(|popup| popup.tabs_node == solved_tabs.node),
+                            .is_some_and(|popup| popup.tabs_node() == solved_tabs.node),
                     );
                     overflow.set_bounds(dock_rect(overflow_rect, mapping));
                     overflow.add_action(Action::Click);
@@ -542,8 +542,8 @@ impl DockAccessibility {
             let graft_id = NodeId(surface.0);
             let mut graft = Node::new(Role::GenericContainer);
             graft.set_tree_id(published_tree);
-            let origin = [pane.layout_bounds.x, pane.layout_bounds.y];
-            let Some(clip) = pane.clip.intersection(pane.layout_bounds) else {
+            let origin = [pane.layout_bounds().x, pane.layout_bounds().y];
+            let Some(clip) = pane.clip().intersection(pane.layout_bounds()) else {
                 continue;
             };
             let clip = clip.translated([-origin[0], -origin[1]]);

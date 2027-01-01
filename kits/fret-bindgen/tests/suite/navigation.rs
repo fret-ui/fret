@@ -17,7 +17,7 @@ fn navigation_contract() {
         "update_guard",
         "set_leave_guard",
     ] {
-        assert!(!generated.code.contains(forbidden), "exposed {forbidden}");
+        assert!(!generated.code().contains(forbidden), "exposed {forbidden}");
     }
     support::assert_fixture("navigation.rs", &generated);
     let module = blueprint.compile(&[]).unwrap();

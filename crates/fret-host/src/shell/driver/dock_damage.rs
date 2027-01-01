@@ -303,12 +303,12 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
     let mut tree = UiTree::new();
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());
     let identity = (SurfaceId::ROOT, tree.id(), root);
-    let mut pane = PanePlacement {
-        surface: dockspace::SurfaceId::const_new::<1>(),
-        item: ItemId::try_new(1).unwrap(),
-        layout_bounds: Rect::new(13.2, 15.7, 36.0, 24.0),
-        clip: Rect::new(16.0, 16.0, 32.0, 21.0),
-    };
+    let mut pane = PanePlacement::new(
+        dockspace::SurfaceId::const_new::<1>(),
+        ItemId::try_new(1).unwrap(),
+        Rect::new(13.2, 15.7, 36.0, 24.0),
+        Rect::new(16.0, 16.0, 32.0, 21.0),
+    );
     let base = Rect::new(0.0, 0.0, 36.0, 24.0);
     let highlight = Rect::new(1.0, 4.0, 9.0, 4.0);
     let chrome_quad = Rect::new(10.0, 5.0, 40.0, 8.0);
@@ -323,14 +323,14 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
         renderer
             .render(
                 list,
-                CpuTarget {
+                CpuTarget::new(
                     pixels,
                     width,
                     height,
-                    stride: (width * 4) as usize,
-                    format: Default::default(),
-                    scale_factor: mapping.scale(),
-                },
+                    (width * 4) as usize,
+                    Default::default(),
+                    mapping.scale(),
+                ),
                 region,
                 &fonts,
             )
@@ -380,12 +380,10 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
             }
         }
         if frame == 2 {
-            pane.layout_bounds.x += 49.0;
-            pane.clip.x += 49.0;
+            pane = pane.translated([49.0, 0.0]);
         }
         if frame == 7 {
-            pane.layout_bounds.y += 20.0;
-            pane.clip.y += 20.0;
+            pane = pane.translated([0.0, 20.0]);
         }
         let chrome_ink = if frame < 2 { ink } else { accent };
         composed.clear();

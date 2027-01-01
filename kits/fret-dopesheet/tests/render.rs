@@ -199,14 +199,14 @@ fn pixels(list: &DrawList) -> Vec<u8> {
     CpuUiRenderer::new()
         .render(
             list,
-            CpuTarget {
-                pixels: &mut buf,
-                width: W as u32,
-                height: H as u32,
-                stride: W * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: 1.0,
-            },
+            CpuTarget::new(
+                &mut buf,
+                W as u32,
+                H as u32,
+                W * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                1.0,
+            ),
             DamageRegion::FULL,
             &font_resolver(|_| None),
         )

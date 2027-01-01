@@ -239,7 +239,7 @@ fn run_play_in_editor(pool: &GpuPool) {
     let scene = tree.spawn(NodeKind::Box, NodeStyle::default());
     let dock = dock(&mut text);
     let dock_rect = |item| {
-        let bounds = dock.placement(item).unwrap().layout_bounds;
+        let bounds = dock.placement(item).unwrap().layout_bounds();
         Rect::new(bounds.x, bounds.y, bounds.width, bounds.height)
     };
     let mut hud = studio_hud(&mut tree, &mut store);

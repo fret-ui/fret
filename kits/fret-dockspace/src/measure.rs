@@ -12,6 +12,7 @@ use fret_render::PositionedGlyph;
 
 /// Static [`LayoutMetrics`] applying a uniform [`PaneSizing`] across all panes.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct StaticMetrics {
     /// Sizing shared by all panes.
     pub pane_sizing: PaneSizing,

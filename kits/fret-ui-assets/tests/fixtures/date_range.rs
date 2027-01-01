@@ -60,16 +60,14 @@ impl DateRangeScene {
         show_picker: bool,
     ) -> Self {
         let labels = CalendarLocaleLabels::default();
-        let options = CalendarOptions {
-            number_of_months: 2,
-            selection_mode: CalendarSelectionMode::Range,
-            today: Some(feb(29)),
-            constraint: DateConstraint {
-                filter: Some(DateFilter::Set([feb(28)].into())),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        let options = CalendarOptions::default().with(|opts| {
+            opts.number_of_months = 2;
+            opts.selection_mode = CalendarSelectionMode::Range;
+            opts.today = Some(feb(29));
+            opts.constraint = DateConstraint::default().with(|limits| {
+                limits.filter = Some(DateFilter::Set([feb(28)].into()));
+            });
+        });
         let mut calendar = CalendarState::new(feb(26), options.clone());
         assert!(
             calendar.set_selection(CalendarSelection::Range(DateRange::new(feb(26), march(8))))

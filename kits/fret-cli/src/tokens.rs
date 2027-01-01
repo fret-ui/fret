@@ -255,13 +255,13 @@ struct Site {
 impl From<&ColorSlot> for Site {
     fn from(slot: &ColorSlot) -> Self {
         Self {
-            uri: slot.uri.to_string(),
+            uri: slot.uri().to_string(),
             span: ByteSpan {
-                start: slot.start as usize,
-                end: slot.end as usize,
+                start: slot.start() as usize,
+                end: slot.end() as usize,
             },
-            line: slot.line,
-            column: slot.column,
+            line: slot.line(),
+            column: slot.column(),
         }
     }
 }
@@ -302,12 +302,10 @@ struct ContrastOptions {
 }
 
 fn inspect_layer(report: &mut Report, layer: &ColorLayer, options: ContrastOptions) {
-    let ColorLayer {
-        theme,
-        high_contrast,
-        namespace,
-        slots,
-    } = layer;
+    let theme = layer.theme();
+    let high_contrast = layer.high_contrast();
+    let namespace = layer.namespace();
+    let slots = layer.slots();
     let mut measure = |rule: Rule, foreground: &str, background: &str| {
         let (Some(fg), Some(bg)) = (slots.get(foreground), slots.get(background)) else {
             return;
@@ -319,21 +317,21 @@ fn inspect_layer(report: &mut Report, layer: &ColorLayer, options: ContrastOptio
                 format!("{namespace}::{slot}")
             }
         };
-        let min_cr = rule.ratio(*high_contrast, options.wcag);
+        let min_cr = rule.ratio(high_contrast, options.wcag);
         let min_lc = options
             .apca
             .map(|threshold| if rule == Rule::Text { threshold } else { 30.0 });
         let opaque_surface = slots
             .get("surface.base")
-            .and_then(|slot| slot.color)
+            .and_then(|slot| slot.color())
             .filter(|color| color.a == 1.0);
         let metrics = fg
-            .color
-            .zip(bg.color)
+            .color()
+            .zip(bg.color())
             .and_then(|(fg, bg)| contrast::measure(fg, bg, opaque_surface, options.apca.is_some()));
         let (cr, lc, message) = match metrics {
             Some((cr, lc)) => (Some(cr), lc, None),
-            None if fg.color.is_none() || bg.color.is_none() => (
+            None if fg.color().is_none() || bg.color().is_none() => (
                 None,
                 None,
                 Some("expected two resolved Color tokens".into()),
@@ -346,7 +344,7 @@ fn inspect_layer(report: &mut Report, layer: &ColorLayer, options: ContrastOptio
         };
         let passed = cr.is_some_and(|cr| cr >= min_cr)
             && min_lc.is_none_or(|min| lc.is_some_and(|lc| lc.abs() >= min));
-        let suggestion = fg.color.zip(bg.color).and_then(|(fg, bg)| {
+        let suggestion = fg.color().zip(bg.color()).and_then(|(fg, bg)| {
             cr.filter(|cr| *cr < min_cr)?;
             contrast::suggest(fg, bg, opaque_surface, min_cr, min_lc)
         });
@@ -358,8 +356,8 @@ fn inspect_layer(report: &mut Report, layer: &ColorLayer, options: ContrastOptio
             background: qualified(background),
             foreground_source: fg.into(),
             background_source: bg.into(),
-            foreground_color: fg.color,
-            background_color: bg.color,
+            foreground_color: fg.color(),
+            background_color: bg.color(),
             cr,
             min_cr,
             lc,

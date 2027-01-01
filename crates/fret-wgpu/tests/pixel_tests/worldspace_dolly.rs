@@ -126,14 +126,14 @@ fn render_reference(cpu: &mut CpuUiRenderer, list: &DrawList, camera: Matrix) ->
     let stats = cpu
         .render_world(
             list,
-            CpuTarget {
-                pixels: pixels.as_flattened_mut(),
+            CpuTarget::new(
+                pixels.as_flattened_mut(),
                 width,
                 height,
-                stride: width as usize * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: 1.0,
-            },
+                width as usize * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                1.0,
+            ),
             world(REFERENCE_SCALE),
             camera,
             &font_resolver(|_| Some(font(FONT))),

@@ -532,7 +532,7 @@ fn compose_dock_panes<A: HostApp>(
                 pane: |pane: fret_dockspace::PanePlacement,
                        list: &mut DrawList,
                        text: &mut TextLayoutCache| {
-                    let surface = surface.surface_id(dock, pane.item);
+                    let surface = surface.surface_id(dock, pane.item());
                     let was_hidden = dock.placement(surface).is_none();
                     let (ui, _) = surfaces
                         .get_mut(&surface)

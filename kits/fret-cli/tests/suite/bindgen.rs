@@ -48,7 +48,10 @@ fn cli_output_matches_v1_bindgen_with_the_requested_overrides() {
         }),
     )
     .unwrap();
-    assert_eq!(std::str::from_utf8(&output.stdout).unwrap(), expected.code);
+    assert_eq!(
+        std::str::from_utf8(&output.stdout).unwrap(),
+        expected.code()
+    );
 }
 
 #[test]

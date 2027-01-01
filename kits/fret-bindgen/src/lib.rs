@@ -111,16 +111,42 @@ pub enum RustEdition {
 /// Generated source and the deduplicated source documents that produced it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Generated {
-    /// Source text in the requested target language.
-    pub code: String,
-    /// Sorted canonical URIs of the loaded source and its transitive imports.
-    /// Empty for an inline blueprint parsed without a provider.
-    pub dependencies: Vec<AssetUri>,
-    /// Host contracts and source revisions used to produce the bindings.
-    pub manifest: BindingManifest,
+    code: String,
+    dependencies: Vec<AssetUri>,
+    manifest: BindingManifest,
 }
 
 impl Generated {
+    /// Pairs generated source with its inputs and binding contract.
+    pub const fn new(code: String, dependencies: Vec<AssetUri>, manifest: BindingManifest) -> Self {
+        Self {
+            code,
+            dependencies,
+            manifest,
+        }
+    }
+
+    /// Separates the emitted source, source URIs and binding contract without cloning.
+    pub fn into_parts(self) -> (String, Vec<AssetUri>, BindingManifest) {
+        (self.code, self.dependencies, self.manifest)
+    }
+
+    /// Source text in the requested target language.
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    /// Sorted canonical URIs of the loaded source and its transitive imports.
+    /// Empty for an inline blueprint parsed without a provider.
+    pub fn dependencies(&self) -> &[AssetUri] {
+        &self.dependencies
+    }
+
+    /// Host contracts and source revisions used to produce the bindings.
+    pub const fn manifest(&self) -> &BindingManifest {
+        &self.manifest
+    }
+
     /// Atomically writes changed bytes to the destination, following output symlinks.
     /// Identical content keeps its modification time.
     pub fn write_if_changed(&self, path: impl AsRef<Path>) -> io::Result<bool> {
@@ -521,8 +547,8 @@ fn prepare(compiled: &CompiledModule, options: &Options) -> Result<Prepared, Err
             Ok(name)
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    let mut manifest = BindingManifest::new(blueprint, &paths, &actions);
-    manifest.schema_hash = bundle.header().binding_hash;
+    let mut manifest =
+        BindingManifest::from_blueprint(bundle.header().binding_hash, blueprint, &paths, &actions);
     manifest.engine_schema_digest = engine_digest;
     manifest.entry_ports = bus.entry_ports;
     let groups = groups(blueprint, &paths, &actions, options)?;
@@ -881,7 +907,7 @@ mod tests {
         let generated = Generated {
             code: "new output".into(),
             dependencies: Vec::new(),
-            manifest: BindingManifest::default(),
+            manifest: BindingManifest::new([0; 16]),
         };
 
         assert!(generated.write_if_changed(&output).unwrap());

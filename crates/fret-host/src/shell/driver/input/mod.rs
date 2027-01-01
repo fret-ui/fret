@@ -384,7 +384,7 @@ impl<A: HostApp> Driver<A> {
                 } else {
                     return None;
                 };
-                Some([pane.layout_bounds.x, pane.layout_bounds.y])
+                Some([pane.layout_bounds().x, pane.layout_bounds().y])
             });
         }
         let pointer = window.window.pointer_event(&event);

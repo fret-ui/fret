@@ -514,7 +514,7 @@ fn verify_contract(
     let bindings = fret_bindgen::generate(&blueprint, &options)?;
     let entry_value = format!(": &::core::primitive::str = {:?};", task.entry);
     let generated_entry = bindings
-        .code
+        .code()
         .split_once("impl Entries {")
         .and_then(|(_, body)| body.split_once('}'))
         .is_some_and(|(body, _)| body.lines().any(|line| line.ends_with(&entry_value)));
@@ -522,8 +522,8 @@ fn verify_contract(
         return Err(format!("bindgen did not generate entry {}", task.entry).into());
     }
     let bindgen_actions: BTreeMap<_, _> = bindings
-        .manifest
-        .actions
+        .manifest()
+        .actions()
         .iter()
         .map(|(name, payload)| (name.clone(), payload_shape(payload)))
         .collect();
@@ -760,7 +760,7 @@ fn payload_shape(payload: &BindingPayload) -> Value {
         BindingPayload::Unit => json!("absent"),
         BindingPayload::Tuple { .. } => json!("value"),
         BindingPayload::NamedFields(fields) => {
-            let fields: BTreeSet<_> = fields.iter().map(|field| &field.name).collect();
+            let fields: BTreeSet<_> = fields.iter().map(|field| field.name()).collect();
             json!({ "fields": fields })
         }
     }

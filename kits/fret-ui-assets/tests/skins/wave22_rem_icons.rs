@@ -40,26 +40,26 @@ fn registered_svg_icons_keep_the_canonical_stroke_width() {
     let provider = fret_ui_assets::BuiltinAssetProvider::new();
     let package = provider
         .manifest()
-        .packages
+        .packages()
         .iter()
-        .find(|package| package.package_id == "@fret_ui/icons")
+        .find(|package| package.package_id() == "@fret_ui/icons")
         .unwrap();
     let icons: Vec<_> = package
-        .assets
+        .assets()
         .iter()
-        .filter(|asset| asset.uri.ends_with(".svg"))
+        .filter(|asset| asset.uri().ends_with(".svg"))
         .collect();
     assert_eq!(icons.len(), 76);
     for asset in icons {
-        let source = crate::package_fixtures::source(&asset.uri);
+        let source = crate::package_fixtures::source(asset.uri());
         let icon = Icon::from_svg_bytes(source.as_bytes())
-            .unwrap_or_else(|| panic!("invalid SVG {}", asset.uri));
+            .unwrap_or_else(|| panic!("invalid SVG {}", asset.uri()));
         for path in icon.paths() {
             assert_eq!(
                 path.style(),
                 IconStyle::Stroke { width: 1.5 },
                 "{}",
-                asset.uri
+                asset.uri()
             );
         }
     }

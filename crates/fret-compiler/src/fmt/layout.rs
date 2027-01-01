@@ -208,15 +208,15 @@ impl<'a> Layout<'a> {
                 GreenElement::Token(token)
                     if offset >= header_end
                         && offset != end
-                        && (!token.kind.is_trivia()
-                            || is_comment(token.kind)
-                            || token.kind == K::Bom) =>
+                        && (!token.kind().is_trivia()
+                            || is_comment(token.kind())
+                            || token.kind() == K::Bom) =>
                 {
                     if self.source.get(offset..end).is_none() {
                         return Err(FormatError::LosslessPrint);
                     }
                     let previous = self.last_code;
-                    let kind = token.kind;
+                    let kind = token.kind();
                     let index = self.push(offset..end, kind, owner);
                     if let Some((close, id)) = delimiter {
                         if kind == close {

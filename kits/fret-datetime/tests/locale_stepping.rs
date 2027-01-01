@@ -47,14 +47,14 @@ fn territory_extension_and_override_drive_rows_and_week_edges() {
         ("en-u-fw-sat", Saturday),
     ] {
         let options = CalendarOptions::for_locale(tag);
-        assert_eq!(options.week_start, WeekStart(day), "{tag}");
+        assert_eq!(options.week_start, WeekStart::new(day), "{tag}");
         let mut state = CalendarState::new(anchor, options);
         let grid = state.month_grids().next().unwrap();
         let row = grid
             .rows()
-            .find(|row| row.iter().flatten().any(|c| c.date == anchor))
+            .find(|row| row.iter().flatten().any(|c| c.date() == anchor))
             .unwrap();
-        let week = DateRange::new(row[0].unwrap().date, row[6].unwrap().date);
+        let week = DateRange::new(row[0].unwrap().date(), row[6].unwrap().date());
         assert_eq!(week.span(), 6);
         assert_eq!(week.start().weekday(), day);
         for (key, date) in [(KeyCode::Home, week.start()), (KeyCode::End, week.end())] {
@@ -64,15 +64,14 @@ fn territory_extension_and_override_drive_rows_and_week_edges() {
     }
     let state = CalendarState::new(
         anchor,
-        CalendarOptions {
-            week_start: WeekStart(Thursday),
-            ..CalendarOptions::for_locale("en-GB-u-fw-sun")
-        },
+        CalendarOptions::for_locale("en-GB-u-fw-sun").with(|opts| {
+            opts.week_start = WeekStart::new(Thursday);
+        }),
     );
     assert_eq!(
         state.month_grids().next().unwrap().cells()[0]
             .unwrap()
-            .date
+            .date()
             .weekday(),
         Thursday
     );
@@ -86,13 +85,9 @@ fn date_and_clock_pages_share_the_combined_draft() {
         start,
         Default::default(),
         Default::default(),
-        TimePickerOptions {
-            format: TimeFormatSpec {
-                hour_cycle: HourCycle::Hour12,
-                show_seconds: true,
-            },
-            ..Default::default()
-        },
+        TimePickerOptions::default().with(|opts| {
+            opts.format = TimeFormatSpec::new(HourCycle::Hour12, true);
+        }),
     )
     .unwrap();
     for (segment, y, m, d) in [
@@ -144,10 +139,9 @@ fn civil_edges_pending_digits_and_validation() {
         let mut state = DateFieldState::new(
             Some(start),
             start,
-            DateFieldOptions {
-                wrap,
-                ..Default::default()
-            },
+            DateFieldOptions::default().with(|opts| {
+                opts.wrap = wrap;
+            }),
         )
         .unwrap();
         state.set_active_segment(DateSegment::Day);
@@ -162,13 +156,11 @@ fn civil_edges_pending_digits_and_validation() {
     let mut state = DateFieldState::new(
         Some(start),
         start,
-        DateFieldOptions {
-            constraint: DateConstraint {
-                max_date: Some(start),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+        DateFieldOptions::default().with(|opts| {
+            opts.constraint = DateConstraint::default().with(|limits| {
+                limits.max_date = Some(start);
+            });
+        }),
     )
     .unwrap();
     state.set_active_segment(DateSegment::Year);
@@ -182,12 +174,11 @@ fn civil_edges_pending_digits_and_validation() {
         let at = |m| Time::new(10, m, 0, 0).unwrap();
         let mut clock = TimePickerState::new(
             at(35),
-            TimePickerOptions {
-                min_time: Some(at(10)),
-                max_time: Some(at(40)),
-                step_policy,
-                ..Default::default()
-            },
+            TimePickerOptions::default().with(|opts| {
+                opts.min_time = Some(at(10));
+                opts.max_time = Some(at(40));
+                opts.step_policy = step_policy;
+            }),
         )
         .unwrap();
         clock.set_active_segment(TimeSegment::Minute);
@@ -223,13 +214,9 @@ fn focused_page_consumes_scroll_and_can_be_vetoed() {
     let initial = Time::new(9, 30, 0, 0).unwrap();
     let mut state = TimePickerState::new(
         initial,
-        TimePickerOptions {
-            format: TimeFormatSpec {
-                hour_cycle: HourCycle::Hour24,
-                show_seconds: true,
-            },
-            ..Default::default()
-        },
+        TimePickerOptions::default().with(|opts| {
+            opts.format = TimeFormatSpec::new(HourCycle::Hour24, true);
+        }),
     )
     .unwrap();
     let skin = r#"@fret(1)
@@ -297,11 +284,11 @@ component Clock() wraps headless::TimePicker {
     state.input_digit(3);
     assert_eq!(state.displayed().minute(), 3);
     let commit = state.commit().edits().last().unwrap();
-    assert_eq!(commit.phase, EditPhase::Commit);
+    assert_eq!(commit.phase(), EditPhase::Commit);
     assert!(mounted.settle_time_picker(
         &tester.tree,
         &mut state,
-        commit.key.unwrap(),
+        commit.key().unwrap(),
         WriteOutcome::Rejected(WriteRejection::new("test".into(), "Rejected".into()))
     ));
     assert_eq!(state.displayed(), initial);
@@ -328,14 +315,14 @@ component Clock() wraps headless::TimePicker {
     });
     assert_eq!(state.displayed().unwrap().day(), 11);
     let commit = state.commit().edits().last().unwrap();
-    assert_eq!(commit.phase, EditPhase::Commit);
-    assert_eq!(commit.tx, live.edits().last().unwrap().tx);
+    assert_eq!(commit.phase(), EditPhase::Commit);
+    assert_eq!(commit.tx(), live.edits().last().unwrap().tx());
     assert!(
         field
             .settle_date_field(
                 &tester.tree,
                 &mut state,
-                commit.key.unwrap(),
+                commit.key().unwrap(),
                 WriteOutcome::Rejected(WriteRejection::new("veto".into(), "Rejected".into()))
             )
             .unwrap()
@@ -357,18 +344,14 @@ fn pages_use_whole_ticks_before_applying_bounds() {
         for step_policy in [TimeStepPolicy::Clamp, TimeStepPolicy::Wrap] {
             let mut state = TimePickerState::new(
                 start,
-                TimePickerOptions {
-                    format: TimeFormatSpec {
-                        hour_cycle: HourCycle::Hour24,
-                        show_seconds: true,
-                    },
-                    step_minutes: step,
-                    step_seconds: step,
-                    step_policy,
-                    min_time: Some(start),
-                    max_time: Some(end),
-                    ..Default::default()
-                },
+                TimePickerOptions::default().with(|opts| {
+                    opts.format = TimeFormatSpec::new(HourCycle::Hour24, true);
+                    opts.step_minutes = step;
+                    opts.step_seconds = step;
+                    opts.step_policy = step_policy;
+                    opts.min_time = Some(start);
+                    opts.max_time = Some(end);
+                }),
             )
             .unwrap();
             state.set_active_segment(segment);

@@ -178,14 +178,14 @@ fn render_cpu(
     let stats = renderer
         .render(
             list,
-            CpuTarget {
-                pixels: pixels.as_flattened_mut(),
-                width: EXTENT[0],
-                height: EXTENT[1],
-                stride: WIDTH * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: 1.0,
-            },
+            CpuTarget::new(
+                pixels.as_flattened_mut(),
+                EXTENT[0],
+                EXTENT[1],
+                WIDTH * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                1.0,
+            ),
             DamageRegion::FULL,
             fonts,
         )

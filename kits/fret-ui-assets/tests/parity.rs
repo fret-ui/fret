@@ -54,12 +54,12 @@ fn kit_tags(kit: &str) -> &'static [CustomTagSpec] {
 fn manifest_tags(assets: &BuiltinAssetProvider, package_id: &str) -> Vec<CustomTagSpec> {
     let package = assets
         .manifest()
-        .packages
+        .packages()
         .iter()
-        .find(|package| package.package_id == package_id)
+        .find(|package| package.package_id() == package_id)
         .unwrap_or_else(|| panic!("missing package {package_id} in builtin asset manifest"));
     package
-        .required_kits
+        .required_kits()
         .iter()
         .flat_map(|kit| kit_tags(kit))
         .copied()
@@ -94,11 +94,15 @@ fn compare_tree(assets: &mut BuiltinAssetProvider, package: &PackageManifest, ro
     }
 
     let mut expected = BTreeSet::new();
-    walk(root, root, &mut expected, &package.package_id);
+    walk(root, root, &mut expected, package.package_id());
     assert!(
-        package.assets.iter().map(|asset| &asset.uri).eq(&expected),
+        package
+            .assets()
+            .iter()
+            .map(|asset| asset.uri())
+            .eq(&expected),
         "asset paths differ for {} in {}. Expected {expected:?}",
-        package.package_id,
+        package.package_id(),
         root.display(),
     );
     for uri in expected {
@@ -119,11 +123,11 @@ fn bundled_files_are_exact_copies() {
     let repo_root = crate_root.join("../..");
     let registries = repo_root.join("registries");
     let mut assets = BuiltinAssetProvider::new();
-    assert_eq!(assets.manifest().packages.len(), MIRRORS.len());
+    assert_eq!(assets.manifest().packages().len(), MIRRORS.len());
     for ((id, directory, canonical), package) in
-        MIRRORS.into_iter().zip(&assets.manifest().packages)
+        MIRRORS.into_iter().zip(assets.manifest().packages())
     {
-        assert_eq!(package.package_id, id);
+        assert_eq!(package.package_id(), id);
         compare_tree(
             &mut assets,
             package,
@@ -206,9 +210,9 @@ fn sha256_matches_known_vectors() {
 fn manifest_describes_the_static_bytes_and_revisions() {
     let mut assets = BuiltinAssetProvider::new();
     let manifest = assets.manifest();
-    assert_eq!(manifest.schema_version, 1);
-    assert_eq!(manifest.bundle_id, "fret-ui-assets");
-    assert_eq!(manifest.version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(manifest.schema_version(), 1);
+    assert_eq!(manifest.bundle_id(), "fret-ui-assets");
+    assert_eq!(manifest.version(), env!("CARGO_PKG_VERSION"));
 
     let packages = [
         (
@@ -248,10 +252,10 @@ fn manifest_describes_the_static_bytes_and_revisions() {
         assets.package_roots().iter().collect::<Vec<_>>(),
         packages.iter().map(|&(id, _)| id).collect::<Vec<_>>()
     );
-    assert_eq!(manifest.packages.len(), packages.len());
-    for (package, (id, required_kits)) in manifest.packages.iter().zip(packages) {
-        assert_eq!(package.package_id, id);
-        assert_eq!(package.required_kits, required_kits);
+    assert_eq!(manifest.packages().len(), packages.len());
+    for (package, (id, required_kits)) in manifest.packages().iter().zip(packages) {
+        assert_eq!(package.package_id(), id);
+        assert_eq!(package.required_kits(), required_kits);
         let manifest_uri = format!("{id}/fret.toml");
         let (manifest_bytes, _) = embedded(&mut assets, &manifest_uri);
         let descriptor = read_manifest(std::str::from_utf8(manifest_bytes).unwrap()).unwrap();
@@ -261,23 +265,23 @@ fn manifest_describes_the_static_bytes_and_revisions() {
         }
         assert!(
             package
-                .assets
+                .assets()
                 .windows(2)
-                .all(|pair| pair[0].uri < pair[1].uri)
+                .all(|pair| pair[0].uri() < pair[1].uri())
         );
-        for entry in &package.assets {
-            let uri = assets.package_roots().resolve(&entry.uri).unwrap();
+        for entry in package.assets() {
+            let uri = assets.package_roots().resolve(entry.uri()).unwrap();
             assert_eq!(uri.package_id(), Some(id));
-            assert_eq!(uri.as_str(), entry.uri);
-            let (bytes, revision) = embedded(&mut assets, &entry.uri);
-            assert_eq!(bytes.len(), entry.byte_len, "{uri}");
+            assert_eq!(uri.as_str(), entry.uri());
+            let (bytes, revision) = embedded(&mut assets, entry.uri());
+            assert_eq!(bytes.len(), entry.byte_len(), "{uri}");
             let digest = sha256::digest(bytes);
-            assert_eq!(entry.content_hash, sha256::hex(digest), "{uri}");
-            assert_eq!(entry.revision, sha256::revision(digest), "{uri}");
-            assert_eq!(assets.revision(&entry.uri), Some(revision), "{uri}");
-            assert_eq!(revision, entry.revision, "{uri}");
-            if entry.uri.ends_with(".fret") {
-                assert_eq!(entry.kind, AssetKind::Blueprint);
+            assert_eq!(entry.content_hash(), sha256::hex(digest), "{uri}");
+            assert_eq!(entry.revision(), sha256::revision(digest), "{uri}");
+            assert_eq!(assets.revision(entry.uri()), Some(revision), "{uri}");
+            assert_eq!(revision, entry.revision(), "{uri}");
+            if entry.uri().ends_with(".fret") {
+                assert_eq!(entry.kind(), AssetKind::Blueprint);
             }
         }
     }
@@ -392,10 +396,10 @@ fn story_sources_are_executable_embedded_documents() {
         &mut assets,
         BuiltinAssetProvider::new()
             .manifest()
-            .packages
+            .packages()
             .iter()
-            .flat_map(|package| &package.assets)
-            .map(|entry| entry.uri.as_str()),
+            .flat_map(|package| package.assets())
+            .map(|entry| entry.uri()),
     );
     assert_eq!(sources, expected);
     assert_eq!(sources.len(), 42);
@@ -658,8 +662,14 @@ fn manifest_json_is_stable_and_round_trips() {
 #[cfg(feature = "manifest-json")]
 #[test]
 fn manifest_revision_is_a_lossless_decimal_string() {
-    let mut entry = BuiltinAssetProvider::new().manifest().packages[0].assets[0].clone();
-    entry.revision = u64::MAX;
+    let source = &BuiltinAssetProvider::new().manifest().packages()[0].assets()[0];
+    let entry = fret_ui_assets::AssetEntry::new(
+        source.uri().to_owned(),
+        source.kind(),
+        source.content_hash().to_owned(),
+        u64::MAX,
+        source.byte_len(),
+    );
     let json = serde_json::to_value(&entry).unwrap();
     assert_eq!(json["revision"].as_str(), Some("18446744073709551615"));
     assert_eq!(
@@ -743,11 +753,11 @@ fn every_embedded_blueprint_compiles() {
     let mut assets = BuiltinAssetProvider::new();
     let entries: Vec<(String, &'static [u8])> = assets
         .manifest()
-        .packages
+        .packages()
         .iter()
-        .flat_map(|package| package.assets.iter())
-        .filter(|entry| entry.kind == AssetKind::Blueprint)
-        .map(|entry| entry.uri.clone())
+        .flat_map(|package| package.assets().iter())
+        .filter(|entry| entry.kind() == AssetKind::Blueprint)
+        .map(|entry| entry.uri().to_owned())
         .collect::<Vec<_>>()
         .into_iter()
         .map(|uri| {
@@ -799,29 +809,29 @@ fn manifest_lists_declared_cues() {
     let mut assets = BuiltinAssetProvider::new();
     let roots = assets.package_roots().clone();
     let mut declared = BTreeSet::new();
-    for package in &assets.manifest().packages {
-        for entry in &package.assets {
-            if entry.kind == AssetKind::Blueprint {
-                let uri = roots.resolve(&entry.uri).unwrap();
-                let (bytes, _) = embedded(&mut assets, &entry.uri);
+    for package in assets.manifest().packages() {
+        for entry in package.assets() {
+            if entry.kind() == AssetKind::Blueprint {
+                let uri = roots.resolve(entry.uri()).unwrap();
+                let (bytes, _) = embedded(&mut assets, entry.uri());
                 classification::record_document_cues(bytes, &uri, &roots, &mut declared).unwrap();
             }
         }
     }
-    for package in &assets.manifest().packages {
+    for package in assets.manifest().packages() {
         let expected: BTreeSet<_> = package
-            .assets
+            .assets()
             .iter()
-            .filter(|asset| asset.kind == AssetKind::Cue)
-            .map(|asset| asset.uri.as_str())
+            .filter(|asset| asset.kind() == AssetKind::Cue)
+            .map(|asset| asset.uri())
             .chain(
                 declared
                     .iter()
-                    .filter(|uri| uri.package_id() == Some(&package.package_id))
+                    .filter(|uri| uri.package_id() == Some(package.package_id()))
                     .map(|uri| uri.as_str()),
             )
             .collect();
-        assert!(package.cue_uris.iter().map(String::as_str).eq(expected));
+        assert!(package.cue_uris().iter().map(String::as_str).eq(expected));
     }
 }
 

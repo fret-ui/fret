@@ -66,13 +66,13 @@ fn tab_bounds(surface: &SolvedSurface, item: ItemId) -> LogicalRect {
     let tab = surface
         .tabs()
         .iter()
-        .find(|tab| tab.item == Some(item))
+        .find(|tab| tab.item() == Some(item))
         .unwrap();
     LogicalRect::new(
-        f64::from(tab.bounds.x),
-        f64::from(tab.bounds.y),
-        f64::from(tab.bounds.width),
-        f64::from(tab.bounds.height),
+        f64::from(tab.bounds().x),
+        f64::from(tab.bounds().y),
+        f64::from(tab.bounds().width),
+        f64::from(tab.bounds().height),
     )
     .unwrap()
 }
@@ -114,7 +114,7 @@ fn click(
 }
 
 fn visible_items(surface: &SolvedSurface) -> Vec<ItemId> {
-    surface.panes().iter().map(|pane| pane.item).collect()
+    surface.panes().iter().map(|pane| pane.item()).collect()
 }
 
 #[test]

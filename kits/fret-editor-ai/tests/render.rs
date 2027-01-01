@@ -144,14 +144,14 @@ impl Scene {
         let stats = CpuUiRenderer::default()
             .render(
                 &self.list,
-                CpuTarget {
-                    pixels: &mut pixels,
+                CpuTarget::new(
+                    &mut pixels,
                     width,
                     height,
                     stride,
-                    format: CpuPixelFormat::Rgba8Srgb,
-                    scale_factor: 1.,
-                },
+                    CpuPixelFormat::Rgba8Srgb,
+                    1.,
+                ),
                 DamageRegion::FULL,
                 &self.cache,
             )

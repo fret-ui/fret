@@ -73,14 +73,14 @@ fn rasterize(
     let stats = renderer
         .render(
             draw,
-            CpuTarget {
-                pixels: &mut pixels,
+            CpuTarget::new(
+                &mut pixels,
                 width,
                 height,
-                stride: width as usize * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: 1.0,
-            },
+                width as usize * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                1.0,
+            ),
             DamageRegion::FULL,
             fonts,
         )

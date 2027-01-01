@@ -15,6 +15,14 @@ pub fn text(tree: &UiTree, node: NodeId) -> &str {
     }
 }
 
+pub fn without_lint_attributes(generated: Generated) -> Generated {
+    let (code, dependencies, manifest) = generated.into_parts();
+    let code = code
+        .replace("#[allow(dead_code)]\n", "")
+        .replace("#[allow(deprecated)]\n", "");
+    Generated::new(code, dependencies, manifest)
+}
+
 pub fn assert_fixture(name: &str, generated: &Generated) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
@@ -25,6 +33,6 @@ pub fn assert_fixture(name: &str, generated: &Generated) {
     // Git may convert fixture line endings on checkout.
     assert_eq!(
         std::fs::read_to_string(path).unwrap().replace("\r\n", "\n"),
-        generated.code
+        generated.code()
     );
 }

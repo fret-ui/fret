@@ -67,7 +67,7 @@ impl<A: HostApp> Driver<A> {
             && let Some(capture) = dock.captures.get(&contact)
             && capture.owns(button)
         {
-            let surface = dock.surface(capture.pane.placement.item);
+            let surface = dock.surface(capture.pane.placement().item());
             if scope.blocks(Some(surface)) {
                 self.dispatch_to(
                     event_loop,
@@ -218,11 +218,11 @@ impl<A: HostApp> Driver<A> {
                 PointerClearance::Blocked
             } else {
                 overlay
-                    .map(|hit| (hit.placement, hit.local))
+                    .map(|hit| (hit.placement(), hit.local()))
                     .or_else(|| position.and_then(|pos| frame.surface.pane_hit(pos)))
                     .map(|(pane, local)| {
-                        let surface = dock.surface(pane.item);
-                        if !dock.is_primary_item(pane.item) || scope.blocks(Some(surface)) {
+                        let surface = dock.surface(pane.item());
+                        if !dock.is_primary_item(pane.item()) || scope.blocks(Some(surface)) {
                             return PointerClearance::Blocked;
                         }
                         self.session
@@ -239,8 +239,8 @@ impl<A: HostApp> Driver<A> {
         let overlay_route = overlay.map(|hit| {
             if clearance == PointerClearance::Unobstructed {
                 PointerRoute::Pane {
-                    item: hit.placement.item,
-                    local: hit.local,
+                    item: hit.placement().item(),
+                    local: hit.local(),
                     raise_floating: None,
                 }
             } else {
@@ -276,9 +276,10 @@ impl<A: HostApp> Driver<A> {
                     PointerRoute::Dock
                 }
                 Some(ScrollReceiver::Pane(capture)) => {
-                    let item = capture.placement.item;
+                    let item = capture.placement().item();
                     let placement = frame.surface.placement(item)?;
-                    let local = position.map_or(capture.local, |_| placement.captured_point(point));
+                    let local =
+                        position.map_or(capture.local(), |_| placement.captured_point(point));
                     PointerRoute::Pane {
                         item,
                         local,
@@ -296,7 +297,7 @@ impl<A: HostApp> Driver<A> {
                                     if clearance == PointerClearance::Unobstructed =>
                                 {
                                     PointerRoute::Pane {
-                                        item: placement.item,
+                                        item: placement.item(),
                                         local,
                                         raise_floating: None,
                                     }
@@ -346,7 +347,7 @@ impl<A: HostApp> Driver<A> {
                     PointerRoute::Pane { item, local, .. } => {
                         frame.surface.placement(item).map_or_else(
                             || existing_receiver.unwrap_or(ScrollReceiver::Blocked),
-                            |placement| ScrollReceiver::Pane(PaneCapture { placement, local }),
+                            |placement| ScrollReceiver::Pane(PaneCapture::new(placement, local)),
                         )
                     }
                     PointerRoute::Blocked => ScrollReceiver::Blocked,
@@ -399,9 +400,10 @@ impl<A: HostApp> Driver<A> {
             let frame = dock.presented.as_ref()?;
             let mut route = match existing {
                 Some(ScrollReceiver::Pane(capture)) => {
-                    let item = capture.placement.item;
+                    let item = capture.placement().item();
                     let placement = frame.surface.placement(item)?;
-                    let local = position.map_or(capture.local, |_| placement.captured_point(point));
+                    let local =
+                        position.map_or(capture.local(), |_| placement.captured_point(point));
                     PointerRoute::Pane {
                         item,
                         local,
@@ -421,7 +423,7 @@ impl<A: HostApp> Driver<A> {
                                 local,
                                 background_floating,
                             }) => PointerRoute::Pane {
-                                item: placement.item,
+                                item: placement.item(),
                                 local,
                                 raise_floating: background_floating,
                             },
@@ -457,7 +459,7 @@ impl<A: HostApp> Driver<A> {
                 PointerRoute::Pane { item, local, .. } => {
                     frame.surface.placement(item).map_or_else(
                         || existing.unwrap_or(ScrollReceiver::Blocked),
-                        |placement| ScrollReceiver::Pane(PaneCapture { placement, local }),
+                        |placement| ScrollReceiver::Pane(PaneCapture::new(placement, local)),
                     )
                 }
                 PointerRoute::Dock => ScrollReceiver::Dock,
@@ -590,9 +592,9 @@ impl<A: HostApp> Driver<A> {
             }
         } else if let Some(cap) = capture {
             let frame = dock.presented.as_ref()?;
-            let item = cap.placement.item;
+            let item = cap.placement().item();
             let placement = frame.surface.placement(item)?;
-            let local = position.map_or(cap.local, |_| placement.captured_point(point));
+            let local = position.map_or(cap.local(), |_| placement.captured_point(point));
             PointerRoute::Pane {
                 item,
                 local,
@@ -613,7 +615,7 @@ impl<A: HostApp> Driver<A> {
                     frame.surface.hit_test(pos),
                     Some(SurfaceHit::Pane { placement, .. })
                         if clearance == PointerClearance::Unobstructed
-                            && !scope.blocks(Some(dock.surface(placement.item)))
+                            && !scope.blocks(Some(dock.surface(placement.item())))
                 )
             } else {
                 false
@@ -629,7 +631,7 @@ impl<A: HostApp> Driver<A> {
                     PointerRoute::Blocked
                 } else {
                     PointerRoute::Pane {
-                        item: bar.item,
+                        item: bar.item(),
                         local,
                         raise_floating: None,
                     }
@@ -677,7 +679,7 @@ impl<A: HostApp> Driver<A> {
                     local,
                     background_floating,
                 }) => PointerRoute::Pane {
-                    item: placement.item,
+                    item: placement.item(),
                     local,
                     raise_floating: background_floating,
                 },

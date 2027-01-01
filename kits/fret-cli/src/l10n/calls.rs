@@ -64,7 +64,7 @@ impl<'a> Calls<'a> {
         uri: &'b AssetUri,
     ) -> impl Iterator<Item = CliResult<Call>> + 'b {
         let uri = uri.as_str();
-        let syntax = self.modules[uri].0.syntax.syntax();
+        let syntax = self.modules[uri].0.syntax().syntax();
         syntax.descendants().filter_map(move |node| {
             let call = ast::CallExpr::cast(node)?;
             let name = call.name()?;
@@ -127,7 +127,7 @@ impl<'a> Calls<'a> {
 
     fn index(&self, uri: &str) -> Option<&DocumentIndex> {
         let (module, index) = self.modules.get(uri)?;
-        Some(index.get_or_init(|| DocumentIndex::new(uri, module.syntax.syntax().text())))
+        Some(index.get_or_init(|| DocumentIndex::new(uri, module.syntax().syntax().text())))
     }
 
     fn resolve(&self, uri: &str, name: &ast::Name, kind: ReferenceKind) -> Option<SymbolSite<'_>> {
@@ -141,7 +141,7 @@ impl<'a> Calls<'a> {
         let (declaration, _) = index
             .resolve_reference(reference, |from, path| {
                 let (module, _) = self.modules.get(from.uri())?;
-                self.index(module.imports.get(path)?.as_str())
+                self.index(module.imports().get(path)?.as_str())
             })
             .ok()??;
         Some(declaration)

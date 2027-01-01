@@ -133,24 +133,21 @@ impl Cpu {
         for (id, side, rgba) in textures {
             let texture = CpuTexture::from_rgba8(side, side, rgba)
                 .map_err(error)?
-                .with_sampler(CpuSampler {
-                    filter: CpuTextureFilter::Nearest,
-                    ..Default::default()
-                });
+                .with_sampler(CpuSampler::default().with_filter(CpuTextureFilter::Nearest));
             self.renderer.register_texture(id, texture);
         }
         let [width, height] = SIZE;
         self.renderer
             .render(
                 list,
-                CpuTarget {
-                    pixels: &mut self.pixels,
+                CpuTarget::new(
+                    &mut self.pixels,
                     width,
                     height,
-                    stride: width as usize * 4,
-                    format: CpuPixelFormat::Rgba8Srgb,
-                    scale_factor: 1.0,
-                },
+                    width as usize * 4,
+                    CpuPixelFormat::Rgba8Srgb,
+                    1.0,
+                ),
                 damage,
                 text,
             )

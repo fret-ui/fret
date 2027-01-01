@@ -1002,14 +1002,14 @@ fn raster_smoke_paints_the_crossing_gap_arrowhead_and_minimap_in_a_retained_pane
     cpu.set_threads(1);
     cpu.render(
         &draw,
-        CpuTarget {
-            pixels: &mut bytes,
-            width: WIDTH,
-            height: HEIGHT,
-            stride: WIDTH as usize * 4,
-            format: CpuPixelFormat::Rgba8Srgb,
-            scale_factor: 1.0,
-        },
+        CpuTarget::new(
+            &mut bytes,
+            WIDTH,
+            HEIGHT,
+            WIDTH as usize * 4,
+            CpuPixelFormat::Rgba8Srgb,
+            1.0,
+        ),
         DamageRegion::FULL,
         text,
     )

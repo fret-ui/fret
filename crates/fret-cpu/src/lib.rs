@@ -50,18 +50,63 @@ pub enum CpuPixelFormat {
 /// The writable image, with straight alpha and any row padding owned by the caller.
 #[derive(Debug)]
 pub struct CpuTarget<'a> {
+    pixels: &'a mut [u8],
+    width: u32,
+    height: u32,
+    stride: usize,
+    format: CpuPixelFormat,
+    scale_factor: f32,
+}
+
+impl<'a> CpuTarget<'a> {
+    /// Describes caller-owned pixels. The renderer validates the buffer, stride and scale before drawing.
+    pub const fn new(
+        pixels: &'a mut [u8],
+        width: u32,
+        height: u32,
+        stride: usize,
+        format: CpuPixelFormat,
+        scale_factor: f32,
+    ) -> Self {
+        Self {
+            pixels,
+            width,
+            height,
+            stride,
+            format,
+            scale_factor,
+        }
+    }
+
     /// Writable pixel bytes in top-to-bottom row order.
-    pub pixels: &'a mut [u8],
+    pub const fn pixels(&self) -> &[u8] {
+        &*self.pixels
+    }
+
     /// Width in physical pixels.
-    pub width: u32,
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
     /// Height in physical pixels.
-    pub height: u32,
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
     /// Distance in bytes between the starts of consecutive rows.
-    pub stride: usize,
+    pub const fn stride(&self) -> usize {
+        self.stride
+    }
+
     /// Channel order of each four-byte pixel.
-    pub format: CpuPixelFormat,
+    pub const fn format(&self) -> CpuPixelFormat {
+        self.format
+    }
+
     /// Physical pixels per draw-list coordinate unit. Must be finite and positive.
-    pub scale_factor: f32,
+    pub const fn scale_factor(&self) -> f32 {
+        self.scale_factor
+    }
 }
 
 /// How the software renderer handles backdrop blur commands.

@@ -111,8 +111,8 @@ pub(super) fn shares_tab_group(surface: &SolvedSurface, first: ItemId, second: I
         surface
             .tabs()
             .iter()
-            .find(|tab| tab.item == Some(item))
-            .map(|tab| tab.tabs_node)
+            .find(|tab| tab.item() == Some(item))
+            .map(|tab| tab.tabs_node())
     };
     tab_group(first).is_some_and(|group| tab_group(second) == Some(group))
 }

@@ -32,10 +32,19 @@ const SECONDS_PER_DAY: u64 = 86_400;
 
 /// Weekday assigned to the first column of each calendar row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WeekStart(
-    /// Leading weekday for this grid, defaulting to Monday.
-    pub Weekday,
-);
+pub struct WeekStart(Weekday);
+
+impl WeekStart {
+    /// Starts the calendar week on the specified weekday.
+    pub const fn new(day: Weekday) -> Self {
+        Self(day)
+    }
+
+    /// Returns the leading weekday of the grid.
+    pub const fn weekday(self) -> Weekday {
+        self.0
+    }
+}
 
 impl Default for WeekStart {
     fn default() -> Self {
@@ -172,6 +181,7 @@ pub enum DateValidationError {
 
 /// Inclusive civil bounds, exclusions and span limits for calendar selections.
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct DateConstraint {
     /// Earliest selectable date, if bounded below.
     pub min_date: Option<Date>,
@@ -188,6 +198,13 @@ pub struct DateConstraint {
 }
 
 impl DateConstraint {
+    /// Applies overrides while retaining all other settings.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
     /// Checks one date against the bounds and filter without applying range span limits.
     pub fn validate_date(&self, date: Date) -> Result<(), DateValidationError> {
         self.validate_range(DateRange::new(date, date), false)
@@ -311,6 +328,7 @@ struct JumpSession {
 
 /// Calendar layout, navigation and date selection policy.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CalendarOptions {
     /// Weekday shown in the first column.
     pub week_start: WeekStart,
@@ -329,6 +347,13 @@ pub struct CalendarOptions {
 }
 
 impl CalendarOptions {
+    /// Applies overrides while retaining all other settings.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
     /// Uses the locale's CLDR week start with the standard calendar options.
     pub fn for_locale(locale: &str) -> Self {
         Self {
@@ -370,26 +395,75 @@ pub struct CalendarPeriod {
 /// Day and interaction flags projected into a particular month grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CalendarCell {
+    pub(crate) date: Date,
+    pub(crate) in_current_month: bool,
+    pub(crate) is_today: bool,
+    pub(crate) is_disabled: bool,
+    pub(crate) is_selected: bool,
+    pub(crate) is_range_start: bool,
+    pub(crate) is_range_end: bool,
+    pub(crate) is_in_range: bool,
+    pub(crate) is_in_preview_range: bool,
+    pub(crate) is_focused: bool,
+}
+
+impl CalendarCell {
+    /// Projects a day into a displayed month using the calendar's selection and focus.
+    pub fn new(calendar: &CalendarState, month: Date, date: Date) -> Self {
+        let anchor = calendar.selection == CalendarSelection::RangePending(date);
+        let disabled = !anchor && !calendar.allows_endpoint(date);
+        calendar.cell(month.first_of_month(), date, disabled)
+    }
+
     /// Civil date represented by this cell.
-    pub date: Date,
+    pub const fn date(&self) -> Date {
+        self.date
+    }
+
     /// Whether the date belongs to the grid's own month.
-    pub in_current_month: bool,
+    pub const fn in_current_month(&self) -> bool {
+        self.in_current_month
+    }
+
     /// Whether the date matches the host's current date.
-    pub is_today: bool,
+    pub const fn is_today(&self) -> bool {
+        self.is_today
+    }
+
     /// Whether the grid marks this day unavailable for selection.
-    pub is_disabled: bool,
+    pub const fn is_disabled(&self) -> bool {
+        self.is_disabled
+    }
+
     /// Marks a single choice, pending anchor or any day in a completed range.
-    pub is_selected: bool,
+    pub const fn is_selected(&self) -> bool {
+        self.is_selected
+    }
+
     /// Marks the pending anchor or earlier endpoint of a completed range.
-    pub is_range_start: bool,
+    pub const fn is_range_start(&self) -> bool {
+        self.is_range_start
+    }
+
     /// Marks the later endpoint of a completed range.
-    pub is_range_end: bool,
+    pub const fn is_range_end(&self) -> bool {
+        self.is_range_end
+    }
+
     /// Includes both endpoints and all intervening days of a completed range.
-    pub is_in_range: bool,
+    pub const fn is_in_range(&self) -> bool {
+        self.is_in_range
+    }
+
     /// Includes the anchor and hovered endpoint of a valid preview.
-    pub is_in_preview_range: bool,
+    pub const fn is_in_preview_range(&self) -> bool {
+        self.is_in_preview_range
+    }
+
     /// Marks the grid cell that owns keyboard focus for this date.
-    pub is_focused: bool,
+    pub const fn is_focused(&self) -> bool {
+        self.is_focused
+    }
 }
 
 /// Rows are in week-start order. Empty slots pad weeks at the limits of the civil date type.

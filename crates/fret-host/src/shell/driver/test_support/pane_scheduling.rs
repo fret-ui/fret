@@ -47,12 +47,12 @@ fn redraw(host: &mut HostSession, id: SurfaceId, app: &mut App, width: f32) -> u
     let coords = SurfaceCoordinates::new([800, 100], 1., 1.);
     let mapping = coords.mapping();
     let bounds = Rect::new((id.0 - 1) as f32 * 100., 0., width, 100.);
-    let pane = PanePlacement {
-        surface: crate::session::docking::DOCK_SURFACE,
-        item: ItemId::try_new(id.0).unwrap(),
-        layout_bounds: bounds,
-        clip: bounds,
-    };
+    let pane = PanePlacement::new(
+        crate::session::docking::DOCK_SURFACE,
+        ItemId::try_new(id.0).unwrap(),
+        bounds,
+        bounds,
+    );
     let mut input = pane_frame_input(pane, ui, 0., mapping);
     HostEnvironment::default().sync(id, ui, app, &mut input, coords);
     let frame = PaneFrame {
@@ -603,12 +603,12 @@ fn wake_attribution_handles_secret_transition_mixed_fallback_and_mount_feedback(
         let coords = SurfaceCoordinates::new([800, 100], 1., 1.);
         let mapping = coords.mapping();
         let bounds = Rect::new(0., 0., 100., 100.);
-        let pane = PanePlacement {
-            surface: crate::session::docking::DOCK_SURFACE,
-            item: ItemId::try_new(id.0).unwrap(),
-            layout_bounds: bounds,
-            clip: bounds,
-        };
+        let pane = PanePlacement::new(
+            crate::session::docking::DOCK_SURFACE,
+            ItemId::try_new(id.0).unwrap(),
+            bounds,
+            bounds,
+        );
         let mut input = pane_frame_input(pane, ui, 0., mapping);
         HostEnvironment::default().sync(id, ui, &mut app, &mut input, coords);
         let output = PaneFrame {

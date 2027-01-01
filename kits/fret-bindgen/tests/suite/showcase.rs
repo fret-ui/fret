@@ -50,7 +50,7 @@ entry = "src/showcase.fret"
         generated.write_if_changed(&path).unwrap();
     }
     assert!(
-        fs::read(path).unwrap() == generated.code.as_bytes(),
+        fs::read(path).unwrap() == generated.code().as_bytes(),
         "stale table_showcase bindings, regenerate with FRET_SYNC_BINDINGS=1"
     );
 }

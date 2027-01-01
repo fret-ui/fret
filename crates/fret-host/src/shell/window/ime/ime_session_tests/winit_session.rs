@@ -4,12 +4,12 @@ use fret_dockspace::PanePlacement;
 use fret_render::Rect;
 
 fn pane() -> PanePlacement {
-    PanePlacement {
-        surface: dockspace::SurfaceId::const_new::<1>(),
-        item: dockspace::ItemId::const_new::<1>(),
-        layout_bounds: Rect::new(40., 20., 60., 60.),
-        clip: Rect::new(48., 28., 44., 40.),
-    }
+    PanePlacement::new(
+        dockspace::SurfaceId::const_new::<1>(),
+        dockspace::ItemId::const_new::<1>(),
+        Rect::new(40., 20., 60., 60.),
+        Rect::new(48., 28., 44., 40.),
+    )
 }
 
 fn mapping(dpi: f32, scale: f32) -> SurfaceMapping {
@@ -101,7 +101,10 @@ fn winit_cursor_matches_desktop_bounds_at_content_and_pane_edges() {
                 if let Some(rect) = visible {
                     assert_eq!(rect.intersection(map.physical_content_rect()), Some(rect));
                     if let Some(pane) = placement {
-                        assert_eq!(rect.intersection(map.physical_rect(pane.clip)), Some(rect));
+                        assert_eq!(
+                            rect.intersection(map.physical_rect(pane.clip())),
+                            Some(rect)
+                        );
                     }
                 }
             }
@@ -115,14 +118,19 @@ fn fractional_ime_updates_fit_inside_both_pane_and_content_edges() {
         let map = mapping(dpi, 2.);
         for (clip, right, bottom, extent) in [
             (Rect::new(48., 28., 24., 22.), 72., 50., 1.),
-            (pane().clip, 80., 60., 1.),
+            (pane().clip(), 80., 60., 1.),
             (Rect::new(71.75, 49.75, 0.25, 0.25), 72., 50., 0.5),
         ] {
             let mut cache = ImeCache::default();
             let mut updates = Vec::new();
             let geometry = || WinitGeometry {
                 mapping: map,
-                pane: Some(PanePlacement { clip, ..pane() }),
+                pane: Some(PanePlacement::new(
+                    pane().surface(),
+                    pane().item(),
+                    pane().layout_bounds(),
+                    clip,
+                )),
             };
             // Each corner leaves just a quarter of a physical pixel visible.
             for (dx, dy) in [(0.125, 0.125), (2., 0.125), (0.125, 2.)] {

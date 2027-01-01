@@ -5323,7 +5323,7 @@ mod tests {
             let _ = dock.resolve_close(item.token, close);
             let settled = dock_frame(&dock, &mut chrome, bounds)?;
             assert_eq!(
-                settled.tabs().iter().any(|tab| tab.item == Some(preview)),
+                settled.tabs().iter().any(|tab| tab.item() == Some(preview)),
                 decision == CloseDecision::Cancel
             );
         }
@@ -5354,11 +5354,11 @@ mod tests {
         let tab = surface
             .tabs()
             .iter()
-            .find(|tab| tab.item == Some(item))
+            .find(|tab| tab.item() == Some(item))
             .ok_or("Dock tab missing")?;
         Ok(LogicalPoint::new(
-            f64::from(tab.bounds.x + tab.bounds.width * 0.5),
-            f64::from(tab.bounds.y + tab.bounds.height * 0.5),
+            f64::from(tab.bounds().x + tab.bounds().width * 0.5),
+            f64::from(tab.bounds().y + tab.bounds().height * 0.5),
         )?)
     }
 

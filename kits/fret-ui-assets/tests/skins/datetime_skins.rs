@@ -241,14 +241,12 @@ fn official_calendar_projects_keyed_days_and_mirrors_navigation() {
     ] {
         let mut state = CalendarState::new(
             feb(14),
-            CalendarOptions {
-                today: Some(feb(14)),
-                constraint: DateConstraint {
-                    filter: Some(DateFilter::Set([feb(7)].into())),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
+            CalendarOptions::default().with(|opts| {
+                opts.today = Some(feb(14));
+                opts.constraint = DateConstraint::default().with(|limits| {
+                    limits.filter = Some(DateFilter::Set([feb(7)].into()));
+                });
+            }),
         );
         assert!(state.set_selection(CalendarSelection::Single(feb(14))));
         let mut store = DataStore::new();
@@ -360,12 +358,11 @@ fn official_calendar_renders_exact_rows_and_range_preview() {
     let labels = CalendarLocaleLabels::default();
     let mut state = CalendarState::new(
         feb(12),
-        CalendarOptions {
-            fixed_weeks: false,
-            selection_mode: CalendarSelectionMode::Range,
-            today: Some(feb(20)),
-            ..Default::default()
-        },
+        CalendarOptions::default().with(|opts| {
+            opts.fixed_weeks = false;
+            opts.selection_mode = CalendarSelectionMode::Range;
+            opts.today = Some(feb(20));
+        }),
     );
     state.click_date(feb(8));
     state.hover_date(Some(feb(16)));
@@ -517,7 +514,7 @@ fn official_date_picker_anchors_and_routes_live_accesskit_edits() {
     let phases: Vec<_> = target
         .activate_picker(&mut picker)
         .edits()
-        .map(|edit| edit.phase)
+        .map(|edit| edit.phase())
         .collect();
     assert_eq!(phases, [EditPhase::Begin, EditPhase::Commit]);
     project(&mut ui, &mut date, &mut calendar, &picker);
@@ -626,13 +623,13 @@ fn read_only_date_time_picker_rejects_live_and_queued_day_clicks_but_can_browse(
     assert!(
         update
             .edits()
-            .any(|edit| edit.phase == EditPhase::Live && edit.value == selected)
+            .any(|edit| edit.phase() == EditPhase::Live && edit.value() == selected)
     );
     assert!(
         state
             .blur()
             .edits()
-            .any(|edit| edit.phase == EditPhase::Commit && edit.value == selected)
+            .any(|edit| edit.phase() == EditPhase::Commit && edit.value() == selected)
     );
     assert_eq!(state.value(), selected);
 
@@ -684,22 +681,19 @@ fn read_only_date_time_picker_rejects_live_and_queued_day_clicks_but_can_browse(
 fn official_segment_errors_follow_validation_and_clear_in_accesskit() {
     let labels = CalendarLocaleLabels::default();
     let date = feb(14);
-    let options = DateFieldOptions {
-        constraint: DateConstraint {
-            max_date: Some(date),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let options = DateFieldOptions::default().with(|opts| {
+        opts.constraint = DateConstraint::default().with(|limits| {
+            limits.max_date = Some(date);
+        });
+    });
     let mut field = DateFieldState::new(Some(date), date, options.clone()).unwrap();
     let mut picker = DateTimePickerState::new(
         date.to_datetime(time(9, 30)),
         options,
         CalendarOptions::default(),
-        TimePickerOptions {
-            min_time: Some(time(9, 0)),
-            ..Default::default()
-        },
+        TimePickerOptions::default().with(|opts| {
+            opts.min_time = Some(time(9, 0));
+        }),
     )
     .unwrap();
     let mut store = DataStore::new();
@@ -845,13 +839,9 @@ fn narrow_time_segments_stay_inside_both_picker_viewports() {
     let labels = CalendarLocaleLabels::default();
     let value = Time::new(13, 7, 5, 0).unwrap();
     for hour_cycle in [HourCycle::Hour12, HourCycle::Hour24] {
-        let options = TimePickerOptions {
-            format: TimeFormatSpec {
-                hour_cycle,
-                show_seconds: true,
-            },
-            ..Default::default()
-        };
+        let options = TimePickerOptions::default().with(|opts| {
+            opts.format = TimeFormatSpec::new(hour_cycle, true);
+        });
         let time = TimePickerState::new(value, options.clone()).unwrap();
         let composite = DateTimePickerState::new(
             feb(29).to_datetime(value),
@@ -930,13 +920,9 @@ fn capture_narrow_time_picker_in_both_directions() {
     };
     let state = TimePickerState::new(
         Time::new(13, 7, 5, 0).unwrap(),
-        TimePickerOptions {
-            format: TimeFormatSpec {
-                hour_cycle: HourCycle::Hour12,
-                show_seconds: true,
-            },
-            ..Default::default()
-        },
+        TimePickerOptions::default().with(|opts| {
+            opts.format = TimeFormatSpec::new(HourCycle::Hour12, true);
+        }),
     )
     .unwrap();
     let mut store = DataStore::new();
@@ -967,17 +953,13 @@ fn capture_narrow_time_picker_in_both_directions() {
 fn official_time_picker_routes_segments_and_slot_selection() {
     let mut state = TimePickerState::new(
         Time::new(13, 7, 5, 0).unwrap(),
-        TimePickerOptions {
-            min_time: Some(time(13, 0)),
-            max_time: Some(time(14, 30)),
-            format: TimeFormatSpec {
-                hour_cycle: HourCycle::Hour12,
-                show_seconds: true,
-            },
-            step_minutes: 5,
-            slot_interval_minutes: NonZeroU16::new(30),
-            ..Default::default()
-        },
+        TimePickerOptions::default().with(|opts| {
+            opts.min_time = Some(time(13, 0));
+            opts.max_time = Some(time(14, 30));
+            opts.format = TimeFormatSpec::new(HourCycle::Hour12, true);
+            opts.step_minutes = 5;
+            opts.slot_interval_minutes = NonZeroU16::new(30);
+        }),
     )
     .unwrap();
     let mut store = DataStore::new();
@@ -1078,12 +1060,11 @@ fn datetime_story_routes_its_host_views_and_authored_actions() {
     let mut date = DatePickerState::new(popup, DateFormatSpec::ISO);
     let mut clock = TimePickerState::new(
         time(9, 0),
-        TimePickerOptions {
-            min_time: Some(time(9, 0)),
-            max_time: Some(time(10, 0)),
-            slot_interval_minutes: NonZeroU16::new(30),
-            ..Default::default()
-        },
+        TimePickerOptions::default().with(|opts| {
+            opts.min_time = Some(time(9, 0));
+            opts.max_time = Some(time(10, 0));
+            opts.slot_interval_minutes = NonZeroU16::new(30);
+        }),
     )
     .unwrap();
     let mut store = DataStore::new();
@@ -1255,11 +1236,10 @@ fn active_segments_and_range_interiors_contrast_against_their_own_surfaces() {
     for theme in ["light", "dark", "high-contrast"] {
         let mut state = CalendarState::new(
             feb(12),
-            CalendarOptions {
-                selection_mode: CalendarSelectionMode::Range,
-                today: Some(feb(8)),
-                ..Default::default()
-            },
+            CalendarOptions::default().with(|opts| {
+                opts.selection_mode = CalendarSelectionMode::Range;
+                opts.today = Some(feb(8));
+            }),
         );
         state.click_date(feb(8));
         state.hover_date(Some(feb(16)));

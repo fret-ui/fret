@@ -62,14 +62,14 @@ fn render(ui: &HostedSurface, text: &TextLayoutCache) -> Result<Vec<u8>> {
     let mut pixels = vec![0; stride * height as usize];
     CpuUiRenderer::default().render(
         list,
-        CpuTarget {
-            pixels: &mut pixels,
+        CpuTarget::new(
+            &mut pixels,
             width,
             height,
             stride,
-            format: CpuPixelFormat::Rgba8Srgb,
-            scale_factor: 1.,
-        },
+            CpuPixelFormat::Rgba8Srgb,
+            1.,
+        ),
         DamageRegion::FULL,
         text,
     )?;

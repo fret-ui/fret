@@ -128,10 +128,10 @@ pub fn lsp_incremental(input: &[u8]) -> Option<LspIncrementalReport> {
             break;
         }
 
-        let syntax_edit = SyntaxEdit {
-            range: TextRange::new(start_byte as u32, end_byte as u32),
-            replacement: replacement.to_owned(),
-        };
+        let syntax_edit = SyntaxEdit::new(
+            TextRange::new(start_byte as u32, end_byte as u32),
+            replacement.to_owned(),
+        );
         let incremental = reparse_incremental(&prev_parse, syntax_edit);
 
         let mut expected_text = String::with_capacity(next_len);
