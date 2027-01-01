@@ -17,53 +17,129 @@ const GREEN: [u8; 4] = [0, 255, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 const WHITE: [u8; 4] = [255; 4];
 
+// Force the root draws (including layer composites) through fs_main during prepare.
+// Clear calibration before recording so the output uniforms match the simple run.
+fn force_full_root(state: &mut UiPassState) {
+    state.set_surface_calibration(fret_render::SurfaceMapping::new(
+        [SIDE as f32; 2],
+        Rect::new(0., 0., SIDE as f32, SIDE as f32),
+        1.,
+        1.,
+        [0.; 4],
+    ));
+}
+
 #[test]
 fn simple_images_match_full_shaders_and_pixel_aligned_cpu_output() {
     use super::{gpu_harness::capture_artifact, read_layers};
     use fret_cpu::{CpuTexture, CpuUiRenderer};
-    use fret_render::{AlphaMode, BlendMode, ClipShape, ColorTransfer, SurfaceMapping};
+    use fret_render::{AlphaMode, BlendMode, ClipShape, ColorTransfer};
+    use fret_wgpu::{
+        ExternalTextureDesc, GpuStartupObserver, PipelineInfo, PrepareConfig, debug_labels,
+    };
+
+    #[derive(Debug, Default)]
+    struct Trace(std::sync::Mutex<Vec<PipelineInfo>>);
+    impl GpuStartupObserver for Trace {
+        fn renderer_started(&self) {}
+        fn submit_started(&self) {}
+        fn submit_finished(&self) {}
+        fn pipeline_started(&self, info: PipelineInfo) {
+            self.0.lock().unwrap().push(info);
+        }
+    }
 
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut cpu = CpuUiRenderer::new();
     let id = TextureId(1);
-    let atlas = texture(
-        &device,
-        2,
-        2,
-        FORMAT,
-        wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-    );
+    // Eligibility checks the backing mip count. Both shader views expose only mip 0.
+    let atlases = [1, 2].map(|mip_level_count| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Image parity base mip"),
+            size: wgpu::Extent3d {
+                width: 2,
+                height: 2,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+    });
     let texels = [RED, GREEN, BLUE, WHITE];
-    put(&queue, &atlas, texels.as_flattened());
+    for atlas in &atlases {
+        put(&queue, atlas, texels.as_flattened());
+    }
     cpu.register_texture(
         id,
         CpuTexture::from_rgba8(2, 2, texels.as_flattened()).unwrap(),
     );
-    renderer
-        .register_external_texture(id, texture_desc(&atlas))
-        .unwrap();
     let srgb = TARGET.with_color_format(FORMAT.add_srgb_suffix());
-    let viewport = Rect::new(0., 0., SIDE as f32, SIDE as f32);
-    let render = |renderer: &mut WgpuUiRenderer, list: &DrawList, target, transfer, full| {
-        let mut state = renderer.create_pass_state();
-        state.set_target_encoding(transfer);
-        // Calibration selects the full entries. Reset only the uniforms before recording
-        // so both runs use identical output transforms, textures and instance data.
-        if full {
-            state.set_surface_calibration(SurfaceMapping::new(
-                [SIDE as f32; 2],
-                viewport,
-                1.,
-                1.,
-                [0.; 4],
-            ));
-        }
-        renderer
-            .prepare(&mut state, &queue, list, target, SURFACE)
-            .unwrap();
-        state.clear_surface_calibration();
-        read_layers::<[u8; 4]>(&device, &queue, renderer, &mut state, target)
+    let mut render_pair = |list: &DrawList, target, transfer, alpha, layer_pipeline| {
+        [false, true].map(|full| {
+            // Start cold so the observer sees the selected entry on each attachment.
+            renderer.prune_unused_pipelines();
+            let trace = Trace::default();
+            let desc = ExternalTextureDesc::from_texture_view(
+                &atlases[usize::from(full)],
+                &wgpu::TextureViewDescriptor {
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                },
+                ColorTransfer::Linear,
+                alpha,
+                TextureSamplerDesc::LINEAR,
+            );
+            renderer.register_external_texture(id, desc).unwrap();
+            let mut state = renderer.create_pass_state();
+            state.set_target_encoding(transfer);
+            if full {
+                force_full_root(&mut state);
+            }
+            renderer
+                .prepare_with(
+                    &mut state,
+                    &queue,
+                    list,
+                    target,
+                    SURFACE,
+                    PrepareConfig::new().with_startup_observer(&trace),
+                )
+                .unwrap();
+            let pipelines = trace.0.into_inner().unwrap();
+            let entry = if full {
+                "fs_main"
+            } else {
+                "fs_external_simple"
+            };
+            for (attachment, label) in [
+                (target, debug_labels::PIPELINE_EXTERNAL),
+                (target, debug_labels::PIPELINE_SPRITE),
+                (renderer.isolated_layer_target().unwrap(), layer_pipeline),
+            ] {
+                let expected = if full {
+                    label
+                } else {
+                    debug_labels::PIPELINE_SIMPLE_EXTERNAL
+                };
+                assert!(
+                    pipelines
+                        .iter()
+                        .any(|p| p.target() == attachment && p.label() == expected),
+                    "{attachment:?} {expected:?} {pipelines:?}"
+                );
+            }
+            assert!(
+                pipelines.iter().all(|p| p.fragment_entry() == entry),
+                "{pipelines:?}"
+            );
+            state.clear_surface_calibration();
+            read_layers::<[u8; 4]>(&device, &queue, &renderer, &mut state, target)
+        })
     };
     let mut list = DrawList::new();
     let nearest = TexturePaint::default().with(|p| p.sampling = TextureSampling::Nearest);
@@ -96,8 +172,13 @@ fn simple_images_match_full_shaders_and_pixel_aligned_cpu_output() {
         });
         list.push_sprite(bounds, id, UvRect::FULL, Color::WHITE, nearest);
         list.push(DrawCmd::PopLayer);
-        let actual = render(&mut renderer, &list, srgb, ColorTransfer::Linear, false);
-        let full = render(&mut renderer, &list, srgb, ColorTransfer::Linear, true);
+        let [actual, full] = render_pair(
+            &list,
+            srgb,
+            ColorTransfer::Linear,
+            AlphaMode::Straight,
+            debug_labels::PIPELINE_SPRITE,
+        );
         let reference = render_cpu(&mut cpu, &list, 1.);
         write_diff(&format!("simple-images-{width}"), &actual, &reference);
         for (i, (&gpu, &cpu)) in actual.iter().zip(&reference).enumerate() {
@@ -159,21 +240,25 @@ fn simple_images_match_full_shaders_and_pixel_aligned_cpu_output() {
         } else {
             [0; 4]
         };
-        put(
-            &queue,
-            &atlas,
-            [RED, transparent, [44, 85, 94, 118], WHITE].as_flattened(),
-        );
-        renderer
-            .register_external_texture(id, texture_desc(&atlas).with(|d| d.alpha = alpha))
-            .unwrap();
+        for atlas in &atlases {
+            put(
+                &queue,
+                atlas,
+                [RED, transparent, [44, 85, 94, 118], WHITE].as_flattened(),
+            );
+        }
         for (target, transfer) in [
             (TARGET, ColorTransfer::Linear),
             (TARGET, ColorTransfer::Srgb),
             (srgb, ColorTransfer::Linear),
         ] {
-            let simple = render(&mut renderer, &list, target, transfer, false);
-            let full = render(&mut renderer, &list, target, transfer, true);
+            let [simple, full] = render_pair(
+                &list,
+                target,
+                transfer,
+                alpha,
+                debug_labels::PIPELINE_EXTERNAL,
+            );
             let name = format!("{alpha:?}-{:?}-{transfer:?}", target.color_format());
             capture_artifact(&format!("{name}.png"), [SIDE; 2], &simple);
             assert_eq!(
@@ -182,6 +267,90 @@ fn simple_images_match_full_shaders_and_pixel_aligned_cpu_output() {
                 "{name}"
             );
         }
+    }
+}
+
+#[test]
+fn simple_images_switch_around_a_rounded_batch_without_reordering() {
+    use super::{
+        gpu_harness::{capture_artifact, read_pixels},
+        record_pixels,
+    };
+    use fret_render::Corners;
+    use fret_wgpu::UiRenderPass;
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let image = texture(
+        &device,
+        1,
+        1,
+        FORMAT,
+        wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    put(&queue, &image, &WHITE);
+    let id = TextureId(7);
+    renderer
+        .register_external_texture(id, texture_desc(&image))
+        .unwrap();
+    let mut list = DrawList::new();
+    // Axis-aligned scaling separates the batches without changing their texture or
+    // DrawPipeline. The rounded middle draw must switch shaders in both directions.
+    list.push_external_texture(
+        Rect::new(8., 8., 96., 96.),
+        id,
+        UvRect::FULL,
+        super::RED,
+        Corners::default(),
+    );
+    let mut scale = super::IDENTITY;
+    scale[0][0] = 2.;
+    scale[1][1] = 2.;
+    list.push_transform(scale);
+    list.push_external_texture(
+        Rect::new(12., 12., 40., 40.),
+        id,
+        UvRect::FULL,
+        super::GREEN,
+        Corners::all(12.),
+    );
+    list.push(DrawCmd::PopTransform);
+    list.push_external_texture(
+        Rect::new(56., 56., 64., 64.),
+        id,
+        UvRect::FULL,
+        super::BLUE,
+        Corners::default(),
+    );
+
+    let mut render = |full| {
+        let mut state = renderer.create_pass_state();
+        if full {
+            force_full_root(&mut state);
+        }
+        renderer
+            .prepare(&mut state, &queue, &list, TARGET, SURFACE)
+            .unwrap();
+        state.clear_surface_calibration();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let readback = record_pixels(&device, &mut encoder, TARGET, None, |pass| {
+            let mut ui = UiRenderPass::new(pass, [SIDE; 2]);
+            renderer.render_screen(&state, &mut ui).unwrap();
+            let stats = ui.stats();
+            assert_eq!(stats.draw_calls, 3);
+            assert_eq!(stats.bind_group_updates[1], 1);
+            assert_eq!(stats.pipeline_updates, if full { 1 } else { 3 });
+        });
+        read_pixels::<[u8; 4]>(&device, queue.submit([encoder.finish()]), &readback)
+    };
+    let mixed = render(false);
+    let full = render(true);
+    capture_artifact("simple-images-overlap.png", [SIDE; 2], &mixed);
+    assert_eq!(at(&mixed, 25, 25), RED);
+    assert_eq!(at(&mixed, 48, 48), GREEN);
+    assert_eq!(at(&mixed, 64, 64), BLUE);
+    for (i, (actual, expected)) in mixed.iter().zip(full).enumerate() {
+        assert_eq!(*actual, expected, "pixel {i}");
     }
 }
 

@@ -2,7 +2,7 @@
 
 use super::prepare::StartupObserver;
 use super::{
-    PassTargetKey, WgpuUiRenderer,
+    PassTargetKey, RenderError, WgpuUiRenderer,
     indexed_paint::{IndexedPaint, PaintLayout},
     presentation::SrgbBlit,
     primitive_shader::{
@@ -242,12 +242,12 @@ impl PipelineSet {
         target: PassTargetKey,
         simple: bool,
         sprite: bool,
-    ) -> &wgpu::RenderPipeline {
+    ) -> Result<&wgpu::RenderPipeline, RenderError> {
         if simple {
-            return self
+            return Ok(self
                 .simple_external
                 .get()
-                .expect("simple image pipeline prepared");
+                .expect("simple image pipeline prepared"));
         }
         // A live sampler swap or calibration change can require the full shader
         // after prepare. Populate the same slot as the normal cold pipeline jobs.
@@ -256,18 +256,20 @@ impl PipelineSet {
         } else {
             (&self.external, 3)
         };
-        slot.get_or_init(|| {
-            let (module, layout) = renderer.shaders.shader(renderer, index, None);
-            BuiltinPipeline {
-                label: BuiltinShaders::SOURCES[index].2,
-                layout: layout.clone(),
-                module: module.clone(),
-                target,
-                fragment_entry: "fs_main",
-            }
-            .spec()
-            .build(&renderer.device, renderer.raw_pipeline_cache(), None)
-        })
+        if let Some(pipeline) = slot.get() {
+            return Ok(pipeline);
+        }
+        let (module, layout) = renderer.shaders.shader(renderer, index, None);
+        let pipeline = BuiltinPipeline {
+            label: BuiltinShaders::SOURCES[index].2,
+            layout: layout.clone(),
+            module: module.clone(),
+            target,
+            fragment_entry: "fs_main",
+        };
+        let valid =
+            pipeline.checked_build(&renderer.device, renderer.raw_pipeline_cache(), None)?;
+        Ok(slot.get_or_init(|| valid))
     }
 
     pub(super) fn paint(&self, kind: IndexedPaint) -> &wgpu::RenderPipeline {
@@ -811,6 +813,37 @@ fn w2a_layer_blends_match_fixed_function_contract() {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
+fn rejected_lazy_image_pipeline_leaves_the_slot_retryable() {
+    let (adapter, device, _) = super::noop_device();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+    let set = PipelineSet::default();
+    // A valid module with no fs_main exercises real pipeline validation on the same target.
+    let wrong_shader = renderer.shaders.shader(&renderer, 0, None).clone();
+    for (index, sprite, slot, label) in [
+        (3, false, &set.external, debug_labels::PIPELINE_EXTERNAL),
+        (1, true, &set.sprite, debug_labels::PIPELINE_SPRITE),
+    ] {
+        renderer.shaders.shaders[index]
+            .set(wrong_shader.clone())
+            .unwrap();
+        assert!(matches!(
+            set.image(&renderer, target, false, sprite),
+            Err(RenderError::PipelineCreation(failed)) if failed == label
+        ));
+        assert!(slot.get().is_none());
+        renderer.shaders.shaders[index].take();
+        let pipeline = set.image(&renderer, target, false, sprite).unwrap();
+        assert_eq!(slot.get(), Some(pipeline));
+        assert_eq!(
+            set.image(&renderer, target, false, sprite).unwrap(),
+            pipeline
+        );
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
 fn shaders_validate_with_default_naga_capabilities() {
     use wgpu::naga::{
         AddressSpace, ShaderStage, StorageAccess, TypeInner,
@@ -963,6 +996,11 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
                     &Default::default(),
                 )
                 .unwrap();
+                assert!(
+                    matches!(module.entry_points.as_slice(), [point]
+                    if point.stage == ShaderStage::Fragment && point.name == entry),
+                    "expected exactly one fragment entry named {entry}"
+                );
                 module
                     .functions
                     .iter()
@@ -972,6 +1010,16 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
             let simple = reachable("fs_external_simple");
             let full = reachable("fs_main");
             assert!(simple.len() * 2 < full.len(), "{simple:?} vs {full:?}");
+            for name in [
+                "sample_simple_image",
+                "sample_screen_layer",
+                "load_straight",
+                "fret_nearest_pixel",
+                "fret_outside_clip",
+                "fret_viewport_clip",
+            ] {
+                assert!(simple.iter().any(|helper| helper == name), "missing {name}");
+            }
             for name in [
                 "fret_sample_image",
                 "fret_sample_raster_tile",
@@ -1214,6 +1262,30 @@ struct BuiltinPipeline {
 }
 
 impl BuiltinPipeline {
+    fn checked_build(
+        &self,
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+        observer: super::Observer<'_>,
+    ) -> Result<wgpu::RenderPipeline, RenderError> {
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let result = self.spec().build(device, cache, observer);
+        // Pop all scopes before checking any result. Only publish confirmed successes.
+        let errors = [validation.pop(), memory.pop(), internal.pop()];
+        if errors.into_iter().all(|error| {
+            matches!(
+                super::registry::poll_validation(error),
+                std::task::Poll::Ready(None)
+            )
+        }) {
+            Ok(result)
+        } else {
+            Err(RenderError::PipelineCreation(self.label))
+        }
+    }
+
     fn spec(&self) -> RenderPipelineSpec<'_> {
         RenderPipelineSpec {
             label: self.label,

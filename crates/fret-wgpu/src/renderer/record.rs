@@ -976,7 +976,7 @@ impl WgpuUiRenderer {
                                     target.key,
                                     simple_image && simple_sampling,
                                     matches!(pipeline, DrawPipeline::Sprite(_)),
-                                ));
+                                )?);
                             }
                             DrawPipeline::BgImage(id) => {
                                 bind_texture(id)?;
@@ -1150,10 +1150,10 @@ impl WgpuUiRenderer {
                         pass.set_pipeline(coverage_pipeline);
                         pass.set_bind_group(1, &layer.binding, &[]);
                     } else {
-                        pass.set_pipeline(layer_blend.map_or_else(
-                            || pipelines.image(self, target.key, simple_image, false),
-                            |blend| &blend.first,
-                        ));
+                        pass.set_pipeline(match layer_blend {
+                            Some(blend) => &blend.first,
+                            None => pipelines.image(self, target.key, simple_image, false)?,
+                        });
                         let binding = if target.coverage_only {
                             if draw.composites_scene() {
                                 &layer.coverage.as_ref().expect("scene coverage").binding
