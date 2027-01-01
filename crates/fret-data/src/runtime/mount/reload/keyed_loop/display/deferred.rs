@@ -1,0 +1,314 @@
+//! A fresh loop has no survivors to reconcile. Keep its first row in the
+//! candidate and admit the remaining identities before touching the live tree.
+use super::*;
+use crate::runtime::mount::{build::StructureScope, controls::StructureChanges, ports::ValueStep};
+
+#[derive(Clone)]
+pub(in crate::runtime::mount::reload::keyed_loop) struct DeferredRows {
+    template: Arc<Shape>,
+    items: Arc<[UiValue]>,
+    keys: Vec<Key>,
+    row_keys: Vec<Option<u64>>,
+    identities: Vec<SiteIdentity>,
+}
+
+impl StructureScope {
+    pub(in crate::runtime::mount) fn deferred_counts(&self) -> (usize, usize) {
+        let Some(rows) = self.keyed.as_ref().and_then(|k| k.deferred.as_ref()) else {
+            return (0, 0);
+        };
+        let count = rows.items.len() - 1;
+        (
+            count * rows.template.nodes.len(),
+            count * (1 + rows.template.calls.len()),
+        )
+    }
+}
+
+impl MountedBundle {
+    pub(in crate::runtime::mount::reload) fn expanded_counts(&self) -> (usize, usize) {
+        self.bundle
+            .scopes
+            .iter()
+            .map(StructureScope::deferred_counts)
+            .fold(
+                (self.bundle.nodes.live_len(), self.bundle.instances.len()),
+                |(nodes, frames), (n, f)| (nodes + n, frames + f),
+            )
+    }
+
+    // Validate the sealed tail before any layer, focus, slot or tree mutation.
+    // After this point all new parents are either the admitted prototype's
+    // parent or an earlier node of the same row. No live slot is claimed.
+    pub(in crate::runtime::mount::reload) fn check_deferred_rows(
+        &self,
+        plan: &ReloadPlan,
+    ) -> Result<(), BundleError> {
+        let mut nodes = self.bundle.nodes.len();
+        let mut frames = self.bundle.instances.len();
+        for (scope, anchor) in self.bundle.scopes.indexed() {
+            let Some(live) = &anchor.keyed else { continue };
+            let Some(rows) = &live.deferred else { continue };
+            let (n, f) = anchor.deferred_counts();
+            if rows.keys.len() != rows.items.len()
+                || rows.row_keys.len() != rows.items.len()
+                || rows.identities.len() != n + f
+                || !live.vacant_nodes.is_empty()
+                || !live.vacant_frames.is_empty()
+                || !rows.template.image.matches(&self.bundle.program)
+                || live.rows[0]
+                    .nodes
+                    .iter()
+                    .any(|&i| plan.previous[i].is_some() || plan.reopening.contains_key(&i))
+                || !self
+                    .bundle
+                    .boundaries
+                    .get(&anchor.parent)
+                    .is_some_and(|marks| marks.iter().any(|m| m.scope == scope && !m.open))
+            {
+                return Err(rom::INVALID.into());
+            }
+            nodes += n;
+            frames += f;
+        }
+        if nodes != self.bundle.nodes.len() {
+            self.check_mount_nodes(nodes)?;
+            self.check_mount_frames(frames)?;
+        }
+        Ok(())
+    }
+
+    fn inert_display_node(&self, tree: &UiTree, index: usize) -> bool {
+        let node = &self.bundle.nodes[index];
+        // The shared shape proof already excludes controls, keys and editors.
+        // Also exclude anything that could change availability or take focus
+        // on a later row. A literal selectable: false has no interaction.
+        node.initial.as_ref().is_some_and(|p| p.deferrable)
+            && node.input_role.is_none()
+            && tree.focus_mode(node.node) == fret_core::FocusMode::None
+            && !node.features.has(
+                Features::DISABLED
+                    | Features::FOCUS_REQUEST
+                    | Features::FOCUS_POLICY
+                    | Features::PORTAL,
+            )
+            && !self.bundle.lifecycle.attachments.sites.contains_key(&index)
+            && !self
+                .bundle
+                .lifecycle
+                .structure
+                .caller_styles
+                .contains_key(&index)
+            && node
+                .props()
+                .iter()
+                .all(|prop| match prop.binding.key.builtin() {
+                    Some(BuiltinProp::Selectable) => matches!(
+                        rom::literal(&self.bundle.program, prop.binding.dag),
+                        Some(crate::runtime::bundle::Constant {
+                            ty: fret_loader::TY_BOOL_ID,
+                            value: crate::runtime::bundle::ConstantValue::Bits(0),
+                        })
+                    ),
+                    Some(
+                        BuiltinProp::TabIndex
+                        | BuiltinProp::Focusable
+                        | BuiltinProp::FocusMode
+                        | BuiltinProp::Value
+                        | BuiltinProp::ItemKey
+                        | BuiltinProp::Key,
+                    ) => false,
+                    _ => true,
+                })
+    }
+
+    pub(in crate::runtime::mount) fn defer_display_rows(
+        &self,
+        anchor: &mut StructureScope,
+        tree: &mut UiTree,
+        store: &DataStore,
+        prior: &PriorState<'_>,
+        items: &Arc<[UiValue]>,
+        check_capacity: impl FnOnce(usize, usize) -> Result<(), BundleError>,
+    ) -> Result<bool, BundleError> {
+        let Some(live) = anchor.keyed.as_deref() else {
+            return Ok(false);
+        };
+        let old = prior.mount();
+        let key = live.dags[1];
+        if !anchor.local
+            || !live.flat
+            || live.node_keys
+            || self.bundle.sandbox.is_some()
+            || !old.host.mods.is_empty()
+            || !old.scratch.row_exits.is_empty()
+            || !old.bundle.virtual_windows.is_empty()
+            || self.bundle.program.reads_containers()
+            || self.keyed_template(live).is_none()
+            || old.bundle.scopes.iter().any(|s| {
+                s.keyed
+                    .as_ref()
+                    .is_some_and(|k| k.identity.reload == live.identity.reload)
+            })
+            || self.bundle.rom.reads_keyed_table(&self.bundle.program, key)
+            || self
+                .bundle
+                .rom
+                .contains_opcode(&self.bundle.program, key, OP_LOAD_PSEUDO_STATE)
+            || !self.bundle.program.dag(key).is_some_and(|dag| {
+                dag.sources()
+                    .all(|s| s.opcode == OP_LOAD_PARAM && live.slots.contains(&Some(s.a)))
+            })
+        {
+            return Ok(false);
+        }
+        let row = &live.rows[0];
+        let count = items.len() - 1;
+        // Staged event positions have not been indexed yet. Include events
+        // forwarded from component calls as well as primitive handlers.
+        if self
+            .bundle
+            .lifecycle
+            .events
+            .event_sites
+            .iter()
+            .any(|site| row.nodes.contains(&site.node))
+            || row.nodes.iter().any(|&i| !self.inert_display_node(tree, i))
+        {
+            return Ok(false);
+        }
+        let Some(template) = self.row_shape(tree, anchor, row) else {
+            return Ok(false);
+        };
+        check_capacity(
+            template.nodes.len().saturating_mul(count),
+            (1 + template.calls.len()).saturating_mul(count),
+        )?;
+        let mut scratch = KeyedLoopScratch::default();
+        if !self.sample_row_keys(tree, store, live, anchor.parent, items, &mut scratch)
+            || scratch.keys[0] != row.key
+        {
+            return Ok(false);
+        }
+        // plan_reload matches by site, not by the presence of a loop cache.
+        // An enclosing edit can have discarded that cache while keeping rows.
+        let mut identities = Vec::with_capacity(count * (row.nodes.len() + row.frames.len()));
+        for &key in &scratch.keys {
+            let base = identities.len();
+            template.append_identities(self, row_identity(live.identity, key), &mut identities)?;
+            let (frames, nodes) = identities[base..].split_at(row.frames.len());
+            if frames
+                .iter()
+                .any(|id| prior.indices.instances.contains_key(&id.reload))
+                || nodes.iter().any(|id| {
+                    prior.indices.nodes.contains_key(&id.reload)
+                        || self.bundle.dormant_children.contains(&id.reload)
+                })
+            {
+                return Ok(false);
+            }
+            if key == row.key {
+                identities.clear();
+            }
+        }
+        anchor.keyed.as_mut().ok_or(rom::INVALID)?.deferred = Some(Box::new(DeferredRows {
+            template,
+            items: Arc::clone(items),
+            keys: scratch.keys,
+            row_keys: scratch.row_keys,
+            identities,
+        }));
+        Ok(true)
+    }
+
+    // The prototype has already been attached and obsolete branches retired.
+    // Append dense slots so all existing candidate ordinals remain valid.
+    pub(in crate::runtime::mount::reload) fn realize_display_rows(
+        &mut self,
+        scope: usize,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        siblings: &mut Vec<NodeId>,
+        structure: &mut StructureChanges,
+    ) -> Result<(), BundleError> {
+        let anchor = &mut self.bundle.scopes[scope];
+        let (nodes, frames) = anchor.deferred_counts();
+        let parent = anchor.parent;
+        let mut live = anchor.keyed.take().ok_or(rom::INVALID)?;
+        let DeferredRows {
+            template,
+            items,
+            keys,
+            row_keys,
+            identities,
+        } = *live.deferred.take().ok_or(rom::INVALID)?;
+        let prototype = &live.rows[0];
+        let last = self.bundle.nodes[*prototype.roots.last().ok_or(rom::INVALID)?].node;
+        live.parent = tree.parent(last).ok_or(rom::INVALID)?;
+        let at = siblings
+            .iter()
+            .position(|&id| id == last)
+            .ok_or(rom::INVALID)?
+            + 1;
+        let first_node = self.bundle.nodes.len();
+        let first_frame = self.bundle.instances.len();
+        let mut scratch = KeyedLoopScratch {
+            entering: (1..items.len()).map(|i| (i, 0)).collect(),
+            keys,
+            row_keys,
+            ..Default::default()
+        };
+        let display = DisplayRows {
+            target: DisplayTarget::Candidate(parent),
+            template: Arc::clone(&template),
+            nodes: (first_node..first_node + nodes).collect(),
+            identities,
+            events: RowEvents::without_handlers((first_frame..first_frame + frames).collect()),
+        };
+        let rows =
+            self.insert_display_rows(display, &mut live, tree, store, &mut scratch, &items)?;
+        let roots = rows
+            .iter()
+            .flat_map(|r| &r.roots)
+            .map(|&i| self.bundle.nodes[i].node);
+        let added = rows.len() * live.rows[0].roots.len();
+        siblings.splice(at..at, roots);
+        let marks = self
+            .bundle
+            .boundaries
+            .get_mut(&parent)
+            .ok_or(rom::INVALID)?;
+        let end = marks
+            .iter()
+            .position(|m| m.scope == scope && !m.open)
+            .ok_or(rom::INVALID)?;
+        for mark in &mut marks[end..] {
+            mark.offset += added;
+        }
+        for i in first_node..first_node + nodes {
+            let id = self.bundle.nodes[i].node;
+            structure.record_parent(id, None, tree.parent(id));
+        }
+        // Full publication refreshes arguments through the port schedule if
+        // the shell has native outputs. Pure callees consume only earlier inputs.
+        if !self.bundle.port_schedule.is_empty() {
+            for i in first_frame..first_frame + frames {
+                for &arg in &self.bundle.instances[i].actuals {
+                    self.bundle
+                        .port_schedule
+                        .patch_steps(&[ValueStep::argument(i, arg)], true);
+                }
+            }
+        }
+        live.rows.extend(rows);
+        live.shape = Some(template);
+        let anchor = &mut self.bundle.scopes[scope];
+        anchor.members.nodes.extend(first_node..first_node + nodes);
+        anchor
+            .members
+            .frames
+            .extend(first_frame..first_frame + frames);
+        anchor.keyed = Some(live);
+        Ok(())
+    }
+}

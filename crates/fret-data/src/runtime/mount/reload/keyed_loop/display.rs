@@ -1,12 +1,14 @@
 //! Cold admission for a single, uniform preorder of display primitives.
 //! Prepare owns one immutable template and future ordinals. Only commit spawns.
 use super::*;
+mod deferred;
 use crate::runtime::mount::{
     Binding, ParameterBinding,
     build::{DisplayTemplate, LoopInputs},
     dirty,
     events::RowEvents,
 };
+pub(super) use deferred::DeferredRows;
 use fret_loader::OP_LOAD_PSEUDO_STATE;
 
 #[derive(Clone, Copy)]
@@ -42,6 +44,35 @@ impl Shape {
         }
     }
 
+    fn append_identities(
+        &self,
+        mount: &MountedBundle,
+        id: SiteIdentity,
+        identities: &mut Vec<SiteIdentity>,
+    ) -> Result<(), BundleError> {
+        let base = identities.len();
+        identities.push(id);
+        for call in &self.calls {
+            let owner = &mount.bundle.rom.owners[&self.owner(call.caller)];
+            identities.push(site_identity(
+                &mount.bundle.program,
+                identities[base + call.caller],
+                owner,
+                call.record,
+            )?);
+        }
+        for (_, source, node) in &self.nodes {
+            let owner = &mount.bundle.rom.owners[&self.owner(*source)];
+            identities.push(site_identity(
+                &mount.bundle.program,
+                identities[base + *source],
+                owner,
+                node.record as usize,
+            )?);
+        }
+        Ok(())
+    }
+
     fn for_image(self: &Arc<Self>, mount: &MountedBundle) -> Option<Arc<Self>> {
         if self.image.matches(&mount.bundle.program) {
             return Some(Arc::clone(self));
@@ -73,11 +104,17 @@ impl Shape {
     }
 }
 
+enum DisplayTarget {
+    Keyed,
+    Candidate(Option<usize>),
+}
+
 pub(super) struct DisplayRows {
     pub(super) template: Arc<Shape>,
     nodes: Vec<usize>,
     identities: Vec<SiteIdentity>,
     events: RowEvents,
+    target: DisplayTarget,
 }
 
 impl DisplayRows {
@@ -213,8 +250,16 @@ impl MountedBundle {
         scope: usize,
         row: &Row,
     ) -> Option<Arc<Shape>> {
+        self.row_shape(tree, &self.bundle.scopes[scope], row)
+    }
+
+    fn row_shape(
+        &self,
+        tree: &UiTree,
+        anchor: &crate::runtime::mount::build::StructureScope,
+        row: &Row,
+    ) -> Option<Arc<Shape>> {
         let frame = &self.bundle.instances[row.frames[0]];
-        let anchor = &self.bundle.scopes[scope];
         let owner = &self.bundle.rom.owners[&frame.owner];
         let body = anchor.flat_body(owner)?;
         // Check the ROM too. An inactive branch can be absent from a live row.
@@ -257,7 +302,7 @@ impl MountedBundle {
             return None;
         }
         let group = frame.loop_inputs?.group;
-        // Rebase and parent changes discard the proof. After a presentation
+        // A shape contains row-relative offsets only. After a presentation
         // edit, take the new shared plans from the surviving row.
         if let Some(shape) = anchor.keyed.as_ref()?.shape.as_ref()
             && shape.image.matches(&self.bundle.program)
@@ -504,19 +549,7 @@ impl MountedBundle {
             .zip(nodes.chunks_exact(template.nodes.len()))
         {
             let id = row_identity(live.identity, scratch.keys[ordinal]);
-            let base = identities.len();
-            identities.push(id);
-            for call in &template.calls {
-                let owner = &self.bundle.rom.owners[&template.owner(call.caller)];
-                identities.push(site_identity(
-                    &self.bundle.program,
-                    identities[base + call.caller],
-                    owner,
-                    call.record,
-                )?);
-            }
-            for (i, (parent, source, node)) in template.nodes.iter().enumerate() {
-                let owner = &self.bundle.rom.owners[&template.owner(*source)];
+            for (i, (parent, _, _)) in template.nodes.iter().enumerate() {
                 if parent
                     .map(|p| slots[p])
                     .or(self.bundle.scopes[scope].parent)
@@ -524,13 +557,8 @@ impl MountedBundle {
                 {
                     return Ok(None);
                 }
-                identities.push(site_identity(
-                    &self.bundle.program,
-                    identities[base + *source],
-                    owner,
-                    node.record as usize,
-                )?);
             }
+            template.append_identities(self, id, &mut identities)?;
         }
         let events = if let Some(row) = live.rows.first() {
             let Some(events) =
@@ -547,6 +575,7 @@ impl MountedBundle {
             nodes,
             identities,
             events,
+            target: DisplayTarget::Keyed,
         }))
     }
 
@@ -564,6 +593,7 @@ impl MountedBundle {
             nodes,
             identities,
             events,
+            target,
         } = display;
         let prior_nodes = self.bundle.nodes.len();
         let prior_frames = self.bundle.instances.len();
@@ -573,15 +603,20 @@ impl MountedBundle {
             Vec::new()
         };
         rows.reserve_exact(scratch.entering.len());
-        let parent = self.node_index(live.parent);
+        let parent = match target {
+            DisplayTarget::Keyed => self.node_index(live.parent),
+            DisplayTarget::Candidate(parent) => parent,
+        };
         let roots = template
             .nodes
             .iter()
             .filter(|(p, _, _)| p.is_none())
             .count();
-        scratch
-            .after
-            .reserve(scratch.before.len() + roots * scratch.entering.len());
+        if matches!(target, DisplayTarget::Keyed) {
+            scratch
+                .after
+                .reserve(scratch.before.len() + roots * scratch.entering.len());
+        }
         let [item, index] = live.slots;
         let mut identities = identities.into_iter();
         // Record the actual slots as they are claimed, including a partial row.
@@ -683,8 +718,7 @@ impl MountedBundle {
                 for (offset, source, seed) in &template.nodes {
                     let frame = frame_slots[*source];
                     let parent_index = offset.map(|p| row.nodes[p]).or(parent);
-                    let parent_id =
-                        parent_index.map_or(self.bundle.root, |p| self.bundle.nodes[p].node);
+                    let parent_id = parent_index.map_or(live.parent, |p| self.bundle.nodes[p].node);
                     let mut seed = seed.clone();
                     for prop in &mut seed.props {
                         prop.instance = frame;
@@ -717,7 +751,11 @@ impl MountedBundle {
                     }
                 }
             }
-            self.attach_keyed_nodes(tree, store, &nodes, events)
+            match target {
+                DisplayTarget::Keyed => self.attach_keyed_nodes(tree, store, &nodes, events),
+                // The enclosing publication links the complete image or scope once.
+                DisplayTarget::Candidate(_) => Ok(()),
+            }
         })();
         if let Err(error) = result {
             for row in rows.iter().rev() {

@@ -72,12 +72,17 @@ impl Deref for Staging {
     }
 }
 
+// A removed subtree leaves the Core arenas at their high-water mark. Keep
+// ordinary shell builds warm without pinning a whole fallback page per mount.
+const MAX_POOLED_NODES: usize = 4096;
+
 impl Drop for Staging {
     fn drop(&mut self) {
         if !std::thread::panicking()
             && let Some(scratch) = &self.scratch
             && self.root != NodeId::default()
             && let Some(tree) = Arc::get_mut(&mut self.tree)
+            && tree.len() <= MAX_POOLED_NODES
             && tree.remove_subtree(self.root)
         {
             tree.clear_dirty();
@@ -154,17 +159,20 @@ impl ScopedPlan {
     fn new(
         current: &MountedBundle,
         candidate: &MountedBundle,
-        edits: Vec<Edit>,
+        mut edits: Vec<Edit>,
         selection: ScopeSelection<'_>,
         indices: &PriorIndices,
     ) -> Option<Self> {
         let live = &current.bundle;
         let staged = &candidate.bundle;
         let mut old = Members::default();
+        let (node_count, frame_count) = candidate.expanded_counts();
         let mut parents = vec![None; staged.nodes.len()];
+        let mut node = staged.nodes.len();
+        let mut frame = staged.instances.len();
         let mut nested = Vec::new();
         let mut scopes = vec![0; staged.scopes.len()];
-        for edit in &edits {
+        for edit in &mut edits {
             let members = current.scope_members(edit.scope);
             old.nodes.extend(members.nodes);
             old.frames.extend(members.frames);
@@ -173,6 +181,14 @@ impl ScopedPlan {
             old.scopes.extend_from_slice(&members.scopes[1..]);
             for &i in &edit.next.nodes {
                 parents[i] = edit.parent;
+            }
+            // The commit appends each tail in this same scope traversal order.
+            for &scope in &edit.next.scopes {
+                let (nodes, frames) = staged.scopes[scope].deferred_counts();
+                edit.next.nodes.extend(node..node + nodes);
+                edit.next.frames.extend(frame..frame + frames);
+                node += nodes;
+                frame += frames;
             }
             // Keep the anchor itself in place in its enclosing membership list.
             scopes[edit.next.scopes[0]] = edit.scope;
@@ -194,7 +210,7 @@ impl ScopedPlan {
             live.nodes.len(),
             &live.free.nodes,
             &old.nodes,
-            staged.nodes.len(),
+            node_count,
             parents.iter().flatten().max().map_or(0, |i| i + 1),
         );
         let mut frames = selection.frames.to_vec();
@@ -202,7 +218,7 @@ impl ScopedPlan {
             live.instances.len(),
             &live.free.frames,
             &old.frames,
-            staged.instances.len() - context,
+            frame_count - context,
             selection.frames.iter().max().map_or(0, |i| i + 1),
         ));
         let limit = current.max_mount_nodes();
@@ -270,8 +286,8 @@ impl ScopedPlan {
         }
         self.routes = Some(candidate.prepare_row_events(
             self.context,
-            &self.next.nodes,
-            &self.next.frames,
+            &self.next.nodes[..candidate.bundle.nodes.len()],
+            &self.next.frames[..candidate.bundle.instances.len()],
         )?);
         Ok(())
     }
@@ -522,13 +538,11 @@ impl MountedBundle {
             });
         }
         let limit = self.max_mount_nodes();
-        MountLimitResource::Nodes.check(
-            self.bundle.nodes.live_len() - affected.len() + candidate.bundle.nodes.len(),
-            limit,
-        )?;
+        let (nodes, frames) = candidate.expanded_counts();
+        MountLimitResource::Nodes
+            .check(self.bundle.nodes.live_len() - affected.len() + nodes, limit)?;
         MountLimitResource::Frames.check(
-            self.bundle.instances.live_len() - removed_frames + candidate.bundle.instances.len()
-                - selection.frames.len(),
+            self.bundle.instances.live_len() - removed_frames + frames - selection.frames.len(),
             limit,
         )?;
         let mut plan = self.plan_reload(&mut candidate, &staging, tree, store, reconcile)?;
@@ -722,6 +736,32 @@ impl MountedBundle {
             }
         }
 
+        for edit in &scoped.edits {
+            for &scope in &edit.next.scopes {
+                let anchor = &candidate.bundle.scopes[scope];
+                let (count, _) = anchor.deferred_counts();
+                if count == 0 {
+                    continue;
+                }
+                let siblings = if let Some(parent) = anchor.parent {
+                    &mut orders
+                        .get_mut(&candidate.bundle.nodes[parent].node)
+                        .ok_or(rom::INVALID)?
+                        .1
+                } else {
+                    &mut roots
+                };
+                candidate.realize_display_rows(
+                    scope,
+                    tree,
+                    store,
+                    siblings,
+                    &mut self.bundle.lifecycle.control_changes.pending().structure,
+                )?;
+                modes.extend(std::iter::repeat_n(AttachMode::Fresh, count));
+            }
+        }
+
         let staged_schemas = candidate.bundle.structural_theme_schemas;
         let live = &mut self.bundle;
         let staged = &mut candidate.bundle;
@@ -873,6 +913,14 @@ impl MountedBundle {
                 keyed.release_slots(free);
             }
         }
+        // Leave keyed filter/sort vacancies warm. Only reclaim large batches
+        // returned to the shared lists by a structural replacement.
+        if old.nodes.len() >= MAX_POOLED_NODES && free.nodes.len() >= MAX_POOLED_NODES {
+            live.nodes.release_empty_pages(&free.nodes);
+        }
+        if old.frames.len() >= MAX_POOLED_NODES && free.frames.len() >= MAX_POOLED_NODES {
+            live.instances.release_empty_pages(&free.frames);
+        }
         let high = live.scopes.len();
         for &i in &old.scopes {
             live.scopes.remove(&mut free.scopes, i);
@@ -990,6 +1038,22 @@ pub(super) fn needs_full_projection(node: &Retained) -> bool {
             .props()
             .iter()
             .any(|prop| matches!(prop.binding.key, PropKey::FocusScope | PropKey::PortalHost))
+}
+
+#[test]
+fn large_fallback_does_not_pin_a_staging_arena() {
+    let pool = ScopeScratch::default();
+    let mut staging = Staging::borrow(&pool);
+    let tree = staging.tree_mut().unwrap();
+    let root = tree.spawn(fret_core::NodeKind::Box, Default::default());
+    for _ in 0..MAX_POOLED_NODES {
+        tree.spawn_child(root, fret_core::NodeKind::Box, Default::default())
+            .unwrap();
+    }
+    staging.root = root;
+    let id = staging.id();
+    drop(staging);
+    assert_ne!(Staging::borrow(&pool).id(), id);
 }
 
 #[test]

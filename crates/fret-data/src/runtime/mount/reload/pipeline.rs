@@ -964,8 +964,9 @@ impl MountedBundle {
             plan.unregistering_layers.contains(&node)
         })
         .map_err(tree_error)?;
-        candidate.check_mount_nodes(candidate.bundle.nodes.live_len())?;
-        candidate.check_mount_frames(candidate.bundle.instances.len())?;
+        let (nodes, frames) = candidate.expanded_counts();
+        candidate.check_mount_nodes(nodes)?;
+        candidate.check_mount_frames(frames)?;
         for window in candidate.bundle.virtual_windows.values().flatten() {
             super::super::MountLimitResource::VirtualCapacity
                 .check(window.budget.cells, candidate.max_mount_nodes())?;

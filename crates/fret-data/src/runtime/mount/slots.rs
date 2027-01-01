@@ -61,9 +61,7 @@ impl<T> Slots<T> {
     }
     pub(super) fn insert(&mut self, free: &mut Vec<usize>, value: T) -> usize {
         if let Some(i) = free.pop() {
-            debug_assert!(self.get(i).is_none());
-            self.vacant -= 1;
-            self.pages[i / PAGE][i % PAGE] = Some(value);
+            self.put(i, value);
             i
         } else {
             let i = self.high;
@@ -89,12 +87,25 @@ impl<T> Slots<T> {
         if index == self.high {
             self.push(value);
         } else {
-            assert!(
-                self.pages[index / PAGE][index % PAGE]
-                    .replace(value)
-                    .is_none()
-            );
+            let page = &mut self.pages[index / PAGE];
+            if page.is_empty() {
+                page.resize_with(PAGE, || None);
+            }
+            assert!(page[index % PAGE].replace(value).is_none());
             self.vacant -= 1;
+        }
+    }
+    // A large scope replacement can leave entire pages vacant between live
+    // records. Keep every ordinal and free list intact. The partial append
+    // page must stay resident so push and undo_insert retain their offsets.
+    pub(super) fn release_empty_pages(&mut self, free: &[usize]) {
+        for &index in free {
+            if index.is_multiple_of(PAGE) {
+                let page = &mut self.pages[index / PAGE];
+                if page.len() == PAGE && page.iter().all(Option::is_none) {
+                    *page = Vec::new();
+                }
+            }
         }
     }
     pub(super) fn remove(&mut self, free: &mut Vec<usize>, i: usize) {
@@ -147,4 +158,24 @@ impl<T> Extend<T> for Slots<T> {
             self.push(item);
         }
     }
+}
+
+#[test]
+fn vacant_pages_reopen_without_moving_survivors_or_the_append_cursor() {
+    let mut slots = Slots::default();
+    slots.extend(0..3 * PAGE + 1);
+    let survivor = std::ptr::from_ref(&slots[2 * PAGE]);
+    let mut free = Vec::new();
+    for i in (PAGE..2 * PAGE).chain([0, 3 * PAGE]) {
+        slots.remove(&mut free, i);
+    }
+    slots.release_empty_pages(&free);
+    assert_eq!(slots.pages[1].capacity(), 0);
+    assert_eq!(slots.indexed().count(), slots.live_len());
+    slots.push(3 * PAGE + 1);
+    while let Some(&i) = free.last() {
+        assert_eq!(slots.insert(&mut free, i), i);
+    }
+    assert_eq!(survivor, std::ptr::from_ref(&slots[2 * PAGE]));
+    assert!(slots.iter().copied().eq(0..3 * PAGE + 2));
 }

@@ -245,6 +245,9 @@ impl MountedBundle {
                 MountCommitEnvelope::KeyedLoops(plan),
             );
         }
+        if let Some(candidate) = prepared.candidate() {
+            candidate.check_deferred_rows(&prepared.plan)?;
+        }
         let result = if prepared.plan.scoped.is_some() {
             if let Some(dirty) = &mut self.bundle.lifecycle.invalidation {
                 dirty.scoped_handles_changed();
@@ -338,7 +341,7 @@ impl MountedBundle {
         }
 
         let ids = MountCommitPipeline::bind(self, &mut candidate, &plan, &staging, tree, anchors)?;
-        let managed: FxHashSet<_> = ids.values().copied().collect();
+        let mut managed: FxHashSet<_> = ids.values().copied().collect();
         let parent_of = |mount: &Self, node: &super::super::Retained| {
             node.parent
                 .map_or(mount.bundle.root, |index| mount.bundle.nodes[index].node)
@@ -442,6 +445,20 @@ impl MountedBundle {
                 );
             }
         }
+        for scope in 0..candidate.bundle.scopes.len() {
+            let anchor = &candidate.bundle.scopes[scope];
+            if anchor.deferred_counts().0 == 0 {
+                continue;
+            }
+            let parent = anchor
+                .parent
+                .map_or(candidate.bundle.root, |i| candidate.bundle.nodes[i].node);
+            let siblings = order.get_mut(&parent).ok_or(rom::INVALID)?;
+            candidate.realize_display_rows(scope, tree, store, siblings, &mut structure)?;
+            managed.extend(siblings.iter().copied());
+            structure.record_order(parent, std::iter::empty(), siblings.iter().copied());
+        }
+        plan.previous.resize(candidate.bundle.nodes.len(), None);
         let containers: FxHashSet<_> = candidate
             .bundle
             .nodes
