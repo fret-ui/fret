@@ -2275,6 +2275,81 @@ mod tests {
             x: 8.0,
             y: 24.0,
         };
+        // Start each case with a cold renderer on the same device. A rounded and a
+        // shadowed instance may even merge into the same ordered draw batch.
+        let count = || device.get_internal_counters().hal.render_pipelines.read();
+        for (rounded, shadow, extra_glyph) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            use fret_render::{BoxShadow, Corners, QuadDecorationView, QuadPaint};
+            let mut cold = WgpuUiRenderer::new(&device, &adapter).unwrap();
+            let mut pass = cold.create_pass_state();
+            let mut scene = DrawList::new();
+            let bounds = Rect::new(4., 4., 40., 32.);
+            scene.push_quad(
+                bounds,
+                Color::WHITE,
+                Default::default(),
+                1.,
+                Default::default(),
+            );
+            if rounded {
+                scene.push_quad(
+                    bounds,
+                    Color::WHITE,
+                    Default::default(),
+                    1.,
+                    QuadPaint::default().with(|q| q.corners = Corners::all(4.)),
+                );
+                scene.push_glyph_run(&[glyph], Color::WHITE);
+            }
+            if shadow {
+                let shadows = [BoxShadow::default().with_blur(3.).with_color(Color::BLACK)];
+                let id = scene.push_decoration_view(
+                    QuadDecorationView::default().with(|d| d.shadows = &shadows),
+                );
+                scene.push_quad(
+                    bounds,
+                    Color::WHITE,
+                    Default::default(),
+                    1.,
+                    QuadPaint::default().with(|q| q.decoration = Some(id)),
+                );
+            }
+            let mut runs = Vec::new();
+            if extra_glyph {
+                let mut run = crate::GlyphRunPaint {
+                    command: scene.commands().len(),
+                    ..Default::default()
+                };
+                run.paint.shadow_blur_px = 1.;
+                runs.push(run);
+                scene.push_glyph_run(&[glyph], Color::BLACK);
+            }
+            let before = count();
+            cold.prepare_with(
+                &mut pass,
+                &queue,
+                &scene,
+                target,
+                surface,
+                crate::PrepareConfig::new()
+                    .with_fonts(&font_resolver(|_| Some(source)))
+                    .with_text_render_mode(fret_render::TextRenderMode::Coverage)
+                    .with_glyph_runs(runs),
+            )
+            .unwrap();
+            assert_eq!(count() - before, if rounded { 3 } else { 1 });
+            let set = &cold.pipelines[&target];
+            assert!(set.simple_quad.get().is_some());
+            assert_eq!(set.rounded_quad.get().is_some(), rounded && !shadow);
+            assert_eq!(set.quad.get().is_some(), shadow);
+            assert_eq!(set.simple_glyph.get().is_some(), rounded && !extra_glyph);
+            assert_eq!(set.glyph.get().is_some(), extra_glyph);
+        }
         let mut list = DrawList::new();
         // Overlapping Glyph -> SimpleQuad -> Glyph also verifies glyph bind-group dedup.
         list.push_glyph_run(&[glyph], Color::WHITE);
@@ -2311,7 +2386,11 @@ mod tests {
                 )
                 .unwrap();
             let pipelines = &renderer.pipelines[&target];
-            assert!(pipelines.glyph.get().is_none() && pipelines.distance_glyph.get().is_none());
+            assert!(
+                pipelines.glyph.get().is_none()
+                    && pipelines.simple_glyph.get().is_none()
+                    && pipelines.distance_glyph.get().is_none()
+            );
         }
         let before_prepare = device.get_internal_counters().hal.render_pipelines.read();
         renderer
@@ -2329,14 +2408,15 @@ mod tests {
 
         let set = &renderer.pipelines[&target];
         assert!(set.simple_quad.get().is_some());
-        assert!(set.glyph.get().is_some());
+        assert!(set.simple_glyph.get().is_some());
+        assert!(set.glyph.get().is_none());
         assert!(set.quad.get().is_none());
         assert!(set.sprite.get().is_none());
         assert!(set.external.get().is_none());
         assert!(set.distance_glyph.get().is_none());
         assert!(set.paint.iter().all(|slot| slot.get().is_none()));
         assert!(renderer.shaders.shaders[0].get().is_some());
-        assert!(renderer.shaders.shaders[2].get().is_some());
+        assert!(renderer.shaders.shaders[7].get().is_some());
         assert!(renderer.shaders.shaders[1].get().is_none());
         assert!(renderer.shaders.shaders[3].get().is_none());
 

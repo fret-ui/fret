@@ -1,15 +1,16 @@
 const OUTSET_AA_FLAG: u32 = 2u;
-const RING_FLAG: u32 = 4u;
 const PROJECTED_AA_FLAG: u32 = 8u;
 @vertex
 fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> FretVertex {
     let word = instance * 4u;
-    let refs = fret_instances[word + 3u];
     let style = fret_float_word(word + 2u);
     let flags = bitcast<u32>(style.y);
+    // --- scroll branch ---
+    let refs = fret_instances[word + 3u];
     if refs.w != 0u && (flags & RING_FLAG) == 0u {
         return scroll_vertex(vertex, word, refs);
     }
+    // --- vertex padding ---
     var pad = style.w;
     if (flags & OUTSET_AA_FLAG) != 0u {
         pad += 1.5 / max(fret_globals.scale_factor, 0.00001);
@@ -22,6 +23,8 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
     return base;
 }
 
+// --- scroll helpers ---
+const RING_FLAG: u32 = 4u;
 fn scroll_bounds(word: u32, offset: vec4<f32>) -> vec4<f32> {
     let edges = fret_float_word(word);
     let remainder = fret_float_word(fret_aux_record(fret_instances[word + 2u].x));
@@ -59,6 +62,7 @@ fn scroll_vertex(vertex: u32, word: u32, refs: vec4<u32>) -> FretVertex {
     return base;
 }
 
+// --- projected padding ---
 fn projected_max_pad(size: vec2<f32>) -> vec2<f32> {
     return clamp(size * 0.25, vec2<f32>(1.0), vec2<f32>(32.0));
 }
@@ -105,6 +109,107 @@ fn fs_simple(input: FretVertex) -> @location(0) vec4<f32> {
     return fret_dither_sdr(fret_target_color(color), input.position.xy);
 }
 
+// --- quad contour ---
+fn sdf_coverage(distance: f32, aa: f32) -> f32 {
+    return clamp(0.5 - distance / aa, 0.0, 1.0);
+}
+
+fn inner_contour_coverage(p: vec2<f32>, half_size: vec2<f32>, radii: FretRadii,
+                          elliptical: bool, exponent: f32, pixel_to_local: mat2x2<f32>) -> f32 {
+    if elliptical {
+        let contour = fret_padding_contour(p + half_size, half_size * 2.0, radii, exponent, pixel_to_local);
+        return sdf_coverage(contour.x, contour.y);
+    }
+    let contour = fret_round_contour(p, half_size, radii.x, exponent, pixel_to_local);
+    return sdf_coverage(contour.x, contour.y);
+}
+
+fn src_over(source: vec4<f32>, destination: vec4<f32>) -> vec4<f32> {
+    return source + destination * (1.0 - source.a);
+}
+
+struct QuadContour {
+    border: vec4<f32>,
+    radii: vec4<f32>,
+    widths: vec4<f32>,
+    distance: f32,
+    aa: f32,
+    coverage: f32,
+    inner_size: vec2<f32>,
+    inner_p: vec2<f32>,
+    inner_radii: FretRadii,
+    inner_coverage: f32,
+    elliptical: bool,
+}
+
+fn quad_contour(handle: u32, flags: u32, half_size: vec2<f32>, p: vec2<f32>,
+                pixel_to_local: mat2x2<f32>) -> QuadContour {
+    var border = vec4<f32>(0.0);
+    var radii = vec4<f32>(0.0);
+    var widths = vec4<f32>(0.0);
+    if handle != 0u {
+        let base = fret_aux_record(handle);
+        border = fret_premultiply(fret_float_word(base));
+        radii = min(fret_float_word(base + 1u), vec4<f32>(min(half_size.x, half_size.y)));
+        widths = fret_float_word(base + 2u);
+    }
+    let exponent = fret_corner_exponent(flags);
+    let contour = fret_round_contour(p, half_size, radii, exponent, pixel_to_local);
+    let distance = contour.x;
+    let aa = contour.y;
+    let coverage = sdf_coverage(distance, aa);
+    var inner_size = half_size;
+    var inner_p = p;
+    var inner_radii = FretRadii(radii, radii);
+    var inner_coverage = coverage;
+    let asymmetric = any(widths != widths.xxxx);
+    let elliptical = asymmetric && any(radii > max(widths.xyyx, widths.zzww));
+    if any(widths > vec4<f32>(0.0)) {
+        inner_size -= 0.5 * (widths.xz + widths.yw);
+        inner_p += 0.5 * (widths.yw - widths.xz);
+        inner_coverage = 0.0;
+        if all(inner_size > vec2<f32>(0.0)) {
+            if elliptical {
+                // Match FretClip's packed radius deductions. Straight edges keep the exact widths.
+                let insets = vec4<f32>(fret_decode_inset(fret_encode_inset(widths.x)),
+                                       fret_decode_inset(fret_encode_inset(widths.y)),
+                                       fret_decode_inset(fret_encode_inset(widths.z)),
+                                       fret_decode_inset(fret_encode_inset(widths.w)));
+                inner_radii = fret_padding_radii(inner_size * 2.0, radii, insets);
+            } else if asymmetric {
+                inner_radii = FretRadii(vec4<f32>(0.0), vec4<f32>(0.0));
+            } else {
+                inner_radii = fret_padding_radii(inner_size * 2.0, radii, widths);
+            }
+            inner_coverage = min(inner_contour_coverage(inner_p, inner_size, inner_radii,
+                                                        elliptical, exponent, pixel_to_local), coverage);
+        }
+    }
+    return QuadContour(border, radii, widths, distance, aa, coverage, inner_size,
+                       inner_p, inner_radii, inner_coverage, elliptical);
+}
+
+// --- rounded quad ---
+@fragment
+fn fs_rounded(input: FretVertex) -> @location(0) vec4<f32> {
+    let word = input.instance;
+    let refs = fret_instances[word + 3u];
+    let style = fret_float_word(word + 2u);
+    let bounds = fret_float_word(word);
+    let half_size = bounds.zw * 0.5;
+    let p = input.point - bounds.xy - half_size;
+    let pixel_to_local = mat2x2<f32>(dpdx(p), dpdy(p));
+    let clip = fret_clip_coverage(input, refs.x);
+    if clip == 0.0 { discard; }
+    let fill = fret_premultiply(fret_float_word(word + 1u));
+    let shape = quad_contour(refs.y, bitcast<u32>(style.y), half_size, p, pixel_to_local);
+    let band = max(shape.coverage - shape.inner_coverage, 0.0);
+    let color = fill * shape.inner_coverage + src_over(shape.border, fill) * band;
+    let faded = (color * clip) * style.z;
+    fret_discard_transparent(faded.a);
+    return fret_dither_sdr(fret_target_color(faded), input.position.xy);
+}
+
 // --- decorated quad ---
 const PATTERN_SHIFT: u32 = 4u;
 const PATTERN_WAVY: u32 = 1u;
@@ -124,24 +229,10 @@ struct GradientPayload {
 
 @group(1) @binding(0) var<storage, read> gradients: array<GradientPayload>;
 
-fn sdf_coverage(distance: f32, aa: f32) -> f32 {
-    return clamp(0.5 - distance / aa, 0.0, 1.0);
-}
-
 // Keep the correlated ring and box weights exactly representable in binary16
 // isolated attachments, matching the CPU rasterizer's coverage precision.
 fn ring_coverage(coverage: f32) -> f32 {
     return floor(coverage * 1024.0 + 0.5) / 1024.0;
-}
-
-fn inner_contour_coverage(p: vec2<f32>, half_size: vec2<f32>, radii: FretRadii,
-                          elliptical: bool, exponent: f32, pixel_to_local: mat2x2<f32>) -> f32 {
-    if elliptical {
-        let contour = fret_padding_contour(p + half_size, half_size * 2.0, radii, exponent, pixel_to_local);
-        return sdf_coverage(contour.x, contour.y);
-    }
-    let contour = fret_round_contour(p, half_size, radii.x, exponent, pixel_to_local);
-    return sdf_coverage(contour.x, contour.y);
 }
 
 fn dash_coverage(p: vec2<f32>, size: vec2<f32>, radii: vec4<f32>, widths: vec4<f32>,
@@ -269,10 +360,6 @@ fn inset_hole_mask(p: vec2<f32>, half_size: vec2<f32>, radii: FretRadii, ellipti
     }
     return inner_contour_coverage(shifted, hole_size, FretRadii(radius_x, radius_y),
                                   elliptical, exponent, pixel_to_local);
-}
-
-fn src_over(source: vec4<f32>, destination: vec4<f32>) -> vec4<f32> {
-    return source + destination * (1.0 - source.a);
 }
 
 fn premultiplied_oklab(color: vec4<f32>) -> vec4<f32> {
@@ -471,47 +558,19 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
         fret_discard_transparent(faded.a);
         return fret_dither_sdr(fret_target_color(faded), input.position.xy);
     }
-    var border = vec4<f32>(0.0);
-    var radii = vec4<f32>(0.0);
-    var widths = vec4<f32>(0.0);
-    if refs.y != 0u {
-        let base = fret_aux_record(refs.y);
-        border = fret_premultiply(fret_float_word(base));
-        radii = min(fret_float_word(base + 1u), vec4<f32>(min(half_size.x, half_size.y)));
-        widths = fret_float_word(base + 2u);
-    }
+    let shape = quad_contour(refs.y, flags, half_size, p, pixel_to_local);
+    var border = shape.border;
+    let radii = shape.radii;
+    let widths = shape.widths;
     let exponent = fret_corner_exponent(flags);
-    let contour = fret_round_contour(p, half_size, radii, exponent, pixel_to_local);
-    let distance = contour.x;
-    let aa = contour.y;
-    var coverage = sdf_coverage(distance, aa);
-    var inner_size = half_size;
-    var inner_p = p;
-    var inner_radii = FretRadii(radii, radii);
-    var inner_coverage = coverage;
-    let asymmetric = any(widths != widths.xxxx);
-    let elliptical = asymmetric && any(radii > max(widths.xyyx, widths.zzww));
-    if any(widths > vec4<f32>(0.0)) {
-        inner_size -= 0.5 * (widths.xz + widths.yw);
-        inner_p += 0.5 * (widths.yw - widths.xz);
-        inner_coverage = 0.0;
-        if all(inner_size > vec2<f32>(0.0)) {
-            if elliptical {
-                // Match FretClip's packed radius deductions. Straight edges keep the exact widths.
-                let insets = vec4<f32>(fret_decode_inset(fret_encode_inset(widths.x)),
-                                       fret_decode_inset(fret_encode_inset(widths.y)),
-                                       fret_decode_inset(fret_encode_inset(widths.z)),
-                                       fret_decode_inset(fret_encode_inset(widths.w)));
-                inner_radii = fret_padding_radii(inner_size * 2.0, radii, insets);
-            } else if asymmetric {
-                inner_radii = FretRadii(vec4<f32>(0.0), vec4<f32>(0.0));
-            } else {
-                inner_radii = fret_padding_radii(inner_size * 2.0, radii, widths);
-            }
-            inner_coverage = min(inner_contour_coverage(inner_p, inner_size, inner_radii,
-                                                        elliptical, exponent, pixel_to_local), coverage);
-        }
-    }
+    let distance = shape.distance;
+    let aa = shape.aa;
+    var coverage = shape.coverage;
+    let inner_size = shape.inner_size;
+    let inner_p = shape.inner_p;
+    let inner_radii = shape.inner_radii;
+    var inner_coverage = shape.inner_coverage;
+    let elliptical = shape.elliptical;
     if has_ring {
         coverage = ring_coverage(coverage);
         inner_coverage = ring_coverage(inner_coverage);

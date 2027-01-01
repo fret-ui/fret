@@ -73,6 +73,7 @@ fn startup_trace_counts_only_cold_modules_and_pipelines_on_the_composition_targe
     list.push_icon(&icon, Rect::new(8., 8., 12., 12.), Color::WHITE);
     for expected in [2, 0] {
         let trace = crate::session::StartupTrace::enabled(true).unwrap();
+        trace.identify_gpu(&gpu.adapter);
         let mut pass = renderer
             .create_sdr_surface_pass_state(target.color_format(), [64; 2], true)
             .unwrap();
@@ -96,11 +97,52 @@ fn startup_trace_counts_only_cold_modules_and_pipelines_on_the_composition_targe
             .unwrap();
         let p = trace.phases();
         assert!(p.prepare_stack.is_empty());
+        let adapter = gpu.adapter.get_info();
+        assert_eq!(p.backend, Some(format!("{:?}", adapter.backend)));
+        assert_eq!(p.adapter, Some(adapter.name));
         assert_eq!(p.target_format, Some(format!("{composition:?}")));
         assert_eq!(
             (p.shader_module_count, p.pipeline_count),
             (expected, expected)
         );
+        assert_eq!(p.compiled.len(), expected);
+        assert!(p.pipeline_work >= p.pipeline_wall);
+        assert!(p.pipeline_start.is_none());
+        if expected != 0 {
+            use fret_wgpu::{GpuStartupObserver, debug_labels};
+            let mut events = p.compiled.clone();
+            events.sort_by_key(|info| info.label());
+            let glyph = events[0];
+            let quad = events[1];
+            assert_eq!(glyph.label(), debug_labels::PIPELINE_SIMPLE_GLYPH);
+            assert_eq!(quad.label(), debug_labels::PIPELINE_SIMPLE_QUAD);
+            for info in events {
+                assert_eq!(info.vertex_entry(), "vs_main");
+                assert_eq!(info.fragment_entry(), "fs_simple");
+                assert_eq!(info.target().color_format(), composition);
+            }
+            drop(p);
+            // Force crossing intervals. A shared LIFO would finish the quad first.
+            let trace = crate::session::StartupTrace::enabled(true).unwrap();
+            trace.pipeline_started(glyph);
+            let barrier = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    trace.pipeline_started(quad);
+                    barrier.wait();
+                    barrier.wait();
+                    trace.prepare_finished();
+                });
+                barrier.wait();
+                trace.prepare_finished();
+                barrier.wait();
+            });
+            let p = trace.phases();
+            assert_eq!(p.compiled, [glyph, quad]);
+            assert!(p.prepare_stack.is_empty() && p.pipeline_start.is_none());
+            assert_eq!(p.pipeline_count, 2);
+            assert!(p.pipeline_work >= p.pipeline_wall);
+        }
         drop(token);
         ring.abort_frame();
     }

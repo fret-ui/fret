@@ -820,6 +820,13 @@ impl WgpuUiRenderer {
         let mut active_pipeline = None;
         let mut active_scissor = view.caller_scissor;
         let pipelines = self.pipelines.get(&target.key);
+        let used = if target.key == frame.signature.target {
+            frame.root_pipelines
+        } else if Some(target.key) == frame.signature.layer_target {
+            frame.layer_pipelines
+        } else {
+            frame.prefix_pipelines
+        };
         for (batch_index, batch, resources, scissor) in visible {
             let label = state
                 .geometry
@@ -909,7 +916,7 @@ impl WgpuUiRenderer {
                         };
                         match pipeline {
                             DrawPipeline::SimpleQuad => pass.set_pipeline(pipelines.simple_quad()),
-                            DrawPipeline::Quad => pass.set_pipeline(pipelines.quad()),
+                            DrawPipeline::Quad => pass.set_pipeline(pipelines.quad(used)),
                             DrawPipeline::GradientQuad => {
                                 indexed = Some(IndexedPaint::Gradient);
                                 pass.set_pipeline(pipelines.paint(IndexedPaint::Gradient));
@@ -971,7 +978,7 @@ impl WgpuUiRenderer {
                                 } else if *distance {
                                     pipelines.distance_glyph()
                                 } else {
-                                    pipelines.glyph()
+                                    pipelines.glyph(used)
                                 };
                                 pass.set_pipeline(pipeline);
                                 pass.set_texture(Cow::Borrowed(binding));
