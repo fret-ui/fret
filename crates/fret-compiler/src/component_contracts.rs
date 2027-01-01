@@ -22,6 +22,8 @@ pub struct ComponentContract {
 /// A slot's checked payload and call-site constraints.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SlotContract {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) wire: Option<String>,
     pub(crate) name: String,
     pub(crate) fields: Vec<SlotField>,
     pub(crate) required: bool,
@@ -35,6 +37,10 @@ pub struct SlotContract {
 }
 
 impl SlotContract {
+    /// Nominal controller role supplied by the slot on each active root.
+    pub fn wire(&self) -> Option<&str> {
+        self.wire.as_deref()
+    }
     /// Name targeted by a fill.
     pub fn name(&self) -> &str {
         &self.name

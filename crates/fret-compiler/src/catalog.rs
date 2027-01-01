@@ -11,7 +11,11 @@ use crate::{
 
 /// Compile-time contracts exported by a host's custom controls.
 #[derive(Clone, Debug, Default)]
-pub struct ControlCatalog(Arc<[Control]>, [u8; 32]);
+pub struct ControlCatalog(
+    Arc<[Control]>,
+    [u8; 32],
+    Vec<fret_loader::ControllerProtocol>,
+);
 
 /// A malformed or ambiguous compiler control catalog.
 #[derive(Debug)]
@@ -38,6 +42,26 @@ impl From<json::Error> for CatalogError {
 }
 
 impl ControlCatalog {
+    /// Registers a validated host wire protocol and invalidates dependent queries.
+    pub fn register_protocol(
+        &mut self,
+        protocol: fret_loader::ControllerProtocol,
+    ) -> Result<(), CatalogError> {
+        if !protocol.is_valid()
+            || self.2.iter().any(|p| {
+                p.namespace() == protocol.namespace() && p.controller() == protocol.controller()
+            })
+        {
+            return Err(CatalogError(
+                "invalid or duplicate controller protocol".into(),
+            ));
+        }
+        let mut bytes = self.1.to_vec();
+        bytes.extend(protocol.protocol_hash().to_le_bytes());
+        self.1 = crate::blake3_hash(&bytes);
+        self.2.push(protocol);
+        Ok(())
+    }
     pub(crate) fn digest(&self) -> [u8; 32] {
         self.1
     }
@@ -83,7 +107,7 @@ impl ControlCatalog {
             }
         }
         let digest = crate::blake3_hash(source.as_bytes());
-        Ok(Self(controls.into(), digest))
+        Ok(Self(controls.into(), digest, Vec::new()))
     }
 }
 
@@ -142,6 +166,14 @@ impl ControlCatalog {
 }
 
 impl PackageCatalogs {
+    pub(crate) fn protocol(&self, path: &str) -> Option<&fret_loader::ControllerProtocol> {
+        let (ns, name) = path.split_once("::")?;
+        self.catalogs
+            .get(self.root)?
+            .2
+            .iter()
+            .find(|p| p.namespace() == ns && p.controller() == name)
+    }
     pub(crate) fn compose(
         catalogs: Vec<ControlCatalog>,
         supplied: Option<&ControlCatalog>,

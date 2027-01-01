@@ -1216,7 +1216,7 @@ export component Main() {
             name,
         )
     };
-    for key in ["anchor", "handle", "part", "relay"] {
+    for key in ["anchor", "handle", "part", "wire"] {
         assert!(matches!(rename(key), Err(RenameError::InvalidName(_))));
     }
     let edits = rename("caption").unwrap();
@@ -1439,4 +1439,72 @@ export component Demo() {
             .any(|d| d.code() == SourceDiagnosticCode::UnknownOutput),
         "expected descriptor.unknown-output for &host.does_not_exist, got {invalid_diags:?}"
     );
+}
+
+#[test]
+fn slot_rename_cannot_start_on_reserved_wire_key() {
+    let source = "@fret(1)\ncomponent View() wraps headless::ScrollArea { col { slot viewport(wire: headless::ScrollArea::Viewport) { col } } }";
+    let index = DocumentIndex::new("main.fret", source);
+    assert!(index.parse().is_ok());
+    assert!(
+        plan_rename(
+            &[projection(&index)],
+            index.uri(),
+            index.revision(),
+            at(&index, "wire:"),
+            "caption"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn guarded_fill_resolves_outer_condition_and_inner_payload_independently() {
+    let source = r#"@fret(1)
+component Leaf() { slot item(value: true) }
+component Demo() {
+    state enabled: Bool = true
+    Leaf() { fill item(value: enabled) when enabled { text(f"{enabled}") } }
+}"#;
+    let index = DocumentIndex::new("slots.fret", source);
+    assert!(index.parse().is_ok());
+    for (usage, declaration, expected) in [
+        (
+            "enabled { text",
+            "enabled: Bool",
+            source
+                .replace("state enabled", "state renamed")
+                .replace("when enabled", "when renamed"),
+        ),
+        (
+            "enabled}",
+            "enabled) when",
+            source
+                .replace("value: enabled", "value: renamed")
+                .replace("{enabled}", "{renamed}"),
+        ),
+    ] {
+        let reference = index
+            .references()
+            .iter()
+            .find(|reference| reference.span.start == at(&index, usage))
+            .unwrap();
+        let (site, _) = index
+            .resolve_reference(reference, |_, _| None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(site.symbol().span().start, at(&index, declaration));
+        let plans = plan_rename(
+            &[projection(&index)],
+            index.uri(),
+            index.revision(),
+            at(&index, usage),
+            "renamed",
+        )
+        .unwrap();
+        let changed = Source::new(index.uri(), source)
+            .apply(index.revision(), plans[0].edits())
+            .unwrap();
+        assert_eq!(changed.text(), expected);
+    }
 }

@@ -860,14 +860,13 @@ component Viewport(show: Bool) {
 }
 component Relay(show: Bool) {
     Viewport(show: show) {
-        fill body(relay: true) { slot content }
-        fill footer(relay: true) { slot footer }
-    }
+        fill body => slot content
+        fill footer => slot footer }
 }
 component Transparent() { row(display: .contents) { slot } }
 component Wrap(...root: Props<Layout>) { col(...root) { slot } }
 component Forward(...root: Props<Layout>) {
-    Wrap(...root) { fill(relay: true) { slot } }
+    Wrap(...root) { fill => slot }
 }
 component LockDisplay(...root: Props<Layout>) {
     col(...root, display: .auto, h: .fit) { slot }
@@ -975,9 +974,8 @@ component Face(...root: Props<Paint>) {
 }
 component Delegate() wraps headless::Button {
     Face() @wire(headless::Button::Trigger) as part trigger = face {
-        fill inside(relay: true) { slot inside }
-        fill sibling(relay: true) { slot sibling }
-    }
+        fill inside => slot inside
+        fill sibling => slot sibling }
 }
 component DefaultAction() { row { slot { button } } }
 component ReplaceDefault() { DefaultAction() { text("Passive") } }
@@ -1027,9 +1025,8 @@ component Action() wraps headless::Button {
 }
 component Relay() {
     Action() {
-        fill action(relay: true) { slot action }
-        fill other(relay: true) { slot other }
-    }
+        fill action => slot action
+        fill other => slot other }
 }
 "#;
     for (content, count) in [

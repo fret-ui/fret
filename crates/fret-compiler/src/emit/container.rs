@@ -77,6 +77,7 @@ pub(crate) fn bundle(
     binding_hash: [u8; 16],
     mut sections: Vec<Section>,
     uses_hdr_color: bool,
+    slot_features: u64,
     host_semver: Option<[u16; 3]>,
     profile: &MountProfile,
 ) -> Result<(Vec<u8>, [u8; 16]), LoadError> {
@@ -104,20 +105,30 @@ pub(crate) fn bundle(
     let mut presentation = Blake3Hasher::new();
     presentation.update(DOMAIN_PRESENTATION);
     let version = EXPECTED_SECTION_VERSION.to_le_bytes();
-    let mut required_features = if uses_hdr_color {
-        fret_loader::ABI_FEAT_HDR_COLOR
-    } else {
-        0
-    };
+    let mut required_features = slot_features
+        | if uses_hdr_color {
+            fret_loader::ABI_FEAT_HDR_COLOR
+        } else {
+            0
+        };
     let mut typography = fret_loader::TypographyFeatures::default();
     for section in &sections {
         required_features |= typography.observe(section.kind, &section.bytes, role)?;
         required_features |= match section.kind {
-            SectionKind::TemplateRom => fret_loader::template_rom_features(
-                &section.bytes,
-                section.count,
-                &profile.admission_limits,
-            )?,
+            SectionKind::TemplateRom => {
+                let verified = fret_loader::template_rom_features(
+                    &section.bytes,
+                    section.count,
+                    &profile.admission_limits,
+                )?;
+                if verified
+                    & (fret_loader::ABI_FEAT_GUARDED_FILL | fret_loader::ABI_FEAT_WIRED_SLOT)
+                    != slot_features
+                {
+                    return Err(InvalidHeaderOrDigest);
+                }
+                verified
+            }
             SectionKind::FlatExprDag => fret_loader::flat_expr_dag_features(&section.bytes, role)?,
             SectionKind::ControllerWireTable => fret_loader::verify_controller_wire_table(
                 &section.bytes,
@@ -393,6 +404,7 @@ mod tests {
                     admission(&summary),
                 ],
                 false,
+                0,
                 None,
                 &profile,
             )
@@ -534,6 +546,7 @@ skin Flash { @animation(frames: fade, duration: 50ms, track: "skin") }
                     header.binding_hash,
                     sections,
                     false,
+                    0,
                     Some([1, 0, 0]),
                     profile
                 )
@@ -572,6 +585,7 @@ skin Flash { @animation(frames: fade, duration: 50ms, track: "skin") }
                 },
             ],
             false,
+            0,
             None,
             &profile,
         )?;

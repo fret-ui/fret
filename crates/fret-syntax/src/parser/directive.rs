@@ -188,6 +188,25 @@ impl BuiltinDirective {
 }
 
 impl Parser<'_> {
+    pub(super) fn check_wire_path(&mut self) {
+        let controller = self.peek(2);
+        let role = self.peek(4);
+        if self.kind() != K::Ident
+            || self.peek(1).kind != K::ColonColon
+            || controller.kind != K::Ident
+            || !type_name(self.text(controller))
+            || self.peek(3).kind != K::ColonColon
+            || role.kind != K::Ident
+            || !type_name(self.text(role))
+            || !matches!(self.peek(5).kind, K::Comma | K::RParen)
+        {
+            self.error(
+                D::InvalidDirectiveArguments,
+                "expected namespace::Controller::Role",
+            );
+        }
+    }
+
     pub(super) fn component_depth(&mut self) {
         self.node(K::MaxDepth, |p| {
             p.directive_name();
@@ -388,22 +407,7 @@ impl Parser<'_> {
                 Some(BuiltinDirective::Wire) => {
                     // Keep the normal Arg/NameExpr shape and consume malformed
                     // expressions as a unit instead of synthesizing each segment.
-                    let controller = p.peek(2);
-                    let role = p.peek(4);
-                    if !p.at("headless")
-                        || p.peek(1).kind != K::ColonColon
-                        || controller.kind != K::Ident
-                        || !type_name(p.text(controller))
-                        || p.peek(3).kind != K::ColonColon
-                        || role.kind != K::Ident
-                        || !type_name(p.text(role))
-                        || !matches!(p.peek(5).kind, K::Comma | K::RParen)
-                    {
-                        p.error(
-                            D::InvalidDirectiveArguments,
-                            "expected headless::Controller::Role",
-                        );
-                    }
+                    p.check_wire_path();
                     p.arg()
                 }
                 _ => p.arg(),

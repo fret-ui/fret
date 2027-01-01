@@ -246,7 +246,11 @@ impl Owner<'_, '_> {
         let multiple = if controller == TreeView {
             bool_mode("selection_mode", false)
         } else {
-            bool_mode("multiple", false)
+            bool_mode("multiple", false).or_else(|| {
+                (controller == ToggleGroup)
+                    .then(|| value_ty.map(|ty| self.image.types.list_elem(ty).is_some()))
+                    .flatten()
+            })
         };
         let integer = bool_mode("integer", false);
         let allow_empty = bool_mode("allow_empty", controller == ToggleGroup) != Some(false)
@@ -303,6 +307,7 @@ impl Owner<'_, '_> {
                         vec![("key", optional_key)]
                     }
                     Some(false) => vec![("key", selected_key)],
+                    None if controller == ToggleGroup => return Err(INVALID),
                     None => return Ok(None),
                 }
             }
@@ -432,7 +437,9 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
             })
             .collect();
 
-        let signature: Option<Payload> = if let Some(c) = callee {
+        let signature: Option<Payload> = if bind_fields.is_empty() {
+            None
+        } else if let Some(c) = callee {
             self.image
                 .call_event(c.owner, node.and_then(|n| n.3.callee_rank), event)
                 .cloned()

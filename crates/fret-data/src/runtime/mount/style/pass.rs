@@ -3080,7 +3080,7 @@ impl<'a> Projection<'a> {
         {
             return Ok(());
         }
-        let name = bundle.string(binding.name).ok_or(rom::INVALID)?;
+        let name = binding.property_name(bundle).ok_or(rom::INVALID)?;
         if node.secret
             && matches!(
                 binding.key,
@@ -3318,6 +3318,25 @@ impl<'a> Projection<'a> {
         value: vm::ValueRef<'_>,
         tree: &mut vm::Scratch<'_>,
     ) -> Result<(), BundleError> {
+        let value = if value.as_length().is_none()
+            && matches!(
+                bundle.string(binding.name),
+                Some("pad" | "padding" | "margin" | "inset")
+            )
+            && bundle.string(binding.name) != Some(name)
+        {
+            use fret_loader::schema::insets_record;
+            let slot = match name.rsplit('_').next() {
+                Some("start") => insets_record::START,
+                Some("end") => insets_record::END,
+                Some("top") => insets_record::TOP,
+                Some("bottom") => insets_record::BOTTOM,
+                _ => return Err(rom::INVALID.into()),
+            };
+            value.field(slot).unwrap_or(value)
+        } else {
+            value
+        };
         if linked.is_none()
             && let Some(prop) = binding.key.builtin()
         {

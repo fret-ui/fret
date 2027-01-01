@@ -1986,9 +1986,12 @@ impl Link<'_> {
                         let key = self.mount.value_slot(frame, source.opcode, source.a);
                         self.slot(key, target);
                         if let Some(owner) = key.0
-                            && self.mount.bundle.instances[owner].loop_inputs.is_some_and(
-                                |inputs| [inputs.item, inputs.index].contains(&Some(source.a)),
-                            )
+                            && self.mount.bundle.instances[owner]
+                                .loop_inputs
+                                .as_ref()
+                                .is_some_and(|inputs| {
+                                    [inputs.item, inputs.index].contains(&Some(source.a))
+                                })
                         {
                             let key = (owner, source.a);
                             push(self.readers.parameters.entry(key).or_default(), target);
@@ -4320,6 +4323,7 @@ impl Invalidation {
                 && step.target.0.is_some_and(|frame| {
                     mount.bundle.instances[frame]
                         .loop_inputs
+                        .as_ref()
                         .is_some_and(|inputs| inputs.source.is_none())
                 })
                 && let Some(readers) = self.readers.outputs.get(&target.index())

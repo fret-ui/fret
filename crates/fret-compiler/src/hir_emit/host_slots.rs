@@ -3,7 +3,15 @@ use super::*;
 use crate::HostSlotPresence;
 
 type Attachments = BTreeMap<String, HostSlotPresence>;
-type Fills = BTreeMap<String, Attachments>;
+// An entry with no attachments still suppresses the fallback. A conditional
+// supply also admits the fallback, so both arms participate in presence.
+type Fills = BTreeMap<String, (Attachments, bool)>;
+fn guarded(body: &BodyHir, block: Block) -> bool {
+    body.block(block)
+        .unwrap_or_default()
+        .iter()
+        .any(|s| matches!(s, HirStmt::Expr(_)))
+}
 
 pub(super) fn entry_host_slots(
     resolver: &mut HirResolver<'_>,
@@ -135,13 +143,17 @@ impl Collector<'_, '_> {
                     .and_then(|k| body.text(k))
                     .unwrap_or_default()
                     .to_owned();
-                if let Some(filled) = fills.get(&name) {
+                let active = fills.get(&name);
+                if let Some((filled, false)) = active {
                     return filled.clone();
                 }
-                if let Some(fallback) = first_scope(body, slot.contract) {
-                    self.visit_block(origin, body, rank, fallback, fills)
+                let fallback = first_scope(body, slot.contract)
+                    .map(|fb| self.visit_block(origin, body, rank, fb, fills))
+                    .unwrap_or_default();
+                if let Some((filled, true)) = active {
+                    merge_branches(vec![filled.clone(), fallback])
                 } else {
-                    Attachments::new()
+                    fallback
                 }
             }
             HirStmt::Forward(fwd_id) => {
@@ -156,7 +168,7 @@ impl Collector<'_, '_> {
                     .and_then(|k| body.text(k))
                     .unwrap_or_default()
                     .to_owned();
-                if let Some(filled) = fills.get(&outer) {
+                if let Some((filled, _)) = fills.get(&outer) {
                     return filled.clone();
                 }
                 if let Some(payload) = first_scope(body, fwd.payload)
@@ -246,7 +258,7 @@ impl Collector<'_, '_> {
         let mut default_stmts = Vec::new();
         for stmt in call_items(body, stmts) {
             match stmt {
-                HirStmt::Control(Control::Fill(relay), fill_block) => {
+                HirStmt::Control(Control::Fill(_), fill_block) => {
                     let Some(fill_stmts) = body.block(fill_block) else {
                         continue;
                     };
@@ -261,11 +273,8 @@ impl Collector<'_, '_> {
                     let Some(fill_body) = first_scope(body, fill_block) else {
                         continue;
                     };
-                    if relay && !relay_fill_supplied(body, fill_body, upstream) {
-                        continue;
-                    }
                     let attachments = self.visit_block(origin, body, rank, fill_body, upstream);
-                    supplied.insert(name, attachments);
+                    supplied.insert(name, (attachments, guarded(body, fill_block)));
                 }
                 HirStmt::Forward(fwd_id) => {
                     if let Some(fwd) = body.forwards().get(fwd_id)
@@ -284,14 +293,22 @@ impl Collector<'_, '_> {
                         let fallback = first_scope(body, fwd.payload)
                             .and_then(|payload| first_scope(body, payload));
                         if fallback.is_some() || upstream.contains_key(&outer) {
-                            let attachments = if let Some(filled) = upstream.get(&outer) {
-                                filled.clone()
-                            } else if let Some(fb) = fallback {
-                                self.visit_block(origin, body, rank, fb, upstream)
-                            } else {
-                                Attachments::new()
+                            let mut conditional = guarded(body, fwd.payload);
+                            let attachments = match (upstream.get(&outer), fallback) {
+                                (Some((active, true)), Some(fb)) => merge_branches(vec![
+                                    active.clone(),
+                                    self.visit_block(origin, body, rank, fb, upstream),
+                                ]),
+                                (Some((active, maybe)), _) => {
+                                    conditional |= *maybe;
+                                    active.clone()
+                                }
+                                (None, Some(fb)) => {
+                                    self.visit_block(origin, body, rank, fb, upstream)
+                                }
+                                (None, None) => continue,
                             };
-                            supplied.insert(inner, attachments);
+                            supplied.insert(inner, (attachments, conditional));
                         }
                     }
                 }
@@ -305,7 +322,7 @@ impl Collector<'_, '_> {
         }
         if !default_stmts.is_empty() {
             let attachments = self.visit_stmts(origin, body, rank, &default_stmts, upstream);
-            supplied.insert(String::new(), attachments);
+            supplied.insert(String::new(), (attachments, false));
         }
         supplied
     }
@@ -466,24 +483,6 @@ fn first_scope(body: &BodyHir, block: Block) -> Option<Block> {
         HirStmt::Control(Control::Scope, inner) => Some(inner),
         _ => None,
     })
-}
-
-fn relay_fill_supplied(body: &BodyHir, fill_body: Block, upstream: &Fills) -> bool {
-    let Some(stmts) = body.block(fill_body) else {
-        return true;
-    };
-    if let [HirStmt::Slot(slot_id)] = stmts
-        && let Some(slot) = body.slots().get(*slot_id)
-    {
-        let has_fallback = first_scope(body, slot.contract)
-            .and_then(|fb| body.block(fb))
-            .is_some_and(|items| !items.is_empty());
-        if !has_fallback {
-            let name = slot.name.and_then(|k| body.text(k)).unwrap_or_default();
-            return upstream.contains_key(name);
-        }
-    }
-    true
 }
 
 fn host_slot_key(

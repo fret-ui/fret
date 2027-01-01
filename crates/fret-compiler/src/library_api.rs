@@ -170,6 +170,9 @@ pub enum LibrarySymbol {
         parts: BTreeMap<String, u16>,
         /// Capability grant accepted through `...root`, if present.
         root_capability_mask: Option<u16>,
+        /// Atomic property exclusions scoped to the capabilities that grant them.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        root_exclusions: BTreeMap<String, u16>,
         /// Whether this component supplies exactly one flow root.
         single_flow_root: bool,
         /// Native node tag receiving forwarded root properties.
@@ -726,6 +729,7 @@ impl Diff<'_> {
                     slots,
                     parts,
                     root_capability_mask,
+                    root_exclusions,
                     single_flow_root,
                     forwarded_root_tag,
                 },
@@ -737,6 +741,7 @@ impl Diff<'_> {
                     slots: fills,
                     parts: overrides,
                     root_capability_mask: root_props,
+                    root_exclusions: exclusions,
                     single_flow_root: current_single_root,
                     forwarded_root_tag: current_root_tag,
                 },
@@ -785,6 +790,19 @@ impl Diff<'_> {
                         Some(_) => continue,
                     };
                     self.emit("library_breaking_part", message);
+                }
+                for (name, mask) in exclusions {
+                    let lost = fret_loader::schema::root_atoms(name).any(|atom| {
+                        mask & root_capability_mask.unwrap_or_default()
+                            & !root_exclusions.get(atom).copied().unwrap_or_default()
+                            != 0
+                    });
+                    if lost {
+                        self.emit(
+                            "library_breaking_part",
+                            format!("{subject} narrowed its root props grant for {name}"),
+                        );
+                    }
                 }
                 if let Some(old) = root_capability_mask
                     && root_props.is_none_or(|new| old & !new != 0)
@@ -1074,6 +1092,7 @@ impl Diff<'_> {
                         && current.cardinality == SlotCardinality::ExactOne,
                     "now requires exactly one fill root",
                 ),
+                (previous.wire != current.wire, "changed its controller role"),
                 (previous.anchored && !current.anchored, "lost its anchor"),
                 (
                     !previous.repeatable && current.repeatable,

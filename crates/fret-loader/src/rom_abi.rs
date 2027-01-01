@@ -1221,6 +1221,27 @@ fn verify_tree(
                     portal_depth = portal_depth.checked_add(1).ok_or(INVALID)?;
                 }
             }
+            RomRecordTag::FillSlot if !record.payload.is_empty() => {
+                if ctx != RomTreeContext::AppTemplate
+                    || record.refs.len() != 1
+                    || record.payload.len() != 1
+                {
+                    return Err(INVALID);
+                }
+                summary.features |= crate::ABI_FEAT_GUARDED_FILL;
+            }
+            RomRecordTag::SlotHeadArg if !record.payload.is_empty() => {
+                if ctx != RomTreeContext::AppTemplate || !record.refs.is_empty() {
+                    return Err(INVALID);
+                }
+                let word = u32::from_le_bytes(*record.payload.first().ok_or(INVALID)?);
+                let wire =
+                    WireAttachment::from_present_u16(u16::try_from(word).map_err(|_| INVALID)?)?;
+                if record.payload.len() != 1 + usize::from(wire.is_custom()) {
+                    return Err(INVALID);
+                }
+                summary.features |= crate::ABI_FEAT_WIRED_SLOT;
+            }
             RomRecordTag::RootSpread => {
                 if record.flags & !crate::CAP_CONTROL != 0 {
                     return Err(INVALID);
@@ -1240,7 +1261,7 @@ fn verify_tree(
                     if !matches!(ctx, RomTreeContext::AppTemplate) {
                         return Err(INVALID);
                     }
-                    // Sparse edges only encode built-in endpoint pairs.
+                    // Custom edges are indexed by their source node in the wire table.
                     let [word] = record.payload else {
                         return Err(INVALID);
                     };

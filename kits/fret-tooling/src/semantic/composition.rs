@@ -83,11 +83,8 @@ impl DocumentIndex {
         component: &SyntaxNode,
         name: Option<&str>,
         resolve: &dyn Fn(&DocumentIndex, &str) -> Option<&'a DocumentIndex>,
-    ) -> Vec<(&'a DocumentIndex, ast::Slot)> {
+    ) -> Vec<(&'a DocumentIndex, SyntaxNode)> {
         self.slot_outlets(component, name, resolve)
-            .into_iter()
-            .filter_map(|(index, node)| Some((index, ast::Slot::cast(node)?)))
-            .collect()
     }
 
     pub(super) fn slot_outlets<'a>(
@@ -138,7 +135,10 @@ impl DocumentIndex {
                     && matches_name(delegation.outer_name())
                 {
                     // An explicit target declares its own fields, even when names coincide.
-                    if delegation.arguments().is_some() {
+                    if delegation
+                        .arguments()
+                        .is_some_and(|args| args.arguments().any(|arg| arg.parameter().is_some()))
+                    {
                         sources.push((index, delegation.syntax().clone()));
                         continue;
                     }

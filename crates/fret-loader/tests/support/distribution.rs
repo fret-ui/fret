@@ -63,7 +63,9 @@ fn distribution_contract_and_directory_width() -> Result<(), LoadError> {
     );
     let mask: u64 = SectionKind::ThemePatchTable.bit();
     assert_eq!(mask, 1 << 17);
-    assert_eq!(SUPPORTED_ABI_FEATURES, 511);
+    assert_eq!(SUPPORTED_ABI_FEATURES, 2047);
+    assert_eq!(ABI_FEAT_GUARDED_FILL, 1 << 9);
+    assert_eq!(ABI_FEAT_WIRED_SLOT, 1 << 10);
     assert_eq!(fret_loader::ABI_FEAT_ABSOLUTE_LINE_HEIGHT, 1 << 8);
     let raw = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
     let decoded = AbiContract::from_le_bytes(raw);
@@ -421,6 +423,55 @@ fn nominal_wire_rows_obey_monotonic_budgets_and_role_policy() -> Result<(), Load
             MountProfile::default()
                 .with(|p| p.admission_limits = tight)
                 .compile_profile_digest()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn nominal_sparse_edges_share_the_builtin_stride_and_limits() -> Result<(), LoadError> {
+    for kind in [
+        WireEdgeKind::PairedRole,
+        WireEdgeKind::RouteForward,
+        WireEdgeKind::DelegatedTrigger,
+        WireEdgeKind::KitMultiRole,
+    ] {
+        let mut bytes = wire_table();
+        *bytes.get_mut(4).ok_or(INVALID)? = 1;
+        let mut edge = [0u8; WIRE_SPARSE_EDGE_LEN];
+        put(&mut edge, 2, &WireEndpoint::encode_custom(1)?.to_le_bytes());
+        put(&mut edge, 4, &WireEndpoint::encode_custom(0)?.to_le_bytes());
+        edge[6] = kind as u8;
+        bytes.splice(24..24, edge);
+        let limits = AdmissionLimits::default();
+        let view = verify_controller_wire_table(&bytes, 2, BundleRole::App, &limits)?;
+        assert_ne!(view.required_features() & ABI_FEAT_CUSTOM_WIRE_PROTOCOLS, 0);
+        let row = view.sparse_edge(0).ok_or(INVALID)?;
+        assert_eq!(
+            row.source_wire,
+            WireEndpoint::Custom {
+                protocol_idx: 0,
+                role_idx: 1
+            }
+        );
+        assert_eq!(
+            row.target_wire,
+            WireEndpoint::Custom {
+                protocol_idx: 0,
+                role_idx: 0
+            }
+        );
+        let tight = limits.with(|l| l.max_wire_sparse_edges = 0);
+        assert_eq!(limits.tighten(&tight), tight);
+        assert_eq!(tight.tighten(&limits), tight);
+        assert_eq!(
+            verify_controller_wire_table(&bytes, 2, BundleRole::App, &tight),
+            Err(LoadError::QuotaExceededFailClosed)
+        );
+        *bytes.get_mut(28).ok_or(INVALID)? = 3;
+        assert_eq!(
+            verify_controller_wire_table(&bytes, 2, BundleRole::App, &limits),
+            Err(INVALID)
         );
     }
     Ok(())

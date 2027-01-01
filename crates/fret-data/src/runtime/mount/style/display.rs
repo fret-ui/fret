@@ -506,7 +506,7 @@ impl InitialPlan {
         let mut declarations = Vec::with_capacity(props.len());
         let mut skin = None;
         let link = |binding: Binding, capture| {
-            let name = bundle.string(binding.name)?;
+            let name = binding.property_name(bundle)?;
             let dag = bundle.dag(binding.dag)?;
             let key = binding.key.builtin()?;
             if !key.accepts_binding(tag, None, dag.result_ty, dag.ops) {

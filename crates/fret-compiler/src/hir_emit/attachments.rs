@@ -5,6 +5,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Tables {
     patches: BTreeMap<u64, Patch>,
+    protocols: BTreeMap<String, std::sync::Arc<ControllerProtocol>>,
     reads: BTreeMap<(OwnerId, ExprId), (String, u32)>,
     anchors: BTreeSet<(OwnerId, String)>,
 }
@@ -24,6 +25,7 @@ impl Patch {
 }
 pub(super) enum Leaf {
     Wire(Option<(WireEdgeKind, u16)>),
+    Custom(std::sync::Arc<ControllerProtocol>, u16),
     Provider(String),
     Consumer(String, u32, bool),
     Patch(u64),
@@ -56,6 +58,18 @@ pub(super) fn read(b: &BodyHir, id: ExprId) -> Option<(String, u32)> {
     };
     Some((name, mask))
 }
+impl Tables {
+    pub(super) fn register(
+        &mut self,
+        path: &str,
+        p: &ControllerProtocol,
+    ) -> std::sync::Arc<ControllerProtocol> {
+        self.protocols
+            .entry(path.into())
+            .or_insert_with(|| std::sync::Arc::new(p.clone()))
+            .clone()
+    }
+}
 impl Owner<'_, '_> {
     pub(super) fn leaf(&mut self, tag: Tag, flags: u16, leaf: Leaf) -> Result<()> {
         let idx = self.start(tag, None);
@@ -63,6 +77,23 @@ impl Owner<'_, '_> {
         r.attachment = Some(leaf);
         r.flags = flags;
         Ok(())
+    }
+    pub(super) fn nominal_wire(&mut self, path: &str) -> Result<()> {
+        if let Some(w) = sema::component::builtin_wire(path) {
+            return self.wire(w);
+        }
+        let (protocol, role) = self
+            .resolver
+            .universe
+            .protocol_role(self.origin.file, path)
+            .ok_or(INVALID)?;
+        let key = path.rsplit_once("::").ok_or(INVALID)?.0;
+        let p = self.image.attachments.register(key, protocol);
+        self.leaf(
+            Tag::WireAttach,
+            WireAttachment::CUSTOM.to_u16(),
+            Leaf::Custom(p, short(role)?),
+        )
     }
     pub(super) fn wire(&mut self, w: WireRole) -> Result<()> {
         let wire = WireAttachment::from_builtin_present(w.controller.0, w.role.0)?;
@@ -402,6 +433,18 @@ impl Tables {
     ) -> Result<()> {
         let ids = self.contexts(sections)?;
         let mut wires = BTreeMap::new();
+        let mut custom = BTreeMap::new();
+        let mut protocols = BTreeMap::new();
+        for p in self.protocols.values() {
+            protocols.insert(
+                (
+                    strings.id(p.namespace())?,
+                    strings.id(p.controller())?,
+                    p.protocol_hash(),
+                ),
+                p.clone(),
+            );
+        }
         let mut scopes = Vec::new();
         let mut uses = Vec::new();
         for (ordinal, o) in owners.iter_mut().enumerate() {
@@ -425,6 +468,21 @@ impl Tables {
                 };
                 let &(node, end) = nodes.last().ok_or(INVALID)?;
                 r.attachment = Some(match leaf {
+                    Leaf::Custom(p, role) => {
+                        let key = (
+                            strings.id(p.namespace())?,
+                            strings.id(p.controller())?,
+                            p.protocol_hash(),
+                        );
+                        protocols.insert(key, p);
+                        if custom
+                            .insert((o.id, node), (ordinal, i, key, role))
+                            .is_some()
+                        {
+                            return Err(INVALID);
+                        }
+                        Leaf::Wire(None)
+                    }
                     Leaf::Wire(edge) => {
                         if wires
                             .insert((o.id, node), (ordinal, i, r.flags, edge))
@@ -448,38 +506,79 @@ impl Tables {
                 });
             }
         }
-        if !wires.is_empty() {
-            let n = count(wires.len())?;
+        if !wires.is_empty() || !protocols.is_empty() {
+            let n = count(wires.len() + custom.len())?;
+            let mut rows = Vec::new();
+            let mut role_rows = Vec::new();
+            let mut custom_rows = Vec::new();
+            let mut offsets = BTreeMap::new();
+            for (idx, (&key, p)) in protocols.iter().enumerate() {
+                let start = count(role_rows.len() / CONTROLLER_PROTOCOL_ROLE_ROW_LEN)?;
+                offsets.insert(key, (short(idx)?, start));
+                words(&mut rows, [key.0, key.1]);
+                rows.extend(key.2.to_le_bytes());
+                words(&mut rows, [start, count(p.roles().len())?]);
+                for role in p.roles() {
+                    words(&mut role_rows, [strings.id(role.name())?, 0]);
+                }
+            }
+            let mut edges = BTreeMap::new();
+            for (&(owner, node), &(ordinal, index, source, edge)) in &wires {
+                if let Some((kind, target)) = edge {
+                    edges.insert((owner, node, source, target, kind), Some((ordinal, index)));
+                }
+            }
+            for (i, (&(owner, node), &(ordinal, index, key, role))) in custom.iter().enumerate() {
+                let &(protocol, start) = offsets.get(&key).ok_or(INVALID)?;
+                halves(&mut custom_rows, [owner, protocol, role, 0]);
+                words(&mut custom_rows, [count(index)?]);
+                owners
+                    .get_mut(ordinal)
+                    .and_then(|o| o.records.get_mut(index))
+                    .ok_or(INVALID)?
+                    .payload
+                    .push(count(i)?);
+                let p = protocols.get(&key).ok_or(INVALID)?;
+                for (kind, name) in p.roles().get(usize::from(role)).ok_or(INVALID)?.edges() {
+                    let source = WireEndpoint::encode_custom(start + u32::from(role))?;
+                    let target = WireEndpoint::encode_custom(
+                        start + count(p.role_index(name).ok_or(INVALID)?)?,
+                    )?;
+                    edges.insert((owner, node, source, target, kind), None);
+                }
+            }
             let mut bytes = Vec::new();
-            let mut edges = Vec::new();
             words(
                 &mut bytes,
                 [
-                    n,
-                    count(wires.values().filter(|row| row.3.is_some()).count())?,
-                    0,
-                    0,
-                    0,
+                    count(wires.len())?,
+                    count(edges.len())?,
+                    count(protocols.len())?,
+                    count(role_rows.len() / CONTROLLER_PROTOCOL_ROLE_ROW_LEN)?,
+                    count(custom.len())?,
                     0,
                 ],
             );
-            for ((owner, node), (ordinal, index, wire, edge)) in wires {
+            for ((owner, node), (_, _, wire, _)) in wires {
                 halves(&mut bytes, [owner, wire]);
                 words(&mut bytes, [node]);
-                if let Some((kind, target)) = edge {
-                    let row = count(edges.len() / WIRE_SPARSE_EDGE_LEN)?;
+            }
+            for (i, ((owner, node, source, target, kind), site)) in edges.into_iter().enumerate() {
+                if let Some((ordinal, index)) = site {
                     owners
                         .get_mut(ordinal)
                         .and_then(|o| o.records.get_mut(index))
                         .ok_or(INVALID)?
                         .payload
-                        .push(row);
-                    halves(&mut edges, [owner, wire, target]);
-                    edges.extend([kind as u8, 0]);
-                    words(&mut edges, [node]);
+                        .push(count(i)?);
                 }
+                halves(&mut bytes, [owner, source, target]);
+                bytes.extend([kind as u8, 0]);
+                words(&mut bytes, [node]);
             }
-            bytes.extend(edges);
+            bytes.extend(rows);
+            bytes.extend(role_rows);
+            bytes.extend(custom_rows);
             sections.push(section(SectionKind::ControllerWireTable, n, bytes));
         }
         if scopes.is_empty() && uses.is_empty() {

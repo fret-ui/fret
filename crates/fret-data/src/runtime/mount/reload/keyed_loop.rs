@@ -211,7 +211,7 @@ pub(in crate::runtime::mount) struct KeyedLoopScratch {
     recycled: Vec<RowReuse>,
     identities: Vec<(usize, SiteIdentity)>,
     frame_identities: Vec<SiteIdentity>,
-    row_keys: Vec<Option<u64>>,
+    row_keys: Vec<Option<crate::ValueKey>>,
     counts: FxHashMap<u64, u32>,
     lookup: FxHashMap<Key, usize>,
     keys: Vec<Key>,
@@ -421,11 +421,9 @@ impl MountedBundle {
                 .any(|s| s.opcode == OP_LOAD_PARAM && Some(s.a) == item_slot);
         let mut proven_keys = true;
         for (i, item) in items.iter().enumerate() {
-            let mut row_key = None;
+            let row_key;
             let hash = if direct {
-                if let UiValue::U64(value) = item {
-                    row_key = Some(*value);
-                }
+                row_key = crate::ValueKey::try_from(item).ok();
                 proven_keys &= matches!(item, UiValue::Str(_) | UiValue::I64(_) | UiValue::U64(_));
                 key_hash(item, i)
             } else {
@@ -441,9 +439,7 @@ impl MountedBundle {
                         .with_loop_params(&params);
                 let value =
                     style::owned_dag(&self.bundle.program, key, &input, tree).unwrap_or_default();
-                if let UiValue::U64(value) = value {
-                    row_key = Some(value);
-                }
+                row_key = crate::ValueKey::try_from(&value).ok();
                 proven_keys &= matches!(value, UiValue::Str(_) | UiValue::I64(_) | UiValue::U64(_));
                 key_hash(&value, i)
             };
@@ -672,7 +668,7 @@ impl MountedBundle {
     fn keyed_template(&self, live: &RetainedKeyedLoop) -> Option<SiteIdentity> {
         let row = live.rows.first()?;
         let instance = &self.bundle.instances[*row.frames.first()?];
-        (!instance.loop_inputs?.duplicate_group
+        (!instance.loop_inputs.as_ref()?.duplicate_group
             && row_identity(live.identity, row.key) == instance.identity)
             .then_some(live.identity)
     }
@@ -1171,8 +1167,9 @@ impl MountedBundle {
                     row.key = scratch.keys[pair.ordinal];
                     let instance = &mut self.bundle.instances[row.frames[0]];
                     if let Some(inputs) = &mut instance.loop_inputs {
-                        inputs.row_key =
-                            scratch.row_keys[pair.ordinal].map(|key| (live.dags[1], key));
+                        inputs.row_key = scratch.row_keys[pair.ordinal]
+                            .clone()
+                            .map(|key| (live.dags[1], key));
                     }
                     for &(index, identity) in &scratch.identities[pair.nodes.clone()] {
                         self.bundle.nodes[index].identity = identity;

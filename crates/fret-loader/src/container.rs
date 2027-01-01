@@ -37,6 +37,10 @@ pub const ABI_FEAT_BOUNDED_LOOKUP_OP: u64 = 1 << 6;
 pub const ABI_FEAT_HAS_SLOT_OP: u64 = 1 << 7;
 /// Absolute line boxes in text styles, metric columns or dynamic bindings.
 pub const ABI_FEAT_ABSOLUTE_LINE_HEIGHT: u64 = 1 << 8;
+/// Fill records may carry a reactive presence guard.
+pub const ABI_FEAT_GUARDED_FILL: u64 = 1 << 9;
+/// Slot argument records may require a nominal controller role.
+pub const ABI_FEAT_WIRED_SLOT: u64 = 1 << 10;
 /// Union of all distribution features understood by this reader.
 pub const SUPPORTED_ABI_FEATURES: u64 = ABI_FEAT_HDR_COLOR
     | ABI_FEAT_CONTROLLER_WIRE_TABLE
@@ -46,7 +50,9 @@ pub const SUPPORTED_ABI_FEATURES: u64 = ABI_FEAT_HDR_COLOR
     | ABI_FEAT_SPLIT_LAYOUT_CAPS
     | ABI_FEAT_BOUNDED_LOOKUP_OP
     | ABI_FEAT_HAS_SLOT_OP
-    | ABI_FEAT_ABSOLUTE_LINE_HEIGHT;
+    | ABI_FEAT_ABSOLUTE_LINE_HEIGHT
+    | ABI_FEAT_GUARDED_FILL
+    | ABI_FEAT_WIRED_SLOT;
 
 /// Portable reader requirements encoded in bytes 48 through 63 of the header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

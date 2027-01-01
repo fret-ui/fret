@@ -235,6 +235,8 @@ export(package) component StudioCommandResults(
     palette_label: String,
     virtualized: Bool,
     adapter: VirtualAdapter<CommandItem>?,
+    groups: List<CommandGroupSection>?,
+    commands: List<CommandItem>?,
 ) wraps headless::CommandPalette::Results {
     let active_adapters: List<VirtualAdapter<CommandItem>?> = virtualized && adapter != null ? [
         adapter,
@@ -272,7 +274,26 @@ export(package) component StudioCommandResults(
             }
         }
         if !virtualized {
-            slot results
+            if let sections = groups {
+                for section in sections key section.id {
+                    CommandGroup(heading: section.heading) {
+                        export part { group, group_label }
+                        for command in section.items key command.id @bounded(max: 256) {
+                            CommandOption(item_key: command.id, command: command) {
+                                export part { option_label, shortcut }
+                            }
+                        }
+                    }
+                }
+            } else if let items = commands {
+                for command, index in items key command.id {
+                    CommandOption(item_key: command.id, command: command, key: f"command-{index}") {
+                        export part { option_label, shortcut }
+                    }
+                }
+            } else {
+                slot results
+            }
         }
         stack(size: 100%, hit: .passthrough) @portal(to: &results) {
             StudioCollectionScrollBar(label: palette_label)
@@ -436,37 +457,14 @@ export component CommandPalette(
                 palette_label: palette_label,
                 virtualized: virtualized,
                 adapter: adapter,
+                groups: groups,
+                commands: commands,
             ) {
-                export part { results, option, option_label, shortcut }
-                fill results(relay: true) {
-                    if let sections = groups {
-                        for section in sections key section.id {
-                            CommandGroup(heading: section.heading) {
-                                export part { group, group_label }
-                                for command in section.items key command.id @bounded(max: 256) {
-                                    CommandOption(item_key: command.id, command: command) {
-                                        export part { option_label, shortcut }
-                                    }
-                                }
-                            }
-                        }
-                    } else if let items = commands {
-                        for command, index in items key command.id {
-                            CommandOption(
-                                item_key: command.id,
-                                command: command,
-                                key: f"command-{index}",
-                            ) {
-                                export part { option_label, shortcut }
-                            }
-                        }
-                    } else {
-                        slot results {
-                            for result_slot in [1u64, 2u64, 3u64, 4u64, 5u64] key result_slot {
-                                CommandOption() {
-                                    export part { option_label, shortcut }
-                                }
-                            }
+                export part { results, option, option_label, shortcut, group, group_label }
+                fill results => slot results {
+                    for result_slot in [1u64, 2u64, 3u64, 4u64, 5u64] key result_slot {
+                        CommandOption() {
+                            export part { option_label, shortcut }
                         }
                     }
                 }

@@ -109,6 +109,18 @@ pub(super) struct Binding {
     pub(super) handle: u32,
 }
 
+impl Binding {
+    pub(super) fn property_name(self, bundle: &super::FretBundle) -> Option<&str> {
+        let name = bundle.string(self.name)?;
+        if let Some(key) = self.key.builtin()
+            && self.key != super::style::PropKey::read(name)
+        {
+            return Some(key.as_str());
+        }
+        Some(name)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Record {
     pub(super) tag: RomRecordTag,

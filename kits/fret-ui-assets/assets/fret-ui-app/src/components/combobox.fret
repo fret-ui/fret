@@ -784,39 +784,31 @@ export component TagInput(
                 option = option,
                 option_label = option_label,
             }
-            fill loading(relay: true) {
-                slot loading {
-                    text(loading_label) as export part loading: Skin<Paint, Typography>
+            fill loading => slot loading {
+                text(loading_label) as export part loading: Skin<Paint, Typography>
+            }
+            fill load_error => slot load_error {
+                text(
+                    load_error,
+                    role: .alert,
+                    color: $AppTokens.status.danger_ink,
+                    overflow_wrap: .anywhere,
+                    selectable: true,
+                ) as export part load_error: Skin<Paint, Typography>
+            }
+            fill retry => slot retry {
+                button(
+                    a11y_label: retry_label,
+                    skin: AppControl,
+                    h: clamp(32dp, .fit, .unbounded),
+                    disabled: disabled,
+                ) as export part retry: Skin<Paint> {
+                    on click => emit self::retry()
+                    text(retry_label)
                 }
             }
-            fill load_error(relay: true) {
-                slot load_error {
-                    text(
-                        load_error,
-                        role: .alert,
-                        color: $AppTokens.status.danger_ink,
-                        overflow_wrap: .anywhere,
-                        selectable: true,
-                    ) as export part load_error: Skin<Paint, Typography>
-                }
-            }
-            fill retry(relay: true) {
-                slot retry {
-                    button(
-                        a11y_label: retry_label,
-                        skin: AppControl,
-                        h: clamp(32dp, .fit, .unbounded),
-                        disabled: disabled,
-                    ) as export part retry: Skin<Paint> {
-                        on click => emit self::retry()
-                        text(retry_label)
-                    }
-                }
-            }
-            fill empty(relay: true) {
-                slot empty {
-                    ChoiceEmpty(label: empty_label) as export part empty = empty
-                }
+            fill empty => slot empty {
+                ChoiceEmpty(label: empty_label) as export part empty = empty
             }
         }
         if required && error == "" {

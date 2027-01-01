@@ -7,6 +7,15 @@ use fret_core::NodeStyle;
 /// `stage` runs against journaled values. `commit` installs controller state after admission.
 #[doc(hidden)]
 pub trait MountPublication {
+    /// Checks the settled replacement before any retained nodes are published.
+    fn validate_candidate(
+        &mut self,
+        _current: &MountedBundle,
+        _candidate: &MountedBundle,
+    ) -> std::result::Result<(), crate::runtime::BundleError> {
+        Ok(())
+    }
+
     /// Stage this wired part before expanding its children on replacement or first appearance.
     /// `prepare` can then suspend the body before it consumes the mount budget.
     fn defer_reload_children(&self, _controller: u8, _role: &str) -> bool {

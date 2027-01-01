@@ -483,6 +483,12 @@ impl LintRuleSpec {
                 good: "@fret(1)\nskin Ring { border: { width: 1dp, color: #0000 }; when .hover { border_color: #fff } }",
                 fix: "Reserve a resting border width.",
             },
+            "W_READONLY_INOUT_BINDING" => LintExplanation {
+                rationale: "A one-way argument disables writeback, including the local state default.",
+                bad: "@fret(1)\ncomponent Panel(inout open: Bool = state(false)) { row }\nexport component Demo() { Panel(open: true) }",
+                good: "@fret(1)\ncomponent Panel(inout open: Bool = state(false)) { row }\nexport component Demo() { Panel() }",
+                fix: "Use <=> with writable state or omit the argument to keep local state.",
+            },
             "dead_press_on_primitive" => LintExplanation {
                 rationale: "A passive primitive cannot project the button's press state.",
                 bad: "@fret(1)\nexport component Demo() {\n    frame { when .pressed { bg: #fff } }\n}",

@@ -275,6 +275,7 @@ pub(crate) fn cap_bit(name: &str) -> Option<u16> {
         "Layout" => CAP_LAYOUT,
         "Placement" => CAP_PLACEMENT,
         "BoxLayout" => CAP_BOX_LAYOUT,
+        "LayoutShared" => fret_loader::schema::CAP_LAYOUT_SHARED,
         "Paint" => CAP_PAINT,
         "Composite" => CAP_COMPOSITE,
         "Typography" => CAP_TYPOGRAPHY,
@@ -317,56 +318,41 @@ pub(crate) fn root_caps(key: &str) -> u16 {
         BuiltinProp::from_name(key).map_or(0, BuiltinProp::root_caps)
     }
 }
-/// Authored border fields and the atomic root properties they write.
-pub(crate) fn border_fields(key: &str) -> Option<[(&'static str, &'static str); 3]> {
-    let (width, color) = match key {
-        "border" => ("border_width", "border_color"),
-        "border_start" => ("border_start_width", "border_start_color"),
-        "border_end" => ("border_end_width", "border_end_color"),
-        "border_top" => ("border_top_width", "border_top_color"),
-        "border_bottom" => ("border_bottom_width", "border_bottom_color"),
-        _ => return None,
-    };
-    Some([
-        ("color", color),
-        ("style", "border_style"),
-        ("width", width),
-    ])
+pub(crate) use fret_loader::schema::{border_fields, root_keys};
+pub(crate) fn root_exclusion_keys<'a>(
+    body: &BodyHir,
+    name: &'a str,
+    mask: u16,
+    spread: bool,
+) -> impl Iterator<Item = &'a str> {
+    // A same-named input has already consumed this argument. Its siblings
+    // still travel through the spread unless the signature excludes them.
+    let input_only = spread
+        && body
+            .params()
+            .values()
+            .iter()
+            .any(|p| body.text(p.name) == Some(name))
+        && !body
+            .params()
+            .values()
+            .iter()
+            .filter_map(|p| p.caps)
+            .flat_map(|s| s.get(body.caps().values()).unwrap_or_default())
+            .any(|cap| {
+                body.text(cap.name)
+                    .and_then(cap_bit)
+                    .is_some_and(|bits| bits & mask != 0)
+                    && cap
+                        .exclusions
+                        .get(body.names())
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|&s| body.text(s) == Some(name))
+            });
+    root_keys(name).filter(move |key| (!input_only || *key == name) && root_caps(key) & mask != 0)
 }
 
-pub(crate) fn root_exclusion_keys(name: &str, mask: u16) -> impl Iterator<Item = &str> {
-    root_keys(name).filter(move |key| root_caps(key) & mask != 0)
-}
-
-pub(crate) fn root_keys(key: &str) -> impl Iterator<Item = &str> {
-    let aliases: &[&str] = match key {
-        "radius_start" => &["radius_top_start", "radius_bottom_start"],
-        "radius_end" => &["radius_top_end", "radius_bottom_end"],
-        "radius_top" => &["radius_top_start", "radius_top_end"],
-        "radius_bottom" => &["radius_bottom_start", "radius_bottom_end"],
-        "pad" | "padding" => &[
-            "pad",
-            "padding",
-            "pad_x",
-            "pad_y",
-            "pad_top",
-            "pad_bottom",
-            "pad_start",
-            "pad_end",
-        ],
-        _ => &[],
-    };
-    aliases
-        .iter()
-        .copied()
-        .chain(aliases.is_empty().then_some(key))
-        .chain(
-            border_fields(key)
-                .into_iter()
-                .flatten()
-                .map(|(_, atom)| atom),
-        )
-}
 /// Computes the capability mask required by a property assignment over HIR.
 pub(crate) fn property_caps_hir(body: &BodyHir, prop_name: &str, expr: Option<ExprId>) -> u16 {
     if crate::model::nodes::radius(prop_name) {
@@ -503,4 +489,18 @@ pub(crate) fn size_clamp(
         ("at_most", [Value(b), Value(c)]) => [None, Some(*b), Some(*c)],
         _ => return None,
     })
+}
+
+/// Selects the native field and preserves the specialized selection type.
+pub(crate) fn toggle_payload<T: Copy>(
+    value: Option<T>,
+    mode: Option<bool>,
+    is_list: impl FnOnce(T) -> bool,
+) -> Option<(&'static str, T)> {
+    let ty = value?;
+    let many = is_list(ty);
+    if mode.is_some_and(|m| m != many) {
+        return None;
+    }
+    Some((if many { "keys" } else { "key" }, ty))
 }

@@ -35,7 +35,7 @@ use super::{
     vm,
 };
 
-const MAX_SLOT_RELAY_DEPTH: usize = 64;
+pub(super) const MAX_SLOT_RELAY_DEPTH: usize = 64;
 const MAX_SETTLE_PASSES: usize = 96;
 const MAX_EXPANSION_DEPTH: usize = 256;
 
@@ -507,6 +507,16 @@ impl Branch {
         mut evaluate: impl FnMut(u32) -> Result<Option<bool>, BundleError>,
     ) -> Result<u32, BundleError> {
         let record = owner.records.get(self.record).ok_or(rom::INVALID)?;
+        if record.tag == rom::FILL {
+            let &[dag] = owner.payload(record) else {
+                return Err(rom::INVALID.into());
+            };
+            return Ok(if evaluate(dag)? == Some(true) {
+                self.record as u32
+            } else {
+                NO_REF
+            });
+        }
         let &[dag, yes, no] = owner.payload(record) else {
             return Err(rom::INVALID.into());
         };
@@ -566,12 +576,12 @@ impl Branch {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct LoopInputs {
     pub(super) frame: usize,
     pub(super) group: u64,
     pub(super) duplicate_group: bool,
-    pub(super) row_key: Option<(u32, u64)>,
+    pub(super) row_key: Option<(u32, crate::ValueKey)>,
     pub(super) parent: usize,
     pub(super) source: Option<u32>,
     pub(super) item: Option<u16>,
@@ -706,7 +716,7 @@ struct LoopFrame {
     active_row: Option<(usize, usize, usize)>,
 }
 
-fn has_default_fill(owner: &Owner, body: usize) -> bool {
+pub(super) fn has_default_fill(owner: &Owner, body: usize) -> bool {
     let mut children = owner.children(body).peekable();
     children.peek().is_none()
         || children.any(|(_, record)| {
@@ -865,7 +875,8 @@ impl MountedBundle {
                 channels: frame.channels.clone(),
                 live_bindings: frame.live_bindings.clone(),
                 actuals: frame.actuals.clone(),
-                loop_inputs: frame.loop_inputs,
+                inactive_fills: frame.inactive_fills.clone(),
+                loop_inputs: frame.loop_inputs.clone(),
                 ..Instance::default()
             };
             for (&slot, value) in &mut entry.values {
@@ -978,7 +989,7 @@ impl MountedBundle {
             pending.extend(frame.lexical_parent);
             pending.extend(frame.caller.map(|(frame, _)| frame));
             pending.extend(frame.actuals.iter().map(|actual| actual.source));
-            if let Some(inputs) = frame.loop_inputs {
+            if let Some(inputs) = &frame.loop_inputs {
                 pending.extend([inputs.frame, inputs.parent]);
             }
             pending.extend(
@@ -1101,8 +1112,9 @@ impl<'a> Build<'a> {
         ok
     }
 
-    fn finish(self) -> Result<(), BundleError> {
+    fn finish(mut self) -> Result<(), BundleError> {
         let mount = self.mount;
+        mount.link_pairing_inputs(&mut self.loop_dags);
         // Dense ranges exist only during the ROM walk. Subtract direct child
         // intervals once so even deeply nested expansions have linear storage.
         for (mut scope, range) in self.scopes.into_iter().zip(&self.expansions) {
@@ -1900,13 +1912,26 @@ impl<'a> Build<'a> {
         let owner = self.owner(site)?;
         let mut part = None;
         let mut handle = None;
+        let mut required_wire = None;
         for (_, arg) in owner
             .children(index)
             .filter(|(_, args)| args.tag == rom::SLOT_ARGS)
             .flat_map(|(args, _)| owner.children(args))
             .filter(|(_, arg)| arg.tag == rom::SLOT_HEAD_ARG)
         {
-            if let Some(name) = self.mount.bundle.program.string(arg.handle) {
+            let words = owner.payload(arg);
+            if !words.is_empty() && owner.refs(arg).next().is_none() {
+                let word =
+                    u16::try_from(*words.first().ok_or(rom::INVALID)?).map_err(|_| rom::INVALID)?;
+                let wire = fret_loader::WireAttachment::from_present_u16(word)?;
+                if words.len() != 1 + usize::from(wire.is_custom())
+                    || required_wire
+                        .replace((wire, words.get(1).copied()))
+                        .is_some()
+                {
+                    return Err(rom::INVALID.into());
+                }
+            } else if let Some(name) = self.mount.bundle.program.string(arg.handle) {
                 handle = Some(SmolStr::new(name));
             } else if owner.refs(arg).next().is_none() {
                 part = self
@@ -1919,7 +1944,44 @@ impl<'a> Build<'a> {
                     .or(part);
             }
         }
+        if let Some((wire, path)) = required_wire {
+            let mut active = 0;
+            for (i, node) in self.mount.bundle.nodes.iter().enumerate().skip(first) {
+                if node.parent != site.parent {
+                    continue;
+                }
+                if node.wire != wire {
+                    return Err(rom::INVALID.into());
+                }
+                if let Some(symbol) = path {
+                    let program = &self.mount.bundle.program;
+                    let endpoint = self
+                        .mount
+                        .bundle
+                        .lifecycle
+                        .attachments
+                        .sites
+                        .get(&i)
+                        .and_then(|s| program.custom_endpoint(s.custom?))
+                        .ok_or(rom::INVALID)?;
+                    let names = program.string(symbol).ok_or(rom::INVALID)?.split("::");
+                    if !names.eq([endpoint.namespace(), endpoint.controller(), endpoint.role()]) {
+                        return Err(rom::INVALID.into());
+                    }
+                }
+                if style::gates_pass(self.mount, &node.gates, self.store, self.tree, i) {
+                    active += 1;
+                }
+            }
+            if active != 1 {
+                return Err(BundleError::Mount {
+                    code: "E410",
+                    message: "a wired slot must resolve to exactly one active root",
+                });
+            }
+        }
         if part.is_some() || handle.is_some() {
+            let owner = self.owner(site)?;
             // A single native fallback exporting the slot's visual part supplies
             // its base skin to a replacement of the same primitive. Keep the
             // skin's lexical bindings but evaluate pseudo states on the fill.
@@ -1993,6 +2055,7 @@ impl<'a> Build<'a> {
             let callee = &self.mount.bundle.instances[site.instance];
             let repeated = callee
                 .loop_inputs
+                .as_ref()
                 .is_some_and(|inputs| inputs.frame == site.instance)
                 || site
                     .projection
@@ -2017,7 +2080,10 @@ impl<'a> Build<'a> {
                         .then_some(index)
                 });
                 if let Some(fill) = fill
-                    && self.fill_is_supplied(caller_site.clone(), fill)?
+                    && self
+                        .mount
+                        .resolve_slot(site.instance, record.symbol)?
+                        .supplied()
                 {
                     let bindings = caller_owner
                         .children(fill)
@@ -2155,73 +2221,6 @@ impl<'a> Build<'a> {
         Ok(id)
     }
 
-    fn fill_is_supplied(&self, mut site: Site, mut fill: usize) -> Result<bool, BundleError> {
-        let mut depth = 0usize;
-        loop {
-            let owner = self.owner(&site)?;
-            let record = owner.records.get(fill).ok_or(rom::INVALID)?;
-            if record.flags & rom::FILL_RELAY == 0 {
-                return Ok(true);
-            }
-            let mut children = owner.children(fill).filter(|(_, r)| r.tag != rom::FILL_ARG);
-            let Some((first_index, first_record)) = children.next() else {
-                return Ok(true);
-            };
-            if children.next().is_some() {
-                return Ok(true);
-            }
-            let slot_index = if first_record.tag == rom::BODY {
-                let mut body_children = owner.children(first_index);
-                let Some((slot_index, slot_record)) = body_children.next() else {
-                    return Ok(true);
-                };
-                if slot_record.tag != rom::SLOT || body_children.next().is_some() {
-                    return Ok(true);
-                }
-                slot_index
-            } else if first_record.tag == rom::SLOT {
-                first_index
-            } else {
-                return Ok(true);
-            };
-            // Explicit empty fallback bodies suppress the inner default too.
-            // has_slot separately checks for renderable content.
-            if owner
-                .children(slot_index)
-                .any(|(_, r)| r.tag != rom::SLOT_ARGS)
-            {
-                return Ok(true);
-            }
-            let Some((upstream_caller, upstream_call)) = site.caller else {
-                return Ok(false);
-            };
-            depth += 1;
-            MountLimitResource::SlotRelayDepth.check(depth, MAX_SLOT_RELAY_DEPTH)?;
-            let slot_record = owner.records.get(slot_index).ok_or(rom::INVALID)?;
-            let upstream_name = self.mount.bundle.program.string(slot_record.symbol);
-            site = Site {
-                instance: upstream_caller,
-                caller: self.mount.bundle.instances[upstream_caller].caller,
-                ..site
-            };
-            let upstream_owner = self.owner(&site)?;
-            let Some(body) = upstream_owner
-                .children(upstream_call)
-                .find_map(|(i, r)| (r.tag == rom::NODE_BODY).then_some(i))
-            else {
-                return Ok(false);
-            };
-            if let Some(upstream_fill) = upstream_owner.children(body).find_map(|(i, r)| {
-                (r.tag == rom::FILL && self.mount.bundle.program.string(r.symbol) == upstream_name)
-                    .then_some(i)
-            }) {
-                fill = upstream_fill;
-                continue;
-            }
-            return Ok(upstream_name.is_none() && has_default_fill(upstream_owner, body));
-        }
-    }
-
     #[inline(never)]
     fn enter_component_node(
         &mut self,
@@ -2292,6 +2291,46 @@ impl<'a> Build<'a> {
             site.projection.map(|projection| projection.identity),
             &[],
         )?;
+        let image = self.mount.bundle.rom.clone();
+        let owner = &image.owners[&self.mount.bundle.instances[site.instance].owner];
+        for (record, fill) in owner
+            .children(index)
+            .filter(|(_, r)| r.tag == rom::NODE_BODY)
+            .flat_map(|(body, _)| owner.children(body))
+            .filter(|(_, r)| r.tag == rom::FILL && !owner.payload(r).is_empty())
+        {
+            let mut branch = Branch {
+                instance: site.instance,
+                parent: site.parent,
+                theme_parent: site.theme_parent,
+                scope: site.scope,
+                record,
+                selected: NO_REF,
+            };
+            if owner.refs(fill).next().is_none_or(|binding| {
+                owner.payload(fill) != [binding.dag]
+                    || self
+                        .mount
+                        .bundle
+                        .program
+                        .dag(binding.dag)
+                        .is_none_or(|dag| dag.result_ty != fret_loader::TY_BOOL_ID)
+            }) {
+                return Err(rom::INVALID.into());
+            }
+            branch.selected =
+                if let Some(&v) = self.settled_branches.get(&branch.selection_key(self.mount)) {
+                    v
+                } else {
+                    branch.select(owner, |dag| self.condition(&site, dag))?
+                };
+            if branch.selected == NO_REF {
+                self.mount.bundle.instances[instance]
+                    .inactive_fills
+                    .push(record);
+            }
+            self.branches.push(branch);
+        }
         if projects_theme || site.parent.is_none() {
             self.slot_theme_roots.insert(
                 instance,
@@ -2505,7 +2544,7 @@ impl<'a> Build<'a> {
                 if !self.has_actual(instance, actual) {
                     continue;
                 }
-                if let Some(name) = bundle.string(actual.value.name) {
+                if let Some(name) = actual.value.property_name(&bundle) {
                     let property = style::property_key(tag, name);
                     let winner = seen.insert(property.clone());
                     // Validate every writer, including one shadowed by an override.
@@ -3195,25 +3234,43 @@ impl<'a> Build<'a> {
                 forwarded |= record.tag == rom::ROOT_SPREAD;
                 if record.tag == rom::ACTUAL {
                     for actual in actual_bindings(caller_owner, index, record) {
-                        let caps = actual.value.key.builtin().map_or(0, |key| key.root_caps());
-                        let allows = |owner: &Owner, r: &rom::Record| {
-                            r.flags == 0
-                                || (caps != 0
-                                    && caps & !r.flags == 0
-                                    && !owner.payload(r).contains(&actual.value.name))
-                        };
-                        if !allows(target, spread)
-                            || !path.iter().all(|&(owner, site)| {
-                                actual_records(owner, site)
-                                    .any(|(_, r)| r.tag == rom::ROOT_SPREAD && allows(owner, r))
-                            })
+                        if parameter_records(owner)
+                            .any(|(_, param)| param.symbol == actual.value.name)
                         {
                             continue;
                         }
-                        if !parameter_records(owner)
-                            .any(|(_, param)| param.symbol == actual.value.name)
-                        {
+                        let allows = |owner: &Owner, r: &rom::Record, key: style::PropKey| {
+                            let caps = key.builtin().map_or(0, |key| key.root_caps());
+                            r.flags == 0
+                                || (caps != 0
+                                    && caps & !r.flags == 0
+                                    && !owner.payload(r).iter().any(|&symbol| {
+                                        let excluded = self.mount.bundle.program.string(symbol);
+                                        key.builtin().is_some_and(|key| {
+                                            fret_loader::schema::root_keys(key.as_str())
+                                                .any(|atom| Some(atom) == excluded)
+                                        })
+                                    }))
+                        };
+                        let forwarded = |key| {
+                            allows(target, spread, key)
+                                && path.iter().all(|&(owner, site)| {
+                                    actual_records(owner, site).any(|(_, r)| {
+                                        r.tag == rom::ROOT_SPREAD && allows(owner, r, key)
+                                    })
+                                })
+                        };
+                        if forwarded(actual.value.key) {
                             append(caller, actual);
+                        } else if let Some(key) = actual.value.key.builtin() {
+                            for atom in fret_loader::schema::root_atoms(key.as_str()) {
+                                let projected = style::PropKey::read(atom);
+                                if projected != actual.value.key && forwarded(projected) {
+                                    let mut split = actual;
+                                    split.value.key = projected;
+                                    append(caller, split);
+                                }
+                            }
                         }
                     }
                 }
@@ -3737,15 +3794,17 @@ impl<'a> Build<'a> {
                     ..LoopRead::new(&frame.site, frame.key)
                 });
             }
-            match style::owned_dag(&bundle, frame.key, &input, self.tree) {
+            let value = style::owned_dag(&bundle, frame.key, &input, self.tree);
+            if let Some(inputs) = &mut self.mount.bundle.instances[id].loop_inputs {
+                inputs.row_key = value
+                    .as_ref()
+                    .and_then(|v| crate::ValueKey::try_from(v).ok())
+                    .map(|key| (frame.key, key));
+            }
+            match value {
                 Some(UiValue::Str(value)) => blake3_64(value.as_bytes()),
                 Some(UiValue::I64(value)) => blake3_64(&value.to_le_bytes()),
-                Some(UiValue::U64(value)) => {
-                    if let Some(inputs) = &mut self.mount.bundle.instances[id].loop_inputs {
-                        inputs.row_key = Some((frame.key, value));
-                    }
-                    blake3_64(&value.to_le_bytes())
-                }
+                Some(UiValue::U64(value)) => blake3_64(&value.to_le_bytes()),
                 _ => ordinal as u64,
             }
         };

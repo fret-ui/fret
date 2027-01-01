@@ -1998,8 +1998,7 @@ component Leaf() {
 }
 component Mid() {
     Leaf() {
-        fill prefix(relay: true) { slot prefix }
-    }
+        fill prefix => slot prefix }
 }
 export component App() {
     col {
@@ -2086,4 +2085,136 @@ export component App() {
             .unwrap()
     );
     assert_eq!(text(&tree, field), "1.50");
+}
+
+#[test]
+fn dynamic_multiple_toggle_group_preserves_each_specialized_payload() {
+    let single =
+        "Choice(value: one, multiple: false) { on changed(next) => emit self::single(next) }";
+    let multi =
+        "Choice(value: many, multiple: true) { on changed(next) => emit self::multi(next) }";
+    for (a, b) in [(single, multi), (multi, single)] {
+        let source = format!(
+            r#"@fret(1)
+component Choice<T>(value: T, multiple: Bool) {{
+    event changed(T)
+    toggle_group(value: value, multiple: multiple) {{
+        on change(next) => emit self::changed(next)
+        row @wire(headless::ToggleGroup::Item)
+    }}
+}}
+export component Main() {{
+    event single(String?)
+    event multi(List<String>)
+    state one: String? = "item"
+    state many: List<String> = ["item"]
+    col {{ {a}
+          {b} }}
+}}
+"#
+        );
+        for source in [
+            &source,
+            &source
+                .replace("String", "RowKey")
+                .replace("\"item\"", "7u64"),
+        ] {
+            let bundle = FretBundle::compile_single_module(source).unwrap();
+            bundle
+                .mount(
+                    "Main",
+                    &mut UiTree::new(),
+                    &mut DataStore::new(),
+                    BundleMountOptions::default(),
+                )
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+fn binderless_dynamic_multiple_needs_no_payload_type() {
+    let image = app(r#"@fret(1)
+export component Main(m: Bool = false) {
+    toggle_group(multiple: m) { on change => {}; row @wire(headless::ToggleGroup::Item) }
+}"#);
+    image
+        .mount(
+            "Main",
+            &mut UiTree::new(),
+            &mut DataStore::new(),
+            Default::default(),
+        )
+        .unwrap();
+}
+
+#[test]
+fn partially_excluded_root_shorthands_keep_sibling_atoms() {
+    for (cap, input, ty, default, shorthand, value, siblings) in [
+        (
+            "BoxLayout",
+            "pad_start",
+            "Length",
+            "0dp",
+            "pad",
+            "8dp",
+            &["pad-end", "pad-top", "pad-bottom"][..],
+        ),
+        (
+            "Placement",
+            "margin_start",
+            "Length",
+            "0dp",
+            "margin",
+            "8dp",
+            &["margin-end", "margin-top", "margin-bottom"][..],
+        ),
+        ("Placement", "w", "Length", "0dp", "size", "8dp", &["h"][..]),
+        (
+            "BoxLayout",
+            "gap_x",
+            "Length",
+            "0dp",
+            "gap",
+            "8dp",
+            &["row-gap"][..],
+        ),
+        (
+            "LayoutShared",
+            "overflow_x",
+            "Bool",
+            "false",
+            "overflow",
+            ".clip",
+            &["overflow-y"][..],
+        ),
+    ] {
+        let (receiver, host) = if shorthand == "overflow" {
+            (
+                "component Surface(overflow_x: Bool, ...root: Props<LayoutShared - overflow_x>) { row(...root, overflow_x: overflow_x ? .clip : .visible) }",
+                "Surface",
+            )
+        } else {
+            ("", "row")
+        };
+        let source = format!(
+            "@fret(1)\n{receiver}\ncomponent Panel({input}: {ty} = {default}, ...root: Props<{cap}>) {{ {host}(...root<{cap} - {input}>, {input}: {input}) }}\nexport component Main() {{ Panel({shorthand}: {value}) }}"
+        );
+        let image = app(&source);
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let mut options = BundleMountOptions::default();
+        options.capture_properties = true;
+        let mount = image.mount("Main", &mut tree, &mut store, options).unwrap();
+        let panel = mount
+            .live_nodes()
+            .find(|&node| mount.live_tag(node) == Some("row"))
+            .unwrap();
+        for sibling in siblings {
+            assert!(
+                mount.active_property(&store, panel, sibling).is_some(),
+                "{source} {sibling}"
+            );
+        }
+    }
 }

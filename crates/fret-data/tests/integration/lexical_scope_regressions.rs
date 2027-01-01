@@ -208,9 +208,7 @@ component Repeat(items: List<Int>) {
 component Relay(items: List<Int>) {
     col @theme(apply: warm) {
         Repeat(items: items) {
-            fill body(ink: supplied, enabled: available, relay: true) {
-                slot body(ink: supplied, enabled: available)
-            }
+            fill body(ink: supplied, enabled: available) => slot body(ink: supplied, enabled: available)
         }
     }
 }

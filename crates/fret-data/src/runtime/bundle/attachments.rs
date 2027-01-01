@@ -149,13 +149,70 @@ impl FretBundle {
     pub(crate) fn custom_endpoint(&self, index: u32) -> Option<CustomWireEndpoint<'_>> {
         let tables = &self.0.verified.attachments;
         let row = tables.custom.get(index as usize)?;
-        let protocol = tables.protocols.get(usize::from(row.protocol_idx))?;
-        let role = protocol.role_start.checked_add(u32::from(row.role_idx))?;
+        self.resolve_custom_wire(rom::WireEndpoint::Custom {
+            protocol_idx: row.protocol_idx,
+            role_idx: row.role_idx,
+        })
+    }
+    pub(crate) fn wire_index(&self, index: u32) -> Option<rom::WireEndpoint> {
+        let row = self.0.verified.attachments.custom.get(index as usize)?;
+        Some(rom::WireEndpoint::Custom {
+            protocol_idx: row.protocol_idx,
+            role_idx: row.role_idx,
+        })
+    }
+    /// Resolves a custom sparse endpoint in this bundle's nominal table.
+    pub fn resolve_custom_wire(
+        &self,
+        endpoint: rom::WireEndpoint,
+    ) -> Option<CustomWireEndpoint<'_>> {
+        let rom::WireEndpoint::Custom {
+            protocol_idx,
+            role_idx,
+        } = endpoint
+        else {
+            return None;
+        };
+        let tables = &self.0.verified.attachments;
+        let protocol = tables.protocols.get(usize::from(protocol_idx))?;
+        if u32::from(role_idx) >= protocol.role_count {
+            return None;
+        }
+        let role = protocol.role_start.checked_add(u32::from(role_idx))?;
         Some(CustomWireEndpoint {
             namespace: self.string(protocol.namespace_sym)?,
             controller: self.string(protocol.controller_sym)?,
             protocol_hash: protocol.protocol_hash,
             role: self.string(tables.roles.get(role as usize)?.role_sym)?,
+        })
+    }
+    pub(crate) fn is_custom_controller(&self, name: &str) -> bool {
+        name.rsplit_once("::").is_some_and(|(ns, controller)| {
+            self.0.verified.attachments.protocols.iter().any(|row| {
+                self.string(row.namespace_sym) == Some(ns)
+                    && self.string(row.controller_sym) == Some(controller)
+            })
+        })
+    }
+    pub(crate) fn has_protocols(&self) -> bool {
+        !self.0.verified.attachments.protocols.is_empty()
+    }
+    /// Checks nominal protocol fingerprints against a host registry before publication.
+    pub fn accepts_protocols(&self, protocols: &[rom::ControllerProtocol]) -> bool {
+        let t = &self.0.verified.attachments;
+        t.protocols.iter().all(|row| {
+            protocols.iter().any(|p| {
+                self.string(row.namespace_sym) == Some(p.namespace())
+                    && self.string(row.controller_sym) == Some(p.controller())
+                    && row.protocol_hash == p.protocol_hash()
+                    && row.role_count as usize == p.roles().len()
+                    && p.roles().iter().enumerate().all(|(i, r)| {
+                        t.roles
+                            .get(row.role_start as usize + i)
+                            .and_then(|r| self.string(r.role_sym))
+                            == Some(r.name())
+                    })
+            })
         })
     }
     pub(crate) fn wide_pseudo(&self) -> bool {

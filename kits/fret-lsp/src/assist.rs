@@ -111,6 +111,10 @@ const CAPABILITY_CHOICES: &[(&str, &str)] = &[
         "BoxLayout",
         "Padding, gaps, borders and arrangement of children",
     ),
+    (
+        "LayoutShared",
+        "Overflow, direction, scroll behavior and shared layout settings",
+    ),
     ("Paint", "Backgrounds, borders, radii, and surface paint"),
     (
         "Composite",
@@ -1383,16 +1387,7 @@ impl Assist<'_> {
         let editing = arguments().find(|arg| contains(arg.syntax(), byte));
         let has_colon = if let Some(arg) = &editing {
             if after_operator(arg.syntax(), byte, &[K::Colon]) {
-                let relay = arg
-                    .key()
-                    .and_then(|key| key.identifier())
-                    .is_some_and(|key| key.text() == "relay");
-                return Some(
-                    relay
-                        .then(|| Candidate::new("true", Item::VALUE, "Relay the slot payload"))
-                        .into_iter()
-                        .collect(),
-                );
+                return Some(Vec::new());
             }
             let key = arg.key().and_then(|key| key.identifier());
             let token = key.clone().or_else(|| arg.binder()?.identifier())?;
@@ -1408,15 +1403,10 @@ impl Assist<'_> {
         };
         let mut used = std::collections::BTreeSet::new();
         for arg in arguments().filter(|arg| !contains(arg.syntax(), byte)) {
-            // A positional fill cannot mix in named binders or relay.
+            // A positional fill cannot mix in named binders.
             used.insert(arg.key()?.identifier()?.text().to_owned());
         }
         let mut candidates = Vec::new();
-        if !used.contains("relay") {
-            let mut relay = Candidate::new("relay", Item::FIELD, "Relay the slot payload");
-            relay.suffix = if has_colon { "" } else { ": true" };
-            candidates.push(relay);
-        }
         let slot_name = fill.name().and_then(|key| key.identifier());
         if let Some(declaration) = self
             .owner(slot)
@@ -1430,7 +1420,7 @@ impl Assist<'_> {
                     &|from, path| self.index.imported_document(from, path),
                 )
                 .into_iter()
-                .filter_map(|(_, slot)| slot.arguments());
+                .filter_map(|(_, slot)| ast::child::<ast::SlotArgs>(&slot));
             for args in arguments {
                 candidates.extend(args.arguments().filter_map(|arg| {
                     let label = path(&arg.parameter()?);
@@ -1960,7 +1950,7 @@ impl Assist<'_> {
                     &|from, path| self.index.imported_document(from, path),
                 )
                 .into_iter()
-                .map(|(_, slot)| signature(slot.syntax()))
+                .map(|(_, slot)| signature(&slot))
                 .collect();
             for origin in origins {
                 let _ = write!(detail, "\n\nDelegates to {origin}");

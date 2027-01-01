@@ -29,18 +29,24 @@ impl Walk<'_> {
         let mut default = None;
         for s in stmts {
             match *s {
-                HirStmt::Control(Control::Fill(_), block) => {
+                HirStmt::Control(Control::Fill(_), _) | HirStmt::Forward(_) => {
+                    let (name, block, forwarded) = match *s {
+                        HirStmt::Control(Control::Fill(_), block) => {
+                            (block_name(b, block).unwrap_or_default(), block, false)
+                        }
+                        HirStmt::Forward(id)
+                            if let Some(f) = b.forwards().get(id)
+                                && f.kind == ForwardKind::Slot =>
+                        {
+                            (
+                                f.inner.and_then(|key| b.text(key)).unwrap_or_default(),
+                                f.payload,
+                                true,
+                            )
+                        }
+                        _ => continue,
+                    };
                     let args = b.block(block).unwrap_or_default();
-                    let name = args
-                        .iter()
-                        .find_map(|s| {
-                            if let HirStmt::Label(k) = *s {
-                                b.text(k)
-                            } else {
-                                None
-                            }
-                        })
-                        .unwrap_or_default();
                     let span = self.statement_span(s);
                     if external && let Some(slot) = contract.slots.get(name) {
                         let mut positional = 0;
@@ -62,10 +68,9 @@ impl Walk<'_> {
                             self.report.diagnostics.extend(Diagnostic::from_lint(self.levels,"positional_slot_fill_cross_package",self.path,span,format!("use named binders such as `{}: local` to keep this fill compatible with changes to slot `{}`",first.0,slot_label(name))));
                         }
                     }
-                    let relay = args
-                        .iter()
-                        .any(|s| matches!(s, HirStmt::Control(Control::Bind(true), _)));
-                    fills.push((name, span, !relay));
+                    let unconditional = !args.iter().any(|s| matches!(s, HirStmt::Expr(_)));
+                    let fallback=args.iter().any(|s|matches!(s,HirStmt::Control(Control::Scope,payload) if b.block(*payload).unwrap_or_default().iter().any(|child|matches!(child,HirStmt::Control(Control::Scope,_)))));
+                    fills.push((name, span, unconditional && (!forwarded || fallback)));
                 }
                 HirStmt::Node(id) => {
                     if let Some((start, end)) = sema::checked_span(self.snapshot, self.owner, id) {
@@ -95,12 +100,15 @@ impl Walk<'_> {
             })
             .collect();
         let mut seen = BTreeSet::new();
-        for &(name, span, _) in &fills {
+        for &(name, span, unconditional) in &fills {
             if !contract.slots.contains_key(name) {
                 continue;
             }
             let mut covered = BTreeSet::new();
-            if seen.insert(name) {
+            if !seen.contains(name) {
+                if unconditional {
+                    seen.insert(name);
+                }
                 // Every occurrence must be hidden. Alternative branches can have different parents.
                 for &(_, (start, end)) in sites.iter().filter(|(key, _)| *key == name) {
                     if let Some(&(outer, _)) = sites.iter().find(|&&(key, (a, z))| {

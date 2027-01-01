@@ -718,11 +718,9 @@ export component DataTable(
                                     wrap_cells: wrap_cells,
                                 ) as export part row = row {
                                     on select(id) => emit self::select(id)
-                                    fill cell(row: row, relay: true) {
-                                        slot cell(row: row) {
-                                            StudioTableCells(item: row, wrap_cells: wrap_cells) {
-                                                export part cell = cell
-                                            }
+                                    fill cell(row: row) => slot cell(row: row) {
+                                        StudioTableCells(item: row, wrap_cells: wrap_cells) {
+                                            export part cell = cell
                                         }
                                     }
                                 }
@@ -755,14 +753,9 @@ export component DataTable(
                                         wrap_cells: wrap_cells,
                                     ) as export part row = row {
                                         on select(id) => emit self::select(id)
-                                        fill cell(row: row, relay: true) {
-                                            slot cell(row: row) {
-                                                StudioTableCells(
-                                                    item: row,
-                                                    wrap_cells: wrap_cells,
-                                                ) {
-                                                    export part cell = cell
-                                                }
+                                        fill cell(row: row) => slot cell(row: row) {
+                                            StudioTableCells(item: row, wrap_cells: wrap_cells) {
+                                                export part cell = cell
                                             }
                                         }
                                     }

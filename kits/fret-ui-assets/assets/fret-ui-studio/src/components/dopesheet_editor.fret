@@ -530,17 +530,15 @@ export component DopesheetEditor(
                 disabled: disabled,
                 readonly: read_only,
             ) as export part canvas = surface: Skin<Paint> {
-                fill render(relay: true) {
-                    slot canvas {
-                        render_slot(
-                            w: 1fr,
-                            h: 1fr,
-                            key: "dopesheet_canvas",
-                            hit: disabled ? .none : .opaque,
-                            focusable: !disabled,
-                            a11y_label: t("fret-ui-studio-animation-canvas"),
-                        )
-                    }
+                fill render => slot canvas {
+                    render_slot(
+                        w: 1fr,
+                        h: 1fr,
+                        key: "dopesheet_canvas",
+                        hit: disabled ? .none : .opaque,
+                        focusable: !disabled,
+                        a11y_label: t("fret-ui-studio-animation-canvas"),
+                    )
                 }
             }
         }

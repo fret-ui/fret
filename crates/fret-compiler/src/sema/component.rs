@@ -155,6 +155,8 @@ pub struct SlotHostSemantics {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SlotContractSummary {
+    /// Required nominal endpoint applied to each alternative root.
+    pub wire: Option<String>,
     /// Target slot name (`""` for the default unnamed slot).
     pub name: String,
     /// Ordered payload fields `(name, ty_label)`.
@@ -189,6 +191,7 @@ impl Default for SlotContractSummary {
             required: false,
             has_fallback: false,
             cardinality: SlotCardinality::Any,
+            wire: None,
             fallback_cardinality: FlowCardinality::ZERO,
             anchored: false,
             repeatable: false,
@@ -204,6 +207,7 @@ impl SlotContractSummary {
     /// Projects this summary into the canonical [`SlotContract`] record.
     pub fn to_slot_contract(&self) -> SlotContract {
         SlotContract {
+            wire: self.wire.clone(),
             name: self.name.clone(),
             fields: self
                 .fields
@@ -293,6 +297,8 @@ pub struct ComponentContract {
     pub flow_roots: FlowCardinality,
     /// True iff `flow_roots == FlowCardinality::ONE`.
     pub single_flow_root: bool,
+    /// Native host proven through single-root component calls.
+    pub(crate) native_host: Option<String>,
     /// Slot name when the sole flow root is a direct or delegated slot.
     pub root_slot: Option<String>,
     /// True when the verified single root node lacks `@portal_host` (transitively).
@@ -347,6 +353,8 @@ pub struct ScopeContract {
     pub slot_wire_roles: BTreeMap<String, WireCounts>,
     /// Controller-relative paths to each rendered slot, including the role of its parent.
     slot_paths: BTreeMap<String, BTreeSet<WirePath>>,
+    // Nearest nominal owner, propagated through slot delegation.
+    slot_protocols: BTreeMap<String, Option<String>>,
     nested_controllers: Vec<SlotController>,
     /// Endpoints a replacement must supply at this slot, even if a sibling has the same role.
     slot_required_roles: BTreeMap<String, BTreeSet<(u8, u8)>>,
@@ -772,6 +780,41 @@ pub fn compute_component_summary(
             }
         }
 
+        if let Some(protocol) = wraps
+            .as_ref()
+            .and_then(|w| resolver.universe.protocol(owner.file, &w.path))
+        {
+            for port in protocol.ports() {
+                let matches = if port.is_output() {
+                    outputs
+                        .get(port.name())
+                        .is_some_and(|o| o.ty_label == port.ty())
+                } else {
+                    parameters.get(port.name()).is_some_and(|p| {
+                        p.ty_label == port.ty()
+                            && (p.direction != ParameterDirection::In) == port.writable()
+                    })
+                };
+                if !matches {
+                    let direction = if port.is_output() {
+                        "out"
+                    } else if port.writable() {
+                        "inout"
+                    } else {
+                        "in"
+                    };
+                    resolver.error_owner(
+                        owner,
+                        "E205",
+                        format!(
+                            "controller requires {direction} {} of type {}",
+                            port.name(),
+                            port.ty()
+                        ),
+                    );
+                }
+            }
+        }
         // 4b. Collect local slot declarations & delegations, parts, and forwarded events.
         let mut ctx = SlotWalkCtx {
             universe,
@@ -935,6 +978,7 @@ pub fn compute_component_summary(
             "declared root props are unused",
         );
     }
+    let slot_wires = slot_wires(&mut resolver, owner, body, &slots_acc);
     let (root_exclusions, state_scopes) = paths::validate(
         &mut resolver,
         owner,
@@ -942,6 +986,7 @@ pub fn compute_component_summary(
         verified_root_node,
         &exclusive_roots,
         wraps.as_ref(),
+        (&slot_wires, &slots_acc),
     );
     // 5. Finalize slots & SlotHostProjection / SlotSurfaceContract
     let mut slots = BTreeMap::new();
@@ -984,6 +1029,7 @@ pub fn compute_component_summary(
         slots.insert(
             slot_name.clone(),
             SlotContractSummary {
+                wire: acc.wire,
                 name: slot_name,
                 fields: acc.fields,
                 required: acc.exact && !acc.can_omit,
@@ -1011,13 +1057,14 @@ pub fn compute_component_summary(
         && !scope.package_surface.contains_key(&name))
     .then(|| delegated_controller(universe, owner))
     .flatten();
-    let body_out = crate::sema::expr::check_component_body(
+    let mut body_out = crate::sema::expr::check_component_body(
         universe,
         owner,
         &param_types,
         wraps.as_ref().or(inherited.as_ref()),
         verified_root_node,
     );
+    body_out.typed.slot_wires = slot_wires;
     if let Some(payloads) = &body_out.payloads {
         for (name, fields) in &payloads.fields.events {
             events.insert(
@@ -1063,7 +1110,22 @@ pub fn compute_component_summary(
                 .collect(),
         ));
     }
+    let native_host = verified_root_node.and_then(|id| {
+        let tag = nominal_name(body, body.nodes().get(id)?.tag)?;
+        if let Some(symbol) = scope
+            .resolve(&tag)
+            .filter(|symbol| symbol.kind == ItemKind::Component)
+        {
+            universe
+                .component_contract(symbol.owner)?
+                .native_host
+                .clone()
+        } else {
+            Some(tag)
+        }
+    });
     let contract = ComponentContract {
+        native_host,
         payloads: body_out.payloads,
         owner,
         package: scope.package,
@@ -1208,6 +1270,10 @@ fn digest_component_summary(
         bytes.push(u8::from(s.cardinality == SlotCardinality::ExactOne));
         bytes.push(s.fallback_cardinality.min);
         bytes.push(s.fallback_cardinality.max);
+        if let Some(path) = &s.wire {
+            bytes.extend(path.as_bytes());
+            bytes.push(0);
+        }
         bytes.push(u8::from(s.anchored));
         bytes.push(u8::from(s.repeatable));
         bytes.extend(s.capability_mask.to_le_bytes());
@@ -1376,6 +1442,7 @@ fn resolve_event_fields(
 
 #[derive(Default, Clone)]
 struct SlotAcc {
+    wire: Option<String>,
     fields: Vec<(String, String)>,
     exact: bool,
     anchored: bool,
@@ -1438,7 +1505,7 @@ struct SlotWalkCtx<'a, 'b> {
     local_changes: Vec<(&'a str, Option<TypeId>)>,
 }
 
-enum SlotTask<'a> {
+enum SlotTask {
     Block(Block),
     RestoreLocals(usize),
     Stmt(HirStmt),
@@ -1447,7 +1514,6 @@ enum SlotTask<'a> {
     EnterBranch(BranchCondition),
     ExitBranch,
     RestoreRepeat(bool),
-    Relay(SlotId, &'a SlotContractSummary),
 }
 impl<'a> SlotWalkCtx<'a, '_> {
     fn walk_block(&mut self, block: Block) {
@@ -1487,15 +1553,14 @@ impl<'a> SlotWalkCtx<'a, '_> {
                     self.branch_stack.pop();
                 }
                 RestoreRepeat(repeated) => self.in_repeated = repeated,
-                Relay(sid, dest) => self.record_slot_decl(sid, Some(dest), &mut work),
             }
         }
     }
 
-    fn walk_stmt(&mut self, stmt: HirStmt, work: &mut Vec<SlotTask<'a>>) {
+    fn walk_stmt(&mut self, stmt: HirStmt, work: &mut Vec<SlotTask>) {
         match stmt {
             HirStmt::Node(nid) => self.walk_node(nid, work),
-            HirStmt::Slot(sid) => self.record_slot_decl(sid, None, work),
+            HirStmt::Slot(sid) => self.record_slot_decl(sid, work),
             HirStmt::Control(Control::If, b) => self.walk_if(b, work),
             HirStmt::Control(Control::Match, b) => self.walk_match(b, work),
             HirStmt::Control(Control::For, b) => {
@@ -1532,7 +1597,7 @@ impl<'a> SlotWalkCtx<'a, '_> {
         }
     }
 
-    fn walk_if(&mut self, block: Block, work: &mut Vec<SlotTask<'a>>) {
+    fn walk_if(&mut self, block: Block, work: &mut Vec<SlotTask>) {
         let stmts = self.body.block(block).unwrap_or_default();
         let mut cond_expr: Option<ExprId> = None;
         let mut scopes = Vec::new();
@@ -1584,7 +1649,7 @@ impl<'a> SlotWalkCtx<'a, '_> {
         }
     }
 
-    fn walk_match(&mut self, block: Block, work: &mut Vec<SlotTask<'a>>) {
+    fn walk_match(&mut self, block: Block, work: &mut Vec<SlotTask>) {
         let stmts = self.body.block(block).unwrap_or_default();
         let scrutinee = stmts.iter().find_map(|s| match *s {
             HirStmt::Expr(e) => Some(e),
@@ -1615,7 +1680,7 @@ impl<'a> SlotWalkCtx<'a, '_> {
         work[start..].reverse();
     }
 
-    fn walk_node(&mut self, nid: NodeId, work: &mut Vec<SlotTask<'a>>) {
+    fn walk_node(&mut self, nid: NodeId, work: &mut Vec<SlotTask>) {
         let Some(node) = self.body.nodes().get(nid) else {
             return;
         };
@@ -1696,7 +1761,7 @@ impl<'a> SlotWalkCtx<'a, '_> {
         }
     }
 
-    fn walk_child(&mut self, stmt: HirStmt, owner: Option<OwnerId>, work: &mut Vec<SlotTask<'a>>) {
+    fn walk_child(&mut self, stmt: HirStmt, owner: Option<OwnerId>, work: &mut Vec<SlotTask>) {
         let callee = owner
             .and_then(|c| self.universe.component_contracts.get(&c))
             .map(Arc::as_ref);
@@ -1725,7 +1790,7 @@ impl<'a> SlotWalkCtx<'a, '_> {
         fid: crate::hir::Handle<crate::hir::Forward>,
         callee_owner: Option<OwnerId>,
         callee: Option<&ComponentContract>,
-        work: &mut Vec<SlotTask<'a>>,
+        work: &mut Vec<SlotTask>,
     ) {
         let Some(fwd) = self.body.forwards().get(fid) else {
             return;
@@ -1793,6 +1858,7 @@ impl<'a> SlotWalkCtx<'a, '_> {
                 }
                 let mut acc = if let Some(target) = callee.and_then(|c| c.slots.get(inner_name)) {
                     SlotAcc {
+                        wire: target.wire.clone(),
                         fields: target.fields.clone(),
                         exact: target.cardinality == SlotCardinality::ExactOne,
                         anchored: target.anchored,
@@ -1819,7 +1885,24 @@ impl<'a> SlotWalkCtx<'a, '_> {
                             match *ds {
                                 HirStmt::Control(Control::Payload(true), args_b) => {
                                     let explicit = self.parse_slot_args(args_b);
-                                    acc.fields = explicit.fields;
+                                    if explicit.wire.is_some() && acc.wire.is_none() {
+                                        acc.can_omit = false;
+                                        acc.has_fallback = false;
+                                        acc.fallback_cardinality = FlowCardinality::ZERO;
+                                    }
+                                    if let Some(path) = explicit.wire
+                                        && acc.wire.replace(path.clone()).is_some_and(|p| p != path)
+                                    {
+                                        self.resolver.error_at(
+                                            self.owner,
+                                            fid,
+                                            "E410",
+                                            "conflicting forwarded slot wire",
+                                        );
+                                    }
+                                    if !explicit.fields.is_empty() {
+                                        acc.fields = explicit.fields;
+                                    }
                                     acc.anchored |= explicit.anchored;
                                     acc.exact |= explicit.exact;
                                     acc.parts.extend(explicit.parts);
@@ -1881,6 +1964,7 @@ impl<'a> SlotWalkCtx<'a, '_> {
                 if let Some(existing) = self.slots.get_mut(&outer_name) {
                     if existing.fields != acc.fields
                         || existing.exact != acc.exact
+                        || existing.wire != acc.wire
                         || existing.anchored != acc.anchored
                     {
                         self.resolver.error_at(
@@ -1906,7 +1990,7 @@ impl<'a> SlotWalkCtx<'a, '_> {
         &mut self,
         fb: Block,
         callee: Option<&'a ComponentContract>,
-        work: &mut Vec<SlotTask<'a>>,
+        work: &mut Vec<SlotTask>,
     ) {
         let stmts = self.body.block(fb).unwrap_or_default();
         let fill_name = stmts
@@ -1916,9 +2000,6 @@ impl<'a> SlotWalkCtx<'a, '_> {
                 _ => None,
             })
             .unwrap_or_default();
-        let is_legacy_relay = stmts
-            .iter()
-            .any(|s| matches!(*s, HirStmt::Control(Control::Bind(true), _)));
         let dest = callee.and_then(|c| c.slots.get(fill_name));
         work.push(SlotTask::RestoreRepeat(self.in_repeated));
         if dest.is_some_and(|d| d.repeatable) {
@@ -1926,28 +2007,12 @@ impl<'a> SlotWalkCtx<'a, '_> {
         }
         for s in stmts.iter().rev() {
             if let HirStmt::Control(Control::Scope, body_b) = *s {
-                if is_legacy_relay && let Some(dest) = dest {
-                    // Legacy relay forwards inner slot constraints onto nested `slot` declarations.
-                    for inner in self.body.block(body_b).unwrap_or_default().iter().rev() {
-                        if let HirStmt::Slot(sid) = *inner {
-                            work.push(SlotTask::Relay(sid, dest));
-                            continue;
-                        }
-                        work.push(SlotTask::Stmt(*inner));
-                    }
-                } else {
-                    work.push(SlotTask::Block(body_b));
-                }
+                work.push(SlotTask::Block(body_b));
             }
         }
     }
 
-    fn record_slot_decl(
-        &mut self,
-        sid: SlotId,
-        relay: Option<&SlotContractSummary>,
-        work: &mut Vec<SlotTask<'a>>,
-    ) {
+    fn record_slot_decl(&mut self, sid: SlotId, work: &mut Vec<SlotTask>) {
         let Some(slot) = self.body.slots().get(sid) else {
             return;
         };
@@ -1983,6 +2048,7 @@ impl<'a> SlotWalkCtx<'a, '_> {
             match *s {
                 HirStmt::Control(Control::Payload(true), args_b) => {
                     let parsed = self.parse_slot_args(args_b);
+                    acc.wire = parsed.wire;
                     acc.fields = parsed.fields;
                     acc.anchored = parsed.anchored;
                     acc.exact = parsed.exact;
@@ -1998,20 +2064,14 @@ impl<'a> SlotWalkCtx<'a, '_> {
             acc.capability_mask |= self.ancestor_part_cap_mask(part);
         }
 
-        if let Some(dest) = relay {
-            acc.exact |= dest.cardinality == SlotCardinality::ExactOne;
-            acc.anchored |= dest.anchored;
-            acc.repeatable |= dest.repeatable;
-            acc.parts.extend(dest.parts.iter().cloned());
-            acc.capability_mask |= dest.capability_mask;
-        }
         self.host_branches
             .entry(slot_name.clone())
             .or_default()
             .push((self.branch_stack.clone(), self.enclosing_host));
 
         if let Some(existing) = self.slots.get_mut(&slot_name) {
-            if existing.anchored != acc.anchored
+            if existing.wire != acc.wire
+                || existing.anchored != acc.anchored
                 || existing.exact != acc.exact
                 || existing
                     .fields
@@ -2046,6 +2106,23 @@ impl<'a> SlotWalkCtx<'a, '_> {
                     _ => None,
                 });
                 match key {
+                    Some("wire") => {
+                        let path = stmts.iter().find_map(|s| {
+                            if let HirStmt::Expr(id) = *s {
+                                body_path_string(self.body, id)
+                            } else {
+                                None
+                            }
+                        });
+                        if path.is_none() || acc.wire.is_some() {
+                            self.resolver.error_owner(
+                                self.owner,
+                                "E410",
+                                "expected a single nominal slot wire",
+                            );
+                        }
+                        acc.wire = path;
+                    }
                     Some("anchor") => acc.anchored = true,
                     Some("handle") => has_handle = true,
                     Some("part") => {
@@ -2060,7 +2137,7 @@ impl<'a> SlotWalkCtx<'a, '_> {
                             acc.parts.insert(part_name.to_owned());
                         }
                     }
-                    Some("relay") => {}
+
                     Some(param_name) => {
                         let expr = stmts.iter().find_map(|s| match *s {
                             HirStmt::Expr(e) => Some(e),
@@ -2075,7 +2152,7 @@ impl<'a> SlotWalkCtx<'a, '_> {
                 }
             }
         }
-        acc.exact = acc.anchored || has_handle || !acc.parts.is_empty();
+        acc.exact = acc.wire.is_some() || acc.anchored || has_handle || !acc.parts.is_empty();
         acc
     }
 
@@ -2380,6 +2457,7 @@ struct HirFlow<'a> {
 }
 
 enum FlowTask {
+    Guarded(Block, FlowCardinality),
     Block(Block),
     Stmt(HirStmt),
     Free(Vec<HirStmt>),
@@ -2390,10 +2468,6 @@ enum FlowTask {
 impl HirFlow<'_> {
     fn block(&self, b: Block) -> FlowCardinality {
         self.flow(FlowTask::Block(b))
-    }
-    fn find_fill_cardinality(&self, node: &HirNode, target_slot: &str) -> Option<FlowCardinality> {
-        self.fill_task(node, target_slot)
-            .map(|task| self.flow(task))
     }
     fn flow(&self, root: FlowTask) -> FlowCardinality {
         use FlowTask::*;
@@ -2409,6 +2483,11 @@ impl HirFlow<'_> {
         };
         while let Some(task) = work.pop() {
             match task {
+                Guarded(block, omitted) => {
+                    work.push(Either(values.len()));
+                    work.push(Value(omitted));
+                    work.push(Block(block));
+                }
                 Sum(start) | Either(start) => {
                     let group = values.drain(start..);
                     let value = if matches!(task, Sum(_)) {
@@ -2536,20 +2615,23 @@ impl HirFlow<'_> {
             return FlowTask::Value(FlowCardinality::ONE);
         };
         if let Some(root_slot) = &callee.root_slot {
-            if let Some(card) = self.fill_task(node, root_slot) {
-                return card;
-            }
-            return FlowTask::Value(
-                callee
-                    .slots
-                    .get(root_slot)
-                    .map_or(FlowCardinality::ANY, |s| s.fallback_cardinality),
-            );
+            let omitted = callee
+                .slots
+                .get(root_slot)
+                .map_or(FlowCardinality::ANY, |s| s.fallback_cardinality);
+            return self
+                .fill_task(node, root_slot, omitted)
+                .unwrap_or(FlowTask::Value(omitted));
         }
         FlowTask::Value(callee.flow_roots)
     }
 
-    fn fill_task(&self, node: &HirNode, target_slot: &str) -> Option<FlowTask> {
+    fn fill_task(
+        &self,
+        node: &HirNode,
+        target_slot: &str,
+        omitted: FlowCardinality,
+    ) -> Option<FlowTask> {
         let body_b = node_body_block(self.body, node)?;
         let stmts = structure::flattened(self.body, body_b);
         let mut free_items = Vec::new();
@@ -2567,9 +2649,13 @@ impl HirFlow<'_> {
                         })
                         .unwrap_or_default();
                     if name == target_slot {
+                        let guarded = fstmts.iter().any(|stmt| matches!(stmt, HirStmt::Expr(_)));
                         let card = fstmts
                             .iter()
                             .find_map(|s| match *s {
+                                HirStmt::Control(Control::Scope, sc) if guarded => {
+                                    Some(FlowTask::Guarded(sc, omitted))
+                                }
                                 HirStmt::Control(Control::Scope, sc) => Some(FlowTask::Block(sc)),
                                 _ => None,
                             })
@@ -3146,4 +3232,165 @@ pub(crate) fn kosaraju_sccs(graph: &BTreeMap<OwnerId, BTreeSet<OwnerId>>) -> Vec
         sccs.push(group);
     }
     sccs
+}
+
+pub(crate) fn builtin_wire(path: &str) -> Option<WireRole> {
+    let (controller, role) = path.strip_prefix("headless::")?.split_once("::")?;
+    WireRole::lookup(controller, role)
+}
+
+pub(crate) fn explicit_wire(b: &BodyHir, node: &HirNode) -> Option<String> {
+    structure::node_items(b, node).find_map(|s| {
+        let HirStmt::Attach(id) = s else { return None };
+        let a = b.attachments().get(id)?;
+        if a.kind != AttachmentKind::Directive(BuiltinDirective::Wire) {
+            return None;
+        }
+        let &[HirArg::Value(e)] = a.args.get(b.args())? else {
+            return None;
+        };
+        body_path_string(b, e)
+    })
+}
+
+fn slot_wires(
+    r: &mut HirResolver<'_>,
+    owner: OwnerId,
+    b: &BodyHir,
+    slots: &BTreeMap<String, SlotAcc>,
+) -> BTreeMap<NodeId, String> {
+    let scope = |block| {
+        b.block(block)?.iter().find_map(|s| match *s {
+            HirStmt::Control(Control::Scope, x) => Some(x),
+            _ => None,
+        })
+    };
+    let mut roots = BTreeMap::new();
+    let mut sites = Vec::new();
+    for acc in slots.values() {
+        if let Some(path) = &acc.wire
+            && builtin_wire(path).is_none()
+            && r.universe.protocol_role(owner.file, path).is_none()
+        {
+            r.error_owner(owner, "E205", format!("unknown slot wire {path}"));
+        }
+    }
+    for slot in b.slots().values() {
+        let name = slot.name.and_then(|n| b.text(n)).unwrap_or_default();
+        if let Some(path) = slots.get(name).and_then(|a| a.wire.as_deref()) {
+            if let Some(block) = scope(slot.contract) {
+                sites.push((block, path.to_owned()));
+            }
+        }
+    }
+    for (id, node) in b.nodes().iter() {
+        let Some(block) = node_body_block(b, node) else {
+            continue;
+        };
+        let Some(target) = nominal_name(b, node.tag)
+            .and_then(|tag| r.universe.resolve(owner.file, &tag))
+            .and_then(|sym| r.universe.component_contract(sym.owner))
+        else {
+            continue;
+        };
+        let mut default_fill = false;
+        for &stmt in structure::flattened(b, block) {
+            let (name, payload, content) = match stmt {
+                HirStmt::Control(Control::Fill(_), args) => (
+                    b.block(args).unwrap_or_default().iter().find_map(|s| {
+                        if let HirStmt::Label(n) = *s {
+                            b.text(n)
+                        } else {
+                            None
+                        }
+                    }),
+                    args,
+                    scope(args),
+                ),
+                HirStmt::Forward(fid)
+                    if let Some(f) = b.forwards().get(fid)
+                        && f.kind == ForwardKind::Slot =>
+                {
+                    (
+                        f.inner.and_then(|n| b.text(n)),
+                        f.payload,
+                        scope(f.payload).and_then(scope),
+                    )
+                }
+                _ => continue,
+            };
+            default_fill |= name.is_none();
+            let Some(slot) = target.slots.get(name.unwrap_or_default()) else {
+                continue;
+            };
+            if slot.required
+                && b.block(payload)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|s| matches!(s, HirStmt::Expr(_)))
+            {
+                r.error_at(
+                    owner,
+                    id,
+                    "E410",
+                    "a guarded fill needs a fallback for a required slot",
+                );
+            }
+            let effective = if let HirStmt::Forward(fid) = stmt
+                && let Some(f) = b.forwards().get(fid)
+            {
+                let outer = f
+                    .effective_outer
+                    .and_then(|n| b.text(n))
+                    .unwrap_or_default();
+                slots
+                    .get(outer)
+                    .and_then(|s| s.wire.as_ref())
+                    .or(slot.wire.as_ref())
+            } else {
+                slot.wire.as_ref()
+            };
+            if let (Some(content), Some(path)) = (content, effective) {
+                sites.push((content, path.clone()));
+            }
+        }
+        if !default_fill
+            && let Some(path) = target.slots.get("").and_then(|s| s.wire.as_ref())
+            && b.block(block)
+                .unwrap_or_default()
+                .iter()
+                .any(|s| is_flow_stmt(*s))
+        {
+            sites.push((block, path.clone()));
+        }
+    }
+    for (block, path) in sites {
+        let mut nodes = BTreeSet::new();
+        if !collect_exclusive_roots(b, block, &mut nodes) {
+            r.error_owner(
+                owner,
+                "E410",
+                "a wired slot requires exactly one concrete flow root on every path",
+            );
+            continue;
+        }
+        for id in nodes {
+            let Some(node) = b.nodes().get(id) else {
+                continue;
+            };
+            if let Some(existing) = explicit_wire(b, node) {
+                if existing != path {
+                    r.error_at(
+                        owner,
+                        id,
+                        "E205",
+                        format!("slot requires {path}, conflicting @wire({existing})"),
+                    );
+                }
+            } else {
+                roots.insert(id, path.clone());
+            }
+        }
+    }
+    roots
 }

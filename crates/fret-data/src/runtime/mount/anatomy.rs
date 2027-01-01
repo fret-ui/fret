@@ -41,10 +41,11 @@ pub(super) fn wrapper_symbol(owner: &rom::Owner) -> Option<u32> {
 
 fn wrapper_name<'a>(bundle: &'a FretBundle, owner: &rom::Owner) -> Option<&'a str> {
     let symbol = wrapper_symbol(owner)?;
-    bundle
-        .string(symbol)?
-        .rsplit_once("::")
-        .map(|(_, name)| name)
+    let path = bundle.string(symbol)?;
+    if bundle.is_custom_controller(path) {
+        return None;
+    }
+    path.rsplit_once("::").map(|(_, name)| name)
 }
 
 fn protocol_name_matches(tag: &str, controller: &str) -> bool {
@@ -418,11 +419,17 @@ impl MountedBundle {
     }
 
     pub(super) fn validate_parts(
-        &self,
-        tree: &super::UiTree,
+        &mut self,
+        tree: &mut super::UiTree,
         store: &super::DataStore,
         previous: Option<&Self>,
     ) -> Result<(), BundleError> {
+        if self.bundle.program.has_protocols() {
+            let mut pairs = std::mem::take(&mut self.bundle.lifecycle.attachments.pairs);
+            let result = self.pair_routes(tree, store, &mut pairs);
+            self.bundle.lifecycle.attachments.pairs = pairs;
+            result?;
+        }
         if self.bundle.tags.iter().all(|spec| spec.parts().is_empty()) {
             return Ok(());
         }

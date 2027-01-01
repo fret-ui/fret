@@ -88,8 +88,8 @@ fn invalid_fill_binders_are_rejected() {
         ("()", "E410"),
         ("( /* no binders */ )", "E410"),
         ("(label: _, _)", "E101"),
-        ("(label: _, relay: true)", "E410"),
-        ("(relay: true)", "E410"),
+        ("(label: _, relay: true)", "E101"),
+        ("(relay: true)", "E101"),
     ] {
         let output = compile(
             PAYLOAD,
@@ -109,7 +109,7 @@ fn invalid_fill_binders_are_rejected() {
 
 #[test]
 fn full_positional_and_relay_binders_are_accepted() {
-    for binders in ["(_, _)", "(label: _, count: _, relay: true)"] {
+    for binders in ["(_, _)", "(label: _, count: _) => slot editor"] {
         let output = compile(
             PAYLOAD,
             &format!("Field() {{ fill editor{binders} {{ frame }} }}"),
@@ -141,12 +141,19 @@ fn positional_fill_lint_follows_the_resolved_package_and_preserves_relay_arity()
         ("(caption, _)", "allow", None, false),
         ("(label: caption)", "deny", None, false),
         (
-            "(label: caption, count: _, relay: true)",
+            "(label: caption, count: _) => slot editor",
             "deny",
             None,
             false,
         ),
-        ("(label: caption, relay: true)", "deny", None, true),
+        ("(missing: caption) => slot editor", "deny", None, true),
+        ("(label: caption) => slot editor", "deny", None, true),
+        (
+            "(caption, _) => slot editor",
+            "warn",
+            Some(Severity::Warning),
+            false,
+        ),
     ] {
         fs.insert_text("client/fret.toml", format!("[package]\nname='client'\nversion='1.0.0'\nrole='app'\nentry='main.fret'\n[dependencies]\nfields={{path='../library'}}\n[lints]\n{rule}='{level}'\n"));
         fs.insert_text("client/main.fret", format!("@fret(1)\nimport {{ Control }} from \"fields\"\nexport component Main() {{ Control() {{ fill editor{binders} {{ text(caption) }} }} }}\n"));
@@ -168,7 +175,7 @@ fn positional_fill_lint_follows_the_resolved_package_and_preserves_relay_arity()
             "{binders}: {:?}",
             output.diagnostics
         );
-        if binders == "(label: caption, relay: true)" {
+        if error && expected.is_none() {
             assert!(output.diagnostics.iter().any(|item| item.code == "E410"));
         }
     }
@@ -229,7 +236,7 @@ fn one_positional_binder_already_depends_on_the_arity_of_an_external_slot() {
         ("(caption) { text(caption) }", "allow", None),
         ("(label: caption) { text(caption) }", "deny", None),
         (
-            "(label: caption, relay: true) { text(caption) }",
+            "(label: caption) => slot editor(label: caption) { text(caption) }",
             "deny",
             None,
         ),

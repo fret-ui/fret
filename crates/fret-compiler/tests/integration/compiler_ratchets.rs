@@ -795,7 +795,13 @@ export component App(can_clear: Bool, current: Number?) {
 
 #[test]
 fn a_clearing_toggle_group_binds_a_nullable_key() {
-    for mode in ["", ", allow_empty: true", ", allow_empty: can_clear"] {
+    for mode in [
+        "",
+        ", allow_empty: true",
+        ", allow_empty: can_clear",
+        ", multiple: can_clear",
+        ", multiple: can_clear, allow_empty: can_clear",
+    ] {
         let source = format!(
             r#"
 export component App(can_clear: Bool) {{

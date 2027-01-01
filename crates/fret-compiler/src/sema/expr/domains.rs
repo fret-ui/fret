@@ -338,9 +338,7 @@ impl ExprChecker<'_> {
         let mut seen = BTreeSet::new();
         let mut binds = Vec::new();
         let mut bad = false;
-        let mut full_arity = stmts
-            .iter()
-            .any(|s| matches!(s, HirStmt::Control(Control::Bind(true), _)));
+        let mut full_arity = false;
         for s in stmts {
             if let HirStmt::Control(Control::Bind(false), sc) = *s {
                 let mut key = None;

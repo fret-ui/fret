@@ -2280,7 +2280,7 @@ impl<'a> Builder<'a> {
                 }) {
                     let payload = self.sequence(
                         c.iter()
-                            .filter(|x| x.k == K::FillArg)
+                            .filter(|x| x.k == K::FillArg || matches!(x.stmt(), Some(S::Expr(_))))
                             .filter_map(Child::located)
                             .chain([(
                                 S::Control(C::Scope, payload),
@@ -2483,10 +2483,7 @@ impl<'a> Builder<'a> {
             K::SlotArgs | K::SlotHeadArg => {
                 S::Control(C::Payload(k == K::SlotArgs), self.block(c)?)
             }
-            K::FillArg | K::BindField => S::Control(
-                C::Bind(word(c, "true") || has(c, K::Ellipsis)),
-                self.block(c)?,
-            ),
+            K::FillArg | K::BindField => S::Control(C::Bind(has(c, K::Ellipsis)), self.block(c)?),
             K::EnumCase => S::Declare(D::EnumCase, self.block(c)?),
             K::Field | K::PayloadField => S::Declare(D::Field, self.block(c)?),
             K::PayloadDecl => S::Declare(D::Payload, self.block(c)?),

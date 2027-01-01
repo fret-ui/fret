@@ -432,7 +432,10 @@ impl ExprChecker<'_> {
                     "@item_group requires a layout container and no arguments",
                 );
             }
-            if d == "wire" && a.wire.is_none() {
+            if d == "wire"
+                && a.wire.is_none()
+                && !matches!(args,[HirArg::Value(e)] if body_path_string(b,*e).and_then(|path|self.universe.protocol_role(self.owner.file,&path)).is_some())
+            {
                 self.resolver
                     .error_at(self.owner, id, "E205", "unknown @wire controller or role");
             }

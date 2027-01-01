@@ -232,7 +232,12 @@ fn project_root(
             mask |= bits;
             for &key in cap.exclusions.get(body.names()).unwrap_or_default() {
                 let Some(name) = body.text(key) else { continue };
-                for key in sema::root_exclusion_keys(name, bits) {
+                for key in sema::root_exclusion_keys(
+                    body,
+                    name,
+                    bits,
+                    matches!(caps, SpreadCaps::Explicit(_)),
+                ) {
                     *exclusions.entry(key.to_owned()).or_default() |= bits;
                 }
             }

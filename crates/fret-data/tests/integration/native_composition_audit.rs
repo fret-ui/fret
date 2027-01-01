@@ -709,7 +709,7 @@ fn relay_keeps_supply_scope_and_retained_handle_identity() {
             r#"@fret(1)
 component Leaf() {{ col {{ slot body(message: "exported") {{ text("fallback") }} }} }}
 component Wrapper() {{
-    Leaf() {{ fill body(message: supplied, relay: true) {{ slot body(message: supplied) {{ text("fallback") }} }} }}
+    Leaf() {{ fill body(message: supplied) => slot body(message: supplied) {{ text("fallback") }} }}
 }}
 export component Main() {{
     state lexical: String = "caller"
@@ -1103,4 +1103,51 @@ export component Controlled() {
             Some(&UiValue::Bool(true))
         );
     }
+}
+
+#[test]
+fn placement_box_and_shared_layout_reach_only_their_chosen_roots() {
+    let source = r##"@fret(1)
+component Split(...root: Props<Layout, Paint>) {
+    row(key: "outer", ...root<Placement, Paint>) {
+        col(key: "inner", ...root<BoxLayout, LayoutShared>)
+    }
+}
+export component Main() {
+    col {
+        Split(margin: 4px, pad: 5px, overflow: .clip, border: { width: 2px, color: #fff })
+        row &reference(margin: 4px, pad: 5px, overflow: .clip)
+        row &baseline
+    }
+}
+"##;
+    let mut tree = UiTree::new();
+    let mount = FretBundle::compile_single_module(source)
+        .unwrap()
+        .mount(
+            "Main",
+            &mut tree,
+            &mut DataStore::new(),
+            BundleMountOptions::default(),
+        )
+        .unwrap();
+    let outer = tree
+        .style(tree.find_by_key(mount.root(), "outer").unwrap())
+        .unwrap();
+    let inner = tree
+        .style(tree.find_by_key(mount.root(), "inner").unwrap())
+        .unwrap();
+    let reference = tree.style(mount.named_node("reference").unwrap()).unwrap();
+    let baseline = tree.style(mount.named_node("baseline").unwrap()).unwrap();
+    assert_eq!(outer.margin, reference.margin);
+    assert_eq!(inner.margin, baseline.margin);
+    assert_eq!(inner.padding, reference.padding);
+    assert_eq!(outer.padding, baseline.padding);
+    assert_ne!(reference.overflow_x, baseline.overflow_x);
+    assert_eq!(outer.overflow_x, baseline.overflow_x);
+    assert_eq!(inner.overflow_x, reference.overflow_x);
+    assert_eq!(inner.border_width, 2.0);
+    assert_eq!(outer.border_width, baseline.border_width);
+    assert_eq!(outer.border_color, fret_render::Color::WHITE);
+    assert_eq!(inner.border_color, baseline.border_color);
 }

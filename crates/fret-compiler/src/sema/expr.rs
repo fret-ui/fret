@@ -74,6 +74,10 @@ pub enum BindingTarget {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TypedBody {
+    /// Reads resolved to writable local places in the expression's lexical scope.
+    pub(crate) writable_reads: BTreeSet<ExprId>,
+    /// Required wire inherited by a concrete slot root.
+    pub(crate) slot_wires: BTreeMap<crate::hir::NodeId, String>,
     /// The immutable arena owning all expression type handles in this body.
     pub types: std::sync::Arc<TypeArena>,
     /// Resolved expression types, indexed by expression handle.
@@ -390,11 +394,13 @@ struct ExprChecker<'a> {
     inset_fields: BTreeMap<ExprId, [Option<crate::hir::Symbol>; 4]>,
     token_units: BTreeMap<ExprId, &'a str>,
     message_fields: BTreeMap<usize, Vec<String>>,
+    writable_reads: BTreeSet<ExprId>,
     binding_targets: BTreeMap<usize, BindingTarget>,
     payloads: Payloads,
     controller_relays: BTreeSet<String>,
     active_functions: BTreeSet<OwnerId>,
     inferred_values: Option<BTreeMap<OwnerId, TypeId>>,
+    boolean_actuals: BTreeMap<String, bool>,
     instantiation_depth: usize,
     deferred_events: Vec<(NodeId, Vec<(HirStmt, LocalEnv)>)>,
 }
@@ -456,11 +462,13 @@ impl<'a> ExprChecker<'a> {
             inset_fields: BTreeMap::new(),
             token_units: BTreeMap::new(),
             message_fields: BTreeMap::new(),
+            writable_reads: BTreeSet::new(),
             binding_targets: BTreeMap::new(),
             payloads: Payloads::default(),
             controller_relays: BTreeSet::new(),
             active_functions: BTreeSet::new(),
             inferred_values: None,
+            boolean_actuals: BTreeMap::new(),
             instantiation_depth,
             deferred_events: Vec::new(),
         }
@@ -507,6 +515,7 @@ impl<'a> ExprChecker<'a> {
         let diagnostics = std::mem::take(&mut self.resolver.diagnostics);
         BodyCheckOutput {
             typed: TypedBody {
+                slot_wires: Default::default(),
                 // Component diagnostics are reprojected by the component summary.
                 // Keep its shared typed body position independent.
                 emission_error: diagnostics
@@ -518,6 +527,7 @@ impl<'a> ExprChecker<'a> {
                 operand_types: self.operand_types,
                 types: std::sync::Arc::new(self.resolver.types),
                 expr_types: self.expr_types,
+                writable_reads: self.writable_reads,
                 binding_targets: self.binding_targets,
                 inset_sources: self.inset_sources,
                 inset_fields: self.inset_fields,

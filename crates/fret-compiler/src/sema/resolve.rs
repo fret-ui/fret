@@ -409,6 +409,25 @@ pub struct SemaUniverse<'a> {
 }
 
 impl<'a> SemaUniverse<'a> {
+    pub(crate) fn protocol(
+        &self,
+        file: FileId,
+        path: &str,
+    ) -> Option<&'a fret_loader::ControllerProtocol> {
+        self.catalogs?
+            .get(self.scopes.get(&file)?.package)?
+            .0
+            .protocol(path)
+    }
+    pub(crate) fn protocol_role(
+        &self,
+        file: FileId,
+        path: &str,
+    ) -> Option<(&'a fret_loader::ControllerProtocol, usize)> {
+        let (controller, name) = path.rsplit_once("::")?;
+        let p = self.protocol(file, controller)?;
+        Some((p, p.role_index(name)?))
+    }
     pub(crate) fn control(&self, file: FileId, tag: &str) -> Option<&'a crate::catalog::Control> {
         let (catalogs, index) = self.catalogs?.get(self.scopes.get(&file)?.package)?;
         catalogs.get(catalogs.resolve_tag(index, tag)?)

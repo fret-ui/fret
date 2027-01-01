@@ -1511,7 +1511,7 @@ fn components_places_slots_and_handlers_have_typed_roles() {
         override part title { pad: 0 }
         export part row_label = inner_label: Skin<Typography>
         @focus(remember: true)
-        fill cells(item: row, relay: true) { text(row) }
+        fill cells(item: row) => slot cells(item: row) { text(row) }
         fill ignored(_)
         on touch(value: touched, ...) => {
             let (a, b) = touched
@@ -1569,7 +1569,8 @@ fn components_places_slots_and_handlers_have_typed_roles() {
     let slots = root.descendants().find_map(ast::Slot::cast).unwrap();
     assert_eq!(slots.arguments().unwrap().arguments().count(), 4);
     let fill = root.descendants().find_map(ast::FillSlot::cast).unwrap();
-    assert_eq!(fill.arguments().filter(|a| a.is_relay()).count(), 1);
+    assert_eq!(fill.arguments().count(), 1);
+    assert!(fill.delegation().is_some());
     let write = root
         .descendants()
         .filter_map(ast::EmitOp::cast)

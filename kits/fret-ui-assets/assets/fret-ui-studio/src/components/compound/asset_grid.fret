@@ -329,9 +329,7 @@ export component AssetGridRoot(
                         fill virtual_rows(truncate_caption: single_line) {
                             slot virtual_rows(truncate_caption: single_line)
                         }
-                        fill tiles(relay: true) {
-                            slot
-                        }
+                        fill tiles => slot
                         fill empty {
                             slot empty {
                                 AssetGridEmpty(label: empty_label)
@@ -361,9 +359,7 @@ export component AssetGridRoot(
                         fill virtual_rows(truncate_caption: single_line) {
                             slot virtual_rows(truncate_caption: single_line)
                         }
-                        fill tiles(relay: true) {
-                            slot
-                        }
+                        fill tiles => slot
                         fill empty {
                             slot empty {
                                 AssetGridEmpty(label: empty_label)

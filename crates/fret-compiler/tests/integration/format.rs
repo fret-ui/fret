@@ -125,6 +125,7 @@ export slot title=heading
 export part{trigger @deprecated(note:"Old"), label=caption :Skin<Paint>,}
 export on{edit @deprecated(note:"Old"), outer_filter=filter,}
 fill body(value:v)=>slot editor(value:v)
+fill guarded(x) when show=>slot outer(value:x){frame}
 fill loading=>slot
 fill footer=>slot bottom{text("fallback")}
 fill=>slot
@@ -143,6 +144,7 @@ fill=>slot
         "export slot error",
         "export slot title = heading",
         "fill body(value: v) => slot editor(value: v)",
+        "fill guarded(x) when show => slot outer(value: x)",
     ] {
         assert!(formatted.contains(clause), "{formatted}");
     }

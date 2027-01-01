@@ -331,7 +331,7 @@ impl MountedBundle {
             return Ok(None);
         };
         let frame = &self.bundle.instances[row.frames[0]];
-        let inputs = frame.loop_inputs.ok_or(rom::INVALID)?;
+        let inputs = frame.loop_inputs.clone().ok_or(rom::INVALID)?;
         if inputs.parent != live.outer
             || inputs.source != Some(live.dags[0])
             || [inputs.item, inputs.index] != live.slots
@@ -445,7 +445,9 @@ impl MountedBundle {
                     identity: identities.next().ok_or(rom::INVALID)?,
                     loop_inputs: Some(LoopInputs {
                         frame,
-                        row_key: scratch.row_keys[ordinal].map(|key| (live.dags[1], key)),
+                        row_key: scratch.row_keys[ordinal]
+                            .clone()
+                            .map(|key| (live.dags[1], key)),
                         ..inputs
                     }),
                     ..Default::default()

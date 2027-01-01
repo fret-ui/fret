@@ -306,6 +306,48 @@ pub struct WireAttachmentRow {
     pub record_index: u32,
 }
 
+/// A resolved endpoint of a controller relationship.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WireEndpoint {
+    /// A compact canonical controller role.
+    BuiltIn(WireAttachment),
+    /// A role relative to its verified nominal protocol.
+    Custom {
+        /// Protocol table index.
+        protocol_idx: u16,
+        /// Index within the protocol's contiguous role range.
+        role_idx: u16,
+    },
+}
+impl Default for WireEndpoint {
+    fn default() -> Self {
+        Self::BuiltIn(WireAttachment::ABSENT)
+    }
+}
+impl WireEndpoint {
+    /// Encodes a custom endpoint using a global role ordinal in the low fifteen bits.
+    pub fn encode_custom(ordinal: u32) -> Result<u16, LoadError> {
+        if ordinal >= 0x8000 {
+            return Err(LoadError::QuotaExceededFailClosed);
+        }
+        Ok(0x8000 | ordinal as u16)
+    }
+    fn same_controller(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::BuiltIn(a), Self::BuiltIn(b)) => a.controller_id() == b.controller_id(),
+            (
+                Self::Custom {
+                    protocol_idx: a, ..
+                },
+                Self::Custom {
+                    protocol_idx: b, ..
+                },
+            ) => a == b,
+            _ => false,
+        }
+    }
+}
+
 /// Decoded 12-byte sparse edge metadata row in `0x0F ControllerWireTable`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -313,9 +355,9 @@ pub struct WireSparseEdge {
     /// Template containing this relationship.
     pub owner_id: u16,
     /// Controller role at the origin of the edge.
-    pub source_wire: WireAttachment,
+    pub source_wire: WireEndpoint,
     /// Controller role at the destination of the edge.
-    pub target_wire: WireAttachment,
+    pub target_wire: WireEndpoint,
     /// Relationship between the two roles.
     pub kind: WireEdgeKind,
     /// Edge modifiers restricted to the supported bit mask.
@@ -363,7 +405,7 @@ pub struct CustomWireAttachmentRow {
     /// Reserved word, currently zero.
     pub reserved: u16,
     /// Preorder index of the wire attachment record. Its only payload word
-    /// selects this row. Sparse edges are reserved for built-in endpoints.
+    /// selects this row.
     pub record_index: u32,
 }
 
@@ -383,6 +425,31 @@ pub struct VerifiedControllerWireTable<'a> {
 }
 
 impl<'a> VerifiedControllerWireTable<'a> {
+    fn endpoint(&self, word: u16) -> Option<WireEndpoint> {
+        if word & 0x8000 == 0 {
+            let [controller, role] = word.to_le_bytes();
+            return Some(WireEndpoint::BuiltIn(
+                WireAttachment::from_builtin_present(controller, role).ok()?,
+            ));
+        }
+        let ordinal = u32::from(word & 0x7fff);
+        let (mut lo, mut hi) = (0, self.protocol_count());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let p = self.protocol(mid as usize)?;
+            if ordinal < p.role_start {
+                hi = mid;
+            } else if ordinal - p.role_start >= p.role_count {
+                lo = mid + 1;
+            } else {
+                return Some(WireEndpoint::Custom {
+                    protocol_idx: u16::try_from(mid).ok()?,
+                    role_idx: (ordinal - p.role_start) as u16,
+                });
+            }
+        }
+        None
+    }
     /// Number of protocol rows.
     pub const fn protocol_count(&self) -> u32 {
         self.protocol_count
@@ -437,7 +504,17 @@ impl<'a> VerifiedControllerWireTable<'a> {
     /// Distribution features required by this section, including any nominal protocols.
     pub fn required_features(&self) -> u64 {
         let mut bits = crate::ABI_FEAT_CONTROLLER_WIRE_TABLE;
-        if self.protocol_count() != 0 || self.custom_attachment_count() != 0 {
+        if self.protocol_count() != 0
+            || self.custom_attachment_count() != 0
+            || self
+                .sparse_edge_bytes
+                .as_chunks::<WIRE_SPARSE_EDGE_LEN>()
+                .0
+                .iter()
+                .any(
+                    |row| matches!(row,[_,_,_,source,_,target,..] if (source | target) & 0x80 != 0),
+                )
+        {
             bits |= crate::ABI_FEAT_CUSTOM_WIRE_PROTOCOLS;
         }
         bits
@@ -490,8 +567,8 @@ impl<'a> VerifiedControllerWireTable<'a> {
         let raw = SafeBytes(self.sparse_edge_bytes).slice(off, WIRE_SPARSE_EDGE_LEN)?;
         let r = SafeBytes(raw);
         let owner_id = r.u16_le(0)?;
-        let source_wire = WireAttachment::from_builtin_present(r.u8_at(2)?, r.u8_at(3)?).ok()?;
-        let target_wire = WireAttachment::from_builtin_present(r.u8_at(4)?, r.u8_at(5)?).ok()?;
+        let source_wire = self.endpoint(r.u16_le(2)?)?;
+        let target_wire = self.endpoint(r.u16_le(4)?)?;
         let kind = WireEdgeKind::from_u8(r.u8_at(6)?)?;
         let flags = r.u8_at(7)?;
         let node_record_index = r.u32_le(8)?;
@@ -634,27 +711,21 @@ pub fn verify_controller_wire_table<'a>(
         prev_attach_key = Some(key);
     }
 
-    let mut prev_edge_key: Option<(u16, u32, WireAttachment, WireAttachment, u8)> = None;
-    for row in sparse_edge_bytes.as_chunks::<WIRE_SPARSE_EDGE_LEN>().0 {
-        let rr = SafeBytes(row);
-        let owner_id = rr.u16_le(0).ok_or(LoadError::InvalidHeaderOrDigest)?;
-        let source = WireAttachment::from_builtin_present(
-            rr.u8_at(2).ok_or(LoadError::InvalidHeaderOrDigest)?,
-            rr.u8_at(3).ok_or(LoadError::InvalidHeaderOrDigest)?,
-        )?;
-        let target = WireAttachment::from_builtin_present(
-            rr.u8_at(4).ok_or(LoadError::InvalidHeaderOrDigest)?,
-            rr.u8_at(5).ok_or(LoadError::InvalidHeaderOrDigest)?,
-        )?;
-        let kind_raw = rr.u8_at(6).ok_or(LoadError::InvalidHeaderOrDigest)?;
-        let kind = WireEdgeKind::from_u8(kind_raw).ok_or(LoadError::InvalidHeaderOrDigest)?;
-        let flags = rr.u8_at(7).ok_or(LoadError::InvalidHeaderOrDigest)?;
-        let node_record_index = rr.u32_le(8).ok_or(LoadError::InvalidHeaderOrDigest)?;
+    let mut prev_edge_key = None;
+    for i in 0..sparse_edge_count {
+        let WireSparseEdge {
+            owner_id,
+            source_wire: source,
+            target_wire: target,
+            kind,
+            flags,
+            node_record_index,
+        } = table.sparse_edge(i as usize).ok_or(invalid)?;
+        let kind_raw = kind as u8;
         if (flags & !WIRE_EDGE_VALID_FLAGS) != 0 {
             return Err(LoadError::InvalidHeaderOrDigest);
         }
-        if kind == WireEdgeKind::PairedRole
-            && (source.controller_id != target.controller_id || source == target)
+        if kind == WireEdgeKind::PairedRole && (!source.same_controller(target) || source == target)
         {
             return Err(LoadError::InvalidHeaderOrDigest);
         }

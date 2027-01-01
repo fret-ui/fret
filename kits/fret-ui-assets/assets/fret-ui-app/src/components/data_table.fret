@@ -696,11 +696,9 @@ export component DataTable(
                                     variable_row_height: variable_row_height,
                                 ) as export part row = row {
                                     on select(id) => emit self::select(id)
-                                    fill cell(row: row, relay: true) {
-                                        slot cell(row: row) {
-                                            TableCells(row: row, wrap_cells: variable_row_height) {
-                                                export part cell = cell
-                                            }
+                                    fill cell(row: row) => slot cell(row: row) {
+                                        TableCells(row: row, wrap_cells: variable_row_height) {
+                                            export part cell = cell
                                         }
                                     }
                                 }
@@ -715,11 +713,9 @@ export component DataTable(
                                 variable_row_height: variable_row_height,
                             ) as export part row = row {
                                 on select(id) => emit self::select(id)
-                                fill cell(row: row, relay: true) {
-                                    slot cell(row: row) {
-                                        TableCells(row: row, wrap_cells: variable_row_height) {
-                                            export part cell = cell
-                                        }
+                                fill cell(row: row) => slot cell(row: row) {
+                                    TableCells(row: row, wrap_cells: variable_row_height) {
+                                        export part cell = cell
                                     }
                                 }
                             }

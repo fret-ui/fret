@@ -120,6 +120,15 @@ impl Owner<'_, '_> {
         {
             self.wire(w)?;
         }
+        if let Some(path) = self
+            .image
+            .typed
+            .get(&self.origin)
+            .and_then(|t| t.slot_wires.get(&node))
+            .cloned()
+        {
+            self.nominal_wire(&path)?;
+        }
         Ok(NodeRecord {
             idx,
             tag,

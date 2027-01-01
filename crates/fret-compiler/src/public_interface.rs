@@ -392,6 +392,18 @@ impl PublicEntryInterface {
             slots: self.slots.clone(),
             parts: self.parts.clone(),
             root_capability_mask: self.root_capability_mask,
+            root_exclusions: {
+                let mut excluded = BTreeMap::new();
+                for root in self.root_targets() {
+                    for (key, bits) in &root.exclusions {
+                        let mask = bits & root.capability_mask & crate::sema::root_caps(key);
+                        if mask != 0 {
+                            *excluded.entry(key.clone()).or_insert(0u16) |= mask;
+                        }
+                    }
+                }
+                excluded
+            },
             single_flow_root: self.single_flow_root,
             forwarded_root_tag: self.forwarded_root.as_ref().map(|root| root.tag.clone()),
         }
@@ -439,10 +451,10 @@ impl ForwardedRoot {
             .unwrap_or_default();
         required != 0
             && required & (self.capability_mask & !excluded) == required
-            && crate::sema::border_fields(name).is_none_or(|fields| {
-                fields
-                    .iter()
-                    .all(|(_, atom)| !self.exclusions.contains_key(*atom))
+            && crate::sema::root_keys(name).all(|atom| {
+                self.exclusions
+                    .get(atom)
+                    .is_none_or(|bits| bits & required == 0)
             })
     }
 
@@ -460,7 +472,8 @@ pub(crate) fn capability_names(mask: u16) -> impl Iterator<Item = &'static str> 
         CAP_LAYOUT
     };
     [
-        (CAP_LAYOUT_SHARED, "Layout"),
+        (CAP_LAYOUT_SHARED & !split, "Layout"),
+        (CAP_LAYOUT_SHARED & split, "LayoutShared"),
         (CAP_PLACEMENT & split, "Placement"),
         (CAP_BOX_LAYOUT & split, "BoxLayout"),
         (CAP_PAINT, "Paint"),

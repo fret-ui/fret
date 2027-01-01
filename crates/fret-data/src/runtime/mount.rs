@@ -1229,6 +1229,7 @@ struct ParameterBinding {
 
 #[derive(Default)]
 struct Instance {
+    inactive_fills: Vec<usize>,
     owner: u16,
     identity: build::SiteIdentity,
     state_scope: usize,
@@ -3417,12 +3418,33 @@ impl MountedBundle {
         store: &mut DataStore,
         force: bool,
         retained_output: &reload::RetainedOutput<'_>,
+        prepare: impl FnMut(
+            &UiTree,
+            &mut DataStore,
+            crate::patch::ControllerCandidate<'_>,
+            &mut crate::patch::ControllerProjections<'_>,
+        ),
+    ) -> Result<SmallVec<[NodeId; 4]>, BundleError> {
+        self.flush_with_controller_admission(tree, store, force, retained_output, prepare, |_| {
+            Ok(())
+        })
+    }
+
+    /// Checks the settled controller topology before committing a structural refresh.
+    #[doc(hidden)]
+    pub fn flush_with_controller_admission(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        force: bool,
+        retained_output: &reload::RetainedOutput<'_>,
         mut prepare: impl FnMut(
             &UiTree,
             &mut DataStore,
             crate::patch::ControllerCandidate<'_>,
             &mut crate::patch::ControllerProjections<'_>,
         ),
+        mut validate: impl FnMut(&MountedBundle) -> Result<(), BundleError>,
     ) -> Result<SmallVec<[NodeId; 4]>, BundleError> {
         self.check_owner(tree, store)?;
         store.sync_fallback();
@@ -3465,6 +3487,9 @@ impl MountedBundle {
                         outputs = samples;
                     }
                     continue;
+                }
+                if let Some(view) = prepared.controller_view(self) {
+                    validate(view.mount())?;
                 }
                 self.admit_mount_reconciliation(
                     tree,

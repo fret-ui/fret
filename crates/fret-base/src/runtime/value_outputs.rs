@@ -800,6 +800,7 @@ pub(crate) struct BasePublication<'a> {
     additional: Option<(InstanceId, &'a mut BaseRuntime)>,
     admission: Option<&'a mut dyn MountAdmission>,
     admitted: SmallVec<[InstanceId; 4]>,
+    validated_protocols: SmallVec<[InstanceId; 4]>,
     deltas: StagedDeltas,
     resident_reloads: SmallVec<[(InstanceId, TreeViewPoolReloads); 2]>,
     replacement_pools: SmallVec<[(InstanceId, TreeViewPoolMounts); 2]>,
@@ -817,6 +818,7 @@ impl<'a> BasePublication<'a> {
             additional: None,
             admission: None,
             admitted: SmallVec::new(),
+            validated_protocols: Default::default(),
             deltas,
             resident_reloads: SmallVec::new(),
             replacement_pools: SmallVec::new(),
@@ -921,6 +923,10 @@ impl<'a> BasePublication<'a> {
         }
         for mount in mounts {
             let instance = mount.root_instance();
+            if self.validated_protocols.contains(&instance) {
+                self.controls_for_mut(mount)
+                    .record_protocol_admission(mount);
+            }
             if settle_ime {
                 self.controls_for_mut(mount)
                     .settle_ime_announcements_for_mount(tree, instance);
@@ -958,6 +964,19 @@ impl Drop for BasePublication<'_> {
 }
 
 impl MountPublication for BasePublication<'_> {
+    fn validate_candidate(
+        &mut self,
+        current: &MountedBundle,
+        candidate: &MountedBundle,
+    ) -> Result<(), fret_data::runtime::BundleError> {
+        let controls = self.controls_for(current);
+        candidate.validate_protocols(&controls.protocols)?;
+        if !controls.protocols.is_empty() {
+            self.validated_protocols.push(current.root_instance());
+        }
+        Ok(())
+    }
+
     fn defer_reload_children(&self, controller: u8, role: &str) -> bool {
         controller == crate::controls::tabs::SPEC.wire_id() && role == crate::registry::PANEL.0
     }

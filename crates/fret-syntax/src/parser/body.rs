@@ -420,6 +420,9 @@ impl<'a> Parser<'a> {
                 p.node(K::FillArg, |p| p.fill_arg(&mut style));
             });
         }
+        if self.eat_word("when") {
+            self.expr_no_record();
+        }
         if self.kind() == K::Arrow {
             self.node(K::SlotDelegation, |p| {
                 p.bump();
@@ -444,7 +447,9 @@ impl<'a> Parser<'a> {
         if named {
             self.finish(mark, K::SurfaceKey);
             self.expect_cont(K::Colon);
-            if !(name == "relay" && self.eat_word("true")) {
+            if name == "relay" && self.eat_word("true") {
+                self.error_at(D::UnexpectedToken, head.range, "removed relay argument, use fill inner(args) => slot outer(args) { fallback } instead");
+            } else {
                 self.binder();
             }
         } else {
@@ -470,7 +475,7 @@ impl<'a> Parser<'a> {
     }
 
     fn optional_slot_name(&mut self) {
-        if self.kind() == K::Ident && value(self.word()) {
+        if self.kind() == K::Ident && !self.at("when") && value(self.word()) {
             self.key();
         }
     }
@@ -510,6 +515,12 @@ impl<'a> Parser<'a> {
 
     fn slot_head_arg(&mut self) {
         match self.word() {
+            "wire" => {
+                self.key();
+                self.expect_cont(K::Colon);
+                self.check_wire_path();
+                self.expr();
+            }
             "anchor" => {
                 self.key();
                 self.expect_cont(K::Colon);

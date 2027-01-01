@@ -797,11 +797,11 @@ impl MountedBundle {
                             .lexical_parent
                             .or(frame.caller.map(|(parent, _)| parent))
                     })
-                    .filter_map(|frame| self.bundle.instances[frame].loop_inputs)
+                    .filter_map(|frame| self.bundle.instances[frame].loop_inputs.as_ref())
                     .any(|old| {
                         old.duplicate_group
                             || candidate.bundle.instances.iter().any(|frame| {
-                                frame.loop_inputs.is_some_and(|new| {
+                                frame.loop_inputs.as_ref().is_some_and(|new| {
                                     new.duplicate_group && new.group == old.group
                                 })
                             })
