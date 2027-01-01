@@ -5,6 +5,7 @@ use super::{
     axis_vector,
 };
 use crate::layout::OverscrollBehavior;
+use crate::tree::NodeCapabilities as Caps;
 use crate::{
     EventKind, FrameDiagnosticRecord, NodeId, PointerId, RoutingReason, ScrollDecision, SeatId,
     UiTree,
@@ -159,6 +160,7 @@ impl UiTree {
                     ..Default::default()
                 }
             };
+            self.note(id, Caps::SCROLL_MOTION);
             let next = &mut self.scroll_motion.tracks.entry(id).or_default().axes[axis];
             visual_changed |= next.overshoot() != 0.0;
             *next = AxisMotion {
@@ -237,6 +239,7 @@ impl UiTree {
                     break;
                 };
                 let max_overscroll = self.scroll_bounce_config(id).max_overscroll_ratio;
+                self.note(id, Caps::SCROLL_MOTION);
                 self.scroll_motion.tracks.entry(id).or_default().axes[axis] = AxisMotion {
                     lease: Some(lease),
                     owner: Some(AxisOwner::Edge(owner)),
@@ -689,6 +692,7 @@ impl UiTree {
                 continue;
             }
             if let Some(lease) = self.session_scroll_lease(owner, id, axis) {
+                self.note(id, Caps::SCROLL_MOTION);
                 let track = &mut self.scroll_motion.tracks.entry(id).or_default().axes[axis];
                 changed |= track.overshoot() != overshoot;
                 *track = AxisMotion {

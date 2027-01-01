@@ -7,7 +7,10 @@ import {
     HudLabel,
     HudPanelSkin,
     HudProgress,
+    hud_backing,
 } from "@fret_ui/game"
+
+import { click_ink } from "./cue_profiles.fret"
 
 export import { HudCueProfile, HudCueTokens, HudFeedback, accessible } from "./cue_profiles.fret"
 
@@ -26,16 +29,84 @@ export struct Quest {
     objectives: List<QuestObjective> = []
 }
 
+skin QuestChevronSkin(collapsed: Bool = false) {
+    size: 0.4rem * $GameViewportTokens.scale
+    anchor: .center
+    offset_x: collapsed ? -0.1rem * $GameViewportTokens.scale : 0dp
+    offset_y: collapsed ? 0dp : -0.1rem * $GameViewportTokens.scale
+    border_top_width: 1.5dp
+    border_end_width: 1.5dp
+    border_color: $GameTokens.accent
+    transform: { rotate: collapsed ? 45deg : 135deg }
+    @transition(prop: .transform, duration: $GameTokens.motion.fast, curve: .ease_out)
+    when .rtl {
+        offset_x: collapsed ? 0.1rem * $GameViewportTokens.scale : 0dp
+        transform: { rotate: collapsed ? -45deg : -135deg }
+    }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .transform, duration: $GameTokens.motion.instant, curve: .linear)
+    }
+}
+
+component ObjectiveGlyph(completed: Bool) {
+    let scale = $GameViewportTokens.scale
+    frame(
+        w: 0.9rem * scale,
+        h: 1.15rem * scale,
+        align_x: .center,
+        align_y: .center,
+        hit: .none,
+        a11y: .decorative,
+    ) {
+        if completed {
+            // Solid filled circular badge with inner contrast checkmark — distinct shape from hollow diamond.
+            frame(
+                size: 0.72rem * scale,
+                radius: $GameTokens.round_radius,
+                corner_smoothing: 0.0,
+                bg: $GameTokens.resource.health,
+                hit: .none,
+                a11y: .decorative,
+            ) {
+                frame(
+                    w: 0.24rem * scale,
+                    h: 0.42rem * scale,
+                    anchor: .center,
+                    offset_y: -0.05rem * scale,
+                    direction: .ltr,
+                    border_bottom_width: 1.5dp,
+                    border_end_width: 1.5dp,
+                    border_color: $GameTokens.curtain,
+                    transform: { rotate: 42deg },
+                    hit: .none,
+                    a11y: .decorative,
+                )
+            }
+        } else {
+            // Hollow rotated tactical diamond for active in-progress objectives.
+            frame(
+                size: 0.48rem * scale,
+                bg: .transparent,
+                border: { width: 1.5dp, color: $GameTokens.accent },
+                transform: { rotate: 45deg },
+                hit: .none,
+                a11y: .decorative,
+            )
+        }
+    }
+}
+
 component QuestToggle(quest: Quest, label: String, cue: HudCueProfile?, feedback: HudFeedback?) wraps headless::Toggle {
     event toggle()
     row(
         skin: HudActionSkin,
+        pad_y: 0.375rem * $GameViewportTokens.scale,
         value: quest.tracked,
         cue_asset: feedback?.asset,
         cue_haptic: feedback?.haptic ?? .light,
         selected: quest.tracked,
         a11y_label: f"{label}: {quest.label}",
-        color: cue == HudCueProfile::Click && quest.tracked ? $HudCueTokens.click : $GameTokens.ink,
+        color: cue == HudCueProfile::Click && quest.tracked ? click_ink() : $GameTokens.ink,
     ) @wire(headless::Toggle::Trigger) as export part trigger: Skin<Paint, Typography, Motion> {
         on change => emit self::toggle()
         text(label, a11y: .decorative)
@@ -56,9 +127,11 @@ export component QuestTracker(
     event toggle(RowKey)
     event track(RowKey)
 
+    let scale = $GameViewportTokens.scale
     col &quest_tracker(
-        w: clamp(0dp, 100%, 360dp * $GameViewportTokens.scale),
+        w: clamp(0dp, 100%, 360dp * scale),
         skin: HudPanelSkin,
+        bg: hud_backing($GameTokens.panel),
         role: .group,
         a11y_label: label,
         ...root,
@@ -75,35 +148,47 @@ export component QuestTracker(
             label: label,
             heading: true,
             color: $GameTokens.accent,
-            font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
+            font_size: $GameTokens.font_size.caption * scale,
+            letter_spacing: $GameTokens.tracking_wide,
             role: .heading,
+            heading_level: 2,
         ) as export part heading: Skin<Paint, Typography>
         for quest in quests key quest.id {
-            col(w: .fill, gap: $GameTokens.space_xs, role: .group, a11y_label: quest.label) {
-                row(w: .fill, wrap: true, align_y: .center, gap: $GameTokens.space_xs) {
+            let has_objectives = len(quest.objectives) > 0
+            col(
+                w: .fill,
+                gap: $GameTokens.space_xs * scale,
+                role: .group,
+                a11y_label: quest.label,
+            ) {
+                row(w: .fill, wrap: true, align_y: .center, gap: $GameTokens.space_xs * scale) {
                     HudButton(
                         label: quest.label,
-                        gap: $GameTokens.space_xs,
+                        w: show_track ? clamp(120dp * scale, 1fr, 100%) : .fill,
+                        pad_y: 0.375rem * scale,
+                        align_x: .start,
+                        gap: $GameTokens.space_sm * scale,
                         aria_expanded: !quest.collapsed,
                     ) as export part toggle = trigger: Skin<Paint, Typography, Motion> {
                         on press => emit self::toggle(quest.id)
                         fill {
-                            frame(size: 12dp * $GameViewportTokens.scale, a11y: .decorative) {
-                                frame(
-                                    size: 7dp * $GameViewportTokens.scale,
-                                    anchor: .center,
-                                    border_top_width: 1.5dp,
-                                    border_end_width: 1.5dp,
-                                    border_color: $GameTokens.accent,
-                                    transform: { rotate: quest.collapsed ? 45deg : 135deg },
-                                    a11y: .decorative,
-                                ) {
-                                    when .rtl {
-                                        transform: { rotate: quest.collapsed ? -45deg : -135deg }
-                                    }
+                            if has_objectives {
+                                frame(size: 0.875rem * scale, hit: .none, a11y: .decorative) {
+                                    frame(
+                                        skin: QuestChevronSkin(collapsed: quest.collapsed),
+                                        hit: .none,
+                                        a11y: .decorative,
+                                    )
                                 }
                             }
-                            HudLabel(label: quest.label, a11y: .decorative)
+                            HudLabel(
+                                label: quest.label,
+                                w: 1fr,
+                                truncate: false,
+                                overflow_wrap: .anywhere,
+                                line_height: $GameTokens.leading_snug,
+                                a11y: .decorative,
+                            )
                         }
                     }
                     if show_track {
@@ -117,41 +202,52 @@ export component QuestTracker(
                         }
                     }
                 }
-                if !quest.collapsed {
+                if !quest.collapsed && len(quest.objectives) > 0 {
                     col(
                         w: .fill,
-                        gap: $GameTokens.space_xs,
-                        pad_start: $GameTokens.space_sm,
+                        gap: $GameTokens.space_xs * scale,
+                        pad_start: $GameTokens.space_sm * scale,
                         role: .list,
                     ) {
                         for objective in quest.objectives key objective.id {
-                            col(w: .fill, role: .listitem, gap: $GameTokens.space_xs) {
-                                row(
-                                    w: .fill,
-                                    wrap: true,
-                                    align_y: .baseline,
-                                    gap: $GameTokens.space_sm,
-                                ) {
-                                    text(
-                                        objective.label,
-                                        font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
-                                        overflow_wrap: .anywhere,
-                                    )
-                                    if objective.completed {
-                                        HudLabel(
-                                            label: t("fret-ui-hud-quest-complete"),
-                                            color: $GameTokens.accent,
-                                            font_weight: 700,
+                            row(
+                                w: .fill,
+                                role: .listitem,
+                                align_y: .start,
+                                gap: $GameTokens.space_xs * scale,
+                            ) {
+                                ObjectiveGlyph(completed: objective.completed)
+                                col(w: 1fr, gap: $GameTokens.space_xs * scale) {
+                                    row(
+                                        w: .fill,
+                                        wrap: true,
+                                        align_y: .baseline,
+                                        gap: $GameTokens.space_sm * scale,
+                                    ) {
+                                        text(
+                                            objective.label,
+                                            font_size: $GameTokens.font_size.caption * scale,
+                                            color: objective.completed ? $GameTokens.muted : $GameTokens.ink,
+                                            text_decoration: objective.completed ? .line_through : .none,
+                                            overflow_wrap: .anywhere,
                                         )
+                                        if objective.completed {
+                                            HudLabel(
+                                                label: t("fret-ui-hud-quest-complete"),
+                                                color: $GameTokens.resource.health,
+                                                font_size: $GameTokens.font_size.caption * scale,
+                                                font_weight: 700,
+                                            )
+                                        }
                                     }
-                                }
-                                if !objective.completed && objective.progress != null {
-                                    HudProgress(
-                                        label: objective.label,
-                                        progress: objective.progress ?? 0.0,
-                                        ink: $GameTokens.accent,
-                                        h: 3dp * $GameViewportTokens.scale,
-                                    ) as export part progress = track: Skin<Paint>
+                                    if !objective.completed && objective.progress != null {
+                                        HudProgress(
+                                            label: objective.label,
+                                            progress: objective.progress ?? 0.0,
+                                            ink: $GameTokens.accent,
+                                            h: 3dp * scale,
+                                        ) as export part progress = track: Skin<Paint>
+                                    }
                                 }
                             }
                         }

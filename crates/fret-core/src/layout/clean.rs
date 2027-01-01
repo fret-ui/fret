@@ -40,6 +40,7 @@ fn publish_clean_bounds(tree: &mut UiTree) {
         let entry = &mut tree.layout.nodes[node];
         entry.post = PostState::Clean;
         if !entry.flags.contains(LayoutFlags::EXITING) {
+            tree.links[node].note(crate::tree::NodeCapabilities::LAID_OUT);
             tree.spatial.write(node, layout_rect(entry.measured));
         }
     }
@@ -70,10 +71,7 @@ impl UiTree {
             ..LayoutState::default()
         };
         scratch.default_surface = self.layout.default_surface;
-        #[cfg(test)]
-        {
-            scratch.caches.reference_flex = true;
-        }
+        scratch.caches.reference_flex = true;
         for (_, offset) in &mut scratch.sticky_nodes {
             *offset = [0.0; 2];
         }
@@ -198,6 +196,9 @@ impl UiTree {
             );
             tree.refresh_sticky_offsets_in(|_, candidate| root == candidate, |_, _| {});
         }
+        // A clean solve is an independent oracle even in external test binaries.
+        let caches = &tree.layout.caches;
+        assert_eq!((caches.style_reuses, caches.fast_flex), (0, 0));
         tree.layout
             .nodes
             .keys()

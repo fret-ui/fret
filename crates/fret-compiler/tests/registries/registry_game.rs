@@ -345,7 +345,7 @@ fn game_compound_parts_and_facade_payloads_keep_their_public_contracts() {
         ("CastBarRoot", "col"),
         ("CastBar", "flow"),
         ("PartyFrameBadges", "row"),
-        ("ItemSlotRoot", "row"),
+        ("ItemSlotRoot", "col"),
         ("InventorySlotCard", "col"),
     ] {
         assert_eq!(component(name).2, Some(tag), "{name}");

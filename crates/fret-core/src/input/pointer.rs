@@ -1,4 +1,5 @@
 use crate::EventKind;
+use crate::tree::NodeCapabilities as Caps;
 
 use super::{
     ButtonPress, ButtonState, Capture, CaptureIntercept, CaptureMode, ChangeReason, CueTrigger,
@@ -593,11 +594,13 @@ impl UiTree {
     pub fn set_focus_on_pointer(&mut self, node: NodeId, policy: FocusOnPointer) {
         match policy {
             FocusOnPointer::Local | FocusOnPointer::KeepPrior if self.kind(node).is_some() => {
+                self.note(node, Caps::INPUT);
                 self.input.control_pointer_focus.insert(node, policy);
             }
             FocusOnPointer::Redirect(owner)
                 if self.kind(node).is_some() && self.kind(owner).is_some() =>
             {
+                self.note(node, Caps::INPUT);
                 self.input.control_pointer_focus.insert(node, policy);
             }
             _ => {

@@ -748,6 +748,78 @@ export component Main() {
 }
 
 #[test]
+fn reload_rejects_settled_destroy_panel_that_still_exceeds_node_limit() {
+    let source = r#"@fret(1)
+extern readonly selected: String
+export component Main() {
+    tabs(key: "outer", value: selected, keep_lifecycle: .destroy) {
+        row(key: "a") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "b") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "panel-a", item_key: "a") @wire(headless::Tabs::Panel) as export part panel
+        row(key: "panel-b", item_key: "b") @wire(headless::Tabs::Panel) as export part panel {
+            tabs(key: "inner", default_value: "y", keep_lifecycle: .destroy) {
+                row(key: "x") @wire(headless::Tabs::Tab) as export part tab
+                row(key: "y") @wire(headless::Tabs::Tab) as export part tab
+                row(key: "panel-x", item_key: "x") @wire(headless::Tabs::Panel) as export part panel {
+                    text("Dormant", key: "nested-dormant")
+                }
+                row(key: "panel-y", item_key: "y") @wire(headless::Tabs::Panel) as export part panel
+            }
+        }
+    }
+}
+"#;
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let selected = store.path("selected");
+    assert!(store.set(selected, "a".into()));
+    let mut base = BaseRuntime::default();
+    let namespace = fret_data::MountId("mod.tabs_quota_reject".into());
+    let mut policy = fret_data::SandboxPolicy::for_mount(namespace.clone());
+    policy.allow_read("selected");
+    policy.limits.max_nodes = 12;
+    let mut mount = fret_data::BlueprintDraft::new(parse_blueprint(source).unwrap())
+        .mount_with_tags(
+            &mut tree,
+            &mut store,
+            "Main",
+            fret_data::patch::MountOptions::default().with(|options| {
+                options.namespace = Some(namespace);
+                options.track_changes = true;
+            }),
+            &policy,
+            fret_base::CONTROL_TAGS,
+        )
+        .unwrap();
+    base.attach(&mut tree, &mut store, &mount).unwrap();
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    assert!(tree.find_by_key(mount.root(), "inner").is_none());
+    let next = source.replace(
+        "row(key: \"panel-y\", item_key: \"y\") @wire(headless::Tabs::Panel) as export part panel",
+        r#"row(key: "panel-y", item_key: "y") @wire(headless::Tabs::Panel) as export part panel {
+            for id in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] key id {
+                text("Live", key: "must-reject")
+            }
+        }"#,
+    );
+    store.enable_ingress().submit(selected, "b".into());
+    let error = base
+        .reload(
+            &mut tree,
+            &mut store,
+            &mut mount,
+            parse_blueprint(&next).unwrap(),
+        )
+        .unwrap_err();
+    assert!(
+        error.message.contains("Nodes limit of 12 exceeded"),
+        "{error:?}"
+    );
+    assert!(tree.find_by_key(mount.root(), "inner").is_none());
+    assert!(tree.find_by_key(mount.root(), "must-reject").is_none());
+}
+
+#[test]
 fn retagging_publishes_the_replacement_controllers_default() {
     let source = r#"
 @fret(1)

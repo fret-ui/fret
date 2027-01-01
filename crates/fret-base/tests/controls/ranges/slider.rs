@@ -841,3 +841,70 @@ export component Orrery() {
         None,
     );
 }
+
+#[test]
+fn branched_slider_thumb_drags_on_vertical_axis() {
+    let source = r#"@fret(1)
+skin VThumbSkin {
+    w: 10dp
+    h: 10dp
+    bg: #fff
+}
+skin HThumbSkin {
+    w: 16dp
+    h: 20dp
+    bg: #0f0
+}
+component BranchedHandle(vertical: Bool, value: Number) wraps headless::Slider {
+    event change(value: Number)
+    stack(
+        key: "slider",
+        w: 12dp,
+        h: 120dp,
+        value: value,
+        min: 0.0,
+        max: 1.0,
+        step: 0.001,
+        orientation: vertical ? .vertical : .horizontal,
+    ) {
+        on change(next) => emit self::change(next)
+        stack(key: "track", w: 100%, h: 100%, hit: .opaque) @wire(headless::Slider::Track) {
+            frame(w: 0px, h: 0px, hit: .none, a11y: .decorative) @wire(headless::Slider::Fill) {}
+            if vertical {
+                frame(key: "thumb", anchor: .center, hit_slop: 4dp, hit: .opaque, skin: VThumbSkin)
+                    @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint>
+            } else {
+                frame(key: "thumb", anchor: .center, hit_slop: 4dp, hit: .opaque, skin: HThumbSkin)
+                    @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint>
+            }
+        }
+    }
+}
+action moved(Number) = "moved"
+export component Orrery() {
+    col(w: 200dp, h: 200dp) {
+        BranchedHandle(vertical: true, value: 0.5) {
+            on change(v) => emit moved(v)
+        }
+    }
+}"#;
+    let mut ui = Surface::tagged(source, &[]);
+    let thumb = ui.node("thumb");
+    let track = ui.node("track");
+    let slider = ui.node("slider");
+    let from = ui.center("thumb");
+    let to = [from[0], from[1] - 12.0];
+    let pressed = ui.pointer(PointerButton::Primary, from, true);
+    let draft_after_press = ui.state("slider").draft_value().cloned();
+    let moved = ui.motion(from, to);
+    let draft_after_move = ui.state("slider").draft_value().cloned();
+    let released = ui.pointer(PointerButton::Primary, to, false);
+    let delta = ui.runtime.take_delta();
+    assert!(
+        matches!(draft_after_move, Some(UiValue::F64(v)) if v > 0.5 && v <= 1.0),
+        "expected draft > 0.5; pressed={pressed} moved={moved} released={released} draft_press={draft_after_press:?} draft_move={draft_after_move:?} thumb={:?} track={:?} slider={:?} delta={delta:?}",
+        ui.tree.bounds(thumb),
+        ui.tree.bounds(track),
+        ui.tree.bounds(slider),
+    );
+}

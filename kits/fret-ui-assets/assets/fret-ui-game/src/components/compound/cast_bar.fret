@@ -65,6 +65,18 @@ fn cast_presentation(
     }
 }
 
+export skin CastBarPanelSkin {
+    ...HudPanelSkin
+    w: clamp(0dp, 100%, 320dp)
+}
+
+export skin CastBarTrackSkin {
+    w: .fill
+    h: 10dp
+    bg: $GameTokens.track
+    overflow: .clip
+}
+
 export component CastBarRoot(
     spell: String = t("fret-ui-game-casting"),
     status: CastStatus = .Casting,
@@ -92,8 +104,7 @@ export component CastBarRoot(
         completed_label,
     )
     col(
-        skin: HudPanelSkin,
-        w: 320dp,
+        skin: CastBarPanelSkin,
         hit: .none,
         role: view.casting ? .progressbar : .group,
         aria_valuenow: view.casting ? view.fraction * 100.0 : null,
@@ -106,7 +117,7 @@ export component CastBarRoot(
         provide cast_name: spell
         provide cast_state: view.description
         slot {
-            row(w: .fill, gap: $GameTokens.space_sm) {
+            row(w: .fill, align_y: .center, gap: $GameTokens.space_sm) {
                 if !compact {
                     CastBarIcon()
                 }
@@ -147,8 +158,7 @@ export(package) component CastBarFlow(
     flow(
         dir: inline_track ? .row : .col,
         wrap: false,
-        skin: HudPanelSkin,
-        w: 320dp,
+        skin: CastBarPanelSkin,
         hit: .none,
         role: view.casting ? .progressbar : .group,
         aria_valuenow: view.casting ? view.fraction * 100.0 : null,
@@ -186,14 +196,22 @@ export component CastBarLabel(
         as export part game_cast_bar_label: Skin<Paint, Typography> {
         when compact {
             font_size: inline_track ? $GameTokens.font_size.radial_value : $GameTokens.label_size
-            line_height: inline_track ? 1.0x : 1.2x
+            line_height: inline_track ? $GameTokens.leading_none : $GameTokens.leading_snug
         }
         slot icon {}
         text(spell, w: 1fr, truncate: true, font_weight: 700)
         if casting && remaining != "" {
-            text(remaining, color: ink, direction: .ltr, font_numeric: .tabular, truncate: true)
+            text(
+                remaining,
+                color: ink,
+                font_weight: 600,
+                direction: .ltr,
+                font_numeric: .tabular,
+                max_lines: 1,
+                truncate: true,
+            )
         } else if show_status {
-            text(description, color: ink, aria_live: casting ? .off : .polite) {
+            text(description, color: ink, font_weight: 600, aria_live: casting ? .off : .polite) {
                 when compact {
                     w: clamp(0dp, .fit, 60%)
                     truncate: true
@@ -213,7 +231,7 @@ export(package) component CastBarStatus() {
 
 export component CastBarTrack(ticks: List<CastTick> = [], ...root: Props<Layout, Paint>) {
     consume cast_active as casting
-    stack(w: .fill, h: 10dp, bg: $GameTokens.track, hit: .none, a11y: .decorative, ...root)
+    stack(skin: CastBarTrackSkin, hit: .none, a11y: .decorative, ...root)
         as export part game_cast_bar_track: Skin<Paint> {
         slot {
             CastBarFill()

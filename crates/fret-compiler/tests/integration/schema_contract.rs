@@ -794,10 +794,29 @@ fn smooth_corners_and_gradient_paints_use_bounded_nullable_types() {
         format!("linear_gradient(20deg, {stops})"),
         format!("radial_gradient({stops}, (25%, 50%))"),
         format!("conic_gradient({stops}, 45deg, (50%, 75%))"),
+        "linear_gradient(90deg, [(.transparent, 0%), (#ffffff, 100%)])".into(),
+        "radial_gradient([(.transparent, 0.0), (#112233, 1.0)])".into(),
+        "conic_gradient([(.transparent, 0%), (#ffffff, 100%)], 0deg, (50%, 50%))".into(),
     ] {
         app(&format!(
             "export component App() {{ frame(corner_smoothing: 60%, border_gradient: {gradient}) {{ text(\"Wave\", text_gradient: {gradient}) }} }}"
         ));
+    }
+    app(
+        "export component App() { frame(bg: with_alpha(.transparent, 0.5), border_color: mix_color(.transparent, #ffffff, 0.5)) }",
+    );
+    for invalid_inherit in [
+        "frame(bg: with_alpha(.inherit, 0.5))",
+        "frame(bg: mix_color(.inherit, #ffffff, 0.5))",
+        "frame(bg: linear_gradient(90deg, [(.inherit, 0%), (#ffffff, 100%)]))",
+        "frame(bg: radial_gradient([(.inherit, 0%), (#ffffff, 100%)]))",
+        "frame(bg: conic_gradient([(.inherit, 0%), (#ffffff, 100%)]))",
+    ] {
+        reject(
+            &format!("export component App() {{ {invalid_inherit} }}"),
+            "E205",
+            ".inherit",
+        );
     }
     for value in ["0.0", "1.0", "0%", "100%"] {
         property("corner_smoothing", value);

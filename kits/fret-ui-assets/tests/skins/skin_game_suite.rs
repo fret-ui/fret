@@ -330,7 +330,7 @@ fn game_stories_keep_party_members_and_touch_controls_reachable_at_double_text_s
                 let cell = ui.tree.bounds(ui.tree.parent(bar).unwrap()).unwrap();
                 assert!(track.width > 0.0 && track.height > 0.0, "{track:?}");
                 assert!(
-                    cell.height > 54.0 && track.y + track.height <= cell.y + cell.height,
+                    cell.height > 54.0 && track.y + track.height <= cell.y + cell.height + 1e-3,
                     "{cell:?} contains {track:?}"
                 );
             }

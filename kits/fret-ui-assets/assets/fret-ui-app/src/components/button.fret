@@ -733,8 +733,7 @@ export(package) component PressButton(
         on press => emit self::activate()
         ButtonContent(label: label, loading: loading, size: size, variant: variant) {
             export part caption = caption
-            fill prefix => slot
-            fill suffix => slot
+            export slot { prefix, suffix }
         }
     }
 }
@@ -848,8 +847,7 @@ export component HoldButton(
             when &trigger.checked { opacity: 0.0 }
             ButtonContent(label: label, loading: loading, size: size, variant: variant) {
                 export part caption = caption
-                fill prefix => slot
-                fill suffix => slot
+                export slot { prefix, suffix }
             }
         }
         text(
@@ -940,8 +938,7 @@ export component Button(
             on activate => emit self::activate()
             export part surface = trigger
             export part caption = caption
-            fill prefix => slot
-            fill suffix => slot
+            export slot { prefix, suffix }
         }
     } else {
         HoldButton(
@@ -980,8 +977,7 @@ export component Button(
             on activate => emit self::activate()
             export part surface = trigger
             export part { caption, hold_fill, hold_ready }
-            fill prefix => slot
-            fill suffix => slot
+            export slot { prefix, suffix }
         }
     }
 }

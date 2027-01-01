@@ -1,5 +1,6 @@
 //! Logical boundaries for input arbitration, focus, and commands.
 
+use crate::tree::NodeCapabilities as Caps;
 use std::iter::successors;
 
 use rustc_hash::FxHashMap;
@@ -484,6 +485,22 @@ impl ScopeTree {
 
     /// Retires registrations for a removed node or the previous occupant of its slot.
     /// Layer close bookkeeping reads the registration, so run it before retiring the row.
+    #[cfg(debug_assertions)]
+    pub(crate) fn retired(&self, id: NodeId) -> bool {
+        self.columns.as_ref().is_none_or(|columns| {
+            !columns.by_node.contains_key(&id)
+                && columns
+                    .seat_defaults
+                    .values()
+                    .all(|occupant| occupant.node != id)
+                && columns
+                    .branches
+                    .values()
+                    .flatten()
+                    .all(|branch| branch.branch.node != id)
+        })
+    }
+
     pub(crate) fn retire_node(&mut self, node: NodeId) {
         if let Some(columns) = &mut self.columns {
             columns
@@ -633,6 +650,7 @@ impl UiTree {
             };
             let surface = self.interaction_root(pane);
             self.note_seat_surface(surface, seat);
+            self.note(pane, Caps::FOCUS);
             self.scope_tree
                 .columns
                 .get_or_insert_with(Box::default)
@@ -717,6 +735,7 @@ impl UiTree {
             {
                 return false;
             }
+            self.note(branch, Caps::FOCUS);
             let branches = self
                 .scope_tree
                 .columns
@@ -817,6 +836,7 @@ impl UiTree {
         } else {
             self.mount_scope(node)
         };
+        self.note(node, Caps::FOCUS);
         Some(self.scope_tree.register(ScopeRecord {
             id: ScopeId(0),
             node,
@@ -1132,6 +1152,7 @@ impl UiTree {
         let logical_parent =
             self.layer_scope_logical_parent(opener, parent_presentation, mount, surface_scope);
         let opening_generation = next_identity();
+        self.note(node, Caps::FOCUS);
         self.scope_tree.register(ScopeRecord {
             id: ScopeId(0),
             node,

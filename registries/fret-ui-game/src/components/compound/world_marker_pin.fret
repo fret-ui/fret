@@ -3,7 +3,7 @@ import { GameTokens, hud_backing } from "../../tokens.fret"
 
 import { GameViewportTokens } from "../../themes/desktop.fret"
 
-import { HudTypography } from "../primitives.fret"
+import { HudSymbols, HudTypography } from "../primitives.fret"
 
 import { Faction, faction_ink } from "./scoreboard.fret"
 
@@ -14,6 +14,18 @@ context pin_distance: String = ""
 context pin_angle: Angle = 0deg
 
 context pin_offscreen: Bool = false
+
+context pin_ink: Color = $GameTokens.ink
+
+skin WorldMarkerSurfaceSkin {
+    ...HudTypography
+    bg: hud_backing($GameTokens.panel)
+    bg_clip: .padding_box
+    radius: $GameTokens.radius
+    corner_smoothing: $GameTokens.radius_smoothing
+    line_height: $GameTokens.leading_snug
+    when .high_contrast { bg_clip: .border_box }
+}
 
 export component WorldMarkerPinRoot(
     label: String = t("fret-ui-game-objective"),
@@ -47,19 +59,23 @@ export(package) component WorldMarkerSurface(
     ...root: Props<Layout, Paint, Transform, Typography, A11y>,
 ) {
     let caption = distance == "" ? label : f"{label} {distance}"
+    let accent_ink = offscreen ? $GameTokens.accent : faction_ink(faction)
     col &pin(
-        skin: HudTypography,
+        skin: WorldMarkerSurfaceSkin,
         pad_x: $GameTokens.space_sm * $GameViewportTokens.scale,
         pad_y: $GameTokens.space_xs * $GameViewportTokens.scale,
-        gap: 2dp * $GameViewportTokens.scale,
+        gap: 1dp * $GameViewportTokens.scale,
         align_x: .center,
-        bg: hud_backing($GameTokens.panel),
         border: {
             width: $GameTokens.outline_width,
-            color: offscreen ? $GameTokens.accent : faction_ink(faction),
+            color: $GameTokens.high_contrast ? accent_ink : mix_color(
+                $GameTokens.outline,
+                accent_ink,
+                0.48,
+            ),
         },
+        border_top_color: accent_ink,
         border_style: occluded ? .dashed : .solid,
-        radius: $GameTokens.radius,
         hit: .none,
         role: .group,
         a11y_label: offscreen ? t("fret-ui-game-offscreen", args: { caption: caption }) : caption,
@@ -69,6 +85,7 @@ export(package) component WorldMarkerSurface(
         provide pin_distance: distance
         provide pin_angle: bearing
         provide pin_offscreen: offscreen
+        provide pin_ink: accent_ink
         slot {
             slot glyph {
                 WorldMarkerPinGlyph()
@@ -88,9 +105,14 @@ export(package) component WorldMarkerSurface(
 export component WorldMarkerPinGlyph(...root: Props<Layout, Paint, Typography>) {
     consume pin_offscreen as offscreen
     consume pin_angle as bearing
+    consume pin_ink as ink
     text(
         offscreen ? "→" : "◆",
-        color: $GameTokens.ink,
+        font_family: $HudSymbols.font,
+        font_size: $GameTokens.font_size.subtitle * $GameViewportTokens.scale,
+        font_weight: 700,
+        line_height: $GameTokens.leading_none,
+        color: ink,
         direction: .ltr,
         transform: { rotate: offscreen ? bearing : 0deg },
         a11y: .decorative,
@@ -104,7 +126,12 @@ export component WorldMarkerPinLabel(...root: Props<Layout, Paint, Typography, A
     text(
         label,
         color: $GameTokens.ink,
-        text_outline: { width: $GameTokens.high_contrast ? 0px : 1px, color: $GameTokens.halo },
+        text_outline: {
+            width: $GameTokens.high_contrast || $GameTokens.halo_blur == 0dp ? 0px : 1px,
+            color: $GameTokens.halo,
+        },
+        line_height: $GameTokens.leading_snug,
+        letter_spacing: $GameTokens.tracking_tight,
         truncate: true,
         font_weight: 600,
         hit: .none,
@@ -118,6 +145,9 @@ export component WorldMarkerPinDistance(...root: Props<Layout, Paint, Typography
         distance,
         display: distance == "" ? .none : .auto,
         color: $GameTokens.muted,
+        font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
+        line_height: $GameTokens.leading_snug,
+        font_weight: 500,
         direction: .ltr,
         font_numeric: .tabular,
         hit: .none,

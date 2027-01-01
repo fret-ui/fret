@@ -57,7 +57,7 @@ impl StudioChromeTokens {
             text_secondary: Color::from_srgb8(212, 212, 216, 255),
             text_on_accent: Color::from_srgb8(9, 9, 11, 255),
             accent_primary: Color::from_srgb8(59, 130, 246, 255),
-            accent_text: Color::from_srgb8(128, 186, 255, 255),
+            accent_text: Color::from_srgb8(166, 208, 255, 255),
             border_strong: Color::from_srgb8(134, 134, 142, 255),
             border_focus: Color::from_srgb8(96, 165, 250, 255),
             border_default: Color::from_srgb8(63, 63, 70, 255),
@@ -76,6 +76,7 @@ impl StudioChromeTokens {
             surface_overlay: Color::from_srgb8(48, 48, 53, 255),
             text_primary: Color::from_srgb8(236, 236, 240, 255),
             text_secondary: Color::from_srgb8(178, 180, 190, 255),
+            accent_text: Color::from_srgb8(176, 215, 255, 255),
             border_strong: Color::from_srgb8(140, 140, 152, 255),
             border_default: Color::from_srgb8(67, 67, 75, 255),
             ..Self::dark()

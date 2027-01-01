@@ -568,6 +568,10 @@ export component Test() {
 
     // Distinct accented labels require two independent Parley shapes.
     update(&mut ui, ["Café", "Résumé"]);
+    assert_eq!(ui.reshaped_nodes(), &ids[..1]);
+    assert!(ui.reshape_tracking_overflowed());
+
+    update(&mut ui, ["Different\nfirst", "Different\nsecond"]);
     assert_eq!(ui.reshaped_nodes().len(), 1);
     assert_eq!(ui.reshaped_nodes(), &ids[..1]);
     assert!(ui.reshape_tracking_overflowed());

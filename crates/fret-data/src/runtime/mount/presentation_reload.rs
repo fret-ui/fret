@@ -213,21 +213,24 @@ impl Sites {
                     self.add(prop.binding.dag, index);
                 }
             }
-            for caller in mount
-                .bundle
-                .lifecycle
-                .structure
-                .caller_styles
-                .get(&ordinal)
-                .into_iter()
-                .flatten()
-            {
-                let owner =
-                    &mount.bundle.rom.owners[&mount.bundle.instances[caller.instance].owner];
-                for record in &owner.records[caller.record..owner.records[caller.record].end] {
-                    for binding in owner.refs(record) {
-                        self.add(binding.dag, index);
-                    }
+            Self::caller_bindings(mount, ordinal, |dag| self.add(dag, index));
+        }
+    }
+
+    fn caller_bindings(mount: &MountedBundle, ordinal: usize, mut visit: impl FnMut(u32)) {
+        for caller in mount
+            .bundle
+            .lifecycle
+            .structure
+            .caller_styles
+            .get(&ordinal)
+            .into_iter()
+            .flatten()
+        {
+            let owner = &mount.bundle.rom.owners[&mount.bundle.instances[caller.instance].owner];
+            for record in &owner.records[caller.record..owner.records[caller.record].end] {
+                for binding in owner.refs(record) {
+                    visit(binding.dag);
                 }
             }
         }
@@ -241,8 +244,7 @@ impl Sites {
             let index = i as u32;
             self.skins.remove(&index);
             self.motion.remove(&index);
-            for prop in &mount.bundle.nodes[i].props {
-                let dag = prop.binding.dag;
+            let mut remove = |dag: u32| {
                 let slot = &mut self.slots[dag as usize];
                 if *slot == index {
                     *slot = UNUSED;
@@ -251,7 +253,11 @@ impl Sites {
                 {
                     readers.remove(&index);
                 }
+            };
+            for prop in &mount.bundle.nodes[i].props {
+                remove(prop.binding.dag);
             }
+            Self::caller_bindings(mount, i, remove);
         }
     }
 

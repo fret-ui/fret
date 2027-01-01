@@ -1,20 +1,20 @@
 @fret(1)
 import {
-    TreeOutlinerPoolRow,
-    StudioSwipePoolRow,
     OutlinerInlineRows,
     OutlinerTree,
-    TreeOutlinerRow,
+    StudioOutlinerHeaderSkin,
+    StudioOutlinerSkin,
+    StudioOutlinerStatusSkin,
+    StudioOutlinerViewportSkin,
+    StudioSwipePoolRow,
     TreeOutlinerMode,
+    TreeOutlinerPoolRow,
+    TreeOutlinerRow,
 } from "../tree_outliner.fret"
 
 import { OutlinerItem, OutlinerPoolRow } from "../outliner_row.fret"
 
-import {
-    StudioCollectionScrollBar,
-    StudioScrollViewportSkin,
-    StudioScrollArea,
-} from "../scroll_area.fret"
+import { StudioCollectionScrollBar, StudioScrollArea } from "../scroll_area.fret"
 
 import { StudioTokens } from "../../themes/dark.fret"
 
@@ -32,6 +32,10 @@ export component TreeOutlinerRoot(
     swipe_toggle: Bool = false,
     row_template: String = swipe_toggle ? "StudioSwipePoolRow" : "TreeOutlinerPoolRow",
     show_guides: Bool = false,
+    empty: Bool = false,
+    empty_label: String = t("fret-ui-studio-no-objects"),
+    loading: Bool = false,
+    loading_label: String = t("fret-ui-studio-loading-objects"),
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event change(keys: List<RowKey>)
@@ -43,85 +47,33 @@ export component TreeOutlinerRoot(
     event delete(keys: List<RowKey>)
     event drop(sources: List<RowKey>, target: RowKey, zone: String)
     event toggle(key: RowKey, checked: Bool)
-    col(
-        w: 1fr,
-        bg: $StudioTokens.surface.panel,
-        color: $StudioTokens.text.primary,
-        text_style: $StudioTokens.font.body,
-        ...root,
-    ) as export part studio_tree_outliner_root: Skin<Paint> {
-        row(
-            w: 1fr,
-            align_y: .center,
-            pad: $StudioTokens.space.sm,
-            bg: $StudioTokens.surface.section,
-        ) {
-            text(label, w: 1fr, font_weight: 600, truncate: true)
-            slot tools
-        }
-        if mode == .Virtual {
-            OutlinerTree(
-                label: label,
-                view_height: view_height,
-                selection <=>? selection,
-                row_template: row_template,
-                row_capacity: row_capacity,
-                variable_row_height: variable_row_height,
-                drag_kind: drag_kind,
-                external_drop_kind: external_drop_kind,
-                activate_on_click: activate_on_click,
-                swipe_toggle: swipe_toggle,
-            ) {
-                on change(keys) => emit self::change(keys)
-                on select(keys) => emit self::select(keys)
-                on activate(key: k) => emit self::activate(k)
-                on expand(key: k, expanded: next) => emit self::expand(k, next)
-                on rename(key: k, label: name) => emit self::rename(k, name)
-                on delete(keys) => emit self::delete(keys)
-                on drop(sources: sources, target: target, zone: zone) => emit self::drop(
-                    sources,
-                    target,
-                    zone,
-                )
-                on toggle(key: k, checked: checked) => emit self::toggle(k, checked)
-                stack(w: 1fr, h: 100%) {
-                    frame(
-                        anchor: .top_start,
-                        size: 0dp,
-                        hit: .none,
-                        a11y: .decorative,
-                        opacity: show_guides ? 1.0 : 0.0,
-                    ) @wire(headless::TreeView::Indent) {}
-                    scroll_view &rows(
-                        skin: StudioScrollViewportSkin,
-                        w: 1fr,
-                        h: 100%,
-                        axis: .y,
-                        overscroll: .contain,
-                        bg: $StudioTokens.surface.track,
-                        key: "rows",
-                        focusable: false,
-                    )
-                        as export part studio_tree_outliner_scroll: Skin<Paint>
-                        @portal_host(space: .local, clip: .surface, modal: .surface) {
-                        host_slot(w: 1fr, h: .fit, key: "outliner-content")
-                            @wire(headless::TreeView::Content)
-                        stack(size: 100%, hit: .passthrough) @portal(to: &rows) {
-                            StudioCollectionScrollBar(label: label, visibility: .hover)
-                        }
-                    }
-                }
+
+    let suspended = loading || empty
+
+    col &outliner(w: 1fr, skin: StudioOutlinerSkin, ...root)
+        as export part studio_tree_outliner_root: Skin<Paint> {
+        row(key: "header", skin: StudioOutlinerHeaderSkin) @visual_from(&outliner, .focused) {
+            text(
+                label,
+                w: has_slot(tools) ? flex_fit(0) : 1fr,
+                color: $StudioTokens.text.primary,
+                font_weight: 600,
+                truncate: true,
+            )
+            if has_slot(tools) {
+                slot tools
             }
-        } else {
+        }
+        if mode == .Inline && !suspended {
             StudioScrollArea(w: 1fr, h: view_height, label: label) {
                 fill viewport(bounce: bounce) {
                     scroll_view(
                         scroll_bounce: bounce,
+                        skin: StudioOutlinerViewportSkin,
                         w: 1fr,
                         h: 100%,
                         axis: .y,
                         overscroll: .contain,
-                        bg: $StudioTokens.surface.track,
                         key: "rows",
                         focusable: false,
                     ) @wire(headless::ScrollArea::Viewport) {
@@ -145,6 +97,100 @@ export component TreeOutlinerRoot(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            OutlinerTree(
+                suspended: suspended,
+                label: label,
+                view_height: view_height,
+                selection <=>? selection,
+                row_template: row_template,
+                row_capacity: row_capacity,
+                variable_row_height: variable_row_height,
+                drag_kind: drag_kind,
+                external_drop_kind: external_drop_kind,
+                activate_on_click: activate_on_click,
+                swipe_toggle: swipe_toggle,
+            ) {
+                on change(keys) => {
+                    if !suspended {
+                        emit self::change(keys)
+                    }
+                }
+                on select(keys) => {
+                    if !suspended {
+                        emit self::select(keys)
+                    }
+                }
+                on activate(key: k) => {
+                    if !suspended {
+                        emit self::activate(k)
+                    }
+                }
+                on expand(key: k, expanded: next) => {
+                    if !suspended {
+                        emit self::expand(k, next)
+                    }
+                }
+                on rename(key: k, label: name) => emit self::rename(k, name)
+                on delete(keys) => {
+                    if !suspended {
+                        emit self::delete(keys)
+                    }
+                }
+                on drop(sources: sources, target: target, zone: zone) => {
+                    if !suspended {
+                        emit self::drop(sources, target, zone)
+                    }
+                }
+                on toggle(key: k, checked: checked) => {
+                    if !suspended {
+                        emit self::toggle(k, checked)
+                    }
+                }
+                stack(w: 1fr, h: 100%) {
+                    frame(
+                        anchor: .top_start,
+                        size: 0dp,
+                        hit: .none,
+                        a11y: .decorative,
+                        opacity: show_guides ? 1.0 : 0.0,
+                    ) @wire(headless::TreeView::Indent) {}
+                    scroll_view &rows(
+                        skin: StudioOutlinerViewportSkin,
+                        w: 1fr,
+                        h: 100%,
+                        axis: .y,
+                        overscroll: .contain,
+                        key: "rows",
+                        focusable: false,
+                        aria_busy: loading,
+                    )
+                        as export part studio_tree_outliner_scroll: Skin<Paint>
+                        @portal_host(space: .local, clip: .surface, modal: .surface) {
+                        if loading {
+                            col(w: 1fr, h: .fit) @wire(headless::TreeView::Content) {
+                                slot loading {
+                                    text(loading_label, skin: StudioOutlinerStatusSkin)
+                                }
+                            }
+                        } else if empty {
+                            col(w: 1fr, h: .fit) @wire(headless::TreeView::Content) {
+                                slot empty {
+                                    text(empty_label, skin: StudioOutlinerStatusSkin)
+                                }
+                            }
+                        } else {
+                            host_slot(w: 1fr, h: .fit, key: "outliner-content")
+                                @wire(headless::TreeView::Content)
+                        }
+                        if !suspended {
+                            stack(size: 100%, hit: .passthrough) @portal(to: &rows) {
+                                StudioCollectionScrollBar(label: label, visibility: .hover)
                             }
                         }
                     }
@@ -187,7 +233,6 @@ export component TreeOutlinerEntry(
     show_guides: Bool = false,
 ) wraps headless::Listbox::Option {
     event expand(key: RowKey, expanded: Bool)
-    event rename(key: RowKey, label: String)
     event cancel_rename(RowKey)
     TreeOutlinerRow(
         item: item,
@@ -195,25 +240,33 @@ export component TreeOutlinerEntry(
         label_suffix: label_suffix,
         drop_zone: drop_zone,
     ) as export part option: Skin<Paint> {
+        export on { rename }
         on expand(key) => emit self::expand(key, !item.expanded)
-        on rename(key, name) => emit self::rename(key, name)
         on cancel_rename(key) => emit self::cancel_rename(key)
-        fill accessories {
-            slot
-        }
+        fill accessories => slot
     }
 }
 
 export component TreeOutlinerColumns(...root: Props<Layout, Paint, A11y>) {
-    row(w: .fit, align_y: .center, gap: $StudioTokens.space.sm, ...root)
-        as export part studio_tree_outliner_columns: Skin<Paint> {
+    row(
+        w: .fit,
+        align_y: .center,
+        gap: $StudioTokens.space.sm,
+        display: has_slot() ? .auto : .none,
+        ...root,
+    ) as export part studio_tree_outliner_columns: Skin<Paint> {
         slot
     }
 }
 
 export component TreeOutlinerAccessories(...root: Props<Layout, Paint, A11y>) {
-    row(w: .fit, align_y: .center, gap: $StudioTokens.space.sm, ...root)
-        as export part studio_tree_outliner_accessories: Skin<Paint> {
+    row(
+        w: .fit,
+        align_y: .center,
+        gap: $StudioTokens.space.sm,
+        display: has_slot() ? .auto : .none,
+        ...root,
+    ) as export part studio_tree_outliner_accessories: Skin<Paint> {
         slot
     }
 }

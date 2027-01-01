@@ -379,7 +379,7 @@ export component FullscreenHud(
                             override part slot {
                                 when .disabled { opacity: 1.0 }
                             }
-                            fill face(item: ability, activation: action_state) {
+                            fill face(item: ability, activation: action_state, selected: selected) {
                                 col(
                                     w: .fill,
                                     h: .fill,
@@ -397,7 +397,10 @@ export component FullscreenHud(
                                         direction: .ltr,
                                         font_numeric: .tabular,
                                     ) {
-                                        text(ability.binding ?? "", color: $game::GameTokens.accent)
+                                        text(
+                                            ability.binding ?? "",
+                                            color: selected && action_state.enabled ? $game::GameTokens.accent : $game::GameTokens.muted,
+                                        )
                                         if let amount = ability.count {
                                             text(f"×{amount}")
                                         }

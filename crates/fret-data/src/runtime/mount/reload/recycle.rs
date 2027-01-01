@@ -54,7 +54,7 @@ impl RecycleMode {
         if tree.kind(id).is_none()
             || node.secret
             || node.exiting
-            || node.structural_branch
+            || node.row_structural_branch
             || node
                 .features
                 .has(Features::MOTION | Features::COMMAND_CONTEXT)

@@ -94,6 +94,7 @@ export component CollectionsPage(
                         multiple: multiple_previews,
                         selection <=> selected_preview,
                         selected_keys <=> previews,
+                        embedded: true,
                         tile_width: 120,
                         tile_height: 72,
                         viewport_height: 148,

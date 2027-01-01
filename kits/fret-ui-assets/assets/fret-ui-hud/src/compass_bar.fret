@@ -1,7 +1,25 @@
 @fret(1)
-import { GameTokens, GameViewportTokens, HudLabel } from "@fret_ui/game"
+import { GameTokens, GameViewportTokens, HudLabel, hud_backing } from "@fret_ui/game"
 
 const compass_slots: List<Int> = [0, 1, 2, 3, 4, 5, 6, 7]
+
+skin CompassSurfaceSkin {
+    bg: hud_backing($GameTokens.panel)
+    bg_clip: .padding_box
+    border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
+    when .high_contrast { bg_clip: .border_box }
+}
+
+skin CompassHeadingSkin {
+    ...CompassSurfaceSkin
+    pad_x: $GameTokens.space_sm * $GameViewportTokens.scale
+    pad_y: 2dp * $GameViewportTokens.scale
+    radius: $GameTokens.marker_radius
+    corner_smoothing: 0.0
+    line_height: $GameTokens.leading_snug
+    letter_spacing: $GameTokens.tracking_wide
+    when .high_contrast { border_color: $GameTokens.accent }
+}
 
 export struct CompassMark {
     id: RowKey;
@@ -15,12 +33,13 @@ component CompassTape(labels: List<String>, marks: List<CompassMark>, bearing: A
     let full_width: Length = 100%
     let travel = full_width + 2 * $GameTokens.outline_width - mark_width
     col &tape(
+        skin: CompassSurfaceSkin,
         key: "hud-compass",
         w: .fill,
         h: clamp(42dp * $GameViewportTokens.scale, .fit, .unbounded),
-        bg: $GameTokens.panel,
-        border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
         radius: $GameTokens.radius,
+        corner_smoothing: $GameTokens.radius_smoothing,
+        font_family: $GameTokens.font,
         overflow: .clip,
         hit: .none,
         direction: .ltr,
@@ -30,12 +49,13 @@ component CompassTape(labels: List<String>, marks: List<CompassMark>, bearing: A
             h: 14dp * $GameViewportTokens.scale,
             pad_x: $GameTokens.space_sm,
             align_x: .space_between,
+            align_y: .start,
         ) {
             for tick in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] key tick {
                 frame(
-                    w: tick == 6 ? 2dp : 1dp,
-                    h: (tick % 3 == 0 ? 12dp : 6dp) * $GameViewportTokens.scale,
-                    bg: tick == 6 ? $GameTokens.accent : $GameTokens.outline,
+                    w: tick == 6 ? 2dp : tick % 3 == 0 ? 1.5dp : 1dp,
+                    h: (tick == 6 ? 13dp : tick % 3 == 0 ? 9dp : 4.5dp) * $GameViewportTokens.scale,
+                    bg: tick == 6 ? $GameTokens.accent : tick % 3 == 0 ? $GameTokens.muted : $GameTokens.outline,
                     a11y: .decorative,
                 )
             }
@@ -59,6 +79,7 @@ component CompassTape(labels: List<String>, marks: List<CompassMark>, bearing: A
                     color: $GameTokens.faction.friendly,
                     font_size: $GameTokens.label_size * $GameViewportTokens.scale,
                     line_height: $GameTokens.line_height,
+                    font_weight: 600,
                     font_numeric: .tabular,
                 ) as export part slot: Skin<Paint, Typography, Motion> {
                     text(
@@ -84,13 +105,14 @@ export component CompassBar(
     col &compass(
         w: clamp(0dp, 100%, 360dp * $GameViewportTokens.scale),
         align_x: .center,
-        gap: $GameTokens.space_xs,
+        gap: $GameTokens.space_xs * $GameViewportTokens.scale,
         hit: .none,
         role: .group,
         a11y_label: label,
         ...root,
     ) as export part root: Skin<Paint> {
         HudLabel(
+            skin: CompassHeadingSkin,
             label: heading,
             font_numeric: .tabular,
             direction: .ltr,

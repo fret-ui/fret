@@ -736,16 +736,17 @@ Breadcrumb(key: "breadcrumb", items: [{ id: 1u64, label: "Assets" }, { id: 2u64,
             && (scene_bounds.y + scene_bounds.height - row_bounds.y).abs() <= 0.5,
         "pooled rows must use the scaled extent: {scene_bounds:?}, {row_bounds:?}"
     );
-    let (_, border, paint) = quad(&studio, row_bounds);
+    let (unfocused_fill, border, paint) = quad(&studio, row_bounds);
     assert_eq!(border, BorderWidths([0.0, 2.0, 0.0, 0.0]));
     let palette = registry_palette("studio", "light");
-    assert_eq!(paint.unwrap().border_color, palette("$border.strong"));
+    assert_eq!(unfocused_fill, palette("$surface.selected_secondary"));
+    assert_eq!(paint.unwrap().border_color, fret_render::Color::TRANSPARENT);
     assert!(studio.tree.set_accessibility_focus(studio.root(), row));
     settle(&mut studio);
-    let (_, border, paint) = quad(&studio, row_bounds);
+    let (focused_fill, border, paint) = quad(&studio, row_bounds);
     assert_eq!(border, BorderWidths([0.0, 2.0, 0.0, 0.0]));
-    let accent = palette("$accent.text");
-    assert_eq!(paint.unwrap().border_color, accent);
+    assert_eq!(focused_fill, palette("$accent.subtle"));
+    assert_eq!(paint.unwrap().border_color, fret_render::Color::TRANSPARENT);
     let breadcrumb_root = keyed(&studio, "breadcrumb");
     let separator = part_in(&studio, breadcrumb_root, "separator");
     let breadcrumb = visual(&studio, separator);
@@ -797,9 +798,16 @@ Breadcrumb(key: "breadcrumb", items: [{ id: 1u64, label: "Assets" }, { id: 2u64,
         let image = pixels::capture(&studio);
         crate::craft_harness::save_fixture_capture(&image.image, "studio-breadcrumb-rtl-2x-density.png");
         let y = center(row_bounds)[1];
-        let right = pixels::at(&image, [row_bounds.x + row_bounds.width - 1.5, y]);
-        pixels::assert_color(right, pixels::srgb(accent));
-        assert_ne!(pixels::at(&image, [row_bounds.x + 1.5, y]), right);
+        let selected_fill = pixels::at(&image, [row_bounds.x + row_bounds.width - 1.5, y]);
+        pixels::assert_color(selected_fill, pixels::srgb(palette("$accent.subtle")));
+        let unselected_fill = pixels::at(
+            &image,
+            [
+                scene_bounds.x + scene_bounds.width - 1.5,
+                center(scene_bounds)[1],
+            ],
+        );
+        assert_ne!(unselected_fill, selected_fill);
         let ground = pixels::at(&image, [breadcrumb.x, breadcrumb.y]);
         let ink = pixels::ink(&image, breadcrumb, ground).expect("mirrored Breadcrumb chevron ink");
         assert!((center(ink)[1] - center(breadcrumb)[1]).abs() <= 0.5, "chevron ink {ink:?} must center in {breadcrumb:?}");

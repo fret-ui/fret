@@ -17,6 +17,8 @@ mod bundle_envelope;
 #[cfg(feature = "source")]
 mod container_reload;
 #[cfg(feature = "source")]
+mod display_preflight;
+#[cfg(feature = "source")]
 mod event_bindings;
 #[cfg(feature = "source")]
 mod heap_gate;
@@ -24,6 +26,8 @@ mod heap_gate;
 mod host_binding;
 #[cfg(feature = "source")]
 mod inspection;
+#[cfg(feature = "source")]
+mod invalidation;
 #[cfg(feature = "source")]
 mod localize;
 #[cfg(feature = "source")]

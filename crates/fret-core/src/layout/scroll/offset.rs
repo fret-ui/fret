@@ -2,6 +2,7 @@
 
 use super::{AxisMotion, AxisOwner, RevealAlignment, ScrollMode, axis_vector};
 use crate::layout::inset_rect;
+use crate::tree::NodeCapabilities as Caps;
 use crate::tree::update_sparse;
 use crate::{InputDeviceId, NodeId, ScrollWriteLease, SeatId, UiTree};
 use fret_render::Rect;
@@ -64,6 +65,7 @@ impl UiTree {
 
     pub(crate) fn publish_scroll_limit(&mut self, id: NodeId) -> bool {
         let limit = self.scroll_limit(id);
+        self.note(id, Caps::SCROLL);
         let changed = update_sparse(
             &mut self.scroll_progress_limits,
             id,
@@ -81,6 +83,7 @@ impl UiTree {
         if self.kind(id).is_none() || !origin.into_iter().all(|v| (v as f32).is_finite()) {
             return false;
         }
+        self.note(id, Caps::SCROLL);
         let changed = update_sparse(
             &mut self.scroll_scene_origins,
             id,
@@ -202,6 +205,7 @@ impl UiTree {
     }
 
     pub(super) fn mark_user_scroll(&mut self, node: NodeId) {
+        self.note(node, Caps::SCROLL_MOTION);
         let revision = self
             .scroll_motion
             .user_revisions
@@ -244,6 +248,7 @@ impl UiTree {
         let lease = self.new_scroll_lease(node, index, self.scroll_motion.generation)?;
         let max_overscroll = self.scroll_bounce_config(node).max_overscroll_ratio;
         self.stop_scroll_axes(node, axis_vector(index, 1.0).map(|value| value != 0.0));
+        self.note(node, Caps::SCROLL_MOTION);
         self.scroll_motion.tracks.entry(node).or_default().axes[index] = AxisMotion {
             lease: Some(lease),
             owner: Some(AxisOwner::Controller(surface, device)),
@@ -324,6 +329,7 @@ impl UiTree {
     }
 
     fn write_clamped_scroll(&mut self, id: NodeId, offset: [f64; 2]) -> bool {
+        self.note(id, Caps::SCROLL);
         let changed = update_sparse(
             &mut self.scroll_offsets,
             id,
@@ -460,6 +466,11 @@ impl UiTree {
             }
         }
         self.write_clamped_scroll(id, Self::clamped_scroll(before, offset, limit))
+    }
+
+    pub(crate) fn retire_scroll_motion(&mut self, id: NodeId) {
+        self.stop_scroll_motion(id);
+        self.scroll_motion.user_revisions.remove(id);
     }
 
     pub(crate) fn stop_scroll_motion(&mut self, id: NodeId) -> bool {

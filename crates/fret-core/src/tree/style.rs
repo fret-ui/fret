@@ -234,7 +234,7 @@ macro_rules! style_columns {
         }
 
         $(
-            #[derive(Debug, Clone, Copy)]
+            #[derive(Debug, Clone, Copy, PartialEq)]
             pub(crate) struct $row { $($bits: NodeBits, pub(crate) $qdisplay: Option<DisplayMode>,)? $(pub(crate) $field: $ty,)+ }
         )+
 
@@ -389,6 +389,37 @@ macro_rules! style_columns {
                     .flatten()
             }
 
+            // Generate the comparison alongside the sparse columns so newly added
+            // layout properties automatically participate in cold style reuse.
+            pub(crate) fn same_layout_columns(&self, a: NodeId, b: NodeId) -> bool {
+                let bits = self.presence_bits[a];
+                let left = self.flags[a];
+                let right = self.flags[b];
+                bits == self.presence_bits[b]
+                    && self.layout[a] == self.layout[b]
+                    && left.display() == right.display()
+                    && left.display_for_query(None) == right.display_for_query(None)
+                    && left.topology == right.topology
+                    && left.overflow_x == right.overflow_x && left.overflow_y == right.overflow_y
+                    && left.clip_children() == right.clip_children()
+                    && left.auto_scroll_axes() == right.auto_scroll_axes()
+                    && self.visual[a].border_width == self.visual[b].border_width
+                    && self.sizing.same_axes(a, b)
+                    $(&& (!$sdirty.contains(Dirty::LAYOUT) || !Cold::$scolumn.present(bits)
+                        || self.$scolumn.get(a) == self.$scolumn.get(b)))+
+                    $(&& (!$odirty.contains(Dirty::LAYOUT) || !Cold::$ocolumn.present(bits)
+                        || self.$ocolumn.get(a) == self.$ocolumn.get(b)))+
+            }
+
+            pub(crate) fn layout_bucket(&self, id: NodeId) -> usize {
+                use std::hash::{Hash, Hasher};
+                let mut hash = rustc_hash::FxHasher::default();
+                self.presence_bits[id].hash(&mut hash);
+                self.sizing.hash_axes(id, &mut hash);
+                (self.flags[id].topology.map(|v| v as u8), self.layout[id].align_items).hash(&mut hash);
+                hash.finish() as usize
+            }
+
             pub(crate) fn has_topology_or_axis_sizing(&self) -> bool {
                 self.nodes_with_topology_or_sizing != 0 || !self.control_widths.is_empty()
             }
@@ -410,7 +441,7 @@ macro_rules! style_columns {
                 if Cold::cursors.present(bits) { self.cursors.remove(id); }
                 self.nodes_with_topology_or_sizing -= usize::from(self.flags[id].topology.is_some() || self.sizing.get(id) != [None; 2]);
                 self.sizing.set(id, [None; 2], [[Length::Auto; 3]; 2]);
-                self.control_widths.remove(id);
+                if !self.control_widths.is_empty() { self.control_widths.remove(id); }
                 self.flags.remove(id);
             }
 
@@ -729,7 +760,7 @@ macro_rules! style_columns {
 type Column<T> = SparseSecondaryMap<NodeId, T>;
 
 bitflags! {
-    #[derive(Debug, Clone, Copy)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
     pub(super) struct NodeBits: u16 {
         const CLIP = 1 << 0;
         const ARIA_HIDDEN = 1 << 1;

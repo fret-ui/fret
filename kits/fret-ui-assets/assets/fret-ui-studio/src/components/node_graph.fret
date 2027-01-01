@@ -35,6 +35,55 @@ export struct GraphViewState {
     preview: GraphConnectionPreview? = null
 }
 
+export skin StudioNodeGraphSkin(framed: Bool = true) {
+    w: 1fr
+    h: 1fr
+    bg: $StudioTokens.surface.panel
+    bg_clip: .padding_box
+    color: $StudioTokens.text.primary
+    text_style: $StudioTokens.font.body
+    border: {
+        width: framed ? $StudioTokens.border.control_width : 0px,
+        color: $StudioTokens.border.separator,
+    }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_width: $StudioTokens.border.control_width
+        border_color: $StudioTokens.border.strong
+    }
+}
+
+export skin StudioNodeGraphBannerSkin(rejected: Bool = false) {
+    pad_x: $StudioTokens.space.lg
+    pad_y: $StudioTokens.space.sm
+    margin: $StudioTokens.space.sm
+    radius: $StudioTokens.radius.sm
+    corner_smoothing: $StudioTokens.radius.smoothing
+    font_size: $StudioTokens.font.size_sm
+    line_height: $StudioTokens.font.leading_snug
+    font_weight: 600
+    bg: rejected ? $StudioTokens.status.danger_tint : $StudioTokens.status.success_tint
+    bg_clip: .padding_box
+    color: rejected ? $StudioTokens.status.danger : $StudioTokens.status.success
+    border: {
+        width: $StudioTokens.border.control_width,
+        color: rejected ? $StudioTokens.status.danger : $StudioTokens.status.success,
+    }
+    box_shadow: { offset_y: 2dp, blur: 8dp, color: $StudioTokens.shadow.overlay }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: rejected ? $StudioTokens.status.danger : $StudioTokens.status.success
+        box_shadow: null
+    }
+}
+
+skin NodeGraphToolbarSkin {
+    bg: $StudioTokens.surface.section
+    border_bottom_width: $StudioTokens.border.divider_width
+    border_bottom_color: $StudioTokens.border.separator
+    when .high_contrast { border_bottom_color: $StudioTokens.border.strong }
+}
+
 component GraphSurface(
     label: String,
     description: String,
@@ -59,6 +108,7 @@ export component NodeGraph(
     projection: GraphViewState = {},
     show_minimap_toggle: Bool = false,
     inout minimap: Bool = state(false),
+    framed: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event minimap_change(enabled: Bool)
@@ -67,30 +117,29 @@ export component NodeGraph(
     let rejected = connection == "rejected"
     let valid = connection == "valid"
 
-    col(
-        w: 1fr,
-        h: 1fr,
-        bg: $StudioTokens.surface.panel,
-        color: $StudioTokens.text.primary,
-        text_style: $StudioTokens.font.body,
-        border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.separator },
-        ...root,
-    ) as export part graph: Skin<Paint> {
+    col(skin: StudioNodeGraphSkin(framed: framed), ...root) as export part graph: Skin<Paint> {
         row(
             w: 1fr,
             h: clamp($StudioDensityTokens.density.row, .fit, 128dp),
             overflow: .clip,
-            gap: $StudioTokens.space.sm,
+            gap: $StudioTokens.space.md,
             pad_x: $StudioTokens.space.lg,
             align_y: .center,
-            border_bottom_width: $StudioTokens.border.divider_width,
-            border_bottom_color: $StudioTokens.border.separator,
+            skin: NodeGraphToolbarSkin,
         ) as export part toolbar: Skin<Paint> {
-            text(title, w: 1fr, font_weight: 600, truncate: true, color: $StudioTokens.text.primary)
+            text(
+                title,
+                w: 1fr,
+                font_weight: 600,
+                truncate: .middle,
+                color: $StudioTokens.text.primary,
+            )
             text(
                 f"{projection.zoom * 100.0:.0}%",
+                pad_x: $StudioTokens.space.xs,
                 direction: .ltr,
                 font_family: $StudioTokens.font.mono,
+                font_size: $StudioTokens.font.size_sm,
                 font_numeric: .tabular,
                 color: $StudioTokens.text.secondary,
             ) as export part zoom: Skin<Paint, Typography>
@@ -100,13 +149,17 @@ export component NodeGraph(
                     "overview" => t("fret-ui-studio-overview"),
                     _ => t("fret-ui-studio-full"),
                 },
+                pad_x: $StudioTokens.space.xs,
+                font_size: $StudioTokens.font.size_sm,
                 color: $StudioTokens.text.secondary,
             )
             text(
                 t("fret-ui-studio-selection", args: { count: projection.selection_count }),
+                pad_x: $StudioTokens.space.xs,
                 color: projection.selection_count > 0u64 ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
                 direction: .ltr,
                 font_family: $StudioTokens.font.mono,
+                font_size: $StudioTokens.font.size_sm,
                 font_numeric: .tabular,
             )
             if show_minimap_toggle {
@@ -118,7 +171,11 @@ export component NodeGraph(
                     on change(enabled) => emit self::minimap_change(enabled)
                 }
             }
-            slot actions
+            if has_slot(actions) {
+                row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs) {
+                    slot actions
+                }
+            }
         }
         StudioCanvas(label: title, h: clamp(96dp, 1fr, .unbounded), feedback_key: "graph-feedback")
             as export part canvas = canvas: Skin<Paint> {
@@ -153,10 +210,8 @@ export component NodeGraph(
                         ) : t("fret-ui-studio-connection-valid"),
                         w: clamp(0dp, .fit, 1fr),
                         anchor: .top_end,
-                        pad: $StudioTokens.space.sm,
                         overflow_wrap: .anywhere,
-                        color: rejected ? $StudioTokens.status.danger : $StudioTokens.status.success,
-                        bg: rejected ? $StudioTokens.status.danger_tint : $StudioTokens.status.success_tint,
+                        skin: StudioNodeGraphBannerSkin(rejected: rejected),
                         a11y_role: .status,
                         a11y_live: .polite,
                         selectable: true,

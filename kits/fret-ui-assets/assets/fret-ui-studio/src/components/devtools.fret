@@ -1,7 +1,7 @@
 @fret(1)
 import { Icons } from "@fret_ui/icons"
 
-import { StudioTokens } from "../themes/dark.fret"
+import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens, stream_height } from "../themes/density.fret"
 
@@ -34,6 +34,84 @@ action devtools_select_element() = "fret.devtools.select-element"
 
 action devtools_toggle_branch() = "fret.devtools.toggle-branch"
 
+export skin StudioDevToolsSkin {
+    ...StudioPaneTypography
+    bg: $StudioTokens.surface.panel
+    color: $StudioTokens.text.primary
+}
+
+export skin StudioDevToolsFocusSkin {
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+}
+
+export skin StudioDevToolsChevronSkin {
+    ...StudioDevToolsFocusSkin
+    radius: $StudioTokens.radius.xs
+    corner_smoothing: $StudioTokens.radius.smoothing
+    bg_clip: .padding_box
+    color: $StudioTokens.text.secondary
+    cursor: .default
+    border: { width: $StudioTokens.border.control_width, color: .transparent }
+
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when .pressed {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    else when .hover { bg: $StudioTokens.surface.hover }
+    when .disabled { color: $StudioTokens.text.disabled }
+    when .high_contrast { bg_clip: .border_box }
+    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
+}
+
+export skin StudioDevToolsRowSkin(selected: Bool = false) {
+    ...StudioSelectionSkin(selected: selected)
+    h: clamp(
+        max($StudioDensityTokens.density.row, $StudioTokens.font.size_md * 1.4 + 4dp),
+        .fit,
+        64dp,
+    )
+    border_start: { width: 2px, color: .transparent }
+    when .high_contrast {
+        when selected || .selected { border_start_color: $StudioTokens.accent.primary }
+    }
+}
+
+export skin StudioDevToolsToggleSkin {
+    ...StudioButtonSkin
+    @transition(prop: .bg, duration: 0ms, curve: .linear)
+    when .checked && !.pressed {
+        bg: $StudioTokens.accent.subtle
+        border_color: $StudioTokens.accent.text
+        color: $StudioTokens.accent.text
+        when .hover { bg: $StudioTokens.surface.selected_secondary }
+    }
+}
+
+export skin StudioDevToolsViewportSkin {
+    bg: $StudioTokens.surface.input
+    radius: $StudioTokens.radius.sm
+    corner_smoothing: $StudioTokens.radius.smoothing
+    border: { width: $StudioTokens.border.hairline_width, color: $StudioTokens.border.subtle }
+    when .high_contrast { border_color: $StudioTokens.border.strong }
+}
+
+export skin StudioDevToolsToolbarSkin {
+    w: 1fr
+    align_y: .center
+    gap: $StudioTokens.space.xs
+    pad: $StudioTokens.space.sm
+    bg: $StudioTokens.surface.section
+    border_bottom_width: $StudioTokens.border.divider_width
+    border_color: $StudioTokens.border.default
+}
+
 export struct DevToolsNode {
     id: RowKey
     label: String
@@ -56,7 +134,7 @@ component DevToolsElementSelect(
     row(
         w: 100%,
         align_y: .center,
-        skin: StudioSelectionSkin(selected: node.selected),
+        skin: StudioDevToolsRowSkin(selected: node.selected),
         a11y_label: label,
         aria_pressed: node.selected,
         a11y_description: description,
@@ -122,31 +200,6 @@ export component DevToolsElement(
     }
 }
 
-skin DevToolsElementFocusSkin {
-    when .focus_visible {
-        outline: {
-            width: $StudioTokens.focus.width,
-            offset: -$StudioTokens.focus.width,
-            color: $StudioTokens.focus.color,
-        }
-    }
-}
-
-skin DevToolsElementChevronSkin {
-    ...DevToolsElementFocusSkin
-    radius: $StudioTokens.radius.xs
-    color: $StudioTokens.text.secondary
-    border: { width: $StudioTokens.border.control_width, color: #0000 }
-
-    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
-    when .hover { bg: $StudioTokens.surface.hover }
-    when .pressed {
-        bg: $StudioTokens.surface.pressed
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
-    }
-    when .disabled { color: $StudioTokens.text.disabled }
-}
-
 export(package) component DevToolsElementPoolRow() wraps headless::DevToolsElement {
     state label: String = ""
     state depth: Int = 0
@@ -164,7 +217,7 @@ export(package) component DevToolsElementPoolRow() wraps headless::DevToolsEleme
             align_y: .center,
             gap: $StudioTokens.space.xs,
             pad_start: min(depth, 12) * 8dp,
-            skin: StudioSelectionSkin(selected: selected),
+            skin: StudioDevToolsRowSkin(selected: selected),
             a11y_role: .tree_item,
             aria_selected: selected,
             a11y_label: label,
@@ -175,7 +228,7 @@ export(package) component DevToolsElementPoolRow() wraps headless::DevToolsEleme
                     h: $StudioDensityTokens.density.row,
                     align_x: .center,
                     align_y: .center,
-                    skin: DevToolsElementChevronSkin,
+                    skin: StudioDevToolsChevronSkin,
                     focusable: true,
                     hit: .opaque,
                     a11y_label: expanded ? t(
@@ -202,7 +255,7 @@ export(package) component DevToolsElementPoolRow() wraps headless::DevToolsEleme
                 h: 1fr,
                 align_y: .center,
                 pad_x: $StudioTokens.space.sm,
-                skin: DevToolsElementFocusSkin,
+                skin: StudioDevToolsFocusSkin,
                 focusable: true,
                 hit: .opaque,
                 a11y_label: label,
@@ -217,8 +270,8 @@ export(package) component DevToolsElementPoolRow() wraps headless::DevToolsEleme
                         font_numeric: .tabular,
                         truncate: true,
                         color: selected ? $StudioTokens.accent.text : $StudioTokens.text.primary,
-                    ) @visual_from(&item, .disabled) {
-                        when .disabled { color: $StudioTokens.text.disabled }
+                    ) {
+                        when &item.disabled { color: $StudioTokens.text.disabled }
                     }
                 }
             }
@@ -242,19 +295,12 @@ component DevToolsToggle(label: String, inout checked: Bool = state(false), disa
     event activate()
 
     row(
-        skin: StudioButtonSkin,
+        skin: StudioDevToolsToggleSkin,
         align_y: .center,
         a11y_label: label,
         value <=>? checked,
         disabled: disabled,
     ) @wire(headless::Toggle::Trigger) {
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
-        when .checked && !.pressed {
-            bg: $StudioTokens.accent.subtle
-            when .hover { bg: $StudioTokens.surface.selected_secondary }
-            border_color: $StudioTokens.accent.text
-            color: $StudioTokens.accent.text
-        }
         on click => emit self::activate()
         text(
             label,
@@ -277,13 +323,39 @@ struct StateCommand {
 
 component StorePathRow(path: DevToolsStorePath, selected: RowKey?) {
     event select(RowKey)
-    StudioAction(
-        label: path.redacted ? t("fret-ui-studio-redacted") : path.label,
+    let is_selected = path.id == selected
+    let is_disabled = path.disabled || path.redacted
+    let caption = path.redacted ? t("fret-ui-studio-redacted") : path.label
+
+    StudioButtonSurface(
         w: 1fr,
-        disabled: path.disabled || path.redacted,
-        bg: path.id == selected ? $StudioTokens.accent.subtle : $StudioTokens.surface.control,
+        align_x: .start,
+        align_y: .center,
+        skin: StudioDevToolsRowSkin(selected: is_selected),
+        disabled: is_disabled,
+        aria_pressed: is_selected,
+        a11y_label: caption,
     ) {
         on activate => emit self::select(path.id)
+        if path.redacted {
+            icon(
+                $Icons.lock,
+                size: $StudioTokens.control.icon_size_small,
+                color: $StudioTokens.text.disabled,
+                a11y: .decorative,
+            )
+        }
+        text(
+            caption,
+            w: 1fr,
+            font_family: path.redacted ? $StudioTokens.font.ui : $StudioTokens.font.mono,
+            font_numeric: .tabular,
+            text_align: .start,
+            truncate: true,
+            color: is_disabled ? $StudioTokens.text.disabled : is_selected ? $StudioTokens.accent.text : $StudioTokens.text.primary,
+        ) {
+            when !path.redacted { direction: .ltr }
+        }
     }
 }
 
@@ -396,14 +468,8 @@ export component DevTools(
         gpu_color: gpu_color,
         ...root,
     ) {
-        col(
-            w: 1fr,
-            h: 1fr,
-            bg: $StudioTokens.surface.panel,
-            color: $StudioTokens.text.primary,
-            text_style: $StudioTokens.font.body,
-            a11y_label: tools_label,
-        ) as export part devtools: Skin<Paint> {
+        col(w: 1fr, h: 1fr, skin: StudioDevToolsSkin, a11y_label: tools_label)
+            as export part devtools: Skin<Paint> {
             DockTabBar(label: tools_label, tabs: devtools_tabs, active <=>? view, h: .fit) {
                 export part tabs = strip: Skin<Paint>
                 on change(key) => emit self::select_view(key)
@@ -503,7 +569,7 @@ export component DevTools(
                         h: clamp(44dp, 1fr, .unbounded),
                         axis: .y,
                         overscroll: .contain,
-                        bg: $StudioTokens.surface.input,
+                        skin: StudioDevToolsViewportSkin,
                     ) {
                         if let window = elements_adapter {
                             for node in @virtual(
@@ -524,12 +590,18 @@ export component DevTools(
                             key: "element_rows",
                             display: elements_adapter == null ? .auto : .none,
                         ) as export part element_rows: Skin<Paint> {
-                            if elements_adapter == null {
-                                slot elements {
-                                    for node in elements key node.id {
-                                        DevToolsElement(node: node) {
-                                            on select(key) => emit self::select_element(key)
-                                            on toggle_branch(key) => emit self::toggle_branch(key)
+                            if elements_adapter == null && (
+                                len(elements) > 0 || has_slot(elements)
+                            ) {
+                                col(w: 1fr, h: .fit) {
+                                    slot elements {
+                                        for node in elements key node.id {
+                                            DevToolsElement(node: node) {
+                                                on select(key) => emit self::select_element(key)
+                                                on toggle_branch(key) => emit self::toggle_branch(
+                                                    key,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -562,9 +634,9 @@ export component DevTools(
                     gap: $StudioTokens.space.sm,
                     pad: $StudioTokens.space.sm,
                 ) as export part store: Skin<Paint> {
-                    row(w: 1fr, align_y: .center, gap: $StudioTokens.space.xs) {
+                    flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.xs) {
                         text_input(
-                            w: 1fr,
+                            w: clamp(8rem, 1fr, 100%),
                             value <=>? store_query using .change,
                             skin: StudioInputSkin,
                             a11y_label: paths_label,
@@ -572,30 +644,32 @@ export component DevTools(
                         ) {
                             on change(value) => emit self::filter_store(value)
                         }
-                        IconButton(
-                            label: t("fret-ui-studio-previous-page"),
-                            icon: $Icons.chevron_left,
-                            disabled: !can_page_back,
-                            mirror_rtl: true,
-                        ) {
-                            on activate => emit self::store_page(false)
-                        }
-                        if page != "" {
-                            text(
-                                page,
-                                font_numeric: .tabular,
-                                direction: .ltr,
-                                color: $StudioTokens.text.primary,
-                                selectable: true,
-                            )
-                        }
-                        IconButton(
-                            label: t("fret-ui-studio-next-page"),
-                            icon: $Icons.chevron_right,
-                            disabled: !can_page_forward,
-                            mirror_rtl: true,
-                        ) {
-                            on activate => emit self::store_page(true)
+                        row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs) {
+                            IconButton(
+                                label: t("fret-ui-studio-previous-page"),
+                                icon: $Icons.chevron_left,
+                                disabled: !can_page_back,
+                                mirror_rtl: true,
+                            ) {
+                                on activate => emit self::store_page(false)
+                            }
+                            if page != "" {
+                                text(
+                                    page,
+                                    font_numeric: .tabular,
+                                    direction: .ltr,
+                                    color: $StudioTokens.text.primary,
+                                    selectable: true,
+                                )
+                            }
+                            IconButton(
+                                label: t("fret-ui-studio-next-page"),
+                                icon: $Icons.chevron_right,
+                                disabled: !can_page_forward,
+                                mirror_rtl: true,
+                            ) {
+                                on activate => emit self::store_page(true)
+                            }
                         }
                     }
                     scroll_view(
@@ -603,7 +677,7 @@ export component DevTools(
                         h: clamp(44dp, 1fr, .unbounded),
                         axis: .y,
                         overscroll: .contain,
-                        bg: $StudioTokens.surface.input,
+                        skin: StudioDevToolsViewportSkin,
                     ) {
                         if let window = store_paths_adapter {
                             for path in @virtual(
@@ -626,9 +700,9 @@ export component DevTools(
                     }
                     if let path = store_selected {
                         let editable = path.can_edit && !path.redacted && !path.disabled
-                        row(w: 1fr, align_y: .center, gap: $StudioTokens.space.sm) {
+                        flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.sm) {
                             text_input(
-                                w: 1fr,
+                                w: clamp(8rem, 1fr, 100%),
                                 value <=>? store_draft using .change,
                                 skin: StudioInputSkin,
                                 readonly: !editable,
@@ -666,14 +740,8 @@ export component DevTools(
                 col(w: 1fr, h: 1fr, display: view == 4u64 ? .auto : .none)
                     as export part events: Skin<Paint> {
                     flow(
-                        w: 1fr,
                         wrap: true,
-                        align_y: .center,
-                        gap: $StudioTokens.space.xs,
-                        pad: $StudioTokens.space.sm,
-                        bg: $StudioTokens.surface.section,
-                        border_bottom_width: $StudioTokens.border.divider_width,
-                        border_color: $StudioTokens.border.default,
+                        skin: StudioDevToolsToolbarSkin,
                         a11y_label: t("fret-ui-studio-event-filter"),
                     ) {
                         for chip in devtools_event_filters key chip.id {

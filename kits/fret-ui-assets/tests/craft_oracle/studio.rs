@@ -2201,8 +2201,6 @@ component BadWrappers() {
             "studio TimelineRuler raw stack click self::seek",
             "studio ToolOverflow eager tools",
             "studio TreeOutliner eager items ?? []",
-            "studio WorkbenchInspector eager group.fields",
-            "studio WorkbenchInspector eager model.groups",
         ];
         let mut findings = Vec::new();
         for family in ["app", "studio"] {

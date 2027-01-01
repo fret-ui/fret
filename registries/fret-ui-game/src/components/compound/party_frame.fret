@@ -17,6 +17,7 @@ export struct PartyMember {
     shield: Number = 0.0
     leader: Bool = false
     downed: Bool = false
+    targeted: Bool = false
 }
 
 context party_compact: Bool = false
@@ -46,7 +47,7 @@ export component PartyFrameRoot(
     PartyFrameList(label: label, members: members, compact: compact, ...root)
         as export part game_party_frame_root = game_party_frame_root: Skin<Paint> {
         fill => slot
-        fill member => slot member
+        export slot { heading, member }
     }
 }
 
@@ -56,8 +57,14 @@ export(package) component PartyFrameList(
     compact: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    col(w: 260dp, skin: HudPanelSkin, hit: .none, role: .list, a11y_label: label, ...root)
-        as export part game_party_frame_root: Skin<Paint, Typography, Motion> {
+    col(
+        w: clamp(0dp, 100%, 260dp),
+        skin: HudPanelSkin,
+        hit: .none,
+        role: .list,
+        a11y_label: label,
+        ...root,
+    ) as export part game_party_frame_root: Skin<Paint, Typography, Motion> {
         provide party_compact: compact
         slot heading {}
         for member in members key member.id {
@@ -90,6 +97,8 @@ export(package) component PartyFrameEntry(
     col(
         w: .fill,
         gap: $GameTokens.space_xs,
+        radius_end: $GameTokens.radius / 2,
+        corner_smoothing: $GameTokens.radius_smoothing,
         role: .listitem,
         hit: .none,
         a11y_label: f"{member.name}, {member.role_label} {leader} {status}",
@@ -104,8 +113,8 @@ export(package) component PartyFrameEntry(
         provide party_ghost: member.downed ? 0.0 : member.ghost
         provide party_shield: member.downed ? 0.0 : member.shield
         slot {
-            row(w: .fill, gap: $GameTokens.space_xs) {
-                PartyFrameName()
+            row(w: .fill, wrap: true, align_y: .center, gap: $GameTokens.space_xs) {
+                PartyFrameName(w: clamp(4rem, 1fr, 100%))
                 PartyFrameBadges()
             }
             PartyFrameVitals()
@@ -123,9 +132,13 @@ component PartyBadge(label: String, ink: Color) {
     text(
         label,
         pad_x: $GameTokens.space_xs,
+        pad_y: 1dp,
         bg: $GameTokens.curtain,
         radius: $GameTokens.radius == 0dp ? 0dp : $GameTokens.marker_radius,
+        corner_smoothing: $GameTokens.radius_smoothing,
         color: ink,
+        font_weight: 600,
+        line_height: $GameTokens.leading_snug,
         overflow_wrap: .anywhere,
     )
 }
@@ -139,7 +152,7 @@ export component PartyFrameBadges(
     consume party_leader as leader
     consume party_status as status
     consume party_downed as downed
-    row(wrap: true, gap: $GameTokens.space_xs, hit: .none, ...root)
+    row(wrap: true, align_y: .center, gap: $GameTokens.space_xs, hit: .none, ...root)
         as export part game_party_frame_badges: Skin<Paint, Typography> {
         if !compact {
             PartyBadge(label: role_label, ink: $GameTokens.muted)
@@ -177,7 +190,7 @@ export component PartyFrameVitals(
         retained: retained,
         readout: retained ? "" : compact && status != "" ? status : f"{clamp(0.0, health, 1.0) * 100.0:.0}%",
         font_size: compact ? $GameTokens.label_size : $GameTokens.label_size * $GameViewportTokens.scale,
-        line_height: compact ? 1.2x : $GameTokens.line_height,
+        line_height: compact ? $GameTokens.leading_snug : $GameTokens.line_height,
         gap: compact ? 2dp : $GameTokens.space_xs * $GameViewportTokens.scale,
         ...root,
     ) as export part game_party_frame_vitals = game_combat_vitals_resource: Skin<Paint> {
@@ -185,13 +198,14 @@ export component PartyFrameVitals(
             CombatVitalsReadout(
                 font_family: $GameTokens.font,
                 font_size: compact ? $GameTokens.label_size : $GameTokens.label_size * $GameViewportTokens.scale,
-                line_height: compact ? 1.2x : $GameTokens.line_height,
+                line_height: compact ? $GameTokens.leading_snug : $GameTokens.line_height,
             )
         }
         CombatVitalsTrack(
             segment: health_label == null ? null : 0,
             h: health_label == null ? 9dp : 12dp * $GameViewportTokens.scale,
             radius: $GameTokens.radius / 2,
+            corner_smoothing: $GameTokens.radius_smoothing,
         ) as export part segment = game_combat_vitals_track: Skin<Paint>
     }
 }

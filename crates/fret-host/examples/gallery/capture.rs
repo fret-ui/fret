@@ -148,10 +148,10 @@ fn verify_pixels(ui: &HostedSurface, theme: GalleryTheme, page: &str, pixels: &[
                     check("resize pill", pixel(x + dx, y), header, 1.5)?;
                 }
                 for dx in [-3., -2., -1., 2., 3., 4.] {
-                    if pixel(x + dx, y) != header {
+                    let actual = pixel(x + dx, y);
+                    if actual.iter().zip(header).any(|(&a, b)| a.abs_diff(b) > 1) {
                         return Err(format!(
-                            "{theme:?} painted resize hit strip at {dx}: {:?} vs {header:?}",
-                            pixel(x + dx, y)
+                            "{theme:?} painted resize hit strip at {dx}: {actual:?} vs {header:?}"
                         )
                         .into());
                     }

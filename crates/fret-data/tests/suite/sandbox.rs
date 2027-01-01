@@ -322,6 +322,33 @@ fn fixed_pixel_mod_outline_tracks_density_clamp_both_ways() {
 }
 
 #[test]
+fn fixed_pixel_mod_transform_token_tracks_density_clamp_both_ways() {
+    use fret_core::layout::ViewportMetrics;
+    use fret_data::SurfaceEnvironment;
+
+    let profile = MountProfile::default();
+    let transform_mod = archive(
+        r#"tokens ModPalette { space: Length = 12px }
+@mod override Main { part card { x: $ModPalette.space } }"#,
+        &profile,
+    );
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut host = mount_host(&mut tree, &mut store, profile);
+    host.mount_mod(&transform_mod, &mut tree, &mut store)
+        .unwrap();
+    let card = host.named_node("card").unwrap();
+    for (scale, expected_x) in [(1.0, 12.0), (0.5, 8.0), (1.0, 12.0)] {
+        host.set_surface_environment(
+            SurfaceEnvironment::new(ViewportMetrics::new([800.0, 600.0]), 1.0, 1.0)
+                .with_hud_scale(scale),
+        );
+        host.flush(&mut tree, &mut store).unwrap();
+        let actual_x = tree.transform(card).map_or(0.0, |t| t.translate[0]);
+        assert_eq!(actual_x, expected_x, "hud_scale={scale}");
+    }
+}
+
+#[test]
 fn mount_profile_tightened_is_monotonic_and_never_weakens_sandbox_to_trusted() {
     use fret_data::{GpuSurfaceBounds, MountProfile};
     use std::num::NonZeroU32;

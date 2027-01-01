@@ -1887,12 +1887,13 @@ fn finite_origin(point: Point) -> Option<[f32; 2]> {
 
 fn intersect_lines([ax, ay, offset_a]: [f64; 3], [bx, by, offset_b]: [f64; 3]) -> Option<Point> {
     let determinant = ax * by - ay * bx;
-    (determinant != 0.0).then(|| {
-        [
-            (ay * offset_b - by * offset_a) / determinant,
-            (bx * offset_a - ax * offset_b) / determinant,
-        ]
-    })
+    if determinant == 0.0 {
+        return None;
+    }
+    Some([
+        (ay * offset_b - by * offset_a) / determinant,
+        (bx * offset_a - ax * offset_b) / determinant,
+    ])
 }
 
 #[derive(Clone, Copy)]

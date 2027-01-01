@@ -3,7 +3,7 @@ import { GameTokens } from "../../tokens.fret"
 
 import { GameViewportTokens } from "../../themes/desktop.fret"
 
-import { HudLabel, HudPanelSkin, HudSymbols } from "../primitives.fret"
+import { HudLabel, HudPanelSkin } from "../primitives.fret"
 
 export struct StatDiff {
     id: RowKey
@@ -12,6 +12,20 @@ export struct StatDiff {
     candidate: Number
     unit: String = ""
     lower_is_better: Bool = false
+}
+
+// Single source of truth for the 4-column track geometry shared by Header and Row.
+component StatDiffColumns(...root: Props<Layout, Paint, Typography, A11y>) {
+    grid(
+        w: .fill,
+        cols: [minmax(0dp, 1fr), minmax(0dp, 1.36fr), minmax(0dp, 0.70fr), minmax(0dp, 1.12fr)],
+        gap: $GameTokens.space_sm,
+        align_y: .start,
+        role: .row,
+        ...root,
+    ) as export part row: Skin<Paint> {
+        slot {}
+    }
 }
 
 context prefer_low: Bool = false
@@ -28,7 +42,7 @@ export component StatDiffCardRoot(
 ) {
     StatDiffCardTable(label: label, lower_is_better: lower_is_better, stats: stats, ...root)
         as export part game_stat_diff_card_root = game_stat_diff_card_root: Skin<Paint> {
-        fill => slot
+        export slot
     }
 }
 
@@ -41,14 +55,14 @@ export(package) component StatDiffCardTable(
     let large_text = $view.text_a11y_scale > 1.0
     col &comparison(
         skin: HudPanelSkin,
+        typography_boundary: .reset,
         w: clamp(0dp, max(432dp, 22rem) * $GameViewportTokens.scale, 100%),
-        line_height: large_text ? 1.2x : $GameTokens.line_height,
+        line_height: large_text ? $GameTokens.leading_snug : $GameTokens.line_height,
         hit: .none,
         role: .table,
         a11y_label: label,
         ...root,
     ) as export part game_stat_diff_card_root: Skin<Paint, Typography, Motion> {
-
         provide stat_panel: true
         provide prefer_low: lower_is_better
         slot {
@@ -74,21 +88,17 @@ export component StatDiffCardHeading(
             color: $GameTokens.ink,
             heading: true,
             role: .heading,
+            heading_level: 3,
             truncate: false,
             overflow_wrap: .anywhere,
         )
-        grid(
-            w: .fill,
-            cols: [minmax(0dp, 1fr), minmax(0dp, 1.36fr), minmax(0dp, 0.70fr), minmax(0dp, 1.12fr)],
-            gap: $GameTokens.space_sm,
-            align_y: .start,
-            role: .row,
-        ) {
+        StatDiffColumns() {
             provide stat_header: true
             HudLabel(
                 label: t("fret-ui-game-stat-name"),
                 role: .columnheader,
                 color: $GameTokens.muted,
+                font_weight: 600,
                 w: .fill,
                 truncate: false,
                 overflow_wrap: .anywhere,
@@ -101,18 +111,13 @@ export component StatDiffCardHeading(
 }
 
 export component StatDiffCardRow(stat: StatDiff, ...root: Props<Layout, Paint, Typography, A11y>) {
-    grid(
+    StatDiffColumns(
         key: stat.id,
-        w: .fill,
-        cols: [minmax(0dp, 1fr), minmax(0dp, 1.36fr), minmax(0dp, 0.70fr), minmax(0dp, 1.12fr)],
-        gap: $GameTokens.space_sm,
-        align_y: .start,
-        role: .row,
         border_top_width: $GameTokens.outline_width,
         border_color: $GameTokens.outline,
         pad_top: $GameTokens.space_sm,
         ...root,
-    ) as export part game_stat_diff_card_row: Skin<Paint> {
+    ) as export part game_stat_diff_card_row = row: Skin<Paint> {
         HudLabel(
             label: stat.label,
             color: $GameTokens.ink,
@@ -141,7 +146,7 @@ export component StatDiffCardValue(
         readout,
         w: .fill,
         role: header ? .columnheader : .cell,
-        font_weight: 500,
+        font_weight: header ? 600 : 500,
         font_numeric: .tabular,
         text_align: .end,
         overflow_wrap: .anywhere,
@@ -187,7 +192,7 @@ export component StatDiffCardDelta(
             direction: .ltr,
             font_numeric: .tabular,
             font_weight: 700,
-            font_family: $HudSymbols.font,
+            font_family: $GameTokens.font,
             w: .fill,
             text_align: .end,
             overflow_wrap: .anywhere,
@@ -197,8 +202,11 @@ export component StatDiffCardDelta(
         }
         text(
             f"{signifier} {meaning}",
-            font_family: $HudSymbols.font,
+            font_family: $GameTokens.font,
             font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
+            line_height: $GameTokens.leading_tight,
+            font_weight: 500,
+            color: $GameTokens.muted,
             w: .fill,
             text_align: .end,
             overflow_wrap: .anywhere,

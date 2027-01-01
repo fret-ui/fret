@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::sync::Arc;
 
 use fret_render::Color;
@@ -1185,6 +1186,7 @@ impl UiTree {
         if is_portal != was_portal {
             self.set_theme_portal_root(id, is_portal);
         }
+        self.note(id, Caps::FOCUS);
         self.layers.roots.insert(id, Some(surface));
         self.layers.by_surface.entry(surface).or_default().push(id);
         let entry = OpenLayer {

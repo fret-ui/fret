@@ -698,6 +698,7 @@ const STORIES: [Story; 42] = [
             "ToastQueue",
             "InventoryTransfer",
             "InventorySlotCard",
+            "hud::Hotbar",
         ],
         viewport: [912, 860],
         fixture: None,

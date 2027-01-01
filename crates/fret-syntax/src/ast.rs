@@ -903,7 +903,7 @@ accessors!(ExportSlot, name -> SurfaceKey);
 impl ExportSlot {
     /// Whether the export uses the default slot form.
     pub fn is_default(&self) -> bool {
-        word(self.syntax(), "slot")
+        word(self.syntax(), "slot") && self.name().is_none()
     }
     /// Resolves the inner slot key for an aliased or direct export.
     pub fn inner_slot(&self) -> Option<SurfaceKey> {
@@ -928,10 +928,9 @@ impl ExportOn {
 accessors!(FillSlot, name -> SurfaceKey, body -> Body, delegation -> SlotDelegation);
 accessors!(SlotDelegation, name -> SurfaceKey, arguments -> SlotArgs, body -> Body);
 impl SlotDelegation {
-    /// Returns the delegated name or inherits it from the enclosing fill.
+    /// Returns the explicit outer slot name, or `None` for the default slot.
     pub fn outer_name(&self) -> Option<SurfaceKey> {
         self.name()
-            .or_else(|| FillSlot::cast(self.syntax().parent()?.clone())?.name())
     }
 }
 iterators!(FillSlot, arguments -> FillArg);

@@ -1,5 +1,5 @@
 @fret(1)
-import { Icons, NamedIcon } from "@fret_ui/icons"
+import { Icon, Icons, NamedIcon } from "@fret_ui/icons"
 
 import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
 
@@ -33,13 +33,171 @@ export struct StudioDataTableRow {
     cells: List<StudioDataTableColumn>
 }
 
-skin TableCellSkin(numeric: Bool = false) {
+export skin StudioTableSkin(variant: StudioDataTableVariant = .Default) {
+    ...StudioPaneTypography
+    w: 1fr
+    overflow: .clip
+    color: $StudioTokens.text.primary
+    match variant {
+        .Default => {
+            bg: $StudioTokens.surface.panel
+        },
+        .Embedded => {
+            bg: $StudioTokens.surface.input
+        },
+    }
+}
+
+export skin StudioTableToolbarSkin {
+    w: 1fr
+    pad: $StudioTokens.space.sm
+    gap: $StudioTokens.space.sm
+    align_y: .center
+    bg: $StudioTokens.surface.section
+    border_bottom_width: $StudioTokens.border.divider_width
+    border_bottom_color: $StudioTokens.border.hairline
+    when .high_contrast { border_bottom_color: $StudioTokens.border.subtle }
+}
+
+export skin StudioTableHeaderSkin {
+    w: 1fr
+    align_y: .center
+    bg: $StudioTokens.surface.section
+    border_bottom_width: $StudioTokens.border.divider_width
+    border_bottom_color: $StudioTokens.border.separator
+    when .high_contrast { border_bottom_color: $StudioTokens.border.strong }
+}
+
+export skin StudioTableSortButtonSkin {
+    ...StudioButtonSkin
+    h: 100%
+    pad_start: $StudioTokens.control.padding_x
+    pad_end: $StudioTokens.control.padding_x
+    pad_y: 0dp
+    gap: $StudioTokens.space.xs
+    radius: 0dp
+    corner_smoothing: 0.0
+    bg: .transparent
+    border_color: .transparent
+    font_weight: 600
+    when .pressed {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    else when .hover { bg: $StudioTokens.surface.hover }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: .transparent
+        when .hover { border_color: $StudioTokens.border.strong }
+    }
+}
+
+export skin StudioTableCellSkin(numeric: Bool = false) {
     pad_x: $StudioTokens.control.padding_x
+    line_height: $StudioTokens.font.line_height
     when numeric {
         direction: .ltr
         font_family: $StudioTokens.font.mono
         font_numeric: .tabular
         text_align: .end
+    }
+}
+
+export skin StudioTableRowSkin(selected: Bool = false) {
+    color: $StudioTokens.text.primary
+    bg: .transparent
+    cursor: .default
+    border_bottom_width: $StudioTokens.border.divider_width
+    border_bottom_color: $StudioTokens.border.hairline
+    border_start: { width: 2px, color: .transparent }
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when selected || .selected {
+        bg: $StudioTokens.accent.subtle
+        when .hover {
+            bg: mix_color($StudioTokens.accent.subtle, $StudioTokens.surface.hover, 0.35)
+        }
+    }
+    when .hover && !selected && !.selected { bg: $StudioTokens.surface.hover }
+    when .pressed {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+    when .high_contrast {
+        border_bottom_color: $StudioTokens.border.subtle
+        when selected || .selected { border_start_color: $StudioTokens.accent.primary }
+    }
+    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
+}
+
+export skin StudioTableFilterChipSkin {
+    align_y: .center
+    pad_start: $StudioTokens.space.sm
+    gap: $StudioTokens.space.xs
+    radius: $StudioTokens.radius.sm
+    corner_smoothing: $StudioTokens.radius.smoothing
+    bg: $StudioTokens.accent.subtle
+    bg_clip: .padding_box
+    border: { width: $StudioTokens.border.hairline_width, color: $StudioTokens.border.subtle }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+    }
+}
+
+export skin StudioTableStatusSkin {
+    w: 1fr
+    pad: $StudioTokens.space.md
+    color: $StudioTokens.text.secondary
+    line_height: $StudioTokens.font.line_height
+}
+
+component TableSortHeader(
+    label: String,
+    icon_name: String? = null,
+    sort_direction: StudioSortDirection = .None,
+    numeric: Bool = false,
+) wraps headless::Button {
+    event activate()
+
+    let sort_icon = sort_direction == .Ascending ? $Icons.arrow_up : sort_direction == .Descending ? $Icons.arrow_down : $Icons.sort
+    let active_sort = sort_direction != .None
+
+    row(
+        w: 1fr,
+        align_x: numeric ? .end : .start,
+        align_y: .center,
+        skin: StudioTableSortButtonSkin,
+        a11y_label: label,
+    ) @wire(headless::Button::Trigger) as export part action: Skin<Paint> {
+        on press => emit self::activate()
+        if let name = icon_name {
+            NamedIcon(
+                name: name,
+                size: $StudioTokens.control.icon_size,
+                color: $StudioTokens.text.secondary,
+                a11y: .decorative,
+            )
+        }
+        text(
+            label,
+            w: flex_fit(1),
+            truncate: true,
+            font_weight: 600,
+            color: active_sort ? $StudioTokens.accent.text : $StudioTokens.text.primary,
+        )
+        Icon(
+            glyph: sort_icon,
+            size: $StudioTokens.control.icon_size_small,
+            color: active_sort ? $StudioTokens.accent.text : $StudioTokens.text.muted,
+            a11y: .decorative,
+        )
     }
 }
 
@@ -92,6 +250,7 @@ component ColumnPicker(labels: ColumnLabels, options: List<TableColumnOption>, i
     event visibility(id: RowKey, visible: Bool)
     event move_column(id: RowKey, index: Int)
     event resize(id: RowKey, width: Number)
+    let instant_motion = $env.prefers_reduced_motion || $env.prefers_high_contrast || $StudioTokens.high_contrast
     state local: Bool = false
     col &host(w: .fit, open <=>? open ?? local)
         @portal_host(space: .local, clip: .surface, modal: .surface) {
@@ -116,20 +275,21 @@ component ColumnPicker(labels: ColumnLabels, options: List<TableColumnOption>, i
             h: clamp(0dp, .fit, 296dp),
             axis: .y,
             overscroll: .contain,
+            typography_boundary: .reset,
             skin: StudioPopupSkin,
             a11y_label: labels.settings == "" ? t("fret-ui-studio-column-settings") : labels.settings,
         )
             @wire(headless::Popover::Content)
             @animation(
                 frames: studio_popup_enter,
-                duration: $StudioTokens.motion.popup_enter,
+                duration: instant_motion ? 0ms : $StudioTokens.motion.popup_enter,
                 track: "studio.columns.enter",
                 curve: .ease_out,
                 phase: .enter,
             )
             @animation(
                 frames: studio_popup_exit,
-                duration: $StudioTokens.motion.popup_exit,
+                duration: instant_motion ? 0ms : $StudioTokens.motion.popup_exit,
                 track: "studio.columns.exit",
                 curve: .ease_out,
                 phase: .exit,
@@ -218,7 +378,7 @@ component StudioTableCells(item: StudioDataTableRow, wrap_cells: Bool = false) {
         text(
             cell.label,
             w: cell.width,
-            skin: TableCellSkin(numeric: cell.numeric),
+            skin: StudioTableCellSkin(numeric: cell.numeric),
             pad_y: wrap_cells ? $StudioTokens.space.xs : 0dp,
             truncate: !wrap_cells,
             overflow_wrap: wrap_cells ? .anywhere : .normal,
@@ -235,6 +395,7 @@ component StudioDataTableRowView(
     wrap_cells: Bool = false,
 ) {
     event select(RowKey)
+    let is_selected = item.id == selected
     row(
         w: 1fr,
         h: clamp(row_height, .fit, .unbounded),
@@ -243,22 +404,10 @@ component StudioDataTableRowView(
         a11y_label: len(item.cells) > 0 ? item.cells[0].label : label,
         focusable: true,
         hit: .opaque,
-        selected: item.id == selected,
-        bg: item.id == selected ? $StudioTokens.accent.subtle : #0000,
+        selected: is_selected,
+        skin: StudioTableRowSkin(selected: is_selected),
         a11y_role: .row,
-        border_bottom_width: $StudioTokens.border.divider_width,
-        border_bottom_color: $StudioTokens.border.hairline,
-        border_start: { width: 2px, color: item.id == selected ? $StudioTokens.accent.text : #0000 },
     ) as export part row: Skin<Paint> {
-        when .hover && item.id != selected { bg: $StudioTokens.surface.hover }
-        when .pressed { bg: $StudioTokens.surface.pressed }
-        when .focus_visible {
-            outline: {
-                width: $StudioTokens.focus.width,
-                offset: -$StudioTokens.focus.width,
-                color: $StudioTokens.focus.color,
-            }
-        }
         on click => emit self::select(item.id)
         slot cell(row: item)
     }
@@ -298,17 +447,15 @@ export component DataTable(
     event sort(column: RowKey)
     event select(row: RowKey)
 
+    let instant_motion = $env.prefers_reduced_motion || $env.prefers_high_contrast || $StudioTokens.high_contrast
+    let hosted = rows == null && adapter == null
     let virtual_height = max(
         max(row_height, $StudioDensityTokens.density.row),
         $StudioTokens.font.size_md * 1.4 + $StudioTokens.border.divider_width,
     )
 
     col(
-        w: 1fr,
-        overflow: .clip,
-        bg: variant == .Embedded ? $StudioTokens.surface.input : $StudioTokens.surface.panel,
-        color: $StudioTokens.text.primary,
-        skin: StudioPaneTypography,
+        skin: StudioTableSkin(variant: variant),
         ...root,
         key: "studio_data_table",
         a11y_role: .table,
@@ -317,13 +464,7 @@ export component DataTable(
     ) as export part table: Skin<Paint> {
         slot header
         if len(filters) > 0 || len(column_options) > 0 {
-            flow(
-                w: 1fr,
-                pad: $StudioTokens.space.sm,
-                gap: $StudioTokens.space.sm,
-                wrap: true,
-                align_y: .center,
-            ) as export part toolbar: Skin<Paint> {
+            flow(skin: StudioTableToolbarSkin, wrap: true) as export part toolbar: Skin<Paint> {
                 if len(column_options) > 0 {
                     ColumnPicker(
                         labels: column_labels,
@@ -338,23 +479,16 @@ export component DataTable(
                 for chip in filters key chip.id {
                     frame(w: clamp(0dp, .fit, 100%))
                         @flip(
-                            duration: $StudioTokens.motion.hover_duration,
+                            duration: instant_motion ? 0ms : $StudioTokens.motion.hover_duration,
                             curve: .spring(
                                 $StudioTokens.motion.spring_snappy_response,
                                 $StudioTokens.motion.spring_snappy_damping,
                             ),
                         ) {
-                        row(
-                            w: clamp(0dp, .fit, 100%),
-                            align_y: .center,
-                            pad_start: $StudioTokens.space.sm,
-                            gap: $StudioTokens.space.xs,
-                            radius: $StudioTokens.radius.sm,
-                            bg: $StudioTokens.accent.subtle,
-                        )
+                        row(w: clamp(0dp, .fit, 100%), skin: StudioTableFilterChipSkin)
                             @animation(
                                 frames: filter_chip_exit,
-                                duration: $StudioTokens.motion.hover_duration,
+                                duration: instant_motion ? 0ms : $StudioTokens.motion.hover_duration,
                                 track: "filter_chip.exit",
                                 curve: .ease_out,
                                 phase: .exit,
@@ -407,17 +541,14 @@ export component DataTable(
         if len(columns) > 0 {
             let column_height: Size = clamp(row_height, .fit, 60dp)
             row(
-                w: 1fr,
                 h: column_height,
-                align_y: .center,
-                bg: $StudioTokens.surface.section,
+                pad_start: hosted ? 0dp : 2px,
+                skin: StudioTableHeaderSkin,
                 key: "studio_data_table_columns",
-                border_bottom_width: $StudioTokens.border.divider_width,
-                border_bottom_color: $StudioTokens.border.separator,
                 a11y_role: .row,
-            ) as export part columns: Skin<Paint> {
+            ) @item_group as export part columns: Skin<Paint> {
                 slot columns {
-                    if rows == null && adapter == null {
+                    if hosted {
                         // The table kit positions clips out of flow. Reserve their height here.
                         frame(w: 0px, h: column_height, hit: .none, a11y: .decorative) {}
                     }
@@ -430,8 +561,17 @@ export component DataTable(
                             overflow: .clip,
                             item_key: column.id,
                         ) as export part column_clip: Skin<Paint> {
+                            when !hosted && !.last_item {
+                                border_end_width: $StudioTokens.border.hairline_width
+                                border_end_color: $StudioTokens.border.hairline
+                                when .high_contrast {
+                                    border_end_color: $StudioTokens.border.subtle
+                                }
+                            }
                             frame(
                                 w: 1fr,
+                                h: 100%,
+                                align_y: .center,
                                 overflow: .clip,
                                 key: column.id,
                                 item_key: column.id,
@@ -440,12 +580,11 @@ export component DataTable(
                             ) as part column {
                                 when column.numeric { direction: .ltr }
                                 if column.sortable {
-                                    StudioAction(
+                                    TableSortHeader(
                                         label: column.label,
                                         icon_name: column_icon,
-                                        icon: column.sort_direction == .Ascending ? $Icons.arrow_up : column.sort_direction == .Descending ? $Icons.arrow_down : $Icons.sort,
-                                        w: 1fr,
-                                        align_x: column.numeric ? .end : .start,
+                                        sort_direction: column.sort_direction,
+                                        numeric: column.numeric,
                                     ) {
                                         on activate => emit self::sort(column.id)
                                     }
@@ -464,7 +603,7 @@ export component DataTable(
                                             column.label,
                                             w: 1fr,
                                             font_weight: 600,
-                                            skin: TableCellSkin(numeric: column.numeric),
+                                            skin: StudioTableCellSkin(numeric: column.numeric),
                                             truncate: true,
                                         )
                                     }
@@ -473,17 +612,17 @@ export component DataTable(
                                         column.label,
                                         w: 1fr,
                                         font_weight: 600,
-                                        skin: TableCellSkin(numeric: column.numeric),
+                                        skin: StudioTableCellSkin(numeric: column.numeric),
                                         truncate: true,
                                     )
                                 }
                             }
-                            if rows == null && adapter == null {
+                            if hosted {
                                 frame &resize_divider(
                                     key: "data_table_resize",
                                     align_x: .center,
                                     align_y: .center,
-                                    bg: #0000,
+                                    bg: .transparent,
                                     w: 12dp,
                                     h: 100%,
                                     cursor: .col_resize,
@@ -650,5 +789,5 @@ export component DataTable(
 }
 
 component TableStatus(label: String) {
-    text(label, w: 1fr, pad: $StudioTokens.space.md, color: $StudioTokens.text.secondary)
+    text(label, skin: StudioTableStatusSkin)
 }

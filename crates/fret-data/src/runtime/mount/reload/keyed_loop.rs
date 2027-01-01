@@ -26,6 +26,7 @@ struct Row {
 pub(in crate::runtime::mount) struct RetainedKeyedLoop {
     outer: usize,
     parent: NodeId,
+    identity: SiteIdentity,
     first: usize,
     dags: [u32; 2],
     slots: [Option<u16>; 2],
@@ -42,6 +43,7 @@ impl RetainedKeyedLoop {
     pub(in crate::runtime::mount) fn new(
         outer: usize,
         parent: NodeId,
+        identity: SiteIdentity,
         first: usize,
         dags: [u32; 2],
         slots: [Option<u16>; 2],
@@ -50,6 +52,7 @@ impl RetainedKeyedLoop {
         Self {
             outer,
             parent,
+            identity,
             first,
             dags,
             slots,
@@ -76,6 +79,13 @@ impl RetainedKeyedLoop {
                 *i = nodes(*i);
             }
         }
+    }
+    pub(super) fn release_slots(&mut self, free: &mut super::super::build::Members) {
+        free.nodes.append(&mut self.vacant_nodes);
+        free.frames.append(&mut self.vacant_frames);
+    }
+    pub(super) fn set_parent(&mut self, parent: NodeId) {
+        self.parent = parent;
     }
     pub(super) fn roots(&self) -> impl Iterator<Item = usize> + '_ {
         self.rows.iter().flat_map(|row| row.roots.iter().copied())
@@ -142,6 +152,19 @@ impl RetainedKeyedLoop {
                 row.roots.push(i);
             }
             row.nodes.push(i);
+            // Linked local display declarations have no node keys, scroll
+            // reads or media. Instance-level attachment checks still apply.
+            if node.initial.is_some()
+                && node.plain_display()
+                && !mount
+                    .bundle
+                    .lifecycle
+                    .structure
+                    .caller_styles
+                    .contains_key(&i)
+            {
+                continue;
+            }
             self.node_keys |= node.props.iter().any(|prop| {
                 prop.binding.key == PropKey::Builtin(BuiltinProp::Key)
                     || mount.bundle.program.string(prop.binding.name) == Some("key")
@@ -168,7 +191,8 @@ impl RetainedKeyedLoop {
                 && node.visual_sources.is_empty()
                 && node.parts.is_empty()
                 && node.writebacks.is_empty()
-                && !Features::read(&node.props)
+                && !node
+                    .features
                     .has(Features::PORTAL | Features::FOCUS_REQUEST | Features::FOCUS_POLICY)
                 && !resources::is_texture_primitive(&node.tag)
                 && !matches!(node.tag.as_str(), "spacer" | "icon")
@@ -186,6 +210,7 @@ impl RetainedKeyedLoop {
 pub(in crate::runtime::mount) struct KeyedLoopScratch {
     recycled: Vec<RowReuse>,
     identities: Vec<(usize, SiteIdentity)>,
+    frame_identities: Vec<SiteIdentity>,
     row_keys: Vec<Option<u64>>,
     counts: FxHashMap<u64, u32>,
     lookup: FxHashMap<Key, usize>,
@@ -205,6 +230,7 @@ impl super::super::ScratchBuffer for KeyedLoopScratch {
         self.rows.clear();
         self.recycled.clear();
         self.identities.clear();
+        self.frame_identities.clear();
         self.row_keys.clear();
     }
 }
@@ -254,24 +280,12 @@ pub(super) struct KeyedLoopPlan {
 struct RowReuse {
     old: usize,
     ordinal: usize,
-    identity: SiteIdentity,
+    frames: Range<usize>,
     nodes: Range<usize>,
 }
 
-// Mirror the build-time row preimage for both reconciliation modes. Check
-// against a live row before trusting the template for any new identity.
 fn row_identity(scope: SiteIdentity, (key, duplicate): Key) -> SiteIdentity {
-    let hash = |parent: u64| {
-        let mut bytes = [0; 24];
-        bytes[..8].copy_from_slice(&parent.to_le_bytes());
-        bytes[8..16].copy_from_slice(&key.to_le_bytes());
-        bytes[16..].copy_from_slice(&u64::from(duplicate).to_le_bytes());
-        blake3_64(&bytes)
-    };
-    SiteIdentity {
-        reload: hash(scope.reload),
-        streaming: hash(scope.streaming),
-    }
+    super::super::build::row_identity(scope, key, duplicate)
 }
 
 impl KeyedLoopPlan {
@@ -329,8 +343,24 @@ impl MountedBundle {
         let parent = anchor
             .parent
             .map_or(self.bundle.root, |id| self.bundle.nodes[id].node);
+        // Scoped admission already proved all adapter revisions current. A
+        // virtual row owns fixed frame and node ranges, including descendants.
+        let overlaps_window = !self.bundle.virtual_windows.is_empty()
+            && (std::iter::successors(anchor.parent, |&i| self.bundle.nodes[i].parent)
+                .any(|i| self.bundle.virtual_row_roots.contains_key(&i))
+                || self
+                    .bundle
+                    .virtual_windows
+                    .values()
+                    .flatten()
+                    .any(|window| {
+                        window.parent == anchor.parent
+                            || window
+                                .parent
+                                .is_some_and(|i| self.scope_members(scope).nodes.contains(&i))
+                    }));
         if live.parent != parent
-            || !self.bundle.virtual_windows.is_empty()
+            || overlaps_window
             || self.bundle.sandbox.is_some()
             || !self.bundle.dormant_children.is_empty()
             || !self.bundle.choreography.is_empty()
@@ -426,22 +456,30 @@ impl MountedBundle {
         }
         scratch.match_rows(&live.rows);
         let membership = !scratch.entering.is_empty() || !scratch.leaving.is_empty();
-        // Adjacent dynamic ranges share a child insertion point and must be
-        // admitted together until the sibling boundaries are unambiguous.
-        if membership
-            && self
-                .bundle
-                .scopes
-                .iter()
-                .any(|s| !s.expansion.scopes.contains(&scope) && s.parent == anchor.parent)
-        {
+        let nested = !anchor.members.scopes.is_empty();
+        let markers = &self.bundle.boundaries[&anchor.parent];
+        let Some(pos) = markers.iter().position(|m| m.scope == scope) else {
+            return Ok(None);
+        };
+        // A permutation that would move nested empty anchors between rows needs
+        // the complete lexical expansion of this loop.
+        if markers[pos + 1].scope != scope || membership && markers.len() > 2 {
             return Ok(None);
         }
-        let nested = anchor.expansion.scopes.len() != 1;
         if membership
             && (!live.flat
                 || nested
                 || self.bundle.lifecycle.queries.has_subscribers()
+                    && scratch.leaving.iter().any(|&old| {
+                        live.rows[old].nodes.iter().any(|&node| {
+                            self.bundle
+                                .lifecycle
+                                .queries
+                                .hosts(node)
+                                .iter()
+                                .any(Option::is_some)
+                        })
+                    })
                 || self.nearest_theme_index(anchor.parent).is_some())
         {
             return Ok(None);
@@ -461,14 +499,24 @@ impl MountedBundle {
         // A host can insert children even when a presentation-only reload
         // keeps the existing structural anchors.
         let first = if live.rows.is_empty() {
-            RetainedKeyedLoop::empty_loop_position(
-                children,
-                &self.bundle.nodes,
-                anchor.expansion.nodes.end,
-                anchor.parent,
-            )
+            children
+                .iter()
+                .enumerate()
+                .filter(|(_, id)| self.node_index(**id).is_some())
+                .nth(markers[pos].offset)
+                .map_or(children.len(), |(i, _)| i)
         } else {
-            live.first
+            let Some(id) = live.roots().next() else {
+                return Ok(None);
+            };
+            let id = self.bundle.nodes[id].node;
+            if children.get(live.first) == Some(&id) {
+                live.first
+            } else if let Some(found) = children.iter().position(|&child| child == id) {
+                found
+            } else {
+                return Ok(None);
+            }
         };
         let mut end = first;
         for row in &live.rows {
@@ -487,7 +535,7 @@ impl MountedBundle {
             && !scratch.leaving.is_empty()
             && self.host.mods.is_empty()
         {
-            self.pair_rows(tree, live, scratch)?;
+            self.pair_rows(tree, scope, live, scratch)?;
         }
         scratch.before.extend_from_slice(children);
         scratch.removed.clear();
@@ -623,56 +671,25 @@ impl MountedBundle {
 
     fn keyed_template(&self, live: &RetainedKeyedLoop) -> Option<SiteIdentity> {
         let row = live.rows.first()?;
-        if row.frames.len() != 1 {
-            return None;
-        }
-        let instance = &self.bundle.instances[row.frames[0]];
-        let inputs = instance.loop_inputs?;
-        if inputs.duplicate_group {
-            return None;
-        }
-        let owner = &self.bundle.rom.owners[&instance.owner];
-        let outer = self.bundle.instances[live.outer].identity;
-        let parent = self
-            .node_index(live.parent)
-            .map_or(outer, |i| self.bundle.nodes[i].identity);
-        let site = self.bundle.nodes[*row.nodes.first()?].record as usize;
-        for record in owner.records.iter().take(site) {
-            if record.tag != rom::FOR || record.end <= site || record.duplicate_loop {
-                continue;
-            }
-            let &[source, key, _, _, _, lo, hi] = owner.payload(record) else {
-                continue;
-            };
-            if [source, key] != live.dags {
-                continue;
-            }
-            let header = u64::from(lo) | u64::from(hi) << 32;
-            let (_, streaming) =
-                loop_identity(header, outer.streaming, parent.streaming, None, 0, None);
-            let mut bytes = [0; 16];
-            bytes[..8].copy_from_slice(&streaming.to_le_bytes());
-            bytes[8..].copy_from_slice(&record.streaming_site.to_le_bytes());
-            let template = SiteIdentity {
-                reload: inputs.group,
-                streaming: blake3_64(&bytes),
-            };
-            if row_identity(template, row.key) == instance.identity {
-                return Some(template);
-            }
-        }
-        None
+        let instance = &self.bundle.instances[*row.frames.first()?];
+        (!instance.loop_inputs?.duplicate_group
+            && row_identity(live.identity, row.key) == instance.identity)
+            .then_some(live.identity)
     }
 
     fn can_recycle_keyed(&self, tree: &UiTree, row: &Row, parent: NodeId) -> bool {
         let frame = &self.bundle.instances[row.frames[0]];
-        row.frames.len() == 1
-            && !row.roots.is_empty()
+        !row.roots.is_empty()
+            && row
+                .frames
+                .iter()
+                .skip(1)
+                .all(|&i| self.display_component(i))
             && RecycleMode::KeyedSwap.accepts_frame(frame)
             && row.nodes.iter().all(|&index| {
                 let node = &self.bundle.nodes[index];
                 let id = node.node;
-                node.instance == row.frames[0]
+                row.frames.contains(&node.instance)
                     && RecycleMode::KeyedSwap.accepts_node(tree, node)
                     && tree.parent(id)
                         == Some(if row.roots.contains(&index) {
@@ -683,7 +700,7 @@ impl MountedBundle {
                         })
                     && tree.children(id).iter().all(|&child| {
                         self.node_index(child)
-                            .is_some_and(|i| self.bundle.nodes[i].instance == row.frames[0])
+                            .is_some_and(|i| row.frames.contains(&self.bundle.nodes[i].instance))
                     })
             })
     }
@@ -691,11 +708,21 @@ impl MountedBundle {
     fn pair_rows(
         &self,
         tree: &UiTree,
+        scope: usize,
         live: &RetainedKeyedLoop,
         scratch: &mut KeyedLoopScratch,
     ) -> Result<(), BundleError> {
         let Some(template) = self.keyed_template(live) else {
             return Ok(());
+        };
+        let example = &live.rows[0];
+        let shape = if example.frames.len() > 1 {
+            let Some(shape) = self.display_template(tree, scope, example) else {
+                return Ok(());
+            };
+            Some(shape)
+        } else {
+            None
         };
         let mut remaining = 0;
         for i in 0..scratch.leaving.len() {
@@ -703,14 +730,37 @@ impl MountedBundle {
             let row = &live.rows[old];
             let instance = &self.bundle.instances[row.frames[0]];
             if let Some(&(ordinal, _)) = scratch.entering.get(scratch.recycled.len())
+                && row.frames.len() == example.frames.len()
                 && self.can_recycle_keyed(tree, row, live.parent)
                 && row_identity(template, row.key) == instance.identity
             {
-                let identity = row_identity(template, scratch.keys[ordinal]);
-                let owner = &self.bundle.rom.owners[&instance.owner];
+                let root = row_identity(template, scratch.keys[ordinal]);
+                let first = scratch.frame_identities.len();
                 let start = scratch.identities.len();
+                scratch.frame_identities.push(root);
+                if let Some(shape) = &shape {
+                    for call in &shape.calls {
+                        let parent = scratch.frame_identities[first + call.caller];
+                        let owner = &self.bundle.rom.owners
+                            [&self.bundle.instances[row.frames[call.caller]].owner];
+                        scratch.frame_identities.push(site_identity(
+                            &self.bundle.program,
+                            parent,
+                            owner,
+                            call.record,
+                        )?);
+                    }
+                }
                 for &index in &row.nodes {
                     let node = &self.bundle.nodes[index];
+                    let Some(frame) = row.frames.iter().position(|&i| i == node.instance) else {
+                        break;
+                    };
+                    let Some(&identity) = scratch.frame_identities.get(first + frame) else {
+                        break;
+                    };
+                    let instance = &self.bundle.instances[node.instance];
+                    let owner = &self.bundle.rom.owners[&instance.owner];
                     let site = node.record as usize;
                     if site_identity(&self.bundle.program, instance.identity, owner, site)?
                         != node.identity
@@ -727,11 +777,12 @@ impl MountedBundle {
                     scratch.recycled.push(RowReuse {
                         old,
                         ordinal,
-                        identity,
+                        frames: first..scratch.frame_identities.len(),
                         nodes: start..scratch.identities.len(),
                     });
                     continue;
                 }
+                scratch.frame_identities.truncate(first);
                 scratch.identities.truncate(start);
             }
             scratch.leaving[remaining] = old;
@@ -905,7 +956,6 @@ impl MountedBundle {
         &mut self,
         insertion: RowInsertion,
         live: &mut RetainedKeyedLoop,
-        relink_values: &mut bool,
         tree: &mut UiTree,
         store: &mut DataStore,
     ) -> Result<Vec<Row>, BundleError> {
@@ -962,9 +1012,6 @@ impl MountedBundle {
         for row in &mut rows {
             for frame in &mut row.frames {
                 *frame = frames[*frame];
-            }
-            if row.frames.len() > 1 && !*relink_values {
-                *relink_values = !self.patch_row_arguments(&row.frames, live.slots, true);
             }
             for node in row.nodes.iter_mut().chain(&mut row.roots) {
                 *node = nodes[*node];
@@ -1036,7 +1083,6 @@ impl MountedBundle {
         {
             return Err(rom::INVALID.into());
         }
-        let mut relink_values = false;
         let end = first + live.rows.iter().map(|r| r.roots.len()).sum::<usize>();
         if !scratch.leaving.is_empty()
             || !scratch.entering.is_empty()
@@ -1074,13 +1120,8 @@ impl MountedBundle {
                 self.retire_keyed_nodes(tree, store, removed, frames)?;
                 tree.remove_child_subtrees(live.parent, &scratch.retiring)
                     .map_err(tree_error)?;
-                let mut removed_arguments = false;
                 for &old in &scratch.leaving {
                     let row = &live.rows[old];
-                    if row.frames.len() > 1 && !relink_values {
-                        removed_arguments = true;
-                        relink_values = !self.patch_row_arguments(&row.frames, live.slots, false);
-                    }
                     for &index in row.nodes.iter().rev() {
                         self.bundle.nodes.remove(&mut live.vacant_nodes, index);
                     }
@@ -1088,17 +1129,10 @@ impl MountedBundle {
                         self.bundle.instances.remove(&mut live.vacant_frames, frame);
                     }
                 }
-                if removed_arguments && !relink_values {
-                    self.bundle
-                        .port_schedule
-                        .remove_vacant_arguments(&self.bundle.instances);
-                }
             }
             let mut added = insertion
                 .map(|insert| match *insert {
-                    Insertion::Staged(insert) => {
-                        self.insert_rows(insert, &mut live, &mut relink_values, tree, store)
-                    }
+                    Insertion::Staged(insert) => self.insert_rows(insert, &mut live, tree, store),
                     Insertion::Display(insert) => {
                         self.insert_display_rows(insert, &mut live, tree, store, scratch, &items)
                     }
@@ -1120,10 +1154,17 @@ impl MountedBundle {
                 tree.retire_reset_occupants(&scratch.retiring);
                 for pair in &scratch.recycled {
                     let row = &mut live.rows[pair.old];
-                    let table_reader = self.prepare_row_recycle(row.frames[0]);
+                    let mut table_reader = false;
+                    for (&frame, &id) in row
+                        .frames
+                        .iter()
+                        .zip(&scratch.frame_identities[pair.frames.clone()])
+                    {
+                        table_reader |= self.prepare_row_recycle(frame);
+                        self.bundle.instances[frame].identity = id;
+                    }
                     row.key = scratch.keys[pair.ordinal];
                     let instance = &mut self.bundle.instances[row.frames[0]];
-                    instance.identity = pair.identity;
                     if let Some(inputs) = &mut instance.loop_inputs {
                         inputs.row_key =
                             scratch.row_keys[pair.ordinal].map(|key| (live.dags[1], key));
@@ -1186,8 +1227,29 @@ impl MountedBundle {
             live.rebuild_routes = false;
             std::mem::swap(&mut live.rows, &mut scratch.rows);
             scratch.rows.clear();
-            let key_read = self.bundle.scopes[scope].expansion.loops.start + 1;
-            if key_read < self.bundle.scopes[scope].expansion.loops.end {
+            let anchor = &mut self.bundle.scopes[scope];
+            if !scratch.leaving.is_empty() || !scratch.entering.is_empty() {
+                let markers = self
+                    .bundle
+                    .boundaries
+                    .get_mut(&anchor.parent)
+                    .ok_or(rom::INVALID)?;
+                let pos = markers
+                    .iter()
+                    .position(|m| m.scope == scope)
+                    .ok_or(rom::INVALID)?;
+                let added = live.roots().count();
+                for boundary in &mut markers[pos + 1..] {
+                    boundary.offset = boundary.offset - (end - first) + added;
+                }
+                anchor.members.nodes.clear();
+                anchor.members.frames.clear();
+                for row in &live.rows {
+                    anchor.members.nodes.extend_from_slice(&row.nodes);
+                    anchor.members.frames.extend_from_slice(&row.frames);
+                }
+            }
+            if let Some(&key_read) = anchor.members.loops.get(1) {
                 self.bundle.loop_dags[key_read].instance =
                     live.rows.first().map_or(live.outer, |row| row.frames[0]);
             }
@@ -1196,33 +1258,10 @@ impl MountedBundle {
         let emptied = live.rows.is_empty() && !scratch.leaving.is_empty();
         self.bundle.scopes[scope].keyed = Some(live);
         result?;
-        // Value targets precede node targets in the invalidation graph. A
-        // component argument can change that offset even with no port reads.
-        if relink_values {
-            self.relink_ports(|i| i, |i| i)?;
-            self.link_structure()?;
-            let pending = self
-                .bundle
-                .lifecycle
-                .invalidation
-                .take()
-                .ok_or(rom::INVALID)?;
-            self.bind_invalidation(tree, store);
-            self.bundle
-                .lifecycle
-                .invalidation
-                .as_mut()
-                .ok_or(rom::INVALID)?
-                .inherit_scope_work(store, pending, Some, |i| {
-                    self.bundle.instances.get(i).map(|_| i)
-                });
-        } else if emptied && self.bundle.structural_theme_schemas != [0; 4] {
+        if emptied && self.bundle.structural_theme_schemas != [0; 4] {
             self.link_structure()?;
         }
-        // A permutation changes sibling ranks, but leaves every expansion
-        // range dense. Only membership edits can punch holes in those ranges.
         if !scratch.leaving.is_empty() || !scratch.entering.is_empty() {
-            self.bundle.sparse_scopes = true;
             let mut enclosing = self.bundle.scopes[scope].enclosing();
             while let Some(index) = enclosing {
                 let ancestor = &mut self.bundle.scopes[index];

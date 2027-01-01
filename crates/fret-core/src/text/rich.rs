@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::{
     collections::{BTreeMap, BinaryHeap},
     ops::Range,
@@ -634,6 +635,7 @@ impl UiTree {
         if current != paints.as_slice()
             && let Some(entry) = self.text_styles.entry(id)
         {
+            self.links[id].note(Caps::TEXT);
             entry.or_default().inline_token_paints = (!paints.is_empty()).then(|| paints.into());
             self.mark_dirty(id, DirtyFlags::PAINT);
         }
@@ -706,6 +708,7 @@ impl UiTree {
         {
             return false;
         }
+        self.note(id, Caps::TEXT);
         let Some(entry) = self.text_styles.entry(id) else {
             return false;
         };

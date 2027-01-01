@@ -72,6 +72,8 @@ export component DockTabBarTab<K>(
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Tabs::Tab {
     let unsaved = t("fret-ui-studio-unsaved")
+    let persistent_close = $env.pointer_coarse || $StudioDensityTokens.density.input >= 40dp
+    let close_width = $StudioDensityTokens.density.input + (persistent_close ? 10dp : 0dp)
     let instant_motion = $env.prefers_reduced_motion || $env.prefers_high_contrast || $StudioTokens.high_contrast
     stack &dock_tab(
         w: clamp(64dp, .fit, 240dp),
@@ -119,38 +121,44 @@ export component DockTabBarTab<K>(
             slot {
                 text(
                     label,
+                    w: flex_fit(1),
                     font_weight: 500,
                     line_height: $StudioTokens.font.leading_snug,
                     truncate: true,
                 )
             }
-            if dirty || closable {
-                stack(size: closable ? $StudioDensityTokens.density.input : 6dp) {
-                    if dirty {
-                        frame(
-                            size: 6dp,
-                            anchor: .center,
-                            skin: DockDirtyDotSkin,
-                            item_key: value,
-                            hit: .none,
-                            a11y: .decorative,
-                            display: closable && $env.pointer_coarse ? .none : .auto,
-                        )
-                            @wire(headless::Tabs::DirtyIndicator)
-                            as export part dirty_indicator: Skin<Paint> {
-                            when scope::dock_tab.hover || scope::dock_tab.focused || scope::dock_tab.focus_within {
-                                display: closable ? .none : .auto
-                            }
+            // Reserve the indicator space even when the document is clean.
+            stack(
+                w: closable ? close_width : 6dp,
+                h: closable ? $StudioDensityTokens.density.input : 6dp,
+            ) {
+                if dirty {
+                    frame(
+                        size: 6dp,
+                        anchor: persistent_close && closable ? .start : .center,
+                        skin: DockDirtyDotSkin,
+                        item_key: value,
+                        hit: .none,
+                        a11y: .decorative,
+                    )
+                        @wire(headless::Tabs::DirtyIndicator)
+                        as export part dirty_indicator: Skin<Paint> {
+                        when scope::dock_tab.hover || scope::dock_tab.focused || scope::dock_tab.focus_within {
+                            display: closable && !persistent_close ? .none : .auto
                         }
                     }
-                    if closable {
-                        stack(size: .fill, display: dirty && !$env.pointer_coarse ? .none : .auto) {
-                            when scope::dock_tab.hover || scope::dock_tab.focused || scope::dock_tab.focus_within {
-                                display: .auto
-                            }
-                            slot close {
-                                DockTabBarClose(value: value, label: label, disabled: disabled)
-                            }
+                }
+                if closable {
+                    stack(
+                        size: $StudioDensityTokens.density.input,
+                        anchor: .end,
+                        display: dirty && !persistent_close ? .none : .auto,
+                    ) {
+                        when scope::dock_tab.hover || scope::dock_tab.focused || scope::dock_tab.focus_within {
+                            display: .auto
+                        }
+                        slot close {
+                            DockTabBarClose(value: value, label: label, disabled: disabled)
                         }
                     }
                 }

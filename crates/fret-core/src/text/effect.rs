@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::{f64::consts::TAU, ops::Range, sync::Arc, time::Duration};
 
 use fret_render::Color;
@@ -431,6 +432,7 @@ impl UiTree {
         modifier: Option<TextGlyphModifier>,
     ) -> Result<bool, crate::TreeError> {
         self.kind(id).ok_or(crate::TreeError::MissingNode)?;
+        self.note(id, Caps::TEXT);
         if !crate::tree::update_sparse(&mut self.text_glyph_modifiers, id, modifier) {
             return Ok(false);
         }
@@ -464,6 +466,7 @@ impl UiTree {
         {
             return false;
         }
+        self.note(id, Caps::TEXT);
         let Some(entry) = self.text_styles.entry(id) else {
             return false;
         };

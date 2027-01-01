@@ -77,10 +77,10 @@ fn visibility(node: &SyntaxNode) -> Visibility {
             Visibility::Public
         }
     } else if matches!(node.kind(), K::PartSpec | K::ExportPart) && has_word(node, "export")
-        || matches!(node.kind(), K::ExportOn | K::SlotDelegation)
+        || matches!(node.kind(), K::ExportOn | K::ExportSlot | K::SlotDelegation)
         || node
             .parent()
-            .is_some_and(|parent| parent.kind() == K::ExportPartGroup)
+            .is_some_and(|parent| matches!(parent.kind(), K::ExportPartGroup | K::ExportSlotGroup))
     {
         Visibility::Public
     } else {
@@ -352,9 +352,7 @@ impl DocumentIndex {
                 if let Some(token) = named_token(node, 0) {
                     // The unnamed slot has no separate symbol. Its payload is
                     // addressed directly through the component by an unnamed fill.
-                    let scope = if slot_owner(node)
-                        .is_some_and(|slot| key(slot).is_some() || slot.kind() == K::SlotDelegation)
-                    {
+                    let scope = if slot_owner(node).is_some_and(|slot| key(slot).is_some()) {
                         scope_of(node, &[K::Slot, K::SlotDelegation])
                     } else {
                         scope_of(node, COMPONENT_SCOPE)
@@ -423,6 +421,22 @@ impl DocumentIndex {
                 self.collect_token_key(node)
             }
             K::PartSpec | K::ExportPart => self.collect_part(node),
+            K::ExportSlot => {
+                if let Some(slot) = ast::ExportSlot::cast(node.clone()) {
+                    if let Some(outer) = slot.name().and_then(|key| key.identifier()) {
+                        self.declare(node, S::Slot, &outer, scope_of(node, COMPONENT_SCOPE));
+                    }
+                    if let Some(inner) = slot.inner_slot().and_then(|key| key.identifier()) {
+                        self.reference(
+                            R::Slot,
+                            inner.text(),
+                            None,
+                            inner.range(),
+                            ancestor(node, K::Node).and_then(name),
+                        );
+                    }
+                }
+            }
             K::ExportOn => {
                 if let Some(event) = ast::ExportOn::cast(node.clone()) {
                     if let Some(outer) = event.name().and_then(|key| key.identifier()) {
@@ -749,6 +763,8 @@ impl DocumentIndex {
                     | K::ExportPart
                     | K::ExportOnGroup
                     | K::ExportOn
+                    | K::ExportSlotGroup
+                    | K::ExportSlot
                     | K::SlotDelegation
                     | K::TokenPath
                     | K::TokenField

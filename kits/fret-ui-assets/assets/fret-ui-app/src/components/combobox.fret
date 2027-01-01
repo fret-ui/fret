@@ -701,7 +701,7 @@ export component Combobox(
                 }
             }
         }
-        fill error => slot
+        export slot error
     }
 }
 

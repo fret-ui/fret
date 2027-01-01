@@ -6,14 +6,60 @@ import {
     HudButton,
     HudLabel,
     HudPanelSkin,
+    hud_backing,
 } from "@fret_ui/game"
 
-skin CapturePromptSkin {
+export skin CapturePromptSkin(
+    listening: Bool = false,
+    conflict: Bool = false,
+    read_only: Bool = false,
+    cleared: Bool = false,
+) {
     truncate: true
     font_numeric: .tabular
     text_align: .center
+    line_height: $GameTokens.leading_snug
+    font_weight: 700
     color: $GameTokens.accent
+    when read_only {
+        color: $GameTokens.muted
+        font_weight: 500
+    }
+    when cleared {
+        color: $GameTokens.muted
+        font_weight: 500
+    }
+    when conflict { color: $GameTokens.signal.warning }
+    when listening {
+        color: $GameTokens.ink
+        font_weight: 600
+    }
     when .disabled { color: $GameTokens.muted }
+}
+
+skin CaptureTriggerSkin(
+    capturing: Bool = false,
+    conflict: Bool = false,
+    read_only: Bool = false,
+    cleared: Bool = false,
+) {
+    ...HudActionSurfaceSkin
+    when read_only {
+        bg: hud_backing($GameTokens.track)
+        border_color: $GameTokens.outline
+        cursor: .auto
+    }
+    when cleared && !read_only {
+        bg: hud_backing($GameTokens.curtain)
+        border_color: $GameTokens.outline
+        border_style: .dashed
+    }
+    when conflict && !read_only { border_color: $GameTokens.signal.warning }
+    when .active || capturing {
+        border_color: $GameTokens.accent
+        border_style: .dashed
+        when !.pressed { bg: $GameTokens.local_row }
+    }
 }
 
 const default_binding: String = "Key(E)"
@@ -43,8 +89,10 @@ export component KeybindCapture(
     state capture_cancelled: Bool = false
 
     let conflict_text = conflict != "" ? conflict : has_conflict ? t("fret-ui-hud-keybind-conflict") : ""
-    let show_cancelled = conflict_text == "" && (capture_cancelled || cancelled)
+    let show_conflict = conflict_text != ""
+    let show_cancelled = !show_conflict && (capture_cancelled || cancelled)
     let feedback = show_cancelled ? cancelled_label : conflict_text
+    let is_cleared = binding == ""
 
     col &capture(
         value: binding,
@@ -70,12 +118,22 @@ export component KeybindCapture(
             emit self::cancel()
         }
         row(w: .fill, gap: $GameTokens.space_sm, align_y: .center, wrap: true) {
-            HudLabel(label: action_label, w: 1fr)
-                @wire(headless::InputCapture::Label)
-                as export part label: Skin<Paint, Typography>
+            HudLabel(
+                label: action_label,
+                w: clamp(min(100%, 6rem * $GameViewportTokens.scale), 1fr, 100%),
+            ) @wire(headless::InputCapture::Label) as export part label: Skin<Paint, Typography>
             row &trigger(
-                skin: HudActionSurfaceSkin,
-                w: clamp(96dp * $GameViewportTokens.scale, .fit, 240dp * $GameViewportTokens.scale),
+                skin: CaptureTriggerSkin(
+                    capturing: capturing,
+                    conflict: show_conflict,
+                    read_only: read_only,
+                    cleared: is_cleared,
+                ),
+                w: clamp(
+                    min(100%, 96dp * $GameViewportTokens.scale),
+                    .fit,
+                    min(100%, 240dp * $GameViewportTokens.scale),
+                ),
                 role: .button,
                 disabled: disabled,
                 read_only: read_only,
@@ -85,22 +143,33 @@ export component KeybindCapture(
                 @wire(headless::InputCapture::Trigger)
                 as export part trigger: Skin<Paint, Typography, Motion> {
                 when .active || capturing {
-                    when !.pressed { bg: $GameTokens.local_row }
                     a11y_label: f"{action_label}: {instruction}"
                     described_by: null
-                    outline: {
-                        width: $GameTokens.focus_width,
-                        color: $GameTokens.accent,
-                        offset: 2dp,
-                    }
                 }
-                text(binding, direction: .ltr, skin: CapturePromptSkin, a11y: .decorative)
-                    @visual_from(&trigger, .active, .disabled) {
-                    when .active || capturing { display: .none }
+                text(
+                    is_cleared ? "—" : binding,
+                    direction: .ltr,
+                    skin: CapturePromptSkin(
+                        conflict: show_conflict,
+                        read_only: read_only,
+                        cleared: is_cleared,
+                    ),
+                    a11y: .decorative,
+                ) {
+                    when &trigger.disabled { color: $GameTokens.muted }
+                    when &trigger.active || capturing { display: .none }
                 }
-                text(instruction, skin: CapturePromptSkin, a11y: .decorative, display: .none)
-                    @visual_from(&trigger, .active, .disabled) {
-                    when .active || capturing { display: .auto }
+                text(
+                    instruction,
+                    w: clamp(0dp, .fit, 100%),
+                    skin: CapturePromptSkin(listening: true),
+                    truncate: false,
+                    overflow_wrap: .anywhere,
+                    a11y: .decorative,
+                    display: .none,
+                ) {
+                    when &trigger.disabled { color: $GameTokens.muted }
+                    when &trigger.active || capturing { display: .auto }
                 }
             }
             if allow_unbind {
@@ -110,7 +179,7 @@ export component KeybindCapture(
                         "fret-ui-hud-keybind-clear-action",
                         args: { clear: unbind_label, action: action_label },
                     ),
-                    disabled: disabled || read_only || binding == "",
+                    disabled: disabled || read_only || is_cleared,
                 ) as export part clear = trigger: Skin<Paint, Typography, Motion> {
                     on press => emit self::clear()
                 }
@@ -119,12 +188,16 @@ export component KeybindCapture(
         if feedback != "" {
             text &status(
                 feedback,
+                w: .fill,
+                font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
+                line_height: $GameTokens.leading_snug,
+                font_weight: show_cancelled ? 500 : 600,
                 color: show_cancelled ? $GameTokens.muted : $GameTokens.signal.warning,
                 overflow_wrap: .anywhere,
                 role: .status,
                 aria_live: .polite,
-            ) as export part feedback: Skin<Paint, Typography> @visual_from(&trigger, .active) {
-                when .active || capturing { display: .none }
+            ) as export part feedback: Skin<Paint, Typography> {
+                when &capture.active || capturing { display: .none }
             }
         }
     }

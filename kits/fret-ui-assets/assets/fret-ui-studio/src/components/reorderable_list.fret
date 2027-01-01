@@ -1,13 +1,91 @@
 @fret(1)
 import { NamedIcon } from "@fret_ui/icons"
 
-import { StudioTokens } from "../themes/dark.fret"
+import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
-import { StudioSelectionSkin } from "./icon_button.fret"
+import { StudioCollectionScrollBar } from "./scroll_area.fret"
 
-import { StudioScrollViewportSkin } from "./scroll_area.fret"
+import { StudioOutlinerViewportSkin } from "./tree_outliner.fret"
+
+export skin StudioReorderListSkin {
+    ...StudioPaneTypography
+    w: 1fr
+    bg: $StudioTokens.surface.panel
+    color: $StudioTokens.text.primary
+}
+
+export skin StudioReorderHeaderSkin {
+    w: 1fr
+    h: clamp(
+        max($StudioDensityTokens.density.section, $StudioTokens.font.size_md * 1.4 + 4dp),
+        .fit,
+        .unbounded,
+    )
+    align_y: .center
+    pad_x: $StudioTokens.space.md
+    gap: $StudioTokens.space.sm
+    bg: $StudioTokens.surface.section
+    border_bottom_width: $StudioTokens.border.divider_width
+    border_bottom_color: $StudioTokens.border.separator
+    when .high_contrast { border_bottom_color: $StudioTokens.border.strong }
+}
+
+export skin StudioReorderRowSkin {
+    h: clamp(max($StudioDensityTokens.density.row, $StudioTokens.font.size_md * 1.4), .fit, 64dp)
+    pad_x: $StudioTokens.space.sm
+    gap: $StudioTokens.space.sm
+    radius: $StudioTokens.radius.xs
+    corner_smoothing: $StudioTokens.radius.smoothing
+    color: $StudioTokens.text.primary
+    cursor: .grab
+    border: { width: $StudioTokens.border.control_width, color: .transparent }
+    when .hover && !.selected { bg: $StudioTokens.surface.hover }
+    when .selected {
+        bg: $StudioTokens.accent.subtle
+        color: $StudioTokens.accent.text
+    }
+    when .active && !.focus_visible {
+        outline: {
+            width: $StudioTokens.border.hairline_width,
+            offset: -$StudioTokens.border.hairline_width,
+            color: $StudioTokens.border.strong,
+        }
+    }
+    when .pressed {
+        bg: $StudioTokens.surface.pressed
+        cursor: .grabbing
+    }
+    when .dragging {
+        bg: $StudioTokens.surface.pressed
+        border_color: $StudioTokens.accent.text
+        cursor: .grabbing
+        when .high_contrast { border_color: $StudioTokens.focus.color }
+    }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+    when .disabled { color: $StudioTokens.text.disabled }
+    when .disabled && .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+}
+
+export skin StudioReorderHandleSkin {
+    w: 24dp
+    h: 1fr
+    align_x: .center
+    align_y: .center
+}
 
 fn reorder_height(scale: Number, coarse: Bool) -> Length {
     studio_target(coarse, max($StudioDensityTokens.density.row, 18dp * scale + 6dp))
@@ -25,35 +103,26 @@ export(package) component ReorderRow() wraps headless::TreeView::Item {
         w: 1fr,
         h: reorder_height($view.text_a11y_scale, $env.pointer_coarse),
         align_y: .center,
-        skin: StudioSelectionSkin,
+        skin: StudioReorderRowSkin,
         a11y_label: label,
     ) as export part item: Skin<Paint> {
-        when .active {
-            outline: {
-                width: $StudioTokens.focus.width,
-                offset: -$StudioTokens.focus.width,
-                color: $StudioTokens.focus.color,
-            }
-        }
-        when .dragging {
-            bg: $StudioTokens.surface.pressed;
-            border_color: $StudioTokens.accent.text
-        }
         when .drop_target && drop_zone == "before" {
             box_shadow: { inset: true, offset_y: 2px, color: $StudioTokens.focus.color }
         }
-        when .drop_target && (drop_zone == "after" || drop_zone == "inside") {
+        when .drop_target && drop_zone == "after" {
             box_shadow: { inset: true, offset_y: -2px, color: $StudioTokens.focus.color }
         }
+        when .drop_target && drop_zone == "inside" {
+            bg: $StudioTokens.accent.subtle
+            box_shadow: {
+                inset: true,
+                spread: $StudioTokens.focus.width,
+                color: $StudioTokens.focus.color,
+            }
+        }
         frame(w: 0dp, h: 1fr, hit: .none) @wire(headless::TreeView::Indent) {}
-        row(
-            w: 24dp,
-            h: 1fr,
-            align_x: .center,
-            align_y: .center,
-            hit: .passthrough,
-            a11y: .decorative,
-        ) as export part handle: Skin<Paint> {
+        row(skin: StudioReorderHandleSkin, hit: .passthrough, a11y: .decorative)
+            as export part handle: Skin<Paint> {
             icon(
                 path: "M8 5h1 M15 5h1 M8 12h1 M15 12h1 M8 19h1 M15 19h1",
                 view_box: (0.0, 0.0, 24.0, 24.0),
@@ -61,7 +130,10 @@ export(package) component ReorderRow() wraps headless::TreeView::Item {
                 size: 18dp,
                 color: $StudioTokens.text.secondary,
                 a11y: .decorative,
-            )
+            ) {
+                when &item.dragging || &item.pressed { color: $StudioTokens.accent.text }
+                else when &item.hover { color: $StudioTokens.text.primary }
+            }
         }
         text(label, key: "label", w: 1fr, truncate: true, hit: .none)
             as export part label: Skin<Paint, Typography>
@@ -80,24 +152,9 @@ export component ReorderableList(
     view_height: Size = 160dp,
     ...root: Props<Layout, Paint, A11y>,
 ) {
-    event select(keys: List<RowKey>)
-    event reorder(sources: List<RowKey>, target: RowKey, zone: String)
-    col(
-        w: 1fr,
-        bg: $StudioTokens.surface.panel,
-        color: $StudioTokens.text.primary,
-        text_style: $StudioTokens.font.body,
-        ...root,
-    ) as export part list: Skin<Paint> {
+    col(skin: StudioReorderListSkin, ...root) as export part list: Skin<Paint> {
         slot heading {
-            row(
-                w: 1fr,
-                h: clamp($StudioDensityTokens.density.section, .fit, .unbounded),
-                align_y: .center,
-                pad_x: $StudioTokens.space.md,
-                gap: $StudioTokens.space.sm,
-                bg: $StudioTokens.surface.section,
-            ) {
+            row(skin: StudioReorderHeaderSkin) {
                 if let name = icon_name {
                     NamedIcon(name: name, color: $StudioTokens.text.secondary, a11y: .decorative)
                 }
@@ -105,9 +162,13 @@ export component ReorderableList(
                 text(
                     "Alt+↑ / ↓",
                     direction: .ltr,
+                    font_family: $StudioTokens.font.mono,
+                    font_numeric: .tabular,
                     font_size: $StudioTokens.font.size_sm,
-                    color: $StudioTokens.text.secondary,
-                )
+                    color: $StudioTokens.text.muted,
+                ) {
+                    when .high_contrast { color: $StudioTokens.text.secondary }
+                }
             }
         }
         ReorderTree &items(
@@ -118,8 +179,7 @@ export component ReorderableList(
             drag_kind: drag_kind,
         ) as export part viewport = viewport: Skin<Paint> {
             export part content = content: Skin<Layout, Paint>
-            on select(keys) => emit self::select(keys)
-            on reorder(rows, destination, zone) => emit self::reorder(rows, destination, zone)
+            export on { select, reorder }
         }
     }
 }
@@ -131,7 +191,6 @@ component ReorderTree(
     row_capacity: Int,
     drag_kind: Int,
 ) wraps headless::TreeView {
-    event select(keys: List<RowKey>)
     event reorder(sources: List<RowKey>, target: RowKey, zone: String)
     col(
         w: 1fr,
@@ -155,24 +214,29 @@ component ReorderTree(
                 color: $StudioTokens.focus.color,
             }
         }
-        on select(keys) => emit self::select(keys)
+        export on { select }
         on drop(sources: rows, target: destination, zone: placement) => emit self::reorder(
             rows,
             destination,
             placement == "before" ? "before" : "after",
         )
-        scroll_view(
+        scroll_view &rows(
             key: "rows",
-            skin: StudioScrollViewportSkin,
+            skin: StudioOutlinerViewportSkin,
             w: 1fr,
             h: 100%,
             axis: .y,
             overscroll: .contain,
             focusable: false,
-        ) as export part viewport: Skin<Paint> {
+        )
+            as export part viewport: Skin<Paint>
+            @portal_host(space: .local, clip: .surface, modal: .surface) {
             host_slot(key: "reorder-content", w: 1fr, h: .fit)
                 @wire(headless::TreeView::Content)
                 as export part content: Skin<Layout, Paint>
+            stack(size: 100%, hit: .passthrough) @portal(to: &rows) {
+                StudioCollectionScrollBar(label: label, visibility: .hover)
+            }
         }
     }
 }

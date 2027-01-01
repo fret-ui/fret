@@ -7,7 +7,24 @@ import { StudioDensityTokens } from "../themes/density.fret"
 
 import { IconButton, StudioSelectionSkin } from "./icon_button.fret"
 
-import { LogSeverityCount, LogTimeSkin } from "./log_console_rows.fret"
+import { SplitHandleSkin } from "./split_panel.fret"
+
+import {
+    LogSeverity,
+    LogSeverityCount,
+    StudioLogTimeSkin,
+    level_ink,
+} from "./log_console_rows.fret"
+
+export skin StudioLogFilterSkin {
+    ...StudioSelectionSkin
+    bg_clip: .padding_box
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when .checked { border_color: $StudioTokens.border.strong }
+    when .pressed { @transition(prop: .bg, duration: 0ms, curve: .linear) }
+    when .high_contrast { bg_clip: .border_box }
+    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
+}
 
 export(package) component LogFilter(
     show_prefix: String? = null,
@@ -15,33 +32,45 @@ export(package) component LogFilter(
     inout checked: Bool = state(true),
     counts: LogSeverityCount? = null,
     collapse: Bool = false,
+    level: LogSeverity? = null,
 ) wraps headless::Checkbox {
     event change()
 
     row &filter(
-        skin: StudioSelectionSkin,
+        skin: StudioLogFilterSkin,
         align_y: .center,
         a11y_label: show_prefix == null ? t("fret-ui-studio-show-label", args: { label: label }) : f"{show_prefix ?? ""} {label}",
         value <=>? checked,
     ) @wire(headless::Checkbox::Trigger) {
         on change => emit self::change()
-        when .checked { border_color: $StudioTokens.border.strong }
+        if let lvl = level {
+            frame(
+                size: 6dp,
+                radius: $StudioTokens.radius.full,
+                corner_smoothing: 0.0,
+                bg: level_ink(lvl),
+                hit: .none,
+                a11y: .decorative,
+            ) {
+                when &filter.disabled { bg: $StudioTokens.text.disabled }
+            }
+        }
         text(label, color: $StudioTokens.text.primary) {
-            when .disabled { color: $StudioTokens.text.disabled }
+            when &filter.disabled { color: $StudioTokens.text.disabled }
         }
         if let count = counts {
             text(
                 collapse && count.raw != count.groups ? f"{count.groups}/{count.raw}" : f"{count.raw}",
-                skin: LogTimeSkin,
+                skin: StudioLogTimeSkin,
                 color: $StudioTokens.text.secondary,
-            ) @visual_from(&filter, .disabled) {
-                when .disabled { color: $StudioTokens.text.disabled }
+            ) {
+                when &filter.disabled { color: $StudioTokens.text.disabled }
             }
         }
     }
 }
 
-skin LogHeaderSkin(compact: Bool = false) {
+export skin StudioLogHeaderSkin(compact: Bool = false) {
     w: 1fr
     h: clamp($StudioDensityTokens.density.section, .fit, .unbounded)
     pad_x: $StudioTokens.space.sm
@@ -55,7 +84,7 @@ skin LogHeaderSkin(compact: Bool = false) {
     }
 }
 
-skin LogFiltersSkin(compact: Bool = false) {
+export skin StudioLogFiltersSkin(compact: Bool = false) {
     w: 100%
     gap: $StudioTokens.space.sm
     pad_y: $StudioTokens.space.sm
@@ -77,13 +106,13 @@ skin LogFiltersSkin(compact: Bool = false) {
 }
 
 export(package) component LogToolbar(compact: Bool, filters: Bool) {
-    flow(key: "header", skin: LogHeaderSkin(compact: compact), wrap: true, align_y: .center)
+    flow(key: "header", skin: StudioLogHeaderSkin(compact: compact), wrap: true, align_y: .center)
         @container(axis: .inline)
         as export part header: Skin<Paint> {
         slot heading
         slot actions
-        if filters {
-            flow(skin: LogFiltersSkin(compact: compact), wrap: true, align_y: .center)
+        if filters && has_slot(controls) {
+            flow(skin: StudioLogFiltersSkin(compact: compact), wrap: true, align_y: .center)
                 as export part filters: Skin<Paint> {
                 when container.w < 108dp { w: 100% }
                 when container.w < 6rem { w: 100% }
@@ -116,20 +145,9 @@ component LogSplit(resize_label: String, open: Bool, height: Size) wraps headles
             h: $StudioTokens.border.divider_width,
             display: open ? .auto : .none,
             hit_slop: 5dp,
-            cursor: .row_resize,
-            bg: $StudioTokens.border.separator,
+            skin: SplitHandleSkin(vertical: true),
             a11y_label: resize_label,
-        ) @wire(headless::SplitPane::Handle) as export part handle: Skin<Paint> {
-            when .hover { bg: $StudioTokens.accent.text }
-            when .pressed || .active { bg: $StudioTokens.focus.color }
-            when .focus_visible {
-                outline: {
-                    width: $StudioTokens.focus.width,
-                    offset: $StudioTokens.focus.offset,
-                    color: $StudioTokens.focus.color,
-                }
-            }
-        }
+        ) @wire(headless::SplitPane::Handle) as export part handle: Skin<Paint> {}
         col(w: 1fr, h: 1fr, display: open ? .auto : .none, overflow: .clip, hit: .passthrough)
             @wire(headless::SplitPane::Second) {
             if open {

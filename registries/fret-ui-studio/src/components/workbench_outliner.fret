@@ -32,9 +32,6 @@ export component WorkbenchOutlinerRow(
     show_guides: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
-    event rename(key: RowKey, label: String)
-    event cancel_rename(key: RowKey)
-    event expand(key: RowKey)
     event visibility(key: RowKey)
     event lock(key: RowKey)
     event layer(key: RowKey)
@@ -62,9 +59,7 @@ export component WorkbenchOutlinerRow(
         export part trigger = trigger: Skin<Paint>
         export part input = input: Skin<Paint, Typography>
         export part label = label: Skin<Paint, Typography>
-        on rename(key, label) => emit self::rename(key, label)
-        on cancel_rename(key) => emit self::cancel_rename(key)
-        on expand(key) => emit self::expand(key)
+        export on { rename, cancel_rename, expand }
         fill accessories {
             OutlinerActionToggle(
                 key: "visibility",
@@ -138,9 +133,6 @@ export component WorkbenchOutliner(
     event rename(key: RowKey, label: String)
     event cancel_rename(key: RowKey)
     event expand(key: RowKey)
-    event delete(keys: List<RowKey>)
-    event drop(sources: List<RowKey>, target: RowKey, zone: String)
-    event toggle(key: RowKey, checked: Bool)
     event visibility(key: RowKey)
     event lock(key: RowKey)
     event layer(key: RowKey)
@@ -161,13 +153,11 @@ export component WorkbenchOutliner(
         content_key: "outline-content",
         ...root,
     ) as export part content = content: Skin<Layout, Paint> {
+        export on { delete, drop, toggle }
         on select(keys) => emit self::select(keys)
         on rename(key, label) => emit self::rename(key, label)
         on cancel_rename(key) => emit self::cancel_rename(key)
         on expand(key) => emit self::expand(key)
-        on delete(keys) => emit self::delete(keys)
-        on drop(sources, target, zone) => emit self::drop(sources, target, zone)
-        on toggle(key, checked) => emit self::toggle(key, checked)
         fill tools {
             text_input(
                 w: 1fr,

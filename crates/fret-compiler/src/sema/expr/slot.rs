@@ -93,10 +93,15 @@ impl<'a> StatementFrame<'_, '_, 'a> {
             .inner
             .and_then(|s| self.body.text(s))
             .unwrap_or_default();
-        let outer = fwd
-            .effective_outer
-            .and_then(|s| self.body.text(s))
-            .unwrap_or(inner);
+        let outer = if fwd.kind == ForwardKind::Slot {
+            fwd.effective_outer
+                .and_then(|s| self.body.text(s))
+                .unwrap_or_default()
+        } else {
+            fwd.effective_outer
+                .and_then(|s| self.body.text(s))
+                .unwrap_or(inner)
+        };
         if fwd.kind == ForwardKind::Event {
             let Some(fields) = env
                 .attached

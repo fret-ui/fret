@@ -665,9 +665,40 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             "remap" => Some((5, 3..5)),
             _ => None,
         };
+        let stops_hint = matches!(
+            name,
+            "linear_gradient" | "radial_gradient" | "conic_gradient"
+        )
+        .then(|| {
+            let color = self.prim(P::Color);
+            let unknown = self.resolver.types.unknown();
+            let stop = self.resolver.types.tuple(vec![color, unknown]);
+            self.resolver.types.list(stop)
+        });
+        let color_hint = matches!(name, "with_alpha" | "mix_color").then(|| self.prim(P::Color));
         let mut val_tys = Vec::new();
         for (i, arg) in args.iter().enumerate() {
             if let HirArg::Value(e) | HirArg::Named(_, e) = *arg {
+                let arg_name = match *arg {
+                    HirArg::Named(sym, _) => self.body.text(sym),
+                    _ => None,
+                };
+                let is_stops = matches!(
+                    (name, arg_name, i),
+                    (
+                        "linear_gradient" | "radial_gradient" | "conic_gradient",
+                        Some("stops"),
+                        _
+                    ) | ("linear_gradient", None, 1)
+                        | ("radial_gradient", None, 0)
+                ) || (name == "conic_gradient"
+                    && arg_name.is_none()
+                    && i == 0
+                    && !matches!(
+                        self.body.exprs().get(unwrap_group(self.body, e)),
+                        Some(HirExpr::Tuple(_))
+                    ));
+                let is_color = matches!((name, i), ("with_alpha", 0) | ("mix_color", 0 | 1));
                 let hint = match (name, i) {
                     ("lerp", 0 | 1) | ("remap", 0..=4) if !self.bare_zero(e) => {
                         Some(self.prim(P::NonPercentLength))
@@ -678,9 +709,16 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                     {
                         Some(self.prim(P::UpperBound))
                     }
+                    _ if is_color => color_hint,
+                    _ if is_stops => stops_hint,
                     _ if signature.as_ref().is_some_and(|(_, r)| r.contains(&i)) => length_hint,
                     _ => None,
                 };
+                if is_color {
+                    self.reject_inherit_color_value(e, name);
+                } else if is_stops {
+                    self.reject_inherit_in_gradient_stops(e, name);
+                }
                 val_tys.push(self.check_expr(e, env, hint).await);
             }
         }
@@ -939,6 +977,63 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 }
                 "len" => self.prim(PrimitiveType::Int),
                 _ => self.resolver.types.unknown(),
+            }
+        }
+    }
+
+    fn reject_inherit_color_value(&mut self, expr_id: ExprId, intrinsic: &str) {
+        let mut stack = vec![expr_id];
+        while let Some(id) = stack.pop() {
+            let id = unwrap_group(self.body, id);
+            match self.body.exprs().get(id) {
+                Some(HirExpr::DotMember { name, .. })
+                    if self.body.text(*name) == Some("inherit") =>
+                {
+                    self.expr_error(
+                        id,
+                        "E205",
+                        format!("`.inherit` is not a concrete color value inside `{intrinsic}`"),
+                    );
+                }
+                Some(HirExpr::Ternary {
+                    then_expr,
+                    else_expr,
+                    ..
+                }) => {
+                    stack.push(*then_expr);
+                    stack.push(*else_expr);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn reject_inherit_in_gradient_stops(&mut self, expr_id: ExprId, intrinsic: &str) {
+        let mut stack = vec![expr_id];
+        while let Some(id) = stack.pop() {
+            let id = unwrap_group(self.body, id);
+            match self.body.exprs().get(id) {
+                Some(HirExpr::List(items)) => {
+                    for arg in items.get(self.body.args()).unwrap_or_default() {
+                        if let HirArg::Value(item) = *arg
+                            && let Some(HirExpr::Tuple(elems)) =
+                                self.body.exprs().get(unwrap_group(self.body, item))
+                            && let Some(HirArg::Value(color_expr)) =
+                                elems.get(self.body.args()).and_then(|slice| slice.first())
+                        {
+                            self.reject_inherit_color_value(*color_expr, intrinsic);
+                        }
+                    }
+                }
+                Some(HirExpr::Ternary {
+                    then_expr,
+                    else_expr,
+                    ..
+                }) => {
+                    stack.push(*then_expr);
+                    stack.push(*else_expr);
+                }
+                _ => {}
             }
         }
     }

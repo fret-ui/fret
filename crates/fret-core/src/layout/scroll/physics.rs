@@ -6,6 +6,7 @@ use super::{
     ScrollBounceConfig, ScrollMode, ScrollOwner, WHEEL_GLIDE_SPRING, WHEEL_IDLE_SECONDS,
     WheelSequence, axis_vector,
 };
+use crate::tree::NodeCapabilities as Caps;
 use crate::tree::update_sparse;
 use crate::{NodeId, ScrollSessionState, ScrollWriteLease, SeatId, UiTree};
 use std::mem;
@@ -170,6 +171,7 @@ impl UiTree {
     /// Disabling glide settles an active wheel target immediately.
     pub fn set_wheel_glide(&mut self, id: NodeId, enabled: bool) {
         if enabled && self.kind(id).is_some() {
+            self.note(id, Caps::INPUT);
             self.scroll_motion.wheel_glides.insert(id, ());
         } else if self.scroll_motion.wheel_glides.remove(id).is_some()
             && let Some(track) = self.scroll_motion.tracks.get(&id)
@@ -194,6 +196,7 @@ impl UiTree {
             return false;
         }
         let config = config.sanitized();
+        self.note(id, Caps::INPUT);
         let changed = update_sparse(
             &mut self.scroll_motion.bounce_configs,
             id,
@@ -439,6 +442,7 @@ impl UiTree {
                         impacts.push((lease, impact));
                     } else if !matches!(mode, ScrollMode::Idle) {
                         let max_overscroll = self.scroll_bounce_config(id).max_overscroll_ratio;
+                        self.note(id, Caps::SCROLL_MOTION);
                         self.scroll_motion.tracks.entry(id).or_default().axes[axis] = AxisMotion {
                             lease: Some(lease),
                             owner: Some(AxisOwner::Session(owner)),
@@ -469,6 +473,7 @@ impl UiTree {
                         .spatial_changed(node, mode.overshoot(config.max_overscroll_ratio) != 0.0);
                     changed |= moved;
                     *sticky_dirty |= moved;
+                    self.note(node, Caps::SCROLL_MOTION);
                     self.scroll_motion.tracks.entry(node).or_default().axes[axis] = AxisMotion {
                         lease: Some(lease),
                         owner: Some(AxisOwner::Session(owner)),

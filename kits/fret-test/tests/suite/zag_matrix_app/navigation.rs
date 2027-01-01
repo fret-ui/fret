@@ -851,7 +851,8 @@ extern picked: RowKey?
                 }
                 assert!(ui.tree.pseudo_state(close).contains(state));
                 let bg = ui.tree.style(close).unwrap().background;
-                let ink = ui.tree.style(icon).unwrap().text_color;
+                let ink = ui.tree.node_foreground(icon);
+                assert_eq!(ink, ui.tree.node_foreground(close));
                 assert!(
                     bg.a > 0. && contrast(ink, bg) >= 3.,
                     "{theme} {state:?} {ink:?} {bg:?}"

@@ -47,6 +47,8 @@ export import "./components/world_marker_pin.fret"
 
 export theme hud_parchment_rpg for GameTokens {
     font = "Georgia, Noto Serif, Inter, serif"
+    tracking_wide = 0.015rem
+    light_surface = true
     panel = #F5E5C2F7
     band = #ECD6A9F7
     local_row = #E4C68C
@@ -55,6 +57,7 @@ export theme hud_parchment_rpg for GameTokens {
     ink = #241710
     muted = #57432F
     scrim = #271608C4
+    progress_outline = #6B4D25
     outline = #98703A
     hover_outline = #3C1B0E
     pressed_fill = #D5AF72

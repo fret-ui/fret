@@ -3,6 +3,7 @@
 use super::{ScrollOwner, ScrollSession, WHEEL_IDLE_SECONDS, WheelLock, WheelSequence};
 use crate::behaviors::Interaction;
 use crate::input::{DispatchOptions, OwnerStamp, PointerPhase, ScrollPhase};
+use crate::tree::NodeCapabilities as Caps;
 use crate::tree::update_sparse;
 use crate::{
     InputDeviceId, InputEvent, InputResponse, InputRoutingVerdict, Modifiers, NodeId, OccupantId,
@@ -396,6 +397,7 @@ impl UiTree {
     /// Routes wheel input over a scrollbar part to its sibling scroll viewport.
     pub fn set_wheel_scroll_target(&mut self, part: NodeId, target: Option<NodeId>) {
         let target = target.filter(|&target| self.valid_wheel_target(part, target));
+        self.note(part, Caps::INPUT);
         update_sparse(&mut self.scroll_motion.wheel_targets, part, target);
     }
 

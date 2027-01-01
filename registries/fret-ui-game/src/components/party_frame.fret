@@ -15,6 +15,20 @@ import {
     PartyFrameVitals,
 } from "./compound/party_frame.fret"
 
+skin PartyMemberSkin(critical: Bool, targeted: Bool) {
+    bg: $GameTokens.band
+    bg_clip: .padding_box
+    border: { width: $GameTokens.outline_width, color: .transparent }
+    radius: $GameTokens.radius / 2
+    corner_smoothing: $GameTokens.radius_smoothing
+    when critical { border_color: $GameTokens.signal.danger }
+    else when targeted { border_color: $GameTokens.accent }
+    when .high_contrast {
+        bg_clip: .border_box
+        when !critical && !targeted { border_color: $GameTokens.outline }
+    }
+}
+
 export component PartyFrame(
     label: String = t("fret-ui-game-party"),
     members: List<PartyMember> = [],
@@ -33,7 +47,13 @@ export component PartyFrame(
     ) as export part root = game_party_frame_root: Skin<Paint, Typography, Motion> {
         fill heading {
             if !compact {
-                HudLabel(label: label, heading: true, role: .heading, color: $GameTokens.ink)
+                HudLabel(
+                    label: label,
+                    heading: true,
+                    role: .heading,
+                    heading_level: 2,
+                    color: $GameTokens.ink,
+                )
             }
         }
         fill member(member: member) {
@@ -44,9 +64,10 @@ export component PartyFrame(
                 downed_label: downed_label,
                 pad: compact ? 4dp : $GameTokens.space_sm * $GameViewportTokens.scale,
                 gap: $GameTokens.space_xs * $GameViewportTokens.scale,
-                bg: $GameTokens.band,
-                border_start_width: 2dp,
-                border_color: member.downed ? $GameTokens.signal.danger : $GameTokens.faction.friendly,
+                skin: PartyMemberSkin(
+                    critical: member.downed || member.health <= 0.25,
+                    targeted: member.targeted,
+                ),
             ) as export part member = game_party_frame_member: Skin<Paint, Typography, Motion> {
                 if !compact {
                     PartyFrameName(w: .fill, color: $GameTokens.ink)

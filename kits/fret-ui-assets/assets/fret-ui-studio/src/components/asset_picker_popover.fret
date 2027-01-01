@@ -9,10 +9,10 @@ import { IconButton, StudioButtonSkin, StudioOptionSkin } from "./icon_button.fr
 
 import { StudioInputSkin } from "./scrub_number.fret"
 
-export(package) skin StudioPopupSkin {
+export skin StudioPopupSkin {
     box_shadow: { offset_y: 6dp, blur: 16dp, color: $StudioTokens.shadow.overlay }
-    when .high_contrast { box_shadow: null }
     bg: $StudioTokens.surface.overlay
+    bg_clip: .padding_box
     color: $StudioTokens.text.primary
     text_style: $StudioTokens.font.body
     radius: $StudioTokens.radius.lg
@@ -20,6 +20,11 @@ export(package) skin StudioPopupSkin {
     border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
     pad: $StudioTokens.space.sm
     gap: $StudioTokens.space.sm
+    when .high_contrast {
+        box_shadow: null
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+    }
 }
 
 export struct PreviewAsset {
@@ -36,17 +41,19 @@ export struct AssetPickerItem {
     disabled: Bool = false
 }
 
-fn option_height(density: Length, text_scale: Number, hud_scale: Number) -> Number {
+export(package) fn option_height(density: Length, text_scale: Number, hud_scale: Number) -> Number {
     max(density / 1dp, 1.4 * 16 * text_scale + 6) * hud_scale
 }
 
-skin AssetTriggerIconSkin {
+export(package) skin AssetTriggerIconSkin {
     color: $StudioTokens.text.secondary
     when .disabled { color: $StudioTokens.text.disabled }
 }
 
-skin AssetPickerOptionSkin(hc: Bool = false) {
+export(package) skin AssetPickerOptionSkin(hc: Bool = false) {
     ...StudioOptionSkin
+    radius: .concentric
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
     when .active && !.pressed {
         bg: $StudioTokens.surface.hover
         border_color: $StudioTokens.border.subtle
@@ -62,7 +69,12 @@ skin AssetPickerOptionSkin(hc: Bool = false) {
         bg: $StudioTokens.status.success_tint
         border_color: $StudioTokens.status.success
     }
+    when .pressed {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
     when .disabled { bg: $StudioTokens.surface.input }
+    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
 }
 
 export component AssetPickerRow(
@@ -94,7 +106,8 @@ export component AssetPickerRow(
         text(
             label,
             w: 1fr,
-            truncate: true,
+            truncate: .middle,
+            line_height: $StudioTokens.font.leading_snug,
             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
         ) as export part label: Skin<Paint, Typography>
         if metadata != "" {
@@ -102,6 +115,7 @@ export component AssetPickerRow(
                 metadata,
                 w: clamp(0dp, .fit, 35%),
                 truncate: true,
+                line_height: $StudioTokens.font.leading_snug,
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.muted,
                 font_size: $StudioTokens.font.size_sm,
             )
@@ -124,7 +138,8 @@ export(package) component AssetPickerPoolRow() wraps headless::TreeView::Item {
         text(
             label,
             w: 1fr,
-            truncate: true,
+            truncate: .middle,
+            line_height: $StudioTokens.font.leading_snug,
             color: $StudioTokens.text.primary,
             a11y: .decorative,
             a11y_label: "",
@@ -275,6 +290,7 @@ export component AssetPickerPopover(
     empty: Bool? = null,
     label: String = t("fret-ui-studio-asset"),
     reference: String = "",
+    placeholder: String? = null,
     can_clear: Bool = true,
     adapter: VirtualAdapter<AssetPickerItem>? = null,
     disabled: Bool = false,
@@ -320,14 +336,15 @@ export component AssetPickerPopover(
                         a11y: .decorative,
                     ) @visual_from(&trigger, .disabled)
                     text(
-                        reference == "" ? t(
+                        reference == "" ? placeholder ?? t(
                             "fret-ui-studio-choose-placeholder",
                             args: { label: label },
                         ) : reference,
                         w: 1fr,
-                        truncate: true,
+                        truncate: .middle,
                         color: $StudioTokens.text.primary,
                     ) @visual_from(&trigger, .disabled) {
+                        when reference != "" { direction: .ltr }
                         when .disabled { color: $StudioTokens.text.disabled }
                     }
                 }
@@ -336,6 +353,7 @@ export component AssetPickerPopover(
         col(
             w: clamp(0dp, 288dp, 100vw),
             h: clamp(0dp, .fit, 264dp),
+            typography_boundary: .reset,
             skin: StudioPopupSkin,
             a11y_label: choose_label ?? t("fret-ui-studio-choose-label", args: { label: label }),
             key: "asset-picker-panel",
@@ -344,14 +362,14 @@ export component AssetPickerPopover(
             as export part content: Skin<Paint>
             @animation(
                 frames: studio_popup_enter,
-                duration: $StudioTokens.motion.popup_enter,
+                duration: ($env.prefers_reduced_motion || $env.prefers_high_contrast) ? 0ms : $StudioTokens.motion.popup_enter,
                 track: "studio.asset_picker.enter",
                 curve: .ease_out,
                 phase: .enter,
             )
             @animation(
                 frames: studio_popup_exit,
-                duration: $StudioTokens.motion.popup_exit,
+                duration: ($env.prefers_reduced_motion || $env.prefers_high_contrast) ? 0ms : $StudioTokens.motion.popup_exit,
                 track: "studio.asset_picker.exit",
                 curve: .ease_out,
                 phase: .exit,

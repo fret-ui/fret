@@ -10,55 +10,135 @@ pub enum FontPolicy {
     BundledOnly,
 }
 
-pub(crate) fn text_cache(policy: FontPolicy) -> TextLayoutCache {
+/// Use the primary window's density on first access. Headless sessions and
+/// callers that configure fonts before opening a window start at standard DPI.
+pub(super) struct SessionFonts {
+    cache: std::cell::OnceCell<FontCache>,
     #[cfg(feature = "system-fonts")]
-    if policy == FontPolicy::SystemFallback {
-        return system::text_cache();
-    }
-    #[cfg(not(feature = "system-fonts"))]
-    let _ = policy;
+    scale: f32,
+}
 
-    #[cfg(feature = "bundled-fonts")]
-    {
-        TextLayoutCache::with_bundled_fonts()
+struct FontCache {
+    text: TextLayoutCache,
+    #[cfg(feature = "system-fonts")]
+    platform: system::PlatformFonts,
+}
+
+impl SessionFonts {
+    pub(super) fn new(policy: FontPolicy, supplied: Option<Box<TextLayoutCache>>) -> Self {
+        let cache = if supplied.is_none()
+            && cfg!(feature = "system-fonts")
+            && policy == FontPolicy::SystemFallback
+        {
+            std::cell::OnceCell::new()
+        } else {
+            #[cfg(feature = "bundled-fonts")]
+            let fallback = TextLayoutCache::with_bundled_fonts;
+            #[cfg(not(feature = "bundled-fonts"))]
+            let fallback = TextLayoutCache::new;
+            std::cell::OnceCell::from(FontCache {
+                text: supplied.map_or_else(fallback, |text| *text),
+                #[cfg(feature = "system-fonts")]
+                platform: system::PlatformFonts::Disabled,
+            })
+        };
+        Self {
+            cache,
+            #[cfg(feature = "system-fonts")]
+            scale: 1.0,
+        }
     }
-    #[cfg(not(feature = "bundled-fonts"))]
-    {
-        TextLayoutCache::new()
+
+    #[cfg(feature = "system-fonts")]
+    pub(super) fn apply_display_scale(&mut self, scale: f32) -> bool {
+        // Coalesce initial scale notifications until a consumer needs fonts.
+        self.scale = scale;
+        self.cache
+            .get_mut()
+            .is_some_and(|cache| system::apply_display_scale(cache, scale))
+    }
+
+    fn get(&self) -> &FontCache {
+        #[cfg(feature = "system-fonts")]
+        return self.cache.get_or_init(|| system::text_cache(self.scale));
+        #[cfg(not(feature = "system-fonts"))]
+        self.cache
+            .get()
+            .expect("non-system cache initialized at construction")
+    }
+}
+
+impl std::ops::Deref for SessionFonts {
+    type Target = TextLayoutCache;
+
+    fn deref(&self) -> &Self::Target {
+        &self.get().text
+    }
+}
+
+impl std::ops::DerefMut for SessionFonts {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.get();
+        &mut self.cache.get_mut().expect("initialized above").text
+    }
+}
+
+impl fret_render::FontResolver for SessionFonts {
+    fn resolve_font(&self, id: u32) -> Option<fret_render::FontSource<'_>> {
+        self.get().text.resolve_font(id)
+    }
+
+    fn resolve_font_key(&self, id: u32) -> Option<fret_render::FontInstanceKey> {
+        self.get().text.resolve_font_key(id)
     }
 }
 
 #[cfg(feature = "system-fonts")]
-pub(super) mod system {
+mod system {
+    use super::FontCache;
     use std::collections::HashMap;
 
     use fontique::{Collection, FallbackKey, FamilyId, Script, SourceKind};
     use fonttide::{
-        Catalog, CjkFallbackPreset, CjkScript, ClusterQuery, ContentDigest, DisplayDensity,
-        FontLimits, FontQuery, FontRegistry, GenericFamily as NativeGeneric, LocatedFace,
-        NoopCheckpoint, PlatformCatalog, ResidentEvictionPolicy, ResolvedFace,
+        Catalog, CjkFallbackPreset, CjkScript, ClusterQuery, ContentDigest, FontLimits, FontQuery,
+        FontRegistry, GenericFamily as NativeGeneric, LocatedFace, NoopCheckpoint, PlatformCatalog,
+        ResidentEvictionPolicy, ResolvedFace,
     };
     use fret_core::text::{Blob, CjkLocale, GenericFamily, TextLayoutCache};
 
     const HAN: Script = Script::from_bytes(*b"Hani");
 
-    pub(super) fn text_cache() -> TextLayoutCache {
+    pub(super) enum PlatformFonts {
+        Disabled,
+        Retryable {
+            font_namespace: u64,
+        },
+        Ready {
+            font_namespace: u64,
+            catalog: PlatformCatalog,
+            sources: Sources,
+        },
+    }
+
+    fn pending_cache(text: TextLayoutCache) -> FontCache {
+        let platform = PlatformFonts::Retryable {
+            font_namespace: text.font_namespace(),
+        };
+        FontCache { text, platform }
+    }
+
+    pub(super) fn text_cache(scale: f32) -> FontCache {
         // Preserve installed family names and the platform's broader script fallbacks.
-        let mut text = TextLayoutCache::with_system_fonts();
+        let mut cache = pending_cache(TextLayoutCache::with_system_fonts());
         #[cfg(feature = "bundled-fonts")]
-        text.register_font_blob(Blob::new(std::sync::Arc::new(ttf_noto_sans::REGULAR)));
-        if let Ok(registry) = platform_registry() {
-            install_platform_faces(&mut text, &registry);
-        }
-        text
+        cache
+            .text
+            .register_font_blob(Blob::new(std::sync::Arc::new(ttf_noto_sans::REGULAR)));
+        apply_display_scale(&mut cache, scale);
+        cache
     }
 
-    fn platform_registry() -> Result<FontRegistry, fonttide::Error> {
-        registry_for_density(DisplayDensity::Standard)
-    }
-
-    fn registry_for_density(density: DisplayDensity) -> Result<FontRegistry, fonttide::Error> {
-        let platform = PlatformCatalog::open(&NoopCheckpoint)?.with_display_density(density);
+    fn platform_registry(platform: &PlatformCatalog) -> Result<FontRegistry, fonttide::Error> {
         // Large installed collections can serve through Fontique's existing path-backed sources.
         let limits = FontLimits {
             max_bytes: 32 * 1024 * 1024,
@@ -66,7 +146,7 @@ pub(super) mod system {
         };
         let catalog = Catalog::builder()
             .with_limits(limits)
-            .with_platform(platform)
+            .with_platform(platform.clone())
             .build(&NoopCheckpoint)?;
         Ok(FontRegistry::new(catalog)
             .with_resident_eviction_policy(ResidentEvictionPolicy::EvictLru))
@@ -78,7 +158,11 @@ pub(super) mod system {
         query
     }
 
-    fn install_platform_faces(text: &mut TextLayoutCache, registry: &FontRegistry) {
+    fn install_platform_faces(
+        text: &mut TextLayoutCache,
+        registry: &FontRegistry,
+        preset: CjkFallbackPreset,
+    ) -> Sources {
         let fonts = text.font_collection_mut();
         // Every window shares these generic families regardless of its locale.
         let mut sources = Sources::new();
@@ -117,12 +201,8 @@ pub(super) mod system {
         if let Some(id) = emoji_id {
             prefer_generic(fonts, GenericFamily::Emoji, id);
         }
-        install_regional(
-            text,
-            registry,
-            &mut sources,
-            CjkFallbackPreset::for_current_platform(),
-        );
+        install_regional(text, registry, &mut sources, preset);
+        sources
     }
 
     type Sources = HashMap<ContentDigest, Vec<(u32, FamilyId)>>;
@@ -216,21 +296,56 @@ pub(super) mod system {
         query
     }
 
-    pub(in crate::session) fn apply_display_scale(
-        text: &mut TextLayoutCache,
+    pub(super) fn apply_display_scale(cache: &mut FontCache, scale: f32) -> bool {
+        update_platform(cache, scale, &NoopCheckpoint, platform_registry).unwrap_or(false)
+    }
+
+    fn update_platform(
+        cache: &mut FontCache,
         scale: f32,
-        applied: &mut Option<DisplayDensity>,
-    ) -> bool {
+        control: &dyn fonttide::Checkpoint,
+        build: impl FnOnce(&PlatformCatalog) -> Result<FontRegistry, fonttide::Error>,
+    ) -> Result<bool, fonttide::Error> {
         let preset = CjkFallbackPreset::for_current_platform_scale(scale);
-        if *applied == Some(preset.density()) {
-            return false;
+        match &mut cache.platform {
+            PlatformFonts::Disabled => return Ok(false),
+            PlatformFonts::Retryable { font_namespace }
+            | PlatformFonts::Ready { font_namespace, .. }
+                if *font_namespace != cache.text.font_namespace() =>
+            {
+                // Replacing the cache opts out, even if the first discovery failed.
+                cache.platform = PlatformFonts::Disabled;
+                return Ok(false);
+            }
+            PlatformFonts::Retryable { font_namespace } => {
+                let catalog =
+                    PlatformCatalog::open(control)?.with_display_density(preset.density());
+                let registry = build(&catalog)?;
+                let sources = install_platform_faces(&mut cache.text, &registry, preset);
+                cache.platform = PlatformFonts::Ready {
+                    font_namespace: *font_namespace,
+                    catalog,
+                    sources,
+                };
+            }
+            PlatformFonts::Ready {
+                catalog, sources, ..
+            } => {
+                if catalog.display_density() == preset.density() {
+                    return Ok(false);
+                }
+                // Keep the working density and registrations until both operations succeed.
+                let mut next = catalog.clone().with_display_density(preset.density());
+                let changed = next.refresh(control)?;
+                let registry = build(&next)?;
+                if changed {
+                    sources.clear();
+                }
+                install_regional(&mut cache.text, &registry, sources, preset);
+                *catalog = next;
+            }
         }
-        let Ok(registry) = registry_for_density(preset.density()) else {
-            return false;
-        };
-        install_regional(text, &registry, &mut Sources::new(), preset);
-        *applied = Some(preset.density());
-        true
+        Ok(true)
     }
 
     fn install_regional(
@@ -297,7 +412,37 @@ pub(super) mod system {
     #[cfg(test)]
     mod tests {
         use super::super::tests::shape_face;
+        use super::super::{FontPolicy, SessionFonts};
         use super::*;
+        use fonttide::{CancellationToken, DisplayDensity};
+
+        fn density(cache: &FontCache) -> DisplayDensity {
+            let PlatformFonts::Ready { catalog, .. } = &cache.platform else {
+                panic!("expected an installed platform catalog");
+            };
+            catalog.display_density()
+        }
+
+        fn registry_for_density(density: DisplayDensity) -> Result<FontRegistry, fonttide::Error> {
+            platform_registry(
+                &PlatformCatalog::open(&NoopCheckpoint)?.with_display_density(density),
+            )
+        }
+
+        #[test]
+        fn first_window_selects_its_density_without_reinstalling_standard_faces() {
+            for (scale, expected) in [(1.0, DisplayDensity::Standard), (2.0, DisplayDensity::High)]
+            {
+                let mut fonts = SessionFonts::new(FontPolicy::SystemFallback, None);
+                assert!(!fonts.apply_display_scale(1.0));
+                assert!(!fonts.apply_display_scale(scale));
+                assert!(fonts.cache.get().is_none());
+                let scope = fonts.font_scope();
+                assert_eq!(density(fonts.get()), expected);
+                assert!(!fonts.apply_display_scale(scale));
+                assert_eq!(fonts.font_scope(), scope);
+            }
+        }
 
         #[test]
         fn path_matching_handles_windows_verbatim_and_case_differences() {
@@ -311,9 +456,8 @@ pub(super) mod system {
 
         #[test]
         fn display_density_reinstalls_regional_faces_only_on_transitions() {
-            let mut text = text_cache();
-            let mut applied = Some(DisplayDensity::Standard);
-            for (scale, density, changed) in [
+            let mut text = SessionFonts::new(FontPolicy::SystemFallback, None);
+            for (scale, expected_density, changed) in [
                 (1.0, DisplayDensity::Standard, false),
                 (2.0, DisplayDensity::High, true),
                 (2.0, DisplayDensity::High, false),
@@ -321,12 +465,12 @@ pub(super) mod system {
                 (1.0, DisplayDensity::Standard, false),
             ] {
                 let before = text.font_scope();
-                assert_eq!(apply_display_scale(&mut text, scale, &mut applied), changed);
-                assert_eq!(applied, Some(density));
+                assert_eq!(text.apply_display_scale(scale), changed);
+                assert_eq!(density(text.get()), expected_density);
                 assert_eq!(before != text.font_scope(), changed);
                 if changed {
                     let preset = CjkFallbackPreset::for_current_platform_scale(scale);
-                    let registry = registry_for_density(density).unwrap();
+                    let registry = registry_for_density(expected_density).unwrap();
                     let mut expected = TextLayoutCache::with_system_fonts();
                     install_regional(&mut expected, &registry, &mut Sources::new(), preset);
                     for (locale, _, _) in REGIONS {
@@ -336,6 +480,116 @@ pub(super) mod system {
                         );
                     }
                 }
+            }
+        }
+
+        #[test]
+        fn failed_discovery_retries_even_at_the_same_density() {
+            let mut cache = pending_cache(TextLayoutCache::with_system_fonts());
+            let before = cache.text.font_scope();
+            let cancelled = CancellationToken::new();
+            cancelled.cancel();
+            assert!(update_platform(&mut cache, 1.0, &cancelled, platform_registry).is_err());
+            assert!(matches!(cache.platform, PlatformFonts::Retryable { .. }));
+            assert_eq!(cache.text.font_scope(), before);
+            assert!(apply_display_scale(&mut cache, 1.0));
+            assert_eq!(density(&cache), DisplayDensity::Standard);
+            assert_ne!(cache.text.font_scope(), before);
+            assert!(!apply_display_scale(&mut cache, 1.0));
+        }
+
+        #[test]
+        fn bundled_only_never_retries_platform_discovery() {
+            let mut fonts = SessionFonts::new(FontPolicy::BundledOnly, None);
+            let before = fonts.font_scope();
+            for scale in [1.0, 2.0, 1.0] {
+                assert!(!fonts.apply_display_scale(scale));
+                assert!(matches!(fonts.get().platform, PlatformFonts::Disabled));
+                assert_eq!(fonts.font_scope(), before);
+            }
+        }
+
+        #[test]
+        fn replacing_session_text_disables_platform_fonts_across_density_changes() {
+            use crate::{
+                HostWindowId,
+                session::{HostSession, HostedSurface},
+            };
+            use fret_core::{NodeKind, UiTree};
+
+            let mut tree = UiTree::new();
+            let root = tree.spawn(NodeKind::Box, Default::default());
+            let ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+            let mut session = HostSession::new(Default::default(), ui);
+            assert_eq!(density(session.text.get()), DisplayDensity::Standard);
+            let mut custom = TextLayoutCache::new();
+            custom.register_font_bytes(font_test_data::AHEM);
+            custom.set_fallback_families(CjkLocale::Ja, &["Ahem"]);
+            let scope = custom.font_scope();
+            *session.text_cache_mut() = custom;
+            for scale in [2.0, 1.0] {
+                session.update_font_density(HostWindowId::PRIMARY, scale);
+                assert!(matches!(
+                    session.text.get().platform,
+                    PlatformFonts::Disabled
+                ));
+                assert_eq!(session.text.font_scope(), scope);
+                assert!(session.text.fallback_families(CjkLocale::Ja).eq(["Ahem"]));
+            }
+        }
+
+        #[test]
+        fn density_refresh_is_transactional_and_skips_duplicates() {
+            let mut cache = text_cache(1.0);
+            let before = cache.text.font_scope();
+            let cancelled = CancellationToken::new();
+            cancelled.cancel();
+            // A cancelled checkpoint fails at the first call into the native service.
+            assert!(!update_platform(&mut cache, 1.0, &cancelled, platform_registry).unwrap());
+            assert!(
+                update_platform(&mut cache, 2.0, &cancelled, |_| panic!(
+                    "built after failed refresh"
+                ))
+                .is_err()
+            );
+            assert_eq!(density(&cache), DisplayDensity::Standard);
+            assert_eq!(cache.text.font_scope(), before);
+            assert!(
+                update_platform(&mut cache, 2.0, &NoopCheckpoint, |_| {
+                    Catalog::builder().build(&cancelled).map(FontRegistry::new)
+                })
+                .is_err()
+            );
+            assert_eq!(density(&cache), DisplayDensity::Standard);
+            assert_eq!(cache.text.font_scope(), before);
+            assert!(apply_display_scale(&mut cache, 2.0));
+            assert_eq!(density(&cache), DisplayDensity::High);
+            let after = cache.text.font_scope();
+            assert_ne!(after, before);
+            assert!(!update_platform(&mut cache, 2.0, &cancelled, platform_registry).unwrap());
+            assert_eq!(cache.text.font_scope(), after);
+        }
+
+        #[test]
+        fn density_round_trips_reuse_memory_backed_faces() {
+            let mut cache = pending_cache(TextLayoutCache::new());
+            for scale in [1.0, 2.0, 1.0, 2.0] {
+                assert!(
+                    update_platform(&mut cache, scale, &NoopCheckpoint, |_| {
+                        Catalog::builder()
+                            .with_source(font_test_data::AHEM.to_vec())
+                            .build(&NoopCheckpoint)
+                            .map(FontRegistry::new)
+                    })
+                    .unwrap()
+                );
+                let fonts = cache.text.font_collection_mut();
+                let family = fonts.family_by_name("Ahem").unwrap();
+                assert_eq!(family.fonts().len(), 1);
+                assert!(matches!(
+                    family.fonts()[0].source().kind(),
+                    SourceKind::Memory(_)
+                ));
             }
         }
 
@@ -359,7 +613,7 @@ pub(super) mod system {
 
         #[test]
         fn locating_system_faces_does_not_admit_font_bytes() {
-            let Ok(registry) = platform_registry() else {
+            let Ok(registry) = registry_for_density(DisplayDensity::Standard) else {
                 return;
             };
             assert_eq!(
@@ -395,7 +649,11 @@ pub(super) mod system {
             let registry = FontRegistry::new(catalog);
             let mut cache = TextLayoutCache::new();
             cache.register_font_bytes(existing);
-            install_platform_faces(&mut cache, &registry);
+            install_platform_faces(
+                &mut cache,
+                &registry,
+                CjkFallbackPreset::for_current_platform(),
+            );
             for locale in [None, Some("ja-JP")] {
                 assert!(
                     shape_face(&mut cache, "A", "system-ui", locale)
@@ -416,9 +674,7 @@ pub(super) mod system {
 
         #[test]
         fn system_policy_shapes_available_native_fonts() {
-            use super::super::{FontPolicy, text_cache};
-
-            let Ok(registry) = platform_registry() else {
+            let Ok(registry) = registry_for_density(DisplayDensity::Standard) else {
                 return;
             };
             let locale = sys_locale::get_locale();
@@ -427,7 +683,7 @@ pub(super) mod system {
                 .resolve(&primary, &NoopCheckpoint)
                 .is_ok_and(|matched| matched.is_some());
             let mut baseline = TextLayoutCache::with_system_fonts();
-            let mut cache = text_cache(FontPolicy::default());
+            let mut cache = SessionFonts::new(FontPolicy::default(), None);
 
             for (sample, family, platform_available) in [
                 ("A", "system-ui", has_native_primary),
@@ -468,7 +724,7 @@ pub(super) mod system {
             };
             use fret_render::DrawList;
 
-            let Ok(registry) = platform_registry() else {
+            let Ok(registry) = registry_for_density(DisplayDensity::Standard) else {
                 return;
             };
             let Some(neutral) = registry
@@ -484,7 +740,11 @@ pub(super) mod system {
             let sample = "一";
             let locales = ["zh-CN", "ja-JP"];
             let mut cache = TextLayoutCache::with_system_fonts();
-            install_platform_faces(&mut cache, &registry);
+            install_platform_faces(
+                &mut cache,
+                &registry,
+                CjkFallbackPreset::for_current_platform(),
+            );
             let fonts = cache.font_collection_mut();
             let mut sources = Sources::new();
             let neutral_id = family_for_face(fonts, &mut sources, &neutral.face).unwrap();
@@ -571,7 +831,7 @@ mod tests {
 
     #[test]
     fn bundled_only_has_exactly_the_configured_bundled_families() {
-        let mut cache = text_cache(FontPolicy::BundledOnly);
+        let mut cache = SessionFonts::new(FontPolicy::BundledOnly, None);
         #[cfg(feature = "bundled-fonts")]
         {
             assert!(cache.font_collection_mut().family_names().eq(["Noto Sans"]));

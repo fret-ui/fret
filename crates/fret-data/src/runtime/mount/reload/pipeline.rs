@@ -4,8 +4,8 @@ use super::super::{
     AttachMode, BundleError, DataStore, GpuAdmissionBudget, MountedBundle, MountedImage, NodeId,
     RetireMode, UiTree,
     controls::StructureChanges,
-    events::{self, EventSurvivors, PreparedEvents, PreservedRoutes},
-    rom, tree_error,
+    events::{EventSurvivors, PreparedEvents, PreservedRoutes},
+    tree_error,
 };
 use super::{PreparedReload, ReconcileAdmission, ReloadPlan, ThemeTopology};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -29,15 +29,8 @@ pub(super) enum MountCommitEnvelope<'a> {
         prune_portals: bool,
     },
     Scoped {
-        events: Option<PreparedEvents>,
-        previous: Option<events::Scope>,
-        prior_frames: &'a [Option<usize>],
-        old_nodes: &'a [Option<usize>],
-        old_frames: &'a [Option<usize>],
-        nodes: &'a [usize],
         parents: &'a [NodeId],
         query_hosts: Vec<NodeId>,
-        routes: &'a PreservedRoutes,
     },
     KeyedLoops(super::keyed_loop::KeyedLoopPlan),
     Presentation(
@@ -344,6 +337,7 @@ impl MountCommitPipeline {
     ) -> Result<(), BundleError> {
         use MountCommitEnvelope::*;
         let generation = mount.structure_generation();
+        let local = matches!(&publication, Scoped { .. } | KeyedLoops(_));
         match publication {
             Cold {
                 events,
@@ -445,53 +439,14 @@ impl MountCommitPipeline {
                 }
                 mount.recover_sessions(tree, plan, reset_focus);
                 mount.publish_scroll_progress(tree, store)?;
-                Self::finish(mount, tree, store);
+                mount.observe_focus_requests(tree, store);
+                mount.publish_motion_faults(store);
             }
             Scoped {
-                previous,
-                prior_frames,
-                events,
-                routes,
-                nodes,
-                old_nodes,
-                old_frames,
                 parents,
                 query_hosts,
             } => {
                 mount.bundle.structure_generation = generation.wrapping_add(1);
-                mount.link_structure()?;
-                if events.is_none() {
-                    for &index in nodes {
-                        mount.install_node_write_bindings(tree, index);
-                    }
-                } else {
-                    let prior = previous
-                        .as_ref()
-                        .map(|scope| EventSurvivors::same_image(scope, prior_frames));
-                    mount.activate_events(tree, store, events, prior, false, Some(routes));
-                }
-                if let Some(scope) = previous {
-                    scope.retire(tree, store);
-                }
-                let pending = mount.bundle.lifecycle.invalidation.take();
-                mount.bind_invalidation(tree, store);
-                let dirty = mount
-                    .bundle
-                    .lifecycle
-                    .invalidation
-                    .as_mut()
-                    .ok_or(rom::INVALID)?;
-                if let Some(pending) = pending {
-                    dirty.inherit_scope_work(
-                        store,
-                        pending,
-                        |index| old_nodes[index],
-                        |index| old_frames[index],
-                    );
-                }
-                for &index in nodes {
-                    dirty.mark_node(index);
-                }
                 mount.flush_projection(tree, store)?;
                 mount
                     .bundle
@@ -519,11 +474,9 @@ impl MountCommitPipeline {
                         &Default::default(),
                     );
                 }
-                Self::finish(mount, tree, store);
             }
             KeyedLoops(plan) => {
                 mount.commit_keyed(plan, tree, store)?;
-                Self::finish(mount, tree, store);
             }
             Presentation(plan, adapters) => {
                 mount.release_preview_paint(tree);
@@ -544,13 +497,14 @@ impl MountCommitPipeline {
             mount.publish_staged_adapters()?;
         }
         mount.scratch.children_dirty = false;
-        mount.sync_after_structural_update(tree, store, generation);
+        // Local commits already linked the new handlers and patched the
+        // source's path watches. Only image replacement needs a full rebind.
+        if local {
+            mount.finish_control_update(store);
+        } else {
+            mount.sync_after_structural_update(tree, store, generation);
+        }
         Ok(())
-    }
-
-    fn finish(mount: &mut MountedBundle, tree: &mut UiTree, store: &mut DataStore) {
-        mount.observe_focus_requests(tree, store);
-        mount.publish_motion_faults(store);
     }
 }
 
@@ -995,8 +949,8 @@ impl MountedBundle {
         else {
             return Ok(());
         };
-        if let Some(scoped) = &plan.scoped {
-            *events = scoped.prepare_events(self, candidate, tree, store)?;
+        if let Some(scoped) = &mut plan.scoped {
+            scoped.prepare_events(candidate)?;
             return Ok(());
         }
         let retained = |index| plan.retained(self, index);
@@ -1010,7 +964,18 @@ impl MountedBundle {
             plan.unregistering_layers.contains(&node)
         })
         .map_err(tree_error)?;
+        candidate.check_mount_nodes(candidate.bundle.nodes.live_len())?;
+        candidate.check_mount_frames(candidate.bundle.instances.len())?;
+        for window in candidate.bundle.virtual_windows.values().flatten() {
+            super::super::MountLimitResource::VirtualCapacity
+                .check(window.budget.cells, candidate.max_mount_nodes())?;
+        }
         candidate.check_sandbox_expansion()?;
+        candidate.check_mount_nodes(candidate.bundle.nodes.live_len())?;
+        super::super::MountLimitResource::Frames.check(
+            candidate.bundle.instances.len(),
+            candidate.max_mount_nodes(),
+        )?;
         candidate.bundle.sandbox_gpu = candidate.preflight_sandbox_gpu()?;
         candidate.check_sandbox_scope_replacement(tree, self.bundle.root, openings, |node| {
             plan.removed_openings.contains(&node) || plan.released_openings.contains(&node)

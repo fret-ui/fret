@@ -187,7 +187,13 @@ component FileRow(name: String, current: Bool) wraps headless::Button {
             outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
         }
         Icon(glyph: $Icons.file, size: 15dp, a11y: .decorative)
-        text(name, w: 1fr, font_size: $AppTokens.font.size_sm, text_align: .start, truncate: true)
+        text(
+            name,
+            w: 1fr,
+            font_size: $AppTokens.font.size_sm,
+            text_align: .start,
+            truncate: .middle,
+        )
     }
 }
 

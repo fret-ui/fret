@@ -108,9 +108,6 @@ impl Index {
     pub(super) fn radius(&self, owner: u16, binding: u32) -> Option<abi::RomCornerRadiusSpec> {
         self.radii.get(&(owner, binding)).copied()
     }
-    pub(super) fn is_empty(&self) -> bool {
-        self.sites.is_empty()
-    }
     pub(super) fn get(&self, owner: u16, index: usize) -> Option<&Site> {
         self.sites.get(&(owner, index))
     }
@@ -632,7 +629,11 @@ impl MountedBundle {
             return None;
         }
         let anchor = self.bundle.nodes.get(watch.anchor)?.node;
-        let observed = tree.pseudo_state(anchor) | self.preview_pseudo(tree, anchor);
+        let observed = super::style::canonical_pseudo_for_node(
+            tree,
+            anchor,
+            self.preview_pseudo(tree, anchor),
+        );
         Some((observed.bits() & mask == mask) != watch.negated)
     }
 }

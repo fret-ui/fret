@@ -20,9 +20,11 @@ export skin HudPanelSkin {
     pad: $GameTokens.space_md * $GameViewportTokens.scale
     gap: $GameTokens.space_sm * $GameViewportTokens.scale
     bg: hud_backing($GameTokens.panel)
+    bg_clip: .padding_box
     border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
     radius: $GameTokens.radius
     corner_smoothing: $GameTokens.radius_smoothing
+    when .high_contrast { bg_clip: .border_box }
 }
 
 export skin HudReadoutSkin(backing: Bool = true) {
@@ -51,12 +53,18 @@ export skin HudActionSurfaceSkin {
     pad_x: $GameTokens.space_sm * $GameViewportTokens.scale
     pad_y: $GameTokens.space_xs * $GameViewportTokens.scale
     bg: hud_backing($GameTokens.band)
+    bg_clip: .padding_box
     border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
     radius: $GameTokens.radius / 2
     corner_smoothing: $GameTokens.radius_smoothing
     cursor: .default
     @transition(prop: .bg, duration: $GameTokens.motion.fast, curve: .ease_out)
     @transition(prop: .border_color, duration: $GameTokens.motion.fast, curve: .ease_out)
+    when .high_contrast { bg_clip: .border_box }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .bg, duration: $GameTokens.motion.instant, curve: .linear)
+        @transition(prop: .border_color, duration: $GameTokens.motion.instant, curve: .linear)
+    }
     when .hover && !.selected {
         border_color: $GameTokens.hover_outline
         when !.pressed { bg: $GameTokens.local_row }
@@ -73,6 +81,9 @@ export skin HudActionSurfaceSkin {
         }
         color: $GameTokens.muted
         cursor: .auto
+        when .focus_visible {
+            outline: { width: $GameTokens.focus_width, color: $GameTokens.muted, offset: 2dp }
+        }
     }
 }
 
@@ -340,17 +351,25 @@ export component ObjectiveBannerHeading(...root: Props<Layout, Paint, Typography
             text(
                 title,
                 role: .heading,
+                heading_level: 2,
                 color: $GameTokens.ink,
                 w: 1fr,
                 font_size: dense ? $GameTokens.font_size.caption : $GameTokens.font_size.body,
-                line_height: dense ? 1.1x : 1.2x,
+                line_height: dense ? $GameTokens.leading_tight : $GameTokens.leading_snug,
                 font_weight: 700,
                 overflow_wrap: .anywhere,
                 max_lines: 2,
                 truncate: true,
             )
         } else {
-            HudLabel(label: title, color: $GameTokens.ink, heading: true, role: .heading, w: 1fr)
+            HudLabel(
+                label: title,
+                color: $GameTokens.ink,
+                heading: true,
+                role: .heading,
+                heading_level: 2,
+                w: 1fr,
+            )
         }
         HudLabel(
             label: status,
@@ -467,7 +486,7 @@ export(package) component CombatVitalsMeter(
         role: retained ? .group : .progressbar,
         a11y_label: critical ? critical_name : name,
         aria_valuenow: retained ? null : fraction * 100.0,
-        aria_valuetext: readout,
+        aria_valuetext: retained ? null : readout,
         ...root,
     ) as export part game_combat_vitals_resource: Skin<Paint, Typography, Motion> {
         provide vital_backing: backing

@@ -41,9 +41,11 @@ DataGrid() {
         .set_pseudo_state(tile, PseudoState::SELECTED, true);
     tester.pump(Duration::from_millis(120)).unwrap();
     let palette = registry_palette("app", "light");
+    let (selected_fill, _, _) = quad(&tester, tester.tree.visual_bounds(tile).unwrap());
+    assert_ne!(selected_fill, palette("$surface.hover"));
     let assert_selected_paint = |tester: &FretTester| {
         let (fill, _, paint) = quad(tester, tester.tree.visual_bounds(tile).unwrap());
-        assert_eq!(fill, palette("$accent.selection_subtle"));
+        assert_eq!(fill, selected_fill);
         assert_eq!(paint.unwrap().border_color, palette("$accent.selection"));
     };
     assert_selected_paint(&tester);

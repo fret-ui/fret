@@ -1,5 +1,5 @@
 @fret(1)
-import { GameTokens, GameViewportTokens, HudActionSurfaceSkin } from "@fret_ui/game"
+import { GameTokens, GameViewportTokens, HudActionSurfaceSkin, hud_backing } from "@fret_ui/game"
 
 export struct TransferSlotItem {
     id: RowKey;
@@ -20,32 +20,54 @@ export struct TransferIntent {
     to: RowKey
 }
 
-skin TransferSlotSkin(occupied: Bool = false, preview: Bool = false, conflict: Bool = false) {
+export skin TransferSlotSkin(
+    occupied: Bool = false,
+    preview: Bool = false,
+    conflict: Bool = false,
+) {
     ...HudActionSurfaceSkin
-    bg: $GameTokens.panel
-    when occupied && !.pressed { bg: $GameTokens.band }
+    radius: $GameTokens.radius
+    corner_smoothing: $GameTokens.radius_smoothing
+    bg: occupied ? hud_backing($GameTokens.band) : hud_backing($GameTokens.panel)
     when preview && !.pressed {
         bg: $GameTokens.local_row
         border_color: $GameTokens.accent
     }
+    when .dragging && !.pressed {
+        bg: hud_backing($GameTokens.band)
+        border_color: $GameTokens.accent
+        opacity: 0.72
+        when .high_contrast {
+            opacity: 1.0
+            box_shadow: { spread: 1px, color: $GameTokens.accent }
+        }
+    }
     when .drop_target {
         when .invalid || conflict {
             @transition(prop: .border_color, duration: $GameTokens.motion.instant, curve: .linear)
+            bg: mix_color(hud_backing($GameTokens.panel), $GameTokens.signal.danger, 0.04)
             border_color: $GameTokens.signal.danger
             border_style: .dashed
+            when .high_contrast { bg: $GameTokens.panel }
         }
         when !.invalid && !conflict {
+            bg: mix_color($GameTokens.local_row, $GameTokens.accent, 0.04)
             border_color: $GameTokens.accent
-            outline: { width: $GameTokens.focus_width, color: $GameTokens.accent, offset: -2dp }
+            box_shadow: { spread: 2px, color: $GameTokens.focus_fill }
+            when .high_contrast {
+                bg: $GameTokens.local_row
+                box_shadow: { spread: 1px, color: $GameTokens.accent }
+            }
         }
     }
-    when .dragging && !.pressed {
-        bg: $GameTokens.band
-        border_color: $GameTokens.accent
-    }
     when conflict && !.drop_target {
+        bg: mix_color(hud_backing($GameTokens.panel), $GameTokens.signal.danger, 0.04)
         border_color: $GameTokens.signal.danger
         border_style: .dashed
+        when .high_contrast { bg: $GameTokens.panel }
+    }
+    when .focus_visible {
+        outline: { width: $GameTokens.focus_width, color: $GameTokens.accent, offset: 2dp }
     }
 }
 
@@ -139,18 +161,7 @@ export component InventoryTransfer(
                 )
                     @wire(headless::SlotTransfer::Slot)
                     as export part slot = slot: Skin<Paint, Typography, Motion> {
-                    fill face(item: cell_view) {
-                        slot face(item: cell_view) {
-                            text(
-                                cell_view.label,
-                                w: .fill,
-                                truncate: true,
-                                max_lines: 1,
-                                text_align: .center,
-                                a11y: .decorative,
-                            )
-                        }
-                    }
+                    export slot face
                 }
             }
         } else {
@@ -163,18 +174,7 @@ export component InventoryTransfer(
                 )
                     @wire(headless::SlotTransfer::Slot)
                     as export part slot = slot: Skin<Paint, Typography, Motion> {
-                    fill face(item: cell_view) {
-                        slot face(item: cell_view) {
-                            text(
-                                cell_view.label,
-                                w: .fill,
-                                truncate: true,
-                                max_lines: 1,
-                                text_align: .center,
-                                a11y: .decorative,
-                            )
-                        }
-                    }
+                    export slot face
                 }
             }
         }

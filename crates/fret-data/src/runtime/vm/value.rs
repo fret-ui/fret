@@ -645,6 +645,39 @@ fn assign_slot<'a>(value: ValSlot<'a>, expected: Type) -> VmResult<ValSlot<'a>> 
     })
 }
 
+/// An exact scalar result that owns no register, frame, or scratch references.
+/// Only the checked literal programs in a single image may share these slots.
+pub(in crate::runtime) struct Literal(ValSlot<'static>);
+
+impl fmt::Debug for Literal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Literal").field(&self.0.ty.id).finish()
+    }
+}
+
+impl Literal {
+    pub(in crate::runtime) fn bind<'a>(
+        &self,
+        bundle: &'a FretBundle,
+        inputs: &'a dyn VmInputs,
+    ) -> ValueRef<'a> {
+        let scope = Scope {
+            bundle,
+            inputs,
+            is_mod: false,
+            mod_hdr: false,
+        };
+        ValueRef::new(
+            Read {
+                scope,
+                slots: &[],
+                pieces: &[],
+            },
+            self.0,
+        )
+    }
+}
+
 /// A view of a checked value, tied to the registers and borrowed input scope.
 /// Public accessors expose only public scalar content or public outer structure.
 #[derive(Clone, Copy)]
@@ -664,6 +697,24 @@ impl fmt::Debug for ValueRef<'_> {
 impl<'a> ValueRef<'a> {
     pub(super) fn new(read: Read<'a, 'a>, slot: ValSlot<'a>) -> Self {
         Self { read, slot }
+    }
+
+    pub(in crate::runtime) fn literal(self) -> Option<Literal> {
+        use Payload::*;
+        let payload = match self.payload()? {
+            Bool(x) => Bool(x),
+            Int(x) => Int(x),
+            Uint(x) => Uint(x),
+            Float(x) => Float(x),
+            Color(x) => Color(x),
+            Length(LengthValue::Unit(unit, x)) => Length(LengthValue::Unit(unit, x)),
+            Size(SizeAtom::Length(LengthValue::Unit(unit, x))) => {
+                Size(SizeAtom::Length(LengthValue::Unit(unit, x)))
+            }
+            Size(SizeAtom::Fr(x)) => Size(SizeAtom::Fr(x)),
+            _ => return None,
+        };
+        Some(Literal(ValSlot::new(self.slot.ty, payload)))
     }
 
     pub(in crate::runtime) fn ty(self) -> u16 {

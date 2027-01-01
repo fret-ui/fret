@@ -7626,8 +7626,9 @@ export component Story() {
 
     #[test]
     fn preview_asset_accesskit_activation_reveals_the_clipped_last_row() -> Result<()> {
+        // Keep the preview grid at two columns so the last row starts offscreen.
         let narrow = UiSurface::Offscreen {
-            width: 920.0,
+            width: 800.0,
             height: WINDOW_SIZE[1] as f32,
             scale_factor: 1.0,
         };

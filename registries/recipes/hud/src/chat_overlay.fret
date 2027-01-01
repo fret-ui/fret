@@ -6,6 +6,8 @@ import {
     HudFocusSkin,
     HudLabel,
     HudPanelSkin,
+    HudTypography,
+    hud_backing,
 } from "@fret_ui/game"
 
 export struct ChatMessage {
@@ -22,40 +24,25 @@ export struct ScrollBounce {
     damping: Number
 }
 
-component ChatScrollEdgeFade(...root: Props<Layout>) {
-    let ink = with_alpha($GameTokens.ink, 1.0)
-    frame(
-        size: 100%,
-        anchor: .center,
-        ...root,
-        hit: .none,
-        a11y: .decorative,
-        mask: scroll.can_scroll_y ? .clip : .none,
-        opacity: scroll.can_scroll_y ? 1.0 : 0.0,
-        bg: linear_gradient(
-            90deg,
-            [
-                (mix_color(ink, #00000000, clamp(0.0, scroll.progress_y * 8.0, 1.0)), 0%),
-                (ink, 12%),
-                (ink, 88%),
-                (mix_color(ink, #00000000, clamp(0.0, (1.0 - scroll.progress_y) * 8.0, 1.0)), 100%),
-            ],
-        ),
-    ) {
-        when .high_contrast || .focus_visible {
-            mask: .none
-            opacity: 0.0
-        }
-    }
-}
-
-skin ChatInputSkin {
+export skin ChatInputSkin {
+    ...HudTypography
     ...HudFocusSkin
-    h: clamp(40dp * $GameViewportTokens.scale, .fit, .unbounded)
-    pad: $GameTokens.space_sm * $GameViewportTokens.scale
+    h: clamp(44dp * $GameViewportTokens.scale, .fit, .unbounded)
+    pad_x: $GameTokens.space_sm * $GameViewportTokens.scale
+    pad_y: $GameTokens.space_xs * $GameViewportTokens.scale
+    line_height: $GameTokens.leading_snug
     bg: $GameTokens.curtain
+    bg_clip: .padding_box
     border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
     radius: $GameTokens.radius / 2
+    corner_smoothing: $GameTokens.radius_smoothing
+    @transition(prop: .border_color, duration: $GameTokens.motion.fast, curve: .ease_out)
+    when .high_contrast { bg_clip: .border_box }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .border_color, duration: $GameTokens.motion.instant, curve: .linear)
+    }
+    when .hover && !.focused { border_color: $GameTokens.hover_outline }
+    when .focused { border_color: $GameTokens.accent }
 }
 
 component ChatInput(inout value: String, label: String, placeholder: String) {
@@ -105,9 +92,13 @@ export component ChatOverlay(
     let reveal_key: RowKey? = follow_latest ? latest_id : anchor_message_id
     let default_unread_label = t("fret-ui-hud-chat-unread", args: { count: unread_count })
     let resolved_unread_label = (unread_label ?? "") != "" ? unread_label ?? "" : default_unread_label
+    let fade_ink = with_alpha($GameTokens.ink, 1.0)
     col &chat(
         skin: HudPanelSkin,
         w: clamp(0dp, 100%, 360dp * $GameViewportTokens.scale),
+        bg: $env.prefers_reduced_transparency || $GameTokens.high_contrast ? $GameTokens.curtain : hud_backing(
+            $GameTokens.panel,
+        ),
         display: open || len(messages) > 0 ? .auto : .none,
         hit: open ? .passthrough : .none,
         opacity: $env.prefers_reduced_motion ? (open || opacity > 0.0 ? 1.0 : 0.0) : clamp(
@@ -125,55 +116,108 @@ export component ChatOverlay(
             }
         }
         if len(messages) > 0 {
-            stack(key: "hud-chat-viewport", w: .fill, h: .fit) {
-                stack(w: 100%, h: .fit, isolation: .isolate) @scroll_scope {
-                    scroll_view &log(
-                        key: "hud-chat-log",
-                        axis: .y,
-                        overscroll: .contain,
-                        scroll_bounce: scroll_bounce,
-                        ensure_visible_key: reveal_key,
-                        w: .fill,
-                        h: clamp(0dp, .fit, 132dp),
-                        focusable: open,
-                        gap: $GameTokens.space_xs,
-                        aria_live: .polite,
-                        role: .list,
-                        a11y_label: label,
-                    ) as export part log: Skin<Paint, Typography, Motion> {
-                        when $GameViewportTokens.scale != 1.0 {
-                            h: clamp(0dp, .fit, 132dp * $GameViewportTokens.scale)
-                        }
-                        for entry in messages key entry.id {
-                            row(
-                                key: entry.id,
-                                item_key: entry.id,
-                                w: .fill,
-                                h: .fit,
-                                role: .listitem,
-                                gap: $GameTokens.space_xs,
-                            ) {
-                                if entry.author != "" {
-                                    HudLabel(
-                                        label: entry.author,
-                                        w: clamp(0dp, .fit, 36%),
-                                        color: $GameTokens.faction.friendly,
-                                        font_weight: 700,
-                                    )
-                                }
-                                text(entry.body, w: 1fr, overflow_wrap: .anywhere, selectable: true)
-                            }
-                        }
-                    }
-                    ChatScrollEdgeFade() @visual_from(&log, .focus_visible)
-                }
-                frame(key: "hud-chat-focus", size: 100%, hit: .none, a11y: .decorative)
-                    @visual_from(&log, .focus_visible) {
-                    when .focus_visible {
+            stack &viewport(key: "hud-chat-viewport", w: .fill, h: .fit) {
+                frame(
+                    key: "hud-chat-focus",
+                    w: .fill,
+                    h: .fit,
+                    hit: .passthrough,
+                    radius: $GameTokens.radius / 2,
+                    corner_smoothing: $GameTokens.radius_smoothing,
+                ) {
+                    when &viewport.focus_visible_within {
                         outline: {
                             width: $GameTokens.focus_width,
                             color: $GameTokens.accent,
                             offset: -$GameTokens.focus_width,
+                        }
+                    }
+                    stack(w: 100%, h: .fit, isolation: .isolate) @scroll_scope {
+                        scroll_view &log(
+                            key: "hud-chat-log",
+                            axis: .y,
+                            overscroll: .contain,
+                            scroll_bounce: scroll_bounce,
+                            ensure_visible_key: reveal_key,
+                            w: .fill,
+                            h: clamp(0dp, .fit, 132dp),
+                            pad_x: $GameTokens.space_xs,
+                            pad_top: 2dp,
+                            focusable: open,
+                            gap: $GameTokens.space_xs,
+                            aria_live: .polite,
+                            role: .list,
+                            a11y_label: label,
+                        ) as export part log: Skin<Paint, Typography, Motion> {
+                            when $GameViewportTokens.scale != 1.0 {
+                                h: clamp(0dp, .fit, 132dp * $GameViewportTokens.scale)
+                            }
+                            for entry in messages key entry.id {
+                                row(
+                                    key: entry.id,
+                                    item_key: entry.id,
+                                    w: .fill,
+                                    h: .fit,
+                                    // Include the trailing inset in the last keyed reveal target.
+                                    pad_bottom: entry.id == latest_id ? 2dp : 0dp,
+                                    align_y: .baseline,
+                                    role: .listitem,
+                                    gap: $GameTokens.space_xs,
+                                ) {
+                                    if entry.author != "" {
+                                        HudLabel(
+                                            label: entry.author,
+                                            w: clamp(0dp, .fit, 36%),
+                                            color: $GameTokens.faction.friendly,
+                                            font_weight: 700,
+                                            line_height: $GameTokens.leading_snug,
+                                        )
+                                    }
+                                    text(
+                                        entry.body,
+                                        w: 1fr,
+                                        line_height: $GameTokens.leading_snug,
+                                        overflow_wrap: .anywhere,
+                                        selectable: true,
+                                    )
+                                }
+                            }
+                        }
+                        frame(
+                            size: 100%,
+                            anchor: .center,
+                            hit: .none,
+                            a11y: .decorative,
+                            mask: scroll.can_scroll_y ? .clip : .none,
+                            opacity: scroll.can_scroll_y ? 1.0 : 0.0,
+                            bg: linear_gradient(
+                                90deg,
+                                [
+                                    (
+                                        mix_color(
+                                            fade_ink,
+                                            .transparent,
+                                            clamp(0.0, scroll.progress_y * 8.0, 1.0),
+                                        ),
+                                        0%,
+                                    ),
+                                    (fade_ink, 12%),
+                                    (fade_ink, 88%),
+                                    (
+                                        mix_color(
+                                            fade_ink,
+                                            .transparent,
+                                            clamp(0.0, (1.0 - scroll.progress_y) * 8.0, 1.0),
+                                        ),
+                                        100%,
+                                    ),
+                                ],
+                            ),
+                        ) {
+                            when .high_contrast || &viewport.focus_visible_within {
+                                mask: .none
+                                opacity: 0.0
+                            }
                         }
                     }
                 }
@@ -181,14 +225,41 @@ export component ChatOverlay(
         }
         if open && !pinned_to_bottom && unread_count > 0 && len(messages) > 0 {
             row(w: .fill, align_x: .center) {
-                HudButton(key: "hud-chat-jump-latest", label: resolved_unread_label, w: .fit)
-                    as export part unread_pill = trigger: Skin<Paint, Typography, Motion> {
+                HudButton(
+                    key: "hud-chat-jump-latest",
+                    label: resolved_unread_label,
+                    w: .fit,
+                    pad_x: $GameTokens.space_md * $GameViewportTokens.scale,
+                    color: $GameTokens.accent,
+                    font_weight: 600,
+                    line_height: $GameTokens.leading_snug,
+                    border: {
+                        width: $GameTokens.outline_width,
+                        color: $GameTokens.high_contrast ? $GameTokens.accent : mix_color(
+                            $GameTokens.outline,
+                            $GameTokens.accent,
+                            0.55,
+                        ),
+                    },
+                    radius: $GameTokens.radius == 0dp ? 0dp : $GameTokens.round_radius,
+                    corner_smoothing: 0.0,
+                ) as export part unread_pill = trigger: Skin<Paint, Typography, Motion> {
                     on press => emit self::jump_to_latest()
                 }
             }
         }
         if open {
-            row(w: .fill, gap: $GameTokens.space_xs, align_y: .center) {
+            row(
+                w: .fill,
+                gap: $GameTokens.space_xs,
+                align_y: .center,
+                pad_top: len(messages) > 0 ? $GameTokens.space_xs * $GameViewportTokens.scale : 0dp,
+                border_top_width: len(messages) > 0 ? $GameTokens.outline_width : 0px,
+                border_top_color: $GameTokens.high_contrast ? $GameTokens.outline : with_alpha(
+                    $GameTokens.outline,
+                    0.55,
+                ),
+            ) {
                 ChatInput(value <=> draft, label: input_label, placeholder: placeholder)
                     as export part input = input: Skin<Paint, Typography, Motion> {
                     on submit => {
@@ -197,8 +268,13 @@ export component ChatOverlay(
                         }
                     }
                 }
-                HudButton(label: send_label, disabled: message == "")
-                    as export part send = trigger: Skin<Paint, Typography, Motion> {
+                HudButton(
+                    label: send_label,
+                    disabled: message == "",
+                    pad_x: $GameTokens.space_md * $GameViewportTokens.scale,
+                    font_weight: 600,
+                    line_height: $GameTokens.leading_snug,
+                ) as export part send = trigger: Skin<Paint, Typography, Motion> {
                     on press => emit self::send(message)
                 }
             }

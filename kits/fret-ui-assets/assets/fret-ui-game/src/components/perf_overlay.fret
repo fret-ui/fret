@@ -6,9 +6,26 @@ import { GameViewportTokens } from "../themes/desktop.fret"
 import { HudPanelSkin } from "./primitives.fret"
 
 component PerfMetric(label: String, readout: String) {
-    col(w: clamp(68dp * $GameViewportTokens.scale, .fit, .unbounded), gap: 2dp) {
-        text(readout, font_weight: 700, font_numeric: .tabular, direction: .ltr, selectable: true)
-        text(label, color: $GameTokens.muted)
+    col(
+        w: clamp(max(68dp, 4.25rem) * $GameViewportTokens.scale, .fit, .unbounded),
+        gap: 2dp,
+        line_height: $GameTokens.leading_snug,
+    ) {
+        text(
+            readout,
+            font_weight: 700,
+            font_numeric: .tabular,
+            line_height: $GameTokens.leading_snug,
+            max_lines: 1,
+            direction: .ltr,
+            selectable: true,
+        )
+        text(
+            label,
+            font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
+            line_height: $GameTokens.leading_snug,
+            color: $GameTokens.muted,
+        )
     }
 }
 
@@ -29,8 +46,8 @@ export component PerfOverlay(
         dir: .row,
         wrap: true,
         skin: HudPanelSkin,
+        w: clamp(0dp, .fit, 100%),
         pad_y: $GameTokens.space_xs * $GameViewportTokens.scale,
-        border_width: $GameTokens.high_contrast ? $GameTokens.outline_width : 0px,
         hit: .passthrough,
         role: .group,
         a11y_label: label,
@@ -40,6 +57,8 @@ export component PerfOverlay(
             text(
                 f"{max(0.0, fps):.0} {fps_label}",
                 font_size: $GameTokens.label_size,
+                line_height: $GameTokens.leading_snug,
+                font_weight: 700,
                 font_numeric: .tabular,
                 direction: .ltr,
                 selectable: true,

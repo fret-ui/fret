@@ -34,12 +34,22 @@ macro_rules! node_tables {
 
         impl MountNodeTables {
             pub(super) fn remove_node(&mut self, node: NodeId, tree: &mut UiTree, owner: &Arc<()>, keep_portal: bool) {
-                $(self.$name.remove(&node);)+
-                self.frozen_bindings.remove(&node);
-                if !keep_portal { self.portal_bindings.remove(&node); }
-                self.pseudo_previews.remove(&node);
+                // Writers also mutate these tables directly and swap whole maps on
+                // reload. Their lengths stay authoritative across both operations.
+                $(if !self.$name.is_empty() {
+                    self.$name.remove(&node);
+                })+
+                if !self.frozen_bindings.is_empty() {
+                    self.frozen_bindings.remove(&node);
+                }
+                if !keep_portal && !self.portal_bindings.is_empty() {
+                    self.portal_bindings.remove(&node);
+                }
+                if !self.pseudo_previews.is_empty() {
+                    self.pseudo_previews.remove(&node);
+                }
                 self.inspected_node = self.inspected_node.filter(|id| id.node != node);
-                if let Some(config) = self.drag.remove(&node) {
+                if !self.drag.is_empty() && let Some(config) = self.drag.remove(&node) {
                     DragConfig::default().apply(tree, node, &config, Arc::downgrade(owner));
                 }
             }

@@ -1179,6 +1179,6 @@ extern checked: Bool
     );
     assert_eq!(
         checked_ink,
-        fret_render::Color::from_srgb8(0x80, 0xBA, 0xFF, 0xFF)
+        fret_render::Color::from_srgb8(0xA6, 0xD0, 0xFF, 0xFF)
     );
 }

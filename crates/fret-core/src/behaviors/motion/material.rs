@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use crate::{
     DirtyFlags, NodeId, NodeKind, PseudoState, UiTree, UiValue, tree::MaterialParameters,
     value::update,
@@ -358,6 +359,7 @@ impl UiTree {
 
     pub(super) fn prepare_material_payload(&mut self, id: NodeId) {
         if self.material_parameters.get(id).is_none() {
+            self.note(id, Caps::PAINT);
             self.material_parameters.insert(id, EMPTY_PAYLOAD);
         }
     }

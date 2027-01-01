@@ -597,6 +597,15 @@ impl ScrollMotion {
         })
     }
 
+    #[cfg(debug_assertions)]
+    pub(crate) fn retired(&self, id: NodeId) -> bool {
+        !self.wheel_targets.contains_key(id)
+            && !self.wheel_glides.contains_key(id)
+            && !self.bounce_configs.contains_key(id)
+            && !self.user_revisions.contains_key(id)
+            && !self.has_track(id)
+    }
+
     pub(crate) fn has_track(&self, id: NodeId) -> bool {
         self.tracks.contains_key(&id) || self.resting.contains_key(&id)
     }

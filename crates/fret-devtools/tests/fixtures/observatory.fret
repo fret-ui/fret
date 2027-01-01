@@ -155,7 +155,7 @@ export component Observatory() {
                 for path in store_model?.rows ?? [] key path.id {
                     button(h: 20dp) {
                         on click => emit select_path(path.id)
-                        text(path.name ?? "Redacted")
+                        text(path.name ?? "Redacted path")
                     }
                 }
                 text_input &draft(

@@ -1043,11 +1043,7 @@ impl SharedGlyphCache {
 impl WgpuUiRenderer {
     /// Creates a renderer using the adapter that produced `device`.
     pub fn new(device: &wgpu::Device, adapter: &wgpu::Adapter) -> Result<Self, RenderError> {
-        Self::with_glyph_cache(
-            device,
-            adapter,
-            SharedGlyphCache::new(device, adapter, Default::default())?,
-        )
+        Self::build(device, adapter, None)
     }
 
     /// Uses the supplied public cache. Private and restricted atlases remain local.
@@ -1066,6 +1062,14 @@ impl WgpuUiRenderer {
         {
             return Err(RenderError::ForeignGlyphCache);
         }
+        Self::build(device, adapter, Some(atlas))
+    }
+
+    fn build(
+        device: &wgpu::Device,
+        adapter: &wgpu::Adapter,
+        atlas: Option<SharedGlyphCache>,
+    ) -> Result<Self, RenderError> {
         let capabilities = RendererCapabilities::for_device(adapter, device);
         target::validate_device(&device.limits(), adapter.get_downlevel_capabilities().flags)?;
         let frame_layout = frame_layout(device);
@@ -1074,6 +1078,14 @@ impl WgpuUiRenderer {
         let sdf_layout =
             resources::sampled_texture_layout(device, wgpu::TextureViewDimension::D2Array);
         let linear = ImageSampler::new(device, TextureSamplerDesc::LINEAR);
+        // The default atlas uses this renderer's exact layouts and sampler.
+        let atlas = atlas.unwrap_or_else(|| {
+            SharedGlyphCache::from_atlas(
+                device,
+                adapter,
+                GlyphAtlas::new(&textures_layout, &sdf_layout, &linear.sampler),
+            )
+        });
         let shaders = BuiltinShaders::default();
 
         let mut samplers = FxHashMap::default();

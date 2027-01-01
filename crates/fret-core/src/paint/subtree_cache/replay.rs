@@ -191,7 +191,12 @@ impl RichCache {
     ) -> SubtreeMissReason {
         let commands = &out.commands()[capture.command..];
         let glyphs = capture.glyph..out.glyphs().len();
-        if !capture.admitted || commands.len() > 4_096 || glyphs.len() > 4_096 {
+        if !capture.admitted
+            || commands.len() > 4_096
+            || glyphs.len() > 4_096
+            || (self.entries.len() >= super::MAX_SURFACE_NODES / super::MIN_NODES
+                && !self.entries.contains_key(&capture.node))
+        {
             self.discard(capture.node);
             return SubtreeMissReason::UnsupportedFeature;
         }

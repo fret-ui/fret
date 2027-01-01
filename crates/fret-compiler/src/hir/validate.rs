@@ -361,7 +361,7 @@ impl BodyHir {
                     if f.explicit_outer {
                         check!(f.effective_outer.is_some());
                     } else {
-                        check!(f.kind == ForwardKind::Slot && f.inner == f.effective_outer);
+                        check!(f.kind == ForwardKind::Slot && f.effective_outer.is_none());
                     }
                     let has_binders = get!(self.block(f.payload))
                         .iter()

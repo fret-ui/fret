@@ -1,28 +1,30 @@
 @fret(1)
-import { StudioTokens, PerceptualHue } from "../../themes/dark.fret"
-
-import { StudioDensityTokens } from "../../themes/density.fret"
-
-import {
-    StudioPopupSkin,
-    studio_popup_enter,
-    studio_popup_exit,
-} from "../asset_picker_popover.fret"
-
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { StudioIconButtonSkin, StudioButtonSkin } from "../icon_button.fret"
+import { StudioTokens } from "../../themes/dark.fret"
 
-import { ScrubField, StudioInputSkin } from "../scrub_number.fret"
+import { studio_popup_enter, studio_popup_exit } from "../asset_picker_popover.fret"
+
+import { StudioButtonSkin, StudioIconButtonSkin } from "../icon_button.fret"
+
+import { StudioInputSkin } from "../scrub_number.fret"
 
 import {
     AlphaRamp,
     ColorChannel,
+    ColorChannelField,
     ColorChip,
-    ColorPickerView,
-    ColorPickerSwatches,
     ColorPickerPalette,
+    ColorPickerSwatches,
+    ColorPickerView,
     PickerButton,
+    PickerFocusStroke,
+    StudioColorChannelSkin,
+    StudioColorMarkerSkin,
+    StudioColorPopoverSkin,
+    StudioColorStripSkin,
+    hue_ramp,
+    perceptual_hue_ramp,
 } from "../color_picker_popover.fret"
 
 export struct ColorPlaneSlice {
@@ -57,7 +59,7 @@ export struct WideColorView {
     h: Number = 0.0
     srgb: Bool = true
     p3: Bool = true
-    swatch: Color = #0000
+    swatch: Color = .transparent
     wcag: Number? = null
     apca: Number? = null
     rows: List<ColorPlaneSlice> = []
@@ -67,66 +69,24 @@ action picker_mode() = "studio.picker.mode"
 
 action picker_map() = "studio.picker.map"
 
-fn hue_ramp() -> Gradient {
-    linear_gradient(
-        0deg,
-        [
-            ($StudioTokens.picker.hue_red, 0.0),
-            ($StudioTokens.picker.hue_yellow, 0.166667),
-            ($StudioTokens.picker.hue_green, 0.333333),
-            ($StudioTokens.picker.hue_cyan, 0.5),
-            ($StudioTokens.picker.hue_blue, 0.666667),
-            ($StudioTokens.picker.hue_magenta, 0.833333),
-            ($StudioTokens.picker.hue_red, 1.0),
-        ],
-    )
-}
-
-skin ColorMarkerSkin {
-    border: { width: 2px, color: $StudioTokens.picker.marker_light }
-    outline: { width: $StudioTokens.border.divider_width, color: $StudioTokens.picker.marker_dark }
-    radius: ($StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill)
-}
-
-component ColorChannelField(
-    label: String,
-    accessible_name: String,
-    channel: ColorChannel,
-    value: Number,
-    maximum: Number? = 1.0,
-    minimum: Number? = 0.0,
-    soft_min: Number? = minimum,
-    soft_max: Number? = maximum,
-    step: Number = 0.01,
-    disabled: Bool,
-    read_only: Bool,
-) {
-    event change(channel: ColorChannel, value: Number)
-
-    ScrubField(
-        value: value,
-        allow_empty: false,
-        settings: {
-            dense: true,
-            label: label,
-            accessible_name: accessible_name,
-            min: minimum,
-            max: maximum,
-            soft_min: soft_min,
-            soft_max: soft_max,
-            step: step,
-            drag_speed: step,
-            precision: step == 1.0 ? 0 : 2,
-            disabled: disabled,
-            read_only: read_only,
-        },
-        w: clamp(5.1rem, 1fr, .unbounded),
-    ) {
-        on change(value) => {
-            if let number = value {
-                emit self::change(channel, number)
-            }
-        }
+export skin StudioColorContrastSkin {
+    w: 1fr
+    align_y: .center
+    gap: $StudioTokens.space.md
+    pad_x: $StudioTokens.space.md
+    pad_y: $StudioTokens.space.sm
+    bg: $StudioTokens.surface.input
+    bg_clip: .padding_box
+    radius: $StudioTokens.radius.md
+    corner_smoothing: $StudioTokens.radius.smoothing
+    border: { width: $StudioTokens.border.hairline_width, color: $StudioTokens.border.subtle }
+    direction: .ltr
+    font_numeric: .tabular
+    line_height: $StudioTokens.font.leading_snug
+    color: $StudioTokens.text.primary
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
     }
 }
 
@@ -170,6 +130,8 @@ export component ColorPickerPopoverRoot(
 
     state previewing: Bool = false
     let locked = disabled || read_only
+    let enter_duration = $env.prefers_reduced_motion ? 0ms : $StudioTokens.motion.popup_enter
+    let exit_duration = $env.prefers_reduced_motion ? 0ms : $StudioTokens.motion.popup_exit
     let use_controller_view = open && picker_view.open && (
         previewing || confirmed_view == null || (
             picker_view.linear == confirmed_view?.linear && picker_view.linear_rgba == confirmed_view?.linear_rgba && picker_view.ev == confirmed_view?.ev
@@ -218,21 +180,22 @@ export component ColorPickerPopoverRoot(
             h: clamp(0px, .fit, 624dp),
             axis: .y,
             overscroll: .contain,
-            skin: StudioPopupSkin,
+            typography_boundary: .reset,
+            skin: StudioColorPopoverSkin,
             key: "color-picker-panel",
             a11y_label: label,
         )
             @wire(headless::Popover::Content)
             @animation(
                 frames: studio_popup_enter,
-                duration: $StudioTokens.motion.popup_enter,
+                duration: enter_duration,
                 track: "studio.color_picker.enter",
                 curve: .ease_out,
                 phase: .enter,
             )
             @animation(
                 frames: studio_popup_exit,
-                duration: $StudioTokens.motion.popup_exit,
+                duration: exit_duration,
                 track: "studio.color_picker.exit",
                 curve: .ease_out,
                 phase: .exit,
@@ -261,9 +224,16 @@ export component ColorPickerPopoverRoot(
                         emit self::cancel()
                     }
                     fill {
-                        row(w: 1fr, align_y: .center, gap: 4dp) {
-                            col(w: 1fr, h: .fit) {
-                                slot tools(view: view)
+                        row(
+                            w: 1fr,
+                            align_y: .center,
+                            distribute: has_slot(tools) ? .start : .end,
+                            gap: $StudioTokens.space.sm,
+                        ) {
+                            if has_slot(tools) {
+                                col(w: 1fr, h: .fit) {
+                                    slot tools(view: view)
+                                }
                             }
                             button &close_picker(
                                 skin: StudioIconButtonSkin,
@@ -279,11 +249,9 @@ export component ColorPickerPopoverRoot(
                                 Icon(
                                     glyph: $Icons.close,
                                     size: 16dp,
-                                    color: $StudioTokens.text.secondary,
+                                    color: .inherit,
                                     a11y: .decorative,
-                                ) @visual_from(&close_picker, .disabled) {
-                                    when .disabled { color: $StudioTokens.text.disabled }
-                                }
+                                )
                             }
                         }
                         ColorPickerPopoverPlane(
@@ -307,11 +275,7 @@ export component ColorPickerPopoverRoot(
                             hex_label: hex_label,
                             mixed: mixed,
                         ) {
-                            on channel_change(channel, value) => emit self::channel_change(
-                                channel,
-                                value,
-                            )
-                            on hex_change(value) => emit self::hex_change(value)
+                            export on { channel_change, hex_change }
                         }
                         ColorPickerPopoverSwatches(
                             picker_view: view,
@@ -319,11 +283,13 @@ export component ColorPickerPopoverRoot(
                             sample_scope: sample_scope,
                             disabled: locked,
                         ) {
-                            on save_swatch => emit self::save_swatch()
-                            on eyedropper => emit self::eyedropper()
-                            on cancel_eyedropper => emit self::cancel_eyedropper()
-                            on saved_swatch(color) => emit self::saved_swatch(color)
-                            on recent_swatch(color) => emit self::recent_swatch(color)
+                            export on {
+                                save_swatch,
+                                eyedropper,
+                                cancel_eyedropper,
+                                saved_swatch,
+                                recent_swatch,
+                            }
                         }
                     }
                 }
@@ -334,13 +300,19 @@ export component ColorPickerPopoverRoot(
 
 export component ColorPickerPopoverTrigger(
     label: String = t("fret-ui-studio-color"),
-    swatch: Color = #0000,
+    swatch: Color = .transparent,
 ) {
     row(w: 1fr, align_y: .center, gap: $StudioTokens.space.sm, hit: .none)
         as export part studio_color_picker_popover_trigger: Skin<Paint> {
         ColorChip(color: swatch)
         slot {
-            text(label, w: 1fr, truncate: true, color: $StudioTokens.text.primary)
+            text(
+                label,
+                w: 1fr,
+                truncate: true,
+                line_height: $StudioTokens.font.leading_snug,
+                color: $StudioTokens.text.primary,
+            )
         }
     }
 }
@@ -414,7 +386,7 @@ export component ColorPickerPopoverPlane(
 ) {
     col(w: 1fr, h: .fit, gap: $StudioTokens.space.sm)
         as export part studio_color_picker_popover_plane: Skin<Paint> {
-        flow(w: 1fr, wrap: true, gap: 4dp) {
+        flow(w: 1fr, wrap: true, gap: $StudioTokens.space.sm) {
             PickerButton(
                 label: "HSV",
                 selected: !wide.active && view.plane_mode == 0.0,
@@ -437,15 +409,14 @@ export component ColorPickerPopoverPlane(
         stack &plane(
             w: 1fr,
             h: 160dp,
+            radius: $StudioTokens.radius.sm,
+            corner_smoothing: $StudioTokens.radius.smoothing,
             focusable: !locked,
             hit: locked ? .none : .opaque,
             cursor: .crosshair,
             key: "color-picker-sv",
             a11y_label: wide.active ? "OKLCH" : plane_label,
         ) as part plane {
-            when .focus_visible {
-                outline: { width: 2dp, offset: -2dp, color: $StudioTokens.focus.color }
-            }
             stack(
                 w: 1fr,
                 h: 1fr,
@@ -453,7 +424,7 @@ export component ColorPickerPopoverPlane(
                 hit: .none,
                 a11y: .decorative,
                 overflow: .clip,
-                radius: $StudioTokens.radius.sm,
+                radius: .parent_radius,
             ) {
                 if wide.active {
                     col(w: 1fr, h: 1fr, hit: .none) {
@@ -463,7 +434,8 @@ export component ColorPickerPopoverPlane(
                     }
                     frame(
                         size: 6dp,
-                        radius: $StudioTokens.radius.pill,
+                        radius: ($StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill),
+                        corner_smoothing: 0.0,
                         bg: $StudioTokens.picker.marker_light,
                         offset_x: wide.srgb_x - 3dp,
                         offset_y: wide.srgb_y - 3dp,
@@ -472,7 +444,8 @@ export component ColorPickerPopoverPlane(
                     ) {}
                     frame(
                         size: 6dp,
-                        radius: $StudioTokens.radius.pill,
+                        radius: ($StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill),
+                        corner_smoothing: 0.0,
                         bg: $StudioTokens.picker.marker_dark,
                         offset_x: wide.p3_x - 3dp,
                         offset_y: wide.p3_y - 3dp,
@@ -483,7 +456,7 @@ export component ColorPickerPopoverPlane(
                     frame(
                         w: 1fr,
                         h: 1fr,
-                        radius: $StudioTokens.radius.sm,
+                        radius: .parent_radius,
                         bg: linear_gradient(
                             0deg,
                             [($StudioTokens.picker.marker_light, 0.0), (view.plane_color, 1.0)],
@@ -494,10 +467,13 @@ export component ColorPickerPopoverPlane(
                     frame(
                         w: 1fr,
                         h: 1fr,
-                        radius: $StudioTokens.radius.sm,
+                        radius: .parent_radius,
                         bg: linear_gradient(
                             90deg,
-                            [(#0000, 0.0), ($StudioTokens.picker.marker_dark, 1.0)],
+                            [
+                                (with_alpha($StudioTokens.picker.marker_dark, 0.0), 0.0),
+                                ($StudioTokens.picker.marker_dark, 1.0),
+                            ],
                         ),
                         hit: .none,
                         a11y: .decorative,
@@ -509,29 +485,40 @@ export component ColorPickerPopoverPlane(
                     anchor: .top_start,
                     offset_x: clamp(0dp, (wide.active ? wide.x : view.plane_x) - 6dp, 100% - 12dp),
                     offset_y: clamp(0dp, (wide.active ? wide.y : view.plane_y) - 6dp, 100% - 12dp),
-                    skin: ColorMarkerSkin,
+                    skin: StudioColorMarkerSkin,
                     hit: .none,
                 ) {}
             }
             frame(w: 1fr, h: 50%, anchor: .top_start, hit: .none) as part plane_saturation {}
             frame(w: 1fr, h: 50%, anchor: .bottom_start, hit: .none) as part plane_tone {}
+            PickerFocusStroke(radius: $StudioTokens.radius.sm) @visual_from(&plane, .focus_visible)
         }
         if wide.active {
             if wide.hdr {
-                text(t("fret-ui-studio-color-hdr"), color: $StudioTokens.text.primary)
+                text(
+                    t("fret-ui-studio-color-hdr"),
+                    font_size: $StudioTokens.font.size_sm,
+                    font_weight: 600,
+                    line_height: $StudioTokens.font.leading_snug,
+                    letter_spacing: $StudioTokens.font.tracking_widest,
+                    color: $StudioTokens.text.primary,
+                )
             }
             text(
                 f"L {wide.l:.3}    C {wide.c:.3}    H {wide.h:.1}°",
                 direction: .ltr,
                 font_numeric: .tabular,
+                line_height: $StudioTokens.font.leading_snug,
                 color: $StudioTokens.text.primary,
                 selectable: true,
             )
-            flow(w: 1fr, wrap: true, gap: 4dp, align_y: .center) {
+            flow(w: 1fr, wrap: true, gap: $StudioTokens.space.sm, align_y: .center) {
                 text(
                     !wide.p3 ? t("fret-ui-studio-color-outside") : !wide.srgb ? t(
                         "fret-ui-studio-color-p3",
                     ) : t("fret-ui-studio-color-srgb"),
+                    font_size: $StudioTokens.font.size_sm,
+                    line_height: $StudioTokens.font.leading_snug,
                     color: wide.srgb ? $StudioTokens.text.primary : $StudioTokens.status.warning,
                 )
                 PickerButton(
@@ -552,20 +539,8 @@ export component ColorPickerPopoverPlane(
 }
 
 export component ColorPickerPopoverContrast(wide: WideColorView = {}) {
-    flow(
-        w: 1fr,
-        wrap: true,
-        align_y: .center,
-        gap: $StudioTokens.space.md,
-        pad: 6dp,
-        bg: $StudioTokens.surface.input,
-        radius: $StudioTokens.radius.md,
-        direction: .ltr,
-        font_numeric: .tabular,
-        color: $StudioTokens.text.primary,
-        a11y_role: .status,
-        a11y_live: .polite,
-    ) as export part studio_color_picker_popover_contrast: Skin<Paint, Typography> {
+    flow(wrap: true, skin: StudioColorContrastSkin, a11y_role: .status, a11y_live: .polite)
+        as export part studio_color_picker_popover_contrast: Skin<Paint, Typography> {
         if let wcag = wide.wcag {
             if let apca = wide.apca {
                 text(f"WCAG {wcag:.2}:1", selectable: true)
@@ -596,111 +571,75 @@ export component ColorPickerPopoverChannels(
     state controller_hex: String = ""
     let hex_error = t("fret-ui-studio-hex-error")
     let locked = disabled || read_only
+    let field_width: Size = clamp(5.1rem, 1fr, .unbounded)
     col(w: 1fr, h: .fit, gap: $StudioTokens.space.md)
         as export part studio_color_picker_popover_channels: Skin<Paint> {
         stack(w: 1fr, h: 12dp, direction: .ltr) {
             frame(
-                w: 1fr,
-                h: 12dp,
-                direction: .ltr,
-                bg: wide.active ? linear_gradient(
-                    0deg,
-                    [
-                        ($PerceptualHue.oklch_0, 0.0),
-                        ($PerceptualHue.oklch_60, 0.166667),
-                        ($PerceptualHue.oklch_120, 0.333333),
-                        ($PerceptualHue.oklch_180, 0.5),
-                        ($PerceptualHue.oklch_240, 0.666667),
-                        ($PerceptualHue.oklch_300, 0.833333),
-                        ($PerceptualHue.oklch_0, 1.0),
-                    ],
-                ) : hue_ramp(),
-                radius: ($StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill),
+                skin: StudioColorStripSkin,
+                bg: wide.active ? perceptual_hue_ramp() : hue_ramp(),
                 focusable: !locked,
                 hit: locked ? .none : .opaque,
                 a11y_label: hue_label,
                 aria_valuetext: f"{round(view.hue):.0}°",
-            ) as export part hue_track: Skin<Paint> {
-                when .focus_visible {
-                    outline: {
-                        width: $StudioTokens.focus.width,
-                        offset: -$StudioTokens.focus.width,
-                        color: $StudioTokens.focus.color,
-                    }
-                }
-            }
+            ) as export part hue_track: Skin<Paint> {}
             frame(
                 w: 12dp,
                 h: 12dp,
                 offset_x: clamp(0dp, view.hue_x - 6dp, 100% - 12dp),
                 anchor: .top_start,
-                skin: ColorMarkerSkin,
+                skin: StudioColorMarkerSkin,
                 hit: .none,
                 a11y: .decorative,
             ) {}
         }
         stack(
-            w: 1fr,
-            h: 12dp,
+            skin: StudioColorStripSkin,
             display: has_alpha ? .auto : .none,
-            direction: .ltr,
-            radius: ($StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill),
             focusable: !locked,
             hit: locked ? .none : .opaque,
             a11y_label: opacity_label,
         ) as export part alpha_track: Skin<Paint> {
-            when .focus_visible {
-                outline: {
-                    width: $StudioTokens.focus.width,
-                    offset: -$StudioTokens.focus.width,
-                    color: $StudioTokens.focus.color,
-                }
-            }
             AlphaRamp(color: wide.extended ? wide.swatch : view.linear ?? view.plane_color)
             frame(
                 w: 12dp,
                 h: 12dp,
                 offset_x: clamp(0dp, view.alpha_x - 6dp, 100% - 12dp),
                 anchor: .top_start,
-                skin: ColorMarkerSkin,
+                skin: StudioColorMarkerSkin,
                 hit: .none,
                 a11y: .decorative,
             ) {}
         }
         if hdr {
             stack(
-                w: 1fr,
-                h: 12dp,
-                direction: .ltr,
-                radius: ($StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill),
+                skin: StudioColorStripSkin,
                 bg: linear_gradient(
                     0deg,
                     [($StudioTokens.surface.input, 0.0), ($StudioTokens.signal.hdr.accent, 1.0)],
                 ),
+                box_shadow: {
+                    inset: true,
+                    spread: 1px,
+                    color: $StudioTokens.high_contrast ? $StudioTokens.border.strong : $StudioTokens.border.subtle,
+                },
                 focusable: !locked,
                 hit: locked ? .none : .opaque,
                 a11y_label: exposure_label,
             ) as export part exposure_track: Skin<Paint> {
-                when .focus_visible {
-                    outline: {
-                        width: $StudioTokens.focus.width,
-                        offset: -$StudioTokens.focus.width,
-                        color: $StudioTokens.focus.color,
-                    }
-                }
                 slot exposure_track
                 frame(
                     w: 12dp,
                     h: 12dp,
                     offset_x: clamp(0dp, view.ev_x - 6dp, 100% - 12dp),
                     anchor: .top_start,
-                    skin: ColorMarkerSkin,
+                    skin: StudioColorMarkerSkin,
                     hit: .none,
                     a11y: .decorative,
                 ) {}
             }
         }
-        flow(w: 1fr, wrap: true, gap: 4dp) {
+        flow(w: 1fr, wrap: true, gap: $StudioTokens.space.sm) {
             PickerButton(
                 label: t("fret-ui-studio-linear"),
                 selected: view.readout == "linear",
@@ -721,7 +660,13 @@ export component ColorPickerPopoverChannels(
             }
         }
         row(w: 1fr, gap: $StudioTokens.space.sm, align_y: .center) {
-            text(view.hex_sdr_preview ? "Hex · SDR" : "Hex", color: $StudioTokens.text.secondary)
+            text(
+                view.hex_sdr_preview ? "Hex · SDR" : "Hex",
+                font_size: $StudioTokens.font.size_sm,
+                font_weight: 500,
+                line_height: $StudioTokens.font.leading_snug,
+                color: $StudioTokens.text.secondary,
+            )
             text_input(
                 w: 1fr,
                 value <=>? hex ?? controller_hex using .enter,
@@ -744,19 +689,14 @@ export component ColorPickerPopoverChannels(
                 hex_error,
                 w: 1fr,
                 color: $StudioTokens.status.danger,
+                line_height: $StudioTokens.font.leading_snug,
                 overflow_wrap: .anywhere,
                 selectable: true,
                 a11y_role: .status,
                 aria_valuetext: hex_error,
             )
         }
-        flow(
-            w: 1fr,
-            wrap: true,
-            gap: $StudioTokens.space.xs,
-            direction: .ltr,
-            font_numeric: .tabular,
-        ) {
+        flow(wrap: true, skin: StudioColorChannelSkin) {
             if view.readout != "hex" {
                 ColorChannelField(
                     label: "H",
@@ -765,6 +705,8 @@ export component ColorPickerPopoverChannels(
                     value: view.editors?.hue ?? view.hue,
                     maximum: 360.0,
                     step: 1.0,
+                    dense: true,
+                    width: field_width,
                     disabled: disabled,
                     read_only: read_only,
                 ) {
@@ -778,6 +720,8 @@ export component ColorPickerPopoverChannels(
                         view.editors?.saturation ?? view.saturation
                     ),
                     maximum: wide.active ? 0.4 : 1.0,
+                    dense: true,
+                    width: field_width,
                     disabled: disabled,
                     read_only: read_only,
                 ) {
@@ -790,6 +734,8 @@ export component ColorPickerPopoverChannels(
                     ) : t("fret-ui-studio-value"),
                     channel: .Tone,
                     value: view.editors?.tone ?? view.tone,
+                    dense: true,
+                    width: field_width,
                     disabled: disabled,
                     read_only: read_only,
                 ) {
@@ -804,6 +750,8 @@ export component ColorPickerPopoverChannels(
                     maximum: hdr || wide.extended ? null : 1.0,
                     soft_min: 0.0,
                     soft_max: 1.0,
+                    dense: true,
+                    width: field_width,
                     disabled: disabled,
                     read_only: read_only,
                 ) {
@@ -818,6 +766,8 @@ export component ColorPickerPopoverChannels(
                     maximum: hdr || wide.extended ? null : 1.0,
                     soft_min: 0.0,
                     soft_max: 1.0,
+                    dense: true,
+                    width: field_width,
                     disabled: disabled,
                     read_only: read_only,
                 ) {
@@ -832,6 +782,8 @@ export component ColorPickerPopoverChannels(
                     maximum: hdr || wide.extended ? null : 1.0,
                     soft_min: 0.0,
                     soft_max: 1.0,
+                    dense: true,
+                    width: field_width,
                     disabled: disabled,
                     read_only: read_only,
                 ) {
@@ -844,6 +796,8 @@ export component ColorPickerPopoverChannels(
                     accessible_name: opacity_label,
                     channel: .Alpha,
                     value: view.editors?.alpha ?? view.alpha,
+                    dense: true,
+                    width: field_width,
                     disabled: disabled,
                     read_only: read_only,
                 ) {
@@ -861,6 +815,8 @@ export component ColorPickerPopoverChannels(
                     soft_min: view.ev_min,
                     soft_max: view.ev_max,
                     step: view.ev_step,
+                    dense: true,
+                    width: field_width,
                     disabled: disabled,
                     read_only: read_only,
                 ) {

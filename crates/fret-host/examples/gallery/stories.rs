@@ -223,6 +223,7 @@ impl Story {
                 self.header.id.as_str(),
                 // Stories whose root is a full-viewport vertical `scroll_view`:
                 "app.craft"
+                    | "app.surfaces"
                     | "game.combat-and-rpg"
                     | "game.hud-kit-suite"
                     | "studio.canvas_workspace"

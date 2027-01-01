@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::mem;
 
 use fret_render::{
@@ -83,7 +84,7 @@ impl UiTree {
     pub(super) fn release_projected_foreground(&mut self, node: NodeId, ink: InkSlotId) {
         if self.paint_slots.projected_foregrounds.get(&ink) == Some(&node) {
             self.paint_slots.projected_foregrounds.remove(&ink);
-            self.invalidate_global_paint();
+            self.invalidate_paint_content();
         }
     }
 
@@ -148,6 +149,7 @@ impl UiTree {
         if self.kind(id).is_none() || self.is_exiting_snapshot(id) {
             return false;
         }
+        self.note(id, Caps::PAINT);
         let changed = super::update_sparse(
             &mut self.themed_backgrounds,
             id,
@@ -194,7 +196,7 @@ impl UiTree {
         });
         self.dirty_visuals = true;
         self.layout.dirty_all_surfaces();
-        self.invalidate_global_paint();
+        self.invalidate_paint_content();
     }
 
     fn dirty_themed_backgrounds(
@@ -339,6 +341,7 @@ impl UiTree {
                         self.paint_ink(resolve(entry.template.tint()), entry.template.tint()),
                     ))
                 });
+            self.note(id, Caps::PAINT);
             self.frozen_backgrounds
                 .insert(id, FrozenBackground { gradient, image });
         }

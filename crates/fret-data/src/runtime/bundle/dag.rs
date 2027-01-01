@@ -91,7 +91,9 @@ pub(super) struct DagTable {
     reg_types: Vec<u16>,
     pub(super) reads_hdr_env: bool,
     pub(super) reads_scroll_queries: bool,
+    pub(super) reads_containers: bool,
     has_slot_owners: Vec<u16>,
+    pub(super) constant: Vec<bool>,
 }
 
 impl DagTable {
@@ -147,6 +149,7 @@ impl DagTable {
         let mut table = Self {
             count,
             op_base,
+            constant: Vec::with_capacity(count),
             ..Self::default()
         };
         table
@@ -180,7 +183,11 @@ impl DagTable {
             let reads_scroll_queries = dag.scroll_fields() != 0;
             let uses_has_slot = dag.sources().any(|source| source.opcode == OP_HAS_SLOT);
             let owner = dag.owner;
+            let reads_containers = dag.sources().any(|s| s.opcode == OP_LOAD_CONTAINER);
             let (types, reads_hdr_env) = verify.dag(dag, const_count)?;
+            let constant = verify.constant_program(dag, &types);
+            table.constant.push(constant);
+            table.reads_containers |= reads_containers;
             table.reads_hdr_env |= reads_hdr_env;
             table.reads_scroll_queries |= reads_scroll_queries;
             if uses_has_slot && !table.has_slot_owners.contains(&owner) {
@@ -248,6 +255,33 @@ pub(super) struct Verification<'a> {
 }
 
 impl Verification<'_> {
+    // Classify the verified image, since a ROM can survive presentation edits.
+    // Only literal operations with no ambient reads can be shared by all frames.
+    fn constant_program(&self, dag: Dag<'_>, types: &[u16]) -> bool {
+        if !dag.sources.is_empty() {
+            return false;
+        }
+        for (op, &ty) in dag.ops.as_chunks::<8>().0.iter().zip(types) {
+            match op[0] {
+                OP_CONST_SCALAR
+                    if matches!(ty & !NULLABLE_TYPE_BIT, TY_LENGTH_ID | TY_SIZE_SPEC_ID) =>
+                {
+                    let slot = dag.const_base + u32::from(u16::from_le_bytes([op[2], op[3]]));
+                    let Some(value) = self.symbols.constant(self.raw_symbols, slot) else {
+                        return false;
+                    };
+                    if !matches!(value.value, ConstantValue::Bits(bits) if bits >> 32 == u64::from(fret_loader::LEN_TAG_PX))
+                    {
+                        return false;
+                    }
+                }
+                OP_CONST_SCALAR | OP_CONST_COLOR | OP_CONSTRUCT_SIZE | OP_MAKE_COMPOSITE => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
     fn dag(
         &self,
         dag: Dag<'_>,

@@ -39,9 +39,25 @@ pub(crate) struct A11yChanges {
 }
 
 impl A11yChanges {
-    pub(crate) fn remove_node(&mut self, node: NodeId) {
-        self.announcements.remove(node);
-        self.record(node, A11yChange::Removed);
+    #[cfg(debug_assertions)]
+    pub(crate) fn retired(&self, id: NodeId) -> bool {
+        !self.active_descendants.contains_key(&id)
+            && !self.description_anchors.contains_key(&id)
+            && !self.descriptions.contains_key(&id)
+            && self.announcements.retired(id)
+    }
+
+    pub(crate) fn begin_removals(&mut self) -> bool {
+        self.listens_to(A11yChange::Removed)
+    }
+
+    pub(crate) fn remove_node(&mut self, node: NodeId, announcements: bool, record: bool) {
+        if announcements {
+            self.announcements.remove(node);
+        }
+        if record {
+            self.push(node, A11yChange::Removed);
+        }
     }
 
     fn subscribe(&self, tree: TreeId, structural_only: bool) -> A11yCursor {
@@ -59,6 +75,12 @@ impl A11yChanges {
     }
 
     pub(crate) fn record(&mut self, node: NodeId, change: A11yChange) {
+        if self.listens_to(change) {
+            self.push(node, change);
+        }
+    }
+
+    fn listens_to(&mut self, change: A11yChange) -> bool {
         let live = |subscribers: &OnceLock<Arc<()>>| {
             subscribers
                 .get()
@@ -69,12 +91,14 @@ impl A11yChanges {
                 if self.history.capacity() != 0 {
                     self.history = VecDeque::new();
                 }
-                return;
+                return false;
             }
-            if change == A11yChange::Transform {
-                return;
-            }
+            return change != A11yChange::Transform;
         }
+        true
+    }
+
+    fn push(&mut self, node: NodeId, change: A11yChange) {
         if self.history.len() == HISTORY_LIMIT {
             self.history.pop_front();
         }

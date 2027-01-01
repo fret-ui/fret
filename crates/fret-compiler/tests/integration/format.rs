@@ -107,6 +107,8 @@ component Demo(){Child(){
 export on edit
 export on changed=edit
 export part trigger
+export slot error
+export slot title=heading
 export part{trigger @deprecated(note:"Old"), label=caption :Skin<Paint>,}
 export on{edit @deprecated(note:"Old"), outer_filter=filter,}
 fill body(value:v)=>slot editor(value:v)
@@ -125,6 +127,8 @@ fill=>slot
         "export on edit",
         "export on changed = edit",
         "export part trigger",
+        "export slot error",
+        "export slot title = heading",
         "fill body(value: v) => slot editor(value: v)",
     ] {
         assert!(formatted.contains(clause), "{formatted}");

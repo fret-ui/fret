@@ -11,19 +11,23 @@ import { IconButton, StudioAction, StudioIconButtonSkin } from "../icon_button.f
 
 import { StudioInputSkin } from "../scrub_number.fret"
 
+import { StudioScrollViewportSkin } from "../scroll_area.fret"
+
 import { ToggleButton } from "../toggle_button.fret"
 
-skin EditorSurface {
+export skin StudioCodeEditorSkin {
     bg: $StudioTokens.surface.viewport
+    bg_clip: .padding_box
     color: $StudioTokens.text.primary
     font_family: $StudioTokens.font.mono
     font_size: $StudioTokens.font.size_md
     font_numeric: .tabular
-    line_height: 1.5x
-    border: { width: 1px, color: $StudioTokens.border.default }
+    line_height: $StudioTokens.font.leading_relaxed
+    border: { width: $StudioTokens.border.hairline_width, color: $StudioTokens.border.default }
+    when .high_contrast { bg_clip: .border_box }
 }
 
-skin EditorChrome {
+export skin StudioCodeChromeSkin {
     bg: $StudioTokens.surface.panel
     color: $StudioTokens.text.secondary
     font_family: $StudioTokens.font.sans
@@ -32,8 +36,75 @@ skin EditorChrome {
     pad_y: 6dp
     gap: 8dp
     align_y: .center
-    border_bottom_width: 1px
+    border_bottom_width: $StudioTokens.border.divider_width
     border_color: $StudioTokens.border.default
+}
+
+export skin StudioCodeFindBarSkin {
+    ...StudioCodeChromeSkin
+}
+
+export skin StudioCodeLineSkin(active: Bool = false) {
+    when active { bg: $StudioTokens.accent.subtle }
+}
+
+export skin StudioCodeGutterSkin {
+    pad_end: 2dp
+    align_y: .start
+    direction: .ltr
+}
+
+export skin StudioCodeLineNumberSkin(active: Bool = false) {
+    w: 1fr
+    pad_end: 6dp
+    pad_y: 2dp
+    font_numeric: .tabular
+    font_family: $StudioTokens.font.mono
+    font_size: $StudioTokens.font.size_md
+    line_height: $StudioTokens.font.leading_relaxed
+    text_align: .end
+    color: active ? $StudioTokens.accent.text : $StudioTokens.text.muted
+    font_weight: active ? 700 : 400
+}
+
+export skin StudioCodeDiagnosticSkin(error: Bool = false) {
+    w: 1fr
+    pad_start: $StudioTokens.space.lg
+    pad_end: $StudioTokens.space.md
+    pad_y: $StudioTokens.space.md
+    gap: $StudioTokens.space.sm
+    bg: error ? $StudioTokens.status.danger_tint : $StudioTokens.status.warning_tint
+    bg_clip: .padding_box
+    radius: $StudioTokens.radius.xs
+    corner_smoothing: $StudioTokens.radius.smoothing
+    border_start: {
+        width: 2px,
+        color: error ? $StudioTokens.status.danger : $StudioTokens.status.warning,
+    }
+    when .high_contrast {
+        bg_clip: .border_box
+        border: {
+            width: $StudioTokens.border.hairline_width,
+            color: error ? $StudioTokens.status.danger : $StudioTokens.status.warning,
+        }
+        border_start_width: 3px
+    }
+}
+
+export skin StudioCodeStatusSkin {
+    bg: $StudioTokens.surface.frame
+    color: $StudioTokens.text.secondary
+    font_family: $StudioTokens.font.sans
+    text_style: $StudioTokens.font.body
+    font_size: $StudioTokens.font.size_sm
+    font_numeric: .tabular
+    pad_x: 10dp
+    pad_y: 3dp
+    gap_x: 16dp
+    gap_y: 4dp
+    align_y: .center
+    border_top_width: $StudioTokens.border.divider_width
+    border_color: $StudioTokens.border.separator
 }
 
 export component CodeEditorRoot(
@@ -43,7 +114,7 @@ export component CodeEditorRoot(
     col(
         w: 1fr,
         h: 1fr,
-        skin: EditorSurface,
+        skin: StudioCodeEditorSkin,
         overflow: .clip,
         ...root,
         a11y_role: .group,
@@ -86,22 +157,38 @@ export component CodeEditorHeader(
     language: String = "@fret(1)",
     dirty: Bool = false,
 ) {
-    row(w: 1fr, skin: EditorChrome) as export part editor_header: Skin<Paint> {
-        Icon(glyph: $Icons.file, color: $StudioTokens.accent.text, size: 16dp, a11y: .decorative)
-        text(
-            path,
-            w: 1fr,
-            direction: .ltr,
-            font_weight: 600,
-            color: $StudioTokens.text.primary,
-            truncate: true,
-            selectable: true,
-        ) as export part editor_path: Skin<Paint, Typography>
+    flow(w: 1fr, dir: .row, wrap: true, skin: StudioCodeChromeSkin)
+        @container(axis: .inline)
+        as export part editor_header: Skin<Paint> {
+        row(w: clamp(8rem, 1fr, 100%), gap: $StudioTokens.space.lg, align_y: .center) {
+            when container.w < 16rem { w: 100% }
+            Icon(
+                glyph: $Icons.file,
+                color: $StudioTokens.accent.text,
+                size: 16dp,
+                a11y: .decorative,
+            )
+            text(
+                path,
+                w: 1fr,
+                direction: .ltr,
+                font_weight: 600,
+                color: $StudioTokens.text.primary,
+                truncate: .middle,
+                selectable: true,
+            ) as export part editor_path: Skin<Paint, Typography> {
+                when container.w < 16rem {
+                    truncate: false
+                    overflow_wrap: .anywhere
+                }
+            }
+        }
         if dirty {
             frame(
                 size: 7dp,
                 radius: $StudioTokens.radius.pill,
-                bg: $StudioTokens.status.warning,
+                corner_smoothing: 0.0,
+                bg: $StudioTokens.dirty.indicator,
                 a11y_label: t("fret-ui-studio-editor-dirty"),
             ) {}
         }
@@ -111,9 +198,19 @@ export component CodeEditorHeader(
             pad_x: 6dp,
             pad_y: 2dp,
             radius: $StudioTokens.radius.sm,
+            corner_smoothing: $StudioTokens.radius.smoothing,
             bg: $StudioTokens.accent.subtle,
+            bg_clip: .padding_box,
+            border: { width: $StudioTokens.border.hairline_width, color: .transparent },
+            font_size: $StudioTokens.font.size_sm,
+            font_weight: 600,
             color: $StudioTokens.accent.text,
-        )
+        ) {
+            when .high_contrast {
+                bg_clip: .border_box
+                border_color: $StudioTokens.accent.text
+            }
+        }
         slot actions
     }
 }
@@ -137,7 +234,7 @@ export component CodeEditorFindBar(
     event replace_all()
     event dismiss()
     if open {
-        flow(w: 1fr, dir: .row, wrap: true, skin: EditorChrome)
+        flow(w: 1fr, dir: .row, wrap: true, skin: StudioCodeFindBarSkin)
             as export part editor_find: Skin<Paint> {
             on cancel => emit self::dismiss()
             row(w: clamp(170dp, 1fr, 380dp), gap: 6dp, align_y: .center) {
@@ -192,7 +289,8 @@ export component CodeEditorFindBar(
                     fill {
                         text(
                             t("fret-ui-studio-editor-case-short"),
-                            color: case_sensitive ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
+                            font_weight: 600,
+                            color: .inherit,
                         )
                     }
                 }
@@ -211,7 +309,8 @@ export component CodeEditorFindBar(
                     fill {
                         text(
                             t("fret-ui-studio-editor-word-short"),
-                            color: whole_word ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
+                            font_weight: 600,
+                            color: .inherit,
                         )
                     }
                 }
@@ -267,32 +366,18 @@ export component CodeEditorBody() {
 }
 
 export component CodeEditorViewport(...root: Props<Layout, Paint, A11y>) {
-    scroll_view(w: 1fr, h: 1fr, axis: .y, overscroll: .contain, ...root)
-        as export part editor_viewport: Skin<Paint> {
+    scroll_view(
+        w: 1fr,
+        h: 1fr,
+        axis: .y,
+        overscroll: .contain,
+        skin: StudioScrollViewportSkin,
+        ...root,
+    ) as export part editor_viewport: Skin<Paint> {
         col(w: 1fr, h: .fit) {
             slot
         }
     }
-}
-
-skin SourceLine(active: Bool) {
-    when active { bg: $StudioTokens.accent.subtle }
-}
-
-skin EditorStatusBarSkin {
-    bg: $StudioTokens.surface.frame
-    color: $StudioTokens.text.secondary
-    font_family: $StudioTokens.font.sans
-    text_style: $StudioTokens.font.body
-    font_size: $StudioTokens.font.size_sm
-    font_numeric: .tabular
-    pad_x: 10dp
-    pad_y: 3dp
-    gap_x: 16dp
-    gap_y: 4dp
-    align_y: .center
-    border_top_width: $StudioTokens.border.divider_width
-    border_color: $StudioTokens.border.separator
 }
 
 /// One stretch row per logical line. The divider belongs to the entire code column.
@@ -302,7 +387,7 @@ export component CodeEditorLine(active: Bool = false, ...root: Props<Layout, Pai
         h: clamp(24dp, .fit, .unbounded),
         align_y: .stretch,
         direction: .ltr,
-        skin: SourceLine(active: active),
+        skin: StudioCodeLineSkin(active: active),
         ...root,
     ) as export part editor_line: Skin<Paint> {
         CodeEditorGutter() {
@@ -317,7 +402,7 @@ export component CodeEditorLine(active: Bool = false, ...root: Props<Layout, Pai
             border_color: $StudioTokens.border.strong,
             font_family: $StudioTokens.font.mono,
             font_size: $StudioTokens.font.size_md,
-            line_height: 1.5x,
+            line_height: $StudioTokens.font.leading_relaxed,
         ) as export part editor_code: Skin<Paint, Typography> {
             slot
         }
@@ -325,12 +410,8 @@ export component CodeEditorLine(active: Bool = false, ...root: Props<Layout, Pai
 }
 
 export component CodeEditorGutter() {
-    row(
-        w: 3.25rem + 2dp + studio_target($env.pointer_coarse, 24dp),
-        pad_end: 2dp,
-        align_y: .start,
-        direction: .ltr,
-    ) as export part editor_gutter: Skin<Paint> {
+    row(w: 3.25rem + 2dp + studio_target($env.pointer_coarse, 24dp), skin: StudioCodeGutterSkin)
+        as export part editor_gutter: Skin<Paint> {
         row(w: 1fr, h: .fit, align_y: .center, direction: .ltr) {
             slot
         }
@@ -338,19 +419,8 @@ export component CodeEditorGutter() {
 }
 
 export component CodeEditorLineNumber(number: Int, active: Bool = false) {
-    text(
-        f"{number}",
-        w: 1fr,
-        pad_end: 6dp,
-        pad_y: 2dp,
-        font_numeric: .tabular,
-        font_family: $StudioTokens.font.mono,
-        font_size: $StudioTokens.font.size_md,
-        line_height: 1.5x,
-        text_align: .end,
-        color: active ? $StudioTokens.accent.text : $StudioTokens.text.muted,
-        font_weight: active ? 700 : 400,
-    ) as export part editor_number: Skin<Paint, Typography>
+    text(f"{number}", skin: StudioCodeLineNumberSkin(active: active))
+        as export part editor_number: Skin<Paint, Typography>
 }
 
 export component CodeEditorFoldToggle(inout folded: Bool = state(false)) wraps headless::Toggle {
@@ -375,14 +445,8 @@ export component CodeEditorFoldToggle(inout folded: Bool = state(false)) wraps h
 }
 
 export component CodeEditorDiagnosticRow(message: String, error: Bool = false) {
-    col(
-        w: 1fr,
-        pad: 6dp,
-        gap: 4dp,
-        bg: error ? $StudioTokens.status.danger_tint : $StudioTokens.status.warning_tint,
-        border_start_width: 2px,
-        border_color: error ? $StudioTokens.status.danger : $StudioTokens.status.warning,
-    ) as export part editor_diagnostic: Skin<Paint> {
+    col(skin: StudioCodeDiagnosticSkin(error: error))
+        as export part editor_diagnostic: Skin<Paint> {
         text(
             message,
             w: 1fr,
@@ -407,7 +471,7 @@ export component CodeEditorMinimap(
         w: 68dp,
         h: 1fr,
         bg: $StudioTokens.surface.panel,
-        border_start_width: 1px,
+        border_start_width: $StudioTokens.border.divider_width,
         border_color: $StudioTokens.border.default,
         hit: .none,
         a11y: .decorative,
@@ -421,10 +485,14 @@ export component CodeEditorMinimap(
             frame(
                 h: extent,
                 w: 1fr,
-                bg: $StudioTokens.accent.text,
-                opacity: 0.14,
+                bg: with_alpha($StudioTokens.accent.text, 0.16),
                 border: { width: 1px, color: $StudioTokens.accent.primary },
-            ) as export part editor_slider: Skin<Paint> {}
+            ) as export part editor_slider: Skin<Paint> {
+                when .high_contrast {
+                    bg: with_alpha($StudioTokens.accent.text, 0.24)
+                    border: { width: 2px, color: $StudioTokens.accent.text }
+                }
+            }
         }
     }
 }
@@ -445,7 +513,7 @@ export component CodeEditorStatusBar(
         dir: .row,
         wrap: true,
         distribute: .space_between,
-        skin: EditorStatusBarSkin,
+        skin: StudioCodeStatusSkin,
         direction: .ltr,
     ) as export part editor_status: Skin<Paint, Typography> {
         flow(dir: .row, wrap: true, gap_x: 12dp, gap_y: 2dp, align_y: .center) {

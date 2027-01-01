@@ -441,7 +441,7 @@ fn delimiter_states_and_directive_placement_survive_lowering() {
 fn delegated_names_payload_fallback_and_duplicate_anchors() {
     for (s, inner, outer, explicit) in [
         ("fill => slot", None, None, false),
-        ("fill error => slot", Some("error"), Some("error"), false),
+        ("fill error => slot", Some("error"), None, false),
         ("fill => slot outer", None, Some("outer"), true),
         (
             "fill error => slot outer",

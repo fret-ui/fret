@@ -2,6 +2,8 @@
 
 mod computed;
 mod direct;
+mod display;
+pub(in crate::runtime::mount) use display::InitialPlan;
 mod media;
 pub(in crate::runtime::mount) use direct::{Capture, DirectPlan};
 mod pass;
@@ -622,7 +624,7 @@ impl<'a> Inputs<'a> {
                     self.mount
                         .bundle
                         .secret_targets
-                        .contains(&target)
+                        .contains_key(&target)
                         .then_some(SecretSource::Cold(target))?
                 }
             }
@@ -651,7 +653,7 @@ impl<'a> Inputs<'a> {
                                 self.mount
                                     .bundle
                                     .secret_targets
-                                    .contains(&other)
+                                    .contains_key(&other)
                                     .then_some(SecretSource::Cold(other))?
                             }
                         }
@@ -669,7 +671,7 @@ impl<'a> Inputs<'a> {
                     self.mount
                         .bundle
                         .secret_targets
-                        .contains(&target)
+                        .contains_key(&target)
                         .then_some(SecretSource::Cold(target))?
                 } else {
                     return None;
@@ -1001,6 +1003,16 @@ pub(super) fn pseudo_bits_for_node(tree: &UiTree, id: NodeId, forced: PseudoStat
     pseudo_bits(tree, id, tree.pseudo_state(id) | forced)
 }
 
+pub(super) fn canonical_pseudo_for_node(
+    tree: &UiTree,
+    id: NodeId,
+    forced: PseudoState,
+) -> PseudoState {
+    let local = tree.pseudo_state(id) | forced;
+    let packed = pseudo_bits(tree, id, local);
+    local | canonical_from_packed(packed & !(1 << 6))
+}
+
 fn pseudo_bits(tree: &UiTree, id: NodeId, state: PseudoState) -> u16 {
     let mut mask = (u16::from(layout_direction(tree, id).is_rtl()) << 6) | pseudo_mask(state);
     if tree.state_attr(id, "data-disabled") == Some("true") {
@@ -1242,6 +1254,12 @@ pub(super) struct VisualSource {
     pub(super) target: u64,
     pub(super) editor: Option<NodeId>,
     pub(super) mask: u16,
+}
+
+impl VisualSource {
+    pub(super) fn borrows_editor(&self) -> bool {
+        self.mask & EDITOR_STATES == EDITOR_STATES
+    }
 }
 
 pub(super) fn visual_sources(bundle: &FretBundle, props: &[super::Property]) -> Vec<VisualSource> {
@@ -1600,6 +1618,7 @@ pub(super) fn plain_gates_pass(
 }
 
 struct ProjectedBinding<'a> {
+    linked: Option<&'a display::Declaration>,
     capture: Capture,
     binding: Binding,
     name: &'a str,
@@ -1694,4 +1713,10 @@ mod fault_tests {
         assert_eq!(history.count, 320);
         assert_eq!(history.samples.len(), 64);
     }
+}
+
+#[cfg(all(test, feature = "source"))]
+thread_local! {
+    pub(in crate::runtime::mount) static FORCE_CASCADE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(in crate::runtime::mount) static TRACE_PROJECTIONS: std::cell::RefCell<Option<Vec<(u64,bool)>>> = const { std::cell::RefCell::new(None) };
 }

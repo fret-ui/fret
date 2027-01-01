@@ -41,7 +41,7 @@ export component Card(
    - Root writes `provide card_size: size` / `provide tabs_variant: variant` / `provide dialog_role: role`.
    - Sub-primitives `consume` it automatically so callers never repeat `size: .Sm` on every child.
 2. **Named optional `slot`s** (replaces `:has([data-slot=action])` / `:has(> svg)`):
-   - Expose `slot prefix`, `slot suffix`, `slot action`, `slot header`, `slot footer` with sensible default fallbacks, forwarded via `fill <name> => slot <name>`.
+   - Expose `slot prefix`, `slot suffix`, `slot action`, `slot header`, `slot footer` with sensible default fallbacks, forwarded via `export slot { prefix, suffix }` (same-name) or `fill [inner] => slot [outer]` (renaming, custom fallback override, or named-to-default `fill accessories => slot` where bare RHS `slot` always denotes the unnamed default slot).
 3. **Pure `@item_group` + `.concentric` for flush ends & joined strips** (replaces `:first-child` / `:last-child` / `:has([data-slot=card-footer]):pb-0`):
 
 ```fret

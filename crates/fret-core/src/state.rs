@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::{
     fmt,
     iter::successors,
@@ -92,6 +93,11 @@ impl Default for OccupantTable {
 }
 
 impl OccupantTable {
+    #[cfg(debug_assertions)]
+    pub(crate) fn retired(&self, id: NodeId) -> bool {
+        !self.by_node.contains_key(&id)
+    }
+
     pub(crate) fn epoch(&self, node: NodeId) -> OccupantEpoch {
         self.by_node
             .get(&node)
@@ -742,6 +748,8 @@ impl UiTree {
         if states.is_empty() {
             return;
         }
+        self.note(target, Caps::VISUAL_LINKS);
+        self.note(source, Caps::VISUAL_LINKS);
         let targets = self.visual_links.sources.entry(source).or_default();
         self.visual_links
             .targets
@@ -774,6 +782,13 @@ impl UiTree {
             self.visual_links.sources.remove(&source);
         }
         true
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn visual_links_retired(&self, id: NodeId) -> bool {
+        !self.visual_links.sources.contains_key(&id)
+            && !self.visual_links.targets.contains_key(&id)
+            && !self.visual_links.paused.contains_key(&id)
     }
 
     pub(crate) fn remove_visual_links(&mut self, id: NodeId) {
@@ -916,6 +931,7 @@ impl UiTree {
                 self.state_attrs.remove(id);
             }
         } else if let Some(value) = value {
+            self.note(id, Caps::STATE);
             self.state_attrs
                 .insert(id, smallvec::smallvec![(key, SmolStr::new(value), channel)]);
         } else {
@@ -926,6 +942,7 @@ impl UiTree {
             .get(id)
             .is_some_and(|keys| keys.contains(&key))
         {
+            self.note(id, Caps::STATE);
             self.state_attr_dirty.insert(id);
         }
         true
@@ -962,6 +979,7 @@ impl UiTree {
             self.state_attrs.remove(id);
         }
         if dirty {
+            self.note(id, Caps::STATE);
             self.state_attr_dirty.insert(id);
         }
         changed
@@ -1017,6 +1035,7 @@ impl UiTree {
             self.state_attr_watches.remove(id);
             self.state_attr_dirty.remove(&id);
         } else {
+            self.note(id, Caps::STATE);
             self.state_attr_watches.insert(id, watched);
         }
     }
@@ -1071,6 +1090,7 @@ impl UiTree {
         } else if self.kind(id).is_some()
             && let Some(watch) = self.pseudo_watches.entry(id)
         {
+            self.links[id].note(Caps::STATE);
             watch.or_default().states = states;
         }
     }
@@ -1126,6 +1146,7 @@ impl UiTree {
                 if local.is_empty() {
                     self.local_pseudo.remove(id);
                 } else {
+                    self.note(id, Caps::STATE);
                     self.local_pseudo.insert(id, local);
                 }
                 state = self.resolve_pseudo_sources(id, state);
@@ -1257,6 +1278,7 @@ impl UiTree {
         if state.is_empty() {
             self.pseudo.remove(id);
         } else {
+            self.note(id, Caps::STATE);
             self.pseudo.insert(id, state);
         }
     }
@@ -1273,6 +1295,7 @@ impl UiTree {
         self.store_pseudo(id, state);
         if changed.contains(P::EXITING) {
             if state.contains(P::EXITING) {
+                self.note(id, Caps::VISUAL_LINKS);
                 self.visual_links.paused.entry(id).or_default();
             } else {
                 self.thaw_exit_presentation(id);
@@ -1286,6 +1309,7 @@ impl UiTree {
             self.project_layer_open(id);
         }
         self.update_visual_targets(id, changed, state);
+        self.note(id, Caps::STATE);
         self.pseudo_dirty.insert(id);
         let (source, seat) = self.cue_origin();
         if let Some(watch) = self.pseudo_watches.get_mut(id)
@@ -1399,6 +1423,7 @@ impl UiTree {
                 if after == FocusWithin::default() {
                     self.focus_within.remove(id);
                 } else {
+                    self.note(id, Caps::STATE);
                     self.focus_within.insert(id, after);
                 }
                 let mut state = self.pseudo_state(id);

@@ -25,7 +25,7 @@ fn slot_delegation_mounts_inner_fallback_outer_fill_and_custom_override() {
 component Leaf() {
     frame { slot loading(anchor: true) { text("inner fallback") } }
 }
-component Wrapper() { Leaf() { fill loading => slot } }
+component Wrapper() { Leaf() { export slot loading } }
 component Outer() { Wrapper() { fill loading => slot outer_loading } }
 component Override() { Wrapper() { fill loading => slot outer_loading { text("custom fallback") } } }
 export component Main() {
@@ -120,7 +120,7 @@ component Leaf(items: List<Int>) {
 }
 
 component Wrapper() { Leaf(items: [3, 7]) { fill row => slot rows } }
-component Outer() { Wrapper() { fill rows => slot } }
+component Outer() { Wrapper() { export slot rows } }
 export component Main() {
     col {
         row &omitted { Outer() }
@@ -147,6 +147,45 @@ export component Main() {
     assert_eq!(
         text_under(&tree, mount.named_node("supplied").unwrap()),
         ["Row 3", "Row 7"],
+    );
+}
+
+#[test]
+fn named_fill_to_bare_slot_preserves_inner_fallback_and_mounts_outer_default_children() {
+    let source = r#"@fret(1)
+component Leaf() {
+    row { slot accessories { text("inner fallback") } }
+}
+component Entry() { Leaf() { fill accessories => slot } }
+export component Main() {
+    col {
+        row &omitted { Entry() }
+        row &supplied { Entry() { text("outer default child") } }
+        row &empty { Entry() {} }
+    }
+}
+"#;
+    let mut tree = UiTree::new();
+    let mount = FretBundle::compile_single_module(source)
+        .unwrap()
+        .mount(
+            "Main",
+            &mut tree,
+            &mut DataStore::new(),
+            BundleMountOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        text_under(&tree, mount.named_node("omitted").unwrap()),
+        ["inner fallback"]
+    );
+    assert_eq!(
+        text_under(&tree, mount.named_node("supplied").unwrap()),
+        ["outer default child"]
+    );
+    assert_eq!(
+        text_under(&tree, mount.named_node("empty").unwrap()),
+        Vec::<String>::new()
     );
 }
 
