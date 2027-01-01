@@ -313,6 +313,45 @@ export component Main() { col &table { for n in items key n {
     assert!(MOTION_PROBES.take() > 0);
     assert!(scene.tree.is_exiting_snapshot(row));
     assert!(scene.mount.node_index(row).is_none());
+
+    // Host-registered exit animations on a non-motion keyed row must also retain exits.
+    let plain = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() { col &table { for n in items key n {
+    row { frame(w: 10px, h: 10px, bg: #123456) }
+} } }
+"#,
+    )
+    .unwrap();
+    let mut host_scene = Scene::new(&plain, "items", int_items(&[1, 2]));
+    host_scene
+        .tree
+        .layout(LayoutPass::new(ViewportMetrics::new([200., 100.])));
+    let host_row = host_scene.tree.children(host_scene.table())[0];
+    let host_child = host_scene.tree.children(host_row)[0];
+    let exit_anim = Arc::new(
+        fret_core::behaviors::Animation::default().with(|animation| {
+            animation.duration = 0.2;
+            animation.tracks = vec![
+                fret_core::behaviors::KeyframeTrack::new(
+                    fret_core::behaviors::MotionProperty::Opacity,
+                    vec![(0., 1.0.into()), (1., 0.0.into())],
+                )
+                .unwrap(),
+            ];
+        }),
+    );
+    host_scene
+        .tree
+        .set_exit_animation(host_child, Some(exit_anim));
+    MOTION_PROBES.set(0);
+    let plan = host_scene.prepare(&[2]);
+    assert!(matches!(plan.payload, ReloadPayload::KeyedLoops(_)));
+    host_scene.publish(*plan);
+    assert!(MOTION_PROBES.take() > 0);
+    assert!(host_scene.tree.is_exiting_snapshot(host_row));
+    assert!(host_scene.mount.node_index(host_row).is_none());
 }
 
 #[test]
