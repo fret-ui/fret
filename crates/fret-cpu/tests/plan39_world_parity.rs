@@ -477,7 +477,7 @@ fn world_skips_backdrop_blur_to_match_gpu_world_contract() {
 fn warmed_world_panel_reuses_nested_canvas_budget_stacks() {
     let mut list = DrawList::new();
     let bounds = Rect::new(0.0, 0.0, PANEL[0], PANEL[1]);
-    for _ in 0..2 {
+    for _ in 0..6 {
         list.push(DrawCmd::PushLayer {
             bounds,
             opacity: 0.8,
@@ -492,7 +492,9 @@ fn warmed_world_panel_reuses_nested_canvas_budget_stacks() {
         1.0,
         Default::default(),
     );
-    list.extend_commands([DrawCmd::PopLayer, DrawCmd::PopLayer]);
+    for _ in 0..6 {
+        list.push(DrawCmd::PopLayer);
+    }
     let mut renderer = CpuUiRenderer::new();
     let [width, height] = SIZE;
     let mut pixels = vec![0; (width * height * 4) as usize];

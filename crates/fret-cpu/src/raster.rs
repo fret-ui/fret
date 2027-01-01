@@ -1,32 +1,36 @@
 use fret_render::{
-    BlendMode, ClipBox, ColorTransfer, DrawCmd, DrawList, Rect, TextureId,
+    BlendMode, ClipBox, ColorTransfer, DamageRegion, Rect, TextureId,
     glyph::{GammaParams, GlyphCoverage},
 };
 use rustc_hash::FxHashMap;
 
 use crate::blur::{Blur, LayerFilters};
 use crate::clip::ClipGeometry;
-use crate::geometry::{PixelRect, contains};
+use crate::geometry::{PixelRect, contains, scanline};
 use crate::pixel::{
     Pixel, blend, dither_srgb, filter, lerp, premultiply, rgba8, saturate, scale, src_over, unit,
 };
-use crate::scene::{Draw, Layer, Op, Scene, blur_radius};
+use crate::quad::Spans;
+use crate::scene::{Draw, Layer, Op, Paint, PreparedSprite, Scene, blur_radius};
+use crate::span::{self, GlyphLut, Solid};
 use crate::texture::Sprite;
 use crate::{
     BackdropPolicy, CpuMaterialHook, CpuMaterialSample, CpuPixelFormat, CpuRenderError, CpuTexture,
 };
 
-pub(crate) struct Frame<'a> {
-    pub list: &'a DrawList,
-    pub scene: &'a Scene,
-    pub textures: &'a FxHashMap<TextureId, CpuTexture>,
-    pub material: Option<&'a dyn CpuMaterialHook>,
+#[derive(Default)]
+pub(crate) struct Frame {
+    pub scene: Scene,
+    pub textures: FxHashMap<TextureId, CpuTexture>,
+    pub material: Option<Box<dyn CpuMaterialHook>>,
     pub backdrop: BackdropPolicy,
     pub clear: Pixel,
     pub glyph_presentation: (GammaParams, ColorTransfer),
     pub extent: PixelRect,
     pub scale: f32,
-    pub replay: &'a [PixelRect],
+    pub replay: [PixelRect; DamageRegion::MAX_RECTS],
+    pub dirty: [PixelRect; DamageRegion::MAX_RECTS],
+    pub count: usize,
 }
 
 #[derive(Debug, Default)]
@@ -34,6 +38,7 @@ pub(crate) struct Scratch {
     canvases: Vec<Canvas>,
     blur: Blur,
     filters: LayerFilters,
+    lut: GlyphLut,
 }
 
 #[derive(Debug, Default)]
@@ -120,18 +125,23 @@ impl Canvas {
     fn reset(
         &mut self,
         rect: PixelRect,
-        clear: Pixel,
+        clear: Option<Pixel>,
         seed: Option<&Canvas>,
     ) -> Result<(), CpuRenderError> {
         self.rect = rect;
         self.seeded = seed.is_some();
         let area = rect.area();
         reserve_vec(&mut self.pixels, area)?;
-        self.pixels.resize(area, clear);
-        self.pixels.fill(clear);
+        let overlap = seed.map(|seed| rect.intersection(seed.rect));
+        if let Some(clear) = clear.filter(|_| overlap != Some(rect)) {
+            self.pixels.clear();
+            self.pixels.resize(area, clear);
+        } else {
+            // Safe Vec growth still has to initialize new elements.
+            self.pixels.resize(area, [0.0; 4]);
+        }
         self.coverage.clear();
-        if let Some(seed) = seed {
-            let overlap = rect.intersection(seed.rect);
+        if let Some((seed, overlap)) = seed.zip(overlap) {
             if !overlap.is_empty() {
                 for y in overlap.y0..overlap.y1 {
                     let src = seed.rect.index(overlap.x0, y);
@@ -144,6 +154,20 @@ impl Canvas {
             self.coverage.resize(area, 0.0);
         }
         Ok(())
+    }
+
+    fn fill(&mut self, y: i64, x0: i64, x1: i64, fill: Solid) {
+        if x0 >= x1 || fill.color[3] <= 0.0 {
+            return;
+        }
+        let start = self.rect.index(x0, y);
+        let end = start + (x1 - x0) as usize;
+        if self.seeded {
+            for c in &mut self.coverage[start..end] {
+                *c += fill.color[3] * (1.0 - *c);
+            }
+        }
+        fill.fill(&mut self.pixels[start..end], x0 as usize, y as usize);
     }
 
     fn isolate(&mut self, parent: &Canvas) {
@@ -179,19 +203,20 @@ impl Canvas {
 
 pub(crate) struct Band<'a> {
     pub pixels: &'a mut [u8],
+    pub x0: usize,
     pub y0: usize,
     pub y1: usize,
     pub stride: usize,
     pub format: CpuPixelFormat,
 }
 
-impl Frame<'_> {
+impl Frame {
     pub fn render_band(
         &self,
         scratch: &mut Scratch,
         band: Band<'_>,
-        damage: &[PixelRect],
     ) -> Result<usize, CpuRenderError> {
+        let damage = &self.dirty[..self.count];
         let clip = PixelRect {
             y0: band.y0 as i64,
             y1: band.y1 as i64,
@@ -212,8 +237,28 @@ impl Frame<'_> {
             let canvas = &scratch.canvases[0];
             for y in dirty.y0..dirty.y1 {
                 let start = (y as usize - band.y0) * band.stride;
-                let row =
-                    &mut band.pixels[start + dirty.x0 as usize * 4..start + dirty.x1 as usize * 4];
+                let row = &mut band.pixels[start + (dirty.x0 as usize - band.x0) * 4
+                    ..start + (dirty.x1 as usize - band.x0) * 4];
+                if i == 0 {
+                    let offset = canvas.rect.index(dirty.x0, y);
+                    let src = &canvas.pixels[offset..offset + dirty.width()];
+                    let pairs = src.iter().zip(row.as_chunks_mut::<4>().0);
+                    match band.format {
+                        CpuPixelFormat::Rgba8Srgb => {
+                            for (&c, dst) in pairs {
+                                *dst = rgba8(c);
+                            }
+                        }
+                        CpuPixelFormat::Bgra8Srgb => {
+                            for (&c, dst) in pairs {
+                                let [r, g, b, a] = rgba8(c);
+                                *dst = [b, g, r, a];
+                            }
+                        }
+                    }
+                    count += dirty.width();
+                    continue;
+                }
                 for (x, pixel) in (dirty.x0..dirty.x1).zip(row.as_chunks_mut::<4>().0) {
                     // Outward rounding can create a shared physical edge pixel.
                     if damage[..i].iter().any(|&prior| prior.contains(x, y)) {
@@ -230,11 +275,41 @@ impl Frame<'_> {
         Ok(count)
     }
 
+    fn opaque_background(&self, bounds: PixelRect) -> bool {
+        let mut cursor = 0;
+        while let Some(op) = self.scene.ops.get(cursor) {
+            match op {
+                Op::Begin(id) => {
+                    let layer = &self.scene.layers[*id];
+                    if layer.visible && !layer.canvas_bounds(bounds, false).is_empty() {
+                        return false;
+                    }
+                    cursor = layer.end;
+                    continue;
+                }
+                Op::Draw(draw) if !draw.bounds.intersection(bounds).is_empty() => {
+                    let Paint::Quad(id) = draw.paint else {
+                        return false;
+                    };
+                    return matches!(
+                        self.scene.quads[id].spans,
+                        Some(Spans::SolidAxisRect {rect,fill})
+                            if fill.color[3]==1.0 && rect.intersection(bounds)==bounds
+                    );
+                }
+                _ => {}
+            }
+            cursor += 1;
+        }
+        false
+    }
+
     fn replay(&self, scratch: &mut Scratch, bounds: PixelRect) -> Result<(), CpuRenderError> {
         let Scratch {
             canvases,
             blur,
             filters,
+            lut,
         } = scratch;
         if canvases.is_empty() {
             canvases
@@ -242,12 +317,13 @@ impl Frame<'_> {
                 .map_err(|_| CpuRenderError::AllocationLimit)?;
             canvases.push(Canvas::default());
         }
-        canvases[0].reset(bounds, self.clear, None)?;
+        let clear = (!self.opaque_background(bounds)).then_some(self.clear);
+        canvases[0].reset(bounds, clear, None)?;
         let mut depth = 0;
         let mut cursor = 0;
         while let Some(op) = self.scene.ops.get(cursor) {
             match *op {
-                Op::Draw(ref draw) => self.draw(draw, &mut canvases[depth], blur, depth == 0),
+                Op::Draw(ref draw) => self.draw(draw, &mut canvases[depth], blur, lut, depth == 0),
                 Op::Begin(id) => {
                     let layer = &self.scene.layers[id];
                     let parent = canvases[depth].rect;
@@ -264,7 +340,11 @@ impl Frame<'_> {
                         canvases.push(Canvas::default());
                     }
                     let (stack, top) = canvases.split_at_mut(depth);
-                    top[0].reset(rect, [0.0; 4], layer.seeded.then(|| &stack[depth - 1]))?;
+                    top[0].reset(
+                        rect,
+                        Some([0.0; 4]),
+                        layer.seeded.then(|| &stack[depth - 1]),
+                    )?;
                 }
                 Op::End(id) => {
                     let (stack, top) = canvases.split_at_mut(depth);
@@ -400,17 +480,18 @@ impl Frame<'_> {
         }
     }
 
-    fn draw(&self, draw: &Draw, canvas: &mut Canvas, blur: &mut Blur, root: bool) {
+    fn draw(
+        &self,
+        draw: &Draw,
+        canvas: &mut Canvas,
+        blur: &mut Blur,
+        lut: &mut GlyphLut,
+        root: bool,
+    ) {
         let pixels = draw.bounds.intersection(canvas.rect);
         if pixels.is_empty() {
             return;
         }
-        let command = &self.list.commands()[draw.command];
-        let snapped = |bounds| {
-            draw.space
-                .pixel_snap(self.scale, self.list.pixel_origin())
-                .map_or(bounds, |snap| snap.rect(bounds))
-        };
         let derivative = draw.space.derivative;
         let local = |x, y| draw.space.inverse.point(self.point(x, y));
         let clip = |x, y| {
@@ -420,47 +501,79 @@ impl Frame<'_> {
                 1.0
             }
         };
-        match *command {
-            DrawCmd::SdfQuad { .. } => {
-                let quad = &self.scene.quads[draw.quad.expect("prepared quad")];
-                paint_pixels(canvas, pixels, |x, y| {
-                    let ring_clip = if draw.ring_clip_needed {
-                        self.coverage(draw.ring_clip, x, y)
-                    } else {
-                        1.0
-                    };
-                    let color = quad.paint_clipped(local(x, y), clip(x, y), ring_clip);
-                    if root {
-                        dither_srgb(color, x as usize, y as usize)
-                    } else {
-                        color
+        match draw.paint {
+            Paint::Quad(id) => {
+                let quad = &self.scene.quads[id];
+                if let Some(Spans::SolidAxisRect { rect, fill }) = quad.spans {
+                    let rect = rect.intersection(pixels);
+                    for y in rect.y0..rect.y1 {
+                        canvas.fill(y, rect.x0, rect.x1, fill);
                     }
-                });
-            }
-            DrawCmd::Sprite {
-                bounds,
-                texture,
-                uv,
-                tint,
-                paint: _,
-            }
-            | DrawCmd::ExternalTexture {
-                bounds,
-                texture,
-                uv,
-                tint,
-                paint: _,
-            } => {
-                let Some(texture) = self.textures.get(&texture) else {
                     return;
-                };
-                let external = matches!(command, DrawCmd::ExternalTexture { .. });
-                let Some(resolved) = self.list.resolve_cmd(command) else {
-                    return;
-                };
-                let bg_image = resolved.background;
-                let paint_params = resolved.texture;
-                let bounds = snapped(bounds);
+                }
+                for y in pixels.y0..pixels.y1 {
+                    let edge = |canvas: &mut Canvas, x0: i64, x1: i64| {
+                        let mut next = scanline(draw.space, self.scale, x0, y);
+                        for x in x0..x1 {
+                            let ring_clip = if draw.ring_clip_needed {
+                                self.coverage(draw.ring_clip, x, y)
+                            } else {
+                                1.0
+                            };
+                            let src = quad.paint_clipped(next(), clip(x, y), ring_clip);
+                            if src[3] > 0.0 {
+                                let color = if root {
+                                    dither_srgb(src, x as usize, y as usize)
+                                } else {
+                                    src
+                                };
+                                canvas.paint(canvas.rect.index(x, y), color);
+                            }
+                        }
+                    };
+                    if let Some(Spans::RoundedSolidCard {
+                        core,
+                        body,
+                        fill,
+                        uniform,
+                    }) = quad.spans
+                    {
+                        let (span, paint) = if (core.y0..core.y1).contains(&y) {
+                            (body, fill)
+                        } else if (body.y0..body.y1).contains(&y) {
+                            (core, fill)
+                        } else if uniform {
+                            // Both rounded contours have a flat edge across this strip.
+                            (
+                                core,
+                                Solid::new(quad.paint_clipped(local(core.x0, y), 1.0, 1.0), root),
+                            )
+                        } else {
+                            edge(canvas, pixels.x0, pixels.x1);
+                            continue;
+                        };
+                        let left = span.x0.clamp(pixels.x0, pixels.x1);
+                        let right = span.x1.clamp(pixels.x0, pixels.x1);
+                        edge(canvas, pixels.x0, left);
+                        canvas.fill(y, left, right, paint);
+                        edge(canvas, right, pixels.x1);
+                    } else {
+                        edge(canvas, pixels.x0, pixels.x1);
+                    }
+                }
+            }
+            Paint::Sprite(id) => {
+                let PreparedSprite {
+                    bounds,
+                    texture,
+                    uv,
+                    tint,
+                    external,
+                    paint: paint_params,
+                    fit,
+                    background: bg_image,
+                } = self.scene.sprites[id];
+                let texture = &self.textures[&texture];
                 let contour = ClipBox::new(bounds, paint_params.corners)
                     .with_corner_smoothing(paint_params.corner_smoothing)
                     .resolve(None);
@@ -476,7 +589,7 @@ impl Frame<'_> {
                     uv,
                     tint,
                     paint: paint_params,
-                    fit: resolved.fit,
+                    fit,
                     external,
                 };
                 paint_pixels(canvas, pixels, |x, y| {
@@ -497,7 +610,7 @@ impl Frame<'_> {
                         point
                     };
                     let sample = match bg_image {
-                        Some((image, payload)) => sprite.sample_bg_image(point, payload, image),
+                        Some((image, payload)) => sprite.sample_bg_image(point, &payload, image),
                         None => sprite.sample(point),
                     };
                     let color = scale(sample, coverage);
@@ -508,17 +621,16 @@ impl Frame<'_> {
                     }
                 });
             }
-            DrawCmd::GlyphRun {
-                flags, gradient, ..
+            Paint::GlyphRun {
+                start,
+                end,
+                gradient,
+                tint,
             } => {
                 let (gamma, transfer) = self.glyph_presentation;
-                let gradient = gradient
-                    .and_then(|id| self.list.glyph_gradient(id))
-                    .and_then(|(gradient, bounds)| {
-                        crate::glyph::GlyphGradient::new(gradient, bounds)
-                    });
+                let gradient = gradient.map(|id| &self.scene.gradients[id]);
                 let mut ink = None;
-                for (mask, color) in &self.scene.masks[draw.masks.clone()] {
+                for (mask, color) in &self.scene.masks[start..end] {
                     let color = *color;
                     let coverage = match ink {
                         Some((previous, coverage)) if previous == color => coverage,
@@ -528,10 +640,29 @@ impl Frame<'_> {
                             coverage
                         }
                     };
-                    let gradient = gradient
-                        .as_ref()
-                        .filter(|_| !mask.has_native_color(flags.tint_color_glyphs()));
+                    let gradient = gradient.filter(|_| !mask.has_native_color(tint));
                     let pixels = draw.space.bounds(mask.bounds, pixels, self.scale, 0.0);
+                    if !draw.clip_needed
+                        && gradient.is_none()
+                        && !tint
+                        && let Some(rows) = mask.alpha_rows(draw.space, self.scale, pixels)
+                    {
+                        let table =
+                            lut.get(color, rows.strength, self.glyph_presentation, coverage);
+                        for (y, mask) in (pixels.y0..pixels.y1).zip(rows.data.chunks(rows.stride)) {
+                            let start = canvas.rect.index(pixels.x0, y);
+                            let end = start + pixels.width();
+                            let mask = &mask[..pixels.width()];
+                            span::glyph_row(&mut canvas.pixels[start..end], mask, table);
+                            if canvas.seeded {
+                                for (c, &alpha) in canvas.coverage[start..end].iter_mut().zip(mask)
+                                {
+                                    *c += table[alpha as usize][3] * (1.0 - *c);
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     paint_pixels(canvas, pixels, |x, y| {
                         let point = local(x, y);
                         if contains(mask.bounds, point) {
@@ -548,9 +679,7 @@ impl Frame<'_> {
                                     color,
                                     coverage,
                                 )
-                                .unwrap_or_else(|| {
-                                    mask.sample(point, color, flags.tint_color_glyphs(), coverage)
-                                }),
+                                .unwrap_or_else(|| mask.sample(point, color, tint, coverage)),
                                 clip(x, y),
                             )
                         } else {
@@ -559,21 +688,28 @@ impl Frame<'_> {
                     });
                 }
             }
-            DrawCmd::BackdropBlur {
+            Paint::BackdropBlur {
                 bounds,
                 corners,
                 radius,
                 opacity,
                 saturation,
             } => {
-                let bounds = snapped(bounds);
                 let contour = ClipBox::new(bounds, corners).resolve(None);
-                let contour = ClipGeometry::from_box(contour, derivative);
+                let geometry = ClipGeometry::from_box(contour, derivative);
+                let inner = if draw.clip_needed {
+                    PixelRect::default()
+                } else {
+                    crate::clip::interior(contour, geometry, draw.space, draw.bounds, self.scale)
+                };
                 let opacity = unit(opacity);
                 let backdrop_coverage = |x, y| {
+                    if inner.contains(x, y) {
+                        return opacity;
+                    }
                     let point = local(x, y);
                     if contains(bounds, point) {
-                        opacity * clip(x, y).min(contour.coverage(point, derivative, &[]))
+                        opacity * clip(x, y).min(geometry.coverage(point, derivative, &[]))
                     } else {
                         0.0
                     }
@@ -614,17 +750,17 @@ impl Frame<'_> {
                     }
                 }
             }
-            DrawCmd::CustomMaterial {
+            Paint::CustomMaterial {
                 bounds,
                 material,
                 payload,
                 opacity,
                 vertex_count,
             } => {
-                let Some(hook) = self.material else {
+                let Some(hook) = &self.material else {
                     return;
                 };
-                let payload = self.list.material_payload(payload).unwrap_or_default();
+                let payload = &self.scene.payloads[payload.0..payload.1];
                 paint_pixels(canvas, pixels, |x, y| {
                     let point = local(x, y);
                     let coverage = clip(x, y);
@@ -641,7 +777,7 @@ impl Frame<'_> {
                     scale(premultiply(color), coverage * unit(opacity))
                 });
             }
-            _ => {}
+            Paint::Pending => unreachable!("unprepared draw"),
         }
     }
 
@@ -678,3 +814,6 @@ fn scene_keep(underlay: Pixel, result: Pixel, coverage: f32) -> f32 {
         })
         .clamp(0.0, 1.0)
 }
+
+#[cfg(test)]
+mod tests;

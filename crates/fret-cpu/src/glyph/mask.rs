@@ -42,6 +42,12 @@ impl fmt::Debug for PlacedMask {
     }
 }
 
+pub(crate) struct AlphaRows<'a> {
+    pub data: &'a [u8],
+    pub stride: usize,
+    pub strength: f32,
+}
+
 impl PlacedMask {
     pub(super) fn from_image(image: &RasterImage, bounds: Rect) -> Self {
         let samples = if image.content() == RasterContent::Color {
@@ -132,6 +138,72 @@ impl PlacedMask {
             Samples::Alpha(data) | Samples::Distance(data) => data.len(),
             Samples::Color(data) | Samples::Mtsdf(data) => data.len() * 4,
         }
+    }
+
+    /// Only accept forward 1:1 mappings. Verify the two axes against the
+    /// exact scalar sampling expression, including fractional origins and
+    /// large translations, before exposing contiguous rows.
+    pub(crate) fn alpha_rows(
+        &self,
+        space: crate::geometry::Space,
+        scale: f32,
+        pixels: crate::geometry::PixelRect,
+    ) -> Option<AlphaRows<'_>> {
+        let Samples::Alpha(data) = &self.samples else {
+            return None;
+        };
+        if !self.meta.exact_texel()
+            || self.meta.sampling_flags() & GlyphMaskMeta::SAMPLING_NEAREST != 0
+            || pixels.is_empty()
+        {
+            return None;
+        }
+        let [a, b, c, d, tx, ty] = space.inverse.to_cols_array();
+        if [a, b, c, d] != [1.0, 0.0, 0.0, 1.0] {
+            return None;
+        }
+        let Rect {
+            x,
+            y,
+            width,
+            height,
+        } = self.bounds;
+        let [w, h] = self.extent;
+        let axis = |lo: i64, hi: i64, origin: f32, len: f32, n: i32, t: f32| {
+            if (len * scale - n as f32).abs() > 0.001 || (hi - lo) > i64::from(n) {
+                return None;
+            }
+            // Whole physical translations at ordinary integral scales have
+            // exact half-pixel centers. The two normalized-coordinate roundings
+            // stay far below half a texel for masks this small.
+            if matches!(scale, 1.0 | 2.0 | 4.0)
+                && len * scale == n as f32
+                && n <= 65536
+                && [t * scale, origin * scale]
+                    .into_iter()
+                    .all(|v| v.fract() == 0.0 && v.abs() <= 1_048_576.0)
+            {
+                let start = lo + (t * scale) as i64 - (origin * scale) as i64;
+                return (start >= 0 && start + (hi - lo) <= i64::from(n)).then_some(start as usize);
+            }
+            let texel = |p: i64| {
+                let v = (p as f32 + 0.5) / scale + t;
+                (v >= origin && v < origin + len)
+                    .then(|| (((v - origin) / len * n as f32) as i32).min(n - 1))
+            };
+            let start = texel(lo)?;
+            if (lo + 1..hi).any(|p| texel(p) != Some(start + (p - lo) as i32)) {
+                return None;
+            }
+            Some(start as usize)
+        };
+        let x = axis(pixels.x0, pixels.x1, x, width, w, tx)?;
+        let y = axis(pixels.y0, pixels.y1, y, height, h, ty)?;
+        Some(AlphaRows {
+            data: &data[y * w as usize + x..],
+            stride: w as usize,
+            strength: self.meta.strength(),
+        })
     }
 
     pub(crate) fn has_native_color(&self, tint_color_glyphs: bool) -> bool {
@@ -391,5 +463,55 @@ mod tests {
         assert!((r - a).abs() < 0.002);
         assert_eq!(sample(0.0), [r, g, b, a]);
         assert_eq!(sample(2.0), [0.0; 4]);
+    }
+
+    #[test]
+    fn alpha_spans_match_every_scalar_mask_value_and_reject_non_unit_mappings() {
+        use crate::{
+            geometry::{PixelRect, Space},
+            pixel::src_over,
+            span::{GlyphLut, glyph_row},
+        };
+        use fret_render::{Affine2d, SnapMode};
+        let mut lut = GlyphLut::default();
+        let mut mask = PlacedMask {
+            bounds: Rect::new(0.0, 0.0, 16.0, 16.0),
+            hint_independent: false,
+            extent: [16; 2],
+            samples: Samples::Alpha((0..=255).collect::<Vec<_>>().into()),
+            meta: GlyphMaskMeta::new(GlyphMaskKind::MonochromeText, 14 * 16, true),
+        };
+        let pixels = PixelRect::from_edges([[3, 5], [19, 21]]);
+        let world = Affine2d::from_cols([1.0, 0.0], [0.0, 1.0], [3.0, 5.0]);
+        let space = Space::new(world, 1.0, SnapMode::Pixel).unwrap();
+        let dst = [0.1, 0.2, 0.3, 0.55];
+        for transfer in [ColorTransfer::Linear, ColorTransfer::Srgb] {
+            for gamma in [GammaParams::default(), GammaParams::MACOS_LINUX] {
+                for size in [14, 23, 40] {
+                    mask.meta = GlyphMaskMeta::new(GlyphMaskKind::MonochromeText, size * 16, true);
+                    let rows = mask.alpha_rows(space, 1.0, pixels).unwrap();
+                    for color in [Color::WHITE, Color::from_srgb8(83, 130, 197, 173)] {
+                        let coverage = GlyphCoverage::new(color, gamma, transfer);
+                        let table = lut.get(color, rows.strength, (gamma, transfer), coverage);
+                        for (y, row) in rows.data.chunks(rows.stride).enumerate() {
+                            let mut actual = [dst; 16];
+                            glyph_row(&mut actual, row, table);
+                            for (x, &value) in actual.iter().enumerate() {
+                                let point = [x as f32 + 0.5, y as f32 + 0.5];
+                                assert_eq!(
+                                    value,
+                                    src_over(mask.sample(point, color, false, coverage), dst)
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(mask.alpha_rows(space, 2.0, pixels).is_none());
+        mask.meta = mask
+            .meta
+            .with_sampling_flags(GlyphMaskMeta::SAMPLING_NEAREST);
+        assert!(mask.alpha_rows(space, 1.0, pixels).is_none());
     }
 }

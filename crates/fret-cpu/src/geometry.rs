@@ -154,3 +154,56 @@ pub(crate) fn contains(rect: Rect, [x, y]: [f32; 2]) -> bool {
 pub(crate) fn axis_aligned([[xx, xy], [yx, yy]]: [[f32; 2]; 2]) -> bool {
     (xy == 0.0 && yx == 0.0) || (xx == 0.0 && yy == 0.0)
 }
+
+/// A horizontal row of local coordinates. Accumulate the X column in f64
+/// so an arbitrary dirty start reproduces the same f32 multiply, then add
+/// the Y column and translation in the same order as `Affine2d::point`.
+pub(crate) fn scanline(space: Space, scale: f32, x: i64, y: i64) -> impl FnMut() -> [f32; 2] {
+    let [a, b, c, d, e, f] = space.inverse.to_cols_array();
+    let y = (y as f32 + 0.5) / scale;
+    let step = space.derivative[0].map(f64::from);
+    let mut local = step.map(|s| (x as f64 + 0.5) * s);
+    let mut px = x;
+    // At fractional DPI the division rounds *before* the affine multiply.
+    // Preserve it for hard gradient stops, dashed edges and half-open clips.
+    let exact = x.unsigned_abs() < (1 << 23)
+        && scale.to_bits() & 0x7fffff == 0
+        && (1e-28..=1e28).contains(&scale)
+        && [a, b]
+            .into_iter()
+            .zip(step)
+            .all(|(v, dx)| f64::from(v) == dx * f64::from(scale));
+    move || {
+        let [u, v] = if exact && px.unsigned_abs() < (1 << 23) {
+            let point = local.map(|n| n as f32);
+            local[0] += step[0];
+            local[1] += step[1];
+            point
+        } else {
+            let x = (px as f32 + 0.5) / scale;
+            [a * x, b * x]
+        };
+        px += 1;
+        [u + c * y + e, v + d * y + f]
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn scanline_restarts_match_independent_inverse_mapping() {
+    let world = Affine2d::from_cols([0.75, -0.08], [0.207, 1.12], [572.3, -18.75]);
+    for scale in [0.5, 1.0, 1.25, 1.5, 2.0, 4.0] {
+        let space = Space::new(world, scale, SnapMode::Preserve).unwrap();
+        for start in [-93, 0, 512, 4097, (1 << 23) - 13] {
+            let mut next = scanline(space, scale, start, 723);
+            for x in start..start + 1024 {
+                assert_eq!(
+                    next(),
+                    space
+                        .inverse
+                        .point([(x as f32 + 0.5) / scale, 723.5 / scale])
+                );
+            }
+        }
+    }
+}

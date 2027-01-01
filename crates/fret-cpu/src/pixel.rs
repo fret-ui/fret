@@ -184,31 +184,67 @@ pub(crate) fn linear_to_srgb8(value: f32) -> u8 {
     entry as u8 + u8::from(offset >= entry >> 8)
 }
 
-/// The same framebuffer-space IGN and sRGB step as `fret_dither_sdr` in WGSL.
+/// Constant part of the framebuffer-space IGN step in `fret_dither_sdr`.
 #[inline]
-pub(crate) fn dither_srgb([r, g, b, a]: Pixel, x: usize, y: usize) -> Pixel {
+pub(crate) fn dither_amp([r, g, b, a]: Pixel) -> [f32; 3] {
     if a <= 0.0 {
-        return [r, g, b, a];
+        return [0.0; 3];
     }
+    let scale = a * (0.5 / 255.0);
+    [r, g, b].map(|channel| {
+        let step = (1.4 * unit(channel / a).sqrt()).max(1.0 / 12.92);
+        let room = channel.min(a - channel).max(0.0);
+        room.min(step * scale)
+    })
+}
+
+#[inline]
+pub(crate) fn ign(x: usize, y: usize) -> f32 {
     let noise = (52.982_918_f32
         * (x as f32)
             .mul_add(0.067_110_56, y as f32 * 0.005_837_15)
             .fract())
     .fract();
-    let scale = a * (0.5 / 255.0);
-    let dither = |channel: f32| {
-        let step = (1.4 * unit(channel / a).sqrt()).max(1.0 / 12.92);
-        let room = channel.min(a - channel).max(0.0);
-        channel + (2.0 * noise - 1.0) * room.min(step * scale)
-    };
-    [dither(r), dither(g), dither(b), a]
+    2.0 * noise - 1.0
+}
+
+#[inline]
+pub(crate) fn dither([r, g, b, a]: Pixel, [dr, dg, db]: [f32; 3], noise: f32) -> Pixel {
+    [r + noise * dr, g + noise * dg, b + noise * db, a]
+}
+
+#[inline]
+pub(crate) fn dither_srgb(color: Pixel, x: usize, y: usize) -> Pixel {
+    if color[3] <= 0.0 {
+        return color;
+    }
+    dither(color, dither_amp(color), ign(x, y))
 }
 
 pub(crate) fn quantize(value: f32) -> u8 {
     (255.0 * unit(value)).round() as u8
 }
 
+#[inline]
 pub(crate) fn rgba8([r, g, b, a]: Pixel) -> [u8; 4] {
+    if a == 1.0 {
+        // Opaque SDR midtones share a bucket width. A single range test
+        // avoids three sets of endpoint and exponent checks in the blit.
+        let [u, v, w] = [r, g, b].map(|x| x.to_bits().wrapping_sub(BASE));
+        if u.max(v).max(w) < HALF - BASE {
+            let encode = |bits: u32| {
+                let entry = ENCODE[(bits >> 17) as usize];
+                entry as u8 + u8::from(bits & 0x1ffff >= entry >> 8)
+            };
+            return [encode(u), encode(v), encode(w), 255];
+        }
+        return [
+            linear_to_srgb8(r),
+            linear_to_srgb8(g),
+            linear_to_srgb8(b),
+            255,
+        ];
+    }
     let alpha = quantize(a);
     if alpha == 0 {
         return [0; 4];

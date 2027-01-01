@@ -154,7 +154,7 @@ impl ResolvedClip {
     }
 }
 
-fn interior(
+pub(crate) fn interior(
     contour: ClipContour<'_>,
     geometry: ClipGeometry,
     space: Space,

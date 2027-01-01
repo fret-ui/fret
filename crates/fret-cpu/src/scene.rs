@@ -1,8 +1,7 @@
-use std::ops::Range;
-
 use fret_render::{
-    Affine2d, BlendMode, Color, DrawCmd, DrawList, FontResolver, GlyphRunSource, LayerEffect, Rect,
-    TextureId, layer_pixel_bounds,
+    Affine2d, BgImagePaint, BlendMode, Color, Corners, DrawCmd, DrawList, FontResolver,
+    GlyphRunSource, GpuBgImagePayload, LayerEffect, MaterialId, Rect, TextureFit, TextureId,
+    TexturePaint, UvRect, layer_pixel_bounds,
 };
 use rustc_hash::FxHashMap;
 
@@ -15,6 +14,7 @@ use crate::{BackdropPolicy, CpuFrameStats, CpuMaterialHook, CpuRenderError, CpuT
 
 pub(crate) struct Setup<'a> {
     pub list: &'a DrawList,
+    pub world: bool,
     pub fonts: &'a dyn FontResolver,
     pub textures: &'a FxHashMap<TextureId, CpuTexture>,
     pub material: Option<&'a dyn CpuMaterialHook>,
@@ -30,6 +30,9 @@ pub(crate) struct Scene {
     pub masks: Vec<(PlacedMask, Color)>,
     pub layers: Vec<Layer>,
     pub quads: Vec<Quad>,
+    pub sprites: Vec<PreparedSprite>,
+    pub gradients: Vec<crate::glyph::GlyphGradient>,
+    pub payloads: Vec<u8>,
     clips: Vec<ResolvedClip>,
     planes: Vec<[f32; 4]>,
     transforms: Vec<Option<Space>>,
@@ -61,10 +64,50 @@ pub(crate) struct Draw {
     pub clip: Option<usize>,
     pub ring_clip: Option<usize>,
     pub bounds: PixelRect,
-    pub masks: Range<usize>,
-    pub quad: Option<usize>,
+    pub paint: Paint,
     pub clip_needed: bool,
     pub ring_clip_needed: bool,
+}
+
+// No draw-list or font borrows survive preparation. Indices address the
+// frame's reusable storage and remain stable until the last band finishes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Paint {
+    Pending,
+    Quad(usize),
+    Sprite(usize),
+    GlyphRun {
+        start: usize,
+        end: usize,
+        tint: bool,
+        gradient: Option<usize>,
+    },
+    BackdropBlur {
+        bounds: Rect,
+        corners: Corners,
+        radius: f32,
+        opacity: f32,
+        saturation: f32,
+    },
+    CustomMaterial {
+        bounds: Rect,
+        material: MaterialId,
+        payload: (usize, usize),
+        opacity: f32,
+        vertex_count: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PreparedSprite {
+    pub bounds: Rect,
+    pub texture: TextureId,
+    pub uv: UvRect,
+    pub tint: Color,
+    pub external: bool,
+    pub paint: TexturePaint,
+    pub fit: TextureFit,
+    pub background: Option<(BgImagePaint, GpuBgImagePayload)>,
 }
 
 #[derive(Debug)]
@@ -123,13 +166,20 @@ impl Scene {
         self.clips.clear();
         self.planes.clear();
         self.quads.clear();
+        self.sprites.clear();
+        self.gradients.clear();
+        self.payloads.clear();
         self.transforms.clear();
         self.clip_stack.clear();
         self.layer_stack.clear();
         self.transforms.push(Space::new(
             Affine2d::IDENTITY,
             setup.scale,
-            fret_render::SnapMode::Pixel,
+            if setup.world {
+                fret_render::SnapMode::Preserve
+            } else {
+                fret_render::SnapMode::Pixel
+            },
         ));
         // Layer crops depend on the ink inside them. For partial updates, stage
         // root draws until all crops and backdrop reads are known. In particular
@@ -197,8 +247,7 @@ impl Scene {
                     self.transforms.pop();
                 }
                 DrawCmd::PushClip(shape) => {
-                    let snap =
-                        space.and_then(|s| s.pixel_snap(setup.scale, setup.list.pixel_origin()));
+                    let snap = space.and_then(|s| s.pixel_snap(setup.scale, setup.pixel_origin()));
                     let contour = setup
                         .list
                         .resolve_clip(shape, snap)
@@ -349,6 +398,7 @@ impl Scene {
                 DrawCmd::CustomMaterial {
                     vertex_count: 0, ..
                 } => {}
+                DrawCmd::BackdropBlur { .. } if setup.world => {}
                 _ if visible => {
                     if let Some(space) = space {
                         let mut draw = Draw {
@@ -357,8 +407,7 @@ impl Scene {
                             clip,
                             ring_clip,
                             bounds: clip_bounds,
-                            masks: 0..0,
-                            quad: None,
+                            paint: Paint::Pending,
                             clip_needed: false,
                             ring_clip_needed: false,
                         };
@@ -405,12 +454,7 @@ impl Scene {
                         self.layers[*id].end = cursor + 1;
                     }
                     Op::Draw(draw) => {
-                        if self.layer_stack.is_empty()
-                            && !matches!(
-                                setup.list.commands()[draw.command],
-                                DrawCmd::BackdropBlur { .. }
-                            )
-                        {
+                        if matches!(draw.paint, Paint::Pending) {
                             if !self.prepare_draw(
                                 &resolved,
                                 (glyphs, private_glyphs),
@@ -448,9 +492,7 @@ impl Scene {
         draw: &mut Draw,
     ) -> bool {
         let command = &setup.list.commands()[draw.command];
-        let snap = draw
-            .space
-            .pixel_snap(setup.scale, setup.list.pixel_origin());
+        let snap = draw.space.pixel_snap(setup.scale, setup.pixel_origin());
         let mut logical_bounds = None;
         let mut include = |rect: Rect, pad: f32, clip: Option<usize>, pixels| {
             let bounds = draw.space.bounds(rect, pixels, setup.scale, pad);
@@ -499,7 +541,7 @@ impl Scene {
                 };
                 let bounds = include(quad.bounds(), quad.aa_padding(), clip, pixels);
                 if intersects(bounds) {
-                    draw.quad = Some(self.quads.len());
+                    draw.paint = Paint::Quad(self.quads.len());
                     self.quads.push(quad);
                 }
                 bounds
@@ -507,14 +549,16 @@ impl Scene {
             DrawCmd::Sprite {
                 bounds,
                 texture,
+                uv,
+                tint,
                 paint,
-                ..
             }
             | DrawCmd::ExternalTexture {
                 bounds,
                 texture,
+                uv,
+                tint,
                 paint,
-                ..
             } => {
                 let corners = paint
                     .and_then(|id| setup.list.texture_paint(id))
@@ -524,11 +568,26 @@ impl Scene {
                 } else {
                     0.0
                 };
-                let bounds = draw_bounds(snapped(bounds), pad);
+                let local = snapped(bounds);
+                let bounds = draw_bounds(local, pad);
                 if !setup.textures.contains_key(&texture) {
                     stats.missing_textures += usize::from(intersects(bounds));
                     return false;
                 }
+                let Some(resolved) = setup.list.resolve_cmd(command) else {
+                    return false;
+                };
+                draw.paint = Paint::Sprite(self.sprites.len());
+                self.sprites.push(PreparedSprite {
+                    bounds: local,
+                    texture,
+                    uv,
+                    tint,
+                    external: matches!(command, DrawCmd::ExternalTexture { .. }),
+                    paint: resolved.texture,
+                    fit: resolved.fit,
+                    background: resolved.background.map(|(image, row)| (image, *row)),
+                });
                 bounds
             }
             DrawCmd::GlyphRun {
@@ -623,7 +682,7 @@ impl Scene {
                                     draw.space.world,
                                     setup.scale,
                                     draw.space.snap,
-                                    setup.list.pixel_origin(),
+                                    setup.pixel_origin(),
                                 ),
                                 setup.fonts,
                                 Some(GlyphReplay {
@@ -645,7 +704,7 @@ impl Scene {
                                 draw.space.world,
                                 setup.scale,
                                 draw.space.snap,
-                                setup.list.pixel_origin(),
+                                setup.pixel_origin(),
                             ) {
                                 include(mask, color);
                             }
@@ -654,14 +713,27 @@ impl Scene {
                         }
                     }
                 }
-                draw.masks = start..self.masks.len();
+                let gradient = gradient
+                    .and_then(|id| setup.list.glyph_gradient(id))
+                    .and_then(|(g, b)| crate::glyph::GlyphGradient::new(g, b))
+                    .map(|g| {
+                        self.gradients.push(g);
+                        self.gradients.len() - 1
+                    });
+                draw.paint = Paint::GlyphRun {
+                    start,
+                    end: self.masks.len(),
+                    tint: flags.tint_color_glyphs(),
+                    gradient,
+                };
                 bounds
             }
             DrawCmd::BackdropBlur {
                 bounds,
                 radius,
                 opacity,
-                ..
+                corners,
+                saturation,
             } => {
                 if blur_radius(radius, setup.scale, setup.extent) == 0 || unit(opacity) == 0.0 {
                     return false;
@@ -669,23 +741,42 @@ impl Scene {
                 if matches!(setup.backdrop, BackdropPolicy::Blur) {
                     blur = blur_radius(radius, setup.scale, setup.extent);
                 }
-                draw_bounds(snapped(bounds), 0.0)
+                let bounds = snapped(bounds);
+                draw.paint = Paint::BackdropBlur {
+                    bounds,
+                    corners,
+                    radius,
+                    opacity,
+                    saturation,
+                };
+                draw_bounds(bounds, 0.0)
             }
             DrawCmd::CustomMaterial {
                 bounds,
                 material,
                 opacity,
-                ..
+                payload,
+                vertex_count,
             } => {
-                let bounds = draw_bounds(bounds, 0.0);
+                let pixels = draw_bounds(bounds, 0.0);
                 if !setup.material.is_some_and(|hook| hook.supports(material)) {
-                    stats.unsupported_materials += usize::from(intersects(bounds));
+                    stats.unsupported_materials += usize::from(intersects(pixels));
                     return false;
                 }
                 if unit(opacity) == 0.0 {
                     return false;
                 }
-                bounds
+                let start = self.payloads.len();
+                self.payloads
+                    .extend_from_slice(setup.list.material_payload(payload).unwrap_or_default());
+                draw.paint = Paint::CustomMaterial {
+                    bounds,
+                    material,
+                    payload: (start, self.payloads.len()),
+                    opacity,
+                    vertex_count,
+                };
+                pixels
             }
             DrawCmd::RenderSlot { bounds, .. } => {
                 stats.unsupported_slots += usize::from(intersects(draw_bounds(bounds, 0.0)));
@@ -719,8 +810,17 @@ impl Scene {
                 clip.is_some_and(|id| bounds.intersection(self.clips[id].inner_rect) != bounds)
             };
             draw.clip_needed = needed(draw.clip);
-            draw.ring_clip_needed =
-                draw.quad.is_some_and(|id| self.quads[id].has_ring()) && needed(draw.ring_clip);
+            if let Paint::Quad(id) = draw.paint {
+                draw.ring_clip_needed = self.quads[id].has_ring() && needed(draw.ring_clip);
+                if !draw.clip_needed {
+                    self.quads[id].prepare_spans(
+                        draw.space,
+                        setup.scale,
+                        bounds,
+                        self.layer_stack.is_empty(),
+                    );
+                }
+            }
             draw.bounds = bounds;
             stats.commands_drawn += 1;
             true
@@ -884,6 +984,14 @@ fn validate_paint(list: &DrawList, command: &DrawCmd) -> Result<(), CpuRenderErr
 }
 
 impl Setup<'_> {
+    fn pixel_origin(&self) -> [f32; 2] {
+        if self.world {
+            [0.0; 2]
+        } else {
+            self.list.pixel_origin()
+        }
+    }
+
     fn logical_extent(&self) -> Rect {
         Rect::new(
             0.0,

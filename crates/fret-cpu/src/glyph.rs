@@ -21,6 +21,7 @@ pub(crate) use mask::PlacedMask;
 
 use crate::quad::PreparedGradient;
 
+#[derive(Debug)]
 pub(crate) struct GlyphGradient {
     bounds: Rect,
     gradient: PreparedGradient,

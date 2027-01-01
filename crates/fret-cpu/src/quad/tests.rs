@@ -1,11 +1,13 @@
+use fret_render::Color;
 use fret_render::{
     Affine2d, BoxShadow, ClipPolygon, Corners, Gradient, GradientColorSpace, GradientStop,
     QuadDecoration, QuadPaint,
 };
+use std::f32::consts::FRAC_PI_2;
 
 use super::{
-    BackgroundClip, BorderStyle, BorderWidths, CLEAR, ClipBox, Color, DrawCmd, DrawList, FRAC_PI_2,
-    Footprint, Pixel, PixelSnap, Quad, Rect,
+    BackgroundClip, BorderStyle, BorderWidths, CLEAR, ClipBox, DrawCmd, DrawList, Footprint, Pixel,
+    PixelSnap, Quad, Rect,
 };
 
 fn clip_coverage(
