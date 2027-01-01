@@ -33,6 +33,16 @@ impl WindowCpu {
         self.presented = None;
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn mark_idle_purgeable(&mut self, now: std::time::Instant) -> bool {
+        self.presenter.mark_idle_purgeable(now)
+    }
+
+    pub(super) fn mark_occluded(&mut self) {
+        self.presenter.mark_occluded_purgeable();
+        self.presented = None;
+    }
+
     pub(super) fn present(
         &mut self,
         cpu: &mut SharedCpuContext,

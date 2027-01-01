@@ -31,6 +31,13 @@ use crate::{HostWindowId, records};
 pub(in crate::session) const DEFER_WINDOW_REVEAL: bool =
     !cfg!(any(target_os = "macos", target_os = "windows"));
 
+#[cfg(feature = "backend-cpu")]
+fn desktop_cpu_context() -> SharedCpuContext {
+    let mut cpu = SharedCpuContext::new();
+    cpu.renderer.set_auto_threads();
+    cpu
+}
+
 pub(in crate::session) fn window_attributes(config: &HostConfig) -> WindowAttributes {
     let mut attributes = WindowAttributes::default()
         .with_title(&config.title)
@@ -310,7 +317,7 @@ impl HostSession {
             window.window.set_transparent(false);
             window.cpu = Some(WindowCpu::new(display, Arc::clone(&window.window))?);
         }
-        self.rendering.cpu = Some(SharedCpuContext::new());
+        self.rendering.cpu = Some(desktop_cpu_context());
         Ok(())
     }
 
@@ -423,7 +430,7 @@ impl HostSession {
             ),
         };
         window.cpu = Some(WindowCpu::new(display, Arc::clone(&window.window))?);
-        self.rendering.cpu.get_or_insert_with(SharedCpuContext::new);
+        self.rendering.cpu.get_or_insert_with(desktop_cpu_context);
         Ok(window)
     }
 

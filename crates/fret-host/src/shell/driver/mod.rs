@@ -2285,7 +2285,16 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
         }
         #[cfg(target_os = "windows")]
         self.drain_all_windows_ime(event_loop);
-        self.refresh_popup_work_areas(event_loop, Instant::now());
+        let now = Instant::now();
+        #[cfg(all(target_os = "macos", feature = "backend-cpu"))]
+        for window in self.session.windows.values_mut() {
+            if !window.retiring
+                && let Some(cpu) = &mut window.cpu
+            {
+                cpu.mark_idle_purgeable(now);
+            }
+        }
+        self.refresh_popup_work_areas(event_loop, now);
         let gamepad_poll = self.poll_gamepads(event_loop);
         // Native viewport placement can change without invalidating the presented frame.
         if let Some(version) = self.session.dock_durable_version()

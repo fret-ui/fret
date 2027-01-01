@@ -33,6 +33,7 @@ pub enum CpuPresentError {
 #[derive(Default, Debug)]
 struct Framebuffer {
     rgba: Vec<u8>,
+    #[cfg(any(test, target_arch = "wasm32"))]
     presented: Option<([u32; 2], f32)>,
 }
 
@@ -55,6 +56,7 @@ pub(crate) fn render_rgba(
 }
 
 impl Framebuffer {
+    #[cfg(any(test, target_arch = "wasm32"))]
     fn required_damage(&self, size: [u32; 2], scale: f32, damage: DamageRegion) -> DamageRegion {
         if self.presented == Some((size, scale)) {
             damage
@@ -88,6 +90,7 @@ impl Framebuffer {
         Ok(renderer.render(frame.list, target, frame.damage, frame.fonts)?)
     }
 
+    #[cfg(any(test, target_arch = "wasm32"))]
     fn finish<T>(
         &mut self,
         size: [u32; 2],
