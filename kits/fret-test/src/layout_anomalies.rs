@@ -12,10 +12,25 @@ use crate::{FretTester, bundled_text_cache};
 /// One issue in the settled layout of a Fret surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayoutAnomaly {
+    node: NodeId,
+    kind: LayoutAnomalyKind,
+}
+
+impl LayoutAnomaly {
+    /// Identifies the node and the condition found during inspection.
+    pub fn new(node: NodeId, kind: LayoutAnomalyKind) -> Self {
+        Self { node, kind }
+    }
+
     /// Node exhibiting the problem.
-    pub node: NodeId,
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+
     /// Geometry or text condition observed after settling.
-    pub kind: LayoutAnomalyKind,
+    pub fn kind(&self) -> LayoutAnomalyKind {
+        self.kind
+    }
 }
 
 /// Reason a settled node failed the layout inspection.
@@ -66,29 +81,28 @@ impl FretTester {
             .cache
             .lock()
             .expect("layout anomaly text cache");
-        inspect_layout(LayoutInput {
-            tree: &self.tree,
-            root: self.root(),
-            source: self.mounted().map(|mount| LayoutSource {
-                store: &self.store,
-                mount,
-                blueprint: None,
-                uri: "",
-            }),
-            text: text.get_or_insert_with(bundled_text_cache),
-            text_scale: 1.0,
-            policy: LayoutPolicy::AllBoxes,
-        })
+        inspect_layout(
+            LayoutInput::new(
+                &self.tree,
+                self.root(),
+                text.get_or_insert_with(bundled_text_cache),
+                LayoutPolicy::AllBoxes,
+            )
+            .with_source(
+                self.mounted()
+                    .map(|mount| LayoutSource::new(&self.store, mount, None, "")),
+            ),
+        )
     }
 
     /// Returns the layout anomalies used by the existing test assertions.
     pub fn check_layout_anomalies(&self) -> Vec<LayoutAnomaly> {
         self.inspect_layout_oracle()
-            .issues
-            .into_iter()
-            .filter(|issue| issue.finding.verdict == OracleVerdict::Fail)
+            .issues()
+            .iter()
+            .filter(|issue| issue.finding().verdict() == OracleVerdict::Fail)
             .filter_map(|issue| {
-                let kind = match issue.kind {
+                let kind = match issue.kind() {
                     LayoutIssueKind::ZeroWidth => LayoutAnomalyKind::ZeroWidth,
                     LayoutIssueKind::ZeroHeight => LayoutAnomalyKind::ZeroHeight,
                     LayoutIssueKind::ChildOverflow { container } => {
@@ -99,10 +113,7 @@ impl FretTester {
                         return None;
                     }
                 };
-                Some(LayoutAnomaly {
-                    node: issue.node,
-                    kind,
-                })
+                Some(LayoutAnomaly::new(issue.node(), kind))
             })
             .collect()
     }

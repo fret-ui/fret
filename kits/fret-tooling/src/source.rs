@@ -32,12 +32,40 @@ pub struct Position {
 /// Replacement of a half-open byte range in the original source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextEdit {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) replacement: String,
+}
+
+impl TextEdit {
+    /// Replaces the half-open byte range `start..end` in the original source.
+    pub fn new(start: usize, end: usize, replacement: String) -> Self {
+        Self {
+            start,
+            end,
+            replacement,
+        }
+    }
+
     /// First byte to replace, or insertion point.
-    pub start: usize,
+    pub fn start(&self) -> usize {
+        self.start
+    }
+
     /// Exclusive byte boundary, equal to the start for insertion.
-    pub end: usize,
+    pub fn end(&self) -> usize {
+        self.end
+    }
+
     /// UTF-8 text to insert, empty for deletion.
-    pub replacement: String,
+    pub fn replacement(&self) -> &str {
+        &self.replacement
+    }
+
+    /// Takes ownership of the replacement.
+    pub fn into_replacement(self) -> String {
+        self.replacement
+    }
 }
 
 /// Reason a proposed edit cannot be applied to a source snapshot.

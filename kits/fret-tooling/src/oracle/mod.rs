@@ -113,22 +113,78 @@ pub enum CoverageLimit {
 /// Environment and input sequence needed to reproduce a finding.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OracleRepro {
-    /// Viewport width and height used for the run.
-    pub viewport: [u32; 2],
-    /// Selected theme identifier.
-    pub theme: String,
-    /// Multiplier applied to the root text size.
+    viewport: [u32; 2],
+    theme: String,
     #[serde(default = "one")]
-    pub text_scale: f32,
-    /// Frames presented before measurements began.
+    text_scale: f32,
     #[serde(default)]
-    pub warmup_frames: u32,
-    /// Number of frames used to collect evidence.
+    warmup_frames: u32,
     #[serde(default)]
-    pub sampled_frames: u32,
-    /// Ordered reproduction instructions.
+    sampled_frames: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub steps: Vec<String>,
+    steps: Vec<String>,
+}
+
+impl OracleRepro {
+    /// Replaces the instructions while retaining the fixture and frame counts.
+    pub fn with_steps(mut self, steps: Vec<String>) -> Self {
+        self.steps = steps;
+        self
+    }
+
+    /// Appends a reproduction step after the fixture instructions.
+    pub fn push_step(&mut self, step: String) {
+        self.steps.push(step);
+    }
+
+    /// Records the environment, frame counts and steps for reproducing a finding.
+    pub fn new(
+        viewport: [u32; 2],
+        theme: String,
+        text_scale: f32,
+        warmup_frames: u32,
+        sampled_frames: u32,
+        steps: Vec<String>,
+    ) -> Self {
+        Self {
+            viewport,
+            theme,
+            text_scale,
+            warmup_frames,
+            sampled_frames,
+            steps,
+        }
+    }
+
+    /// Viewport width and height used for the run.
+    pub fn viewport(&self) -> [u32; 2] {
+        self.viewport
+    }
+
+    /// Selected theme identifier.
+    pub fn theme(&self) -> &str {
+        &self.theme
+    }
+
+    /// Multiplier applied to the root text size.
+    pub fn text_scale(&self) -> f32 {
+        self.text_scale
+    }
+
+    /// Frames presented before measurements began.
+    pub fn warmup_frames(&self) -> u32 {
+        self.warmup_frames
+    }
+
+    /// Number of frames used to collect evidence.
+    pub fn sampled_frames(&self) -> u32 {
+        self.sampled_frames
+    }
+
+    /// Ordered reproduction instructions.
+    pub fn steps(&self) -> &[String] {
+        &self.steps
+    }
 }
 
 fn one() -> f32 {
@@ -285,41 +341,26 @@ fn constraint_finding(rule: &str, guards: Vec<String>, pass: &str, fail: &str) -
 /// One audit outcome with measurements and optional reproduction context.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OracleFinding {
-    /// Stable identifier of the check that ran.
-    pub rule_id: String,
-    /// Outcome before aggregation with other findings.
-    pub verdict: OracleVerdict,
-    /// Priority for diagnostic presentation.
-    pub severity: OracleSeverity,
-    /// Whether failure is enforced or reported for review.
-    pub status: OracleStatus,
-    /// Human-readable description of the observation.
-    pub message: String,
-    /// Publicly visible key of the affected node.
-    pub node_key: Option<String>,
-    /// Retained node identifier for this observation.
-    pub node_id: Option<NodeId>,
-    /// Logical bounds for visual annotation when available.
+    rule_id: String,
+    verdict: OracleVerdict,
+    severity: OracleSeverity,
+    status: OracleStatus,
+    message: String,
+    node_key: Option<String>,
+    node_id: Option<NodeId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub visual_bounds: Option<Rect>,
-    /// Logical pixels beyond the left, top, right, and bottom clip edges.
+    visual_bounds: Option<Rect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub overflow_px: Option<[f32; 4]>,
-    /// Source locations associated with the observation.
-    pub related_spans: Vec<RelatedSpan>,
-    /// Assessment of the applicability of suggested remediation.
-    pub applicability: Applicability,
-    /// Evidence specific to the rule that produced this finding.
-    pub measurements: Measurements,
-    /// Optional scenario settings and steps for reproduction.
+    overflow_px: Option<[f32; 4]>,
+    related_spans: Vec<RelatedSpan>,
+    applicability: Applicability,
+    measurements: Measurements,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub repro: Option<OracleRepro>,
-    /// Reason a conclusive measurement was unavailable.
+    repro: Option<OracleRepro>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub coverage_limit: Option<CoverageLimit>,
-    /// Matching waiver details retained alongside the original result.
+    coverage_limit: Option<CoverageLimit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub baseline: Option<BaselineEvidence>,
+    baseline: Option<BaselineEvidence>,
 }
 
 /// Sibling labels that share a displayed spelling after truncation.
@@ -345,17 +386,173 @@ impl SiblingTruncationCollision {
 /// Audit waiver metadata preserved for reporting.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BaselineEvidence {
+    owner: String,
+    rationale: String,
+    expires: String,
+    expired: bool,
+}
+
+impl BaselineEvidence {
     /// Party responsible for the waiver.
-    pub owner: String,
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+
     /// Reason the waiver was granted.
-    pub rationale: String,
+    pub fn rationale(&self) -> &str {
+        &self.rationale
+    }
+
     /// Expiration date in calendar notation.
-    pub expires: String,
+    pub fn expires(&self) -> &str {
+        &self.expires
+    }
+
     /// Whether the waiver was already expired on the audit date.
-    pub expired: bool,
+    pub fn expired(&self) -> bool {
+        self.expired
+    }
 }
 
 impl OracleFinding {
+    /// Reclassifies a finding under a host policy while preserving the measured evidence.
+    pub fn with_outcome(
+        mut self,
+        verdict: OracleVerdict,
+        status: OracleStatus,
+        severity: OracleSeverity,
+        message: impl Into<String>,
+    ) -> Self {
+        self.verdict = verdict;
+        self.status = status;
+        self.severity = severity;
+        self.message = message.into();
+        self
+    }
+
+    /// Returns the message, source locations, measurements and waiver for an audit report.
+    pub fn into_evidence(
+        self,
+    ) -> (
+        String,
+        Vec<RelatedSpan>,
+        Measurements,
+        Option<BaselineEvidence>,
+    ) {
+        (
+            self.message,
+            self.related_spans,
+            self.measurements,
+            self.baseline,
+        )
+    }
+
+    /// Extracts the rule-specific measurements.
+    pub fn into_measurements(self) -> Measurements {
+        self.measurements
+    }
+
+    /// Sets the retained node identifier for this observation, clearing any
+    /// derived key and visual bounds if the target node changes.
+    #[must_use]
+    pub fn with_node_id(mut self, node_id: NodeId) -> Self {
+        if self.node_id != Some(node_id) {
+            self.node_key = None;
+            self.visual_bounds = None;
+        }
+        self.node_id = Some(node_id);
+        self
+    }
+
+    /// Binds this observation to a live node, populating its identifier, public
+    /// key, and valid visual bounds atomically.
+    #[must_use]
+    pub fn with_node(self, tree: &UiTree, node: NodeId) -> Self {
+        self.at(tree, node)
+    }
+
+    /// Sets the optional scenario settings and steps for reproduction.
+    #[must_use]
+    pub fn with_repro(mut self, repro: OracleRepro) -> Self {
+        self.repro = Some(repro);
+        self
+    }
+
+    /// Stable identifier of the check that ran.
+    pub fn rule_id(&self) -> &str {
+        &self.rule_id
+    }
+
+    /// Outcome before aggregation with other findings.
+    pub fn verdict(&self) -> OracleVerdict {
+        self.verdict
+    }
+
+    /// Priority for diagnostic presentation.
+    pub fn severity(&self) -> OracleSeverity {
+        self.severity
+    }
+
+    /// Whether failure is enforced or reported for review.
+    pub fn status(&self) -> OracleStatus {
+        self.status
+    }
+
+    /// Human-readable description of the observation.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// Publicly visible key of the affected node.
+    pub fn node_key(&self) -> Option<&str> {
+        self.node_key.as_deref()
+    }
+
+    /// Retained node identifier for this observation.
+    pub fn node_id(&self) -> Option<NodeId> {
+        self.node_id
+    }
+
+    /// Logical bounds for visual annotation when available.
+    pub fn visual_bounds(&self) -> Option<Rect> {
+        self.visual_bounds
+    }
+
+    /// Logical pixels beyond the left, top, right, and bottom clip edges.
+    pub fn overflow_px(&self) -> Option<[f32; 4]> {
+        self.overflow_px
+    }
+
+    /// Source locations associated with the observation.
+    pub fn related_spans(&self) -> &[RelatedSpan] {
+        &self.related_spans
+    }
+
+    /// Assessment of the applicability of suggested remediation.
+    pub fn applicability(&self) -> Applicability {
+        self.applicability
+    }
+
+    /// Evidence specific to the rule that produced this finding.
+    pub fn measurements(&self) -> &Measurements {
+        &self.measurements
+    }
+
+    /// Optional scenario settings and steps for reproduction.
+    pub fn repro(&self) -> Option<&OracleRepro> {
+        self.repro.as_ref()
+    }
+
+    /// Reason a conclusive measurement was unavailable.
+    pub fn coverage_limit(&self) -> Option<CoverageLimit> {
+        self.coverage_limit
+    }
+
+    /// Matching waiver details retained alongside the original result.
+    pub fn baseline(&self) -> Option<&BaselineEvidence> {
+        self.baseline.as_ref()
+    }
+
     /// The layout-specific rule within preview's existing issue families.
     pub fn layout_rule_id(&self) -> Option<&str> {
         match self.rule_id.as_str() {
@@ -380,7 +577,8 @@ impl OracleFinding {
         }
     }
 
-    fn new(
+    /// Creates an outcome whose severity follows the verdict and enforcement status.
+    pub fn new(
         rule: &str,
         verdict: OracleVerdict,
         status: OracleStatus,
@@ -479,14 +677,10 @@ pub fn presents_public_text(tree: &UiTree, node: NodeId) -> bool {
 /// Aggregate audit result retaining the evidence for every check.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OracleReport {
-    /// Format revision of the serialized report.
-    pub schema_version: u32,
-    /// Combined outcome accounting for enforcement and review status.
-    pub verdict: OracleVerdict,
-    /// Whether required conditions could only be met separately.
-    pub cannot_satisfy_constraints: bool,
-    /// Findings in reporting order.
-    pub findings: Vec<OracleFinding>,
+    schema_version: u32,
+    verdict: OracleVerdict,
+    cannot_satisfy_constraints: bool,
+    findings: Vec<OracleFinding>,
 }
 
 impl Default for OracleReport {
@@ -501,6 +695,38 @@ impl Default for OracleReport {
 }
 
 impl OracleReport {
+    /// Supplies fixture instructions only for findings without their own reproduction steps.
+    pub fn fill_missing_repro(&mut self, mut make: impl FnMut() -> OracleRepro) {
+        for finding in &mut self.findings {
+            finding.repro.get_or_insert_with(&mut make);
+        }
+    }
+
+    /// Format revision of the serialized report.
+    pub fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+
+    /// Combined outcome accounting for enforcement and review status.
+    pub fn verdict(&self) -> OracleVerdict {
+        self.verdict
+    }
+
+    /// Whether required conditions could only be met separately.
+    pub fn cannot_satisfy_constraints(&self) -> bool {
+        self.cannot_satisfy_constraints
+    }
+
+    /// Findings in reporting order.
+    pub fn findings(&self) -> &[OracleFinding] {
+        &self.findings
+    }
+
+    /// Takes ownership of the findings.
+    pub fn into_findings(self) -> Vec<OracleFinding> {
+        self.findings
+    }
+
     /// Adds a finding and updates the verdict according to its enforcement status.
     pub fn push(&mut self, finding: OracleFinding) {
         self.verdict = combined_verdict(self.verdict, &finding);
@@ -560,9 +786,9 @@ impl OracleReport {
                     AuditBaselineMatch::Expired(entry) => (entry, true),
                 };
                 finding.baseline = Some(BaselineEvidence {
-                    owner: entry.owner.clone(),
-                    rationale: entry.rationale.clone(),
-                    expires: entry.expires.to_string(),
+                    owner: entry.owner().to_owned(),
+                    rationale: entry.rationale().to_owned(),
+                    expires: entry.expires().to_string(),
                     expired,
                 });
                 if !expired {

@@ -210,9 +210,9 @@ impl Candidate {
         linked: Option<&LinkedDocument>,
     ) -> Option<Self> {
         let node = site.syntax()?;
-        let kind = completion_kind(CompletionKind::Symbol(site.symbol().kind));
+        let kind = completion_kind(CompletionKind::Symbol(site.symbol().kind()));
         let mut item = Self::new(label, kind, signature(&node)).with_metadata(&node);
-        if let Some(action) = Signature::read(site.index, &node) {
+        if let Some(action) = Signature::read(site.index(), &node) {
             let docs = item.documentation.get_or_insert_with(String::new);
             if !docs.is_empty() {
                 docs.push_str("\n\n");
@@ -264,24 +264,21 @@ impl Assist<'_> {
             .iter()
             .enumerate()
             .filter(|(_, symbol)| {
-                kinds(symbol.kind) && symbol.scope.start <= byte && byte <= symbol.scope.end
+                kinds(symbol.kind()) && symbol.scope().start <= byte && byte <= symbol.scope().end
             })
-            .map(|(id, symbol)| {
-                (
-                    symbol.name.clone(),
-                    SymbolSite {
-                        index: self.document,
-                        id,
-                    },
-                )
+            .filter_map(|(id, symbol)| {
+                Some((
+                    symbol.name().to_owned(),
+                    SymbolSite::new(self.document, id)?,
+                ))
             })
             .collect::<Vec<_>>();
-        local.sort_by_key(|(_, site)| site.symbol().scope.end - site.symbol().scope.start);
+        local.sort_by_key(|(_, site)| site.symbol().scope().end - site.symbol().scope().start);
         local.extend(
             self.index
                 .imported_symbols(self.uri, byte)
                 .into_iter()
-                .filter(|item| kinds(item.declaration.symbol().kind))
+                .filter(|item| kinds(item.declaration.symbol().kind()))
                 .map(|item| (item.spelling, item.declaration)),
         );
         local
@@ -307,7 +304,7 @@ impl Assist<'_> {
             Some((
                 name,
                 Declaration {
-                    document: site.index,
+                    document: site.index(),
                     node: site.syntax()?,
                 },
             ))
@@ -450,14 +447,12 @@ impl Assist<'_> {
                             .iter()
                             .enumerate()
                             .find(|(_, symbol)| {
-                                symbol.kind == SymbolKind::Event
-                                    && symbol.scope == scope
-                                    && symbol.name == item.label
+                                symbol.kind() == SymbolKind::Event
+                                    && symbol.scope() == scope
+                                    && symbol.name() == item.label
                             })
-                        && let Some(origin) = self.forwarded_event(SymbolSite {
-                            index: declaration.document,
-                            id,
-                        })
+                        && let Some(site) = SymbolSite::new(declaration.document, id)
+                        && let Some(origin) = self.forwarded_event(site)
                     {
                         item.detail = format!("{} · {origin}", item.detail);
                     }
@@ -852,7 +847,7 @@ impl Assist<'_> {
                 .into_iter()
                 .map(|item| Candidate {
                     suffix,
-                    ..Candidate::new(item.label, completion_kind(item.kind), item.detail)
+                    ..Candidate::new(item.label(), completion_kind(item.kind()), item.detail())
                 })
                 .collect();
             if text[span.start..byte].starts_with('@') {
@@ -1301,7 +1296,7 @@ impl Assist<'_> {
         });
         let mut result = Vec::new();
         for (root, site) in &schemas {
-            let scope = site.symbol().declaration.bytes;
+            let scope = site.symbol().declaration().bytes;
             if let Some(schema) = Candidate::symbol(root.clone(), *site, self.index, self.linked) {
                 result.push(schema);
             }
@@ -1312,7 +1307,7 @@ impl Assist<'_> {
                     schemas
                         .iter()
                         .filter(|(name, site)| {
-                            site.symbol().kind == SymbolKind::TokenSchema
+                            site.symbol().kind() == SymbolKind::TokenSchema
                                 && name
                                     .rsplit_once("::")
                                     .is_some_and(|(owner, _)| owner == *namespace)
@@ -1320,17 +1315,20 @@ impl Assist<'_> {
                         .count()
                         == 1
                 });
-            for (id, token) in site.index.symbols().iter().enumerate() {
-                if token.kind != SymbolKind::Token || token.scope != scope {
+            for (id, token) in site.index().symbols().iter().enumerate() {
+                if token.kind() != SymbolKind::Token || token.scope() != scope {
                     continue;
                 }
-                let field = SymbolSite {
-                    index: site.index,
-                    id,
+                let Some(field) = SymbolSite::new(site.index(), id) else {
+                    continue;
                 };
-                let separator = if token.name.starts_with('[') { "" } else { "." };
+                let separator = if token.name().starts_with('[') {
+                    ""
+                } else {
+                    "."
+                };
                 for root in std::iter::once(root.as_str()).chain(namespace) {
-                    let label = format!("{root}{separator}{}", token.name);
+                    let label = format!("{root}{separator}{}", token.name());
                     if let Some(choice) = Candidate::symbol(label, field, self.index, self.linked) {
                         result.push(choice);
                     }
@@ -1490,7 +1488,7 @@ impl Assist<'_> {
         .into_iter()
         .filter_map(|(label, site)| {
             let decl = site.syntax()?;
-            let writable = match site.symbol().kind {
+            let writable = match site.symbol().kind() {
                 SymbolKind::State => true,
                 SymbolKind::Param => ast::Param::cast(decl).is_some_and(|param| {
                     param.mode() == ParamMode::Inout
@@ -1542,7 +1540,7 @@ impl Assist<'_> {
         let has_colon = call.argument_key_position(replace, byte)?;
         let site = call.target_at(self.index, self.document)?;
         let declaration = site.syntax()?;
-        let action = Signature::read(site.index, &declaration)?;
+        let action = Signature::read(site.index(), &declaration)?;
         match &action.payload {
             Payload::Absent => Some(Vec::new()),
             Payload::Value(ty)
@@ -1600,7 +1598,7 @@ impl Assist<'_> {
         if let Some(emission) = Emission::read(call) {
             let site = emission.target_at(self.index, self.document)?;
             let declaration = site.syntax()?;
-            let action = Signature::read(site.index, &declaration)?;
+            let action = Signature::read(site.index(), &declaration)?;
             let ty = match &action.payload {
                 Payload::Value(ty) => ty,
                 Payload::Fields(fields) => {
@@ -1609,7 +1607,7 @@ impl Assist<'_> {
                 }
                 Payload::Absent => return None,
             };
-            return self.record_declaration(site.index, ty);
+            return self.record_declaration(site.index(), ty);
         }
         let constructor = name(call)?;
         let (owner, case) = constructor.rsplit_once("::")?;
@@ -1647,8 +1645,8 @@ impl Assist<'_> {
             fret_tooling::semantic::ReferenceKind::Type,
         )?;
         let (site, _) = self.index.resolve_reference(document, reference)?;
-        (site.symbol().kind == SymbolKind::Record).then_some(Declaration {
-            document: site.index,
+        (site.symbol().kind() == SymbolKind::Record).then_some(Declaration {
+            document: site.index(),
             node: site.syntax()?,
         })
     }
@@ -1777,7 +1775,7 @@ impl Assist<'_> {
                 && let Some(target) = call.target_at(self.index, self.document)
                 && let Some(declaration) = target.syntax()
             {
-                return Some((span, self.detail(target.index, &declaration)));
+                return Some((span, self.detail(target.index(), &declaration)));
             }
             if let Some(field) = ast::RecordField::cast(site.clone())
                 && let Some(key) = field.key().and_then(|key| key.identifier())
@@ -1804,7 +1802,7 @@ impl Assist<'_> {
                 && let Some(call) = Emission::read(emit)
                 && let Some(target) = call.target_at(self.index, self.document)
                 && let Some(declaration) = target.syntax()
-                && let Some(action) = Signature::read(target.index, &declaration)
+                && let Some(action) = Signature::read(target.index(), &declaration)
                 && let Payload::Fields(fields) = &action.payload
                 && let Some(field) = fields.iter().find(|field| field.name == key.text())
             {
@@ -1911,13 +1909,13 @@ impl Assist<'_> {
             .symbols()
             .iter()
             .enumerate()
-            .find(|(_, symbol)| symbol.span.bytes == location.span)?;
-        let site = SymbolSite { index: target, id };
+            .find(|(_, symbol)| symbol.span().bytes == location.span)?;
+        let site = SymbolSite::new(target, id)?;
         let node = site.syntax()?;
         Some((
             span,
-            if symbol.kind == SymbolKind::TypeParameter {
-                format!("Type parameter `{}`", symbol.name)
+            if symbol.kind() == SymbolKind::TypeParameter {
+                format!("Type parameter `{}`", symbol.name())
             } else {
                 self.detail(target, &node)
             },
@@ -1994,7 +1992,7 @@ impl Assist<'_> {
     fn forwarded_event(&self, site: SymbolSite<'_>) -> Option<String> {
         let (origin, event) =
             site.event_source(&|from, path| self.index.imported_document(from, path))?;
-        (origin.index.uri() != site.index.uri() || origin.id != site.id)
+        (origin.index().uri() != site.index().uri() || origin.id() != site.id())
             .then(|| signature(event.syntax()))
     }
 

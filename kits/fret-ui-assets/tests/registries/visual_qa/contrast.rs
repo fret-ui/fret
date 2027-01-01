@@ -722,7 +722,7 @@ cpu_only! {
                     settle(&mut ui);
                     let context = format!("{stack}/{component}/{role:?}/{state}");
                     let bounds = visual(&ui, mark);
-                    let image = cpu.capture(&ui).unwrap().image;
+                    let image = cpu.capture(&ui).unwrap().into_image();
                     if radio {
                         let flags = ui.tree.pseudo_state(row);
                         assert!(flags.contains(PseudoState::CHECKED), "{context}");
@@ -772,7 +772,7 @@ cpu_only! {
             assert!(ui.tree.pseudo_state(item).contains(PseudoState::CHECKED | PseudoState::SELECTED));
             let star = crate::craft_harness::required_text(&ui, "★");
             assert_eq!(ui.tree.node_foreground(star), palette("$text.primary"), "{theme}");
-            let image = cpu.capture(&ui).unwrap().image;
+            let image = cpu.capture(&ui).unwrap().into_image();
             let bounds = visual(&ui, item);
             let ratio = mark_contrast(&image, bounds, palette("$surface.base"), theme);
             if let Some(dir) = std::env::var_os("FRET_CAPTURE_P44_APP_PNG_DIR") {

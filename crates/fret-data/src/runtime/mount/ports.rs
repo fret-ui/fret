@@ -85,8 +85,9 @@ impl Native {
         mount: &'a MountedBundle,
     ) -> impl Iterator<Item = (usize, u32)> + 'a {
         self.inputs.iter().flat_map(move |&(_, index)| {
-            let property = &mount.bundle.nodes[self.node].props[index];
-            std::iter::once((property.instance, property.binding.dag)).chain(
+            let node = &mount.bundle.nodes[self.node];
+            let property = &node.props()[index];
+            std::iter::once((node.prop_instance(property), property.binding.dag)).chain(
                 property
                     .guards
                     .iter()
@@ -140,7 +141,7 @@ impl Native {
     ) -> UiValue {
         let node = &mount.bundle.nodes[self.node];
         let authored = self.inputs.iter().rev().find_map(|&(live, index)| {
-            let property = &node.props[index];
+            let property = &node.props()[index];
             if !property.guards.iter().all(|guard| {
                 if style::container_condition(&mount.bundle.program, guard.dag) {
                     return false;
@@ -169,7 +170,7 @@ impl Native {
             let inputs = style::Inputs::app(
                 mount,
                 store,
-                Some(property.instance),
+                Some(node.prop_instance(property)),
                 Some(self.node),
                 Some(tree.tree()),
             )
@@ -995,7 +996,7 @@ pub(super) fn link_native(
             .map(|name| (false, name))
             .chain([(true, name)])
         {
-            for (index, _property) in retained.props.iter().enumerate().filter(|(_, property)| {
+            for (index, _property) in retained.props().iter().enumerate().filter(|(_, property)| {
                 property.directive.is_none()
                     && mount
                         .bundle

@@ -202,7 +202,7 @@ impl Sites {
             if node.features.has(Features::MOTION) || node.motion.is_some() {
                 self.motion.insert(index);
             }
-            for prop in &node.props {
+            for prop in node.props() {
                 if prop
                     .guards
                     .iter()
@@ -254,7 +254,7 @@ impl Sites {
                     readers.remove(&index);
                 }
             };
-            for prop in &mount.bundle.nodes[i].props {
+            for prop in mount.bundle.nodes[i].props() {
                 remove(prop.binding.dag);
             }
             Self::caller_bindings(mount, i, remove);

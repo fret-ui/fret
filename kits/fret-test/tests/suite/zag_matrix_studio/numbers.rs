@@ -40,7 +40,7 @@ fn handle(ui: &FretTester, editor: NodeId) -> NodeId {
 fn terminal(ui: &mut FretTester) -> UiAction {
     let commits: Vec<_> = ui
         .take_output()
-        .actions
+        .into_actions()
         .into_iter()
         .filter(|action| {
             matches!(
@@ -92,7 +92,7 @@ fn scrub_slop_opens_the_text_editor_and_invalid_drafts_recover_on_escape_and_blu
     assert_eq!(ui.tree.focused(), Some(editor));
     assert!(ui.tree.is_text_editing(editor));
     assert!(ui.tree.pointer_capture(PointerId::Mouse).is_none());
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 
     let elsewhere = keyed(&ui, "elsewhere");
     for exit in [KeyCode::Escape, KeyCode::Tab] {
@@ -105,7 +105,7 @@ fn scrub_slop_opens_the_text_editor_and_invalid_drafts_recover_on_escape_and_blu
         assert_eq!(access.update.focus, access.id(editor));
         assert_eq!(access.node(editor).role(), Role::SpinButton);
         assert!(access.node(editor).error_message().is_some());
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         let [
             UiAction::SetPath {
                 phase: EditPhase::Begin,
@@ -130,7 +130,7 @@ fn scrub_slop_opens_the_text_editor_and_invalid_drafts_recover_on_escape_and_blu
             let target = handle(&ui, editor);
             click(&mut ui, target);
         }
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         assert!(
             matches!(actions.as_slice(), [UiAction::SetPath { phase: EditPhase::Cancel, tx: cancelled, .. }] if cancelled == tx),
             "{actions:?}"
@@ -173,7 +173,7 @@ fn scrub_shift_and_alt_scale_pointer_travel_and_cancel_releases_capture() {
         let state = ui.base.state(control).unwrap();
         assert_eq!(state.accepted_value(), &UiValue::F64(2.0));
         assert!((state.displayed_value().as_f64().unwrap() - (2.0 + delta)).abs() < 1e-9);
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         let [
             UiAction::SetPath {
                 phase: EditPhase::Begin,
@@ -197,7 +197,7 @@ fn scrub_shift_and_alt_scale_pointer_travel_and_cancel_releases_capture() {
             id: PointerId::Mouse,
         });
         tick(&mut ui);
-        assert!(matches!(ui.take_output().actions.as_slice(), [
+        assert!(matches!(ui.take_output().actions(), [
             UiAction::SetPath { phase: EditPhase::Cancel, tx: cancelled, .. }
         ] if cancelled == tx));
         assert!(ui.tree.pointer_capture(PointerId::Mouse).is_none());
@@ -295,19 +295,19 @@ drag_number &gain_scrub(
         assert_eq!(*mode, EditMode::RelativeDelta(1.0));
         let edited = [2.0, 5.0].map(|value| mode.apply_to(&UiValue::F64(value)).unwrap());
         assert_eq!(edited, [UiValue::F64(3.0), UiValue::F64(6.0)], "{reason:?}");
-        let observation = MixedChannelScrubObservation {
-            initial_values: vec![2.0, 5.0],
-            edited_values: edited.map(|value| value.as_f64().unwrap()).into(),
-            expected_delta: Some(1.0),
-            expected_scale: None,
-            tolerance: 1e-9,
-        };
+        let observation = MixedChannelScrubObservation::new(
+            vec![2.0, 5.0],
+            edited.map(|value| value.as_f64().unwrap()).into(),
+            Some(1.0),
+            None,
+            1e-9,
+        );
         let finding = if reason == ChangeReason::Drag {
             inspect_mixed_channel_scrub(&observation, Some(&ui.tree), Some(editor))
         } else {
             inspect_mixed_channel_step(&observation, mode, Some(&ui.tree), Some(editor))
         };
-        assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+        assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
         assert_eq!(
             ui.base.state(control).unwrap().accepted_value(),
             &UiValue::Null
@@ -424,7 +424,7 @@ impl VectorCase<'_> {
         assert_eq!(values(&ui, &controls, true), self.after);
         assert_eq!(values(&ui, &controls, false), self.before);
 
-        let live = ui.take_output().actions;
+        let live = ui.take_output().into_actions();
         let mut transaction = None;
         assert_eq!(live.len(), self.channels.len() * 2, "{live:?}");
         for phase in [EditPhase::Begin, EditPhase::Live] {
@@ -455,7 +455,7 @@ impl VectorCase<'_> {
         up(ui, end);
         tick(ui);
         assert!(ui.tree.pointer_capture(PointerId::Mouse).is_none());
-        let commits = ui.take_output().actions;
+        let commits = ui.take_output().into_actions();
         assert_eq!(commits.len(), self.channels.len(), "{commits:?}");
         for (action, channel) in commits.iter().zip(self.channels) {
             let UiAction::SetPath {
@@ -569,19 +569,19 @@ fn proportional_host_rejection_rolls_back_even_after_one_axis_is_acknowledged() 
     assert_eq!(displayed, case.before);
     assert_eq!(accepted, case.before);
     let finding = inspect_proportional_lock(
-        &ProportionalLockObservation {
-            initial_values: case.before,
-            preview_values: &preview,
-            accepted_while_pending: &pending,
-            displayed_after_rejection: &displayed,
-            accepted_after_rejection: &accepted,
-            expected_ratio: 2.0,
-            tolerance: 1e-9,
-        },
+        &ProportionalLockObservation::new(
+            case.before,
+            &preview,
+            &pending,
+            &displayed,
+            &accepted,
+            2.0,
+            1e-9,
+        ),
         Some(&ui.tree),
         Some(labelled(&ui, "Vector X")),
     );
-    assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+    assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
     assert!(
         controls
             .iter()
@@ -648,7 +648,7 @@ PropertyRow(
 
     let copy = labelled(&ui, "Copy Exposure");
     access.perform(&mut ui, copy, Action::Click);
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert!(
         matches!(actions.as_slice(), [UiAction::Trigger { action, payload: None, .. }]
         if ui.store.action_interner().resolve(*action) == Some("studio.copy-gain"))
@@ -667,7 +667,7 @@ fn relative_scrub_cancels_preview_then_commits_one_undo_record() {
         down(&mut ui, origin);
         move_to(&mut ui, origin, end);
         tick(&mut ui);
-        let events = ui.take_output().actions;
+        let events = ui.take_output().into_actions();
         let [
             UiAction::SetPath {
                 phase: EditPhase::Begin,
@@ -694,7 +694,7 @@ fn relative_scrub_cancels_preview_then_commits_one_undo_record() {
             });
             tick(&mut ui);
             assert!(
-                matches!(ui.take_output().actions.as_slice(),[UiAction::SetPath{phase:EditPhase::Cancel,tx:id,..}] if tx==id)
+                matches!(ui.take_output().actions(),[UiAction::SetPath{phase:EditPhase::Cancel,tx:id,..}] if tx==id)
             );
             assert!(ui.tree.pointer_capture(PointerId::Mouse).is_none());
             assert_eq!(AccessFrame::read(&ui).node(editor).value(), Some("Mixed"));

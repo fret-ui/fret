@@ -366,7 +366,7 @@ impl Session {
             return Ok((true, result));
         }
         let batch = args.ops;
-        if batch.as_ref().is_some_and(|batch| batch.ops.is_empty()) {
+        if batch.as_ref().is_some_and(|batch| batch.ops().is_empty()) {
             return Err("expected a nonempty patch batch".into());
         }
         if self.drafts.values().map(Vec::len).sum::<usize>() >= MAX_DRAFTS {
@@ -374,7 +374,7 @@ impl Session {
         }
         let previous = self.drafts.get(&entry).and_then(|stack| stack.last());
         let batch_descriptor = Batch {
-            operations: batch.as_ref().map_or(0, |batch| batch.ops.len()),
+            operations: batch.as_ref().map_or(0, |batch| batch.ops().len()),
             batch_sha256: fret_tooling::sha256(&serde_json::to_vec(&batch)?),
         };
         let baseline = args

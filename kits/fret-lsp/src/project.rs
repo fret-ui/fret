@@ -265,13 +265,13 @@ impl Project {
     pub(crate) fn catalog_input(&self) -> Option<&Path> {
         self.catalog_error
             .as_ref()
-            .map(|error| error.path.as_path())
+            .map(|error| error.path())
             .or_else(|| self.catalog.path())
     }
 
     pub(crate) fn mis_cased_input(&self) -> Option<&Path> {
         let error = self.catalog_error.as_ref()?;
-        (error.code == "E601").then_some(error.path.as_path())
+        (error.code() == "E601").then_some(error.path())
     }
 
     pub(crate) fn refresh(
@@ -397,7 +397,7 @@ impl Project {
         let mut diagnostics = Vec::new();
         if let Some(error) = &self.catalog_error {
             let mut issue = error.diagnostic(entry.as_str());
-            issue.message = format!("{}: {}", error.path.display(), issue.message);
+            issue.message = format!("{}: {}", error.path().display(), issue.message);
             diagnostics.push(Issue {
                 diagnostic: issue,
                 related: Vec::new(),
@@ -412,14 +412,17 @@ impl Project {
             .collect();
         let mut damaged = false;
         for projection in &documents {
-            let Ok(uri) = self.files.package_roots().resolve(projection.index.uri()) else {
+            let Ok(uri) = self.files.package_roots().resolve(projection.index().uri()) else {
                 continue;
             };
             let scope = self.index.scope(&uri, catalog, &self.files);
             let semantic = projection_diagnostics(projection, &documents, catalog, &scope);
-            diagnostics.extend(semantic.into_iter().map(|mut semantic| Issue {
-                related: std::mem::take(&mut semantic.related),
-                diagnostic: semantic.into_diagnostic(),
+            diagnostics.extend(semantic.into_iter().map(|semantic| {
+                let (diagnostic, related) = semantic.into_parts();
+                Issue {
+                    diagnostic,
+                    related,
+                }
             }));
             diagnostics.extend(
                 deprecation_diagnostics(projection, &documents)
@@ -429,7 +432,7 @@ impl Project {
                         related: Vec::new(),
                     }),
             );
-            damaged |= !projection.index.parse().is_ok();
+            damaged |= !projection.index().parse().is_ok();
         }
         if self.manifest.is_some() || !damaged && self.files.is_embedded(entry) {
             return self.inspect_package(entry, diagnostics, overlays, manifest);
@@ -563,10 +566,10 @@ impl Project {
         for uri in uris.values() {
             let name = self.files.package_name(uri).unwrap_or("editor");
             for import in self.index.document(uri)?.imports() {
-                let Some((id, export)) = package_import(&import.path) else {
+                let Some((id, export)) = package_import(import.path()) else {
                     continue;
                 };
-                let Some(target) = self.files.resolve_import(uri, &import.path) else {
+                let Some(target) = self.files.resolve_import(uri, import.path()) else {
                     continue;
                 };
                 let Some((package, path)) = self
@@ -762,8 +765,8 @@ impl Project {
             };
             let outer_import = self.index.import_span(entry, uri).filter(|_| uri != entry);
             packages.extend(document.imports().iter().filter_map(|import| {
-                let package = self.files.imported_package(uri, &import.path)?;
-                Some((package, outer_import.unwrap_or(import.span.bytes)))
+                let package = self.files.imported_package(uri, import.path())?;
+                Some((package, outer_import.unwrap_or(import.span().bytes)))
             }));
         }
         // A reachable package's manifest can fail compilation even when none of its sources
@@ -815,7 +818,7 @@ impl Project {
             .cloned()
             .collect();
         if let Some(error) = &self.catalog_error
-            && error.path == path
+            && error.path() == path
         {
             diagnostics.push(error.diagnostic(logical.as_str()));
         }
@@ -1092,7 +1095,7 @@ pub(crate) fn locate_file<'a>(
 fn project_root(start: &Path, boundary: Option<&Path>) -> Option<PathBuf> {
     let manifest = match project_manifest(start, boundary) {
         Ok(manifest) => manifest?,
-        Err(error) if error.path.is_file() => error.path,
+        Err(error) if error.path().is_file() => error.into_path(),
         Err(_) => return None,
     };
     manifest.parent().map(Path::to_owned)

@@ -81,7 +81,7 @@ action save(String) = "save"
             .unwrap()
             .path;
         assert_eq!(ui.store.get(notes).unwrap().as_str(), Some("Draft"));
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
 
         assert!(
             ui.dispatch_raw(enter(platform.primary_modifiers()))
@@ -396,7 +396,7 @@ fn number_field_renders_one_selectable_rejection_message() {
     );
     ui.click(&Finder::Key("number_increase"), true).unwrap();
     let output = ui.take_output();
-    let write = output.actions.iter().find(|action| {
+    let write = output.actions().iter().find(|action| {
         matches!(action, UiAction::SetPath { path, phase: EditPhase::Commit, .. } if *path == amount)
     }).expect("a numeric step should commit a host write");
     let message = "The quantity is unavailable";
@@ -578,7 +578,7 @@ Tabs(selected: 1u64, items: [{ id: 1u64, label: "First section", closable: true 
     assert_eq!(ui.tree.bounds(first).unwrap(), first_bounds);
     assert_eq!(ui.tree.bounds(close).unwrap(), close_bounds);
     ui.click(&Finder::Key("tab_close"), true).unwrap();
-    assert!(ui.take_output().actions.iter().any(|action| matches!(
+    assert!(ui.take_output().actions().iter().any(|action| matches!(
         action,
         UiAction::Trigger {
             payload: Some(fret_core::UiValue::U64(1)),

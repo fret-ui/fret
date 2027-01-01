@@ -1,8 +1,6 @@
 //! Freeze A v1 snapshots and parity between one-shot and persistent query sessions.
 #![forbid(unsafe_code)]
-#[path = "hir_freeze_a_parity/audit.rs"]
 mod audit;
-#[path = "hir_freeze_a_parity/frozen.rs"]
 mod frozen;
 
 use fret_compiler::{

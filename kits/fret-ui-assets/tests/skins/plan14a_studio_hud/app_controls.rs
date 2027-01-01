@@ -199,7 +199,7 @@ import { CarouselSlide } from "@fret_ui/app/core"
             paths: paths.clone(),
             point: location,
         });
-        assert!(ui.take_output().actions.into_iter().any(|action| matches!(action,
+        assert!(ui.take_output().into_actions().into_iter().any(|action| matches!(action,
             UiAction::ExternalFileDrop { target, paths: dropped, .. } if target == zone && dropped == paths
         )));
         click(&mut ui, browse);
@@ -286,7 +286,7 @@ fn drag_only_dropzone_has_no_browse_button_and_still_accepts_files() {
         paths: paths.clone(),
         point,
     });
-    assert!(ui.take_output().actions.into_iter().any(|action| matches!(action,
+    assert!(ui.take_output().into_actions().into_iter().any(|action| matches!(action,
         UiAction::ExternalFileDrop { target, paths: dropped, .. } if target == zone && dropped == paths
     )));
 }
@@ -340,7 +340,7 @@ fn carousel_clamps_async_shrinks_without_rewriting_the_page() {
     assert_eq!(all_slides.len(), 4);
     let next = labelled(&ui, "Next slide");
     click(&mut ui, next);
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     let commits: Vec<_> = actions
         .iter()
         .filter(|action| {

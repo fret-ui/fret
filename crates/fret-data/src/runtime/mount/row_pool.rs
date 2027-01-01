@@ -459,7 +459,7 @@ impl MountedBundle {
                     || !node.writebacks.is_empty()
                     || node.features.has(Features::SKIN)
                     || matches!(node.tag.as_str(), "rich" | "rich_text")
-                    || node.props.iter().any(|prop| match prop.binding.key {
+                    || node.props().iter().any(|prop| match prop.binding.key {
                         PropKey::PortalHost
                         | PropKey::FocusScope
                         | PropKey::Animation
@@ -513,13 +513,15 @@ impl MountedBundle {
                 .map_or(self.bundle.root, |index| self.bundle.nodes[index].node);
             let node = &mut self.bundle.nodes[index];
             let staged = node.node;
-            node.node = node.defaults.admit_node(
+            let admitted = node.defaults.admit_node(
                 tree,
                 None,
                 &node.defaults.kind,
+                node.initial.as_deref(),
                 Some(parent),
                 staging.key(staged),
             )?;
+            admitted.install(node);
             self.attach_node(tree, store, index, super::AttachMode::Fresh);
             let node = &mut self.bundle.nodes[index];
             if node.theme_scope.is_some() {
@@ -699,7 +701,7 @@ impl MountedBundle {
 
     pub(crate) fn row_has_dynamic_key(&self) -> bool {
         self.bundle.nodes.iter().any(|node| {
-            node.props.iter().any(|prop| {
+            node.props().iter().any(|prop| {
                 prop.binding.key == PropKey::Builtin(BuiltinProp::Key)
                     && (rom::literal(&self.bundle.program, prop.binding.dag).is_none()
                         || !prop.guards.is_empty())

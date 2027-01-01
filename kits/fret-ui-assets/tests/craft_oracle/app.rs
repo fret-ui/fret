@@ -166,7 +166,7 @@ export component Scene() {
     assert_eq!(ring.ring_color.a, 1.0);
     key_down(&mut ui, KeyCode::Enter);
     assert_eq!(ui.tree.focused(), Some(disabled));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -611,7 +611,7 @@ fn check_pin_slot(ui: &FretTester, slot: NodeId, expected: &str) {
     check_pin_ink(
         ui,
         slot,
-        &CpuGoldenRenderer::default().capture(ui).unwrap().image,
+        CpuGoldenRenderer::default().capture(ui).unwrap().image(),
     );
     assert!(
         (center(target) - center(slot)).abs() <= 1.0,
@@ -665,7 +665,10 @@ export component Scene() {{
                 };
                 assert_eq!(rings, [expected], "{theme}/{kind}/{state}");
                 let b = required_bounds(ui, expected);
-                let image = CpuGoldenRenderer::default().capture(ui).unwrap().image;
+                let image = CpuGoldenRenderer::default()
+                    .capture(ui)
+                    .unwrap()
+                    .into_image();
                 let x = (b.x + b.width / 2.) as u32;
                 let top = b.y.round() as u32;
                 assert_ne!(image.pixel(x, top - 1), image.pixel(x, top - 6));
@@ -744,7 +747,10 @@ export component Scene() {{
                     ui.pump(Duration::ZERO).unwrap();
                 }
                 let ink = ui.tree.style(keyed(&ui, "ink")).unwrap().background;
-                let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+                let image = CpuGoldenRenderer::default()
+                    .capture(&ui)
+                    .unwrap()
+                    .into_image();
                 save_fixture_capture(
                     &image,
                     &format!("rating-{theme}-{dir:?}-disabled-{disabled}.png"),
@@ -863,7 +869,10 @@ export component Scene() {{
                     ui.pump(Duration::ZERO).unwrap();
                 }
                 if private {
-                    let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+                    let image = CpuGoldenRenderer::default()
+                        .capture(&ui)
+                        .unwrap()
+                        .into_image();
                     assert_eq!(package_fixtures::parts(&ui, "caret").count(), 0);
                     assert_eq!(ui.tree.visual_bounds(editor), Some(initial_bounds));
                     let b = initial_bounds;
@@ -901,7 +910,10 @@ export component Scene() {{
             }
             assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), "123456");
             if mode == "masked" {
-                let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+                let image = CpuGoldenRenderer::default()
+                    .capture(&ui)
+                    .unwrap()
+                    .into_image();
                 bullet_width = Some(check_pin_ink(&ui, slots[0], &image));
             }
             if !private {
@@ -1168,7 +1180,7 @@ export component Scene() {
     });
     ui.pump(Duration::ZERO).unwrap();
     assert!(
-        matches!(ui.take_output().actions.as_slice(), [UiAction::ExternalFileDrop {paths: received,..}, UiAction::Trigger {action, payload: None,..}] if *received == paths && ui.store.action_interner().resolve(*action) == Some("dropped"))
+        matches!(ui.take_output().actions(), [UiAction::ExternalFileDrop {paths: received,..}, UiAction::Trigger {action, payload: None,..}] if *received == paths && ui.store.action_interner().resolve(*action) == Some("dropped"))
     );
     for paths in [vec!["bad.pdf".into()], vec!["one.png".into(); 3]] {
         ui.dispatch(InputEvent::ExternalFileHover {
@@ -1181,7 +1193,7 @@ export component Scene() {
         );
         ui.dispatch(InputEvent::ExternalFileDrop { point, paths });
         ui.pump(Duration::ZERO).unwrap();
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
         assert_eq!(ui.tree.state_attr(target, "data-drop-rejected"), None);
     }
     let messages = announcements.pull(&ui.tree);
@@ -1255,14 +1267,14 @@ export component Scene() { FileDropzone(multiple: false) }
         paths: vec!["one.png".into(), "two.png".into()],
     });
     ui.pump(Duration::ZERO).unwrap();
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     ui.dispatch(InputEvent::ExternalFileDrop {
         point,
         paths: vec!["one.png".into()],
     });
     ui.pump(Duration::ZERO).unwrap();
     assert!(
-        matches!(ui.take_output().actions.as_slice(), [UiAction::ExternalFileDrop { target: node, .. }] if *node == target)
+        matches!(ui.take_output().actions(), [UiAction::ExternalFileDrop { target: node, .. }] if *node == target)
     );
 }
 
@@ -1583,7 +1595,10 @@ mod app_wave3 {
     }
 
     fn capture(ui: &mut FretTester) -> RgbaImage {
-        CpuGoldenRenderer::default().capture(ui).unwrap().image
+        CpuGoldenRenderer::default()
+            .capture(ui)
+            .unwrap()
+            .into_image()
     }
 
     fn center(rect: Rect) -> [f32; 2] {
@@ -2890,7 +2905,10 @@ export component Scene() {
     );
     assert!(ui.tree.pseudo_state(close).contains(PseudoState::DISABLED));
     assert_eq!(ui.tree.state_attr(close, "data-active"), Some("true"));
-    let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+    let image = CpuGoldenRenderer::default()
+        .capture(&ui)
+        .unwrap()
+        .into_image();
     save_fixture_capture(&image, "disabled-close.png");
     let rect = required_bounds(&ui, icon);
     let paper = pixel_luminance(image.pixel(rect.x as u32, rect.y as u32).unwrap());

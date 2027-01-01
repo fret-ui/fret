@@ -3,10 +3,18 @@ use fret_tooling::{
 };
 use fret_tooling::{
     catalog::TagScope,
-    semantic::{Projection, RenameError},
+    semantic::{Projection, RenameError, SymbolSite},
 };
 
 const URI: &str = "main.fret";
+
+#[test]
+fn symbol_site_only_accepts_positions_in_the_index() {
+    let index = DocumentIndex::new(URI, "@fret(1)\nexport component Main() {}\n");
+    let site = SymbolSite::new(&index, 0).unwrap();
+    assert_eq!(site.symbol().name(), "Main");
+    assert!(SymbolSite::new(&index, index.symbols().len()).is_none());
+}
 
 #[test]
 fn composition_rename_preserves_the_other_side_of_each_shorthand() {
@@ -41,14 +49,11 @@ export component Main() {
         assert!(index.parse().is_ok(), "{:?}", index.parse().diagnostics());
     }
     let projections = [
-        Projection {
-            index: &leaf_index,
-            imports: Default::default(),
-        },
-        Projection {
-            index: &wrapper_index,
-            imports: [("./leaf.fret".into(), "leaf.fret".into())].into(),
-        },
+        Projection::new(&leaf_index, Default::default()),
+        Projection::new(
+            &wrapper_index,
+            [("./leaf.fret".into(), "leaf.fret".into())].into(),
+        ),
     ];
     for (index, site, name, expansion, caller) in [
         (
@@ -103,9 +108,9 @@ export component Main() {
             name,
         )
         .unwrap_or_else(|error| panic!("{} {site}: {error}", index.uri()));
-        let changes = edits.iter().find(|doc| doc.document == URI).unwrap();
+        let changes = edits.iter().find(|doc| doc.document() == URI).unwrap();
         let updated = Source::new(URI, wrapper)
-            .apply(&changes.revision, &changes.edits)
+            .apply(changes.revision(), changes.edits())
             .unwrap();
         assert!(
             updated.text().contains(expansion),
@@ -177,20 +182,17 @@ component Main() {
 }
 "##;
     let index = DocumentIndex::new(URI, text);
-    let projection = Projection {
-        index: &index,
-        imports: Default::default(),
-    };
+    let projection = Projection::new(&index, Default::default());
     let position = index
         .position(text.find("{row.name}").unwrap() + 2)
         .unwrap();
     let plan = plan_rename(&[projection], URI, index.revision(), position, "item").unwrap();
     assert_eq!(plan.len(), 1);
-    assert_eq!(plan[0].edits.len(), 3);
+    assert_eq!(plan[0].edits().len(), 3);
     let source = Source::new(URI, text);
     assert_eq!(
         source
-            .apply(source.version(), &plan[0].edits)
+            .apply(source.version(), plan[0].edits())
             .unwrap()
             .text(),
         text.replace("for row", "for item")
@@ -203,10 +205,7 @@ component Main() {
 fn reserved_query_roots_cannot_be_authored_by_rename() {
     let text = "@fret(1)\ntokens Spacing as spacing { gap: Length = 12px }\ncomponent Main() { row(gap: $spacing.gap) }\n";
     let index = DocumentIndex::new(URI, text);
-    let projection = Projection {
-        index: &index,
-        imports: Default::default(),
-    };
+    let projection = Projection::new(&index, Default::default());
     let position = index.position(text.find("$spacing").unwrap() + 1).unwrap();
     for reserved in ["env", "view"] {
         assert!(
@@ -602,14 +601,8 @@ component Main() {
     let buses = DocumentIndex::new("buses.fret", source);
     let main = DocumentIndex::new(URI, caller);
     let projections = [
-        Projection {
-            index: &buses,
-            imports: Default::default(),
-        },
-        Projection {
-            index: &main,
-            imports: [("./buses.fret".into(), "buses.fret".into())].into(),
-        },
+        Projection::new(&buses, Default::default()),
+        Projection::new(&main, [("./buses.fret".into(), "buses.fret".into())].into()),
     ];
     for index in [&buses, &main] {
         assert!(index.parse().is_ok(), "{:?}", index.parse().diagnostics());
@@ -632,8 +625,8 @@ component Main() {
                 } else {
                     source.find(member).unwrap()
                 };
-                assert_eq!(site.index.uri(), buses.uri());
-                assert_eq!(site.symbol().span.bytes.start, expected);
+                assert_eq!(site.index().uri(), buses.uri());
+                assert_eq!(site.symbol().span().bytes.start, expected);
                 hits += usize::from(!filter);
             }
         }
@@ -649,9 +642,13 @@ component Main() {
         .unwrap();
         assert_eq!(edits.len(), 2);
         for doc in edits {
-            let original = if doc.document == URI { caller } else { source };
-            let updated = Source::new(&doc.document, original)
-                .apply(&doc.revision, &doc.edits)
+            let original = if doc.document() == URI {
+                caller
+            } else {
+                source
+            };
+            let updated = Source::new(doc.document(), original)
+                .apply(doc.revision(), doc.edits())
                 .unwrap();
             let mut expected = original
                 .replace(
@@ -659,7 +656,7 @@ component Main() {
                     &format!("Table::{replacement}"),
                 )
                 .replace(&format!("Rows::{member}"), &format!("Rows::{replacement}"));
-            if doc.document != URI {
+            if doc.document() != URI {
                 expected = expected.replacen(member, replacement, 1);
             }
             assert_eq!(updated.text(), expected);
@@ -675,15 +672,12 @@ component Wrapper() { Leaf() { fill body(value: v) => slot editor(count: v) } }
 component Main() { Wrapper() { fill editor(count: item) { text(f"{item}") } } }
 "#;
     let index = DocumentIndex::new(URI, source);
-    let projections = [Projection {
-        index: &index,
-        imports: Default::default(),
-    }];
+    let projections = [Projection::new(&index, Default::default())];
     for field in ["value", "count"] {
         let position = index.position(source.rfind(field).unwrap()).unwrap();
         let edits = plan_rename(&projections, URI, index.revision(), position, "amount").unwrap();
         let updated = Source::new(URI, source)
-            .apply(index.revision(), &edits[0].edits)
+            .apply(index.revision(), edits[0].edits())
             .unwrap();
         assert_eq!(updated.text(), source.replace(field, "amount"));
     }

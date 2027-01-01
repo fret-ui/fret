@@ -71,7 +71,7 @@ export component Story() {
     let trigger = keyed(&tester, "dialog_trigger");
     tester.click(&Finder::Key("dialog_trigger"), true).unwrap();
     let output = tester.take_output();
-    assert_trigger(&tester, &output.actions, trigger, "preview.settings.open");
+    assert_trigger(&tester, output.actions(), trigger, "preview.settings.open");
     let open = mounted_path(&tester, "settings_open");
     assert!(tester.store.set(open, UiValue::Bool(true)));
     tester.pump(Duration::ZERO).unwrap();

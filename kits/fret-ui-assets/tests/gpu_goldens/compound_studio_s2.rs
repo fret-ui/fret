@@ -128,7 +128,7 @@ export component Scene() {{
         .unwrap()
         .unwrap();
     assert_eq!(controller.picker().linear(), raw);
-    assert_eq!(ui.pump_until_settled().unwrap().wake, WakeDemand::Parked);
+    assert_eq!(ui.pump_until_settled().unwrap().wake(), WakeDemand::Parked);
     assert_eq!(ui.store.evaluation_faults(), Default::default());
     required_text(&ui, &format!("WCAG {:.2}:1", report.wcag_ratio));
     required_text(&ui, &format!("APCA {:+.1} Lc", report.apca_lc));

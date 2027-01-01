@@ -60,12 +60,12 @@ async fn naming_warnings_match_the_source_api_even_when_loading_or_parsing_fails
         let expected = source_diagnostics(&index, &catalog, &TagScope::default());
         let expected: Vec<_> = expected
             .into_iter()
-            .filter(|item| item.severity == Severity::Warning)
+            .filter(|item| item.severity() == Severity::Warning)
             .collect();
         assert_eq!(actual.len(), expected.len());
         for (published, local) in actual.into_iter().zip(expected) {
-            assert_eq!(published["code"], local.code.as_str());
-            let span = local.primary.bytes;
+            assert_eq!(published["code"], local.code().as_str());
+            let span = local.primary().bytes;
             let expected = local.into_diagnostic();
             let message = match expected.fix {
                 Some(fix) => format!("{}\nFix: {fix}", expected.message),

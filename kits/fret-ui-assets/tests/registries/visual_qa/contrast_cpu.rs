@@ -23,13 +23,13 @@ Tabs(
             (SCALE * center(rect)[1]) as u32,
         ];
         let mut cpu = CpuGoldenRenderer::default();
-        let rest = cpu.capture(&ui).unwrap().image;
+        let rest = cpu.capture(&ui).unwrap().into_image();
         crate::craft_harness::key_down(&mut ui, KeyCode::Tab);
         assert_eq!(ui.tree.focused(), Some(tab), "{theme}");
         crate::craft_harness::key_down(&mut ui, KeyCode::Tab);
         assert_eq!(ui.tree.focused(), Some(panel), "{theme}");
         settle(&mut ui);
-        let focused = cpu.capture(&ui).unwrap().image;
+        let focused = cpu.capture(&ui).unwrap().into_image();
         assert_ne!(
             rest.pixel(sample[0], sample[1]),
             focused.pixel(sample[0], sample[1]),
@@ -101,7 +101,7 @@ fn registered_disabled_commands_keep_disabled_ink_and_cursor_while_hovered() {
         ui.dispatch(
             PointerPhase::Up(fret_core::PointerButton::Primary).at(PointerId::Mouse, point),
         );
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
     }
 }
 
@@ -319,7 +319,7 @@ fn app_brand_slider_and_solid_button_contrast_on_both_schemes() {
                 DataStore::new(),
             );
             settle(&mut ui);
-            let image = cpu.capture(&ui).unwrap().image;
+            let image = cpu.capture(&ui).unwrap().into_image();
             if brand == "blue" {
                 crate::craft_harness::save_fixture_capture(
                     &image,

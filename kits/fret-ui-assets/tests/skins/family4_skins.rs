@@ -469,7 +469,7 @@ fn official_menubar_drag_selects_checkables_and_emits_one_authored_callback() {
                 ui.base.state(control).unwrap().accepted_value(),
                 &UiValue::Bool(true)
             );
-            let actions = ui.take_output().actions;
+            let actions = ui.take_output().into_actions();
             assert_eq!(actions.iter().filter(|action| matches!(action,
                 fret_core::UiAction::Trigger { action, payload: Some(payload), .. }
                 if ui.store.action_interner().resolve(*action) == Some("choose") && *payload == UiValue::U64(argument))).count(), 1, "App={} {label} {actions:?}", source == APP);

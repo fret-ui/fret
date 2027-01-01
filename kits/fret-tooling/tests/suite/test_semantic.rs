@@ -21,10 +21,7 @@ fn at(index: &DocumentIndex, text: &str) -> Position {
 }
 
 fn projection(index: &DocumentIndex) -> Projection<'_> {
-    Projection {
-        index,
-        imports: BTreeMap::new(),
-    }
+    Projection::new(index, BTreeMap::new())
 }
 
 #[test]
@@ -63,10 +60,7 @@ fn completes_the_header_and_typed_layout_values() {
         let position = index.position(marked.find('|').unwrap()).unwrap();
         let items = complete(&index, &catalog, &scope, position);
         assert_eq!(
-            items
-                .iter()
-                .map(|item| item.label.as_str())
-                .collect::<Vec<_>>(),
+            items.iter().map(|item| item.label()).collect::<Vec<_>>(),
             expected,
             "{marked}"
         );
@@ -100,7 +94,7 @@ fn scroll_query_completions_follow_intrinsic_capabilities() {
             .unwrap();
         let items = complete(&index, &catalog, &scope, cursor);
         assert_eq!(
-            items.iter().any(|item| item.label == "scroll.progress_y"),
+            items.iter().any(|item| item.label() == "scroll.progress_y"),
             prop.allows_scroll_progress(),
             "{}",
             prop.as_str()
@@ -168,7 +162,7 @@ fn scroll_feedback_and_flip_reuse_the_authoring_contract() {
         let items = complete(&index, &catalog, &scope, cursor);
         for label in expected {
             assert!(
-                items.iter().any(|item| item.label == *label),
+                items.iter().any(|item| item.label() == *label),
                 "{body}: {label}"
             );
         }
@@ -187,7 +181,7 @@ fn scroll_feedback_and_flip_reuse_the_authoring_contract() {
         assert!(
             !complete(&index, &catalog, &scope, cursor)
                 .iter()
-                .any(|item| item.label == "@flip" || item.label.starts_with("scroll.")),
+                .any(|item| item.label() == "@flip" || item.label().starts_with("scroll.")),
             "{body}"
         );
     }
@@ -217,9 +211,9 @@ frame(opacity:scroll.can_scroll_x || scroll.can_scroll_y ? 1.0 : 0.0) @flip(key:
     ] {
         let hover = hover(&index, &catalog, &scope, at(&index, word)).unwrap();
         assert!(
-            hover.contents.contains(description),
+            hover.contents().contains(description),
             "{word}: {}",
-            hover.contents
+            hover.contents()
         );
     }
 }
@@ -268,11 +262,11 @@ fn indexes_cst_symbols_and_utf16_ranges() {
             index
                 .symbols()
                 .iter()
-                .any(|symbol| symbol.kind == kind && symbol.name == name),
+                .any(|symbol| symbol.kind() == kind && symbol.name() == name),
             "{kind:?} {name}"
         );
     }
-    assert_eq!(index.imports()[0].path, "./library.fret");
+    assert_eq!(index.imports()[0].path(), "./library.fret");
     let reference = index
         .references()
         .iter()
@@ -309,11 +303,7 @@ fn incremental_index_matches_cold_parse_and_recovers_original_bytes() {
         "@fret(1)\ncomponent Card() {\n  state count: Number = 10;\n  row(opacity: count)\n}\n",
     );
     let offset = index.source().find("10").unwrap();
-    let edit = TextEdit {
-        start: offset,
-        end: offset + 2,
-        replacement: "".into(),
-    };
+    let edit = TextEdit::new(offset, offset + 2, "".into());
     assert_eq!(
         index.reparse("wrong-revision", &edit).unwrap_err(),
         EditError::Stale
@@ -343,10 +333,7 @@ fn incremental_index_matches_cold_parse_and_recovers_original_bytes() {
 #[test]
 fn external_descriptor_drives_completion_hover_and_diagnostics() {
     let catalog = scrubber();
-    let scope = TagScope {
-        package: "timeline".into(),
-        ..Default::default()
-    };
+    let scope = TagScope::default().with_package("timeline".into());
     let text = "@fret(1)\ncomponent Demo() {\n  Scrubber &scrubber(visible: true) {\n    on visibility_change(_value) => emit changed(true)\n  }\n  row @visual_from(&scrubber, .hover) { when &scrubber.scrubbing { opacity: 0.5 } }\n}\n";
     let index = DocumentIndex::new("demo.fret", text);
     assert!(index.parse().is_ok(), "{:?}", index.parse().diagnostics());
@@ -361,14 +348,14 @@ fn external_descriptor_drives_completion_hover_and_diagnostics() {
         assert!(
             completion
                 .iter()
-                .any(|item| item.kind == kind && item.label == label),
+                .any(|item| item.kind() == kind && item.label() == label),
             "{kind:?} {label}"
         );
     }
     let property = hover(&index, &catalog, &scope, at(&index, "visible:")).unwrap();
-    assert!(property.contents.contains("Presence port visibility"));
+    assert!(property.contents().contains("Presence port visibility"));
     let output = hover(&index, &catalog, &scope, at(&index, "scrubbing")).unwrap();
-    assert!(output.contents.contains("Output scrubbing"));
+    assert!(output.contents().contains("Output scrubbing"));
     assert!(source_diagnostics(&index, &catalog, &scope).is_empty());
 
     let invalid = DocumentIndex::new(
@@ -384,14 +371,14 @@ fn external_descriptor_drives_completion_hover_and_diagnostics() {
     ] {
         let diagnostic = diagnostics
             .iter()
-            .find(|diagnostic| diagnostic.code == code)
+            .find(|diagnostic| diagnostic.code() == code)
             .unwrap();
-        assert_eq!(diagnostic.revision, invalid.revision());
-        assert!(diagnostic.code.as_str().starts_with("descriptor."));
-        assert_eq!(diagnostic.fixes.len(), 1);
+        assert_eq!(diagnostic.revision(), invalid.revision());
+        assert!(diagnostic.code().as_str().starts_with("descriptor."));
+        assert_eq!(diagnostic.fixes().len(), 1);
         let source = Source::new(invalid.uri(), invalid.source());
-        let fix = &diagnostic.fixes[0];
-        let fixed = source.apply(&fix.revision, &fix.edits).unwrap();
+        let fix = &diagnostic.fixes()[0];
+        let fixed = source.apply(fix.revision(), fix.edits()).unwrap();
         assert!(fret_syntax::parse(fixed.text()).is_ok());
     }
 }
@@ -399,22 +386,19 @@ fn external_descriptor_drives_completion_hover_and_diagnostics() {
 #[test]
 fn completion_and_hover_work_on_damaged_documents_but_rename_does_not() {
     let catalog = scrubber();
-    let scope = TagScope {
-        package: "timeline".into(),
-        ..Default::default()
-    };
+    let scope = TagScope::default().with_package("timeline".into());
     let source = "@fret(1)\ncomponent Demo() {\n  state amount: Number = 1\n  Scrubber(visible: true, opacity: $\n";
     let index = DocumentIndex::new("demo.fret", source);
     assert!(!index.parse().is_ok());
     assert!(hover(&index, &catalog, &scope, at(&index, "visible:")).is_some());
     let position = index.position(source.len()).unwrap();
     let completion = complete(&index, &catalog, &scope, position);
-    assert!(completion.iter().any(|item| item.label == "amount"));
-    assert!(completion.iter().any(|item| item.label == "Scrubber"));
+    assert!(completion.iter().any(|item| item.label() == "amount"));
+    assert!(completion.iter().any(|item| item.label() == "Scrubber"));
     assert!(
         source_diagnostics(&index, &catalog, &scope)
             .iter()
-            .all(|diagnostic| matches!(diagnostic.code, SourceDiagnosticCode::Syntax(_)))
+            .all(|diagnostic| matches!(diagnostic.code(), SourceDiagnosticCode::Syntax(_)))
     );
     assert!(matches!(
         plan_rename(
@@ -442,9 +426,9 @@ fn rename_only_cst_identifiers_and_respects_scope() {
     )
     .unwrap();
     assert_eq!(edits.len(), 1);
-    assert_eq!(edits[0].edits.len(), 4);
+    assert_eq!(edits[0].edits().len(), 4);
     let source = Source::new(index.uri(), text);
-    let changed = source.apply(index.revision(), &edits[0].edits).unwrap();
+    let changed = source.apply(index.revision(), edits[0].edits()).unwrap();
     assert!(changed.text().contains("f\"count {quantity}\""));
     assert!(changed.text().contains("// count"));
     assert!(changed.text().contains("state count: Number = 2"));
@@ -469,10 +453,10 @@ fn rename_export_across_alias_projections_and_reject_disagreement() {
         "app.fret",
         "@fret(1)\nimport \"./cards.fret\" as cards\ncomponent App() { cards::Card }\n@mod override cards::Card { part surface { opacity: 0.5 } }\n",
     );
-    let mapped = Projection {
-        index: &consumer,
-        imports: BTreeMap::from([("./cards.fret".into(), "card.fret".into())]),
-    };
+    let mapped = Projection::new(
+        &consumer,
+        BTreeMap::from([("./cards.fret".into(), "card.fret".into())]),
+    );
     let edits = plan_rename(
         &[projection(&definition), mapped.clone()],
         definition.uri(),
@@ -485,16 +469,16 @@ fn rename_export_across_alias_projections_and_reject_disagreement() {
     assert_eq!(
         edits
             .iter()
-            .find(|file| file.document == "app.fret")
+            .find(|file| file.document() == "app.fret")
             .unwrap()
-            .edits
+            .edits()
             .len(),
         2
     );
-    let different = Projection {
-        index: &consumer,
-        imports: BTreeMap::from([("./cards.fret".into(), "other.fret".into())]),
-    };
+    let different = Projection::new(
+        &consumer,
+        BTreeMap::from([("./cards.fret".into(), "other.fret".into())]),
+    );
     assert_eq!(
         plan_rename(
             &[
@@ -578,19 +562,19 @@ fn selective_reexports_check_uniqueness_after_admitting_package_symbols() {
     let edge = &barrel.imports()[0];
     assert!(
         barrel
-            .import_candidates(edge.span.bytes, resolve)
+            .import_candidates(edge.span().bytes, resolve)
             .is_empty()
     );
     assert!(
         barrel
-            .imported_item(edge.selection.as_ref().unwrap()[0].span.bytes, resolve)
+            .imported_item(edge.selection().unwrap()[0].span().bytes, resolve)
             .is_none()
     );
 
     let visible = outside.imported_symbols(outside.source().len(), resolve);
     assert_eq!(visible.len(), 1, "{visible:?}");
     assert_eq!(visible[0].spelling, "shared");
-    assert_eq!(visible[0].declaration.symbol().kind, SymbolKind::Theme);
+    assert_eq!(visible[0].declaration.symbol().kind(), SymbolKind::Theme);
 }
 
 #[test]
@@ -603,10 +587,10 @@ fn rename_public_part_updates_overrides_and_preserves_forwarding_aliases() {
         "app.fret",
         "@fret(1)\nimport \"./card.fret\" as lib\ncomponent App() {\n  lib::Card as export part confirm = button {\n    override part button { opacity: 0.5 }\n    export part control = button\n  }\n}\n",
     );
-    let mapped = Projection {
-        index: &consumer,
-        imports: BTreeMap::from([("./card.fret".into(), "card.fret".into())]),
-    };
+    let mapped = Projection::new(
+        &consumer,
+        BTreeMap::from([("./card.fret".into(), "card.fret".into())]),
+    );
     let edits = plan_rename(
         &[projection(&library), mapped],
         library.uri(),
@@ -628,11 +612,11 @@ fn rename_public_part_updates_overrides_and_preserves_forwarding_aliases() {
     ] {
         let plan = edits
             .iter()
-            .find(|edit| edit.document == index.uri())
+            .find(|edit| edit.document() == index.uri())
             .unwrap();
-        assert_eq!(plan.edits.len(), fragments.len());
+        assert_eq!(plan.edits().len(), fragments.len());
         let result = Source::new(index.uri(), index.source())
-            .apply(&plan.revision, &plan.edits)
+            .apply(plan.revision(), plan.edits())
             .unwrap();
         for fragment in fragments {
             assert!(result.text().contains(fragment));
@@ -664,14 +648,14 @@ component Main() {
     let consumer = DocumentIndex::new("app.fret", text);
     let projections = [
         projection(&definition),
-        Projection {
-            index: &barrel,
-            imports: BTreeMap::from([("./motion.fret".into(), "motion.fret".into())]),
-        },
-        Projection {
-            index: &consumer,
-            imports: BTreeMap::from([("./barrel.fret".into(), "barrel.fret".into())]),
-        },
+        Projection::new(
+            &barrel,
+            BTreeMap::from([("./motion.fret".into(), "motion.fret".into())]),
+        ),
+        Projection::new(
+            &consumer,
+            BTreeMap::from([("./barrel.fret".into(), "barrel.fret".into())]),
+        ),
     ];
     for (old, new, expected) in [
         (
@@ -705,10 +689,10 @@ component Main() {
         assert_eq!(edits.len(), 2);
         let plan = edits
             .iter()
-            .find(|plan| plan.document == consumer.uri())
+            .find(|plan| plan.document() == consumer.uri())
             .unwrap();
         let changed = Source::new(consumer.uri(), text)
-            .apply(&plan.revision, &plan.edits)
+            .apply(plan.revision(), plan.edits())
             .unwrap();
         assert_eq!(changed.text(), expected);
     }
@@ -731,10 +715,10 @@ export component Main() {
     let main = DocumentIndex::new("main.fret", text);
     let projects = [
         projection(&library),
-        Projection {
-            index: &main,
-            imports: [("./palette.fret".into(), library.uri().into())].into(),
-        },
+        Projection::new(
+            &main,
+            [("./palette.fret".into(), library.uri().into())].into(),
+        ),
     ];
     let plans = plan_rename(
         &projects,
@@ -747,10 +731,10 @@ export component Main() {
     assert_eq!(plans.len(), 2);
     let plan = plans
         .iter()
-        .find(|plan| plan.document == main.uri())
+        .find(|plan| plan.document() == main.uri())
         .unwrap();
     let output = Source::new(main.uri(), text)
-        .apply(&plan.revision, &plan.edits)
+        .apply(plan.revision(), plan.edits())
         .unwrap();
     assert_eq!(output.text(), text.replace("base", "panel"));
 }
@@ -763,8 +747,8 @@ fn fill_bindings_shadow_outer_values_and_rename_in_lexical_scope() {
     let slots: Vec<_> = index
         .symbols()
         .iter()
-        .filter(|symbol| symbol.kind == SymbolKind::SlotBinding)
-        .map(|symbol| symbol.name.as_str())
+        .filter(|symbol| symbol.kind() == SymbolKind::SlotBinding)
+        .map(|symbol| symbol.name())
         .collect();
     assert_eq!(slots, ["row", "using", "row"]);
     let plans = plan_rename(
@@ -775,9 +759,9 @@ fn fill_bindings_shadow_outer_values_and_rename_in_lexical_scope() {
         "key",
     )
     .unwrap();
-    assert_eq!(plans[0].edits.len(), 2);
+    assert_eq!(plans[0].edits().len(), 2);
     let changed = Source::new(index.uri(), source)
-        .apply(index.revision(), &plans[0].edits)
+        .apply(index.revision(), plans[0].edits())
         .unwrap();
     assert_eq!(
         changed.text(),
@@ -788,18 +772,18 @@ fn fill_bindings_shadow_outer_values_and_rename_in_lexical_scope() {
     let alias = index
         .symbols()
         .iter()
-        .find(|symbol| symbol.kind == SymbolKind::SlotBinding && symbol.name == "using")
+        .find(|symbol| symbol.kind() == SymbolKind::SlotBinding && symbol.name() == "using")
         .unwrap();
     let plans = plan_rename(
         &[projection(&index)],
         index.uri(),
         index.revision(),
-        alias.span.start,
+        alias.span().start,
         "local",
     )
     .unwrap();
     let renamed = Source::new(index.uri(), source)
-        .apply(index.revision(), &plans[0].edits)
+        .apply(index.revision(), plans[0].edits())
         .unwrap();
     assert_eq!(renamed.text(), source.replace("using", "local"));
     assert!(
@@ -840,26 +824,23 @@ fn contextual_value_names_are_valid_rename_targets() {
             name,
         )
         .unwrap();
-        assert_eq!(edits[0].edits.len(), 2);
+        assert_eq!(edits[0].edits().len(), 2);
     }
 }
 
 #[test]
 fn component_and_descriptor_collisions_are_reported_without_a_call_site() {
     let catalog = scrubber();
-    let scope = TagScope {
-        package: "timeline".into(),
-        ..Default::default()
-    };
+    let scope = TagScope::default().with_package("timeline".into());
     let index = DocumentIndex::new("controls.fret", "@fret(1)\ncomponent Scrubber() {}\n");
     let diagnostic = source_diagnostics(&index, &catalog, &scope).pop().unwrap();
-    assert_eq!(diagnostic.code, SourceDiagnosticCode::AmbiguousTag);
-    assert!(diagnostic.message.contains("timeline::Scrubber"));
+    assert_eq!(diagnostic.code(), SourceDiagnosticCode::AmbiguousTag);
+    assert!(diagnostic.message().contains("timeline::Scrubber"));
     assert_eq!(
         hover(&index, &catalog, &scope, at(&index, "Scrubber"))
             .unwrap()
-            .contents,
-        diagnostic.message
+            .contents(),
+        diagnostic.message()
     );
     let index = DocumentIndex::new("controls.fret", "@fret(1)\ncomponent Card() {}\n");
     assert_eq!(
@@ -887,30 +868,24 @@ fn projected_collisions_point_to_imports_and_foreign_candidate_revisions() {
         "app.fret",
         "@fret(1)\nimport \"library/card.fret\"\nimport \"timeline/ui.fret\"\ncomponent Demo() { Scrubber }\n",
     );
-    let app_projection = Projection {
-        index: &app,
-        imports: [(lib.uri().into(), lib.uri().into())].into(),
-    };
-    let scope = TagScope {
-        imports: vec!["timeline".into()],
-        ..Default::default()
-    };
+    let app_projection = Projection::new(&app, [(lib.uri().into(), lib.uri().into())].into());
+    let scope = TagScope::default().with_imports(vec!["timeline".into()]);
     let diagnostics =
         projection_diagnostics(&app_projection, &[projection(&lib)], &catalog, &scope);
     let diagnostic = diagnostics
         .iter()
-        .find(|item| item.code == SourceDiagnosticCode::AmbiguousTag)
+        .find(|item| item.code() == SourceDiagnosticCode::AmbiguousTag)
         .unwrap();
     let location_text = |location: &fret_tooling::semantic::Location| {
-        let index = if location.uri == app.uri() {
+        let index = if location.uri() == app.uri() {
             &app
         } else {
             &lib
         };
-        assert_eq!(location.revision, index.revision());
-        &index.source()[location.span.bytes.start..location.span.bytes.end]
+        assert_eq!(location.revision(), index.revision());
+        &index.source()[location.span().bytes.start..location.span().bytes.end]
     };
-    let related: Vec<_> = diagnostic.related.iter().map(location_text).collect();
+    let related: Vec<_> = diagnostic.related().iter().map(location_text).collect();
     assert_eq!(
         related,
         ["\"library/card.fret\"", "\"timeline/ui.fret\"", "Scrubber"]
@@ -924,8 +899,8 @@ fn projected_collisions_point_to_imports_and_foreign_candidate_revisions() {
             at(&app, "Scrubber")
         )
         .unwrap()
-        .contents,
-        diagnostic.message
+        .contents(),
+        diagnostic.message()
     );
 
     let lib = DocumentIndex::new(
@@ -934,9 +909,7 @@ fn projected_collisions_point_to_imports_and_foreign_candidate_revisions() {
     );
     let timeline = DocumentIndex::new("timeline/ui.fret", "@fret(1)\n");
     let mut app_projection = app_projection;
-    app_projection
-        .imports
-        .insert(timeline.uri().into(), timeline.uri().into());
+    app_projection.resolve_import(timeline.uri().into(), timeline.uri().into());
     assert_eq!(
         plan_rename_with_catalog(
             &[app_projection, projection(&lib), projection(&timeline)],
@@ -959,36 +932,33 @@ fn ambiguous_descriptor_imports_point_to_the_host_resolved_paths() {
     let mut other = fret_data::schema::DescriptorCatalog::default();
     other.register(alternate).unwrap();
     let catalog = fret_tooling::merge_descriptor_catalogs([&catalog, &other]).unwrap();
-    let scope = TagScope {
-        imports: vec!["timeline".into(), "second".into()],
-        import_packages: [
-            ("ui/card.fret".into(), "timeline".into()),
-            ("components/detail.fret".into(), "second".into()),
-        ]
-        .into(),
-        ..Default::default()
-    };
+    let scope = TagScope::default()
+        .with_imports(vec!["timeline".into(), "second".into()])
+        .with_import_packages(
+            [
+                ("ui/card.fret".into(), "timeline".into()),
+                ("components/detail.fret".into(), "second".into()),
+            ]
+            .into(),
+        );
     let index = DocumentIndex::new(
         "app.fret",
         "@fret(1)\nimport \"ui/card.fret\"\nimport \"components/detail.fret\"\ncomponent Demo() { Scrubber }\n",
     );
     let diagnostic = source_diagnostics(&index, &catalog, &scope).pop().unwrap();
-    assert_eq!(diagnostic.code, SourceDiagnosticCode::AmbiguousTag);
-    assert_eq!(diagnostic.related.len(), 2);
-    for (location, import) in diagnostic.related.iter().zip(index.imports()) {
-        assert_eq!(location.uri, index.uri());
-        assert_eq!(location.revision, index.revision());
-        assert_eq!(location.span, import.span);
+    assert_eq!(diagnostic.code(), SourceDiagnosticCode::AmbiguousTag);
+    assert_eq!(diagnostic.related().len(), 2);
+    for (location, import) in diagnostic.related().iter().zip(index.imports()) {
+        assert_eq!(location.uri(), index.uri());
+        assert_eq!(location.revision(), index.revision());
+        assert_eq!(location.span(), import.span());
     }
 }
 
 #[test]
 fn part_typo_fixes_respect_control_cardinality_placement_and_duplicates() {
     let catalog = scrubber();
-    let scope = TagScope {
-        package: "timeline".into(),
-        ..Default::default()
-    };
+    let scope = TagScope::default().with_package("timeline".into());
     for (body, fixes) in [
         ("Scrubber { box as part track; box as part trak }", 0),
         ("Scrubber { Scrubber as part trak {} }", 0),
@@ -1009,9 +979,9 @@ fn part_typo_fixes_respect_control_cardinality_placement_and_duplicates() {
         );
         let diagnostic = source_diagnostics(&index, &catalog, &scope)
             .into_iter()
-            .find(|item| item.code == SourceDiagnosticCode::UnknownPart)
+            .find(|item| item.code() == SourceDiagnosticCode::UnknownPart)
             .unwrap_or_else(|| panic!("missing part diagnostic: {body}"));
-        assert_eq!(diagnostic.fixes.len(), fixes, "{body}");
+        assert_eq!(diagnostic.fixes().len(), fixes, "{body}");
     }
 }
 
@@ -1028,11 +998,7 @@ fn incremental_rejection_and_parity_cover_utf16_recovery_and_import_edges() {
         index
             .reparse(
                 index.revision(),
-                &TextEdit {
-                    start: emoji + 1,
-                    end: emoji + 2,
-                    replacement: String::new()
-                }
+                &TextEdit::new(emoji + 1, emoji + 2, String::new())
             )
             .unwrap_err(),
         EditError::InvalidSpan {
@@ -1050,14 +1016,7 @@ fn incremental_rejection_and_parity_cover_utf16_recovery_and_import_edges() {
     );
     assert_eq!(
         limited
-            .reparse(
-                limited.revision(),
-                &TextEdit {
-                    start: 0,
-                    end: 0,
-                    replacement: "x".into()
-                }
-            )
+            .reparse(limited.revision(), &TextEdit::new(0, 0, "x".into()))
             .unwrap_err(),
         EditError::ByteLimitExceeded
     );
@@ -1073,11 +1032,7 @@ fn incremental_rejection_and_parity_cover_utf16_recovery_and_import_edges() {
         index = index
             .reparse(
                 index.revision(),
-                &TextEdit {
-                    start,
-                    end: start + old.len(),
-                    replacement: new.into(),
-                },
+                &TextEdit::new(start, start + old.len(), new.into()),
             )
             .unwrap();
         let fresh = DocumentIndex::new(index.uri(), &expected);
@@ -1106,10 +1061,7 @@ fn checks_directive_owners_and_rejects_semantically_invalid_typo_fixes() {
     tag.ports[0].default = Some("default_visible".into());
     let mut catalog = fret_data::schema::DescriptorCatalog::default();
     catalog.register(tag).unwrap();
-    let scope = TagScope {
-        package: "timeline".into(),
-        ..Default::default()
-    };
+    let scope = TagScope::default().with_package("timeline".into());
     let index = DocumentIndex::new(
         "demo.fret",
         "@fret(1)\ncomponent Demo() {\n  state shown: Bool = true\n  Scrubber &control(visible: true, visibl: false, defaul_visible <=> shown) @visual_from(&control, .hover)\n}\n",
@@ -1119,16 +1071,16 @@ fn checks_directive_owners_and_rejects_semantically_invalid_typo_fixes() {
     assert_eq!(
         diagnostics
             .iter()
-            .filter(|item| item.code == SourceDiagnosticCode::InvalidDirectiveOwner)
+            .filter(|item| item.code() == SourceDiagnosticCode::InvalidDirectiveOwner)
             .count(),
         1
     );
     let typos: Vec<_> = diagnostics
         .iter()
-        .filter(|item| item.code == SourceDiagnosticCode::UnknownProperty)
+        .filter(|item| item.code() == SourceDiagnosticCode::UnknownProperty)
         .collect();
     assert_eq!(typos.len(), 2);
-    assert!(typos.iter().all(|item| item.fixes.is_empty()));
+    assert!(typos.iter().all(|item| item.fixes().is_empty()));
 }
 
 #[test]
@@ -1160,9 +1112,9 @@ export component Main() {
             name,
         )
         .unwrap();
-        assert_eq!(plans[0].edits.len(), count);
+        assert_eq!(plans[0].edits().len(), count);
         let next = Source::new(index.uri(), source)
-            .apply(index.revision(), &plans[0].edits)
+            .apply(index.revision(), plans[0].edits())
             .unwrap();
         assert!(fret_syntax::parse(next.text()).is_ok());
         fret_data::parse_blueprint(next.text())
@@ -1191,13 +1143,7 @@ export component Main() { Field() { fill editor(label: local) { text(local) } } 
 "#,
     );
     let imports = BTreeMap::from([("./leaf.fret".to_owned(), leaf.uri().to_owned())]);
-    let docs = [
-        projection(&leaf),
-        Projection {
-            index: &main,
-            imports: imports.clone(),
-        },
-    ];
+    let docs = [projection(&leaf), Projection::new(&main, imports.clone())];
     let position = at(&leaf, "editor");
     assert!(matches!(
         plan_rename(&docs, leaf.uri(), "old", position, "body"),
@@ -1207,13 +1153,13 @@ export component Main() { Field() { fill editor(label: local) { text(local) } } 
     assert_eq!(plan.len(), 2);
     let mut provider = MemoryAssetProvider::default();
     for changed in plan {
-        let original = if changed.document == leaf.uri() {
+        let original = if changed.document() == leaf.uri() {
             &leaf
         } else {
             &main
         };
         let next = Source::new(original.uri(), original.source())
-            .apply(&changed.revision, &changed.edits)
+            .apply(changed.revision(), changed.edits())
             .unwrap();
         assert_eq!(next.text(), original.source().replace("editor", "body"));
         assert!(fret_syntax::parse(next.text()).is_ok());
@@ -1231,13 +1177,7 @@ export component Main() { Field() { fill editor(label: local) { text(local) } } 
     };
     blueprint.compile(&[]).unwrap();
     let damaged = DocumentIndex::new(main.uri(), main.source().trim_end_matches(['}', ' ', '\n']));
-    let docs = [
-        projection(&leaf),
-        Projection {
-            index: &damaged,
-            imports,
-        },
-    ];
+    let docs = [projection(&leaf), Projection::new(&damaged, imports)];
     assert!(matches!(
         plan_rename(&docs, leaf.uri(), leaf.revision(), position, "body"),
         Err(RenameError::Damaged(_))
@@ -1281,7 +1221,7 @@ export component Main() {
     }
     let edits = rename("caption").unwrap();
     let next = Source::new(index.uri(), source)
-        .apply(index.revision(), &edits[0].edits)
+        .apply(index.revision(), edits[0].edits())
         .unwrap();
     assert_eq!(
         next.text(),
@@ -1326,9 +1266,9 @@ export component Main() {
             name,
         )
         .unwrap();
-        assert_eq!(plan[0].edits.len(), count);
+        assert_eq!(plan[0].edits().len(), count);
         let next = Source::new(index.uri(), source)
-            .apply(index.revision(), &plan[0].edits)
+            .apply(index.revision(), plan[0].edits())
             .unwrap();
         fret_data::parse_blueprint(next.text())
             .unwrap()
@@ -1391,10 +1331,10 @@ fn component_rename_checks_unused_module_bindings() {
         assert!(main.parse().is_ok());
         let docs = [
             projection(&leaf),
-            Projection {
-                index: &main,
-                imports: BTreeMap::from([("./leaf.fret".into(), leaf.uri().into())]),
-            },
+            Projection::new(
+                &main,
+                BTreeMap::from([("./leaf.fret".into(), leaf.uri().into())]),
+            ),
         ];
         assert!(matches!(
             plan_rename(
@@ -1496,7 +1436,7 @@ export component Demo() {
     assert!(
         invalid_diags
             .iter()
-            .any(|d| d.code == SourceDiagnosticCode::UnknownOutput),
+            .any(|d| d.code() == SourceDiagnosticCode::UnknownOutput),
         "expected descriptor.unknown-output for &host.does_not_exist, got {invalid_diags:?}"
     );
 }

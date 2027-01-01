@@ -201,27 +201,20 @@ fn layout_clean(ui: &mut FretTester, size: [f32; 2], scale: f32, context: &str) 
     let root = ui.root();
     let (tree, text) = ui.tree_and_text_cache();
     let failures = inspect_layout_in_viewport(
-        LayoutInput {
-            tree,
-            root,
-            source: None,
-            text,
-            text_scale: scale,
-            policy: LayoutPolicy::Preview,
-        },
+        LayoutInput::new(tree, root, text, LayoutPolicy::Preview).with_text_scale(scale),
         Rect::new(0.0, 0.0, size[0], size[1]),
     )
-    .issues
+    .into_issues()
     .into_iter()
     .map(|issue| {
-        let path = std::iter::successors(Some(issue.node), |&node| tree.parent(node))
+        let path = std::iter::successors(Some(issue.node()), |&node| tree.parent(node))
             .filter_map(|node| tree.key(node))
             .collect::<Vec<_>>();
         (
-            issue.kind,
+            issue.kind(),
             path,
-            tree.text_content(issue.node),
-            issue.finding.measurements,
+            tree.text_content(issue.node()),
+            issue.into_finding().into_measurements(),
         )
     })
     .collect::<Vec<_>>();
@@ -285,7 +278,7 @@ fn preedit(ui: &mut FretTester, text: &str) {
 
 fn actions(ui: &mut FretTester, name: &str) -> Vec<UiValue> {
     ui.take_output()
-        .actions
+        .into_actions()
         .into_iter()
         .filter_map(|event| {
             let UiAction::Trigger {
@@ -761,7 +754,7 @@ fn preference_proposal(action: UiAction, draft: fret_core::PathId) -> UiValue {
 fn accept_preferences(ui: &mut FretTester, path: &str, proposal: UiValue, expected: UiValue) {
     let draft = ui.store.find_path("preferences.draft").unwrap();
     let target = ui.store.find_path(path).unwrap();
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert_eq!(actions.len(), 1, "{actions:?}");
     let value = preference_proposal(actions.into_iter().next().unwrap(), target);
     assert_eq!(value, proposal);
@@ -1226,7 +1219,7 @@ fn replay_library_windows(module: Arc<CompiledModule>, direction: Direction) {
 
 fn accept_selection(ui: &mut FretTester, id: u64) {
     let selection = ui.store.find_path("list_detail.selection").unwrap();
-    let proposals = ui.take_output().actions;
+    let proposals = ui.take_output().into_actions();
     let commit = proposals
         .iter()
         .find(|proposal| {

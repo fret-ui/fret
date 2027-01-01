@@ -157,7 +157,7 @@ impl ScrollQueries {
             let node = &mount.bundle.nodes[index];
             let fields = |dag| fields(&mount.bundle.program, dag);
             let mut reads = 0;
-            for prop in &node.props {
+            for prop in node.props() {
                 match mount.bundle.program.string(prop.binding.name) {
                     Some("@scroll_scope:") => {
                         self.scopes.insert(node.node, None);

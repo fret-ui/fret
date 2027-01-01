@@ -139,8 +139,8 @@ fn project_catalog_rejects_malformed_content_and_controller_collisions() {
         ),
     ] {
         let error = ProjectCatalog::load(None, Some(path), |_| Ok(contents.clone())).unwrap_err();
-        assert_eq!(error.path, path);
-        assert!(error.message.contains(expected), "{error}");
+        assert_eq!(error.path(), path);
+        assert!(error.message().contains(expected), "{error}");
     }
 }
 
@@ -270,7 +270,7 @@ fn external_entries_in_a_standard_package_need_an_explicit_import() {
     let merged = merge_descriptor_catalogs([&standard_descriptor_catalog(), &external]).unwrap();
     let mut scope = TagScope::default();
     assert!(scope.resolve(&merged, "Scrubber").unwrap().is_none());
-    scope.imports.push("fret-table".into());
+    scope = scope.with_imports(vec!["fret-table".into()]);
     assert_eq!(
         scope.resolve(&merged, "Scrubber").unwrap().unwrap().package,
         "fret-table"
@@ -431,12 +431,10 @@ fn tag_resolution_uses_aliases_local_package_unique_imports_then_builtin() {
         external.register(descriptor).unwrap();
     }
     let catalog = merge_descriptor_catalogs([&standard_descriptor_catalog(), &external]).unwrap();
-    let mut scope = TagScope {
-        package: "local".into(),
-        aliases: [("tools".into(), "timeline".into())].into(),
-        imports: vec!["other".into(), "other".into()],
-        ..Default::default()
-    };
+    let mut scope = TagScope::default()
+        .with_package("local".into())
+        .with_aliases([("tools".into(), "timeline".into())].into())
+        .with_imports(vec!["other".into(), "other".into()]);
     assert_eq!(
         scope.resolve(&catalog, "slider").unwrap().unwrap().package,
         "local"
@@ -456,12 +454,12 @@ fn tag_resolution_uses_aliases_local_package_unique_imports_then_builtin() {
             .is_none()
     );
     assert!(scope.resolve(&catalog, "tools::button").unwrap().is_none());
-    scope.package.clear();
+    scope = scope.with_package(String::new());
     assert_eq!(
         scope.resolve(&catalog, "slider").unwrap().unwrap().package,
         "other"
     );
-    scope.imports.push("timeline".into());
+    scope = scope.with_imports(vec!["other".into(), "other".into(), "timeline".into()]);
     assert_eq!(
         scope.resolve(&catalog, "slider").unwrap_err(),
         TagResolveError::Ambiguous {
@@ -469,7 +467,7 @@ fn tag_resolution_uses_aliases_local_package_unique_imports_then_builtin() {
             packages: vec!["other".into(), "timeline".into()]
         }
     );
-    scope.imports.clear();
+    scope = scope.with_imports(Vec::new());
     assert_eq!(
         scope.resolve(&catalog, "slider").unwrap().unwrap().package,
         "fret-base"

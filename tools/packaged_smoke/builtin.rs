@@ -153,7 +153,7 @@ fn main() {
     );
     let trigger = keyed("dialog_trigger");
     assert!(surface.tree.activate_semantic(root, trigger));
-    let settings_open = surface.take_output().actions.into_iter().any(|action| matches!(action,
+    let settings_open = surface.take_output().into_actions().into_iter().any(|action| matches!(action,
         UiAction::Trigger { action, .. } if surface.store.action_interner().resolve(action) == Some("settings.open")
     ));
     assert!(settings_open);

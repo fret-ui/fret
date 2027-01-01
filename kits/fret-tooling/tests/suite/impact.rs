@@ -19,11 +19,11 @@ use fret_tooling::{
 const URI: &str = "main.fret";
 
 fn setup(source: &str) -> PatchSnapshot {
-    PatchSnapshot {
-        entry: URI.into(),
-        sources: [(URI.into(), Source::new(URI, source))].into(),
-        ..Default::default()
-    }
+    PatchSnapshot::new(
+        URI.into(),
+        [(URI.into(), Source::new(URI, source))].into(),
+        Default::default(),
+    )
 }
 
 fn load(source: &str) -> UiBlueprint {
@@ -56,25 +56,13 @@ fn target(node: &SyntaxNode, kind: PatchRole, owner: &str) -> PatchTarget {
         current = parent.clone();
     }
     path.reverse();
-    PatchTarget {
-        document: URI.into(),
-        owner: owner.into(),
-        kind,
-        path: Some(path),
-        site: Vec::new(),
-        projection: None,
-        edit_scope: None,
-        batch_handle: None,
-    }
+    PatchTarget::new(URI.into(), owner.into(), kind).with_path(path)
 }
 
 fn replace(node: &SyntaxNode, kind: PatchRole, owner: &str, replacement: &str) -> PatchOp {
     PatchOp::Replace {
         target: target(node, kind, owner),
-        expect: PatchNodeExpect {
-            kind,
-            digest: patch_declaration_digest(node),
-        },
+        expect: PatchNodeExpect::new(kind, patch_declaration_digest(node)),
         replacement: replacement.into(),
     }
 }
@@ -98,34 +86,22 @@ export component Main() {
     let list = target(&list, PatchRole::RichTextInlineList, "Main");
     let plan = |op| plan_patch(&snapshot, &batch(&snapshot, vec![op]), None);
     let insert = |previous| PatchOp::InsertBefore {
-        expect: Box::new(PatchBefore {
-            parent: list.clone(),
-            anchor: last.clone(),
-            previous,
-        }),
+        expect: Box::new(PatchBefore::new(list.clone(), last.clone(), previous)),
         replacement: "middle: input_prompt(third_key)".into(),
         handle: None,
     };
     assert!(plan(insert(None)).is_err());
-    assert!(plan(insert(Some(first.clone()))).unwrap().drafts[URI].text().contains(
+    assert!(plan(insert(Some(first.clone()))).unwrap().drafts()[URI].text().contains(
         "first: input_prompt(use_key), middle: input_prompt(third_key), last: input_prompt(other_key)"
     ));
     let moved = plan(PatchOp::Move {
         target: last,
-        expect: Box::new(PatchNeighbors {
-            parent: list.clone(),
-            previous: Some(first.clone()),
-            next: None,
-        }),
-        destination: Box::new(PatchBefore {
-            parent: list,
-            anchor: first,
-            previous: None,
-        }),
+        expect: Box::new(PatchNeighbors::new(list.clone(), Some(first.clone()), None)),
+        destination: Box::new(PatchBefore::new(list, first, None)),
     })
     .unwrap();
     assert!(
-        moved.drafts[URI]
+        moved.drafts()[URI]
             .text()
             .contains("last: input_prompt(other_key), first: input_prompt(use_key),")
     );
@@ -166,11 +142,11 @@ export component Main() {
         "Main",
     );
     let inline = target(&inline, PatchRole::RichTextInlineList, "Main");
-    let destination = Box::new(PatchBefore {
-        parent: target(&args, PatchRole::RichTextInlineList, "Main"),
-        anchor: label,
-        previous: None,
-    });
+    let destination = Box::new(PatchBefore::new(
+        target(&args, PatchRole::RichTextInlineList, "Main"),
+        label,
+        None,
+    ));
     let plan = |op| plan_patch(&snapshot, &batch(&snapshot, vec![op]), None);
     assert!(
         plan(PatchOp::InsertBefore {
@@ -187,33 +163,29 @@ export component Main() {
     })
     .unwrap();
     assert!(
-        inserted.drafts[URI]
+        inserted.drafts()[URI]
             .text()
             .contains("extra: input_prompt(other_key), // Inserted prompt.\n        label:")
     );
     assert!(
         plan(PatchOp::Move {
             target: other.clone(),
-            expect: Box::new(PatchNeighbors {
-                parent: inline.clone(),
-                previous: Some(prompt.clone()),
-                next: None
-            }),
+            expect: Box::new(PatchNeighbors::new(
+                inline.clone(),
+                Some(prompt.clone()),
+                None
+            )),
             destination: destination.clone(),
         })
         .is_err()
     );
     let moved = plan(PatchOp::Move {
         target: prompt,
-        expect: Box::new(PatchNeighbors {
-            parent: inline,
-            previous: None,
-            next: Some(other),
-        }),
+        expect: Box::new(PatchNeighbors::new(inline, None, Some(other))),
         destination,
     })
     .unwrap();
-    let text = moved.drafts[URI].text();
+    let text = moved.drafts()[URI].text();
     let (inline, args) = text.split_once("args:").unwrap();
     assert!(inline.contains("other: \"literal\","));
     assert!(!inline.contains("Move me"));
@@ -227,11 +199,7 @@ export component Main() {
 }
 
 fn batch(snapshot: &PatchSnapshot, ops: Vec<PatchOp>) -> PatchBatch {
-    PatchBatch {
-        protocol: 1,
-        baseline: snapshot.baseline(),
-        ops,
-    }
+    PatchBatch::new(1, snapshot.baseline(), ops)
 }
 
 #[test]
@@ -318,7 +286,7 @@ export component Main() {
             None,
         )
         .unwrap_or_else(|error| panic!("{role:?}: {error}"));
-        assert!(plan.drafts[URI].text().contains(replacement), "{role:?}");
+        assert!(plan.drafts()[URI].text().contains(replacement), "{role:?}");
     }
     let argument = root
         .descendants()
@@ -361,12 +329,12 @@ fn preview_preserves_a_named_descendant_when_anonymous_siblings_shift() {
     let report = preview_patch_impact(
         &snapshot,
         &plan,
-        PatchPreview { tree, store, mount },
+        PatchPreview::new(tree, store, mount),
         |_| Ok(BTreeMap::new()),
     )
     .unwrap();
     let survivor = report
-        .survivors
+        .survivors()
         .iter()
         .find(|entry| entry.previous == editor)
         .unwrap();
@@ -374,7 +342,7 @@ fn preview_preserves_a_named_descendant_when_anonymous_siblings_shift() {
     assert_eq!(survivor.resources.editor, ReloadDecision::Preserve);
     assert_eq!(survivor.current, Some(editor));
     assert_eq!(survivor.evidence.handle.as_deref(), Some("editor"));
-    assert!(!report.entering.is_empty());
+    assert!(!report.entering().is_empty());
 }
 
 #[test]
@@ -391,7 +359,7 @@ fn preview_rejects_a_mount_with_different_bytes_at_the_same_uri() {
     let result = preview_patch_impact(
         &snapshot,
         &plan,
-        PatchPreview { tree, store, mount },
+        PatchPreview::new(tree, store, mount),
         |_| panic!("ABI projection must not run on a stale mount"),
     );
     assert!(matches!(result, Err(PatchError::Stale)));
@@ -434,11 +402,11 @@ export component Main() {
                     "skin EditorSkin { opacity: 0.5 }",
                 ),
                 PatchOp::InsertBefore {
-                    expect: Box::new(PatchBefore {
-                        parent: target(&root, PatchRole::Module, "$module"),
-                        anchor: target(&marker, PatchRole::Component, "Marker"),
-                        previous: Some(target(&skin, PatchRole::Skin, "EditorSkin")),
-                    }),
+                    expect: Box::new(PatchBefore::new(
+                        target(&root, PatchRole::Module, "$module"),
+                        target(&marker, PatchRole::Component, "Marker"),
+                        Some(target(&skin, PatchRole::Skin, "EditorSkin")),
+                    )),
                     replacement: "export component Helper() { row }".into(),
                     handle: None,
                 },
@@ -464,7 +432,7 @@ export component Main() {
     let report = preview_patch_impact(
         &snapshot,
         &plan,
-        PatchPreview { tree, store, mount },
+        PatchPreview::new(tree, store, mount),
         |module| {
             let manifest = module.manifest_all().map_err(|error| error.to_string())?;
             Ok(manifest
@@ -476,14 +444,14 @@ export component Main() {
     )
     .unwrap();
     let survivor = report
-        .survivors
+        .survivors()
         .iter()
         .find(|entry| entry.previous == editor)
         .unwrap();
     assert_eq!(survivor.decision, ReloadDecision::Preserve);
     assert!(survivor.current_site.is_some());
     let removed = report
-        .survivors
+        .survivors()
         .iter()
         .find(|entry| entry.previous == obsolete)
         .unwrap();
@@ -499,21 +467,21 @@ export component Main() {
     assert!(removed_wire["current_site"].is_null());
     assert!(removed_wire["site"]["start"].is_u64());
     let opacity = report
-        .presentation
+        .presentation()
         .iter()
-        .find(|entry| entry.node == editor && entry.property == "opacity")
+        .find(|entry| entry.node() == editor && entry.property() == "opacity")
         .unwrap();
-    let old = opacity.change.before.as_ref().unwrap();
-    let new = opacity.change.after.as_ref().unwrap();
-    assert_eq!(old.origin, new.origin);
-    assert_ne!(old.value_digest, new.value_digest);
-    assert_ne!(report.bundle_hash.before, report.bundle_hash.after);
+    let old = opacity.change().before().as_ref().unwrap();
+    let new = opacity.change().after().as_ref().unwrap();
+    assert_eq!(old.origin(), new.origin());
+    assert_ne!(old.value_digest(), new.value_digest());
+    assert_ne!(report.bundle_hash().before(), report.bundle_hash().after());
     let abi = report
-        .bindgen_abi
+        .bindgen_abi()
         .iter()
-        .find(|entry| entry.symbol == "Helper")
+        .find(|entry| entry.symbol() == "Helper")
         .unwrap();
-    assert_eq!(abi.change.before, None);
-    assert_eq!(abi.change.after.as_deref(), Some("component"));
-    assert!(report.gpu_quota.is_none());
+    assert_eq!(abi.change().before(), &None);
+    assert_eq!(abi.change().after().as_deref(), Some("component"));
+    assert!(report.gpu_quota().is_none());
 }

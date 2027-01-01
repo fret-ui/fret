@@ -119,7 +119,7 @@ impl SurfaceRuntime {
         self.gpu = Some(gpu);
     }
 
-    /// Observes the next eligible native device installation and its first window submit.
+    /// Observes the next eligible native device installation through its first successful UI present.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn observe_gpu_startup(&mut self, observer: std::sync::Arc<dyn GpuStartupObserver>) {
         self.startup = Some(observer);

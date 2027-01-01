@@ -60,8 +60,33 @@ enum ProfileData {
     Ready(NumericGlyphs),
 }
 
-#[derive(Default)]
-pub(super) struct NumericProfiles(VecDeque<Profile>, #[cfg(test)] pub(super) usize);
+pub(super) struct NumericProfiles {
+    entries: VecDeque<Profile>,
+    budget: usize,
+    #[cfg(test)]
+    pub(super) probes: usize,
+}
+
+impl Profile {
+    fn heap_bytes(&self) -> usize {
+        let style = super::measured::style_heap_bytes(&self.style);
+        let ProfileData::Ready(glyphs) = &self.data else {
+            return style;
+        };
+        // Immutable maps have no tombstones. Round usable capacity back up
+        // to buckets and charge control bytes, including the trailing group.
+        let capacity = glyphs.pairs.capacity();
+        let pairs = if capacity == 0 {
+            0
+        } else {
+            capacity.next_power_of_two() * (size_of::<((u8, u8), f32)>() + 1) + 16
+        };
+        style
+            + size_of::<[Glyph; 128]>()
+            + pairs
+            + glyphs.excluded.capacity() * size_of::<(u8, u8)>()
+    }
+}
 
 struct NumericGlyphs {
     key: GlyphKey,
@@ -206,6 +231,9 @@ impl TextShaper {
         scale: f32,
         leading: bool,
     ) -> Option<&NumericGlyphs> {
+        if self.numeric_profiles.budget == 0 {
+            return None;
+        }
         // All digit-bearing requests prove all ten digits, including failures.
         let request = if repertoire & DIGITS != 0 {
             repertoire | DIGITS
@@ -213,7 +241,7 @@ impl TextShaper {
             repertoire
         };
         let repertoire = repertoire | DIGITS;
-        let index = self.numeric_profiles.0.iter().position(|profile| {
+        let index = self.numeric_profiles.entries.iter().position(|profile| {
             // A failed proof for a larger alphabet says nothing about its subsets.
             (matches!(profile.data, ProfileData::Unavailable)
                 || profile.repertoire == request
@@ -226,7 +254,7 @@ impl TextShaper {
         // A hot profile already has the correct recency. Do not move its
         // glyph table or clone a normalized style on a counter hit.
         if index == Some(0)
-            && let Some(profile) = self.numeric_profiles.0.front()
+            && let Some(profile) = self.numeric_profiles.entries.front()
         {
             match &profile.data {
                 ProfileData::Unavailable | ProfileData::Rejected => return None,
@@ -236,20 +264,17 @@ impl TextShaper {
                 _ => {}
             }
         }
-        let cached = index.and_then(|index| self.numeric_profiles.0.remove(index));
+        let cached = index.and_then(|index| self.numeric_profiles.entries.remove(index));
+        let cached = cached.filter(|profile| {
+            !matches!(profile.data, ProfileData::Monospaced) || request & DIGITS == 0
+        });
+        let promote = cached.is_some();
         let mut profile = match cached {
-            Some(profile)
-                if !matches!(profile.data, ProfileData::Monospaced) || request & DIGITS == 0 =>
-            {
-                profile
-            }
-            _ => {
+            Some(profile) => profile,
+            None => {
                 let (repertoire, data) = self
                     .probe_numeric(key, request, style, scale)
                     .unwrap_or((request, ProfileData::Rejected));
-                if self.numeric_profiles.0.len() == MAX_PROFILES {
-                    self.numeric_profiles.0.pop_back();
-                }
                 Profile {
                     style: style.to_cached(),
                     repertoire,
@@ -265,7 +290,12 @@ impl TextShaper {
         {
             glyphs.leading_space = Some(self.check_leading_space(key, style, scale, glyphs));
         }
-        self.numeric_profiles.0.push_front(profile);
+        if promote {
+            // A leading-space proof is inline. Recency changes never grow a profile.
+            self.numeric_profiles.entries.push_front(profile);
+        } else {
+            self.numeric_profiles.admit(profile)?;
+        }
         self.numeric_profiles.ready(leading)
     }
 
@@ -316,7 +346,7 @@ impl TextShaper {
     ) -> Option<(u128, ProfileData)> {
         #[cfg(test)]
         {
-            self.numeric_profiles.1 += 1;
+            self.numeric_profiles.probes += 1;
         }
         let Some((primary, _)) = self.primary_family(style) else {
             return Some((0, ProfileData::Unavailable));
@@ -497,8 +527,55 @@ impl TextShaper {
 }
 
 impl NumericProfiles {
+    pub(super) fn new(budget: usize) -> Self {
+        // Keep small node LRUs intact until the partition can hold a glyph
+        // table plus its style and a useful set of pair adjustments.
+        const MINIMUM: usize = 4 * 1024;
+        Self {
+            entries: VecDeque::new(),
+            budget: if budget < MINIMUM { 0 } else { budget },
+            #[cfg(test)]
+            probes: 0,
+        }
+    }
+
+    pub(super) fn budget(&self) -> usize {
+        self.budget
+    }
+
+    pub(super) fn used_bytes(&self) -> usize {
+        self.entries.capacity() * size_of::<Profile>()
+            + self.entries.iter().map(Profile::heap_bytes).sum::<usize>()
+    }
+
+    fn admit(&mut self, profile: Profile) -> Option<()> {
+        let bytes = profile.heap_bytes();
+        let slot = size_of::<Profile>();
+        if bytes + slot > self.budget {
+            return None;
+        }
+        // Evict by live cost first. Unused slots from lightweight proofs
+        // must not prevent a counter from upgrading to a glyph table.
+        let mut heap = bytes + self.entries.iter().map(Profile::heap_bytes).sum::<usize>();
+        while self.entries.len() == MAX_PROFILES
+            || heap + (self.entries.len() + 1) * slot > self.budget
+        {
+            heap -= self.entries.pop_back()?.heap_bytes();
+        }
+        if heap + self.entries.capacity() * slot > self.budget {
+            self.entries.shrink_to(self.entries.len() + 1);
+        }
+        self.entries.reserve_exact(1);
+        if heap + self.entries.capacity() * slot > self.budget {
+            return None;
+        }
+        self.entries.push_front(profile);
+        debug_assert!(self.used_bytes() <= self.budget);
+        Some(())
+    }
+
     fn ready(&self, leading: bool) -> Option<&NumericGlyphs> {
-        match &self.0.front()?.data {
+        match &self.entries.front()?.data {
             ProfileData::Ready(glyphs) if !leading || glyphs.leading_space == Some(true) => {
                 Some(glyphs)
             }
@@ -507,7 +584,7 @@ impl NumericProfiles {
     }
 
     pub(super) fn clear(&mut self) {
-        self.0.clear();
+        self.entries = VecDeque::new();
     }
 }
 
@@ -567,7 +644,7 @@ fn monospaced_labels_reuse_one_profile_without_evicting_counters() {
     assert!(prepare("1234", 16.).is_some());
     assert!(prepare("    Mesh  /  Object 42", 16.).is_some());
     assert!(prepare("  P00   42", 16.).is_some());
-    let profiles = &cache.shaper.numeric_profiles.0;
+    let profiles = &cache.shaper.numeric_profiles.entries;
     assert_eq!(profiles.len(), 2);
     assert!(
         profiles
@@ -575,4 +652,250 @@ fn monospaced_labels_reuse_one_profile_without_evicting_counters() {
             .all(|p| matches!(&p.data, ProfileData::Ready(g) if g.monospaced))
     );
     assert_eq!(profiles[1].style.font_size, Length::Px(14.));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        NodeKind, NodeStyle, UiTree,
+        text::{FontSet, TextLayoutCache},
+    };
+
+    fn key() -> super::super::LayoutKey {
+        let mut tree = UiTree::new();
+        (
+            tree.id(),
+            tree.spawn(NodeKind::Text("".into()), NodeStyle::default()),
+        )
+    }
+
+    #[test]
+    fn small_budgets_skip_even_negative_proofs_and_match_ordinary_shaping() {
+        let key = key();
+        let style = TextStyle::default();
+        let style = style.resolved(14.);
+        let mut reference = TextLayoutCache::new();
+        reference.register_font_bytes(ttf_noto_sans::REGULAR);
+        for budget in [0, 1, 2047, 16 * 2047, 64 * 1024 - 1] {
+            let mut cache = TextLayoutCache::with_budget(budget);
+            assert_eq!(cache.shaper.equivalent_digits(key, "42", style, 1.), None);
+            cache.register_font_bytes(ttf_noto_sans::REGULAR);
+            for label in ["42", "AV 42", "0123456789"] {
+                let expected = reference.shape(
+                    key,
+                    label.into(),
+                    style,
+                    (None, 1.),
+                    super::super::TextPresentation::default(),
+                    (super::super::ShapePurpose::Display, true),
+                );
+                assert_eq!(
+                    cache.shape_glyph_runs(key, label, style, None, 1.),
+                    expected.glyphs
+                );
+            }
+            let profiles = &cache.shaper.numeric_profiles;
+            assert_eq!(
+                (profiles.probes, profiles.used_bytes(), profiles.budget()),
+                (0, 0, 0)
+            );
+        }
+    }
+
+    #[test]
+    fn monospaced_history_leaves_room_for_a_ready_counter() {
+        let mut cache = TextLayoutCache::with_budget(64 * 1024);
+        cache.register_font_bytes(font_test_data::AHEM);
+        let style = TextStyle::default().with(|s| s.font_family = "Ahem".into());
+        let key = key();
+        let mut glyphs = Vec::new();
+        let mut prepare = |cache: &mut TextLayoutCache, label: &str, size| {
+            cache.shaper.prepare_numeric(
+                key,
+                label,
+                style.resolved(size),
+                1.,
+                (AvailableSpace::MaxContent, false),
+                &mut glyphs,
+            )
+        };
+        for size in 10..18 {
+            assert!(prepare(&mut cache, "Label", size as f32).is_none());
+        }
+        let profiles = &cache.shaper.numeric_profiles;
+        assert_eq!(profiles.budget(), 4096);
+        assert!(
+            profiles.entries.capacity() * size_of::<Profile>() + size_of::<[Glyph; 128]>()
+                > profiles.budget()
+        );
+        assert!(
+            profiles
+                .entries
+                .iter()
+                .all(|p| matches!(p.data, ProfileData::Monospaced))
+        );
+        assert!(
+            profiles
+                .entries
+                .iter()
+                .any(|p| p.style.font_size == Length::Px(14.))
+        );
+        assert!(prepare(&mut cache, "42", 14.).is_some());
+        let profiles = &cache.shaper.numeric_profiles;
+        assert!(matches!(profiles.entries[0].data, ProfileData::Ready(_)));
+        assert!(profiles.used_bytes() <= profiles.budget());
+        let probes = profiles.probes;
+        let counts = allocation_counter::measure(|| {
+            for label in ["43", "44", "45"] {
+                assert!(prepare(&mut cache, label, 14.).is_some());
+            }
+        });
+        assert_eq!((counts.count_total, counts.bytes_total), (0, 0));
+        assert_eq!(cache.shaper.numeric_profiles.probes, probes);
+    }
+
+    #[test]
+    fn numeric_style_charges_each_heap_string_at_its_own_alignment() {
+        use std::alloc::Layout;
+        for (family, locale) in [(3, 2), (25, 2), (3, 29), (25, 29)] {
+            let style = TextStyle::default().with(|s| {
+                s.font_family = "f".repeat(family).into();
+                s.locale = Some("x".repeat(locale).into());
+            });
+            let arc = Layout::new::<[usize; 2]>();
+            let string = |len| {
+                if len < 24 {
+                    0
+                } else {
+                    arc.extend(Layout::array::<u8>(len).unwrap())
+                        .unwrap()
+                        .0
+                        .pad_to_align()
+                        .size()
+                }
+            };
+            let heap = string(family) + string(locale);
+            assert_eq!(
+                super::super::measured::style_bytes(&style),
+                size_of::<TextStyle>() + arc.size() + heap
+            );
+            let candidate = || Profile {
+                style: style.clone(),
+                repertoire: DIGITS,
+                scale: 1.,
+                data: ProfileData::Unavailable,
+            };
+            let exact = size_of::<Profile>() + heap;
+            // Isolate the admission boundary below the public minimum partition.
+            let mut profiles = NumericProfiles::new(4096);
+            profiles.budget = exact - 1;
+            assert_eq!(profiles.admit(candidate()), None);
+            profiles.budget = exact;
+            assert_eq!(profiles.admit(candidate()), Some(()));
+            assert_eq!(profiles.used_bytes(), exact);
+        }
+    }
+
+    #[test]
+    fn numeric_budget_evicts_lru_and_releases_profiles_on_font_changes() {
+        let key = key();
+        let mut cache = TextLayoutCache::with_budget(2 * 1024 * 1024);
+        let style = TextStyle::default().with(|s| s.font_family = "Ahem".into());
+        let mut glyphs = Vec::new();
+        let mut probe = |cache: &mut TextLayoutCache, size| {
+            cache.shaper.prepare_numeric(
+                key,
+                "42",
+                style.resolved(size),
+                1.,
+                (AvailableSpace::MaxContent, false),
+                &mut glyphs,
+            )
+        };
+        assert!(probe(&mut cache, 12.).is_none());
+        assert!(cache.shaper.numeric_profiles.used_bytes() > 0);
+        let set = cache.mount_font_set(FontSet::new().with_bytes(font_test_data::AHEM));
+        assert_eq!(cache.shaper.numeric_profiles.used_bytes(), 0);
+        for size in [10., 11., 12., 13., 14., 15., 16., 17., 10., 18.] {
+            assert!(probe(&mut cache, size).is_some());
+            let profiles = &cache.shaper.numeric_profiles;
+            assert!(profiles.used_bytes() <= profiles.budget());
+            assert_eq!(profiles.budget(), 64 * 1024);
+        }
+        let profiles = &cache.shaper.numeric_profiles;
+        assert_eq!(profiles.entries.len(), MAX_PROFILES);
+        assert_eq!(profiles.entries[1].style.font_size, Length::Px(10.));
+        assert!(
+            !profiles
+                .entries
+                .iter()
+                .any(|p| p.style.font_size == Length::Px(11.))
+        );
+        assert!(cache.replace_font_set(set, FontSet::new().with_bytes(font_test_data::AHEM)));
+        assert_eq!(cache.shaper.numeric_profiles.used_bytes(), 0);
+        assert!(probe(&mut cache, 10.).is_some());
+        cache.clear();
+        assert_eq!(cache.shaper.numeric_profiles.used_bytes(), 0);
+
+        // A 4 KiB partition holds exactly one Ahem table even below the count cap.
+        let mut small = TextLayoutCache::with_budget(64 * 1024);
+        small.register_font_bytes(font_test_data::AHEM);
+        for size in [10., 11., 10.] {
+            assert!(probe(&mut small, size).is_some());
+            let profiles = &small.shaper.numeric_profiles;
+            assert_eq!(profiles.budget(), 4096);
+            assert!(profiles.used_bytes() <= profiles.budget());
+            assert_eq!(profiles.entries.len(), 1);
+            assert_eq!(profiles.entries[0].style.font_size, Length::Px(size));
+        }
+    }
+
+    #[test]
+    fn pair_tables_exclusions_and_styles_share_the_numeric_partition() {
+        let key = key();
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(ttf_noto_sans::REGULAR);
+        let style =
+            TextStyle::default().with(|s| s.font_family = "Noto Sans, sans-serif, generic".into());
+        let mut glyphs = Vec::new();
+        let mut prepare = |label: &str| {
+            assert!(
+                cache
+                    .shaper
+                    .prepare_numeric(
+                        key,
+                        label,
+                        style.resolved(14.),
+                        1.,
+                        (AvailableSpace::MaxContent, false),
+                        &mut glyphs
+                    )
+                    .is_some()
+            );
+        };
+        prepare("AV 1234");
+        let counts = allocation_counter::measure(|| {
+            for label in ["AV 5678", "AV 9012", "AV 1234"] {
+                prepare(label);
+            }
+        });
+        assert_eq!((counts.count_total, counts.bytes_total), (0, 0));
+        let mut profile = cache.shaper.numeric_profiles.entries.pop_front().unwrap();
+        let ProfileData::Ready(data) = &mut profile.data else {
+            unreachable!()
+        };
+        assert!(!data.pairs.is_empty());
+        data.excluded.reserve(1024);
+        let minimum = size_of::<Profile>()
+            + size_of::<[Glyph; 128]>()
+            + data.pairs.capacity() * size_of::<((u8, u8), f32)>()
+            + data.excluded.capacity() * size_of::<(u8, u8)>()
+            + profile.style.font_family.len();
+        let exact = size_of::<Profile>() + profile.heap_bytes();
+        assert!(exact >= minimum);
+        let mut small = NumericProfiles::new(exact - 1);
+        assert_eq!(small.admit(profile), None);
+        assert_eq!(small.used_bytes(), 0);
+    }
 }

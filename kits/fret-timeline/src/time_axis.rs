@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use fret_canvas::AxisTransform;
+use fret_canvas::{AxisTransform, SnapGrid};
 use smol_str::SmolStr;
 
 /// Upper bound on marks emitted for one ruler projection.
@@ -140,7 +140,7 @@ impl TimeSnapMode {
             Self::None | Self::SubFrame(0) => return time_secs,
             Self::WholeFrames => rate.fps(),
             Self::SubFrame(parts) => rate.fps() * f64::from(parts),
-            Self::Seconds(step) => return snap_interval(time_secs, step),
+            Self::Seconds(step) => return SnapGrid::snap_interval(time_secs, step),
         };
         let snapped = (time_secs * frequency).round() / frequency;
         if snapped.is_finite() {
@@ -148,18 +148,6 @@ impl TimeSnapMode {
         } else {
             time_secs
         }
-    }
-}
-
-pub(crate) fn snap_interval(value: f64, step: f64) -> f64 {
-    if !step.is_finite() || step <= 0.0 {
-        return value;
-    }
-    let snapped = (value / step).round() * step;
-    if snapped.is_finite() {
-        snapped + 0.0
-    } else {
-        value
     }
 }
 

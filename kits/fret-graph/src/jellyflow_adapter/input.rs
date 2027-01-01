@@ -1,3 +1,4 @@
+use fret_canvas::pane_contains;
 use fret_core::{
     EventKind, InputEvent, InputResponse, InputRoutingVerdict, KeyCode, Modifiers, NavDirection,
     NodeId, PointerButton, SeatId, UiTree,
@@ -135,9 +136,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         let size = ViewSize::new(self.bounds.width, self.bounds.height);
         let origin = [self.bounds.x, self.bounds.y];
         let local = |[x, y]: [f32; 2]| ViewPoint::new(x - origin[0], y - origin[1]);
-        let inside = |[x, y]: [f32; 2]| {
-            super::paint::valid_bounds(self.bounds) && self.bounds.contains(x, y)
-        };
+        let inside = |point| pane_contains(self.bounds, point);
         let timestamp = self.now_ns as f64 * 1e-9;
         let platform = tree.shortcut_platform();
         let sample = |point, button, modifiers, clicks| {
@@ -381,8 +380,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             && if matches!(phase, ScrollPhase::Started | ScrollPhase::Moved) {
                 !route.is_cleanup_only()
                     && !response.consumed
-                    && (route.target() == Some(self.pane.node)
-                        || self.bounds.contains(point[0], point[1]))
+                    && (route.target() == Some(self.pane.node) || pane_contains(self.bounds, point))
             } else {
                 !response.suppressed
             }

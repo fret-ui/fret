@@ -18,7 +18,7 @@ fn wrapped_controls_resolve_against_the_project_catalog() {
     let issues = source_diagnostics(&index, standard.descriptors(), &TagScope::default());
     let error = issues
         .into_iter()
-        .find(|item| item.severity == Severity::Error)
+        .find(|item| item.severity() == Severity::Error)
         .unwrap()
         .into_diagnostic();
     assert_eq!(error.code, "descriptor.unknown-controller");
@@ -63,7 +63,7 @@ fn collection_part_key_diagnostic_defers_projected_result_rows() {
         assert_eq!(
             diagnostics
                 .iter()
-                .any(|item| item.code.as_str() == "descriptor.missing-part-key"),
+                .any(|item| item.code().as_str() == "descriptor.missing-part-key"),
             expects_error,
             "{source}\n{diagnostics:?}"
         );

@@ -288,22 +288,22 @@ fn dual_seat_modal_oracle_replays_retirement_and_id_reuse_on_one_mount() {
     focus(&mut ui, P1, pilot);
     focus(&mut ui, P2, navigator);
     let mut panes = [
-        SeatModalProbe {
-            seat: P1,
-            seat_generation: ui.tree.input_seat_generation(P1),
-            panel: left,
-            modal: left_modal,
-            focus: Some(pilot),
-            open_generation: None,
-        },
-        SeatModalProbe {
-            seat: P2,
-            seat_generation: ui.tree.input_seat_generation(P2),
-            panel: right,
-            modal: right_modal,
-            focus: Some(navigator),
-            open_generation: None,
-        },
+        SeatModalProbe::new(
+            P1,
+            ui.tree.input_seat_generation(P1),
+            left,
+            left_modal,
+            Some(pilot),
+            None,
+        ),
+        SeatModalProbe::new(
+            P2,
+            ui.tree.input_seat_generation(P2),
+            right,
+            right_modal,
+            Some(navigator),
+            None,
+        ),
     ];
     let inspect = |ui: &FretTester, panes, actions: &[fret_core::UiAction], seat| {
         inspect_dual_seat_modals(&ui.tree, root, panes, actions, seat)
@@ -311,9 +311,9 @@ fn dual_seat_modal_oracle_replays_retirement_and_id_reuse_on_one_mount() {
     let open = |ui: &mut FretTester, pane: &mut SeatModalProbe, action: fret_core::NodeId| {
         let host = ui
             .tree
-            .capture_portal_host(root, pane.panel, PortalClip::Panel, PortalModal::Local)
+            .capture_portal_host(root, pane.panel(), PortalClip::Panel, PortalModal::Local)
             .unwrap();
-        let layer = Layer::new(pane.modal, LayerKind::Modal).with(|layer| {
+        let layer = Layer::new(pane.modal(), LayerKind::Modal).with(|layer| {
             layer.initial_focus = Some(action);
             layer.initial_focus_or_root = true;
         });
@@ -322,33 +322,32 @@ fn dual_seat_modal_oracle_replays_retirement_and_id_reuse_on_one_mount() {
                 fret_core::behaviors::OpenPresentation::portal_panel(
                     host,
                     layer,
-                    ui.tree.capture_presentation_seat(pane.seat),
+                    ui.tree.capture_presentation_seat(pane.seat()),
                 )
-                .with_source(pane.focus.map_or(
+                .with_source(pane.focus().map_or(
                     fret_core::behaviors::PresentationSource::None,
                     fret_core::behaviors::PresentationSource::Anchor,
                 )),
             )
             .unwrap();
         present(ui);
-        pane.open_generation = Some(ui.tree.layer_open_generation(pane.modal).unwrap());
-        pane.focus = Some(action);
+        *pane = pane.with_open_modal(ui.tree.layer_open_generation(pane.modal()).unwrap(), action);
     };
 
     open(&mut ui, &mut panes[0], pilot_action);
     let finding = inspect(&ui, panes, &[], None);
-    assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+    assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
     open(&mut ui, &mut panes[1], navigator_action);
     let retired_stamp = ui.tree.seat_stamp(P2);
-    let retired_opening = panes[1].open_generation;
+    let retired_opening = panes[1].open_generation();
     for (seat, name) in [(P1, "Pilot"), (P2, "Navigator")] {
         confirm(&mut ui, seat);
         let action = take_trigger(&mut ui, "selected", seat, Some(name.into()));
         let finding = inspect(&ui, panes, std::slice::from_ref(&action), Some(seat));
-        assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+        assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
         let other = if seat == P1 { P2 } else { P1 };
         assert_eq!(
-            inspect(&ui, panes, &[action], Some(other)).verdict,
+            inspect(&ui, panes, &[action], Some(other)).verdict(),
             OracleVerdict::Fail
         );
     }
@@ -356,24 +355,32 @@ fn dual_seat_modal_oracle_replays_retirement_and_id_reuse_on_one_mount() {
     ui.tree.retire_input_seat(P2);
     present(&mut ui);
     assert!(!ui.tree.is_seat_stamp_live(retired_stamp));
-    assert_eq!(inspect(&ui, panes, &[], None).verdict, OracleVerdict::Fail);
-    panes[1].seat_generation = retired_stamp.generation + 1;
-    panes[1].focus = None;
-    panes[1].open_generation = None;
+    assert_eq!(
+        inspect(&ui, panes, &[], None).verdict(),
+        OracleVerdict::Fail
+    );
+    panes[1] = SeatModalProbe::new(
+        P2,
+        retired_stamp.generation + 1,
+        right,
+        right_modal,
+        None,
+        None,
+    );
     let finding = inspect(&ui, panes, &[], None);
-    assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+    assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
 
     assert!(ui.tree.set_seat_default_scope(P2, Some(right)));
     focus(&mut ui, P2, navigator);
-    panes[1].focus = Some(navigator);
+    panes[1] = panes[1].with_focus(navigator);
     let finding = inspect(&ui, panes, &[], None);
-    assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+    assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
     open(&mut ui, &mut panes[1], navigator_action);
-    assert_ne!(panes[1].open_generation, retired_opening);
+    assert_ne!(panes[1].open_generation(), retired_opening);
     confirm(&mut ui, P2);
     let action = take_trigger(&mut ui, "selected", P2, Some("Navigator".into()));
     let finding = inspect(&ui, panes, &[action], Some(P2));
-    assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+    assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
     assert_retained_topology(&ui.tree);
 }
 
@@ -516,7 +523,7 @@ fn pause_and_seat_modal_keep_local_focus_during_live_preferences_and_tail_scroll
     assert_eq!(ui.tree.scroll_offset(scroller)[1], 0.0);
     let initial = inspect_overlay_tail_reachability(&ui.tree, viewport, scroller, last);
     assert_eq!(
-        initial.verdict,
+        initial.verdict(),
         OracleVerdict::Fail,
         "{initial:?}, viewport {:?}, scroll limit {:?}",
         ui.tree.visual_bounds(scroller),
@@ -531,7 +538,7 @@ fn pause_and_seat_modal_keep_local_focus_during_live_preferences_and_tail_scroll
     });
     ui.pump_until_settled().unwrap();
     let finding = inspect_overlay_tail_reachability(&ui.tree, viewport, scroller, last);
-    assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+    assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
     focus(&mut ui, P1, last);
     assert_eq!(ui.tree.focused_for_seat(P2), Some(peer_last));
     let native = AccessKitFrame::new(&ui);
@@ -547,13 +554,9 @@ fn pause_and_seat_modal_keep_local_focus_during_live_preferences_and_tail_scroll
         &ui.tree,
         root,
         pause,
-        ModalExitProbe {
-            seat: P1,
-            target: pilot,
-            point: center(&ui, pilot),
-        },
+        ModalExitProbe::new(P1, pilot, center(&ui, pilot)),
     );
-    assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+    assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
     set(&mut ui, "right_open", false);
     present(&mut ui);
     assert_eq!(ui.tree.focused_for_seat(P2), Some(navigator));

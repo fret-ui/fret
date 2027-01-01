@@ -562,22 +562,12 @@ fn gpu_rich_editor_parity() {
         let (list, cache, _) = scene(variant);
         let [w, h] = variant.size();
         let (pixels, stats) = render_at(&list, &cache, variant.size(), variant.scale());
-        let cpu = CpuCapture {
-            image: RgbaImage::from_rgba8([w, h], pixels).unwrap(),
-            stats,
-        };
+        let cpu = CpuCapture::new(RgbaImage::from_rgba8([w, h], pixels).unwrap(), stats);
         let gpu = renderer
             .capture_draw_list_with_resolver(&list, [w, h], variant.scale(), &cache)
             .unwrap();
-        gpu.assert_cpu_parity(
-            name,
-            &cpu,
-            GoldenTolerance {
-                max_channel_delta: 24,
-                max_differing_pixels: (w * h / 100) as usize,
-            },
-        )
-        .unwrap()
+        gpu.assert_cpu_parity(name, &cpu, GoldenTolerance::new(24, (w * h / 100) as usize))
+            .unwrap()
     }
 }
 

@@ -10,13 +10,26 @@ const MAX_IMPORT_PROJECTIONS: usize = 512;
 /// Declaration identified by its index and document-local position.
 #[derive(Clone, Copy, Debug)]
 pub struct SymbolSite<'a> {
-    /// Document owning the declaration.
-    pub index: &'a DocumentIndex,
-    /// Zero-based index into the document’s symbol slice.
-    pub id: usize,
+    pub(crate) index: &'a DocumentIndex,
+    pub(crate) id: usize,
 }
 
 impl<'a> SymbolSite<'a> {
+    /// Selects a declaration by position, returning `None` outside `index.symbols()`.
+    pub fn new(index: &'a DocumentIndex, id: usize) -> Option<Self> {
+        (id < index.symbols().len()).then_some(Self { index, id })
+    }
+
+    /// Document owning the declaration.
+    pub fn index(&self) -> &'a DocumentIndex {
+        self.index
+    }
+
+    /// Zero-based index into the document’s symbol slice.
+    pub fn id(&self) -> usize {
+        self.id
+    }
+
     /// Borrows the declaration at this site’s symbol index.
     pub fn symbol(&self) -> &'a Symbol {
         &self.index.symbols()[self.id]

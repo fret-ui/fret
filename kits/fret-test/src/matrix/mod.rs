@@ -138,6 +138,7 @@ impl BitOr for OracleMask {
 
 /// Frame checks and timing budget applied to each interaction.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct StepOracles {
     /// Set of audits enabled for this step.
     pub mask: OracleMask,
@@ -145,6 +146,29 @@ pub struct StepOracles {
     pub frame_step: Duration,
     /// Maximum frames per interaction, including the first presentation.
     pub frame_budget: usize,
+}
+
+impl StepOracles {
+    /// Selects the audits enabled for each step.
+    #[must_use]
+    pub fn with_mask(mut self, mask: OracleMask) -> Self {
+        self.mask = mask;
+        self
+    }
+
+    /// Sets the virtual time advanced per settling frame.
+    #[must_use]
+    pub fn with_frame_step(mut self, frame_step: Duration) -> Self {
+        self.frame_step = frame_step;
+        self
+    }
+
+    /// Sets the maximum frames per interaction, including the first presentation.
+    #[must_use]
+    pub fn with_frame_budget(mut self, frame_budget: usize) -> Self {
+        self.frame_budget = frame_budget;
+        self
+    }
 }
 
 impl Default for StepOracles {
@@ -262,6 +286,7 @@ impl<'a> SkinFixture<'a> {
 
 /// Input routes, perturbations and audits for a contract matrix.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct MatrixConfig<'a> {
     /// Input routes to run for each fixture.
     pub modalities: &'a [Modality],
@@ -269,6 +294,29 @@ pub struct MatrixConfig<'a> {
     pub perturbations: &'a [Perturbation],
     /// Checks and settling limits for each interaction.
     pub oracles: StepOracles,
+}
+
+impl<'a> MatrixConfig<'a> {
+    /// Sets the input routes to run for each fixture.
+    #[must_use]
+    pub fn with_modalities(mut self, modalities: &'a [Modality]) -> Self {
+        self.modalities = modalities;
+        self
+    }
+
+    /// Sets the variations to combine with each input route.
+    #[must_use]
+    pub fn with_perturbations(mut self, perturbations: &'a [Perturbation]) -> Self {
+        self.perturbations = perturbations;
+        self
+    }
+
+    /// Sets the checks and settling limits for each interaction.
+    #[must_use]
+    pub fn with_oracles(mut self, oracles: StepOracles) -> Self {
+        self.oracles = oracles;
+        self
+    }
 }
 
 impl Default for MatrixConfig<'_> {
@@ -320,20 +368,76 @@ impl StepError {
     "{case} [skin={skin:?}, modality={modality:?}, perturbation={perturbation:?}, step_index={step_index} ({step})] {source}"
 )]
 pub struct MatrixFailure {
+    case: String,
+    skin: SkinVariant,
+    modality: Modality,
+    perturbation: Perturbation,
+    step_index: usize,
+    step: String,
+    source: Box<StepError>,
+}
+
+impl MatrixFailure {
+    /// Attaches the failing matrix cell and step to an error.
+    pub fn new(
+        case: impl Into<String>,
+        skin: SkinVariant,
+        modality: Modality,
+        perturbation: Perturbation,
+        step_index: usize,
+        step: impl Into<String>,
+        source: StepError,
+    ) -> Self {
+        Self {
+            case: case.into(),
+            skin,
+            modality,
+            perturbation,
+            step_index,
+            step: step.into(),
+            source: Box::new(source),
+        }
+    }
+
     /// Contract case being executed.
-    pub case: String,
+    pub fn case(&self) -> &str {
+        &self.case
+    }
+
     /// Skin implementation under test.
-    pub skin: SkinVariant,
+    pub fn skin(&self) -> SkinVariant {
+        self.skin
+    }
+
     /// Active input route.
-    pub modality: Modality,
+    pub fn modality(&self) -> Modality {
+        self.modality
+    }
+
     /// Environmental variation applied to the fixture.
-    pub perturbation: Perturbation,
+    pub fn perturbation(&self) -> Perturbation {
+        self.perturbation
+    }
+
     /// Zero denotes mount and initial presentation. Interaction steps start at one.
-    pub step_index: usize,
+    pub fn step_index(&self) -> usize {
+        self.step_index
+    }
+
     /// Description of the failed step.
-    pub step: String,
+    pub fn step(&self) -> &str {
+        &self.step
+    }
+
     /// Underlying contract, tester or audit error.
-    pub source: Box<StepError>,
+    pub fn source(&self) -> &StepError {
+        &self.source
+    }
+
+    /// Takes the underlying error without its matrix context.
+    pub fn into_source(self) -> StepError {
+        *self.source
+    }
 }
 
 /// A fixture with lazy, per-revision compilation shared across contract runs.
@@ -396,14 +500,16 @@ impl<'a> MatrixRunner<'a> {
             let fixture = skin.fixture;
             for &modality in self.config.modalities {
                 for &perturbation in self.config.perturbations {
-                    let failure = |step_index, step: &str, error| MatrixFailure {
-                        case: case.to_owned(),
-                        skin: fixture.variant,
-                        modality,
-                        perturbation,
-                        step_index,
-                        step: step.to_owned(),
-                        source: Box::new(error),
+                    let failure = |step_index, step: &str, error| {
+                        MatrixFailure::new(
+                            case,
+                            fixture.variant,
+                            modality,
+                            perturbation,
+                            step_index,
+                            step,
+                            error,
+                        )
                     };
                     let mut session = catch_contract(|| {
                         MatrixSession::mount_cell(

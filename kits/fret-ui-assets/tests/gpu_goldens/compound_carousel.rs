@@ -902,7 +902,7 @@ fn assert_parked(ui: &mut FretTester, context: &str) {
     ui.tree.admit_anim_frame_requests(ui.root());
     let idle = ui.pump(Duration::from_millis(16)).unwrap();
     assert_eq!(
-        idle.wake,
+        idle.wake(),
         WakeDemand::Parked,
         "{context}: settled scene must park; wake sources: {:?}",
         ui.tree
@@ -911,11 +911,14 @@ fn assert_parked(ui: &mut FretTester, context: &str) {
     for _ in 0..4 {
         let frame = ui.pump(Duration::from_millis(16)).unwrap();
         assert_eq!(
-            frame.wake,
+            frame.wake(),
             WakeDemand::Parked,
             "{context}: parked scene woke unexpectedly"
         );
-        assert!(!frame.repainted, "{context}: parked scene must not repaint");
+        assert!(
+            !frame.repainted(),
+            "{context}: parked scene must not repaint"
+        );
     }
 }
 
@@ -1213,7 +1216,7 @@ fn compound_carousel_light_dark_hc_capture_and_anatomy() {
             mid_x < before_x - 5.0,
             "{slug}: track must translate smoothly leftward mid-flight: before={before_x}, mid={mid_x}"
         );
-        assert_eq!(mid_frame.wake, WakeDemand::ContinuousFrame);
+        assert_eq!(mid_frame.wake(), WakeDemand::ContinuousFrame);
         assert_eq!(ui.tree.state_attr(loop_car, "data-settling"), Some("true"));
 
         assert_parked(&mut ui, &format!("{slug} CarouselNext settled to page 2"));

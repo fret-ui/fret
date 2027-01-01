@@ -177,7 +177,7 @@ export component Main() {{
                 assert_eq!(native.node(description).value(), Some(detail));
             }
         }
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
     }
 }
 
@@ -263,7 +263,7 @@ fn select_drag_inside_dialog_flips_and_reopens_with_a_fresh_layer_generation() {
     move_pointer(&mut ui, mouse, start, end);
     assert!(ui.tree.style(panel).unwrap().opacity > 0.0);
     assert_eq!(ui.tree.state_attr(jpeg, "data-active"), Some("true"));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(mouse, end));
     let write = commit(&mut ui, "picked", "JPEG".into());
     accept(&mut ui, &write, "JPEG".into());
@@ -280,7 +280,7 @@ fn select_drag_inside_dialog_flips_and_reopens_with_a_fresh_layer_generation() {
     assert!(press(&mut ui, KeyCode::Escape).consumed);
     assert_eq!(ui.tree.focused(), Some(trigger));
     assert!(ui.tree.layer_open_generation(dialog).is_some());
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -319,7 +319,7 @@ export component Main() {
     ui.dispatch(PointerPhase::Move([0.0, 144.0]).at(touch, end));
     frame(&mut ui);
     assert_eq!(ui.tree.state_attr(panel, "data-swipe-offset"), Some("144"));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(touch, end));
     let close = commit(&mut ui, "shown", false.into());
     assert_eq!(ui.tree.layer_open_generation(panel), Some(generation));
@@ -328,7 +328,7 @@ export component Main() {
     assert!(ui.tree.layer_open_generation(panel).is_none());
     assert!(ui.tree.pointer_capture(touch).is_none());
     assert_eq!(ui.tree.focused(), Some(opener));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -367,7 +367,7 @@ export component Main() {
     ui.dispatch(PointerPhase::Move([0.0, 144.0]).at(touch, end));
     frame(&mut ui);
     assert_eq!(ui.tree.state_attr(panel, "data-swipe-offset"), Some("144"));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(touch, end));
     let close = commit(&mut ui, "shown", false.into());
     assert_eq!(ui.tree.layer_open_generation(panel), Some(generation));
@@ -404,7 +404,7 @@ export component Main() {
     });
     advance(&mut ui, 300);
     assert_eq!(ui.tree.layer_open_generation(panel), Some(reopened));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     ui.dispatch(InputEvent::KeyUp { stroke });
     assert!(press(&mut ui, KeyCode::Escape).consumed);
     let final_close = commit(&mut ui, "shown", false.into());
@@ -413,7 +413,7 @@ export component Main() {
     assert!(ui.tree.layer_open_generation(panel).is_none());
     assert!(ui.tree.pointer_capture(touch).is_none());
     assert_eq!(ui.tree.focused(), Some(opener));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -524,7 +524,7 @@ export component Main() {
     let viewport = fret_render::Rect::new(0.0, 0.0, SIZE.0, SIZE.1);
     assert!(ui.tree.scroll_limit(scroll)[1] > 100.0);
     assert_eq!(
-        inspect_overlay_tail_reachability(&ui.tree, viewport, scroll, tail).verdict,
+        inspect_overlay_tail_reachability(&ui.tree, viewport, scroll, tail).verdict(),
         OracleVerdict::Fail
     );
     let point = center(&ui, scroll);
@@ -537,12 +537,12 @@ export component Main() {
     });
     ui.pump_until_settled().unwrap();
     let finding = inspect_overlay_tail_reachability(&ui.tree, viewport, scroll, tail);
-    assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+    assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
     assert!(press(&mut ui, KeyCode::Escape).consumed);
     ui.pump_until_settled().unwrap();
     assert!(!ui.tree.layers().contains(panel));
     assert_eq!(ui.tree.focused(), Some(trigger));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 fn toast_scene(direction: &str) -> (FretTester, ControlId) {
@@ -829,7 +829,7 @@ fn toast_escape_ignores_repeat_after_slot_recycle_and_restores_the_opener() {
     }
     assert!(ui.base.toast_presentations(deck).next().is_none());
     assert_eq!(ui.tree.focused(), Some(opener));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -881,7 +881,7 @@ fn toast_rtl_swipe_dismisses_to_logical_end_after_hover_focus_and_blur_pause() {
         );
     }
     assert_eq!(timer_wake(&ui), WakeDemand::Parked);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -936,11 +936,11 @@ export component Main() {{
                 Some(generation),
                 "{tag}"
             );
-            assert!(ui.take_output().actions.is_empty(), "{tag}");
+            assert!(ui.take_output().actions().is_empty(), "{tag}");
         }
         ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, outside));
         assert!(
-            ui.take_output().actions.is_empty(),
+            ui.take_output().actions().is_empty(),
             "{tag} cannot dismiss on mouse down"
         );
         ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, outside));
@@ -955,7 +955,7 @@ export component Main() {{
                 Some(generation),
                 "{tag}"
             );
-            assert!(ui.take_output().actions.is_empty(), "{tag}");
+            assert!(ui.take_output().actions().is_empty(), "{tag}");
         }
     }
 }
@@ -1017,7 +1017,7 @@ export component Main() {
     assert!(native.node(disabled).is_disabled());
     press(&mut ui, KeyCode::Enter);
     assert!(
-        matches!(ui.take_output().actions.as_slice(),[UiAction::Trigger{action,payload:Some(UiValue::U64(6)),..}] if ui.store.action_interner().resolve(*action)==Some("run_plugin"))
+        matches!(ui.take_output().actions(),[UiAction::Trigger{action,payload:Some(UiValue::U64(6)),..}] if ui.store.action_interner().resolve(*action)==Some("run_plugin"))
     );
     assert_eq!(ui.tree.focused(), Some(opener));
     press(&mut ui, KeyCode::Enter);
@@ -1038,7 +1038,7 @@ export component Main() {
     super::move_pointer(&mut ui, PointerId::Mouse, diagonal, outside);
     advance(&mut ui, 500);
     assert_eq!(Projection::new(&ui).node(parent).is_expanded(), Some(false));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     press(&mut ui, KeyCode::Escape);
     focus(&mut ui, opener);
     press(&mut ui, KeyCode::Enter);
@@ -1072,13 +1072,13 @@ export component Main() {
         Some(native.id(custom))
     );
     press(&mut ui, KeyCode::Enter);
-    let output = ui.take_output().actions;
+    let output = ui.take_output().into_actions();
     assert!(
         matches!(output.as_slice(),[UiAction::Trigger{action,payload:Some(UiValue::U64(8)),..}] if ui.store.action_interner().resolve(*action)==Some("run_plugin")),
         "{output:?}"
     );
     ui.pump_until_settled().unwrap();
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -1133,7 +1133,7 @@ fn drawer_and_toast_matrix_ignores_old_deadlines_and_held_escape() {
         1
     );
     assert_eq!(ui.tree.focused(), Some(opener));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -1169,7 +1169,7 @@ export component Main() {{
             assert!(ui.tree.layer_open_generation(content).is_none());
         } else {
             assert_eq!(ui.tree.layer_open_generation(content), Some(generation));
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
         }
     }
 }
@@ -1212,7 +1212,7 @@ export component Main() {
     ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, pt));
     ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, pt));
     frame(&mut ui);
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert!(
         actions.iter().any(|action| matches!(
             action,

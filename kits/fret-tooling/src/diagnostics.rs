@@ -124,40 +124,109 @@ impl SourceDiagnosticCode {
 /// One proposed repair tied to an exact document revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuickFix {
+    pub(crate) title: String,
+    pub(crate) revision: String,
+    pub(crate) edits: Vec<TextEdit>,
+}
+
+impl QuickFix {
+    /// Groups the edits for a repair against a specific revision.
+    pub fn new(title: String, revision: String, edits: Vec<TextEdit>) -> Self {
+        Self {
+            title,
+            revision,
+            edits,
+        }
+    }
+
     /// Action label displayed to the author.
-    pub title: String,
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
     /// Source version required for applying these edits.
-    pub revision: String,
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
     /// Replacements to apply together against the original text.
-    pub edits: Vec<TextEdit>,
+    pub fn edits(&self) -> &[TextEdit] {
+        &self.edits
+    }
 }
 
 /// Finding in an indexed source revision with navigable locations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceDiagnostic {
-    /// Machine-readable category of the finding.
-    pub code: SourceDiagnosticCode,
-    /// Reporting level for the source problem.
-    pub severity: Severity,
-    /// Document containing the primary span.
-    pub uri: String,
-    /// Indexed revision to which the locations refer.
-    pub revision: String,
-    /// Main source location in byte and editor coordinates.
-    pub primary: Span,
-    /// Additional locations explaining the problem.
-    pub related: Vec<Location>,
-    /// Explanation intended for the author.
-    pub message: String,
-    /// Whether parser recovery inferred the reported condition.
-    pub inferred: bool,
-    /// Guidance to display when there is no automatic edit.
-    pub help: Option<String>,
-    /// Alternative repairs for this source problem.
-    pub fixes: Vec<QuickFix>,
+    pub(crate) code: SourceDiagnosticCode,
+    pub(crate) severity: Severity,
+    pub(crate) uri: String,
+    pub(crate) revision: String,
+    pub(crate) primary: Span,
+    pub(crate) related: Vec<Location>,
+    pub(crate) message: String,
+    pub(crate) inferred: bool,
+    pub(crate) help: Option<String>,
+    pub(crate) fixes: Vec<QuickFix>,
 }
 
 impl SourceDiagnostic {
+    /// Keeps revision-aware locations separate when projecting to a compiler diagnostic.
+    pub fn into_parts(mut self) -> (Diagnostic, Vec<Location>) {
+        let related = std::mem::take(&mut self.related);
+        (self.into_diagnostic(), related)
+    }
+
+    /// Machine-readable category of the finding.
+    pub fn code(&self) -> SourceDiagnosticCode {
+        self.code
+    }
+
+    /// Reporting level for the source problem.
+    pub fn severity(&self) -> Severity {
+        self.severity
+    }
+
+    /// Document containing the primary span.
+    pub fn uri(&self) -> &str {
+        &self.uri
+    }
+
+    /// Indexed revision to which the locations refer.
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    /// Main source location in byte and editor coordinates.
+    pub fn primary(&self) -> Span {
+        self.primary
+    }
+
+    /// Additional locations explaining the problem.
+    pub fn related(&self) -> &[Location] {
+        &self.related
+    }
+
+    /// Explanation intended for the author.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// Whether parser recovery inferred the reported condition.
+    pub fn inferred(&self) -> bool {
+        self.inferred
+    }
+
+    /// Guidance to display when there is no automatic edit.
+    pub fn help(&self) -> Option<&str> {
+        self.help.as_deref()
+    }
+
+    /// Alternative repairs for this source problem.
+    pub fn fixes(&self) -> &[QuickFix] {
+        &self.fixes
+    }
+
     /// Projects the finding with the first revision-matched repair or fallback help.
     pub fn into_diagnostic(self) -> Diagnostic {
         let mut result = Diagnostic::unresolved(&self.uri, self.message);
@@ -198,7 +267,8 @@ impl SourceDiagnostic {
         });
     }
 
-    fn new(
+    /// Reports an error at a span in the indexed document revision.
+    pub fn new(
         index: &DocumentIndex,
         code: SourceDiagnosticCode,
         primary: Span,
@@ -216,6 +286,43 @@ impl SourceDiagnostic {
             help: None,
             fixes: Vec::new(),
         }
+    }
+
+    /// Overrides the diagnostic severity level.
+    #[must_use]
+    pub fn with_severity(mut self, severity: Severity) -> Self {
+        self.severity = severity;
+        self
+    }
+
+    /// Marks whether parser recovery inferred the reported condition.
+    #[must_use]
+    pub fn with_inferred(mut self, inferred: bool) -> Self {
+        self.inferred = inferred;
+        self
+    }
+
+    /// Sets fallback guidance displayed when no automatic edit applies.
+    #[must_use]
+    pub fn with_help(mut self, help: impl Into<String>) -> Self {
+        self.help = Some(help.into());
+        self
+    }
+
+    /// Appends a related source location explaining the finding.
+    #[must_use]
+    pub fn with_related(mut self, location: Location) -> Self {
+        self.related.push(location);
+        self
+    }
+
+    /// Attaches a quick fix when its revision matches this diagnostic's revision.
+    #[must_use]
+    pub fn with_fix(mut self, fix: QuickFix) -> Self {
+        if fix.revision == self.revision {
+            self.fixes.push(fix);
+        }
+        self
     }
 
     pub(crate) fn warning(

@@ -17,8 +17,8 @@ fn settled_preview_reports_layout_and_paint_work_at_zero_time() {
     .unwrap();
     ui.pump_until_settled().unwrap();
     let idle = ui.inspect_preview_stability().unwrap();
-    assert_eq!(idle.rule_id, "FRT-RT-014");
-    assert_eq!(idle.verdict, OracleVerdict::Pass);
+    assert_eq!(idle.rule_id(), "FRT-RT-014");
+    assert_eq!(idle.verdict(), OracleVerdict::Pass);
 
     for (flags, expected) in [
         (
@@ -32,16 +32,16 @@ fn settled_preview_reports_layout_and_paint_work_at_zero_time() {
     ] {
         ui.tree.mark_dirty(ui.root(), flags);
         let finding = ui.inspect_preview_stability().unwrap();
-        assert_eq!(finding.rule_id, "FRT-RT-014");
-        assert_eq!(finding.verdict, OracleVerdict::Fail);
-        assert_eq!(finding.severity, OracleSeverity::Error);
-        let Measurements::Constraints { guards } = finding.measurements else {
+        assert_eq!(finding.rule_id(), "FRT-RT-014");
+        assert_eq!(finding.verdict(), OracleVerdict::Fail);
+        assert_eq!(finding.severity(), OracleSeverity::Error);
+        let Measurements::Constraints { guards } = finding.measurements() else {
             panic!("missing frame evidence");
         };
-        assert_eq!(guards, [expected]);
+        assert_eq!(guards.as_slice(), [expected]);
     }
     assert_eq!(
-        ui.inspect_preview_stability().unwrap().verdict,
+        ui.inspect_preview_stability().unwrap().verdict(),
         OracleVerdict::Pass,
     );
 }

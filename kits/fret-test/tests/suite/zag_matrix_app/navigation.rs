@@ -119,7 +119,7 @@ fn narrow_two_x_tabs_roam_and_distinguish_the_pending_preview_from_selection() {
         assert_eq!(native.update.focus, native.id(beta));
         assert!(native.node(disabled).is_disabled());
         if activation == "manual" {
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
             assert_eq!(ui.tree.state_attr(beta, "data-state"), Some("idle"));
             dispatch_key(&mut ui, KeyCode::Enter);
         }
@@ -158,7 +158,7 @@ fn narrow_two_x_tabs_roam_and_distinguish_the_pending_preview_from_selection() {
         assert_eq!(native.node(beta).is_selected(), Some(true));
         assert_eq!(native.node(beta).controls(), [native.id(beta_panel)]);
         assert!(native.bridge.published_id(alpha_panel).is_none());
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
     }
 }
 
@@ -199,7 +199,7 @@ fn closing_an_active_tab_requests_its_key_and_restores_focus_to_the_enabled_succ
     let settings = keyed_part(&ui, "tabs", "tab", 8);
     focus(&mut ui, draft);
     Projection::new(&ui).invoke(&mut ui, close);
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     let [
         UiAction::Trigger {
             action,
@@ -225,7 +225,7 @@ fn closing_an_active_tab_requests_its_key_and_restores_focus_to_the_enabled_succ
     let native = Projection::new(&ui);
     assert_eq!(native.node(settings).is_selected(), Some(true));
     assert_eq!(native.update.focus, native.id(settings));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 const NESTED_ACCORDIONS: &str = r#"@fret(1)
@@ -284,7 +284,7 @@ fn nested_accordion_home_end_stays_in_its_own_group_and_preserves_the_other_seat
     assert!(press(&mut ui, KeyCode::End).consumed);
     assert_eq!(ui.tree.focused(), Some(outer_last));
     assert_eq!(ui.tree.focused_for_seat(second), Some(peer));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 const CAROUSEL: &str = r#"@fret(1)
@@ -360,7 +360,7 @@ fn carousel_user_pause_stays_parked_through_hover_focus_and_window_blur() {
         ui.dispatch(InputEvent::WindowFocus(focused));
         advance(&mut ui, 300);
         assert_eq!(timer_wake(&ui), WakeDemand::Parked);
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
     }
     focus(&mut ui, outside);
     let away = center(&ui, outside);
@@ -368,7 +368,7 @@ fn carousel_user_pause_stays_parked_through_hover_focus_and_window_blur() {
     advance(&mut ui, 300);
     assert_eq!(ui.base.carousel_autoplay_paused(carousel), Some(true));
     assert_eq!(timer_wake(&ui), WakeDemand::Parked);
-    assert!(ui.motion_settlement().settled);
+    assert!(ui.motion_settlement().settled());
     assert_page(&ui, 1, SemanticsRole::Status);
 
     assert!(
@@ -381,7 +381,7 @@ fn carousel_user_pause_stays_parked_through_hover_focus_and_window_blur() {
     };
     assert_eq!(deadline_ns - ui.tree.frame_monotonic_ns(), 120_000_000);
     advance(&mut ui, 119);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert_page(&ui, 1, SemanticsRole::Text);
     advance(&mut ui, 1);
     let write = commit(&mut ui, "page", 2_i64.into());
@@ -438,7 +438,7 @@ fn rtl_carousel_yields_vertical_touch_to_scroll_and_uses_horizontal_touch_for_pa
     ui.dispatch(up.at(id, scroll_end));
     frame(&mut ui);
     assert!(ui.tree.scroll_offset(viewport)[1] > 0.0);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert_page(&ui, 1, SemanticsRole::Status);
 
     assert!(ui.tree.set_scroll_offset(viewport, [0.0, 0.0]));
@@ -496,7 +496,7 @@ export component Main() {
         paths: paths.clone(),
         point,
     });
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 
     set(&mut ui, "locked", false);
     ui.dispatch(InputEvent::ExternalFileHover {
@@ -513,7 +513,7 @@ export component Main() {
             paths: received,
             ..
         },
-    ]: [_; 1] = ui.take_output().actions.try_into().unwrap()
+    ]: [_; 1] = ui.take_output().into_actions().try_into().unwrap()
     else {
         panic!("the enabled drop must emit exactly one file-list action");
     };
@@ -555,7 +555,7 @@ export component Main() {
     assert_eq!(ui.tree.focused(), Some(trigger));
     assert_eq!(native.update.focus, native.id(trigger));
     assert!(!ui.tree.is_painted(inside));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -601,7 +601,7 @@ export component Main() {
     let native = Projection::new(&ui);
     assert_eq!(native.update.focus, native.id(recovered));
     assert!(!native.node(recovered).is_disabled());
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -708,7 +708,7 @@ extern picked: RowKey?
                 .pseudo_state(second)
                 .contains(PseudoState::FOCUS_VISIBLE)
         );
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
         let selection = ui.tree.style(first).unwrap();
         let backdrop = ui.tree.style(strip).unwrap().background;
         let selected = if theme == "high_contrast" {
@@ -924,7 +924,12 @@ fn maybe_capture_frame(
         let dir = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join(name);
-        renderer.capture(ui).unwrap().image.save_png(&file).unwrap();
+        renderer
+            .capture(ui)
+            .unwrap()
+            .image()
+            .save_png(&file)
+            .unwrap();
     }
 }
 

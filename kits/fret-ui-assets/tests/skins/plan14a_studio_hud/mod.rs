@@ -269,7 +269,7 @@ fn store(values: impl IntoIterator<Item = (&'static str, UiValue)>) -> DataStore
 
 fn triggers(ui: &mut FretTester) -> Vec<(String, Option<UiValue>, SeatId)> {
     ui.take_output()
-        .actions
+        .into_actions()
         .into_iter()
         .filter_map(|action| match action {
             UiAction::Trigger {

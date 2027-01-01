@@ -158,11 +158,11 @@ pub fn lsp_incremental(input: &[u8]) -> Option<LspIncrementalReport> {
         let next_source = tooling_source
             .apply(
                 tooling_source.version(),
-                &[ToolingEdit {
-                    start: start_byte,
-                    end: end_byte,
-                    replacement: replacement.to_owned(),
-                }],
+                &[ToolingEdit::new(
+                    start_byte,
+                    end_byte,
+                    replacement.to_owned(),
+                )],
             )
             .expect("valid char-boundary edit must apply to tooling Source");
         assert_eq!(next_source.text(), expected_text);

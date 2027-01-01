@@ -28,7 +28,7 @@ fn gallery_command_palette_waits_for_the_host_after_one_dismiss_per_close() {
     for _ in 0..2 {
         ui.click(&Finder::Key("command_palette_close"), true)
             .unwrap();
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         assert!(
             matches!(actions.as_slice(), [UiAction::Trigger {
                 action, source, seat: SeatId::PRIMARY, surface, payload: None,
@@ -41,14 +41,14 @@ fn gallery_command_palette_waits_for_the_host_after_one_dismiss_per_close() {
         ui.pump(Duration::from_millis(250)).unwrap();
         assert!(ui.tree.layers().contains(panel));
         assert!(!ui.tree.pseudo_state(panel).contains(PseudoState::EXITING));
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
     }
 
     set(&mut ui, "showcase.palette_open", false);
     ui.pump_until_settled().unwrap();
     assert!(!ui.tree.layers().contains(panel));
     assert_eq!(ui.tree.focused(), Some(trigger));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn command_palette_writable_close_commits_once() {
                     .count(),
                 1
             );
-            let actions = ui.take_output().actions;
+            let actions = ui.take_output().into_actions();
             if host {
                 assert!(
                     matches!(actions.as_slice(), [action] if is_commit(action)),
@@ -116,7 +116,7 @@ fn command_palette_writable_close_commits_once() {
             ui.pump_until_settled().unwrap();
             assert!(!ui.tree.layers().contains(panel));
             assert_eq!(ui.tree.focused(), Some(trigger));
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
         }
     }
 }
@@ -159,11 +159,11 @@ fn controlled_null_accordion_and_disabled_button_retain_their_nodes() {
             ),
             button
         );
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
     }
     focus(&mut ui, button);
     key(&mut ui, KeyCode::Space, false);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     key(&mut ui, KeyCode::Space, true);
     assert_eq!(payloads(&mut ui, "press"), [Some("save".into())]);
 }
@@ -208,7 +208,7 @@ fn studio_parts_keep_activation_projection_styling_and_tab_order() {
         tab(&mut ui, backward);
         assert_eq!(ui.tree.focused(), Some(end));
     }
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 
     let toggle = unique(
         &ui,
@@ -228,7 +228,7 @@ fn studio_parts_keep_activation_projection_styling_and_tab_order() {
             .semantic_flags(body)
             .contains(fret_core::semantics::SemanticsFlags::HIDDEN)
     );
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -246,11 +246,11 @@ fn accesskit_and_keyboard_tab_focus_do_not_activate_or_select_forwarded_headers(
     assert!(native.deliver(&mut ui, last, Action::Focus));
     assert_eq!(ui.tree.focused(), Some(destination));
     ui.pump(Duration::ZERO).unwrap();
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     focus(&mut ui, middle);
     tap(&mut ui, KeyCode::Arrow(NavDirection::Right));
     assert_eq!(ui.tree.focused(), Some(destination));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 
     for expected in [vec![Some(1_u64.into())], Vec::new()] {
         assert!(native.deliver(&mut ui, first, Action::Focus));
@@ -649,7 +649,8 @@ fn replay_controls(source: &str, ops: &[ControlOp]) -> Result<(), &'static str> 
             ui.pump(Duration::ZERO).unwrap();
             tree.update(ui);
         }
-        if !disclosure.take_output().actions.is_empty() || !choices.take_output().actions.is_empty()
+        if !disclosure.take_output().actions().is_empty()
+            || !choices.take_output().actions().is_empty()
         {
             return Err("a local edit emitted a host action");
         }

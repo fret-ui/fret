@@ -339,6 +339,7 @@ pub(in crate::layout) struct StyleProofs {
     pub(super) simple_container: bool,
     pub(super) zero_insets: bool,
     pub(super) zero_margin: bool,
+    pub(in crate::layout) stable_band_insets: bool,
     pub(super) auto: [bool; 2],
     percent: [bool; 2],
     pub(in crate::layout) constraints: Option<crate::layout::node::BorderBoxConstraints>,
@@ -390,6 +391,14 @@ impl SolverStyle {
                 .into_iter()
                 .all(|n| n.into_option().is_some_and(f32::is_finite)),
             auto: dims.map(LengthData::is_auto),
+            // Percent block margins and all padding/border percentages resolve
+            // against inline size. A fixed outer rect alone cannot prove these.
+            stable_band_insets: self.aspect_ratio.is_none()
+                && !percent[1]
+                && insets
+                    .clone()
+                    .chain([self.margin.top, self.margin.bottom])
+                    .all(|v| v.into_option().is_some()),
             zero_insets: insets.into_iter().all(zero),
             zero_margin: edges(self.margin).into_iter().all(zero),
             simple_child: simple

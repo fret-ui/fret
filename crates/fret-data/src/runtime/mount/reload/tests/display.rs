@@ -133,8 +133,12 @@ impl Scene {
             );
             let left = &self.mount.bundle.lifecycle.tables.properties[&a];
             let right = &other.mount.bundle.lifecycle.tables.properties[&b];
-            assert!(left == right, "samples for {i} {}", node.tag);
-            for sample in left {
+            assert!(
+                left.matches(node.instance, right, peer.instance),
+                "samples for {i} {}",
+                node.tag
+            );
+            for sample in left.iter() {
                 assert_eq!(
                     self.mount.active_property(&self.store, a, &sample.name),
                     other.mount.active_property(&other.store, b, &sample.name)
@@ -760,7 +764,7 @@ fn admission_rejects_unreplayed_frame_state() {
                 source: 0,
                 theme_parent: None,
                 slot: 99,
-                binding: node.props[0].binding,
+                binding: node.props()[0].binding,
             }),
             3 => frame.provided.push(99),
             _ => frame.host_parameters.push(99),

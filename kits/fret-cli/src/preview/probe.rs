@@ -360,9 +360,9 @@ export component Main() {
         probe.runtime.tree.request_anim_frame(root);
         let current = probe.step(None).unwrap();
         assert_eq!(
-            inspect_idle(&previous, current).verdict,
+            inspect_idle(&previous, current).verdict(),
             OracleVerdict::Fail
         );
-        assert_eq!(probe.settle(3).unwrap().wake.verdict, OracleVerdict::Pass);
+        assert_eq!(probe.settle(3).unwrap().wake.verdict(), OracleVerdict::Pass);
     }
 }

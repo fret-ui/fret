@@ -729,7 +729,7 @@ impl MountedBundle {
                 || !node_mode.accepts_node(tree, node)
                 || node.parent != window.parent
                     && !node.parent.is_some_and(|p| row.nodes.contains(&p))
-                || node.props.iter().any(|prop| prop.directive.is_some())
+                || node.props().iter().any(|prop| prop.directive.is_some())
                 || tree.parent(node.node)
                     != Some(
                         node.parent

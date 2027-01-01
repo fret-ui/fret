@@ -164,7 +164,7 @@ fn take_trigger(
 ) -> UiAction {
     let [action]: [_; 1] = ui
         .take_output()
-        .actions
+        .into_actions()
         .try_into()
         .unwrap_or_else(|actions| panic!("expected exactly one {name} action, got {actions:?}"));
     let UiAction::Trigger {
@@ -182,7 +182,7 @@ fn take_trigger(
 }
 
 fn silent(ui: &mut FretTester) {
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert!(actions.is_empty(), "unexpected actions {actions:?}");
 }
 

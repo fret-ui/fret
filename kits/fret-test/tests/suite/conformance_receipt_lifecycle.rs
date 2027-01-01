@@ -39,7 +39,7 @@ impl OpenRequest {
         seat: SeatId,
         next: bool,
     ) -> Self {
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         let commits: Vec<_> = actions
             .iter()
             .filter(|action| {
@@ -268,7 +268,7 @@ fn dialog_receipts_survive_focus_data_and_preferences_then_reopen_during_exit() 
         device: ActiveInputDevice::Gamepad,
         seat: PEER,
     });
-    let peer_actions = ui.take_output().actions;
+    let peer_actions = ui.take_output().into_actions();
     assert!(
         peer_actions.is_empty(),
         "peer Escape produced {peer_actions:?}"
@@ -432,13 +432,9 @@ fn dialog_and_popover_publish_only_live_description_targets_after_opener_removal
                 &ui.tree,
                 root,
                 panel,
-                ModalExitProbe {
-                    seat: SeatId::PRIMARY,
-                    target: peer,
-                    point: center(&ui, peer),
-                },
+                ModalExitProbe::new(SeatId::PRIMARY, peer, center(&ui, peer)),
             );
-            assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+            assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
         }
         assert_retained_topology(&ui.tree);
     }
@@ -491,7 +487,7 @@ export component Scene() {
     drag(&mut ui);
     ui.dispatch(InputEvent::PointerCancel { id: pointer });
     ui.pump_until_settled().unwrap();
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert!(ui.tree.pointer_capture(pointer).is_none());
     assert_eq!(center(&ui, panel), rest);
 
@@ -527,7 +523,7 @@ export component Scene() {
         ui.tree.visual_bounds(last)
     );
     assert_eq!(
-        inspect_overlay_tail_reachability(&ui.tree, bounds, scroll, last).verdict,
+        inspect_overlay_tail_reachability(&ui.tree, bounds, scroll, last).verdict(),
         OracleVerdict::Fail
     );
     let point = center(&ui, scroll);
@@ -539,6 +535,6 @@ export component Scene() {
     });
     ui.pump_until_settled().unwrap();
     let finding = inspect_overlay_tail_reachability(&ui.tree, bounds, scroll, last);
-    assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+    assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
     assert_retained_topology(&ui.tree);
 }

@@ -366,6 +366,10 @@ mod native {
 }
 
 fn main() {
+    // This standalone benchmark has no libtest cases for nextest to enumerate.
+    if std::env::args_os().any(|arg| arg == "--list") {
+        return;
+    }
     if cfg!(debug_assertions) {
         println!(
             "local_update_10k: SKIPPED (debug_assertions enabled; run `cargo bench --locked -p fret-wgpu --bench local_update_10k` for release sign-off)"

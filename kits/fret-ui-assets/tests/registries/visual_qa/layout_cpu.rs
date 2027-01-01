@@ -38,7 +38,7 @@ fn breadcrumb_chevron_ink_points_toward_the_next_segment() {
                 bounds.width * SCALE,
                 bounds.height * SCALE,
             );
-            let image = cpu.capture(&ui).unwrap().image;
+            let image = cpu.capture(&ui).unwrap().into_image();
             let ground = image.pixel(2, 2).unwrap();
             let ink = image
                 .ink_bounds(clip, ground, 2)

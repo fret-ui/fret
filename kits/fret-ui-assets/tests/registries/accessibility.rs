@@ -296,7 +296,7 @@ PasswordInput(value <=> password, label: "Preview password", error: "Password is
     assert!(!format!("{update:?}").contains(SECRET));
     assert!(!format!("{:?}", ui.snapshot()).contains(SECRET));
     check_a11y_invariants(&ui.snapshot()).unwrap();
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 
     key(&mut ui, KeyCode::Enter, Modifiers::default());
     let keyboard = ui.take_output();
@@ -307,7 +307,7 @@ PasswordInput(value <=> password, label: "Preview password", error: "Password is
         (keyboard, input, ChangeSource::Keyboard),
         (pointer, button, ChangeSource::Mouse),
     ] {
-        assert!(matches!(output.actions.as_slice(),
+        assert!(matches!(output.actions(),
             [UiAction::Trigger { action, source, source_kind, payload: None, .. }]
                 if *source == node && *source_kind == kind
                     && ui.store.action_interner().resolve(*action) == Some("password.submit")));
@@ -376,7 +376,7 @@ fn search_clear_returns_focus_and_escape_gives_ime_first_refusal() {
         .consumed
     );
     key(&mut ui, KeyCode::Escape, Modifiers::default());
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert_eq!(ui.tree.text_edit(input).unwrap().draft(), "jpeg");
     key(&mut ui, KeyCode::Escape, Modifiers::default());
     accept_write(
@@ -390,7 +390,7 @@ fn search_clear_returns_focus_and_escape_gives_ime_first_refusal() {
     assert_eq!(ui.tree.focused(), Some(input));
     assert_eq!(ui.tree.text_edit(input).unwrap().draft(), "");
     key(&mut ui, KeyCode::Escape, Modifiers::default());
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 
     assert!(
         ui.dispatch(InputEvent::KeyDown {
@@ -461,11 +461,11 @@ fn search_clear_pointer_cancel_preserves_preedit_and_keyboard_space_clears() {
         id: PointerId::Mouse,
     });
     assert_eq!(ui.tree.marked_range_utf16(input), marked);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 
     ui.click(&Finder::Id(clear), true).unwrap();
     assert_eq!(ui.tree.marked_range_utf16(input), marked);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     key(&mut ui, KeyCode::Escape, Modifiers::default());
     assert_eq!(ui.tree.marked_range_utf16(input), None);
     assert_eq!(ui.tree.text_edit(input).unwrap().draft(), "png");
@@ -674,7 +674,7 @@ col() {
             .consumed
     );
     assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), "updated\nnotes");
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert_eq!(
         ui.store.get(notes).and_then(UiValue::as_str),
         Some("original")

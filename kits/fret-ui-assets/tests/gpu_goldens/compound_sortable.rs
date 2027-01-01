@@ -596,7 +596,7 @@ fn assert_parked_strict(ui: &mut FretTester, context: &str) {
     let mut settled = false;
     for _ in 0..90 {
         let frame = ui.pump(Duration::from_millis(16)).unwrap();
-        if frame.wake == WakeDemand::Parked {
+        if frame.wake() == WakeDemand::Parked {
             settled = true;
             break;
         }
@@ -607,7 +607,7 @@ fn assert_parked_strict(ui: &mut FretTester, context: &str) {
     );
     let consecutive = ui.pump(Duration::from_millis(16)).unwrap();
     assert_eq!(
-        consecutive.wake,
+        consecutive.wake(),
         WakeDemand::Parked,
         "{context}: consecutive idle frame must remain WakeDemand::Parked"
     );
@@ -708,7 +708,7 @@ fn compound_sortable_themes_mid_drag_overlay_and_indicator_hairline_on_gpu() {
         ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, drag_to));
         let release_frame = ui.pump(Duration::ZERO).unwrap();
         assert_eq!(
-            release_frame.wake,
+            release_frame.wake(),
             WakeDemand::Parked,
             "{label}: release frame must park immediately"
         );
@@ -753,7 +753,7 @@ fn compound_sortable_themes_mid_drag_overlay_and_indicator_hairline_on_gpu() {
             );
             ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, ind_to));
             let rel = ui.pump(Duration::ZERO).unwrap();
-            assert_eq!(rel.wake, WakeDemand::Parked);
+            assert_eq!(rel.wake(), WakeDemand::Parked);
             assert_parked_strict(&mut ui, "post indicator drag release");
         }
     }
@@ -842,7 +842,7 @@ fn compound_sortable_kanban_cross_column_rtl_scroll_and_hidpi_on_gpu() {
 
         ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, done_target));
         let rel = ui.pump(Duration::ZERO).unwrap();
-        assert_eq!(rel.wake, WakeDemand::Parked);
+        assert_eq!(rel.wake(), WakeDemand::Parked);
         assert!(
             (ui.tree.paint_bounds(keyed(&ui, "kb_card_2")).unwrap().y - card2_rest_y).abs() < 0.5
         );
@@ -920,7 +920,7 @@ fn compound_sortable_kanban_cross_column_rtl_scroll_and_hidpi_on_gpu() {
         );
         ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, empty_center));
         let rel = ui.pump(Duration::ZERO).unwrap();
-        assert_eq!(rel.wake, WakeDemand::Parked);
+        assert_eq!(rel.wake(), WakeDemand::Parked);
 
         // Scroll viewport preview: drag sv_0 toward bottom edge of scroll_view so it auto-scrolls.
         let sv = keyed(&ui, "sv");
@@ -947,7 +947,7 @@ fn compound_sortable_kanban_cross_column_rtl_scroll_and_hidpi_on_gpu() {
         );
         ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, sv_edge));
         let rel = ui.pump(Duration::ZERO).unwrap();
-        assert_eq!(rel.wake, WakeDemand::Parked);
+        assert_eq!(rel.wake(), WakeDemand::Parked);
         assert_parked_strict(&mut ui, "post scroll preview release");
     }
 
@@ -986,6 +986,6 @@ fn compound_sortable_kanban_cross_column_rtl_scroll_and_hidpi_on_gpu() {
         );
         ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, ind_to));
         let rel = ui.pump(Duration::ZERO).unwrap();
-        assert_eq!(rel.wake, WakeDemand::Parked);
+        assert_eq!(rel.wake(), WakeDemand::Parked);
     }
 }

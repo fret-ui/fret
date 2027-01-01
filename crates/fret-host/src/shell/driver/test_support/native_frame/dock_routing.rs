@@ -318,6 +318,64 @@ fn floating_resize_uses_the_last_presented_viewport() {
 }
 
 #[test]
+fn window_blur_stops_wheel_glides_in_both_visible_panes() {
+    use fret_core::{
+        input::PointerPhase,
+        layout::{LayoutPass, Length, Overflow, ViewportMetrics},
+    };
+    let panes = [SURFACE, SIBLING].map(|id| DockNode::pane(ItemId::try_new(id.0).unwrap()));
+    let pane = || {
+        let mut tree = UiTree::new();
+        let style = |height| {
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(100.);
+                s.height = Length::Px(height);
+                s.flex_shrink = 0.;
+            })
+        };
+        let root = tree.spawn(
+            NodeKind::Box,
+            style(100.).with(|s| s.overflow_y = Overflow::Scroll),
+        );
+        tree.spawn_child(root, NodeKind::Box, style(300.)).unwrap();
+        tree.layout(LayoutPass::new(ViewportMetrics::new([100.; 2])));
+        HostedSurface::new(tree, Default::default(), Default::default(), root)
+    };
+    let mut host =
+        HostSession::new_with_fonts(Default::default(), pane(), crate::FontPolicy::BundledOnly);
+    assert!(host.add_tab(SIBLING, pane(), KeepLifecycle::Keep));
+    host.set_dockspace(DockLayout::single(
+        DockNode::equal_split(Axis::Horizontal, panes).unwrap(),
+    ))
+    .unwrap();
+    let mapping = SurfaceCoordinates::new([800, 600], 1.0, 1.0).mapping();
+    let dock = host.dock.as_mut().unwrap();
+    let frame = dock
+        .prepare(&(), &mut host.text, mapping.logical_size(), 1.0)
+        .unwrap();
+    dock.present_for_test(frame, mapping).unwrap();
+    for id in [SURFACE, SIBLING] {
+        let (ui, _) = host.surfaces.get_mut(&id).unwrap();
+        assert_eq!(ui.tree.scroll_limit(ui.root)[1], 200.);
+        ui.tree.set_wheel_glide(ui.root, true);
+        let event =
+            PointerPhase::Wheel([0., 24.], Default::default()).at(PointerId::Mouse, [10.; 2]);
+        assert!(
+            ui.tree
+                .dispatch(ui.root, event, Default::default())
+                .consumed
+        );
+        assert_eq!(ui.tree.wheel_glide_target_f64(ui.root, 1), Some(24.));
+    }
+    host.blur_window_scroll(crate::HostWindowId::PRIMARY);
+    for id in [SURFACE, SIBLING] {
+        let ui = &host.surfaces[&id].0;
+        assert_eq!(ui.tree.wheel_glide_target_f64(ui.root, 1), None);
+        assert_eq!(ui.tree.scroll_offset(ui.root)[1], 0.);
+    }
+}
+
+#[test]
 fn dropped_candidate_preserves_published_pane_routes_and_defers_focus() {
     let [visible, hidden] = [SURFACE, SIBLING].map(|surface| ItemId::try_new(surface.0).unwrap());
     let mut host = session(DockNode::tabs([visible, hidden]));

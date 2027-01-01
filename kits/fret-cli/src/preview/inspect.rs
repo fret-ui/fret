@@ -86,20 +86,10 @@ pub(super) fn collect_layout(
     text: &mut TextLayoutCache,
     fixture: LayoutFixture<'_>,
 ) -> HashMap<NodeId, NodeLocation> {
-    let source = LayoutSource {
-        store,
-        mount: mounted,
-        blueprint: Some(fixture.blueprint),
-        uri: &report.uri,
-    };
-    let layout = LayoutInput {
-        tree,
-        root: mounted.root(),
-        source: Some(source),
-        text,
-        text_scale: fixture.text_scale,
-        policy: LayoutPolicy::Preview,
-    };
+    let source = LayoutSource::new(store, mounted, Some(fixture.blueprint), &report.uri);
+    let layout = LayoutInput::new(tree, mounted.root(), text, LayoutPolicy::Preview)
+        .with_source(Some(source))
+        .with_text_scale(fixture.text_scale);
     let inspection = inspect_layout_with_file_uris(layout, fixture.audit_bounds, fixture.file_uris);
     let contrast = fixture
         .audit_bounds
@@ -115,19 +105,21 @@ pub(super) fn collect_layout(
                 Color::TRANSPARENT,
             );
             inspection
-                .nodes
+                .nodes()
                 .iter()
                 .filter_map(|node| {
-                    inspect_text_contrast(TextContrastInput {
-                        tree,
-                        node: node.node,
-                        source: Some(source),
-                        file_uris: fixture.file_uris,
-                        viewport,
-                        paint: &paint,
-                        root_font_size: fixture.root_font_size,
-                        high_contrast: fixture.high_contrast,
-                    })
+                    inspect_text_contrast(
+                        TextContrastInput::new(
+                            tree,
+                            node.node(),
+                            fixture.file_uris,
+                            viewport,
+                            &paint,
+                            fixture.root_font_size,
+                        )
+                        .with_source(Some(source))
+                        .with_high_contrast(fixture.high_contrast),
+                    )
                 })
                 .collect::<Vec<_>>()
         });
@@ -138,9 +130,10 @@ pub(super) fn collect_layout(
     };
     let mut locations = HashMap::new();
     let mut paths = HashMap::new();
-    for inspected in inspection.nodes {
-        let node = inspected.node;
-        let path = match inspected.position {
+    let (nodes, issues, text_scale) = inspection.into_parts();
+    for inspected in nodes {
+        let node = inspected.node();
+        let path = match inspected.position() {
             LayoutPosition::Root => String::new(),
             LayoutPosition::Layer(index) => format!("/layer/{index}"),
             LayoutPosition::Child { .. } => paths.remove(&node).expect("child path from parent"),
@@ -170,7 +163,7 @@ pub(super) fn collect_layout(
                 .map(|origin| origin.to_string()),
             path,
             key: public_key(tree, node).map(str::to_owned),
-            rect: inspected.bounds,
+            rect: inspected.bounds(),
         };
         host_limits(
             report,
@@ -192,41 +185,41 @@ pub(super) fn collect_layout(
         );
         locations.insert(node, location);
     }
-    for issue in inspection.issues {
+    for issue in issues {
         use LayoutIssueKind::*;
-        let kind = match issue.kind {
+        let kind = match issue.kind() {
             InvalidRect => Some("invalid_rect"),
             ZeroWidth => Some("zero_width"),
             ZeroHeight => Some("zero_height"),
             ChildOverflow { .. } => Some("clipped_child"),
-            TextTruncation if issue.finding.truncation_collision().is_some() => {
+            TextTruncation if issue.finding().truncation_collision().is_some() => {
                 Some(SIBLING_TRUNCATION_COLLISION_RULE)
             }
             TextTruncation => Some("truncated_text"),
             ConcentricRadius { .. } => None,
         };
         if let Some(kind) = kind
-            && issue.finding.verdict == OracleVerdict::Fail
+            && issue.finding().verdict() == OracleVerdict::Fail
         {
-            let message = match issue.kind {
+            let message = match issue.kind() {
                 ChildOverflow { container } => locations.get(&container).map_or_else(
-                    || issue.finding.message.clone(),
-                    |location| format!("{} at {:?}", issue.finding.message, location.path),
+                    || issue.finding().message().to_owned(),
+                    |location| format!("{} at {:?}", issue.finding().message(), location.path),
                 ),
-                _ => issue.finding.message.clone(),
+                _ => issue.finding().message().to_owned(),
             };
             report.fail_oracle(
                 Phase::Layout,
                 kind,
                 message,
-                locations.get(&issue.node).cloned(),
-                issue.finding,
+                locations.get(&issue.node()).cloned(),
+                issue.into_finding(),
             );
         } else {
-            report.record_oracle(issue.finding);
+            report.record_oracle(issue.into_finding());
         }
     }
-    if let Some(finding) = inspection.text_scale {
+    if let Some(finding) = text_scale {
         report.record_oracle(finding);
     }
     for finding in contrast.into_iter().flatten() {

@@ -2,7 +2,7 @@
 fn accept_write(ui: &mut FretTester, target: PathId, expected: &UiValue) -> Vec<UiAction> {
     let output = ui.take_output();
     let commits: Vec<_> = output
-        .actions
+        .actions()
         .iter()
         .filter(|action| {
             matches!(
@@ -24,7 +24,7 @@ fn accept_write(ui: &mut FretTester, target: PathId, expected: &UiValue) -> Vec<
     else {
         panic!(
             "expected one absolute write to {target:?}, got {:?}",
-            output.actions
+            output.actions()
         );
     };
     assert_eq!((*path, value), (target, expected));
@@ -39,7 +39,7 @@ fn accept_write(ui: &mut FretTester, target: PathId, expected: &UiValue) -> Vec<
     ));
     ui.pump(Duration::ZERO).unwrap();
     assert_eq!(ui.store.get(target), Some(expected));
-    output.actions
+    output.into_actions()
 }
 
 #[test]
@@ -539,7 +539,7 @@ export component Scene() {
                 });
             }
             ui.pump(Duration::ZERO).unwrap();
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
             assert_eq!(ui.store.get(selection), Some(&selected));
 
             let search = only(&ui, Finder::Label("Search objects"));
@@ -550,7 +550,7 @@ export component Scene() {
             assert!(ui.dispatch(InputEvent::TextCommit(input.into())).consumed);
             ui.pump(Duration::ZERO).unwrap();
             let expected: UiValue = if suspended == loading { "m" } else { "me" }.into();
-            let actions = ui.take_output().actions;
+            let actions = ui.take_output().into_actions();
             assert!(actions.iter().any(|action| matches!(action,
                 UiAction::SetPath { path, mode: EditMode::Absolute(value), phase: EditPhase::Commit, .. }
                 if *path == query && *value == expected
@@ -766,7 +766,7 @@ export component Scene() {
             ui.pump(Duration::ZERO).unwrap();
             if touch && case.text_scale == 2.0 && case.direction == Direction::Ltr {
                 save_studio_capture(
-                    &CpuGoldenRenderer::default().capture(&ui).unwrap().image,
+                    CpuGoldenRenderer::default().capture(&ui).unwrap().image(),
                     "inspector-narrow-200dp-2x-touch.png",
                 );
             }
@@ -844,7 +844,7 @@ export component Scene() {
                 .decoration
                 .is_none_or(|d| d.ring_width == 0.0)
         );
-        let before = renderer.capture(&ui).unwrap().image;
+        let before = renderer.capture(&ui).unwrap().into_image();
         key_down(&mut ui, KeyCode::Tab);
         row.flush(&mut ui.tree, &mut ui.store).unwrap();
         ui.pump(Duration::ZERO).unwrap();
@@ -862,7 +862,7 @@ export component Scene() {
             2.0
         };
         assert_eq!((ring.ring_width, ring.ring_offset), (expected, -expected));
-        let image = renderer.capture(&ui).unwrap().image;
+        let image = renderer.capture(&ui).unwrap().into_image();
         let x = (rect.x + rect.width * 0.8) as u32;
         for y in [rect.y as u32, (rect.y + rect.height) as u32 - 2] {
             for y in y..y + 2 {
@@ -935,7 +935,7 @@ export component Scene() {
             assert!(state.contains(PseudoState::SELECTED));
             assert_eq!(ui.tree.state_attr(option, "data-active"), Some("true"));
             assert_eq!(state.contains(PseudoState::ACTIVE), pressed);
-            let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+            let image = CpuGoldenRenderer::default().capture(&ui).unwrap().into_image();
             // Sample the top inset stroke and the fill below it away from the label and start border.
             let x = (rect.x + rect.width * 0.75) as u32;
             let y = rect.y.round() as u32;
@@ -1090,7 +1090,7 @@ export component Scene() {{
                 );
                 let rect = required_bounds(&ui, stroke);
                 let mut renderer = CpuGoldenRenderer::default();
-                let rest = renderer.capture(&ui).unwrap().image;
+                let rest = renderer.capture(&ui).unwrap().into_image();
                 assert!(ui.tree.set_focus_in(ui.root(), target));
                 key_down(&mut ui, KeyCode::Character("q".into()));
                 assert!(
@@ -1099,7 +1099,7 @@ export component Scene() {{
                         .contains(PseudoState::FOCUS_VISIBLE)
                 );
                 assert_eq!(ui.tree.style(stroke).unwrap().opacity, 1.0);
-                let focused = renderer.capture(&ui).unwrap().image;
+                let focused = renderer.capture(&ui).unwrap().into_image();
                 assert_eq!(required_bounds(&ui, stroke), rect);
                 for &position in sample {
                     let x = (rect.x + rect.width * position) as u32;
@@ -1316,7 +1316,7 @@ export component Scene() {
     ui.pump(Duration::ZERO).unwrap();
     if let Some(dir) = std::env::var_os("FRET_CAPTURE_P48_W3_PNG_DIR") {
         std::fs::create_dir_all(&dir).unwrap();
-        let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+        let image = CpuGoldenRenderer::default().capture(&ui).unwrap().into_image();
         craft_harness::save_capture(&image, &std::path::Path::new(&dir).join("narrow.png"));
         #[cfg(feature = "registry-goldens")]
         {
@@ -1645,7 +1645,7 @@ export component Scene() {
             )
             .unwrap();
             ui.pump(Duration::ZERO).unwrap();
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
             ui.click(&selected, true).unwrap();
             ui.pump(Duration::ZERO).unwrap();
         }
@@ -1948,7 +1948,7 @@ export component Scene() {
     ui.click(&Finder::Label("Increase Value"), true).unwrap();
     let output = ui.take_output();
     let action = output
-        .actions
+        .actions()
         .iter()
         .find(|a| {
             matches!(

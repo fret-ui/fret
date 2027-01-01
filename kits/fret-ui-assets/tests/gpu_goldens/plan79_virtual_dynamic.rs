@@ -296,12 +296,12 @@ fn mount_compiled_scene(
 }
 
 fn pump_to_parked(ui: &mut FretTester) -> WakeDemand {
-    let mut wake = ui.pump_until_settled().unwrap().wake;
+    let mut wake = ui.pump_until_settled().unwrap().wake();
     for _ in 0..8 {
         if wake == WakeDemand::Parked {
             break;
         }
-        wake = ui.pump(Duration::from_millis(250)).unwrap().wake;
+        wake = ui.pump(Duration::from_millis(250)).unwrap().wake();
     }
     wake
 }
@@ -337,7 +337,7 @@ fn plan79_log_console_variable_scroll_filmstrip() {
 
     let mut ui = mount_compiled_scene(module, "plan79_log_console", LOG_SIZE, 1.0, 1.0, adapters);
     let first = ui.pump(Duration::ZERO).unwrap();
-    assert_eq!(first.wake, WakeDemand::Parked);
+    assert_eq!(first.wake(), WakeDemand::Parked);
     assert_eq!(ui.store.evaluation_faults(), Default::default());
     let scroller = find_scroll_viewport(&ui, ui.root());
     assert_no_overlapping_direct_rows(&ui, scroller);
@@ -524,7 +524,7 @@ fn plan79_select_rich_virtual_filmstrip() {
         );
         let result = ui.pump(Duration::ZERO).unwrap();
         assert_eq!(
-            result.wake,
+            result.wake(),
             WakeDemand::Parked,
             "{tag} must park on frame 1"
         );

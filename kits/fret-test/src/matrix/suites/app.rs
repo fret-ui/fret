@@ -28,12 +28,8 @@ use crate::matrix::{
 /// Opens a modal, checks input isolation, dismisses it, and observes focus return.
 /// Maps `dialog.trigger`, `dialog.panel`, and `dialog.close`.
 pub fn run_dialog_contract(session: &mut MatrixSession<'_>) -> Result<(), StepError> {
-    let dialog = OverlayDriver {
-        trigger: "dialog.trigger",
-        panel: "dialog.panel",
-        close: "dialog.close",
-    };
-    let opener = session.node(dialog.trigger)?;
+    let dialog = OverlayDriver::new("dialog.trigger", "dialog.panel", "dialog.close");
+    let opener = session.node(dialog.trigger())?;
     require(dialog.presented_panel(session)?.is_none(), || {
         "dialog starts open".into()
     })?;
@@ -89,16 +85,16 @@ fn check_dialog(
 /// Maps `collection.list`, `collection.first`, `collection.second`, and optionally
 /// `collection.trigger` for a popup select. The first option may start selected.
 pub fn run_collection_contract(session: &mut MatrixSession<'_>) -> Result<(), StepError> {
-    let collection = CollectionDriver {
-        list: "collection.list",
-        trigger: session
+    let collection = CollectionDriver::new(
+        "collection.list",
+        session
             .has_locator("collection.trigger")
             .then_some("collection.trigger"),
-    };
+    );
     let first = "collection.first";
     let second = "collection.second";
     collection.enter(session)?;
-    let list = session.node(collection.list)?;
+    let list = session.node(collection.list())?;
     if session.accesskit().is_some() {
         require(
             session
@@ -109,13 +105,13 @@ pub fn run_collection_contract(session: &mut MatrixSession<'_>) -> Result<(), St
     }
     check_selected(session, second, false)?;
     session.interrupt()?;
-    require(session.node(collection.list)? == list, || {
+    require(session.node(collection.list())? == list, || {
         "collection lost the listbox at the checkpoint".into()
     })?;
     collection.choose(session, second)?;
-    if let Some(trigger) = collection.trigger {
+    if let Some(trigger) = collection.trigger() {
         require(
-            session.find(collection.list)?.is_none()
+            session.find(collection.list())?.is_none()
                 || !session.tester().tree.layers().contains(list),
             || "select popup remained open after selection".into(),
         )?;
@@ -128,7 +124,7 @@ pub fn run_collection_contract(session: &mut MatrixSession<'_>) -> Result<(), St
     check_selected(session, first, false)?;
     check_selected(session, second, true)?;
     collection.choose(session, first)?;
-    if collection.trigger.is_some() {
+    if collection.trigger().is_some() {
         require(!session.tester().tree.layers().contains(list), || {
             "select popup did not close on the second selection".into()
         })
@@ -166,9 +162,7 @@ fn check_selected(
 /// Checks both transitions of an initially unpressed `toggle.trigger`.
 /// A pointer press interrupted by window blur must require a fresh activation.
 pub fn run_toggle_contract(session: &mut MatrixSession<'_>) -> Result<(), StepError> {
-    let toggle = FormDriver {
-        trigger: "toggle.trigger",
-    };
+    let toggle = FormDriver::new("toggle.trigger");
     check_pressed(session, toggle, false)?;
     toggle.activate_with_interrupt(session)?;
     if session.perturbation() == Perturbation::WindowBlur
@@ -192,7 +186,7 @@ fn check_pressed(
         format!("toggle pressed={pressed}, expected {expected}")
     })?;
     if session.accesskit().is_some() {
-        let trigger = session.node(toggle.trigger)?;
+        let trigger = session.node(toggle.trigger())?;
         let toggled = if expected {
             Toggled::True
         } else {
@@ -211,10 +205,8 @@ fn check_pressed(
 /// Opens a menu popup, checks roving item activation and dismissal, and verifies focus return.
 /// Maps `menu.trigger`, `menu.panel`, `menu.first`, and `menu.second`.
 pub fn run_menu_contract(session: &mut MatrixSession<'_>) -> Result<(), StepError> {
-    let menu = MenuDriver {
-        trigger: "menu.trigger",
-    };
-    let trigger = session.node(menu.trigger)?;
+    let menu = MenuDriver::new("menu.trigger");
+    let trigger = session.node(menu.trigger())?;
     let panel_presented =
         |session: &MatrixSession<'_>| -> Result<Option<fret_core::NodeId>, StepError> {
             Ok(session
@@ -329,20 +321,17 @@ fn check_tab_state(
 /// Steps a two-slide non-wrapping carousel forward and back, checking slide visibility and button states.
 /// Maps `carousel.previous`, `carousel.next`, `carousel.slide_first`, and `carousel.slide_second`.
 pub fn run_carousel_contract(session: &mut MatrixSession<'_>) -> Result<(), StepError> {
-    let carousel = CarouselDriver {
-        previous: "carousel.previous",
-        next: "carousel.next",
-    };
+    let carousel = CarouselDriver::new("carousel.previous", "carousel.next");
     check_carousel_page(session, 1)?;
-    carousel.step_with_interrupt(session, carousel.next)?;
+    carousel.step_with_interrupt(session, carousel.next())?;
     if session.perturbation() == Perturbation::WindowBlur
         && matches!(session.modality(), Modality::Mouse | Modality::Touch)
     {
         check_carousel_page(session, 1)?;
-        carousel.step(session, carousel.next)?;
+        carousel.step(session, carousel.next())?;
     }
     check_carousel_page(session, 2)?;
-    carousel.step(session, carousel.previous)?;
+    carousel.step(session, carousel.previous())?;
     check_carousel_page(session, 1)
 }
 

@@ -15,7 +15,7 @@ use fret_tooling::{
     Source, SourceOverlay,
     catalog::TagScope,
     patch::{
-        PatchBatch, PatchImport, PatchPlan, PatchSnapshot, patch_approval,
+        PatchBatch, PatchContext, PatchImport, PatchPlan, PatchSnapshot, patch_approval,
         preview_patch_impact_with,
     },
     plan_patch,
@@ -187,7 +187,7 @@ pub(super) fn execute(options: Options<'_>) -> CliResult<ResultReport> {
     }
     if options
         .batch
-        .is_some_and(|batch| batch.ops.len() > SandboxLimits::default().max_patch_ops_per_batch)
+        .is_some_and(|batch| batch.ops().len() > SandboxLimits::default().max_patch_ops_per_batch)
     {
         return Err("patch batch exceeds the maximum operation count".into());
     }
@@ -211,10 +211,7 @@ pub(super) fn execute(options: Options<'_>) -> CliResult<ResultReport> {
         return Err("stale patch baseline: entry or imported source changed".into());
     }
     let mut current = options.draft.cloned().unwrap_or_default();
-    let mut existing = SourceOverlay {
-        provider: &mut provider,
-        sources: &current,
-    };
+    let mut existing = SourceOverlay::new(&mut provider, &current);
     let authored;
     let blueprint = if options.draft.is_some() {
         authored = LoadedPatch::read(&files, &mut existing, &uri, &current)?;
@@ -279,14 +276,10 @@ pub(super) fn execute(options: Options<'_>) -> CliResult<ResultReport> {
     } else {
         &disk_snapshot
     };
-    let empty_batch = PatchBatch {
-        protocol: 1,
-        baseline: snapshot.baseline(),
-        ops: Vec::new(),
-    };
+    let empty_batch = PatchBatch::new(1, snapshot.baseline(), Vec::new());
     let batch = options.batch.unwrap_or(&empty_batch);
     let plan = plan_patch(snapshot, batch, None)?;
-    for name in plan.drafts.keys() {
+    for name in plan.drafts().keys() {
         let name = name.as_str();
         if !permitted.contains(name) {
             return Err(format!("read-only patch source {name}").into());
@@ -310,14 +303,11 @@ pub(super) fn execute(options: Options<'_>) -> CliResult<ResultReport> {
         &before_options,
     )?;
     current.extend(
-        plan.drafts
+        plan.drafts()
             .iter()
             .map(|(uri, source)| (uri.clone(), source.clone())),
     );
-    let mut overlay = SourceOverlay {
-        provider: &mut provider,
-        sources: &current,
-    };
+    let mut overlay = SourceOverlay::new(&mut provider, &current);
     let mut verified = crate::ai::ReadSet::new(&mut overlay);
     let candidate = LoadedPatch::read(&files, &mut verified, &uri, &current)?;
     blueprint.verify_shared_inputs(&candidate, &current)?;
@@ -355,7 +345,7 @@ pub(super) fn execute(options: Options<'_>) -> CliResult<ResultReport> {
         return Err("patch approval does not match the verified candidate read-set".into());
     }
     let impact = baseline_mount
-        .filter(|_| !plan.drafts.is_empty())
+        .filter(|_| !plan.drafts().is_empty())
         .map(|mount| {
             let bindgen = fret_bindgen::Options::default();
             preview_patch_impact_with(
@@ -385,14 +375,14 @@ pub(super) fn execute(options: Options<'_>) -> CliResult<ResultReport> {
         crate::transaction::replace(path, png)?;
     }
     if success && options.commit {
-        let mut writes = Vec::with_capacity(plan.drafts.len());
-        for (name, edited) in &plan.drafts {
+        let mut writes = Vec::with_capacity(plan.drafts().len());
+        for (name, edited) in plan.drafts() {
             let path = sources
                 .get(name.as_str())
                 .ok_or("patch target is not a workspace file")?
                 .to_path_buf();
             let old = snapshot
-                .sources
+                .sources()
                 .get(name)
                 .ok_or("missing patch source snapshot")?;
             writes.push(Write {
@@ -432,10 +422,7 @@ pub(super) fn execute(options: Options<'_>) -> CliResult<ResultReport> {
                 {
                     return Err("stale patch baseline: entry or imported source changed".into());
                 }
-                let mut overlay = SourceOverlay {
-                    provider: &mut *fresh_provider,
-                    sources: &current,
-                };
+                let mut overlay = SourceOverlay::new(&mut *fresh_provider, &current);
                 let proposed = LoadedPatch::read(&fresh_files, &mut overlay, &fresh_uri, &current)?;
                 if self::snapshot(
                     &fresh_files,
@@ -477,7 +464,7 @@ pub(super) fn execute(options: Options<'_>) -> CliResult<ResultReport> {
                     verify_assets(&fresh_files, &mut *provider)?;
                 }
                 verify_read_only_sources(&fresh_files, &disk.blueprint, &backing, |uri| {
-                    plan.drafts.contains_key(uri)
+                    plan.drafts().contains_key(uri)
                 })
             },
         )?;
@@ -485,7 +472,7 @@ pub(super) fn execute(options: Options<'_>) -> CliResult<ResultReport> {
     let diff = preview::diff(&before, &after.report);
     let report = json!({
         "protocol": 1,
-        "baseline": plan.baseline,
+        "baseline": plan.baseline(),
         "draft_baseline": next_baseline,
         "approval": approval,
         "status": if !success { "failed" } else if options.commit { "committed" } else { "sandboxed" },
@@ -510,7 +497,7 @@ pub(super) fn plan_for_verification(
     uri: &AssetUri,
     batch: &PatchBatch,
 ) -> CliResult<(PatchSnapshot, PatchPlan)> {
-    if batch.ops.len() > SandboxLimits::default().max_patch_ops_per_batch {
+    if batch.ops().len() > SandboxLimits::default().max_patch_ops_per_batch {
         return Err("patch batch exceeds the maximum operation count".into());
     }
     let snapshot = planning_snapshot(files, provider, uri)?;
@@ -661,38 +648,30 @@ fn snapshot(
     loaded: &LoadedPatch,
     backing: &BackingPaths,
 ) -> CliResult<PatchSnapshot> {
-    let mut snapshot = PatchSnapshot {
-        entry: entry.to_string(),
-        catalog: files.catalog().descriptors().clone(),
-        ..PatchSnapshot::default()
-    };
-    snapshot.context.catalog_digest = files.resolution_digest();
+    let mut context = PatchContext::default().with_catalog_digest(files.resolution_digest());
     if let Some(project) = &loaded.project {
-        snapshot
-            .context
-            .lock_digests
-            .insert("package-inputs".into(), project.input_digest());
+        context =
+            context.with_lock_digests([("package-inputs".into(), project.input_digest())].into());
     }
+    let mut sources = BTreeMap::new();
+    let mut scopes = BTreeMap::new();
+    let mut package_uris = BTreeMap::new();
+    let mut imports = Vec::new();
     for (uri, source) in &loaded.sources {
         let text = source.text();
-        snapshot.sources.insert(uri.to_string(), source.clone());
+        sources.insert(uri.to_string(), source.clone());
         if let Some(path) = backing[uri].as_deref() {
-            snapshot
-                .context
-                .package_uris
-                .insert(uri.to_string(), sha256(path.as_os_str().as_encoded_bytes()));
+            package_uris.insert(uri.to_string(), sha256(path.as_os_str().as_encoded_bytes()));
         }
-        let mut scope = TagScope {
-            package: uri.package_id().unwrap_or_default().to_owned(),
-            ..Default::default()
-        };
+        let mut scope =
+            TagScope::default().with_package(uri.package_id().unwrap_or_default().to_owned());
         for import in DocumentIndex::new(uri.as_str(), text).imports() {
             let target = if let Some(project) = &loaded.project {
                 let Some(target) = project
                     .sources
                     .iter()
                     .find(|(_, source)| source.uri() == uri.as_str())
-                    .and_then(|(path, _)| project.import_target(path, &import.path))
+                    .and_then(|(path, _)| project.import_target(path, import.path()))
                 else {
                     continue;
                 };
@@ -700,27 +679,30 @@ fn snapshot(
             } else {
                 provider
                     .package_roots()
-                    .resolve_ref(uri, &fret_data::asset::AssetRef::new(&import.path)?)?
+                    .resolve_ref(uri, &fret_data::asset::AssetRef::new(import.path())?)?
             };
             let package = target.package_id().unwrap_or_default();
-            snapshot.context.ordered_imports.push(PatchImport {
-                from: uri.to_string(),
-                document: target.to_string(),
-                package: package.to_owned(),
-                alias: import.alias.clone(),
-            });
-            scope
-                .import_packages
-                .insert(import.path.clone(), package.to_owned());
-            if let Some(alias) = &import.alias {
-                scope.aliases.insert(alias.clone(), package.to_owned());
-            } else if !package.is_empty() {
-                scope.imports.push(package.to_owned());
-            }
+            imports.push(PatchImport::new(
+                uri.to_string(),
+                target.to_string(),
+                package.to_owned(),
+                import.alias().map(ToOwned::to_owned),
+            ));
+            scope.add_import(import.path(), package, import.alias());
         }
-        snapshot.tag_scopes.insert(uri.to_string(), scope);
+        scopes.insert(uri.to_string(), scope);
     }
-    Ok(snapshot)
+    Ok(PatchSnapshot::new(
+        entry.to_string(),
+        sources,
+        files.catalog().descriptors().clone(),
+    )
+    .with_context(
+        context
+            .with_ordered_imports(imports)
+            .with_package_uris(package_uris),
+    )
+    .with_tag_scopes(scopes))
 }
 
 fn verify_read_only_sources(

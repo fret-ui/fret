@@ -166,7 +166,7 @@ fn set(ui: &mut FretTester, name: &str, value: impl Into<UiValue>) {
 #[track_caller]
 fn commit(ui: &mut FretTester, name: &str, proposed: UiValue) -> UiAction {
     let path = ui.store.path(name);
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     let commits = actions
         .iter()
         .filter(|action| {

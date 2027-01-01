@@ -158,7 +158,7 @@ fn hud(bar: &ResourceBar) -> (FretTester, ResourceBarPaths) {
     .unwrap();
     let initial = ui.pump(Duration::ZERO).unwrap();
     assert!(
-        initial.stats.layout_passes > 0,
+        initial.stats().layout_passes > 0,
         "layout counter must observe initial layout"
     );
     (ui, paths)
@@ -746,7 +746,10 @@ fn mounted_120_hz_game_telemetry_paints_without_allocating_or_relayout() {
 
     ui.tree.mark_dirty(ui.root(), DirtyFlags::PAINT);
     ui.pump(Duration::ZERO).unwrap();
-    let rendered = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+    let rendered = CpuGoldenRenderer::default()
+        .capture(&ui)
+        .unwrap()
+        .into_image();
     let hud_backdrop = rendered.pixel(0, rendered.size()[1] - 1).unwrap();
     let tape_bounds = ui.tree.bounds(node(&ui, "tape")).unwrap();
     let tape_backdrop = rendered

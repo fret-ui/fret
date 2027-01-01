@@ -490,15 +490,10 @@ fn end_json(tail: &str) -> Result<(), DescriptorError> {
 /// Package projection used for resolving one Fret document.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TagScope {
-    /// Package owning the current document.
-    pub package: String,
-    /// Local import aliases mapped to descriptor packages.
-    pub aliases: BTreeMap<String, String>,
-    /// Packages searched for unqualified tags.
-    pub imports: Vec<String>,
-    /// Authored import paths mapped to their resolved descriptor packages.
-    /// This records provenance for aliases and host-defined package roots.
-    pub import_packages: BTreeMap<String, String>,
+    pub(crate) package: String,
+    pub(crate) aliases: BTreeMap<String, String>,
+    pub(crate) imports: Vec<String>,
+    pub(crate) import_packages: BTreeMap<String, String>,
 }
 
 /// Failure resolving a tag in a document’s package scope.
@@ -515,6 +510,62 @@ pub enum TagResolveError {
 }
 
 impl TagScope {
+    /// Adds a resolved import, preserving the distinction between qualified and unqualified names.
+    pub fn add_import(&mut self, path: &str, package: &str, alias: Option<&str>) {
+        self.import_packages
+            .insert(path.to_owned(), package.to_owned());
+        if let Some(alias) = alias {
+            self.aliases.insert(alias.to_owned(), package.to_owned());
+        } else if !package.is_empty() {
+            self.imports.push(package.to_owned());
+        }
+    }
+
+    /// Sets the package owning the current document.
+    pub fn with_package(mut self, package: String) -> Self {
+        self.package = package;
+        self
+    }
+
+    /// Sets the packages searched for unqualified tags.
+    pub fn with_imports(mut self, imports: Vec<String>) -> Self {
+        self.imports = imports;
+        self
+    }
+
+    /// Sets the local import aliases mapped to descriptor packages.
+    pub fn with_aliases(mut self, aliases: BTreeMap<String, String>) -> Self {
+        self.aliases = aliases;
+        self
+    }
+
+    /// Sets the authored import paths mapped to their resolved descriptor packages.
+    pub fn with_import_packages(mut self, import_packages: BTreeMap<String, String>) -> Self {
+        self.import_packages = import_packages;
+        self
+    }
+
+    /// Package owning the current document.
+    pub fn package(&self) -> &str {
+        &self.package
+    }
+
+    /// Local import aliases mapped to descriptor packages.
+    pub fn aliases(&self) -> &BTreeMap<String, String> {
+        &self.aliases
+    }
+
+    /// Packages searched for unqualified tags.
+    pub fn imports(&self) -> &[String] {
+        &self.imports
+    }
+
+    /// Authored import paths mapped to their resolved descriptor packages.
+    /// This records provenance for aliases and host-defined package roots.
+    pub fn import_packages(&self) -> &BTreeMap<String, String> {
+        &self.import_packages
+    }
+
     /// Resolve descriptor packages from the same import mapping used for source declarations.
     pub fn for_document(
         index: &crate::semantic::DocumentIndex,

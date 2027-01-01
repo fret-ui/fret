@@ -492,3 +492,54 @@ fn live_curve_geometry_moves_without_allocating_on_either_output() {
         assert!(t.time_axis_mut().zoom_at(400.0, 1.005))
     });
 }
+
+#[test]
+fn viewport_edge_preserves_distinct_wheel_trackpad_and_curve_axis_rules() {
+    let mut timeline = TimelineController::new(snapshot().0);
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let point = [PANE.width, PANE.height];
+    let wheel = InputEvent::Wheel {
+        id: PointerId::Mouse,
+        point,
+        delta: [0.0, 6.0],
+        modifiers: Modifiers::default(),
+    };
+    let initial = *timeline.time_axis();
+    assert!(timeline.handle_viewport_gesture_with_modifiers(
+        TimelinePane::DopeSheet,
+        PANE,
+        &wheel,
+        shift
+    ));
+    assert_ne!(*timeline.time_axis(), initial);
+    assert_eq!(timeline.scroll_offset(), 0.0);
+    let panned = *timeline.time_axis();
+    let scroll = InputEvent::TrackpadScroll {
+        id: PointerId::Mouse,
+        point,
+        delta: [0.0, 6.0],
+        modifiers: shift,
+        phase: fret_core::ScrollPhase::Moved,
+    };
+    assert!(timeline.handle_viewport_gesture(TimelinePane::DopeSheet, PANE, &scroll));
+    assert_eq!(*timeline.time_axis(), panned);
+    assert_eq!(timeline.scroll_offset(), 6.0);
+    let value = *timeline.value_axis();
+    let alt_ctrl = Modifiers {
+        alt: true,
+        ctrl: true,
+        ..Default::default()
+    };
+    assert!(timeline.handle_viewport_gesture_with_modifiers(
+        TimelinePane::CurveEditor,
+        CURVES,
+        &wheel,
+        alt_ctrl
+    ));
+    assert_eq!(*timeline.time_axis(), panned);
+    assert_ne!(*timeline.value_axis(), value);
+    assert_eq!(timeline.scroll_offset(), 6.0);
+}

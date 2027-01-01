@@ -197,10 +197,30 @@ pub fn manifest_package_name(source: &str) -> Option<String> {
 /// Package inputs selected by the canonical linker in the project's physical filesystem.
 #[derive(Debug, Default)]
 pub struct ProjectPackages {
+    manifests: BTreeMap<PathBuf, PackageManifest>,
+    dependencies: BTreeMap<PathBuf, BTreeMap<String, PathBuf>>,
+}
+
+impl ProjectPackages {
+    /// Transfers the selected manifests and dependency graph to a project index.
+    pub fn into_parts(
+        self,
+    ) -> (
+        BTreeMap<PathBuf, PackageManifest>,
+        BTreeMap<PathBuf, BTreeMap<String, PathBuf>>,
+    ) {
+        (self.manifests, self.dependencies)
+    }
+
     /// Resolved package manifests indexed by physical path.
-    pub manifests: BTreeMap<PathBuf, PackageManifest>,
+    pub fn manifests(&self) -> &BTreeMap<PathBuf, PackageManifest> {
+        &self.manifests
+    }
+
     /// Dependency names mapped to resolved paths for each originating package.
-    pub dependencies: BTreeMap<PathBuf, BTreeMap<String, PathBuf>>,
+    pub fn dependencies(&self) -> &BTreeMap<PathBuf, BTreeMap<String, PathBuf>> {
+        &self.dependencies
+    }
 }
 
 /// Resolves the actual package graph without requiring the source to parse or type-check.

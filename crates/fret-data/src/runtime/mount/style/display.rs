@@ -1,6 +1,10 @@
 //! Local display bindings shared by keyed insertion and initial publication.
-use super::super::{Property, dirty};
+use super::super::{
+    Property, dirty,
+    inspection::{PublishedReads, SampleSlot},
+};
 use super::*;
+use fret_core::NodeKind;
 use fret_loader::{
     OP_BRANCH_FALSE, OP_CONST_COLOR, OP_PHI_MERGE, OP_PURE_ARITH, OP_SELECT,
     schema::{A11yModeKeyword, BuiltinProp},
@@ -177,10 +181,41 @@ impl MountedBundle {
     }
 }
 
+impl Retained {
+    // A linked display owns no per-instance descriptors. Only unguarded local
+    // bindings enter a plan, so their lexical frame is always the current node's.
+    pub(in crate::runtime::mount) fn props(&self) -> &[Property] {
+        self.initial
+            .as_ref()
+            .map_or(&self.props, |plan| &plan.props)
+    }
+
+    pub(in crate::runtime::mount) fn prop_instance(&self, prop: &Property) -> usize {
+        if self.initial.is_some() {
+            self.instance
+        } else {
+            prop.instance
+        }
+    }
+
+    // A caller can augment an already linked root. Presentation reload also
+    // invalidates the old image's constant proofs. Detach just this occupant.
+    pub(in crate::runtime::mount) fn detach_properties(&mut self) {
+        if let Some(plan) = self.initial.take() {
+            self.props = plan.props.to_vec();
+            for prop in &mut self.props {
+                prop.instance = self.instance;
+            }
+        }
+    }
+}
+
 /// The resting tier is a fixed sequence of skin declarations followed by inline
 /// declarations. The response table remains authoritative for non-resting states.
 #[derive(Debug)]
 pub(in crate::runtime::mount) struct InitialPlan {
+    props: Box<[Property]>,
+    resting: OnceLock<Option<Box<Resting>>>,
     pub(super) skin: Option<(u32, u32)>,
     pub(super) declarations: Vec<Declaration>,
     pub(super) inline_start: usize,
@@ -188,6 +223,8 @@ pub(in crate::runtime::mount) struct InitialPlan {
     pub(super) decorative: bool,
     winners: Vec<usize>,
 }
+
+const _: () = assert!(size_of::<InitialPlan>() <= 112);
 
 #[derive(Debug)]
 pub(super) struct Declaration {
@@ -205,18 +242,266 @@ pub(super) struct Constant {
     pub(super) captured: OnceLock<Option<UiValue>>,
 }
 
+// These are the only projection outputs written by the admitted declarations.
+// Completion (including automatic hit testing) still runs after the dynamic slots.
+pub(super) struct Resting {
+    pub(super) style: NodeStyle,
+    pub(super) text: Option<(NodeKind, u64)>,
+    pub(super) metrics: fret_core::runtime::TextMetrics,
+    pub(super) overrides: fret_core::runtime::LayoutNodeFlags,
+    pub(super) hit: Option<fret_core::PointerFilter>,
+    pub(super) selectable: bool,
+    pub(super) hidden: Option<Option<bool>>,
+    pub(super) dynamic: Vec<usize>,
+    pub(super) slots: Option<Arc<[SampleSlot]>>,
+}
+
+impl std::fmt::Debug for Resting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Resting")
+            .field("dynamic", &self.dynamic)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Declaration {
+    fn invariant(&self, mount: &MountedBundle) -> bool {
+        let b = self.binding;
+        if mount.bundle.pools.binding_units(b) != 0 {
+            return false;
+        }
+        if self.constant.is_some() {
+            return true;
+        }
+        // Percent and fr are retained sizing specifications. Never bake the
+        // result of resolving them (or any environment-relative unit) to px.
+        let bundle = &mount.bundle.program;
+        matches!(b.key.builtin(), Some(BuiltinProp::W | BuiltinProp::H))
+            && bundle.dag(b.dag).is_some_and(|d| {
+                d.sources().len() == 0
+                    && d.ops
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .zip(d.reg_types)
+                        .all(|(op, &ty)| {
+                            matches!(op[0], OP_CONST_SCALAR | fret_loader::OP_CONSTRUCT_SIZE)
+                                && dirty::unit_mask(bundle, d.const_base, op, ty, true) == 0
+                        })
+            })
+    }
+}
+
 impl InitialPlan {
+    pub(super) fn resting(&self) -> Option<&Resting> {
+        self.resting.get()?.as_deref()
+    }
+
+    pub(in crate::runtime::mount) fn spawn_values<'a>(
+        &'a self,
+        kind: &'a NodeKind,
+    ) -> Option<(&'a NodeKind, &'a NodeStyle)> {
+        #[cfg(all(test, feature = "source"))]
+        if super::FORCE_CASCADE.get() {
+            return None;
+        }
+        let base = self.resting()?;
+        Some((
+            base.text.as_ref().map_or(kind, |(text, _)| text),
+            &base.style,
+        ))
+    }
+
+    pub(in crate::runtime::mount) fn prepare(
+        &self,
+        mount: &MountedBundle,
+        index: usize,
+        tree: &UiTree,
+        store: &DataStore,
+    ) {
+        let node = &mount.bundle.nodes[index];
+        if node.plain_display() && mount.host.mods.is_empty() {
+            self.resting
+                .get_or_init(|| self.resolve(mount, node, tree, store).map(Box::new));
+        }
+    }
+
+    fn resolve(
+        &self,
+        mount: &MountedBundle,
+        node: &Retained,
+        tree: &UiTree,
+        store: &DataStore,
+    ) -> Option<Resting> {
+        use BuiltinProp::*;
+        let mut dynamic = Vec::new();
+        let mut text = None;
+        for (i, d) in self.declarations.iter().enumerate() {
+            let key = d.binding.key.builtin()?;
+            // Only independent inline winners may move past the static pass.
+            // Overlapping shorthands, logical borders, motion and other effects
+            // keep the original declaration order through the linked evaluator.
+            let independent = matches!(
+                key,
+                Text | Content | W | H | Bg | Color | Opacity | Hit | Selectable | A11y
+            );
+            if !independent
+                && !matches!(
+                    key,
+                    Radius
+                        | Pad
+                        | PadX
+                        | PadY
+                        | PadStart
+                        | PadEnd
+                        | PadTop
+                        | PadBottom
+                        | Gap
+                        | AlignX
+                        | AlignY
+                        | Align
+                        | Wrap
+                        | FontSize
+                        | FontWeight
+                        | TextAlign
+                        | LineHeight
+                        | Border
+                        | BorderBottom
+                        | BorderTop
+                        | BoxShadow
+                )
+            {
+                return None;
+            }
+            if matches!(key, Text | Content)
+                && (text.replace(i).is_some() || !matches!(node.defaults.kind, NodeKind::Text(_)))
+            {
+                return None;
+            }
+            if !d.invariant(mount) {
+                if !independent || i < self.inline_start || self.winners[d.slot] != i {
+                    return None;
+                }
+                dynamic.push(i);
+            }
+        }
+        if dynamic.len() == self.declarations.len() {
+            return None;
+        }
+        let capture = mount.host.inputs.capture_properties;
+        let mut reads = ReadScratch::default();
+        let mut projection = Projection::new(
+            node,
+            mount,
+            tree,
+            capture.then(Vec::new),
+            None,
+            &mut reads,
+            pass::Mode::Project(None),
+        );
+        projection.staged_text = Some(None);
+        let mut bytes = fret_core::runtime::FrameScratchBytes::default();
+        let mut scratch = vm::Scratch::Detached(tree, &mut bytes);
+        let mut input = Inputs::base(mount, store, Some(node.instance), None, None);
+        input.cascade = Cascade::Resting;
+        let mut slots = capture.then(|| (0..self.winners.len()).map(|_| None).collect::<Vec<_>>());
+        let mut next = 0;
+        for (i, d) in self.declarations.iter().enumerate() {
+            if dynamic.get(next) == Some(&i) {
+                if let Some(slots) = &mut slots {
+                    slots[d.slot] = Some(SampleSlot::Dynamic(next));
+                }
+                next += 1;
+                continue;
+            }
+            projection.property_origin = if i < self.inline_start {
+                StyleOrigin::Skin
+            } else {
+                StyleOrigin::Inline
+            };
+            projection
+                .bind(
+                    &mount.bundle.program,
+                    (d.binding, d.capture, Some(d)),
+                    &input,
+                    node,
+                    &mut scratch,
+                )
+                .ok()?;
+            if let Some(slots) = &mut slots {
+                let mut sample = projection.properties.as_mut()?.pop()?;
+                sample.published.reads = PublishedReads::Local(if i < self.inline_start {
+                    self.skin?.1
+                } else {
+                    d.binding.dag
+                });
+                slots[d.slot] = Some(SampleSlot::Static(sample));
+            }
+        }
+        // A rejected speculative projection must leave diagnostics, deferred
+        // lengths and tree-local typography to ordinary publication.
+        if projection.typography.overrides.intersects(
+            fret_core::runtime::LayoutNodeFlags::OVERRIDE_FONT_FAMILY
+                | fret_core::runtime::LayoutNodeFlags::OVERRIDE_LANG,
+        ) || projection.faults.count != 0
+            || !projection.computed.is_empty()
+            || !projection.typography.names_published()
+        {
+            return None;
+        }
+        let text = match projection.staged_text? {
+            Some(StagedEditorText::Public(value)) => {
+                let hash = blake3_64(value.as_bytes());
+                Some((NodeKind::Text(value), hash))
+            }
+            None if text.is_none_or(|slot| dynamic.contains(&slot)) => None,
+            _ => return None,
+        };
+        Some(Resting {
+            style: projection.style,
+            text,
+            metrics: projection.typography.metrics,
+            overrides: projection.typography.overrides,
+            hit: projection.hit,
+            selectable: projection.selectable,
+            hidden: projection.semantics.hidden,
+            dynamic,
+            slots: match slots {
+                Some(slots) => Some(slots.into_iter().collect::<Option<Arc<[_]>>>()?),
+                None => None,
+            },
+        })
+    }
+
     pub(in crate::runtime::mount) fn names(&self) -> impl Iterator<Item = &str> {
         self.winners
             .iter()
             .map(|&i| self.declarations[i].key.as_str())
     }
 
+    // Presentation edits retain binding sites, but can relocate ink handles
+    // and change constant proofs. Rebuild both from the newly published image.
+    pub(super) fn relink(&self, mount: &MountedBundle, tag: &str) -> Option<Arc<Self>> {
+        let mut props = self.props.to_vec();
+        for prop in &mut props {
+            let binding = prop.binding;
+            let owner = mount.bundle.rom.owners.get(&binding.owner_id)?;
+            prop.binding = *owner.bindings.get(binding.binding_index as usize)?;
+        }
+        Self::link(mount, tag, &mut props)
+    }
+
     pub(in crate::runtime::mount) fn link(
         mount: &MountedBundle,
         tag: &str,
-        props: &[Property],
+        props: &mut Vec<Property>,
     ) -> Option<Arc<Self>> {
+        // Sandbox admission inspects the owned declarations directly.
+        if mount.bundle.sandbox.is_some()
+            || !matches!(tag, "row" | "col" | "frame" | "stack" | "text")
+        {
+            return None;
+        }
         let bundle = &mount.bundle.program;
         let mut declarations = Vec::with_capacity(props.len());
         let mut skin = None;
@@ -236,7 +521,7 @@ impl InitialPlan {
                 constant: bundle.constant_dag(binding.dag).then(Constant::default),
             })
         };
-        for prop in props {
+        for prop in props.iter() {
             if !mount.display_prop_admissible(prop) {
                 return None;
             }
@@ -265,7 +550,7 @@ impl InitialPlan {
             }
         }
         let inline_start = declarations.len();
-        for prop in props {
+        for prop in props.iter() {
             if prop.binding.key != PropKey::Builtin(BuiltinProp::Skin) {
                 declarations.push(link(prop.binding, prop.capture)?);
             }
@@ -306,6 +591,8 @@ impl InitialPlan {
             declaration.slot = slot;
         }
         Some(Arc::new(Self {
+            resting: OnceLock::new(),
+            props: std::mem::take(props).into_boxed_slice(),
             winners,
             skin,
             declarations,

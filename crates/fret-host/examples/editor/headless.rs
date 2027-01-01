@@ -400,6 +400,11 @@ impl Gpu {
         match id {
             SCENE => {
                 app.prepare_scene(ui, input, text)?;
+                fret_wgpu::studio_materials::register_studio_materials_for_frame(
+                    &self.device,
+                    &mut self.renderer,
+                    TARGET,
+                );
                 app.workspace.draw_scene(
                     ui,
                     &self.device,
@@ -5611,25 +5616,17 @@ mod tests {
             LayoutInput, LayoutIssueKind, LayoutPolicy, LayoutSource, OracleVerdict, inspect_layout,
         };
 
-        let anomalies: Vec<_> = inspect_layout(LayoutInput {
-            tree: &scene.tree,
-            root: scene.root,
-            source: Some(LayoutSource {
-                store: &scene.store,
-                mount,
-                blueprint: None,
-                uri: "editor.fret",
-            }),
-            text,
-            text_scale: 1.0,
-            policy: LayoutPolicy::AllBoxes,
-        })
-        .issues
+        let anomalies: Vec<_> = inspect_layout(
+            LayoutInput::new(&scene.tree, scene.root, text, LayoutPolicy::AllBoxes).with_source(
+                Some(LayoutSource::new(&scene.store, mount, None, "editor.fret")),
+            ),
+        )
+        .into_issues()
         .into_iter()
         .filter(|issue| {
-            issue.finding.verdict == OracleVerdict::Fail
+            issue.finding().verdict() == OracleVerdict::Fail
                 && matches!(
-                    issue.kind,
+                    issue.kind(),
                     LayoutIssueKind::ZeroWidth
                         | LayoutIssueKind::ZeroHeight
                         | LayoutIssueKind::ChildOverflow { .. }
@@ -5644,16 +5641,16 @@ mod tests {
                 .iter()
                 .map(|issue| {
                     let ancestry: Vec<_> =
-                        std::iter::successors(Some(issue.node), |&node| scene.tree.parent(node))
+                        std::iter::successors(Some(issue.node()), |&node| scene.tree.parent(node))
                             .filter_map(|node| scene.tree.key(node))
                             .take(4)
                             .collect();
                     (
-                        issue.node,
-                        mount.source_span(issue.node),
+                        issue.node(),
+                        mount.source_span(issue.node()),
                         ancestry,
-                        &issue.kind,
-                        &issue.finding.measurements,
+                        issue.kind(),
+                        issue.finding().measurements(),
                     )
                 })
                 .collect::<Vec<_>>()

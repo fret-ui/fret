@@ -1061,7 +1061,7 @@ export component Scene() { RaidHud() }
         );
         assert_eq!(resolve_accessible_name(&ui, sealed).unwrap(), "Sealed");
     }
-    assert_eq!(ui.pump(Duration::ZERO).unwrap().wake, WakeDemand::Parked);
+    assert_eq!(ui.pump(Duration::ZERO).unwrap().wake(), WakeDemand::Parked);
 }
 
 #[test]

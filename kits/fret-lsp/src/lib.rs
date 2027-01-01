@@ -370,7 +370,11 @@ impl LanguageServer for Backend {
                     items
                         .into_iter()
                         .map(|item| {
-                            Candidate::new(item.label, completion_kind(item.kind), item.detail)
+                            Candidate::new(
+                                item.label(),
+                                completion_kind(item.kind()),
+                                item.detail(),
+                            )
                         })
                         .collect(),
                     prefix_at(span).into(),
@@ -405,27 +409,24 @@ impl LanguageServer for Backend {
                     let mut candidates =
                         complete(index, project.catalog(), &scope, index.position(byte)?)
                             .into_iter()
-                            .filter(|item| !matches!(item.kind, CompletionKind::Symbol(_)))
+                            .filter(|item| !matches!(item.kind(), CompletionKind::Symbol(_)))
                             .filter_map(|item| {
-                                let label = if item.kind == CompletionKind::Directive
+                                let (label, kind, detail) = item.into_parts();
+                                let label = if kind == CompletionKind::Directive
                                     && source.text()[replace.start..byte].starts_with('@')
                                 {
-                                    format!("@{}", item.label)
+                                    format!("@{label}")
                                 } else {
-                                    item.label
+                                    label
                                 };
-                                if item.kind == CompletionKind::Property {
+                                if kind == CompletionKind::Property {
                                     match assist.recovered_property(byte, &label) {
                                         assist::HostProperty::Applicable(c) => return Some(c),
                                         assist::HostProperty::Inapplicable => return None,
                                         assist::HostProperty::Unknown => {}
                                     }
                                 }
-                                Some(Candidate::new(
-                                    label,
-                                    completion_kind(item.kind),
-                                    item.detail,
-                                ))
+                                Some(Candidate::new(label, completion_kind(kind), detail))
                             })
                             .collect::<Vec<_>>();
                     candidates.extend(assist.general_completions(byte, replace));
@@ -496,7 +497,7 @@ impl LanguageServer for Backend {
                     &scope,
                     index.position(byte)?,
                 )?;
-                let span = hover.span.bytes;
+                let span = hover.span().bytes;
                 let contents = match source
                     .text()
                     .get(span.start..span.end)
@@ -512,7 +513,7 @@ impl LanguageServer for Backend {
                             candidate.documentation.unwrap_or_default()
                         )
                     }
-                    _ => hover.contents,
+                    _ => hover.into_contents(),
                 };
                 (span, contents)
             };

@@ -29,7 +29,9 @@ use crate::{PathPrivacy, UiValue};
 use self::{computed::ComputedLengths, media::MediaProjection, text_reveal::TextReveal};
 use super::{
     Binding, BundleError, DataStore, FretBundle, ModLayer, MountedBundle, Retained,
-    inspection::{ControlProperty, PropertyReads, PropertySample, StyleOrigin},
+    inspection::{
+        ControlProperty, PropertyReads, PropertySample, ReadPool, ReadScratch, StyleOrigin,
+    },
     material, motion, pools, rom,
     scroll_queries::ScrollSample,
     typography, vm,
@@ -1684,10 +1686,12 @@ struct Projection<'a> {
     drag_properties: smallvec::SmallVec<[(smol_str::SmolStr, UiValue); 4]>,
     drag_preview: Option<NodeId>,
     properties: Option<Vec<PropertySample>>,
+    sparse_samples: bool,
     control_properties: Option<&'a mut Vec<ControlProperty>>,
     inspect_only: bool,
     property_origin: StyleOrigin,
     property_reads: &'a mut PropertyReads,
+    read_pool: &'a mut ReadPool,
     probe: Option<&'a super::ports::ProbeValues>,
     motion: motion::Projection,
     mod_usage: ModFrameUsage,

@@ -301,6 +301,7 @@ impl UiTree {
             .is_some_and(|pending| pending != epoch)
         {
             self.motion.catching_up = false;
+            self.motion.wheel_clock.interval = None;
         }
         self.motion.frame_epoch = Some(epoch);
         self.motion.catch_up_epoch = None;
@@ -342,14 +343,12 @@ impl UiTree {
             .motion
             .frame_ns
             .map_or(monotonic_ns, |last| last.max(monotonic_ns));
-        let real_dt = self
-            .motion
-            .frame_ns
-            .replace(now)
-            .filter(|_| wall_clock)
-            .map_or(dt_seconds, |last| {
-                Duration::from_nanos(now - last).as_secs_f32()
-            });
+        let previous = self.motion.frame_ns.replace(now).filter(|_| wall_clock);
+        self.motion.wheel_clock.interval =
+            previous.filter(|&last| last < now).map(|last| (last, now));
+        let real_dt = previous.map_or(dt_seconds, |last| {
+            Duration::from_nanos(now - last).as_secs_f32()
+        });
         if self.motion.catch_up_epoch.is_some() {
             self.motion.catching_up = false;
         }
@@ -370,6 +369,7 @@ impl UiTree {
     /// Advances each motion domain by its caller-supplied delta. Input always uses real time.
     #[must_use]
     pub fn tick_animations_domains(&mut self, real_dt: f32, sim_dt: f32) -> bool {
+        self.motion.wheel_clock.interval = None;
         let busy = self.tick_motion_frame(real_dt, sim_dt);
         if let Some(budget) = self.motion.marker_budget.take() {
             self.motion.marker_after = budget.rotate_after();

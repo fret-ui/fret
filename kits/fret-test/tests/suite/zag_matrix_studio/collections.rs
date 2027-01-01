@@ -179,7 +179,7 @@ AssetPickerPopover(open <=> shown, query <=> query, label: "Texture", can_clear:
         } else {
             click(&mut ui, trigger);
         }
-        let requests = ui.take_output().actions;
+        let requests = ui.take_output().into_actions();
         assert!(
             matches!(requests.as_slice(), [UiAction::Trigger { action, source, seat: SeatId::PRIMARY, .. }]
             if *source == trigger && ui.store.action_interner().resolve(*action) == Some("show")),
@@ -193,7 +193,7 @@ AssetPickerPopover(open <=> shown, query <=> query, label: "Texture", can_clear:
                 AccessFrame::read(&ui).node(trigger).is_expanded(),
                 Some(false)
             );
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
         }
 
         let shown = ui.store.path("shown");
@@ -225,7 +225,7 @@ AssetPickerPopover(open <=> shown, query <=> query, label: "Texture", can_clear:
             Some(access.id(linen))
         );
         click(&mut ui, locked);
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
         assert_eq!(ui.tree.focused(), Some(results));
         let access = AccessFrame::read(&ui);
         assert_eq!(
@@ -233,7 +233,7 @@ AssetPickerPopover(open <=> shown, query <=> query, label: "Texture", can_clear:
             Some(access.id(linen))
         );
         press(&mut ui, KeyCode::Enter);
-        let picks = ui.take_output().actions;
+        let picks = ui.take_output().into_actions();
         let [
             UiAction::SetPath {
                 path,
@@ -265,7 +265,7 @@ AssetPickerPopover(open <=> shown, query <=> query, label: "Texture", can_clear:
         assert!(ui.tree.layers().contains(panel));
 
         press(&mut ui, KeyCode::Escape);
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         let commit = close_transaction(
             &actions,
             shown,
@@ -278,7 +278,7 @@ AssetPickerPopover(open <=> shown, query <=> query, label: "Texture", can_clear:
         assert_eq!(access.update.focus, access.id(trigger));
         assert_eq!(ui.tree.focused(), Some(trigger));
         assert!(!ui.tree.layers().contains(panel));
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
     }
 }
 
@@ -304,7 +304,7 @@ AssetPickerPopover(open <=> shown, query <=> query) {
         let panel = keyed(&ui, "asset-picker-panel");
         click(&mut ui, trigger);
         assert!(matches!(
-            ui.take_output().actions.as_slice(),
+            ui.take_output().actions(),
             [UiAction::Trigger { action, .. }] if ui.store.action_interner().resolve(*action) == Some("show")
         ));
         assert!(ui.store.set(shown, true.into()));
@@ -329,7 +329,7 @@ AssetPickerPopover(open <=> shown, query <=> query) {
                 }
                 tick(&mut ui);
             }
-            let actions = ui.take_output().actions;
+            let actions = ui.take_output().into_actions();
             let source = if keyboard {
                 ChangeSource::Keyboard
             } else {
@@ -356,7 +356,7 @@ AssetPickerPopover(open <=> shown, query <=> query) {
                 assert_eq!(ui.store.get(shown), Some(&UiValue::Bool(true)));
                 assert!(ui.tree.layers().contains(panel));
             }
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
         }
     }
 }
@@ -416,7 +416,7 @@ fn outliner_keeps_multi_selection_when_primary_focus_dims_and_the_other_seat_mov
     assert_eq!(after.node(camera).is_selected(), Some(true));
     assert_eq!(after.node(light).is_selected(), Some(true));
     assert_eq!(ui.tree.focused_for_seat(PEER), Some(outside_b));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -436,7 +436,7 @@ fn outliner_inline_rename_cancels_then_requests_the_same_key_and_accepts_host_re
     press(&mut ui, KeyCode::Escape);
     assert_eq!(ui.tree.focused(), Some(outline));
     assert_eq!(ui.tree.state_attr(original, "data-editing"), None);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert_eq!(
         AccessFrame::read(&ui).node(original).label(),
         Some("Camera")
@@ -447,7 +447,7 @@ fn outliner_inline_rename_cancels_then_requests_the_same_key_and_accepts_host_re
     assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), "Camera");
     replace_text(&mut ui, editor, "Main camera");
     press(&mut ui, KeyCode::Enter);
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     let [
         UiAction::Trigger {
             action,
@@ -519,7 +519,7 @@ fn outliner_drop_zones_publish_before_inside_after_and_reject_a_descendant_cycle
     }
     up(&mut ui, previous);
     tick(&mut ui);
-    let accepted = ui.take_output().actions;
+    let accepted = ui.take_output().into_actions();
     assert_eq!(
         accepted
             .iter()
@@ -537,7 +537,7 @@ fn outliner_drop_zones_publish_before_inside_after_and_reject_a_descendant_cycle
     assert!(ui.tree.drag_session().is_some());
     up(&mut ui, descendant);
     tick(&mut ui);
-    let vetoed = ui.take_output().actions;
+    let vetoed = ui.take_output().into_actions();
     assert_eq!(
         vetoed
             .iter()
@@ -692,7 +692,7 @@ fn asset_grid_lift_rejection_and_drop_target_stay_distinct_until_cancel() {
     );
     assert!(ui.tree.drag_session().is_none());
     assert!(ui.tree.pointer_capture(PointerId::Mouse).is_none());
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert_eq!(
         actions
             .iter()
@@ -888,7 +888,7 @@ extern shown: Bool"#,
                     fret_core::WakeDemand::Parked
                 );
             }
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
         }
     }
 }
@@ -959,7 +959,7 @@ fn outliner_recycles_a_chinese_preedit_without_renaming_the_replacement() {
         Some(true)
     );
     assert_eq!(ui.tree.focused_for_seat(SeatId(2)), Some(peer));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -996,7 +996,7 @@ fn outliner_commits_chinese_ime_while_gamepad_seat_navigates() {
     );
     tick(&mut ui);
     press(&mut ui, KeyCode::Enter);
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert!(
         matches!(actions.as_slice(), [UiAction::Trigger {action, payload:Some(UiValue::Object(fields)),seat:SeatId::PRIMARY,..}]
         if ui.store.action_interner().resolve(*action)==Some("studio.rename-object") && fields["key"]==CAMERA.to_value() && fields["label"].as_str()==Some("主相机")),
@@ -1021,5 +1021,5 @@ fn outliner_commits_chinese_ime_while_gamepad_seat_navigates() {
         ui.tree.focused_for_seat(SeatId(2)),
         Some(keyed(&ui, "outside-b"))
     );
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }

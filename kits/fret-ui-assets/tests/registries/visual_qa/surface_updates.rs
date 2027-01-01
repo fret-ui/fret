@@ -60,8 +60,8 @@ text_input &sibling(
 
     assert!(ui.store.set(open, true.into()));
     assert!(ui.store.set(checked, true.into()));
-    assert!(ui.pump(Duration::ZERO).unwrap().motion_busy);
-    assert!(ui.pump(Duration::from_millis(32)).unwrap().motion_busy);
+    assert!(ui.pump(Duration::ZERO).unwrap().motion_busy());
+    assert!(ui.pump(Duration::from_millis(32)).unwrap().motion_busy());
     let middle = thumb(&ui);
     assert!(start < middle.x);
     assert_eq!(opacity(&ui), 1.0);
@@ -77,15 +77,15 @@ text_input &sibling(
     gpu_only! { let terminal_image = pixels::capture_with_renderer(&mut gpu, &ui); }
 
     assert!(ui.store.set(open, false.into()));
-    assert!(ui.pump(Duration::ZERO).unwrap().motion_busy);
-    assert!(ui.pump(Duration::from_millis(32)).unwrap().motion_busy);
+    assert!(ui.pump(Duration::ZERO).unwrap().motion_busy());
+    assert!(ui.pump(Duration::from_millis(32)).unwrap().motion_busy());
     let exiting = opacity(&ui);
     assert!(exiting > 0.0 && exiting < 1.0);
     assert!(ui.tree.layers().contains(panel));
     let exit_bounds = visual(&ui, panel);
     gpu_only! { let exit_image = pixels::capture_with_renderer(&mut gpu, &ui); }
     assert!(ui.store.set(open, true.into()));
-    assert!(ui.pump(Duration::ZERO).unwrap().motion_busy);
+    assert!(ui.pump(Duration::ZERO).unwrap().motion_busy());
     assert_eq!(opacity(&ui), exiting);
     assert_eq!(visual(&ui, panel), exit_bounds);
     assert!(ui.tree.layers().contains(panel));
@@ -123,15 +123,15 @@ text_input &sibling(
 
     assert!(ui.store.set(open, false.into()));
     assert!(ui.store.set(checked, false.into()));
-    assert!(ui.pump(Duration::ZERO).unwrap().motion_busy);
-    assert!(ui.pump(Duration::from_millis(32)).unwrap().motion_busy);
+    assert!(ui.pump(Duration::ZERO).unwrap().motion_busy());
+    assert!(ui.pump(Duration::from_millis(32)).unwrap().motion_busy());
     assert!((start..terminal.x).contains(&thumb(&ui).x));
     assert!(ui.tree.layers().contains(panel));
     let clock = ui.elapsed();
     ui.tree.set_reduced_motion(true);
     let snapped = ui.pump(Duration::ZERO).unwrap();
-    assert_eq!(snapped.elapsed, clock);
-    assert!(!snapped.motion_busy && snapped.repainted);
+    assert_eq!(snapped.elapsed(), clock);
+    assert!(!snapped.motion_busy() && snapped.repainted());
     assert_eq!(thumb(&ui).x, start);
     assert!(!ui.tree.layers().contains(panel));
     assert_eq!(ui.tree.len(), initial_nodes);
@@ -152,8 +152,11 @@ text_input &sibling(
     gpu_only! { assert!(draws > 0); }
     for frame in 0..10 {
         let idle = ui.pump(TICK).unwrap();
-        assert!(!idle.motion_busy && !idle.repainted, "idle frame {frame}");
-        assert_eq!(idle.stats.layout_passes, 0);
+        assert!(
+            !idle.motion_busy() && !idle.repainted(),
+            "idle frame {frame}"
+        );
+        assert_eq!(idle.stats().layout_passes, 0);
         assert!(!ui.reshape_tracking_overflowed());
         assert!(ui.reshaped_nodes().is_empty());
         assert_eq!(ui.draw_list().commands().len(), commands);
@@ -175,7 +178,7 @@ text_input &sibling(
     assert!(ui.reshaped_nodes().is_empty());
     assert!(ui.dispatch(InputEvent::TextCommit("Z".into())).consumed);
     let frame = ui.pump(Duration::ZERO).unwrap();
-    assert!(frame.repainted);
+    assert!(frame.repainted());
     assert!(!ui.reshape_tracking_overflowed());
     assert_eq!(ui.reshaped_nodes(), [edited]);
     assert_eq!(

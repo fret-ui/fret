@@ -422,7 +422,7 @@ impl<'a> BundleCandidate<'a> {
             let prior = prepared.prior(self.current);
             if let Some(value) = self.mount().deferred_sample(self.tree, store, staged, name) {
                 self.mount()
-                    .candidate_sample(Some(&prior), store, &value)
+                    .candidate_sample(Some(&prior), store, staged, &value)
                     .cloned()
             } else {
                 self.mount()

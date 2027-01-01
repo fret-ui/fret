@@ -266,7 +266,7 @@ state hex: String = ""
         "dialog_panel" | "context_panel" | "color-picker-panel"
     ) {
         let output = ui.take_output();
-        let [UiAction::Trigger { action, point, .. }] = output.actions.as_slice() else {
+        let [UiAction::Trigger { action, point, .. }] = output.actions() else {
             panic!("{panel_key} did not emit its opening intent: {output:?}");
         };
         assert_eq!(
@@ -524,7 +524,7 @@ row(gap: 16dp) {
 
     leave(&mut ui);
     let idle = ui.pump(Duration::from_millis(121)).unwrap();
-    assert_eq!(idle.wake, WakeDemand::Parked);
+    assert_eq!(idle.wake(), WakeDemand::Parked);
     hover(&mut ui, "send");
     assert!(!open(&ui, second));
     ui.pump(Duration::from_millis(80)).unwrap();

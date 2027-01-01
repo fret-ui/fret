@@ -26,10 +26,14 @@ use super::key_down;
 
 #[track_caller]
 fn write(ui: &mut FretTester, path: fret_core::PathId, expected: &UiValue) -> UiAction {
-    let mut writes = ui.take_output().actions.into_iter().filter(|action| {
-        matches!(action,
+    let mut writes = ui
+        .take_output()
+        .into_actions()
+        .into_iter()
+        .filter(|action| {
+            matches!(action,
         UiAction::SetPath { path: actual, phase: EditPhase::Commit, .. } if *actual == path)
-    });
+        });
     let action = writes
         .next()
         .expect("a terminal write to the selection path");
@@ -79,12 +83,12 @@ export component Scene() {
     ui.pump(Duration::ZERO).unwrap();
     ui.take_output();
     key_down(&mut ui, KeyCode::Delete);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     key_down(&mut ui, KeyCode::Arrow(NavDirection::Left));
     let active = |ui: &FretTester| ui.tree.semantic_node(editor).unwrap().active_descendant;
     assert_eq!(active(&ui), Some(locked));
     key_down(&mut ui, KeyCode::Delete);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert_eq!(ui.store.get(selection), Some(&initial));
     key_down(&mut ui, KeyCode::Arrow(NavDirection::Right));
     assert_eq!(active(&ui), None);
@@ -105,7 +109,7 @@ export component Scene() {
     assert_eq!(parts(&ui, "chip").collect::<Vec<_>>(), [locked]);
     assert_eq!(ui.tree.focused(), Some(editor));
     key_down(&mut ui, KeyCode::Backspace);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert_eq!(ui.store.get(selection), Some(&remaining));
 
     assert!(ui.store.set(selection, initial));

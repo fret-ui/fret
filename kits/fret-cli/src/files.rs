@@ -558,17 +558,17 @@ impl Files {
                 if let Ok(text) = std::str::from_utf8(&bytes) {
                     let index = fret_tooling::semantic::DocumentIndex::new(name, text);
                     for import in index.imports() {
-                        if import.path.starts_with("./") || import.path.starts_with("../") {
+                        if import.path().starts_with("./") || import.path().starts_with("../") {
                             let dir = relative.rsplit_once('/').map_or("", |(dir, _)| dir);
                             if let Ok(next) = normalize_contained_path(
                                 &MemoryPackageFs::new(),
                                 "",
                                 dir,
-                                &import.path,
+                                import.path(),
                             ) {
                                 pending.push(next);
                             }
-                        } else if let Some((package, _)) = package_import(&import.path)
+                        } else if let Some((package, _)) = package_import(import.path())
                             && mounted(package)
                         {
                             dependencies.insert(package.to_owned(), "*".into());

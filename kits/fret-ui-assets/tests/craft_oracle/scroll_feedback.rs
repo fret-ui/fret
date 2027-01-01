@@ -92,7 +92,7 @@ export component Scene() {
                     .tree
                     .set_scroll_offset(viewport, limit.map(|value| value * fraction));
                 ui.pump(Duration::ZERO).unwrap();
-                let image = renderer.capture(&ui).unwrap().image;
+                let image = renderer.capture(&ui).unwrap().into_image();
                 let pixel = |t: f32| {
                     let point = if axis == 1 {
                         [view.x + view.width * 0.5, view.y + t * view.height]
@@ -135,7 +135,7 @@ export component Scene() {
                 assert!(!ui.tree.is_painted(track));
                 continue;
             }
-            let before_focus = renderer.capture(&ui).unwrap().image;
+            let before_focus = renderer.capture(&ui).unwrap().into_image();
             let track_bounds = required_bounds(&ui, track);
             assert!(ui.tree.portal_host(track).is_none());
             let thumb = part(
@@ -189,7 +189,7 @@ export component Scene() {
                 ui.tree.style(ring).unwrap().decoration.unwrap().ring_width,
                 2.0
             );
-            let focused = renderer.capture(&ui).unwrap().image;
+            let focused = renderer.capture(&ui).unwrap().into_image();
             let x = (view.x + view.width * 0.5) as u32;
             let y = view.y as u32;
             assert_ne!(focused.pixel(x, y), before_focus.pixel(x, y));
@@ -230,7 +230,7 @@ export component Scene() {
                 .is_some_and(|d| d.ring_width > 0.)
         };
         let mut renderer = CpuGoldenRenderer::default();
-        let before = renderer.capture(&ui).unwrap().image;
+        let before = renderer.capture(&ui).unwrap().into_image();
         super::key_down(&mut ui, fret_core::KeyCode::Tab);
         assert_eq!(ui.tree.focused(), Some(viewport));
         assert!(
@@ -239,7 +239,7 @@ export component Scene() {
                 .contains(PseudoState::FOCUS_VISIBLE)
         );
         assert!(has_ring(&ui, viewport) && !has_ring(&ui, child), "{body}");
-        let direct = renderer.capture(&ui).unwrap().image;
+        let direct = renderer.capture(&ui).unwrap().into_image();
         assert_ne!(direct.pixel(150, 0), before.pixel(150, 0));
 
         let second = fret_core::SeatId(1);
@@ -250,7 +250,7 @@ export component Scene() {
         assert_eq!(ui.tree.focused(), Some(viewport));
         assert_eq!(ui.tree.focused_for_seat(second), Some(child));
         assert!(has_ring(&ui, viewport) && has_ring(&ui, child));
-        let both = renderer.capture(&ui).unwrap().image;
+        let both = renderer.capture(&ui).unwrap().into_image();
         assert_eq!(both.pixel(150, 0), direct.pixel(150, 0));
 
         ui.tree.clear_focus_for_seat(second);
@@ -262,7 +262,7 @@ export component Scene() {
                 .contains(PseudoState::FOCUS_VISIBLE)
         );
         assert!(!has_ring(&ui, viewport) && has_ring(&ui, child));
-        let inner = renderer.capture(&ui).unwrap().image;
+        let inner = renderer.capture(&ui).unwrap().into_image();
         assert_eq!(inner.pixel(150, 0), before.pixel(150, 0));
     }
 }
@@ -456,11 +456,11 @@ export component Scene() {
                 axis_edges(ui.tree.bounds(headers[1]).unwrap(), axis),
             );
             if theme == "high_contrast" {
-                assert!(!frame.motion_busy);
+                assert!(!frame.motion_busy());
                 close_edges(paint(&ui, indicator), to);
                 continue;
             }
-            assert!(frame.motion_busy);
+            assert!(frame.motion_busy());
             close_edges(paint(&ui, indicator), from);
 
             ui.pump(Duration::from_millis(80)).unwrap();
@@ -482,7 +482,7 @@ export component Scene() {
                 headers.map(|node| ui.tree.bounds(node).unwrap().width),
                 widths
             );
-            assert_eq!(ui.pump(Duration::ZERO).unwrap().wake, WakeDemand::Parked);
+            assert_eq!(ui.pump(Duration::ZERO).unwrap().wake(), WakeDemand::Parked);
             super::key_down(&mut ui, fret_core::KeyCode::Tab);
             assert_eq!(ui.tree.focused(), Some(headers[1]));
             assert!(
@@ -608,7 +608,7 @@ export component Scene() {
             assert_eq!(ui.tree.flip_state(next), None);
             // FretTester presents directly, so admit the controller's redraw as a host would.
             ui.tree.admit_anim_frame_requests(ui.root());
-            assert_eq!(ui.pump(Duration::ZERO).unwrap().wake, WakeDemand::Parked);
+            assert_eq!(ui.pump(Duration::ZERO).unwrap().wake(), WakeDemand::Parked);
 
             ui.click(&Finder::Id(item(&ui, uncontrolled, "Grid")), true)
                 .unwrap();
@@ -640,7 +640,7 @@ export component Scene() {
             close_edges(axis_edges(paint(&ui, next), 0), axis_edges(target, 0));
             assert_eq!(ui.tree.flip_state(sibling_next), None);
             ui.tree.admit_anim_frame_requests(ui.root());
-            assert_eq!(ui.pump(Duration::ZERO).unwrap().wake, WakeDemand::Parked);
+            assert_eq!(ui.pump(Duration::ZERO).unwrap().wake(), WakeDemand::Parked);
         }
     }
 }
@@ -799,7 +799,7 @@ export component Scene() {
                     "{target} {bounds:?}"
                 );
             }
-            let image = renderer.capture(&ui).unwrap().image;
+            let image = renderer.capture(&ui).unwrap().into_image();
             let expected = [0x22, 0x33, 0x44, 255];
             for y in 100..240 {
                 for x in 0..240 {
@@ -873,7 +873,7 @@ export component Scene() {
         assert!(required_bounds(&ui, tab).height > 30., "{label}");
         let mut renderer = CpuGoldenRenderer::default();
         for node in [tab, close] {
-            let before = renderer.capture(&ui).unwrap().image;
+            let before = renderer.capture(&ui).unwrap().into_image();
             if node == tab {
                 super::key_down(&mut ui, fret_core::KeyCode::Tab);
             } else {
@@ -882,7 +882,7 @@ export component Scene() {
             }
             assert_eq!(ui.tree.focused(), Some(node));
             let bounds = required_bounds(&ui, node);
-            let after = renderer.capture(&ui).unwrap().image;
+            let after = renderer.capture(&ui).unwrap().into_image();
             // Check the submitted outline in world coordinates, including the bottom edge.
             let ring = crate::craft_harness::paint_commands(&ui)
                 .find_map(|(cmd, world)| {
@@ -1038,7 +1038,7 @@ export component Scene() {
         assert_eq!(masks(&ui), 0);
         let rect = required_bounds(&ui, edge);
         assert!((rect.y - required_bounds(&ui, viewport).y - 5.).abs() < 1.);
-        let image = renderer.capture(&ui).unwrap().image;
+        let image = renderer.capture(&ui).unwrap().into_image();
         let x = (rect.x + rect.width / 2.) as u32;
         let y = rect.y as u32;
         let ink = pixel_luminance(

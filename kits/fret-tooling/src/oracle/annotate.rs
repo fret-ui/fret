@@ -24,20 +24,50 @@ const GLYPHS: [[u8; 5]; 11] = [
 /// Link between a numbered image annotation and its audit finding.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct OverlayMark {
+    id: String,
+    rule_id: String,
+    node_key: Option<String>,
+    finding: usize,
+    bounds: Option<Rect>,
+    pixel_box: [u32; 4],
+    badge_box: [u32; 4],
+}
+
+impl OverlayMark {
     /// One-based badge label prefixed with `#`.
-    pub id: String,
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     /// Rule that produced this annotation.
-    pub rule_id: String,
+    pub fn rule_id(&self) -> &str {
+        &self.rule_id
+    }
+
     /// Public key of the affected node, when available.
-    pub node_key: Option<String>,
+    pub fn node_key(&self) -> Option<&str> {
+        self.node_key.as_deref()
+    }
+
     /// Zero-based index into the exact findings array used to draw this overlay.
-    pub finding: usize,
+    pub fn finding(&self) -> usize {
+        self.finding
+    }
+
     /// Logical region to highlight, absent for a full-image outline.
-    pub bounds: Option<Rect>,
+    pub fn bounds(&self) -> Option<Rect> {
+        self.bounds
+    }
+
     /// Outline position and size in physical image pixels.
-    pub pixel_box: [u32; 4],
+    pub fn pixel_box(&self) -> [u32; 4] {
+        self.pixel_box
+    }
+
     /// Label position and size in physical image pixels.
-    pub badge_box: [u32; 4],
+    pub fn badge_box(&self) -> [u32; 4] {
+        self.badge_box
+    }
 }
 
 /// Numbers violations in report order and pins offscreen violations to the closest image edge.

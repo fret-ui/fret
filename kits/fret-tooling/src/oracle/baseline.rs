@@ -119,14 +119,23 @@ impl FromStr for AuditDate {
 /// Line-specific error in the audit waiver file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditBaselineError {
-    /// One-based line containing the invalid entry or field.
-    pub line: usize,
-    /// Explanation of the baseline validation failure.
-    pub message: String,
+    line: usize,
+    message: String,
 }
 
 impl AuditBaselineError {
-    fn at(line: usize, message: impl Into<String>) -> Self {
+    /// One-based line containing the invalid entry or field.
+    pub fn line(&self) -> usize {
+        self.line
+    }
+
+    /// Explanation of the baseline validation failure.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// Attributes a waiver validation failure to its input line.
+    pub fn at(line: usize, message: impl Into<String>) -> Self {
         Self {
             line,
             message: message.into(),
@@ -145,18 +154,44 @@ impl std::error::Error for AuditBaselineError {}
 /// Time-limited waiver for an exact rule, file and optional story.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditBaselineEntry {
+    rule: String,
+    file: String,
+    story: Option<String>,
+    rationale: String,
+    owner: String,
+    expires: AuditDate,
+}
+
+impl AuditBaselineEntry {
     /// Audit rule eligible for the waiver.
-    pub rule: String,
+    pub fn rule(&self) -> &str {
+        &self.rule
+    }
+
     /// Exact source filename used for matching.
-    pub file: String,
+    pub fn file(&self) -> &str {
+        &self.file
+    }
+
     /// Story identity, absent only for findings without a story.
-    pub story: Option<String>,
+    pub fn story(&self) -> Option<&str> {
+        self.story.as_deref()
+    }
+
     /// Reason this failure is temporarily accepted.
-    pub rationale: String,
+    pub fn rationale(&self) -> &str {
+        &self.rationale
+    }
+
     /// Party responsible for resolving the finding.
-    pub owner: String,
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+
     /// First calendar date on which the waiver no longer applies.
-    pub expires: AuditDate,
+    pub fn expires(&self) -> AuditDate {
+        self.expires
+    }
 }
 
 /// Expiration status of an exact waiver match.

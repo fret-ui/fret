@@ -224,15 +224,15 @@ fn stateful_ime_rebind_replays_with_a_pending_host_write() {
             ImeCommit,
         ]
     );
-    assert!(observed.awaiting_receipt, "{observed:?}");
-    assert_eq!(observed.delayed_receipts, 1);
+    assert!(observed.awaiting_receipt(), "{observed:?}");
+    assert_eq!(observed.delayed_receipts(), 1);
     assert!(
-        observed.ime_preedit && observed.ime_row_reuse && observed.ime_committed,
+        observed.ime_preedit() && observed.ime_row_reuse() && observed.ime_committed(),
         "{observed:?}"
     );
-    assert_eq!(observed.overlay_anchor_retirements, 1);
-    assert_eq!(observed.rejected_patches, 1);
-    assert!(observed.rejected_patch_with_preedit, "{observed:?}");
+    assert_eq!(observed.overlay_anchor_retirements(), 1);
+    assert_eq!(observed.rejected_patches(), 1);
+    assert!(observed.rejected_patch_with_preedit(), "{observed:?}");
 }
 
 #[test]
@@ -240,24 +240,24 @@ fn virtual_rows_preserve_anchors_pins_and_focus_requests() {
     let (_, observed) = stateful_ui(include_bytes!(
         "../corpus/stateful_ui/virtual-anchors-and-cancel"
     ));
-    assert_eq!(observed.preserved_list_anchors, 3);
-    assert!(observed.offscreen_list_pin, "{observed:?}");
-    assert_eq!(observed.pending_offscreen_focus, 2);
-    assert_eq!(observed.cancelled_offscreen_focus, 1);
-    assert_eq!(observed.revealed_offscreen_focus, 1);
+    assert_eq!(observed.preserved_list_anchors(), 3);
+    assert!(observed.offscreen_list_pin(), "{observed:?}");
+    assert_eq!(observed.pending_offscreen_focus(), 2);
+    assert_eq!(observed.cancelled_offscreen_focus(), 1);
+    assert_eq!(observed.revealed_offscreen_focus(), 1);
 
     let (_, observed) = stateful_ui(include_bytes!(
         "../corpus/stateful_ui/virtual-cancel-default"
     ));
-    assert_eq!(observed.pending_offscreen_focus, 1);
-    assert_eq!(observed.cancelled_offscreen_focus, 1);
+    assert_eq!(observed.pending_offscreen_focus(), 1);
+    assert_eq!(observed.cancelled_offscreen_focus(), 1);
 }
 
 #[test]
 fn ime_cancellation_clears_a_live_preedit() {
     let (_, observed) = stateful_ui(include_bytes!("../corpus/stateful_ui/ime-cancel"));
     assert!(
-        observed.ime_preedit && observed.ime_cancelled,
+        observed.ime_preedit() && observed.ime_cancelled(),
         "{observed:?}"
     );
 }
@@ -265,12 +265,12 @@ fn ime_cancellation_clears_a_live_preedit() {
 #[test]
 fn controlled_receipts_settle_pending_numeric_edits() {
     let (_, observed) = stateful_ui(include_bytes!("../corpus/stateful_ui/controlled-receipts"));
-    assert!(observed.awaiting_receipt, "{observed:?}");
-    assert_eq!(observed.immediate_receipts, 1);
-    assert_eq!(observed.delayed_receipts, 1);
-    assert_eq!(observed.rejected_receipts, 2);
-    assert!(observed.stale_receipt_during_edit, "{observed:?}");
-    assert_eq!(observed.rejected_patches, 1);
+    assert!(observed.awaiting_receipt(), "{observed:?}");
+    assert_eq!(observed.immediate_receipts(), 1);
+    assert_eq!(observed.delayed_receipts(), 1);
+    assert_eq!(observed.rejected_receipts(), 2);
+    assert!(observed.stale_receipt_during_edit(), "{observed:?}");
+    assert_eq!(observed.rejected_patches(), 1);
 }
 
 #[test]
@@ -278,16 +278,16 @@ fn overlay_anchor_policies_survive_retirement_and_removal_storms() {
     let (_, observed) = stateful_ui(include_bytes!(
         "../corpus/stateful_ui/overlay-policies-and-churn"
     ));
-    assert_eq!(observed.clipped_anchors, 2);
-    assert_eq!(observed.detached_anchors, 2);
-    assert_eq!(observed.overlay_anchor_retirements, 2);
-    assert!(observed.removal_storm, "{observed:?}");
+    assert_eq!(observed.clipped_anchors(), 2);
+    assert_eq!(observed.detached_anchors(), 2);
+    assert_eq!(observed.overlay_anchor_retirements(), 2);
+    assert!(observed.removal_storm(), "{observed:?}");
 }
 
 #[test]
 fn anchor_matched_overlay_reflows_with_its_anchor() {
     let (_, observed) = stateful_ui(include_bytes!("../corpus/stateful_ui/overlay-anchor-width"));
-    assert_eq!(observed.overlay_anchor_width_resizes, 2);
+    assert_eq!(observed.overlay_anchor_width_resizes(), 2);
 }
 
 #[test]
@@ -304,35 +304,35 @@ fn gesture_storms_settle_each_edit_once_and_retire_stale_leases() {
             GestureStorm(3)
         ]
     );
-    assert_eq!(observed.gesture_storms, 4);
-    assert_eq!(observed.gesture_winners, 4);
-    assert_eq!(observed.edit_begins, 4);
-    assert_eq!(observed.edit_commits, 2);
-    assert_eq!(observed.edit_cancels, 2);
-    assert_eq!(observed.retired_edit_occupants, 2);
+    assert_eq!(observed.gesture_storms(), 4);
+    assert_eq!(observed.gesture_winners(), 4);
+    assert_eq!(observed.edit_begins(), 4);
+    assert_eq!(observed.edit_commits(), 2);
+    assert_eq!(observed.edit_cancels(), 2);
+    assert_eq!(observed.retired_edit_occupants(), 2);
 }
 
 #[test]
 fn seat_storms_preserve_four_seat_isolation_and_disconnects() {
     let (_, observed) = stateful_ui(include_bytes!("../corpus/stateful_ui/seat-storms"));
-    assert_eq!(observed.seat_storms, 6, "{observed:?}");
-    assert!(observed.seat_disconnects >= 4, "{observed:?}");
+    assert_eq!(observed.seat_storms(), 6, "{observed:?}");
+    assert!(observed.seat_disconnects() >= 4, "{observed:?}");
 }
 
 #[test]
 fn mid_drag_reload_and_escape_cancel_cleanly_roll_back_leases() {
     let (_, observed) = stateful_ui(include_bytes!("../corpus/stateful_ui/drag-reload-escape"));
-    assert_eq!(observed.drag_reload_escapes, 4, "{observed:?}");
-    assert_eq!(observed.edit_begins, 4, "{observed:?}");
-    assert_eq!(observed.edit_commits, 0, "{observed:?}");
-    assert_eq!(observed.edit_cancels, 4, "{observed:?}");
+    assert_eq!(observed.drag_reload_escapes(), 4, "{observed:?}");
+    assert_eq!(observed.edit_begins(), 4, "{observed:?}");
+    assert_eq!(observed.edit_commits(), 0, "{observed:?}");
+    assert_eq!(observed.edit_cancels(), 4, "{observed:?}");
 }
 
 #[test]
 fn virtual_filter_cycles_preserve_scroll_anchor_and_pins() {
     let (_, observed) = stateful_ui(include_bytes!("../corpus/stateful_ui/virtual-filter-cycle"));
-    assert_eq!(observed.virtual_filter_cycles, 3, "{observed:?}");
-    assert!(observed.offscreen_list_pin, "{observed:?}");
+    assert_eq!(observed.virtual_filter_cycles(), 3, "{observed:?}");
+    assert!(observed.offscreen_list_pin(), "{observed:?}");
 }
 
 #[test]
@@ -340,40 +340,44 @@ fn live_preference_toggles_preserve_open_overlay_invariants() {
     let (_, observed) = stateful_ui(include_bytes!(
         "../corpus/stateful_ui/preferences-mid-overlay"
     ));
-    assert_eq!(observed.preference_toggles, 4, "{observed:?}");
-    assert_eq!(observed.preference_toggles_with_overlay, 4, "{observed:?}");
-    assert_eq!(observed.overlay_anchor_retirements, 1, "{observed:?}");
+    assert_eq!(observed.preference_toggles(), 4, "{observed:?}");
+    assert_eq!(
+        observed.preference_toggles_with_overlay(),
+        4,
+        "{observed:?}"
+    );
+    assert_eq!(observed.overlay_anchor_retirements(), 1, "{observed:?}");
 }
 
 #[test]
 fn ime_preedit_survives_external_replacement_and_recovers_on_cancel() {
     let (_, observed) = stateful_ui(include_bytes!("../corpus/stateful_ui/ime-external-replace"));
-    assert_eq!(observed.ime_external_replaces, 2, "{observed:?}");
-    assert_eq!(observed.immediate_receipts, 1, "{observed:?}");
+    assert_eq!(observed.ime_external_replaces(), 2, "{observed:?}");
+    assert_eq!(observed.immediate_receipts(), 1, "{observed:?}");
 }
 
 #[test]
 fn accesskit_roundtrips_drive_focus_and_numeric_settlement() {
-    assert_eq!(stateful_ui(&[43, 0]).1.accesskit_actions, 1, "prefix 1");
+    assert_eq!(stateful_ui(&[43, 0]).1.accesskit_actions(), 1, "prefix 1");
     assert_eq!(
-        stateful_ui(&[43, 0, 43, 2]).1.accesskit_actions,
+        stateful_ui(&[43, 0, 43, 2]).1.accesskit_actions(),
         2,
         "prefix 2"
     );
     assert_eq!(
-        stateful_ui(&[43, 0, 43, 2, 43, 3]).1.accesskit_actions,
+        stateful_ui(&[43, 0, 43, 2, 43, 3]).1.accesskit_actions(),
         3,
         "prefix 3"
     );
     assert_eq!(
         stateful_ui(&[43, 0, 43, 2, 43, 3, 43, 4])
             .1
-            .accesskit_actions,
+            .accesskit_actions(),
         4,
         "prefix 4"
     );
     let (_, observed) = stateful_ui(include_bytes!("../corpus/stateful_ui/accesskit-roundtrip"));
-    assert_eq!(observed.accesskit_actions, 5, "{observed:?}");
+    assert_eq!(observed.accesskit_actions(), 5, "{observed:?}");
 }
 
 #[test]
@@ -391,28 +395,28 @@ fn caption_and_authored_controls_reach_their_committed_states() {
             HoldButton(3)
         ]
     );
-    assert_eq!(observed.caption_updates, 1);
-    assert_eq!(observed.pin_submissions, 1);
-    assert_eq!(observed.tab_selections, 1);
-    assert_eq!(observed.hold_completions, 1);
-    assert_eq!(observed.hold_cancellations, 1);
+    assert_eq!(observed.caption_updates(), 1);
+    assert_eq!(observed.pin_submissions(), 1);
+    assert_eq!(observed.tab_selections(), 1);
+    assert_eq!(observed.hold_completions(), 1);
+    assert_eq!(observed.hold_cancellations(), 1);
 }
 
 #[test]
 fn virtual_accesskit_seed_checks_deadlines_and_reveals_a_live_row() {
     let (ops, observed) = stateful_ui(include_bytes!("../corpus/stateful_ui/virtual-accesskit"));
     assert_eq!(ops, [fret_test::stateful::UiOp::VirtualAccessKit(0)]);
-    assert_eq!(observed.virtual_accesskit_reveals, 1);
+    assert_eq!(observed.virtual_accesskit_reveals(), 1);
 }
 
 #[test]
 fn virtual_palette_executes_the_live_result_after_query_readback() {
     let (_, observed) = stateful_ui(include_bytes!("../corpus/stateful_ui/palette-readback"));
-    assert_eq!(observed.palette_pending_reveals, 3, "{observed:?}");
-    assert_eq!(observed.palette_blocked_enters, 1, "{observed:?}");
-    assert_eq!(observed.palette_query_reranks, 1, "{observed:?}");
-    assert_eq!(observed.palette_reconciled_reveals, 1, "{observed:?}");
-    assert_eq!(observed.palette_executions, 1, "{observed:?}");
+    assert_eq!(observed.palette_pending_reveals(), 3, "{observed:?}");
+    assert_eq!(observed.palette_blocked_enters(), 1, "{observed:?}");
+    assert_eq!(observed.palette_query_reranks(), 1, "{observed:?}");
+    assert_eq!(observed.palette_reconciled_reveals(), 1, "{observed:?}");
+    assert_eq!(observed.palette_executions(), 1, "{observed:?}");
 }
 
 #[test]
@@ -450,55 +454,55 @@ fn pooled_tree_drag_retires_the_source_before_stale_pointer_delivery() {
             TreeRowDrag(19)
         ]
     );
-    assert_eq!(observed.tree_drag_drops, 1, "{observed:?}");
-    assert_eq!(observed.tree_drag_concurrent_seats, 5, "{observed:?}");
-    assert_eq!(observed.tree_drag_invalidations, 4, "{observed:?}");
-    assert_eq!(observed.tree_drag_slot_reuses, 2, "{observed:?}");
-    assert_eq!(observed.tree_drag_stale_samples, 12, "{observed:?}");
+    assert_eq!(observed.tree_drag_drops(), 1, "{observed:?}");
+    assert_eq!(observed.tree_drag_concurrent_seats(), 5, "{observed:?}");
+    assert_eq!(observed.tree_drag_invalidations(), 4, "{observed:?}");
+    assert_eq!(observed.tree_drag_slot_reuses(), 2, "{observed:?}");
+    assert_eq!(observed.tree_drag_stale_samples(), 12, "{observed:?}");
 }
 
 #[test]
 fn t1_stateful_expansion_seeds_replay_cleanly() {
     let (_, menu) = stateful_ui(include_bytes!("../corpus/stateful_ui/menu-corridor-chaos"));
-    assert_eq!(menu.menu_hover_switches, 1);
-    assert_eq!(menu.menu_corridor_wheels, 1);
-    assert_eq!(menu.menu_context_reopens, 1);
-    assert_eq!(menu.menu_reloads, 1);
+    assert_eq!(menu.menu_hover_switches(), 1);
+    assert_eq!(menu.menu_corridor_wheels(), 1);
+    assert_eq!(menu.menu_context_reopens(), 1);
+    assert_eq!(menu.menu_reloads(), 1);
 
     let (_, hover_toast) = stateful_ui(include_bytes!(
         "../corpus/stateful_ui/hover-toast-lifecycle"
     ));
-    assert_eq!(hover_toast.hover_seat_retirements, 1);
-    assert_eq!(hover_toast.hover_warm_reopens, 1);
-    assert_eq!(hover_toast.toast_timer_resumes, 1);
-    assert_eq!(hover_toast.toast_swipe_dismissals, 1);
-    assert_eq!(hover_toast.toast_slot_reuses, 1);
+    assert_eq!(hover_toast.hover_seat_retirements(), 1);
+    assert_eq!(hover_toast.hover_warm_reopens(), 1);
+    assert_eq!(hover_toast.toast_timer_resumes(), 1);
+    assert_eq!(hover_toast.toast_swipe_dismissals(), 1);
+    assert_eq!(hover_toast.toast_slot_reuses(), 1);
 
     let (_, gesture) = stateful_ui(include_bytes!(
         "../corpus/stateful_ui/nested-drawer-carousel-gestures"
     ));
-    assert_eq!(gesture.gesture_nest_carousel_wins, 6);
-    assert_eq!(gesture.gesture_nest_drawer_wins, 4);
-    assert_eq!(gesture.gesture_nest_scroll_wins, 2);
-    assert_eq!(gesture.gesture_nest_cancels, 4);
+    assert_eq!(gesture.gesture_nest_carousel_wins(), 6);
+    assert_eq!(gesture.gesture_nest_drawer_wins(), 4);
+    assert_eq!(gesture.gesture_nest_scroll_wins(), 2);
+    assert_eq!(gesture.gesture_nest_cancels(), 4);
 
     let (_, form_range) = stateful_ui(include_bytes!(
         "../corpus/stateful_ui/form-submit-and-range-bounds"
     ));
-    assert_eq!(form_range.form_validation_receipts, 8);
-    assert_eq!(form_range.form_submit_acks, 1);
-    assert_eq!(form_range.form_submit_rejections, 1);
-    assert_eq!(form_range.form_submit_retirements, 2);
-    assert_eq!(form_range.range_commits, 12);
-    assert_eq!(form_range.range_cancels, 4);
+    assert_eq!(form_range.form_validation_receipts(), 8);
+    assert_eq!(form_range.form_submit_acks(), 1);
+    assert_eq!(form_range.form_submit_rejections(), 1);
+    assert_eq!(form_range.form_submit_retirements(), 2);
+    assert_eq!(form_range.range_commits(), 12);
+    assert_eq!(form_range.range_cancels(), 4);
 
     let (_, game) = stateful_ui(include_bytes!(
         "../corpus/stateful_ui/game-seat-slot-radial-capture"
     ));
-    assert_eq!(game.game_seat_retirements, 8);
-    assert_eq!(game.game_slot_transfers, 4);
-    assert_eq!(game.game_radial_selections, 4);
-    assert_eq!(game.game_capture_bindings, 4);
+    assert_eq!(game.game_seat_retirements(), 8);
+    assert_eq!(game.game_slot_transfers(), 4);
+    assert_eq!(game.game_radial_selections(), 4);
+    assert_eq!(game.game_capture_bindings(), 4);
 }
 
 #[test]

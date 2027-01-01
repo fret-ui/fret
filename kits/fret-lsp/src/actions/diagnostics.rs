@@ -81,7 +81,7 @@ pub(crate) fn decorate(index: &Index, issue: &mut Diagnostic) -> Option<Location
     let args_span = call.arguments?;
     let site = call.target_at(index, document)?;
     let declaration = site.syntax()?;
-    let signature = Signature::read(site.index, &declaration)?;
+    let signature = Signature::read(site.index(), &declaration)?;
     let args = call.args().collect::<Vec<_>>();
     if matches!(
         message,
@@ -106,11 +106,7 @@ pub(crate) fn decorate(index: &Index, issue: &mut Diagnostic) -> Option<Location
         }
         Payload::Absent => return None,
     }
-    Some(Location {
-        uri: site.index.uri().to_owned(),
-        revision: site.index.revision().to_owned(),
-        span: site.symbol().span,
-    })
+    Some(Location::new(site.index(), site.symbol().span()))
 }
 
 struct Report<'a> {
@@ -359,11 +355,7 @@ fn insertion(byte: usize) -> ByteSpan {
 }
 
 fn edit(span: ByteSpan, replacement: impl Into<String>) -> TextEdit {
-    TextEdit {
-        start: span.start,
-        end: span.end,
-        replacement: replacement.into(),
-    }
+    TextEdit::new(span.start, span.end, replacement.into())
 }
 
 fn has_comment(node: &SyntaxNode, span: ByteSpan) -> bool {

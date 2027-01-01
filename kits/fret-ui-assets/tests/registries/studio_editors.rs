@@ -111,7 +111,7 @@ fn reference_states_have_contrast_and_action_gates_in_every_palette() {
             CpuGoldenRenderer::default()
                 .capture(&ui)
                 .unwrap()
-                .image
+                .image()
                 .save_png(&PathBuf::from(dir).join(format!("reference-fields-states-{suffix}.png")))
                 .unwrap();
         }
@@ -151,7 +151,7 @@ export component Scene() {
             CpuGoldenRenderer::default()
                 .capture(&ui)
                 .unwrap()
-                .image
+                .image()
                 .save_png(&PathBuf::from(dir).join("studio-editors-rtl-2x.png"))
                 .unwrap();
         }

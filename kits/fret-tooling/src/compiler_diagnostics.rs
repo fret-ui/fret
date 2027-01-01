@@ -34,15 +34,32 @@ pub enum DiagnosticTag {
 /// Secondary source location explaining a diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct RelatedSpan {
-    /// Document containing the related location.
-    pub uri: String,
-    /// Half-open UTF-8 byte range in that document.
-    pub span: ByteSpan,
-    /// Explanation of the relationship to the primary location.
-    pub message: String,
+    pub(crate) uri: String,
+    pub(crate) span: ByteSpan,
+    pub(crate) message: String,
 }
 
 impl RelatedSpan {
+    /// Relates a byte range in another document to the primary diagnostic.
+    pub fn new(uri: String, span: ByteSpan, message: String) -> Self {
+        Self { uri, span, message }
+    }
+
+    /// Document containing the related location.
+    pub fn uri(&self) -> &str {
+        &self.uri
+    }
+
+    /// Half-open UTF-8 byte range in that document.
+    pub fn span(&self) -> ByteSpan {
+        self.span
+    }
+
+    /// Explanation of the relationship to the primary location.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
     pub(crate) fn at(
         snapshot: Option<&fret_data::SourceSnapshot>,
         span: fret_data::SourceSpan,

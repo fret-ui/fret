@@ -402,7 +402,7 @@ impl Queries {
         let node = &mount.bundle.nodes[index];
         let mut alignment = false;
         for declaration in &subscriber.declarations {
-            let prop = &node.props[declaration.property];
+            let prop = &node.props()[declaration.property];
             let name = mount
                 .bundle
                 .program
@@ -413,7 +413,7 @@ impl Queries {
                 && container_axes(&mount.bundle.program, prop.binding.dag) == 0;
             alignment |= native && matches!(name, "align_x" | "align_y");
             if native {
-                link(prop.instance, prop.binding.dag);
+                link(node.prop_instance(prop), prop.binding.dag);
             }
             if native {
                 for guard in &prop.guards {
@@ -424,12 +424,12 @@ impl Queries {
             }
         }
         if alignment {
-            for prop in &node.props {
+            for prop in node.props() {
                 if matches!(
                     mount.bundle.program.string(prop.binding.name),
                     Some("dir" | "axis")
                 ) {
-                    link(prop.instance, prop.binding.dag);
+                    link(node.prop_instance(prop), prop.binding.dag);
                     for guard in &prop.guards {
                         if !style::container_condition(&mount.bundle.program, guard.dag) {
                             link(guard.instance, guard.dag);
@@ -499,9 +499,14 @@ impl Queries {
             };
             let mut bits = 0;
             for (ordinal, declaration) in subscriber.declarations.iter().enumerate() {
-                let prop = &node.props[declaration.property];
-                let inputs =
-                    style::Inputs::app(mount, store, Some(prop.instance), Some(index), Some(tree));
+                let prop = &node.props()[declaration.property];
+                let inputs = style::Inputs::app(
+                    mount,
+                    store,
+                    Some(node.prop_instance(prop)),
+                    Some(index),
+                    Some(tree),
+                );
                 let resolve = |test: &Test| {
                     test.resolve(&inputs, view, density)
                         .ok_or_else(invalid_comparison)
@@ -577,11 +582,11 @@ impl Subscriber {
             mount
                 .bundle
                 .program
-                .string(node.props[declaration.property].binding.name)
+                .string(node.props()[declaration.property].binding.name)
                 .unwrap_or_default()
         };
         // The ordinary projection owns partial padding, whose edges cascade independently.
-        let partial_padding = node.props.iter().any(|prop| {
+        let partial_padding = node.props().iter().any(|prop| {
             mount
                 .bundle
                 .program
@@ -599,7 +604,7 @@ impl Subscriber {
             .declarations
             .iter()
             .map(|declaration| {
-                let prop = &node.props[declaration.property];
+                let prop = &node.props()[declaration.property];
                 let name = name(declaration);
                 dynamic_flow_axis |= matches!(name, "dir" | "axis");
                 let layout = if declaration.conjunction_host.is_some()
@@ -618,7 +623,7 @@ impl Subscriber {
                     let inputs = style::Inputs::app(
                         mount,
                         store,
-                        Some(prop.instance),
+                        Some(node.prop_instance(prop)),
                         Some(index),
                         Some(tree),
                     );
@@ -808,7 +813,7 @@ impl MountedBundle {
             .iter()
             .any(|branch| branch.dags(self).any(reads))
             || self.bundle.nodes.iter().any(|node| {
-                node.props.iter().any(|prop| {
+                node.props().iter().any(|prop| {
                     reads(prop.binding.dag) || prop.guards.iter().any(|guard| reads(guard.dag))
                 })
             })
@@ -925,7 +930,7 @@ impl MountedBundle {
             let mut hosts = [None; 2];
             let mut declarations = Vec::new();
             let mut exact = branch_axes.remove(&index).unwrap_or_default();
-            for (property, prop) in node.props.iter().enumerate() {
+            for (property, prop) in node.props().iter().enumerate() {
                 exact |= container_axes(&self.bundle.program, prop.binding.dag);
                 let mut tests = SmallVec::<[Test; 2]>::new();
                 let mut conjunction = true;

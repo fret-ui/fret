@@ -56,7 +56,7 @@ export component Scene() {
             let rect = required_bounds(&ui, button);
             let border = ui.tree.style(button).unwrap().border_color;
             let mut renderer = CpuGoldenRenderer::default();
-            let before = renderer.capture(&ui).unwrap().image;
+            let before = renderer.capture(&ui).unwrap().into_image();
             key_down(&mut ui, KeyCode::Tab);
             for state in ["focus", "hover", "pressed"] {
                 match state {
@@ -76,7 +76,7 @@ export component Scene() {
                         "{palette} {variant} {state}: expected visible focus halo"
                     );
                 }
-                let after = renderer.capture(&ui).unwrap().image;
+                let after = renderer.capture(&ui).unwrap().into_image();
                 let x = center(rect)[0] as u32;
                 let y = rect.y.round() as u32 - 3;
                 let ratio = contrast_ratio(
@@ -144,7 +144,10 @@ export component Scene() {
         let rect = required_bounds(&ui, button);
         let pixel_x = center(rect)[0] as u32;
         let pixel_y = rect.y.round() as u32;
-        let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+        let image = CpuGoldenRenderer::default()
+            .capture(&ui)
+            .unwrap()
+            .into_image();
         let pixel = |row| pixel_luminance(image.pixel(pixel_x, row).unwrap());
         if palette == "high_contrast" {
             assert!(
@@ -326,7 +329,12 @@ export component Scene() {
         .reduced_motion(false)
         .mount();
     let panel = package_fixtures::part(&ui, "content");
-    let capture = |ui: &FretTester| CpuGoldenRenderer::default().capture(ui).unwrap().image;
+    let capture = |ui: &FretTester| {
+        CpuGoldenRenderer::default()
+            .capture(ui)
+            .unwrap()
+            .into_image()
+    };
     let closed = capture(&ui);
     assert!(ui.store.set(open, true.into()));
     ui.pump(Duration::ZERO).unwrap();
@@ -343,7 +351,7 @@ export component Scene() {
     let incoming = capture(&ui);
     let incoming_bounds = required_bounds(&ui, panel);
     assert_eq!(
-        ui.pump(Duration::from_millis(150)).unwrap().wake,
+        ui.pump(Duration::from_millis(150)).unwrap().wake(),
         WakeDemand::Parked
     );
     let steady = capture(&ui);
@@ -387,14 +395,14 @@ export component Scene() {
     ui.pump(Duration::from_millis(50)).unwrap();
     assert!(sample(&capture(&ui)) > reopened);
     assert_eq!(
-        ui.pump(Duration::from_millis(150)).unwrap().wake,
+        ui.pump(Duration::from_millis(150)).unwrap().wake(),
         WakeDemand::Parked
     );
     assert_eq!(sample(&capture(&ui)), on);
     assert!(ui.store.set(open, false.into()));
     ui.pump(Duration::ZERO).unwrap();
     assert_eq!(
-        ui.pump(Duration::from_millis(150)).unwrap().wake,
+        ui.pump(Duration::from_millis(150)).unwrap().wake(),
         WakeDemand::Parked
     );
     assert!(!ui.tree.layers().contains(panel));

@@ -8,8 +8,19 @@ use crate::matrix::{Modality, harness::require};
 /// Drives visible form endpoints such as a submit button or a toggle trigger.
 #[derive(Clone, Copy, Debug)]
 pub struct FormDriver<'a> {
+    trigger: &'a str,
+}
+
+impl<'a> FormDriver<'a> {
+    /// Creates a driver for the specified fixture endpoint.
+    pub fn new(trigger: &'a str) -> Self {
+        Self { trigger }
+    }
+
     /// Endpoint of the form action or toggle.
-    pub trigger: &'a str,
+    pub fn trigger(&self) -> &'a str {
+        self.trigger
+    }
 }
 
 pub(in crate::matrix) fn focus_editor(

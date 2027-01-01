@@ -5,3 +5,4 @@ mod painter;
 mod panner;
 mod path_geometry;
 mod stroke_mesh;
+mod viewport;

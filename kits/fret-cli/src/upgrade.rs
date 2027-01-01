@@ -196,12 +196,12 @@ fn execute(options: &Options, report: &mut Report) -> CliResult<Status> {
 
     let mut disk = NativeUpgradeFs::new(root.path(), package)?;
     if options.action == Action::Rollback {
-        let receipt = receipt::Location::new(&root, package, &current.lock)?.read(&current)?;
+        let receipt = receipt::Location::new(&root, package, current.lock())?.read(&current)?;
         root.verify()?;
         upgrade::rollback(&mut disk, &receipt)?;
         root.verify()?;
         let restored = disk.read()?;
-        report.candidate_directory = read_package_mappings(&restored.lock)?.remove(package);
+        report.candidate_directory = read_package_mappings(restored.lock())?.remove(package);
         return Ok(if current == restored {
             Status::NoOp
         } else {
@@ -220,7 +220,7 @@ fn execute(options: &Options, report: &mut Report) -> CliResult<Status> {
     let (source, files) = registry.upstream(&root, package, options.from.as_deref(), catalog)?;
     let mut plan = upgrade::plan(&current, &source, &files)?;
     report.upstream = Some(source.clone());
-    report.candidate_directory = read_package_mappings(&plan.candidate().lock)?.remove(package);
+    report.candidate_directory = read_package_mappings(plan.candidate().lock())?.remove(package);
     if options.action == Action::Diff && plan.is_empty() {
         return local_diff(&current, &snapshot, report);
     }
@@ -239,12 +239,12 @@ fn execute(options: &Options, report: &mut Report) -> CliResult<Status> {
     if plan.is_empty() {
         return Ok(Status::NoOp);
     }
-    InstalledRegistry::validate_candidate(&plan.candidate().lock)?;
+    InstalledRegistry::validate_candidate(plan.candidate().lock())?;
     let candidate_digest =
         |staged: &upgrade::FileTree, validate| -> Result<String, upgrade::UpgradeError> {
             let validation_error =
                 |error: Box<dyn std::error::Error>| upgrade::UpgradeError::Validation {
-                    path: source.entry.clone(),
+                    path: source.entry().to_owned(),
                     message: error.to_string(),
                 };
             let (fresh, _) = project_sources.resolve(&target).map_err(validation_error)?;
@@ -299,7 +299,7 @@ fn execute(options: &Options, report: &mut Report) -> CliResult<Status> {
         };
     if options.action != Action::Diff {
         plan.pin_inputs(candidate_digest(
-            &plan.candidate().files,
+            plan.candidate().files(),
             options.action == Action::Apply,
         )?);
     }
@@ -307,14 +307,14 @@ fn execute(options: &Options, report: &mut Report) -> CliResult<Status> {
         Action::Diff => Ok(Status::Different),
         Action::Plan => Ok(Status::Planned),
         Action::Apply => {
-            let location = receipt::Location::new(&root, package, &plan.candidate().lock)?;
+            let location = receipt::Location::new(&root, package, plan.candidate().lock())?;
             let candidate = &plan;
             let mut disk = NativeUpgradeFs::new(root.path(), package)?;
             disk.before_activate(|| {
                 location
                     .save(location.stage().map_err(upgrade_io)?, &candidate.receipt()?)
                     .map_err(upgrade_io)?;
-                candidate.verify_inputs(&candidate_digest(&candidate.candidate().files, true)?)
+                candidate.verify_inputs(&candidate_digest(candidate.candidate().files(), true)?)
             });
             let Some(_) = upgrade::apply_checked(&mut disk, &plan, |_, staged| {
                 plan.verify_inputs(&candidate_digest(staged, true)?)
@@ -340,20 +340,20 @@ fn local_diff(
     let paths: BTreeSet<_> = snapshot
         .installed_files
         .keys()
-        .chain(current.base.keys())
-        .chain(current.files.keys())
+        .chain(current.base().keys())
+        .chain(current.files().keys())
         .collect();
     for path in paths {
-        let base = current.base.get(path);
-        let local = current.files.get(path);
+        let base = current.base().get(path);
+        let local = current.files().get(path);
         let installed = snapshot.installed_files.get(path);
         let local_sha256 = local.map(|bytes| sha256(bytes));
         if installed != local_sha256.as_ref() {
-            report.local_drift.push(FileDrift {
-                path: path.clone(),
-                installed_sha256: installed.cloned(),
-                local_sha256: local_sha256.clone(),
-            });
+            report.local_drift.push(FileDrift::new(
+                path.clone(),
+                installed.cloned(),
+                local_sha256.clone(),
+            ));
         }
         if base == local {
             continue;
@@ -365,27 +365,23 @@ fn local_diff(
             let base = fret_text(path, base.map(Vec::as_slice))?;
             let local = fret_text(path, local.map(Vec::as_slice))?;
             upgrade::diff(base, local).map_err(|mut error| {
-                if error.side == InputSide::Upstream {
-                    error.side = InputSide::Local;
+                if error.side() == InputSide::Upstream {
+                    error = error.with_side(InputSide::Local);
                 }
                 format!("{path}: {error}")
             })?
         } else {
             Vec::new()
         };
-        report.files.push(FileUpgrade {
-            path: path.clone(),
-            base_sha256: snapshot
+        report.files.push(FileUpgrade::local(
+            path.clone(),
+            snapshot
                 .base_files
                 .get(path)
-                .map(|file| file.sha256.clone()),
-            before_sha256: local_sha256.clone(),
-            upstream_sha256: None,
-            after_sha256: local_sha256,
-            local_changes: changes,
-            upstream_changes: Vec::new(),
-            conflicts: Vec::new(),
-        });
+                .map(|file| file.sha256().to_owned()),
+            local_sha256,
+            changes,
+        ));
     }
     Ok(if report.files.is_empty() {
         Status::NoOp
@@ -412,40 +408,40 @@ impl Report {
         };
         write!(output, "{status} for {}", self.package)?;
         if let Some(source) = &self.before {
-            write!(output, " ({})", source.version)?;
+            write!(output, " ({})", source.version())?;
         }
         if let Some(source) = &self.upstream {
-            write!(output, " -> {}", source.version)?;
+            write!(output, " -> {}", source.version())?;
         }
         writeln!(output)?;
         for file in &self.files {
-            writeln!(output, "  {}", file.path)?;
+            writeln!(output, "  {}", file.path())?;
             for (side, changes) in [
-                ("local", &file.local_changes),
-                ("upstream", &file.upstream_changes),
+                ("local", file.local_changes()),
+                ("upstream", file.upstream_changes()),
             ] {
                 for change in changes {
                     writeln!(
                         output,
                         "    {side} {:?} {}",
-                        change.kind,
-                        change.address.join("/")
+                        change.kind(),
+                        change.address().join("/")
                     )?;
                 }
             }
         }
         if self.files.is_empty() {
             for drift in &self.local_drift {
-                writeln!(output, "  local drift in {}", drift.path)?;
+                writeln!(output, "  local drift in {}", drift.path())?;
             }
         }
         for conflict in &self.conflicts {
             writeln!(
                 output,
                 "  conflict {:?} at {} {}",
-                conflict.detail.kind,
+                conflict.detail.kind(),
                 conflict.path,
-                conflict.detail.address.join("/")
+                conflict.detail.address().join("/")
             )?;
         }
         Ok(())

@@ -2,6 +2,7 @@
 
 use super::{DragKey, DragTransform, TimelineController};
 use crate::{MarkerId, TimeAxisTransform, TimeRange, TimelineError, TimelineSnapTargets};
+use fret_canvas::MagneticSnap1D;
 use fret_core::{SeatId, TransactionId};
 
 /// Chooses which keys move relative to a stationary pivot.
@@ -158,37 +159,19 @@ impl TimelineController {
         else {
             return self.snap.snap(raw, self.frame_rate);
         };
-        if !raw.is_finite() || tolerance_px == 0.0 {
-            return raw;
-        }
-        let zoom = axis.pixels_per_second();
-        // Allow a few rounding errors in the projected coordinates, capped well below a pixel.
-        let epsilon =
-            (8.0 * f64::EPSILON * (raw.abs() * zoom).max(tolerance_px).max(1.0)).min(1e-7);
-        let radius = (tolerance_px + epsilon) / zoom;
-        let Some(range) = TimeRange::new((raw - radius).next_down(), (raw + radius).next_up())
+        let mut snap = MagneticSnap1D::new(raw, axis.pixels_per_second(), tolerance_px);
+        let Some(range) = snap
+            .search_range()
+            .and_then(|[start, end]| TimeRange::new(start, end))
         else {
             return raw;
         };
         // Stable ties prefer markers, then playhead, keys and finally the grid.
-        let mut best = None::<(f64, u8, f64)>;
-        let mut consider = |time: f64, priority| {
-            let distance = (time - raw).abs() * zoom;
-            if distance > tolerance_px + epsilon || !distance.is_finite() {
-                return;
-            }
-            if let Some((old, rank, target)) = best
-                && (distance > old + epsilon
-                    || ((distance - old).abs() <= epsilon && (priority, time) >= (rank, target)))
-            {
-                return;
-            }
-            if let SnapSource::Keys(keys, Some(anchor)) = source
-                && !self.can_translate(keys, anchor, time)
-            {
-                return;
-            }
-            best = Some((distance, priority, time));
+        let mut consider = |time, priority| {
+            snap.consider_if(time, priority, || match source {
+                SnapSource::Keys(keys, Some(anchor)) => self.can_translate(keys, anchor, time),
+                _ => true,
+            });
         };
         if markers {
             for marker in self.snapshot.markers_in(range) {
@@ -219,7 +202,7 @@ impl TimelineController {
         if grid.enabled() {
             consider(grid.snap(raw, self.frame_rate), 3);
         }
-        best.map_or(raw, |(_, _, time)| time)
+        snap.finish()
     }
 }
 

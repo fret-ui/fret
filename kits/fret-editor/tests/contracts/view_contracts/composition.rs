@@ -935,32 +935,22 @@ fn gpu_composition_lines_and_tight_underlines() {
                 &cache,
             )
             .unwrap();
-        let cpu = CpuCapture {
-            image: RgbaImage::from_rgba8(size, pixels).unwrap(),
-            stats,
-        };
+        let cpu = CpuCapture::new(RgbaImage::from_rgba8(size, pixels).unwrap(), stats);
         let gpu = renderer
             .capture_draw_list_with_resolver(&list, size, 1., &cache)
             .unwrap();
         if let Some(dir) = std::env::var_os("FRET_IME_ARTIFACT_DIR") {
             let dir = std::path::Path::new(&dir);
             std::fs::create_dir_all(dir).unwrap();
-            cpu.image
+            cpu.image()
                 .save_png(&dir.join(format!("ime-{font}-cpu.png")))
                 .unwrap();
             gpu.image
                 .save_png(&dir.join(format!("ime-{font}-metal.png")))
                 .unwrap();
         }
-        gpu.assert_cpu_parity(
-            &format!("ime-{font}"),
-            &cpu,
-            GoldenTolerance {
-                max_channel_delta: 24,
-                max_differing_pixels: 400,
-            },
-        )
-        .unwrap();
+        gpu.assert_cpu_parity(&format!("ime-{font}"), &cpu, GoldenTolerance::new(24, 400))
+            .unwrap();
     }
 }
 

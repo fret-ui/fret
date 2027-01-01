@@ -2,6 +2,9 @@
 
 ## Verification
 
+For day-to-day CPU iteration, run `cargo nextest run --profile fast --workspace --lib --tests`.
+For GPU suites sharing a `OnceLock`, use `cargo test --test <bin> -- --test-threads=1` to reuse one device in one process.
+
 Run these commands before committing to `main` (root `--workspace` excludes `kits/` and `fuzz/`):
 
 ```bash

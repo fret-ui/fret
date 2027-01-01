@@ -219,11 +219,11 @@ export component Scene() {
 
     touch(&mut ui, DOWN.at(SECOND_BUTTON_TOUCH, jump), None);
     assert!(
-        ui.take_output().actions.is_empty(),
+        ui.take_output().actions().is_empty(),
         "touch-down must not activate the button"
     );
     touch(&mut ui, UP.at(SECOND_BUTTON_TOUCH, jump), None);
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert!(
         matches!(actions.as_slice(), [UiAction::Trigger { action, seat, payload: Some(value), .. }]
         if *seat == P2 && *value == UiValue::U64(1) && ui.store.action_interner().resolve(*action) == Some("activate")),
@@ -270,7 +270,7 @@ export component Scene() {
     touch(&mut ui, UP.at(SECOND_BUTTON_TOUCH, jump), None);
     publish_stick(&mut ui, &stick);
     assert!(
-        ui.take_output().actions.is_empty(),
+        ui.take_output().actions().is_empty(),
         "retired touch must not activate on release"
     );
     assert_eq!(point(&ui, thumb), neutral);
@@ -361,7 +361,7 @@ export component Scene() {
         seat: P2,
     });
     assert!(
-        matches!(ui.take_output().actions.as_slice(), [UiAction::Trigger { action, seat, .. }]
+        matches!(ui.take_output().actions(), [UiAction::Trigger { action, seat, .. }]
         if *seat == P2 && ui.store.action_interner().resolve(*action) == Some("peer_pressed"))
     );
     ui.dispatch(InputEvent::Cancel {
@@ -377,7 +377,7 @@ export component Scene() {
         "2× text must exercise scrolling"
     );
     assert_eq!(
-        inspect_overlay_tail_reachability(&ui.tree, viewport, scroller, last).verdict,
+        inspect_overlay_tail_reachability(&ui.tree, viewport, scroller, last).verdict(),
         OracleVerdict::Fail
     );
     let center = point(&ui, scroller);
@@ -390,7 +390,7 @@ export component Scene() {
     ui.pump_until_settled().unwrap();
     let reachability = inspect_overlay_tail_reachability(&ui.tree, viewport, scroller, last);
     assert_eq!(
-        reachability.verdict,
+        reachability.verdict(),
         OracleVerdict::Pass,
         "{reachability:?}"
     );
@@ -407,12 +407,8 @@ export component Scene() {
         &ui.tree,
         root,
         modal,
-        ModalExitProbe {
-            seat: P1,
-            target: opener,
-            point: point(&ui, opener),
-        },
+        ModalExitProbe::new(P1, opener, point(&ui, opener)),
     );
-    assert_eq!(verdict.verdict, OracleVerdict::Pass, "{verdict:?}");
+    assert_eq!(verdict.verdict(), OracleVerdict::Pass, "{verdict:?}");
     assert_retained_topology(&ui.tree);
 }

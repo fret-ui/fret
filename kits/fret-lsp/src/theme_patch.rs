@@ -111,7 +111,7 @@ pub(crate) fn resolve_ref<'a>(
         Some(ws) => ws.resolve_reference(doc, reference)?,
         None => doc.resolve_reference(reference, |_, _| None).ok()??,
     };
-    Some((target.index, target.syntax()?, target.symbol().kind))
+    Some((target.index(), target.syntax()?, target.symbol().kind()))
 }
 
 /// Resolves a `$Schema.path` query to its declaring document, canonical schema identity, and field.
@@ -204,7 +204,7 @@ pub(crate) fn resolve_schema_head(
     {
         for imported in ws.imported_symbols(&uri, span.start as usize) {
             if !matches!(
-                imported.declaration.symbol().kind,
+                imported.declaration.symbol().kind(),
                 SymbolKind::TokenSchema | SymbolKind::TokenAlias
             ) {
                 continue;
@@ -220,7 +220,7 @@ pub(crate) fn resolve_schema_head(
                 && let Some(tokens) = ast::Tokens::cast(syntax)
                 && let Some(name) = tokens.name()
             {
-                return Some((imported.declaration.index.uri().to_owned(), path(&name)));
+                return Some((imported.declaration.index().uri().to_owned(), path(&name)));
             }
         }
     }

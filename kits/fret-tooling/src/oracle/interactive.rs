@@ -356,16 +356,55 @@ pub fn inspect_high_contrast_disabled(
 /// Captured multi-channel scrub before/after values for `FRT-RT-010`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MixedChannelScrubObservation {
+    initial_values: Vec<f64>,
+    edited_values: Vec<f64>,
+    expected_delta: Option<f64>,
+    expected_scale: Option<f64>,
+    tolerance: f64,
+}
+
+impl MixedChannelScrubObservation {
+    /// Pairs channel samples with the expected additive or multiplicative edit.
+    pub fn new(
+        initial_values: Vec<f64>,
+        edited_values: Vec<f64>,
+        expected_delta: Option<f64>,
+        expected_scale: Option<f64>,
+        tolerance: f64,
+    ) -> Self {
+        Self {
+            initial_values,
+            edited_values,
+            expected_delta,
+            expected_scale,
+            tolerance,
+        }
+    }
+
     /// Channel values before the scrub began.
-    pub initial_values: Vec<f64>,
+    pub fn initial_values(&self) -> &[f64] {
+        &self.initial_values
+    }
+
     /// Resulting values in the original channel order.
-    pub edited_values: Vec<f64>,
+    pub fn edited_values(&self) -> &[f64] {
+        &self.edited_values
+    }
+
     /// Expected additive delta applied equally to every channel (`EditMode::RelativeDelta`).
-    pub expected_delta: Option<f64>,
+    pub fn expected_delta(&self) -> Option<f64> {
+        self.expected_delta
+    }
+
     /// Expected multiplicative ratio applied equally to every channel (`EditMode::ScaleRatio`).
-    pub expected_scale: Option<f64>,
+    pub fn expected_scale(&self) -> Option<f64> {
+        self.expected_scale
+    }
+
     /// Comparison tolerance per channel (defaults to `1e-4` if non-positive or non-finite).
-    pub tolerance: f64,
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
 }
 
 /// `FRT-RT-010` (`mixed-channel-scrub`): verifies multi-selection scrubbing preserves each
@@ -410,20 +449,95 @@ pub fn inspect_mixed_channel_step(
 /// commit. Include every axis in the same order in each sample, including zero-valued axes.
 #[derive(Debug, Clone, Copy)]
 pub struct ProportionalLockObservation<'a> {
+    initial_values: &'a [f64],
+    preview_values: &'a [f64],
+    accepted_while_pending: &'a [f64],
+    displayed_after_rejection: &'a [f64],
+    accepted_after_rejection: &'a [f64],
+    expected_ratio: f64,
+    tolerance: f64,
+}
+
+impl<'a> ProportionalLockObservation<'a> {
+    /// Pairs the samples before, during and after a vetoed edit with the expected ratio.
+    pub fn new(
+        initial_values: &'a [f64],
+        preview_values: &'a [f64],
+        accepted_while_pending: &'a [f64],
+        displayed_after_rejection: &'a [f64],
+        accepted_after_rejection: &'a [f64],
+        expected_ratio: f64,
+        tolerance: f64,
+    ) -> Self {
+        Self {
+            initial_values,
+            preview_values,
+            accepted_while_pending,
+            displayed_after_rejection,
+            accepted_after_rejection,
+            expected_ratio,
+            tolerance,
+        }
+    }
+
+    /// Sets the displayed values while the drag is in progress.
+    pub fn with_preview_values(mut self, preview_values: &'a [f64]) -> Self {
+        self.preview_values = preview_values;
+        self
+    }
+
+    /// Sets the committed values while the host decision is outstanding.
+    pub fn with_accepted_while_pending(mut self, accepted_while_pending: &'a [f64]) -> Self {
+        self.accepted_while_pending = accepted_while_pending;
+        self
+    }
+
+    /// Sets the values shown after the host vetoed the edit.
+    pub fn with_displayed_after_rejection(mut self, displayed_after_rejection: &'a [f64]) -> Self {
+        self.displayed_after_rejection = displayed_after_rejection;
+        self
+    }
+
+    /// Sets the committed values after the veto.
+    pub fn with_accepted_after_rejection(mut self, accepted_after_rejection: &'a [f64]) -> Self {
+        self.accepted_after_rejection = accepted_after_rejection;
+        self
+    }
+
     /// Accepted values before the proportional drag.
-    pub initial_values: &'a [f64],
+    pub fn initial_values(&self) -> &'a [f64] {
+        self.initial_values
+    }
+
     /// Displayed values while the drag is in progress.
-    pub preview_values: &'a [f64],
+    pub fn preview_values(&self) -> &'a [f64] {
+        self.preview_values
+    }
+
     /// Committed values while the host decision is outstanding.
-    pub accepted_while_pending: &'a [f64],
+    pub fn accepted_while_pending(&self) -> &'a [f64] {
+        self.accepted_while_pending
+    }
+
     /// Values shown after the host vetoed the edit.
-    pub displayed_after_rejection: &'a [f64],
+    pub fn displayed_after_rejection(&self) -> &'a [f64] {
+        self.displayed_after_rejection
+    }
+
     /// Committed values after the veto.
-    pub accepted_after_rejection: &'a [f64],
+    pub fn accepted_after_rejection(&self) -> &'a [f64] {
+        self.accepted_after_rejection
+    }
+
     /// Ratio expected from the injected horizontal travel, independent of the observed edits.
-    pub expected_ratio: f64,
+    pub fn expected_ratio(&self) -> f64 {
+        self.expected_ratio
+    }
+
     /// Per-axis absolute tolerance (defaults to `1e-4` if non-positive or non-finite).
-    pub tolerance: f64,
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
 }
 
 /// Companion check for `FRT-RT-010` for the group preview, pending truth, and rejection
@@ -813,12 +927,35 @@ pub fn inspect_overlay_tail_reachability(
 /// once the modal closes. Use a surviving target if the opener is removed.
 #[derive(Debug, Clone, Copy)]
 pub struct ModalExitProbe {
+    seat: SeatId,
+    target: NodeId,
+    point: [f32; 2],
+}
+
+impl ModalExitProbe {
+    /// Identifies a target behind a modal for one input seat.
+    pub fn new(seat: SeatId, target: NodeId, point: [f32; 2]) -> Self {
+        Self {
+            seat,
+            target,
+            point,
+        }
+    }
+
     /// Seat whose focus and hit routes are checked.
-    pub seat: SeatId,
+    pub fn seat(&self) -> SeatId {
+        self.seat
+    }
+
     /// Surviving node expected to be reachable after dismissal.
-    pub target: NodeId,
+    pub fn target(&self) -> NodeId {
+        self.target
+    }
+
     /// Logical surface point inside the target.
-    pub point: [f32; 2],
+    pub fn point(&self) -> [f32; 2] {
+        self.point
+    }
 }
 
 /// Checks a settled close or unmount against the live layer, hit, and focus routes.
@@ -942,12 +1079,39 @@ fn modal_exit_finding(
 /// Opening generations captured during an intentional mouse outside-press replay.
 #[derive(Debug, Clone, Copy)]
 pub struct OverlayOutsidePressReplay {
+    opening: u64,
+    after_inside_release: Option<u64>,
+    after_outside_down: Option<u64>,
+}
+
+impl OverlayOutsidePressReplay {
+    /// Records the overlay generations across an inside release and an outside press.
+    pub fn new(
+        opening: u64,
+        after_inside_release: Option<u64>,
+        after_outside_down: Option<u64>,
+    ) -> Self {
+        Self {
+            opening,
+            after_inside_release,
+            after_outside_down,
+        }
+    }
+
     /// Generation of the overlay before the first press.
-    pub opening: u64,
+    pub fn opening(&self) -> u64 {
+        self.opening
+    }
+
     /// Generation remaining after a press begun inside is released outside.
-    pub after_inside_release: Option<u64>,
+    pub fn after_inside_release(&self) -> Option<u64> {
+        self.after_inside_release
+    }
+
     /// Generation remaining after the next press begins outside.
-    pub after_outside_down: Option<u64>,
+    pub fn after_outside_down(&self) -> Option<u64> {
+        self.after_outside_down
+    }
 }
 
 /// Checks a settled inside-down/outside-up followed by an outside-down/outside-up.
@@ -1013,18 +1177,75 @@ pub fn inspect_overlay_outside_press(
 /// Expected state of one rectangular pane in a settled dual-seat replay frame.
 #[derive(Debug, Clone, Copy)]
 pub struct SeatModalProbe {
+    seat: SeatId,
+    seat_generation: u64,
+    panel: NodeId,
+    modal: NodeId,
+    focus: Option<NodeId>,
+    open_generation: Option<u64>,
+}
+
+impl SeatModalProbe {
+    /// Expects a newly opened modal with focus on its initial action.
+    pub fn with_open_modal(mut self, generation: u64, action: NodeId) -> Self {
+        self.open_generation = Some(generation);
+        self.with_focus(action)
+    }
+
+    /// Expects focus on the supplied node in this seat.
+    pub fn with_focus(mut self, node: NodeId) -> Self {
+        self.focus = Some(node);
+        self
+    }
+
+    /// Identifies the modal and expected focus for one seat generation.
+    pub fn new(
+        seat: SeatId,
+        seat_generation: u64,
+        panel: NodeId,
+        modal: NodeId,
+        focus: Option<NodeId>,
+        open_generation: Option<u64>,
+    ) -> Self {
+        Self {
+            seat,
+            seat_generation,
+            panel,
+            modal,
+            focus,
+            open_generation,
+        }
+    }
+
     /// Input seat assigned to this pane.
-    pub seat: SeatId,
+    pub fn seat(&self) -> SeatId {
+        self.seat
+    }
+
     /// Expected lifetime generation of the seat.
-    pub seat_generation: u64,
+    pub fn seat_generation(&self) -> u64 {
+        self.seat_generation
+    }
+
     /// Pane defining the local pointer shield.
-    pub panel: NodeId,
+    pub fn panel(&self) -> NodeId {
+        self.panel
+    }
+
     /// Root of the pane’s modal layer.
-    pub modal: NodeId,
+    pub fn modal(&self) -> NodeId {
+        self.modal
+    }
+
     /// Expected focus owner for this seat, if any.
-    pub focus: Option<NodeId>,
+    pub fn focus(&self) -> Option<NodeId> {
+        self.focus
+    }
+
     /// Supply the previously observed generation when an opening must survive a replay step.
-    pub open_generation: Option<u64>,
+    pub fn open_generation(&self) -> Option<u64> {
+        self.open_generation
+    }
 }
 
 /// Checks one replay frame on a shared surface, including exact action ownership and
@@ -1240,19 +1461,56 @@ fn panel_scrim_matches(
 /// Sensitive inputs are recorded only as a redaction result.
 #[derive(Debug, Clone, Copy)]
 pub struct FormResetFrame {
-    /// Accepted numeric value of the public field when available.
-    pub value: Option<f64>,
-    /// Whether the sampled form or fields report unsaved changes.
-    pub dirty: bool,
-    /// Whether the sampled form or fields report a validation failure.
-    pub invalid: bool,
-    /// Number of commits in this step’s drained output.
-    pub commits: usize,
-    /// Whether sensitive fields remained hidden from diagnostics.
-    pub sensitive_redacted: bool,
+    value: Option<f64>,
+    dirty: bool,
+    invalid: bool,
+    commits: usize,
+    sensitive_redacted: bool,
 }
 
 impl FormResetFrame {
+    /// Records one settled sample of a public form field.
+    pub fn new(
+        value: Option<f64>,
+        dirty: bool,
+        invalid: bool,
+        commits: usize,
+        sensitive_redacted: bool,
+    ) -> Self {
+        Self {
+            value,
+            dirty,
+            invalid,
+            commits,
+            sensitive_redacted,
+        }
+    }
+
+    /// Accepted numeric value of the public field when available.
+    pub fn value(&self) -> Option<f64> {
+        self.value
+    }
+
+    /// Whether the sampled form or fields report unsaved changes.
+    pub fn dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// Whether the sampled form or fields report a validation failure.
+    pub fn invalid(&self) -> bool {
+        self.invalid
+    }
+
+    /// Number of commits in this step’s drained output.
+    pub fn commits(&self) -> usize {
+        self.commits
+    }
+
+    /// Whether sensitive fields remained hidden from diagnostics.
+    pub fn sensitive_redacted(&self) -> bool {
+        self.sensitive_redacted
+    }
+
     /// `state_nodes` contains the form and the fields whose projected state must reset.
     /// `actions` contains the drained output of this step only.
     pub fn capture(
@@ -1297,18 +1555,63 @@ impl FormResetFrame {
 /// Samples bracketing a reset, a late receipt from the first edit, and a second reset.
 #[derive(Debug, Clone, Copy)]
 pub struct FormResetReplay {
+    initial: FormResetFrame,
+    edited: FormResetFrame,
+    reset: FormResetFrame,
+    late_receipt: FormResetFrame,
+    second_reset: FormResetFrame,
+    late_receipt_accepted: bool,
+}
+
+impl FormResetReplay {
+    /// Pairs the initial and edited samples with the two resets and intervening receipt.
+    pub fn new(
+        initial: FormResetFrame,
+        edited: FormResetFrame,
+        reset: FormResetFrame,
+        late_receipt: FormResetFrame,
+        second_reset: FormResetFrame,
+        late_receipt_accepted: bool,
+    ) -> Self {
+        Self {
+            initial,
+            edited,
+            reset,
+            late_receipt,
+            second_reset,
+            late_receipt_accepted,
+        }
+    }
+
     /// Settled state before editing.
-    pub initial: FormResetFrame,
+    pub fn initial(&self) -> FormResetFrame {
+        self.initial
+    }
+
     /// State after introducing an invalid change.
-    pub edited: FormResetFrame,
+    pub fn edited(&self) -> FormResetFrame {
+        self.edited
+    }
+
     /// First observation after resetting to initial values.
-    pub reset: FormResetFrame,
+    pub fn reset(&self) -> FormResetFrame {
+        self.reset
+    }
+
     /// Observation after delivery of the old edit receipt.
-    pub late_receipt: FormResetFrame,
+    pub fn late_receipt(&self) -> FormResetFrame {
+        self.late_receipt
+    }
+
     /// State after repeating reset to check idempotence.
-    pub second_reset: FormResetFrame,
+    pub fn second_reset(&self) -> FormResetFrame {
+        self.second_reset
+    }
+
     /// Whether the obsolete receipt was applied.
-    pub late_receipt_accepted: bool,
+    pub fn late_receipt_accepted(&self) -> bool {
+        self.late_receipt_accepted
+    }
 }
 
 /// Checks restoration of initial values, validation state, redaction and stale receipt handling.
@@ -1592,39 +1895,151 @@ impl PreferenceKind {
 /// Captured state immediately after toggling a live preference while an overlay is open.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreferenceSnapshot {
+    preference: PreferenceKind,
+    overlay_still_open: bool,
+    focus_inside_overlay: bool,
+    visible_in_viewport: bool,
+    wake: WakeObservation,
+}
+
+impl PreferenceSnapshot {
+    /// Records continuity and scheduling evidence after a preference change.
+    pub fn new(
+        preference: PreferenceKind,
+        overlay_still_open: bool,
+        focus_inside_overlay: bool,
+        visible_in_viewport: bool,
+        wake: WakeObservation,
+    ) -> Self {
+        Self {
+            preference,
+            overlay_still_open,
+            focus_inside_overlay,
+            visible_in_viewport,
+            wake,
+        }
+    }
+
     /// Setting changed immediately before sampling.
-    pub preference: PreferenceKind,
+    pub fn preference(&self) -> PreferenceKind {
+        self.preference
+    }
+
     /// Whether the original overlay survived the change.
-    pub overlay_still_open: bool,
+    pub fn overlay_still_open(&self) -> bool {
+        self.overlay_still_open
+    }
+
     /// Whether focus remained within the presented overlay.
-    pub focus_inside_overlay: bool,
+    pub fn focus_inside_overlay(&self) -> bool {
+        self.focus_inside_overlay
+    }
+
     /// Whether the panel remained visible on the surface.
-    pub visible_in_viewport: bool,
+    pub fn visible_in_viewport(&self) -> bool {
+        self.visible_in_viewport
+    }
+
     /// Scheduling activity after the preference change.
-    pub wake: WakeObservation,
+    pub fn wake(&self) -> &WakeObservation {
+        &self.wake
+    }
 }
 
 /// Multi-step open → navigate → live preference flips → select/dismiss → restore evidence (`FRT-RT-012`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct InteractiveOverlayReplay {
+    opened: bool,
+    navigated: bool,
+    preference_checks: Vec<PreferenceSnapshot>,
+    select_exit_closed: bool,
+    select_receipt_settled: bool,
+    select_focus_restored: bool,
+    dismiss_exit_closed: bool,
+    dismiss_focus_restored: bool,
+    final_idle: WakeObservation,
+}
+
+impl InteractiveOverlayReplay {
+    /// Records the opening, navigation and preference checks together with the final wake state.
+    pub fn new(
+        opened: bool,
+        navigated: bool,
+        preference_checks: Vec<PreferenceSnapshot>,
+        final_idle: WakeObservation,
+    ) -> Self {
+        Self {
+            opened,
+            navigated,
+            preference_checks,
+            select_exit_closed: false,
+            select_receipt_settled: false,
+            select_focus_restored: false,
+            dismiss_exit_closed: false,
+            dismiss_focus_restored: false,
+            final_idle,
+        }
+    }
+
+    /// Records the close, receipt and focus outcomes after selection.
+    pub fn with_selection(mut self, closed: bool, settled: bool, focus_restored: bool) -> Self {
+        self.select_exit_closed = closed;
+        self.select_receipt_settled = settled;
+        self.select_focus_restored = focus_restored;
+        self
+    }
+
+    /// Records the close and focus outcomes after dismissal.
+    pub fn with_dismissal(mut self, closed: bool, focus_restored: bool) -> Self {
+        self.dismiss_exit_closed = closed;
+        self.dismiss_focus_restored = focus_restored;
+        self
+    }
+
     /// Whether the initial open action presented the overlay.
-    pub opened: bool,
+    pub fn opened(&self) -> bool {
+        self.opened
+    }
+
     /// Whether navigation succeeded inside the overlay.
-    pub navigated: bool,
+    pub fn navigated(&self) -> bool {
+        self.navigated
+    }
+
     /// Observations taken after each live preference change.
-    pub preference_checks: Vec<PreferenceSnapshot>,
+    pub fn preference_checks(&self) -> &[PreferenceSnapshot] {
+        &self.preference_checks
+    }
+
     /// Whether selection completed the close transition.
-    pub select_exit_closed: bool,
+    pub fn select_exit_closed(&self) -> bool {
+        self.select_exit_closed
+    }
+
     /// Whether the selection’s pending transaction settled.
-    pub select_receipt_settled: bool,
+    pub fn select_receipt_settled(&self) -> bool {
+        self.select_receipt_settled
+    }
+
     /// Whether selection returned focus to the expected owner.
-    pub select_focus_restored: bool,
+    pub fn select_focus_restored(&self) -> bool {
+        self.select_focus_restored
+    }
+
     /// Whether dismissal completed the close transition.
-    pub dismiss_exit_closed: bool,
+    pub fn dismiss_exit_closed(&self) -> bool {
+        self.dismiss_exit_closed
+    }
+
     /// Whether dismissal restored focus to the expected owner.
-    pub dismiss_focus_restored: bool,
+    pub fn dismiss_focus_restored(&self) -> bool {
+        self.dismiss_focus_restored
+    }
+
     /// Wake state after the last interaction settled.
-    pub final_idle: WakeObservation,
+    pub fn final_idle(&self) -> &WakeObservation {
+        &self.final_idle
+    }
 }
 
 /// `FRT-RT-012` (`interactive-preference-replay`): enforces multi-step interactive overlay
@@ -2318,12 +2733,7 @@ mod tests {
     use super::*;
 
     fn quiet_wake() -> WakeObservation {
-        WakeObservation {
-            sources: Vec::new(),
-            repainted: false,
-            motion_busy: false,
-            pending_layout_feedback: false,
-        }
+        WakeObservation::new(Vec::new(), false, false, false)
     }
 
     #[test]

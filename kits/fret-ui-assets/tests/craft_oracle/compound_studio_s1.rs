@@ -40,7 +40,7 @@ export component Scene() {{
                     let control = part(&ui, "studio_property_row_control");
                     let before = required_bounds(&ui, control);
                     assert_eq!(marker.width, 2.0);
-                    let img = renderer.capture(&ui).unwrap().image;
+                    let img = renderer.capture(&ui).unwrap().into_image();
                     let y = marker.y as u32 + marker.height as u32 / 2;
                     let left = marker.x.round() as u32;
                     let rtl = direction == Direction::Rtl;
@@ -132,7 +132,7 @@ export component Scene() {{
                 let [x, y] = at(offset);
                 image.pixel(x as u32, y as u32).unwrap()
             };
-            let rest = renderer.capture(&ui).unwrap().image;
+            let rest = renderer.capture(&ui).unwrap().into_image();
             let contrast = contrast_ratio(
                 pixel_luminance(pixel(&rest, 0.0)),
                 pixel_luminance(pixel(&rest, 8.0)),
@@ -158,7 +158,7 @@ export component Scene() {{
             }
             key_down(&mut ui, KeyCode::Tab);
             assert_eq!(ui.tree.focused(), Some(handle));
-            let focused = renderer.capture(&ui).unwrap().image;
+            let focused = renderer.capture(&ui).unwrap().into_image();
             assert!(
                 (-5..=5).any(|dx| dx != 0 && pixel(&rest, dx as f32) != pixel(&focused, dx as f32)),
                 "missing keyboard outline"
@@ -168,13 +168,13 @@ export component Scene() {{
             ui.pump(Duration::from_millis(120)).unwrap();
             assert!(ui.tree.pseudo_state(handle).contains(PseudoState::HOVERED));
             assert_eq!(ui.tree.cursor_icon(PointerId::Mouse), cursor);
-            let hover = renderer.capture(&ui).unwrap().image;
+            let hover = renderer.capture(&ui).unwrap().into_image();
             let down = PointerPhase::Down(PointerButton::Primary);
             let up = PointerPhase::Up(PointerButton::Primary);
             let edge = -4.99;
             send(&mut ui, down, at(edge));
             assert!(ui.tree.pseudo_state(handle).contains(PseudoState::ACTIVE));
-            let pressed = renderer.capture(&ui).unwrap().image;
+            let pressed = renderer.capture(&ui).unwrap().into_image();
             let colors = [&rest, &hover, &pressed].map(|img| pixel(img, 0.0));
             assert!(
                 colors
@@ -237,7 +237,7 @@ export component Scene() {{ col(w:100vw,h:100vh,bg:$s::StudioTokens.surface.pane
                     .high_contrast(theme == "studio_high_contrast")
                     .mount();
                 let mut renderer = CpuGoldenRenderer::default();
-                let rest = renderer.capture(&ui).unwrap().image;
+                let rest = renderer.capture(&ui).unwrap().into_image();
                 let handles: Vec<_> =
                     crate::package_fixtures::endpoints(&ui, "sortable_handle").collect();
                 assert_eq!(handles.len(), 4);
@@ -277,7 +277,7 @@ export component Scene() {{ col(w:100vw,h:100vh,bg:$s::StudioTokens.surface.pane
                     .count();
                 assert!(ink >= 10, "{theme} {direction:?} {ink}");
                 send(&mut ui, PointerPhase::Move([1., 0.]), p);
-                let hover = renderer.capture(&ui).unwrap().image;
+                let hover = renderer.capture(&ui).unwrap().into_image();
                 assert_ne!(hover.pixel(p[0] as u32, (b.y + 2.) as u32).unwrap(), bg);
             }
         }
@@ -336,7 +336,7 @@ export component Scene() {col(w:100vw,h:100vh,bg:$s::StudioTokens.surface.frame)
             renderer
                 .capture(ui)
                 .unwrap()
-                .image
+                .image()
                 .pixel((rect.x + 4.) as u32, (rect.y + 4.) as u32)
                 .unwrap()
         };

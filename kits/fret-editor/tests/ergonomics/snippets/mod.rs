@@ -1,14 +1,13 @@
 #![forbid(unsafe_code)]
 use fret_core::text::{BeforeInputKind, TextInputTarget};
 use fret_editor::*;
-mod sticky;
-fn offer(v: &mut EditorView, template: &str) {
+pub(super) fn offer(v: &mut EditorView, template: &str) {
     v.start_completion(CompletionSession::new(
         vec![CompletionItem::snippet("demo", template)],
         "",
     ));
 }
-fn key(v: &mut EditorView, key: IdeKey) {
+pub(super) fn key(v: &mut EditorView, key: IdeKey) {
     assert!(v.handle_ide_key(key, 1, 2).unwrap());
 }
 fn selected(v: &EditorView, expected: &str) {

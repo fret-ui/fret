@@ -31,14 +31,47 @@ pub type FileTree = BTreeMap<String, Vec<u8>>;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectionSource {
+    package: String,
+    version: String,
+    revision: String,
+    entry: String,
+}
+
+impl ProjectionSource {
+    /// Extracts the selected version for dependency resolution.
+    pub fn into_version(self) -> String {
+        self.version
+    }
+
+    /// Identifies a registry revision and its selected entry point.
+    pub fn new(package: String, version: String, revision: String, entry: String) -> Self {
+        Self {
+            package,
+            version,
+            revision,
+            entry,
+        }
+    }
+
     /// Registry package identity independent of the installation directory.
-    pub package: String,
+    pub fn package(&self) -> &str {
+        &self.package
+    }
+
     /// Resolved package version.
-    pub version: String,
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
     /// Source revision selected by the registry.
-    pub revision: String,
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
     /// Package-relative path to the selected entry.
-    pub entry: String,
+    pub fn entry(&self) -> &str {
+        &self.entry
+    }
 }
 
 /// Lossless base bytes live in SHA-256-addressed blobs. The CST can be rebuilt
@@ -46,21 +79,41 @@ pub struct ProjectionSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BaseFileSnapshot {
-    /// Content address of the exact base file bytes.
-    pub sha256: String,
-    /// Syntax fingerprint when the base file has a syntax tree.
+    sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub cst: Option<CstSnapshot>,
+    cst: Option<CstSnapshot>,
+}
+
+impl BaseFileSnapshot {
+    /// Content address of the exact base file bytes.
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
+    /// Syntax fingerprint when the base file has a syntax tree.
+    pub fn cst(&self) -> Option<&CstSnapshot> {
+        self.cst.as_ref()
+    }
 }
 
 /// Reproducible metadata for a base document’s concrete syntax tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CstSnapshot {
+    grammar_revision: u32,
+    syntax_sha256: String,
+}
+
+impl CstSnapshot {
     /// Language revision used to parse the base bytes.
-    pub grammar_revision: u32,
+    pub fn grammar_revision(&self) -> u32 {
+        self.grammar_revision
+    }
+
     /// SHA-256 fingerprint of the syntax representation.
-    pub syntax_sha256: String,
+    pub fn syntax_sha256(&self) -> &str {
+        &self.syntax_sha256
+    }
 }
 
 /// Pinned source identity and file digests for an installed projection.
@@ -99,17 +152,59 @@ impl ProjectionSnapshot {
 /// `base` is the pristine registry projection. `files` includes user edits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpgradeState {
-    /// Current package files including local edits.
-    pub files: FileTree,
-    /// Exact bytes of the registry lockfile.
-    pub lock: Vec<u8>,
-    /// Serialized projection metadata for this installation.
-    pub snapshot: Vec<u8>,
-    /// Pristine registry files used as the common ancestor.
-    pub base: FileTree,
+    files: FileTree,
+    lock: Vec<u8>,
+    snapshot: Vec<u8>,
+    base: FileTree,
 }
 
 impl UpgradeState {
+    /// Assembles persisted bytes for validation by [`Self::projection`] or [`plan`].
+    pub fn new(files: FileTree, lock: Vec<u8>, snapshot: Vec<u8>, base: FileTree) -> Self {
+        Self {
+            files,
+            lock,
+            snapshot,
+            base,
+        }
+    }
+
+    /// Records a local file edit without changing the installed snapshot or pristine base.
+    pub fn insert_file(&mut self, path: String, bytes: Vec<u8>) {
+        self.files.insert(path, bytes);
+    }
+
+    /// Sets the current package files including local edits.
+    pub fn with_files(mut self, files: FileTree) -> Self {
+        self.files = files;
+        self
+    }
+
+    /// Current package files including local edits.
+    pub fn files(&self) -> &FileTree {
+        &self.files
+    }
+
+    /// Exact bytes of the registry lockfile.
+    pub fn lock(&self) -> &[u8] {
+        &self.lock
+    }
+
+    /// Serialized projection metadata for this installation.
+    pub fn snapshot(&self) -> &[u8] {
+        &self.snapshot
+    }
+
+    /// Pristine registry files used as the common ancestor.
+    pub fn base(&self) -> &FileTree {
+        &self.base
+    }
+
+    /// Returns `(files, lock, snapshot, base)` without cloning.
+    pub fn into_parts(self) -> (FileTree, Vec<u8>, Vec<u8>, FileTree) {
+        (self.files, self.lock, self.snapshot, self.base)
+    }
+
     /// Pin a newly installed projection, or seed a legacy lock from trusted,
     /// exact base bytes. Local files need not match the pristine base.
     pub fn capture(
@@ -200,33 +295,113 @@ impl UpgradeState {
 /// Difference between a recorded installation and its current local file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileDrift {
+    path: String,
+    installed_sha256: Option<String>,
+    local_sha256: Option<String>,
+}
+
+impl FileDrift {
+    /// Compares the installed and current digests for one file.
+    pub fn new(
+        path: String,
+        installed_sha256: Option<String>,
+        local_sha256: Option<String>,
+    ) -> Self {
+        Self {
+            path,
+            installed_sha256,
+            local_sha256,
+        }
+    }
+
     /// Package-relative path affected by local changes.
-    pub path: String,
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
     /// Recorded digest, absent for a local addition.
-    pub installed_sha256: Option<String>,
+    pub fn installed_sha256(&self) -> Option<&str> {
+        self.installed_sha256.as_deref()
+    }
+
     /// Current digest, absent for a local deletion.
-    pub local_sha256: Option<String>,
+    pub fn local_sha256(&self) -> Option<&str> {
+        self.local_sha256.as_deref()
+    }
 }
 
 /// File-level inputs and outcome of an upgrade merge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileUpgrade {
+    path: String,
+    base_sha256: Option<String>,
+    before_sha256: Option<String>,
+    upstream_sha256: Option<String>,
+    after_sha256: Option<String>,
+    local_changes: Vec<SemanticChange>,
+    upstream_changes: Vec<SemanticChange>,
+    conflicts: Vec<UpgradeConflict>,
+}
+
+impl FileUpgrade {
+    /// Reports local changes without a proposed upstream replacement.
+    pub fn local(
+        path: String,
+        base_sha256: Option<String>,
+        local_sha256: Option<String>,
+        local_changes: Vec<SemanticChange>,
+    ) -> Self {
+        Self {
+            path,
+            base_sha256,
+            before_sha256: local_sha256.clone(),
+            upstream_sha256: None,
+            after_sha256: local_sha256,
+            local_changes,
+            upstream_changes: Vec::new(),
+            conflicts: Vec::new(),
+        }
+    }
+
     /// Package-relative path of the merge target.
-    pub path: String,
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
     /// Pristine base digest if the file originally existed.
-    pub base_sha256: Option<String>,
+    pub fn base_sha256(&self) -> Option<&str> {
+        self.base_sha256.as_deref()
+    }
+
     /// Local content digest before planning, if present.
-    pub before_sha256: Option<String>,
+    pub fn before_sha256(&self) -> Option<&str> {
+        self.before_sha256.as_deref()
+    }
+
     /// Incoming registry content digest, if present.
-    pub upstream_sha256: Option<String>,
+    pub fn upstream_sha256(&self) -> Option<&str> {
+        self.upstream_sha256.as_deref()
+    }
+
     /// Candidate content digest, absent for a deletion.
-    pub after_sha256: Option<String>,
+    pub fn after_sha256(&self) -> Option<&str> {
+        self.after_sha256.as_deref()
+    }
+
     /// Semantic changes from the base to the installed working copy.
-    pub local_changes: Vec<SemanticChange>,
+    pub fn local_changes(&self) -> &[SemanticChange] {
+        &self.local_changes
+    }
+
     /// Semantic changes from the base to the incoming registry revision.
-    pub upstream_changes: Vec<SemanticChange>,
+    pub fn upstream_changes(&self) -> &[SemanticChange] {
+        &self.upstream_changes
+    }
+
     /// Differences left unresolved for this file.
-    pub conflicts: Vec<UpgradeConflict>,
+    pub fn conflicts(&self) -> &[UpgradeConflict] {
+        &self.conflicts
+    }
 }
 
 /// An immutable publication candidate pinned to one exact local tree and lock.
@@ -307,14 +482,38 @@ pub enum InputSide {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{side:?} source at byte {}: {code:?}: {message}", span.start)]
 pub struct SyntaxError {
+    side: InputSide,
+    code: fret_syntax::DiagnosticCode,
+    span: ByteSpan,
+    message: String,
+}
+
+impl SyntaxError {
+    /// Sets the revision that failed parsing.
+    pub fn with_side(mut self, side: InputSide) -> Self {
+        self.side = side;
+        self
+    }
+
     /// Revision that failed parsing.
-    pub side: InputSide,
+    pub fn side(&self) -> InputSide {
+        self.side
+    }
+
     /// Parser classification of the failure.
-    pub code: fret_syntax::DiagnosticCode,
+    pub fn code(&self) -> fret_syntax::DiagnosticCode {
+        self.code
+    }
+
     /// Half-open byte range in the failing input.
-    pub span: ByteSpan,
+    pub fn span(&self) -> ByteSpan {
+        self.span
+    }
+
     /// Parser explanation for the author.
-    pub message: String,
+    pub fn message(&self) -> &str {
+        &self.message
+    }
 }
 
 /// Failure verifying, staging or publishing a package upgrade.

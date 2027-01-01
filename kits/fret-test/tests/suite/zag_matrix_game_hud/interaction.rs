@@ -324,7 +324,7 @@ fn radial_high_contrast_changes_the_same_disabled_sector_without_fading_it() {
     let (mut renderer, bounds, enabled_pixels) = {
         let mut renderer = fret_test::golden::CpuGoldenRenderer::default();
         let bounds = ui.tree.visual_bounds(west).unwrap();
-        let pixels = sector_pixels(&renderer.capture(&ui).unwrap().image, bounds);
+        let pixels = sector_pixels(renderer.capture(&ui).unwrap().image(), bounds);
         (renderer, bounds, pixels)
     };
     let enabled = ui.tree.style(west).unwrap();
@@ -359,7 +359,7 @@ fn radial_high_contrast_changes_the_same_disabled_sector_without_fading_it() {
     #[cfg(feature = "cpu-golden")]
     {
         assert_eq!(ui.tree.visual_bounds(west), Some(bounds));
-        let image = renderer.capture(&ui).unwrap().image;
+        let image = renderer.capture(&ui).unwrap().into_image();
         let disabled_pixels = sector_pixels(&image, bounds);
         // Aimable sectors are read-only. The disabled-control oracle requires DISABLED.
         assert_eq!(enabled_pixels.len(), disabled_pixels.len());

@@ -2,7 +2,7 @@
 
 use fret_canvas::{
     AxisTicks, AxisTransform, CurveKey, CurveKeyId, GridAxis, GridTick, MAX_GRID_LINES,
-    SelectionMatch, SelectionRect, TangentMode, TangentSide, ViewGrid,
+    SelectionMatch, SelectionRect, SnapGrid, TangentMode, TangentSide, ViewGrid,
 };
 use fret_render::Rect;
 
@@ -10,7 +10,7 @@ use crate::{
     TimeAxisTransform, TimeRange, TimelineController, TimelineSelectId, TimelineTrack, TrackId,
     dopesheet::{bottom, contains, right},
     model::NumericTrack,
-    time_axis::{MAX_ZOOM, MIN_ZOOM, snap_interval},
+    time_axis::{MAX_ZOOM, MIN_ZOOM},
 };
 
 /// Rule for deriving curve handles and outgoing interpolation at a key.
@@ -121,7 +121,7 @@ impl ValueSnapMode {
     pub fn snap(self, value: f64) -> f64 {
         match self {
             Self::None => value,
-            Self::Step(step) => snap_interval(value, step),
+            Self::Step(step) => SnapGrid::snap_interval(value, step),
         }
     }
 }

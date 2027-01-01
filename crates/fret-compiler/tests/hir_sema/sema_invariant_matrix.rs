@@ -1,5 +1,4 @@
-#[allow(dead_code)]
-mod support;
+use crate::support;
 use fret_compiler::{
     CompileOptions, CompileOutput, MemoryPackageFs, compile_package, query::QueryDb,
     sema::ConstValue,

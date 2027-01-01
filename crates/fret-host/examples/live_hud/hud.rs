@@ -9,7 +9,7 @@ use fret_core::paint::{PaintCache, PaintOverlay, PaintOverlayContext};
 use fret_core::text::{Blob, GenericFamily, TextLayoutCache};
 use fret_core::{
     ActiveInputDevice, ClipboardIntent, ClipboardRequest, FrameClockSample, InputEvent,
-    InputResponse, NavDirection, NodeId, ThemedBackground, UiAction, UiTree, WakeDemand,
+    InputResponse, NavDirection, NodeId, ThemedBackground, UiAction, UiTree,
 };
 use fret_data::asset::{AssetBytes, AssetProvider, AssetStatus, AssetUri};
 use fret_data::atlas::{AtlasPage, AtlasRect, ResourceMap};
@@ -24,14 +24,16 @@ use fret_devtools::{
     BatchTrace, DevTools, DevToolsAction, FrameTiming, RendererStatsSnapshot, StageTiming,
     TimingStage,
 };
+use fret_host::devtools_skin;
 use fret_host::driver_core::{SurfaceClock, sequential_frame_clock};
 use fret_host::session::{ClipboardError, ClipboardService, NativeKey};
-use fret_host::{HostSessionDriver, devtools_skin};
 use fret_loader::blake3_64;
 use fret_render::{
     BgImageRomTemplate, Color, DrawList, MaterialId, NineSliceInsets, PaintInkRef, PaintTemplateId,
     Rect, UiSurface, UvRect,
 };
+#[cfg(test)]
+use {fret_core::WakeDemand, fret_host::HostSessionDriver};
 
 use super::{
     Result,
@@ -89,22 +91,46 @@ pub(super) struct Hud {
     pub text: TextLayoutCache,
     paint_cache: PaintCache,
     pub list: DrawList,
-    mounted: MountedBundle,
-    panel: Option<NodeId>,
-    panel_texture: NonZeroU32,
-    cooldown: Option<NodeId>,
-    material: MaterialId,
-    glow: Option<[f32; 3]>,
-    fired_at: Option<Instant>,
+    pub controls: BaseRuntime,
+    pub state: HudState,
+    motion: Motion,
+}
+
+#[derive(Default)]
+struct Motion {
     clock: Option<SurfaceClock>,
     last_frame: Option<Instant>,
     last_real_motion_ns: u64,
     sim_caught_up: Duration,
-    controls: BaseRuntime,
-    tools: DevTools,
+}
+
+/// The mount and application state stay together while the host owns the surface.
+pub(super) struct HudState {
+    pub mounted: MountedBundle,
+    panel: Option<NodeId>,
+    panel_texture: NonZeroU32,
+    pub cooldown: CooldownPaint,
+    fired_at: Option<Instant>,
+    pub tools: DevTools,
     tools_appearance: devtools_skin::Appearance,
     batches: Vec<BatchTrace>,
-    batches_changed: bool,
+    pub batches_changed: bool,
+    marks: Vec<fret_devtools::OverlayDescriptor>,
+}
+
+pub(super) fn normalize_gamepad_cancel(event: &InputEvent) -> Option<InputEvent> {
+    match *event {
+        InputEvent::GamepadButton {
+            seat,
+            button: KeyCode::GamepadEast,
+            pressed: true,
+            repeat: false,
+        } => Some(InputEvent::Cancel {
+            seat,
+            device: ActiveInputDevice::Gamepad,
+        }),
+        _ => None,
+    }
 }
 
 impl Hud {
@@ -133,45 +159,52 @@ impl Hud {
             text,
             paint_cache: PaintCache::new(),
             list: DrawList::with_capacity(64, 256),
-            mounted,
-            panel: None,
-            panel_texture: sprite.texture,
-            cooldown: None,
-            material,
-            glow: None,
-            fired_at: None,
-            clock: None,
-            last_frame: None,
-            last_real_motion_ns: 0,
-            sim_caught_up: Duration::ZERO,
             controls,
-            tools: DevTools::default(),
-            tools_appearance: devtools_skin::Appearance::default(),
-            batches: Vec::new(),
-            batches_changed: false,
+            motion: Motion::default(),
+            state: HudState {
+                mounted,
+                panel: None,
+                panel_texture: sprite.texture,
+                cooldown: CooldownPaint {
+                    node: None,
+                    material,
+                    glow: None,
+                    progress: 1.0,
+                },
+                fired_at: None,
+                tools: DevTools::default(),
+                tools_appearance: devtools_skin::Appearance::default(),
+                batches: Vec::new(),
+                batches_changed: false,
+                marks: Vec::new(),
+            },
         };
-        hud.resolve_paint_nodes(blueprint.cooldown_material);
+        hud.state
+            .resolve_paint_nodes(&hud.tree, blueprint.cooldown_material);
         Ok(hud)
     }
 
     pub fn node(&self, key: &str) -> Option<NodeId> {
-        self.tree.find_by_key(self.mounted.root(), key)
+        self.tree.find_by_key(self.state.mounted.root(), key)
     }
 
     pub fn patch(&mut self, blueprint: HudBlueprint, now: Instant) -> Result<()> {
-        self.catch_up_motion(now);
-        self.controls.reload(
-            &mut self.tree,
-            &mut self.store,
-            &mut self.mounted,
-            blueprint.source,
-        )?;
-        self.resolve_paint_nodes(blueprint.cooldown_material);
-        Ok(())
+        self.update().patch(blueprint, now)
+    }
+
+    pub fn update(&mut self) -> HudUpdate<'_> {
+        HudUpdate {
+            state: &mut self.state,
+            tree: &mut self.tree,
+            store: &mut self.store,
+            controls: &mut self.controls,
+            text: &mut self.text,
+            motion: Some(&mut self.motion),
+        }
     }
 
     pub(super) fn preserved_event_route(&self, node: NodeId) -> bool {
-        self.mounted.reload_impact().is_some_and(|impact| {
+        self.state.mounted.reload_impact().is_some_and(|impact| {
             impact.survivors.iter().any(|survivor| {
                 survivor.previous == node
                     && survivor.current == Some(node)
@@ -180,84 +213,8 @@ impl Hud {
         })
     }
 
-    fn resolve_paint_nodes(&mut self, material: Option<SourceSpan>) {
-        self.panel = self.node("panel");
-        self.cooldown = material.and_then(|site| {
-            let node = self.node("cooldown")?;
-            let span = self.mounted.source_span(node)?;
-            (span.file_id == site.file_id
-                && span.start >= site.start
-                && span.start < site.start + site.len)
-                .then_some(node)
-        });
-    }
-
-    pub fn set_sprite(&mut self, sprite: PanelSprite) {
-        write_sprite(&mut self.store, sprite);
-        self.panel_texture = sprite.texture;
-    }
-
-    fn update_panel_background(&mut self) {
-        let Some(panel) = self.panel else {
-            return;
-        };
-        // The bundle evaluates the authored image record. The host resolves its
-        // atlas-backed image to the texture registered by the renderer.
-        let image = self.mounted.active_prop(&self.store, panel, "bg_image");
-        let paint = image
-            .as_ref()
-            .and_then(UiValue::as_object)
-            .and_then(|image| (image.get("src")?.as_u64()? == ATLAS_IMAGE).then_some(image));
-        if let Some(image) = paint {
-            let slice = image.get("slice").and_then(UiValue::as_object);
-            let insets = ["top", "bottom", "start", "end"].map(|name| {
-                match slice.and_then(|record| record.get(name)) {
-                    Some(UiValue::Length(Length::Px(value))) => *value,
-                    _ => 0.0,
-                }
-            });
-            let mode = |name, names: &[&str]| {
-                let variant = image.get(name).and_then(UiValue::as_u64);
-                names
-                    .iter()
-                    .position(|name| variant == Some(blake3_64(name.as_bytes())))
-                    .unwrap_or(0) as u8
-            };
-            let tint = match image.get("tint") {
-                Some(UiValue::Color(color)) => *color,
-                _ => Color::WHITE,
-            };
-            self.tree.set_themed_paint_ink(None, PANEL_TINT, tint);
-            self.tree.set_bg_image_template(
-                PANEL_IMAGE,
-                BgImageRomTemplate::new(
-                    self.panel_texture.get(),
-                    PANEL_TINT,
-                    mode("fit", &["fill", "contain", "cover", "scale_down"]),
-                    mode("repeat", &["none", "x", "y", "both"]),
-                    mode("sampling", &["linear", "nearest"]),
-                    0,
-                    insets,
-                ),
-            );
-        }
-        self.tree.set_node_themed_background(
-            panel,
-            ThemedBackground {
-                image: paint.map(|_| PANEL_IMAGE),
-                gradient: None,
-            },
-        );
-    }
-
     pub fn set_material(&mut self, material: MaterialId, glow: Option<[f32; 3]>) {
-        self.material = material;
-        self.glow = glow;
-    }
-
-    pub fn set_fonts(&mut self, fonts: TextLayoutCache) {
-        self.text = fonts;
-        self.tree.invalidate_text_measurements();
+        self.state.set_material(material, glow);
     }
 
     pub fn input(
@@ -280,12 +237,9 @@ impl Hud {
         self.dispatch(event, now).map(|(_, action)| action)
     }
 
+    #[cfg(test)]
     pub fn can_quit_on_escape(&self) -> bool {
-        !self.tools.is_open()
-            && self
-                .tree
-                .focused()
-                .is_none_or(|node| self.tree.text_edit(node).is_none())
+        self.state.can_quit_on_escape(&self.tree)
     }
 
     pub fn key(
@@ -320,65 +274,23 @@ impl Hud {
         now: Instant,
         clipboard: Option<&mut dyn TextClipboard>,
     ) -> Result<(InputResponse, Option<UiAction>)> {
-        let event = match event {
-            InputEvent::GamepadButton {
-                seat,
-                button: KeyCode::GamepadEast,
-                pressed: true,
-                repeat: false,
-            } => InputEvent::Cancel {
-                seat,
-                device: ActiveInputDevice::Gamepad,
-            },
-            InputEvent::GamepadButton {
-                button: KeyCode::GamepadStart,
-                pressed: true,
-                repeat: false,
-                ..
-            } => {
-                self.toggle_inspector()?;
-                return Ok((
-                    InputResponse::default().with(|response| response.consumed = true),
-                    None,
-                ));
-            }
-            event => event,
-        };
-        let monotonic_ns = self.sample_motion(now, Duration::ZERO);
+        let event = normalize_gamepad_cancel(&event).unwrap_or(event);
+        let monotonic_ns = self
+            .motion
+            .sample_motion(&mut self.tree, now, Duration::ZERO);
         self.controls.sample_timer_time(&self.tree, monotonic_ns);
         let _ = self.tree.resolve_keymap_deadlines();
         let pending = self.drain_actions(now)?;
         let consumed = InputResponse::default().with(|response| response.consumed = true);
-        if let InputEvent::KeyDown { stroke, repeat } = &event
-            && !stroke.modifiers.ctrl
-            && !stroke.modifiers.meta
+        if self
+            .state
+            .intercept(&mut self.tree, &mut self.store, &event)?
         {
-            match stroke.key {
-                KeyCode::Function(12) => {
-                    if !repeat {
-                        self.toggle_inspector()?;
-                    }
-                    return Ok((consumed, pending));
-                }
-                KeyCode::Function(2) => {
-                    if !repeat {
-                        self.toggle_theme()?;
-                    }
-                    return Ok((consumed, pending));
-                }
-                _ => {}
-            }
-        }
-        let root = self.mounted.root();
-        if self.tools.pick_input(
-            &mut self.tree,
-            &mut self.store,
-            &mut [&mut self.mounted],
-            root,
-            &event,
-        )? {
+            self.controls
+                .flush(&mut self.tree, &mut self.store, &mut self.state.mounted)?;
             return Ok((consumed, pending));
         }
+        let root = self.state.mounted.root();
         let starting_hold = matches!(
             event,
             InputEvent::GamepadNavigationHold {
@@ -428,12 +340,12 @@ impl Hud {
                 |tree, root, event| controls.dispatch(tree, store, root, event, Default::default()),
             );
         }
-        if let Some(tap) = self.tools.event_tap() {
+        if let Some(tap) = self.state.tools.event_tap() {
             tap.record_input(origin, &event, &response);
         }
         let forwarded = self.drain_actions(now)?;
         self.controls
-            .flush(&mut self.tree, &mut self.store, &mut self.mounted)?;
+            .flush(&mut self.tree, &mut self.store, &mut self.state.mounted)?;
         settled?;
         Ok((response, pending.or(forwarded)))
     }
@@ -473,7 +385,7 @@ impl Hud {
         while self.store.has_pending_publication(&self.tree) {
             let batch = self
                 .store
-                .publish_frame(&mut self.tree, [&mut self.mounted])?;
+                .publish_frame(&mut self.tree, [&mut self.state.mounted])?;
             let (_, actions, confirmations, _) = batch.into_parts();
             for request in confirmations {
                 self.store.resolve_confirmation(&self.tree, request, false);
@@ -488,81 +400,400 @@ impl Hud {
                     let _ = self.tree.resolve_dismiss_attempt(attempt, current);
                 }
             }
-            let origin = self.tree.surface_origin(self.mounted.root());
-            let mut tap = self.tools.event_tap();
+            let origin = self.tree.surface_origin(self.state.mounted.root());
+            let mut tap = self.state.tools.event_tap();
             for cue in self.tree.drain_cues() {
                 if let Some(tap) = tap.as_deref_mut() {
                     tap.record_cue(origin, &cue);
                 }
             }
             for action in actions.into_iter().map(|item| item.action) {
-                if let Some(tap) = self.tools.event_tap() {
-                    tap.record_action(&self.store, &action);
-                    match self.tools.handle_action(
-                        &mut self.tree,
-                        &mut self.store,
-                        &mut [&mut self.mounted],
-                        &action,
-                    )? {
-                        DevToolsAction::Closed => {
-                            self.batches.clear();
-                            continue;
-                        }
-                        DevToolsAction::Handled => continue,
-                        _ => {}
-                    }
-                }
-                if let UiAction::Trigger { action, .. } = &action
-                    && let Some(status) = match self.store.action_interner().resolve(*action) {
-                        Some("hud.shield") => Some("Shield deployed"),
-                        Some("hud.pulse") => Some("Pulse emitted"),
-                        Some("hud.repair") => Some("Repair engaged"),
-                        Some("hud.scan") => Some("Scan started"),
-                        _ => None,
-                    }
+                if !self
+                    .state
+                    .handle_action(&mut self.tree, &mut self.store, &action, now)?
                 {
-                    set(&mut self.store, "hud.status", UiValue::Str(status.into()));
-                    self.fired_at = Some(now);
+                    forwarded.get_or_insert(action);
                 }
-                forwarded.get_or_insert(action);
             }
         }
         Ok(forwarded)
     }
 
-    fn toggle_theme(&mut self) -> Result<()> {
-        let path = self.store.path(AMBER_THEME);
-        let enabled = self.store.get(path).and_then(UiValue::as_bool) == Some(true);
-        let _ = self.store.set(path, (!enabled).into());
-        self.controls
-            .flush(&mut self.tree, &mut self.store, &mut self.mounted)?;
-        Ok(())
-    }
-
-    fn toggle_inspector(&mut self) -> Result<()> {
-        if self.tools.is_open() {
-            self.tools
-                .close(&mut self.tree, &mut self.store, &mut [&mut self.mounted])?;
-            self.batches.clear();
-        } else {
-            let root = self.mounted.root();
-            self.tools_appearance.open(
-                &mut self.tools,
-                &mut self.tree,
-                &mut self.store,
-                root,
-                root,
-            )?;
-        }
-        Ok(())
-    }
-
     pub fn inspector(&self) -> Option<&DevTools> {
-        self.tools.is_open().then_some(&self.tools)
+        self.state.tools.is_open().then_some(&self.state.tools)
     }
 
     pub fn set_renderer_stats(&mut self, stats: RendererStatsSnapshot) {
-        self.tools.set_renderer_stats(stats);
+        self.state.tools.set_renderer_stats(stats);
+    }
+
+    #[cfg(test)]
+    pub fn wake_demand(&self) -> WakeDemand {
+        if self.state.batches_changed || self.store.has_pending_publication(&self.tree) {
+            return WakeDemand::ContinuousFrame;
+        }
+        // Relative producers such as the caret measure from the last tick.
+        let monotonic_ns = self.tree.frame_monotonic_ns();
+        let demand = HostSessionDriver::wake_demand(
+            &self.tree,
+            &self.controls,
+            self.state.mounted.root(),
+            monotonic_ns,
+        )
+        .demand;
+        if let (Some(last), Some(clock)) = (self.motion.last_frame, &self.motion.clock)
+            && let Some(due) = self.state.next_sample(&self.tree, last)
+        {
+            return demand.combine(WakeDemand::OneShotDeadline {
+                deadline_ns: clock.nanoseconds(due),
+            });
+        }
+        demand
+    }
+
+    #[cfg(test)]
+    pub fn wake_instant(&self, deadline_ns: u64) -> Option<Instant> {
+        self.motion
+            .clock
+            .as_ref()?
+            .instant_at(Duration::from_nanos(deadline_ns))
+    }
+
+    pub fn extract(&mut self, surface: UiSurface, now: Instant) -> Result<()> {
+        self.tree
+            .admit_anim_frame_requests(self.state.mounted.root());
+        let (monotonic_ns, sim_step) = self.motion.catch_up_motion(&mut self.tree, now);
+        self.motion.last_frame = Some(now);
+        self.motion.sim_caught_up = Duration::ZERO;
+        let sample = FrameClockSample {
+            monotonic_ns,
+            dt_seconds: sim_step.as_secs_f32(),
+            frame_epoch: self.controls.frame_counter().saturating_add(1),
+        };
+        self.controls
+            .advance_for_frame(&mut self.tree, &mut self.store, sample);
+        let _ = self.tree.resolve_keymap_deadlines();
+        let _ = self.drain_actions(now)?;
+        self.state.advance(&mut self.store, now);
+        self.controls
+            .flush(&mut self.tree, &mut self.store, &mut self.state.mounted)?;
+        let root = self.state.mounted.root();
+        // Deltas were sampled before publication. Finish settles this epoch with zero
+        // additional motion time and advances store choreography before painting.
+        let mut input = SurfaceFrameInput::new(
+            root,
+            ViewportMetrics::new(surface.logical_size().into()),
+            surface.scale_factor(),
+            0.0,
+        )
+        .for_surface(surface)
+        .with_frame_epoch(sample.frame_epoch);
+        input.force_extract = true;
+        self.state
+            .prepare_paint(&mut self.tree, &mut self.store, &mut self.text, input)?;
+        SurfaceFrame {
+            tree: &mut self.tree,
+            store: &mut self.store,
+            text: &mut self.text,
+            paint_cache: &mut self.paint_cache,
+            draw_list: &mut self.list,
+        }
+        .finish(input, |layout, tree, text| {
+            layout.layout(tree, text);
+            Some(&mut self.state)
+        });
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn ime_query(&mut self) -> Option<fret_core::ImeQuery> {
+        self.tree
+            .ime_query(self.state.mounted.root(), &mut self.text)
+    }
+
+    pub fn mounted_value(&self, node: NodeId, name: &str) -> Option<&UiValue> {
+        self.state
+            .mounted
+            .get_local(&self.store, self.state.mounted.instance(node)?, name)
+    }
+}
+
+impl Motion {
+    fn time_ns(&mut self, now: Instant) -> u64 {
+        self.clock
+            .get_or_insert_with(|| SurfaceClock::new(now))
+            .nanoseconds(now)
+    }
+
+    fn sample_motion(&mut self, tree: &mut UiTree, now: Instant, sim_step: Duration) -> u64 {
+        let sample = self.time_ns(now);
+        tree.sample_frame_time(sample);
+        let monotonic_ns = tree.frame_monotonic_ns();
+        let previous_ns = std::mem::replace(&mut self.last_real_motion_ns, monotonic_ns);
+        let real_delta = Duration::from_nanos(monotonic_ns.saturating_sub(previous_ns));
+        let sim_delta = sim_step.saturating_sub(self.sim_caught_up);
+        self.sim_caught_up += sim_delta;
+        if !real_delta.is_zero() || !sim_delta.is_zero() {
+            let real_dt = real_delta.as_secs_f32();
+            // Input deadlines must see idle time before dispatch. The frame tick deducts
+            // input time already sampled here.
+            tree.tick_caret(real_dt);
+            let _ = tree.catch_up_animations(real_dt, sim_delta.as_secs_f32());
+        }
+        monotonic_ns
+    }
+
+    fn catch_up_motion(&mut self, tree: &mut UiTree, now: Instant) -> (u64, Duration) {
+        let mut last_frame = self.last_frame;
+        let sim_step = sequential_frame_clock(&mut last_frame, now).sim_delta;
+        (self.sample_motion(tree, now, sim_step), sim_step)
+    }
+}
+
+/// Both drivers publish edits against their actual retained tree and text cache.
+pub(super) struct HudUpdate<'a> {
+    pub state: &'a mut HudState,
+    tree: &'a mut UiTree,
+    store: &'a mut DataStore,
+    controls: &'a mut BaseRuntime,
+    text: &'a mut TextLayoutCache,
+    motion: Option<&'a mut Motion>,
+}
+
+impl<'a> HudUpdate<'a> {
+    pub fn hosted(
+        state: &'a mut HudState,
+        ui: &'a mut fret_host::session::HostedSurface,
+        text: &'a mut TextLayoutCache,
+    ) -> Self {
+        Self {
+            state,
+            tree: &mut ui.tree,
+            store: &mut ui.store,
+            controls: &mut ui.controls,
+            text,
+            motion: None,
+        }
+    }
+
+    pub fn patch(&mut self, blueprint: HudBlueprint, now: Instant) -> Result<()> {
+        // AppHost samples motion during frame admission.
+        if let Some(motion) = &mut self.motion {
+            motion.catch_up_motion(self.tree, now);
+        }
+        self.controls.reload(
+            self.tree,
+            self.store,
+            &mut self.state.mounted,
+            blueprint.source,
+        )?;
+        self.state
+            .resolve_paint_nodes(self.tree, blueprint.cooldown_material);
+        Ok(())
+    }
+
+    pub fn set_sprite(&mut self, sprite: PanelSprite) {
+        write_sprite(self.store, sprite);
+        self.state.panel_texture = sprite.texture;
+    }
+
+    pub fn set_fonts(&mut self, fonts: TextLayoutCache) {
+        *self.text = fonts;
+        self.tree.invalidate_text_measurements();
+    }
+}
+
+impl HudState {
+    fn resolve_paint_nodes(&mut self, tree: &UiTree, material: Option<SourceSpan>) {
+        self.panel = tree.find_by_key(self.mounted.root(), "panel");
+        self.cooldown.node = material.and_then(|site| {
+            let node = tree.find_by_key(self.mounted.root(), "cooldown")?;
+            let span = self.mounted.source_span(node)?;
+            (span.file_id == site.file_id
+                && span.start >= site.start
+                && span.start < site.start + site.len)
+                .then_some(node)
+        });
+    }
+
+    pub fn update_panel_background(&mut self, tree: &mut UiTree, store: &DataStore) {
+        let Some(panel) = self.panel else {
+            return;
+        };
+        // The bundle evaluates the authored image record. The host resolves its
+        // atlas-backed image to the texture registered by the renderer.
+        let image = self.mounted.active_prop(store, panel, "bg_image");
+        let paint = image
+            .as_ref()
+            .and_then(UiValue::as_object)
+            .and_then(|image| (image.get("src")?.as_u64()? == ATLAS_IMAGE).then_some(image));
+        if let Some(image) = paint {
+            let slice = image.get("slice").and_then(UiValue::as_object);
+            let insets = ["top", "bottom", "start", "end"].map(|name| {
+                match slice.and_then(|record| record.get(name)) {
+                    Some(UiValue::Length(Length::Px(value))) => *value,
+                    _ => 0.0,
+                }
+            });
+            let mode = |name, names: &[&str]| {
+                let variant = image.get(name).and_then(UiValue::as_u64);
+                names
+                    .iter()
+                    .position(|name| variant == Some(blake3_64(name.as_bytes())))
+                    .unwrap_or(0) as u8
+            };
+            let tint = match image.get("tint") {
+                Some(UiValue::Color(color)) => *color,
+                _ => Color::WHITE,
+            };
+            tree.set_themed_paint_ink(None, PANEL_TINT, tint);
+            tree.set_bg_image_template(
+                PANEL_IMAGE,
+                BgImageRomTemplate::new(
+                    self.panel_texture.get(),
+                    PANEL_TINT,
+                    mode("fit", &["fill", "contain", "cover", "scale_down"]),
+                    mode("repeat", &["none", "x", "y", "both"]),
+                    mode("sampling", &["linear", "nearest"]),
+                    0,
+                    insets,
+                ),
+            );
+        }
+        tree.set_node_themed_background(
+            panel,
+            ThemedBackground {
+                image: paint.map(|_| PANEL_IMAGE),
+                gradient: None,
+            },
+        );
+    }
+
+    pub fn set_material(&mut self, material: MaterialId, glow: Option<[f32; 3]>) {
+        self.cooldown.material = material;
+        self.cooldown.glow = glow;
+    }
+
+    pub fn can_quit_on_escape(&self, tree: &UiTree) -> bool {
+        !self.tools.is_open()
+            && tree
+                .focused()
+                .is_none_or(|node| tree.text_edit(node).is_none())
+    }
+
+    pub fn intercept(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        event: &InputEvent,
+    ) -> Result<bool> {
+        self.intercept_for_device(tree, store, fret_core::InputDeviceId::DEFAULT, event)
+    }
+
+    pub fn intercept_for_device(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        device: fret_core::InputDeviceId,
+        event: &InputEvent,
+    ) -> Result<bool> {
+        let normalized = normalize_gamepad_cancel(event);
+        let event = normalized.as_ref().unwrap_or(event);
+        if matches!(
+            event,
+            InputEvent::GamepadButton {
+                button: KeyCode::GamepadStart,
+                pressed: true,
+                repeat: false,
+                ..
+            }
+        ) {
+            self.toggle_inspector(tree, store)?;
+            return Ok(true);
+        }
+        if let InputEvent::KeyDown { stroke, repeat } = event
+            && !stroke.modifiers.ctrl
+            && !stroke.modifiers.meta
+        {
+            match stroke.key {
+                KeyCode::Function(12) => {
+                    if !repeat {
+                        self.toggle_inspector(tree, store)?;
+                    }
+                    return Ok(true);
+                }
+                KeyCode::Function(2) => {
+                    if !repeat {
+                        self.toggle_theme(store);
+                    }
+                    return Ok(true);
+                }
+                _ => {}
+            }
+        }
+        let root = self.mounted.root();
+        Ok(self.tools.pick_input_for_device(
+            tree,
+            store,
+            &mut [&mut self.mounted],
+            root,
+            device,
+            event,
+        )?)
+    }
+
+    pub fn handle_action(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        action: &UiAction,
+        now: Instant,
+    ) -> Result<bool> {
+        if let Some(tap) = self.tools.event_tap() {
+            tap.record_action(store, action);
+            match self
+                .tools
+                .handle_action(tree, store, &mut [&mut self.mounted], action)?
+            {
+                DevToolsAction::Closed => {
+                    self.batches.clear();
+                    return Ok(true);
+                }
+                DevToolsAction::Handled => return Ok(true),
+                _ => {}
+            }
+        }
+        if let UiAction::Trigger { action, .. } = action
+            && let Some(status) = match store.action_interner().resolve(*action) {
+                Some("hud.shield") => Some("Shield deployed"),
+                Some("hud.pulse") => Some("Pulse emitted"),
+                Some("hud.repair") => Some("Repair engaged"),
+                Some("hud.scan") => Some("Scan started"),
+                _ => None,
+            }
+        {
+            set(store, "hud.status", UiValue::Str(status.into()));
+            self.fired_at = Some(now);
+        }
+        Ok(false)
+    }
+
+    fn toggle_theme(&mut self, store: &mut DataStore) {
+        let path = store.path(AMBER_THEME);
+        let enabled = store.get(path).and_then(UiValue::as_bool) == Some(true);
+        let _ = store.set(path, (!enabled).into());
+    }
+
+    fn toggle_inspector(&mut self, tree: &mut UiTree, store: &mut DataStore) -> Result<()> {
+        if self.tools.is_open() {
+            self.tools.close(tree, store, &mut [&mut self.mounted])?;
+            self.batches.clear();
+        } else {
+            let root = self.mounted.root();
+            self.tools_appearance
+                .open(&mut self.tools, tree, store, root, root)?;
+        }
+        Ok(())
     }
 
     pub fn set_batch_trace(&mut self, trace: impl Iterator<Item = fret_wgpu::BatchBreak>) {
@@ -577,95 +808,26 @@ impl Hud {
         }
     }
 
-    pub fn wake_demand(&self) -> WakeDemand {
-        if self.batches_changed || self.store.has_pending_publication(&self.tree) {
-            return WakeDemand::ContinuousFrame;
-        }
-        // Relative producers such as the caret measure from the last tick.
-        let monotonic_ns = self.tree.frame_monotonic_ns();
-        let demand = HostSessionDriver::wake_demand(
-            &self.tree,
-            &self.controls,
-            self.mounted.root(),
-            monotonic_ns,
-        )
-        .demand;
-        if let (Some(start), Some(clock)) = (self.fired_at, &self.clock) {
-            let end = start + COOLDOWN;
-            // The visible ring samples progress at a bounded cadence. A cooldown
-            // without painted progress needs only its completion frame.
-            let due = if self.material.0 != 0
-                && self.cooldown.is_some_and(|node| self.tree.is_painted(node))
+    pub fn next_sample(&self, tree: &UiTree, now: Instant) -> Option<Instant> {
+        let end = self.fired_at? + COOLDOWN;
+        // An invisible ring needs only its completion frame.
+        Some(
+            if self.cooldown.material.0 != 0
+                && self.cooldown.node.is_some_and(|node| tree.is_painted(node))
             {
-                (self.last_frame.unwrap_or(start) + COOLDOWN_SAMPLE_INTERVAL).min(end)
+                (now + COOLDOWN_SAMPLE_INTERVAL).min(end)
             } else {
                 end
-            };
-            demand.combine(WakeDemand::OneShotDeadline {
-                deadline_ns: clock.nanoseconds(due),
-            })
-        } else {
-            demand
-        }
+            },
+        )
     }
 
-    pub fn wake_instant(&self, deadline_ns: u64) -> Option<Instant> {
-        self.clock
-            .as_ref()?
-            .instant_at(Duration::from_nanos(deadline_ns))
-    }
-
-    fn time_ns(&mut self, now: Instant) -> u64 {
-        self.clock
-            .get_or_insert_with(|| SurfaceClock::new(now))
-            .nanoseconds(now)
-    }
-
-    fn sample_motion(&mut self, now: Instant, sim_step: Duration) -> u64 {
-        let sample = self.time_ns(now);
-        self.tree.sample_frame_time(sample);
-        let monotonic_ns = self.tree.frame_monotonic_ns();
-        let previous_ns = std::mem::replace(&mut self.last_real_motion_ns, monotonic_ns);
-        let real_delta = Duration::from_nanos(monotonic_ns.saturating_sub(previous_ns));
-        let sim_delta = sim_step.saturating_sub(self.sim_caught_up);
-        self.sim_caught_up += sim_delta;
-        if !real_delta.is_zero() || !sim_delta.is_zero() {
-            let real_dt = real_delta.as_secs_f32();
-            // Input deadlines must see idle time before dispatch. The frame tick deducts
-            // input time already sampled here.
-            self.tree.tick_caret(real_dt);
-            let _ = self
-                .tree
-                .catch_up_animations(real_dt, sim_delta.as_secs_f32());
-        }
-        monotonic_ns
-    }
-
-    fn catch_up_motion(&mut self, now: Instant) -> (u64, Duration) {
-        let mut last_frame = self.last_frame;
-        let sim_step = sequential_frame_clock(&mut last_frame, now).sim_delta;
-        (self.sample_motion(now, sim_step), sim_step)
-    }
-
-    pub fn extract(&mut self, surface: UiSurface, now: Instant) -> Result<()> {
-        self.tree.admit_anim_frame_requests(self.mounted.root());
-        let (monotonic_ns, sim_step) = self.catch_up_motion(now);
-        self.last_frame = Some(now);
-        self.sim_caught_up = Duration::ZERO;
-        let sample = FrameClockSample {
-            monotonic_ns,
-            dt_seconds: sim_step.as_secs_f32(),
-            frame_epoch: self.controls.frame_counter().saturating_add(1),
-        };
-        self.controls
-            .advance_for_frame(&mut self.tree, &mut self.store, sample);
-        let _ = self.tree.resolve_keymap_deadlines();
-        let _ = self.drain_actions(now)?;
-        let progress = if let Some(start) = self.fired_at {
+    pub fn advance(&mut self, store: &mut DataStore, now: Instant) {
+        self.cooldown.progress = if let Some(start) = self.fired_at {
             let elapsed = now.saturating_duration_since(start);
             if elapsed >= COOLDOWN {
                 self.fired_at = None;
-                set(&mut self.store, "hud.status", UiValue::Str("Ready".into()));
+                set(store, "hud.status", UiValue::Str("Ready".into()));
                 1.0
             } else {
                 elapsed.as_secs_f32() / COOLDOWN.as_secs_f32()
@@ -673,35 +835,80 @@ impl Hud {
         } else {
             1.0
         };
-        self.controls
-            .flush(&mut self.tree, &mut self.store, &mut self.mounted)?;
-        self.update_panel_background();
-        let mut cooldown = CooldownPaint {
-            node: self.cooldown,
-            material: self.material,
-            progress,
-            glow: self.glow,
+    }
+
+    pub fn sync_hosted_inspector(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) -> Result<()> {
+        if !self.tools.is_open() {
+            return Ok(());
+        }
+        let root = self.mounted.root();
+        self.tools_appearance.refresh(
+            &mut self.tools,
+            tree,
+            store,
+            root,
+            &mut [&mut self.mounted],
+        )?;
+        self.tools.sync(tree, store, &mut [&mut self.mounted])?;
+        if !self.tools.wants_batch_trace() {
+            self.batches.clear();
+        }
+        Ok(())
+    }
+
+    pub fn prepare_hosted_paint(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        text: &mut TextLayoutCache,
+        input: SurfaceFrameInput,
+    ) {
+        self.update_panel_background(tree, store);
+        self.batches_changed = false;
+        self.marks = if self.tools.is_open() {
+            let layout_start = Instant::now();
+            input.layout(tree, text);
+            if let Some(tap) = self.tools.perf_tap() {
+                let frame = tap
+                    .frames()
+                    .next_back()
+                    .map_or(0, |sample| sample.frame() + 1);
+                tap.record(FrameTiming::new(
+                    frame,
+                    [(
+                        TimingStage::Layout,
+                        StageTiming::new(Some(layout_start.elapsed()), None),
+                    )]
+                    .into(),
+                ));
+            }
+            self.tools.overlay_descriptors(tree, store)
+        } else {
+            Vec::new()
         };
+    }
+
+    pub fn prepare_paint(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        text: &mut TextLayoutCache,
+        input: SurfaceFrameInput,
+    ) -> Result<()> {
+        self.update_panel_background(tree, store);
         self.batches_changed = false;
         let root = self.mounted.root();
-        // Deltas were sampled before publication. Finish settles this epoch with zero
-        // additional motion time and advances store choreography before painting.
-        let mut input = SurfaceFrameInput::new(
-            root,
-            ViewportMetrics::new(surface.logical_size().into()),
-            surface.scale_factor(),
-            0.0,
-        )
-        .for_surface(surface)
-        .with_frame_epoch(sample.frame_epoch);
-        input.force_extract = true;
-        let marks = if self.tools.is_open() {
+        self.marks = if self.tools.is_open() {
             let layout_start = Instant::now();
-            input.layout(&mut self.tree, &mut self.text);
+            input.layout(tree, text);
             self.tools_appearance.refresh(
                 &mut self.tools,
-                &mut self.tree,
-                &mut self.store,
+                tree,
+                store,
                 root,
                 &mut [&mut self.mounted],
             )?;
@@ -719,42 +926,38 @@ impl Hud {
                     .into(),
                 ));
             }
-            self.tools
-                .sync(&mut self.tree, &mut self.store, &mut [&mut self.mounted])?;
+            self.tools.sync(tree, store, &mut [&mut self.mounted])?;
             if !self.tools.wants_batch_trace() {
                 self.batches.clear();
             }
-            self.tools.overlay_descriptors(&self.tree, &self.store)
+            self.tools.overlay_descriptors(tree, store)
         } else {
             Vec::new()
         };
-        let mut overlay = devtools_skin::DiagnosticOverlay::new(root, &marks, Some(&mut cooldown));
-        SurfaceFrame {
-            tree: &mut self.tree,
-            store: &mut self.store,
-            text: &mut self.text,
-            paint_cache: &mut self.paint_cache,
-            draw_list: &mut self.list,
-        }
-        .finish(input, |layout, tree, text| {
-            layout.layout(tree, text);
-            Some(&mut overlay)
-        });
         Ok(())
-    }
-
-    pub fn ime_query(&mut self) -> Option<fret_core::ImeQuery> {
-        self.tree.ime_query(self.mounted.root(), &mut self.text)
-    }
-
-    pub fn mounted_value(&self, node: NodeId, name: &str) -> Option<&UiValue> {
-        self.mounted
-            .get_local(&self.store, self.mounted.instance(node)?, name)
     }
 }
 
-struct CooldownPaint {
-    node: Option<NodeId>,
+impl PaintOverlay for HudState {
+    fn bounds(&self, node: NodeId, bounds: Rect) -> Option<Rect> {
+        if node == self.mounted.root() && !self.marks.is_empty() {
+            return Some(bounds);
+        }
+        self.cooldown.bounds(node, bounds)
+    }
+
+    fn paint(&mut self, tree: &UiTree, context: PaintOverlayContext, out: &mut DrawList) {
+        devtools_skin::DiagnosticOverlay::new(
+            self.mounted.root(),
+            &self.marks,
+            Some(&mut self.cooldown),
+        )
+        .paint(tree, context, out);
+    }
+}
+
+pub(super) struct CooldownPaint {
+    pub node: Option<NodeId>,
     material: MaterialId,
     progress: f32,
     glow: Option<[f32; 3]>,
@@ -957,14 +1160,14 @@ fn authored_hud_motion_advances_and_returns_to_idle() -> Result<()> {
     assert_eq!(hud.wake_instant(deadline_ns), Some(due));
     assert!(!HostSessionDriver::should_present(wake, deadline_ns - 1));
     assert!(HostSessionDriver::should_present(wake, deadline_ns));
-    hud.cooldown = Some(panel);
+    hud.state.cooldown.node = Some(panel);
     assert_eq!(
         hud.wake_demand()
             .deadline_ns()
             .and_then(|ns| hud.wake_instant(ns)),
         Some(end + COOLDOWN_SAMPLE_INTERVAL),
     );
-    hud.batches_changed = true;
+    hud.state.batches_changed = true;
     assert_eq!(hud.wake_demand(), WakeDemand::ContinuousFrame);
     hud.extract(surface, due)?;
     assert_eq!(
@@ -1012,7 +1215,8 @@ fn input_sampling_preserves_sim_steps_frame_count_and_marker_delivery() -> Resul
     use fret_devtools::{EventFilter, EventTrace};
 
     fn markers(hud: &mut Hud) -> Vec<EventTrace> {
-        hud.tools
+        hud.state
+            .tools
             .event_tap()
             .unwrap()
             .records(EventFilter::Cue)
@@ -1032,7 +1236,7 @@ fn input_sampling_preserves_sim_steps_frame_count_and_marker_delivery() -> Resul
     let now = Instant::now();
     let render = |input_times: &[u64]| -> Result<_> {
         let mut hud = test_hud(STILL_HUD)?;
-        hud.toggle_inspector()?;
+        hud.state.toggle_inspector(&mut hud.tree, &mut hud.store)?;
         hud.extract(TEST_SURFACE, now)?;
         let panel = hud.node("panel").unwrap();
         hud.tree.set_motion_clock_domain(panel, ClockDomain::Sim);
@@ -1080,7 +1284,7 @@ fn expired_chord_settles_before_the_next_key_without_advancing_a_frame() -> Resu
     use fret_core::{ClockDomain, CommandDescriptor, KeyBinding, KeyChord, KeyStroke};
 
     let mut hud = test_hud(STILL_HUD)?;
-    let root = hud.mounted.root();
+    let root = hud.state.mounted.root();
     let fallback = hud.store.action_interner_mut().intern("test.prefix");
     let complete = hud.store.action_interner_mut().intern("test.chord");
     for (action, label) in [(fallback, "Prefix"), (complete, "Complete chord")] {
@@ -1265,7 +1469,7 @@ fn clipboard_shortcuts_round_trip_unicode_and_preserve_selection_when_unavailabl
 
     let now = Instant::now();
     let mut hud = clipboard_test_hud(now)?;
-    let root = hud.mounted.root();
+    let root = hud.state.mounted.root();
     let editor = hud.node("editor").unwrap();
     assert!(hud.tree.set_focus_in(root, editor));
     let mut clipboard = TestClipboard::default();
@@ -1360,7 +1564,7 @@ fn clipboard_shortcuts_round_trip_unicode_and_preserve_selection_when_unavailabl
 fn clipboard_budget_preserves_oversized_selection_and_round_trips_the_limit() -> Result<()> {
     let now = Instant::now();
     let mut hud = clipboard_test_hud(now)?;
-    let root = hud.mounted.root();
+    let root = hud.state.mounted.root();
     let editor = hud.node("editor").ok_or("missing note editor")?;
     assert!(hud.tree.set_focus_in(root, editor));
     let mut clipboard = TestClipboard::default();
@@ -1432,7 +1636,7 @@ export component PlayerHud() {
         let now = Instant::now();
         hud.extract(TEST_SURFACE, now)?;
         let editor = hud.node("editor").unwrap();
-        assert!(hud.tree.set_focus_in(hud.mounted.root(), editor));
+        assert!(hud.tree.set_focus_in(hud.state.mounted.root(), editor));
         let preedit = |text: &str| InputEvent::ImePreedit {
             text: text.into(),
             selection_utf16: None,
@@ -1532,9 +1736,10 @@ export component PlayerHud() {
     );
     assert_eq!(hud.tree.motion_time_in(ClockDomain::Sim), Duration::ZERO);
 
-    hud.toggle_inspector()?;
+    hud.state.toggle_inspector(&mut hud.tree, &mut hud.store)?;
     let markers = |hud: &mut Hud| {
-        hud.tools
+        hud.state
+            .tools
             .event_tap()
             .unwrap()
             .records(EventFilter::Cue)

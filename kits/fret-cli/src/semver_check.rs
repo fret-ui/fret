@@ -292,7 +292,7 @@ fn compile_project(
         }
         Err(error) => {
             diagnostics.push(match error.downcast::<ProjectCatalogError>() {
-                Ok(error) => error.diagnostic(&error.path.to_string_lossy()),
+                Ok(error) => error.diagnostic(&error.path().to_string_lossy()),
                 Err(error) => operation_error(input, "E601", error.to_string()),
             });
             None

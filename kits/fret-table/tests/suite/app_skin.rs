@@ -584,7 +584,7 @@ export component Main() {
         .unwrap();
     assert!(ui.tree.set_focus_in(ui.root(), row));
     ui.click(&Finder::Id(row), true).unwrap();
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert!(
         matches!(
             actions.as_slice(),
@@ -704,7 +704,7 @@ export component Main() {
     let button = keyed(&ui, "retry");
     ui.click(&fret_test::Finder::Id(button), true).unwrap();
     assert!(matches!(
-        ui.take_output().actions.as_slice(),
+        ui.take_output().actions(),
         [fret_core::UiAction::Trigger { .. }]
     ));
 }
@@ -1133,7 +1133,7 @@ fn compound_table_sort_button_owns_focus_and_all_activation_paths_across_remount
             }
             assert_eq!(handled, 1, "path {path}");
             ui.pump(Duration::ZERO).unwrap();
-            let actions = ui.take_output().actions;
+            let actions = ui.take_output().into_actions();
             assert_eq!(actions.iter().filter(|a| matches!(a, fret_core::UiAction::Trigger{action,..} if ui.store.action_interner().resolve(*action) == Some("sorted"))).count(),1,"path {path}: {actions:?}");
             place_table(&mut ui, table);
             assert_eq!(table.table.sort_spec().len(), 1);

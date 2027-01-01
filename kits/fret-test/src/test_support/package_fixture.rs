@@ -115,7 +115,8 @@ fn has_module_state_or_computed(files: &[(&str, &str)]) -> bool {
             end: source.len(),
         };
         DocumentIndex::new(*path, source).symbols().iter().any(|s| {
-            matches!(s.kind, SymbolKind::State | SymbolKind::Computed) && s.scope == module_scope
+            matches!(s.kind(), SymbolKind::State | SymbolKind::Computed)
+                && s.scope() == module_scope
         })
     })
 }

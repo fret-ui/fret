@@ -44,10 +44,7 @@ export component Scene() {
     let image = assert_gpu_and_cpu_parity(
         "dynamic_rtl_tabs_and_slider",
         &mut ui,
-        GoldenTolerance {
-            max_channel_delta: 4,
-            max_differing_pixels: 850,
-        },
+        GoldenTolerance::new(4, 850),
     );
     assert_eq!(image.size(), [340, 160]);
 }
@@ -90,10 +87,7 @@ export component Scene() {
     let image = assert_gpu_and_cpu_parity(
         "dynamic_high_contrast_2x_text",
         &mut ui,
-        GoldenTolerance {
-            max_channel_delta: 4,
-            max_differing_pixels: 1200,
-        },
+        GoldenTolerance::new(4, 1200),
     );
     assert_eq!(image.size(), [420, 180]);
 }
@@ -132,10 +126,7 @@ export component Scene() {
     let image = assert_gpu_and_cpu_parity(
         "dynamic_150_fractional_dpi",
         &mut ui,
-        GoldenTolerance {
-            max_channel_delta: 4,
-            max_differing_pixels: 1800,
-        },
+        GoldenTolerance::new(4, 1800),
     );
     assert_eq!(image.size(), [480, 288]);
 }
@@ -205,7 +196,11 @@ fn painted_glyphs(ui: &mut FretTester, labels: &[&str], scale: f32) -> Vec<Vec<(
             TextScaleSample::capture(&ui.tree, ui.root(), &mut text, &draw, 16.0 * scale, 1.0);
         for (label, node) in labels.iter().zip(nodes) {
             let finding = inspect_text_scale_overlay_tail_glyphs(&ui.tree, &sample, node.unwrap());
-            assert_eq!(finding.verdict, OracleVerdict::Pass, "{label}: {finding:?}");
+            assert_eq!(
+                finding.verdict(),
+                OracleVerdict::Pass,
+                "{label}: {finding:?}"
+            );
         }
     }
     runs

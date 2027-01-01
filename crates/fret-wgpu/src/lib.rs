@@ -40,10 +40,11 @@ pub use renderer::{
     BackdropCapabilities, BackdropSource, ExternalTextureDesc, ExternalTextureHandle, FrameStats,
     GammaParams, GlyphMaterialDesc, GlyphRunPaint, GpuAdmissionLimits, GpuAdmissionResource,
     InstanceUpload, LayerPrepass, LayerPrepassConfig, MaterialDesc, PassTargetKey, PrepareConfig,
-    PrepareFallbackReason, PrepareReuseOutcome, RecordStats, RenderError, RenderSlotCall,
-    RendererCapabilities, RendererPipelineCache, RendererRequirements, SandboxRenderQuota,
-    SdrPresentationAlpha, StagedRecording, StagingUploadToken, TextureLease, TextureSamplerDesc,
-    TextureTransaction, UiPassState, UiRenderPass, WgpuUiRenderer, ortho_projection,
+    PrepareFallbackReason, PrepareReuseOutcome, PrepareSpan, RecordStats, RenderError,
+    RenderSlotCall, RendererCapabilities, RendererPipelineCache, RendererRequirements,
+    SandboxRenderQuota, SdrPresentationAlpha, StagedRecording, StagingUploadToken, TextureLease,
+    TextureSamplerDesc, TextureTransaction, UiPassState, UiRenderPass, WgpuUiRenderer,
+    ortho_projection, prepare_span,
 };
 pub use renderer::{
     GlyphPrewarmBudget, GlyphPrewarmRequest, GlyphWarmupProgress, RenderBudgetPreset,
@@ -60,6 +61,39 @@ pub use vello_layer::{
     VelloLayerError, VelloLayerFormat, VelloLayerId, VelloLayerOptions, VelloLayerRenderer,
     VelloPrepass, VelloStagedPrepass,
 };
+
+/// Optional synchronous notifications for measuring native GPU startup in the host.
+/// Callbacks run on the calling thread and must not re-enter the runtime.
+pub trait GpuStartupObserver: std::fmt::Debug + Send + Sync + std::panic::RefUnwindSafe {
+    /// Identifies the actual composition format after surface conversion.
+    fn prepare_target(&self, _target: PassTargetKey) {}
+    /// Starts a nested operation during preparation.
+    fn prepare_started(&self, _stage: PrepareStage) {}
+    /// Ends the most recently started operation, including on early return.
+    fn prepare_finished(&self) {}
+    /// The device is available and renderer construction is about to begin.
+    fn renderer_started(&self);
+    /// The first window command buffer is ready for queue submission.
+    fn submit_started(&self);
+    /// The first window queue submission has returned.
+    fn submit_finished(&self);
+}
+
+/// Work performed inside a traced prepare. Child spans are exclusive of parent time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PrepareStage {
+    /// Built-in shader module creation.
+    ShaderModule,
+    /// Render pipeline creation, including layer and presentation pipelines.
+    Pipeline,
+    /// Geometry collection and instance packing.
+    Geometry,
+    /// Font resolution and glyph run processing, including rasterization.
+    Glyph,
+    /// Texture, atlas, instance or paint staging.
+    Upload,
+}
 
 /// Atlas encoding for transformed and world-space outline glyphs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

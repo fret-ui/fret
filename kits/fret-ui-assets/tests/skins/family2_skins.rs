@@ -335,7 +335,7 @@ fn replay(
             Some("Aster")
         );
         assert!(
-            ui.take_output().actions.is_empty(),
+            ui.take_output().actions().is_empty(),
             "opening emitted a host action for {kind:?} official={official}"
         );
     }
@@ -368,18 +368,18 @@ fn replay(
                     let output = ui.take_output();
                     if palette {
                         let triggers: Vec<_> = output
-                            .actions
+                            .actions()
                             .iter()
                             .filter(|action| matches!(action, UiAction::Trigger { .. }))
                             .collect();
                         assert!(
                             matches!(triggers.as_slice(), [UiAction::Trigger { action, source, .. }] if *action == cedar_action && *source == launcher),
                             "{kind:?} official={official}: unexpected actions {:?}, expected action={cedar_action:?} source={launcher:?}",
-                            output.actions
+                            output.actions()
                         );
                         if official && matches!(kind, Kind::StudioPalette) {
                             assert!(
-                                output.actions.iter().all(|action| matches!(
+                                output.actions().iter().all(|action| matches!(
                                     action,
                                     UiAction::Trigger { .. }
                                         | UiAction::SetPath {
@@ -390,13 +390,13 @@ fn replay(
                                         }
                                 )),
                                 "{kind:?} official={official}: unexpected non-close actions {:?}",
-                                output.actions
+                                output.actions()
                             );
                         } else {
-                            assert_eq!(output.actions.len(), 1);
+                            assert_eq!(output.actions().len(), 1);
                         }
                     } else {
-                        assert!(output.actions.is_empty());
+                        assert!(output.actions().is_empty());
                         assert_eq!(ui.base.state(control).unwrap().accepted_value(), &cedar_key);
                     }
                     assert!(
@@ -506,7 +506,7 @@ fn replay(
                         consumer.state().focus().map(|node| node.locate().0),
                         Some(bridge.published_id(active.unwrap_or(launcher)).unwrap())
                     );
-                    assert!(ui.take_output().actions.is_empty());
+                    assert!(ui.take_output().actions().is_empty());
                     if let Some(popup) = popup {
                         assert!(!ui.tree.pseudo_state(popup).contains(PseudoState::EXITING));
                         assert!(!ui.tree.layers().contains(popup));

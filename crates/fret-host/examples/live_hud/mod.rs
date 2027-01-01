@@ -66,6 +66,28 @@ impl AssetProvider for HudAssets<'_> {
     }
 }
 
+// Keep the example's gilrs source on default desktop builds. HostSession owns
+// polling, focus, seat lifetime and routing once the backend is attached.
+#[cfg(all(
+    not(feature = "gamepad"),
+    any(target_os = "macos", target_os = "windows")
+))]
+#[path = "../support/native_gamepad.rs"]
+mod native_gamepad;
+
+fn gamepad_backend() -> fret_host::gamepad::NativeGamepadBackend {
+    #[cfg(all(
+        not(feature = "gamepad"),
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    return std::mem::take(&mut *native_gamepad::NativeGamepadSource::new());
+    #[cfg(any(
+        feature = "gamepad",
+        not(any(target_os = "macos", target_os = "windows"))
+    ))]
+    fret_host::gamepad::NativeGamepadBackend::new()
+}
+
 fn examples_dir() -> PathBuf {
     std::env::var_os("FRET_EXAMPLES_DIR").map_or_else(
         || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
@@ -115,8 +137,21 @@ struct Live {
     liveops: LiveOpsOverlay,
 }
 
-impl Live {
-    fn new(mut gpu: Gpu, root: &Path, wake: impl Fn() + Send + 'static) -> Result<Self> {
+/// CPU inputs are loaded before AppHost creates its first GPU context.
+struct Initial {
+    signal: reload::Signal,
+    requests: std::sync::mpsc::Receiver<()>,
+    assets: FsAssetProvider,
+    sources: BlueprintSources,
+    sprite: hud::PanelSprite,
+    page: fret_data::atlas::AtlasPage,
+    atlas_bytes: AssetBytes,
+    shader: String,
+    initial_entries: Vec<reload::LiveOpsEntryPayload>,
+}
+
+impl Initial {
+    fn load(root: &Path) -> Result<(Box<Hud>, Box<Self>)> {
         let (signal, requests) = reload::Signal::new();
         let notifier = signal.clone();
         let mut assets = FsAssetProvider::with_atomic_save_wakeup(root, move || notifier.notify())?;
@@ -126,11 +161,8 @@ impl Live {
         let atlas_bytes = hud::read_asset(&mut assets, page.image.as_str())?;
         let theme_bytes = hud::read_asset(&mut assets, THEME)?;
         let (sources, blueprint) = initial_blueprint(&mut assets, &atlas_bytes)?;
-        let shader = gpu.prepare_shader_source(Gpu::shader_source(&mut assets)?, false)?;
+        let shader = Gpu::shader_source(&mut assets)?;
         let image = page.image.clone();
-        let view = Some(gpu.prepare_page(page, atlas_bytes.clone(), sprite.frame)?);
-        let (material, glow) = gpu.install_shader(shader);
-        let mut liveops = LiveOpsOverlay::default();
         let mut initial_entries = Vec::with_capacity(2 + font_files.len());
         initial_entries.push(reload::LiveOpsEntryPayload {
             uri: image,
@@ -149,16 +181,63 @@ impl Live {
                 bytes,
             });
         }
+        let hud = Box::new(Hud::new(
+            blueprint,
+            text,
+            fret_render::MaterialId(0),
+            sprite,
+        )?);
+        Ok((
+            hud,
+            Box::new(Self {
+                signal,
+                requests,
+                assets,
+                sources,
+                sprite,
+                page,
+                atlas_bytes,
+                shader,
+                initial_entries,
+            }),
+        ))
+    }
+
+    fn publish(
+        self,
+        gpu: &mut gpu::GpuFrame<'_>,
+        hud: &mut hud::HudState,
+        liveops: &mut LiveOpsOverlay,
+        wake: impl Fn() + Send + 'static,
+    ) -> Result<reload::Worker> {
+        let Self {
+            signal,
+            requests,
+            assets,
+            sources,
+            sprite,
+            page,
+            atlas_bytes,
+            shader,
+            initial_entries,
+        } = self;
+        let shader = gpu.prepare_shader_source(shader, false)?;
+        let view = Some(Gpu::decode_page(
+            page,
+            atlas_bytes.clone(),
+            sprite.frame,
+            gpu.device.limits().max_texture_dimension_2d,
+        )?);
         gpu.with_page_transaction(|page_tx| {
             let mut ctx = (page_tx, view);
             let receipt = reload::publish_liveops_batch(
-                &mut liveops,
+                liveops,
                 initial_entries,
                 &mut ctx,
                 |(page_tx, view), staged| {
                     if staged.entry().class() == LiveOpsResourceClass::Texture {
                         let page = view.take().ok_or("HUD atlas was staged twice")?;
-                        page_tx.stage_prepared(sprite.texture, page)?;
+                        page_tx.stage(sprite.texture, page)?;
                     }
                     Ok(())
                 },
@@ -175,7 +254,7 @@ impl Live {
             }
             Ok(())
         })?;
-        let mut hud = Box::new(Hud::new(blueprint, text, material, sprite)?);
+        let (material, glow) = gpu.resources.install_shader(shader);
         hud.set_material(material, glow);
         let source = reload::Source {
             assets,
@@ -186,7 +265,15 @@ impl Live {
             retry_pending: false,
             limit: gpu.device.limits().max_texture_dimension_2d,
         };
-        let worker = reload::Worker::spawn(source, signal, requests, wake)?;
+        reload::Worker::spawn(source, signal, requests, wake)
+    }
+}
+
+impl Live {
+    fn new(mut gpu: Gpu, root: &Path, wake: impl Fn() + Send + 'static) -> Result<Self> {
+        let (mut hud, initial) = Initial::load(root)?;
+        let mut liveops = LiveOpsOverlay::default();
+        let worker = initial.publish(&mut gpu.frame(), &mut hud.state, &mut liveops, wake)?;
         Ok(Self {
             hud,
             gpu,
@@ -196,32 +283,10 @@ impl Live {
     }
 
     fn reload(&mut self) -> Result<Option<Reload>> {
-        self.worker
-            .publish(&mut self.hud, &mut self.gpu, &mut self.liveops)
-    }
-
-    fn window_title(&self) -> String {
-        let material = self
-            .gpu
-            .last_known_good_material()
-            .map_or(0, |(generation, _)| generation);
-        let shader_status = if self.gpu.last_material_rejected().is_some() {
-            " (edit rejected)"
-        } else {
-            ""
-        };
-        let liveops_status = if self
-            .liveops
-            .last_receipt()
-            .is_some_and(|receipt| receipt.rolled_back() || receipt.failure().is_some())
-        {
-            " (edit rolled back)"
-        } else {
-            ""
-        };
-        let liveops = self.liveops.generation();
-        format!(
-            "Fret | Field operations | Material {material}{shader_status} | LiveOps {liveops}{liveops_status}"
+        self.worker.publish(
+            &mut self.hud.update(),
+            &mut self.gpu.frame(),
+            &mut self.liveops,
         )
     }
 }

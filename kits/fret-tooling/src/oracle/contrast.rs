@@ -23,22 +23,89 @@ use super::{
 /// Paint, layout and source context for measuring one text node.
 #[derive(Debug)]
 pub struct TextContrastInput<'a> {
+    tree: &'a UiTree,
+    node: NodeId,
+    source: Option<LayoutSource<'a>>,
+    file_uris: &'a BTreeMap<u32, &'a str>,
+    viewport: Rect,
+    paint: &'a TextContrastPaint,
+    root_font_size: f32,
+    high_contrast: bool,
+}
+
+impl<'a> TextContrastInput<'a> {
+    /// Checks a painted node at the given root font size using standard contrast requirements.
+    pub fn new(
+        tree: &'a UiTree,
+        node: NodeId,
+        file_uris: &'a BTreeMap<u32, &'a str>,
+        viewport: Rect,
+        paint: &'a TextContrastPaint,
+        root_font_size: f32,
+    ) -> Self {
+        Self {
+            tree,
+            node,
+            source: None,
+            file_uris,
+            viewport,
+            paint,
+            root_font_size,
+            high_contrast: false,
+        }
+    }
+
+    /// Sets the optional mount information for mapping findings to declarations.
+    pub fn with_source(mut self, source: Option<LayoutSource<'a>>) -> Self {
+        self.source = source;
+        self
+    }
+
+    /// Sets whether to apply high-contrast requirements.
+    pub fn with_high_contrast(mut self, high_contrast: bool) -> Self {
+        self.high_contrast = high_contrast;
+        self
+    }
+
     /// Presented tree containing the text.
-    pub tree: &'a UiTree,
+    pub fn tree(&self) -> &'a UiTree {
+        self.tree
+    }
+
     /// Text node whose contrast is being checked.
-    pub node: NodeId,
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+
     /// Optional mount information for mapping findings to declarations.
-    pub source: Option<LayoutSource<'a>>,
+    pub fn source(&self) -> Option<LayoutSource<'a>> {
+        self.source
+    }
+
     /// Source URIs indexed by compiler file ID.
-    pub file_uris: &'a BTreeMap<u32, &'a str>,
+    pub fn file_uris(&self) -> &'a BTreeMap<u32, &'a str> {
+        self.file_uris
+    }
+
     /// Visible logical surface rectangle.
-    pub viewport: Rect,
+    pub fn viewport(&self) -> Rect {
+        self.viewport
+    }
+
     /// Paint evidence captured from the corresponding draw list.
-    pub paint: &'a TextContrastPaint,
+    pub fn paint(&self) -> &'a TextContrastPaint {
+        self.paint
+    }
+
     /// Root font size used to resolve relative text sizes.
-    pub root_font_size: f32,
+    pub fn root_font_size(&self) -> f32 {
+        self.root_font_size
+    }
+
     /// Whether to apply high-contrast requirements.
-    pub high_contrast: bool,
+    pub fn high_contrast(&self) -> bool {
+        self.high_contrast
+    }
 }
 
 /// Measures solid paint contrast in linear sRGB. Unsupported paint is reported as

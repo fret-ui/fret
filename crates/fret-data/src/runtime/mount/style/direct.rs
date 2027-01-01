@@ -238,7 +238,7 @@ impl MountedBundle {
         let bundle = &self.bundle.program;
         let samples = if self.host.inputs.capture_properties {
             let samples = self.bundle.lifecycle.tables.properties.get(&id)?;
-            if samples.len() != node.props.len() {
+            if samples.len() != node.props().len() {
                 return None;
             }
             Some(samples)
@@ -258,24 +258,28 @@ impl MountedBundle {
                 mask &= mask - 1;
                 slot
             };
-            let prop = &node.props[slot];
-            input.instance = Some(prop.instance);
+            let prop = &node.props()[slot];
+            input.instance = Some(node.prop_instance(prop));
             let binding = prop.binding;
             let key = binding.key.builtin()?;
             if mask != 0 && matches!(key, BuiltinProp::Text | BuiltinProp::Content) {
                 deferred_text = Some(slot);
                 continue;
             }
-            let previous = if let Some(samples) = samples {
-                let sample = &samples[slot];
-                if sample.published.reads.as_slice() != [(input.instance, binding.dag)]
+            // Resolve the writable slot before any live mutation. A static
+            // winner or a mismatched frame requires the ordinary cascade.
+            let (slot, previous) = if let Some(samples) = samples {
+                let slot = samples.dynamic_index(slot)?;
+                let sample = samples.values.get(slot)?;
+                if sample.published.reads
+                    != super::super::inspection::PublishedReads::Frame(input.instance?, binding.dag)
                     || !sample.published.known
                 {
                     return None;
                 }
-                sample.published.value.as_ref()
+                (slot, sample.published.value.as_ref())
             } else {
-                None
+                (slot, None)
             };
             vm::evaluate_with(bundle, binding.dag, &input, tree, |view, tree| {
                 let value = view.value();
@@ -338,7 +342,7 @@ impl MountedBundle {
                                     _ => tree.style(id)?.background.a > 0.0,
                                 };
                                 let explicit_hit = node
-                                    .props
+                                    .props()
                                     .iter()
                                     .find(|p| p.binding.key == PropKey::Builtin(BuiltinProp::Hit))
                                     .and_then(|p| super::super::rom::literal(bundle, p.binding.dag))
@@ -398,7 +402,7 @@ impl MountedBundle {
         let mut changed = false;
         let mut record = |slot: usize, value: UiValue| {
             if let Some(samples) = samples.as_mut() {
-                let previous = &mut samples[slot].published.value;
+                let previous = &mut samples.values[slot].published.value;
                 if previous.as_ref() != Some(&value) {
                     *previous = Some(value);
                     changed = true;

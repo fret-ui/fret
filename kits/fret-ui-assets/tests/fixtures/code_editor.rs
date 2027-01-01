@@ -35,7 +35,7 @@ export component Scene() {
         builder
     }
     .mount();
-    assert_eq!(ui.pump_until_settled().unwrap().wake, WakeDemand::Parked);
+    assert_eq!(ui.pump_until_settled().unwrap().wake(), WakeDemand::Parked);
     assert_eq!(ui.store.evaluation_faults(), Default::default());
     ui
 }

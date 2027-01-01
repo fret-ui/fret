@@ -5,7 +5,9 @@ use serde::Deserialize;
 use crate::{EditError, Source, TextEdit};
 
 /// Multi-file edit request evaluated against source snapshots.
-#[derive(Debug, Deserialize)]
+/// The default empty request leaves every source unchanged.
+#[derive(Debug, Default, Deserialize)]
+#[non_exhaustive]
 #[serde(deny_unknown_fields)]
 pub struct SourceEditBatch {
     /// One group of edits per distinct target URI.
@@ -16,12 +18,35 @@ pub struct SourceEditBatch {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileEdits {
+    uri: String,
+    version: String,
+    edits: Vec<TextEdit>,
+}
+
+impl FileEdits {
+    /// Groups edits against a single version of a document.
+    pub fn new(uri: String, version: String, edits: Vec<TextEdit>) -> Self {
+        Self {
+            uri,
+            version,
+            edits,
+        }
+    }
+
     /// Logical URI identifying the source snapshot.
-    pub uri: String,
+    pub fn uri(&self) -> &str {
+        &self.uri
+    }
+
     /// SHA-256 of the exact source bytes the offsets refer to.
-    pub version: String,
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
     /// Replacements expressed in original source byte offsets.
-    pub edits: Vec<TextEdit>,
+    pub fn edits(&self) -> &[TextEdit] {
+        &self.edits
+    }
 }
 
 /// Failure planning a complete set of source changes.
@@ -74,6 +99,20 @@ pub fn plan_source_edits(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_batch_is_a_no_op() {
+        let sources = [(
+            "main.fret".to_owned(),
+            Source::new("main.fret", "@fret(1)\n"),
+        )]
+        .into();
+        assert!(
+            plan_source_edits(&sources, &SourceEditBatch::default())
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn rejects_a_stale_member_after_a_valid_member_without_changing_the_sources() {

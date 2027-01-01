@@ -2129,6 +2129,8 @@ impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } 
              "#[non_exhaustive] pub struct GridSection { pub n: u8 } "
              "#[non_exhaustive] pub struct TimelineStyle { pub w: f32 }",
              ["Stroke", "ChatTiming", "UiParticlesParams", "GridSection", "TimelineStyle"]),
+            ("#[non_exhaustive] pub struct SourceEditBatch { pub files: Vec<FileEdits> }",
+             ["SourceEditBatch"]),
             ("record! { pub struct Generated { item: Vec<u8> } pub struct Private { x: u8; y: u8 } }",
              ["Generated"]),
             ("fields_with_defaults! { Position { x: f32 = 0.0, } }", ["Position"]),
@@ -2152,6 +2154,24 @@ impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } 
             root / "fixtures.rs": "pub struct Helper(pub u32);",
         }, errors)
         self.assertEqual(errors, [])
+
+    def test_fret_test_and_viewport_configurations_require_defaults(self):
+        for path, name in (
+            ("kits/fret-test/src/lib.rs", "Budget"),
+            ("kits/fret-test/src/golden.rs", "GoldenTolerance"),
+            ("kits/fret-test/src/matrix/mod.rs", "MatrixConfig"),
+            ("kits/fret-test/src/matrix/mod.rs", "StepOracles"),
+            ("crates/fret-canvas/src/panner/gesture.rs", "ViewportGesturePolicy"),
+        ):
+            with self.subTest(name=name):
+                source = f"#[non_exhaustive] pub struct {name} {{ pub enabled: bool }}"
+                errors = []
+                check_boundaries.check_public_structs({check_boundaries.ROOT / path: source}, errors)
+                self.assertEqual(errors, [f"{path}:1: {name} needs Default for downstream configuration"])
+
+    def test_kits_have_no_remaining_literal_seams(self):
+        self.assertFalse(any(path.startswith("kits/")
+                             for path in check_boundaries.EXISTING_LITERAL_SEAMS))
 
     def test_public_struct_allowlists_cannot_grow(self):
         for table in (check_boundaries.FIXED_RECORDS, check_boundaries.EXISTING_LITERAL_SEAMS):

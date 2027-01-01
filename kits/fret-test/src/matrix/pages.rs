@@ -39,10 +39,25 @@ pub enum PageOracle {
 /// Applicability of a whole-page check to one story.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageCoverage {
+    oracle: PageOracle,
+    probes: usize,
+}
+
+impl PageCoverage {
+    /// Records the number of applicable probes for an invariant.
+    pub fn new(oracle: PageOracle, probes: usize) -> Self {
+        Self { oracle, probes }
+    }
+
     /// Invariant whose probes were counted.
-    pub oracle: PageOracle,
+    pub fn oracle(&self) -> PageOracle {
+        self.oracle
+    }
+
     /// Number of applicable probes. Zero means the story had no matching specimen.
-    pub probes: usize,
+    pub fn probes(&self) -> usize {
+        self.probes
+    }
 }
 
 /// Mounts an independent story for each invariant and visits its exposed targets in tree order.
@@ -76,7 +91,7 @@ pub fn run_page_oracles(
             ModalAndHover => modal_and_hover(&mut ui),
         }
         .map_err(|error| StepError::oracle(oracle.name(), error.to_string()))?;
-        Ok(PageCoverage { oracle, probes })
+        Ok(PageCoverage::new(oracle, probes))
     })
     .collect()
 }
@@ -538,7 +553,10 @@ fn paint_damage(ui: &mut FretTester) -> Result<usize, StepError> {
         .glyph_cache_mut()
         .set_max_bytes(1024);
     let mut full = CpuGoldenRenderer::default();
-    let mut image = incremental.capture(ui).map_err(TestError::from)?.image;
+    let mut image = incremental
+        .capture(ui)
+        .map_err(TestError::from)?
+        .into_image();
     let mut points = visible_hits(ui);
     // Include a final stationary sample so transition damage still runs after the last hover.
     points.push((ui.root(), [0.0, 0.0]));
@@ -553,7 +571,7 @@ fn paint_damage(ui: &mut FretTester) -> Result<usize, StepError> {
         incremental
             .redraw(ui, &mut image, damage)
             .map_err(TestError::from)?;
-        let expected = full.capture(ui).map_err(TestError::from)?.image;
+        let expected = full.capture(ui).map_err(TestError::from)?.into_image();
         require(image == expected, || {
             format!("CPU damage or glyph cache replay diverged after hover on {id:?}")
         })?;

@@ -226,7 +226,7 @@ fn replay(item: &str, body: &str, extent: f32, capacity: usize) {
     ui.pump(Duration::ZERO).unwrap();
     let output = ui.take_output();
     let selected: Vec<_> = output
-        .actions
+        .actions()
         .iter()
         .filter_map(|event| match event {
             UiAction::Trigger {
@@ -237,7 +237,12 @@ fn replay(item: &str, body: &str, extent: f32, capacity: usize) {
             _ => None,
         })
         .collect();
-    assert_eq!(selected, [Some(UiValue::U64(LAST))], "{:?}", output.actions);
+    assert_eq!(
+        selected,
+        [Some(UiValue::U64(LAST))],
+        "{:?}",
+        output.actions()
+    );
     if item == "LogEntry" {
         ui.pump_until_settled().unwrap();
         required_text(&ui, "Detail 999");

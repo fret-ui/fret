@@ -136,7 +136,7 @@ fn dark_and_light_switch_in_one_window_without_density_or_focus_bleed() {
             .unwrap()
     );
     let output = tester.take_output();
-    assert_trigger(&tester, &output.actions, dialog, "preview.settings.close");
+    assert_trigger(&tester, output.actions(), dialog, "preview.settings.close");
     assert!(tester.tree.layers().contains(dialog));
     assert!(tester.tree.is_text_editing(project));
     assert_eq!(tester.tree.focused(), Some(project));
@@ -675,9 +675,11 @@ export component Scene() {{
             let positions = [0, 300, 300, 300, 300].map(|ms| {
                 ui.pump(Duration::from_millis(ms)).unwrap();
                 let fill = ui.tree.visual_bounds(fill_id).unwrap();
-                let image = renderer.capture(&ui).unwrap().image;
-                let sample = |x: f32, y: f32| pixel_luminance(image.pixel(x as u32, y as u32).unwrap());
-                let fill_center = (fill.x + fill.width * 0.5).clamp(track.x + 2.0, track.x + track.width - 2.0);
+                let image = renderer.capture(&ui).unwrap().into_image();
+                let sample =
+                    |x: f32, y: f32| pixel_luminance(image.pixel(x as u32, y as u32).unwrap());
+                let fill_center =
+                    (fill.x + fill.width * 0.5).clamp(track.x + 2.0, track.x + track.width - 2.0);
                 let track_mid = track.y + track.height * 0.5;
                 let unfilled_x = if fill_center > track.x + track.width * 0.5 {
                     track.x + track.width * 0.12

@@ -50,7 +50,7 @@ pub(super) fn assert_frame_gpu_and_cpu_parity(
     tolerance: GoldenTolerance,
 ) -> RgbaImage {
     let cpu = CpuGoldenRenderer::default().capture(ui).unwrap();
-    let gpu = capture_gpu(ui, cpu.image.size()).unwrap();
+    let gpu = capture_gpu(ui, cpu.image().size()).unwrap();
     maybe_save_artifact(name, &gpu.image);
     gpu.assert_cpu_parity(name, &cpu, tolerance).unwrap();
     gpu.image
@@ -71,7 +71,4 @@ pub(super) fn assert_pixel_color(image: &RgbaImage, point: [f32; 2], expected: C
     }
 }
 
-pub(super) const STATE_TOLERANCE: GoldenTolerance = GoldenTolerance {
-    max_channel_delta: 4,
-    max_differing_pixels: 1000,
-};
+pub(super) const STATE_TOLERANCE: GoldenTolerance = GoldenTolerance::new(4, 1000);

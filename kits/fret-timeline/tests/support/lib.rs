@@ -172,7 +172,7 @@ impl SplitScene {
             self.tester
                 .pump(Duration::ZERO)
                 .unwrap()
-                .stats
+                .stats()
                 .layout_passes
                 <= 2
         );
@@ -180,7 +180,7 @@ impl SplitScene {
             self.tester
                 .pump(Duration::ZERO)
                 .unwrap()
-                .stats
+                .stats()
                 .layout_passes,
             0,
             "idle SplitPane frame must not relayout after resizing"
@@ -209,17 +209,18 @@ impl SplitScene {
             self.tester
                 .pump(Duration::ZERO)
                 .unwrap()
-                .stats
+                .stats()
                 .layout_passes
                 <= 1
         );
         let idle = self.tester.pump(Duration::ZERO).unwrap();
         assert_eq!(
-            idle.stats.layout_passes, 0,
+            idle.stats().layout_passes,
+            0,
             "idle SplitPane frame must not relayout after publishing"
         );
-        assert_eq!(idle.stats.spawned, 0);
-        assert!(!idle.repainted);
+        assert_eq!(idle.stats().spawned, 0);
+        assert!(!idle.repainted());
         assert_eq!(self.bounds(), [dope, curve]);
         [dope, curve]
     }

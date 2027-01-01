@@ -161,20 +161,25 @@ fn number_field_oracle_observes_repeat_deadlines_and_parks_at_maximum() {
     });
     let finding = inspect_number_field_hold_repeat(start, [3.0, 4.0, 5.0], samples);
     assert_eq!(
-        finding.verdict,
+        finding.verdict(),
         OracleVerdict::Pass,
         "{finding:?}, {samples:?}"
     );
     let mut leaking = samples;
-    leaking[2].captures = 1;
+    leaking[2] = NumberFieldRepeatSample::new(
+        samples[2].at_ns(),
+        samples[2].value(),
+        samples[2].demand(),
+        1,
+    );
     assert_eq!(
-        inspect_number_field_hold_repeat(start, [3.0, 4.0, 5.0], leaking).verdict,
+        inspect_number_field_hold_repeat(start, [3.0, 4.0, 5.0], leaking).verdict(),
         OracleVerdict::Fail
     );
     ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, point));
     advance(&mut ui, 400);
-    assert_eq!(repeat_sample(&ui).value, samples[2].value);
-    assert!(ui.take_output().actions.is_empty());
+    assert_eq!(repeat_sample(&ui).value(), samples[2].value());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -195,11 +200,11 @@ fn number_field_oracle_observes_release_and_blur_before_repeat() {
         let late = repeat_sample(&ui);
         let finding = inspect_number_field_repeat_stopped(before, stopped, late);
         assert_eq!(
-            finding.verdict,
+            finding.verdict(),
             OracleVerdict::Pass,
             "blur={blur}, {finding:?}"
         );
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
     }
 }
 
@@ -274,13 +279,13 @@ fn form_oracle_checks_initial_reset_late_receipt_idempotence_and_redaction() {
         ))
     ));
     let edited = sample(&ui, &[]);
-    assert_eq!(edited.value, Some(7.0));
+    assert_eq!(edited.value(), Some(7.0));
 
     assert!(
         ui.base
             .reset_form_to_initial(&mut ui.tree, &mut ui.store, form)
     );
-    let output = ui.take_output().actions;
+    let output = ui.take_output().into_actions();
     let reset_action = output
         .iter()
         .find(|action| {
@@ -302,47 +307,52 @@ fn form_oracle_checks_initial_reset_late_receipt_idempotence_and_redaction() {
     ));
     accept(&mut ui, reset_action, 2.0.into());
     let reset = sample(&ui, &output);
-    assert_eq!(reset.commits, 1);
+    assert_eq!(reset.commits(), 1);
     let late_receipt_accepted =
         ui.base
             .acknowledge_write(&mut ui.tree, &mut ui.store, edit, late_outcome);
     frame(&mut ui);
-    let output = ui.take_output().actions;
+    let output = ui.take_output().into_actions();
     let late_receipt = sample(&ui, &output);
     assert!(
         ui.base
             .reset_form_to_initial(&mut ui.tree, &mut ui.store, form)
     );
     frame(&mut ui);
-    let output = ui.take_output().actions;
+    let output = ui.take_output().into_actions();
     let second_reset = sample(&ui, &output);
     assert!(output.is_empty());
-    let replay = FormResetReplay {
+    let replay = FormResetReplay::new(
         initial,
         edited,
         reset,
         late_receipt,
         second_reset,
         late_receipt_accepted,
-    };
-    assert_eq!(initial.value, Some(2.0));
+    );
+    assert_eq!(initial.value(), Some(2.0));
     let finding = inspect_form_initial_reset(&replay);
     assert_eq!(
-        finding.verdict,
+        finding.verdict(),
         OracleVerdict::Pass,
         "{finding:?}, {replay:?}"
     );
-    let broken = FormResetReplay {
-        second_reset: FormResetFrame {
-            value: Some(7.0),
-            commits: 1,
-            sensitive_redacted: false,
-            ..second_reset
-        },
-        ..replay
-    };
+    let broken = FormResetReplay::new(
+        initial,
+        edited,
+        reset,
+        late_receipt,
+        FormResetFrame::new(
+            Some(7.0),
+            second_reset.dirty(),
+            second_reset.invalid(),
+            1,
+            false,
+        ),
+        late_receipt_accepted,
+    );
     assert_eq!(
-        inspect_form_initial_reset(&broken).verdict,
+        inspect_form_initial_reset(&broken).verdict(),
         OracleVerdict::Fail
     );
 }
@@ -416,11 +426,11 @@ fn expect_event(ui: &mut FretTester, expected: &str, payload: Option<&str>) {
             payload: actual,
             ..
         },
-    ] = output.actions.as_slice()
+    ] = output.actions()
     else {
         panic!(
             "expected exactly one {expected} event, got {} actions",
-            output.actions.len()
+            output.actions().len()
         );
     };
     assert_eq!(ui.store.action_interner().resolve(*action), Some(expected));
@@ -460,7 +470,7 @@ fn pin_form_validates_optional_and_required_empty_partial_complete_and_shortened
         let editor = part(&ui, "pin_input", "input");
         click_submit(&mut ui);
         if required {
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
             expect_invalid(&ui, editor, "valueMissing");
         } else {
             expect_event(&mut ui, "pin.submit", None);
@@ -477,7 +487,7 @@ fn pin_form_validates_optional_and_required_empty_partial_complete_and_shortened
         let partial = commit(&mut ui, "code", "12".into());
         accept(&mut ui, &partial, "12".into());
         assert!(press(&mut ui, KeyCode::Enter).consumed);
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
         expect_invalid(&ui, editor, "tooShort");
 
         paste(&mut ui, editor, "-34-56-");
@@ -494,7 +504,7 @@ fn pin_form_validates_optional_and_required_empty_partial_complete_and_shortened
         let shorter = commit(&mut ui, "code", "12345".into());
         accept(&mut ui, &shorter, "12345".into());
         click_submit(&mut ui);
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
         expect_invalid(&ui, editor, "tooShort");
     }
 }
@@ -554,7 +564,7 @@ fn masked_pin_rtl_slot_clicks_and_delayed_receipt_keep_the_code_private() {
     assert!(control(&ui, "pin_input").accepted_value().as_str() == Some(""));
     press(&mut ui, KeyCode::Enter);
     advance(&mut ui, 90);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert_masked(&ui, editor, CODE);
 
     let receipt = accept(&mut ui, &complete, CODE.into());
@@ -652,7 +662,7 @@ export component Main() {
     assert_eq!(ui.tree.marked_range_utf16(editor), Some(marked));
     assert_eq!(ui.tree.selected_range_utf16(editor), Some(selection));
     assert_eq!(ui.tree.capture_ime_commit(editor), Some(token));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert!(
         ui.tree
             .commit_ime_text(ui.root(), token, "葉", fret_core::ChangeSource::Keyboard,)
@@ -703,7 +713,7 @@ export component Main() {
             "clipboard request on {character}"
         );
         assert!(ui.tree.copy_selection(ui.root()).is_none());
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
         assert!(!format!("{:?}", ui.snapshot()).contains(secret));
         assert!(!format!("{:?}", ui.draw_list()).contains(secret));
         let native = Projection::new(&ui);
@@ -817,7 +827,7 @@ export component Main() {
         }
     }
     assert_eq!(ui.tree.text_edit(area).unwrap().draft(), draft);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -866,7 +876,7 @@ export component Main() {
             }
             assert!(ui.tree.children(slot).iter().any(|&node| matches!(ui.tree.text_content(node),Some(fret_core::text::TextContent::Plain(text)) if text=="•")));
         }
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         if expected.len() == 6 {
             let pin = control(&ui, "pin_input").node();
             let provenance = ui
@@ -983,7 +993,7 @@ export component Main() {{
         let editor = node(&ui, "search_input");
         focus(&mut ui, editor);
         press(&mut ui, KeyCode::Enter);
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         let expected = if subscribed { "search" } else { "save" };
         assert!(
             matches!(actions.as_slice(), [UiAction::Trigger {action,..}] if ui.store.action_interner().resolve(*action) == Some(expected)),
@@ -1016,7 +1026,7 @@ export component Main() {
         }
         click_submit(&mut ui);
         assert_eq!(ui.tree.focused(), Some(editor));
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
         assert_eq!(
             ui.tree
                 .state_attr(control(&ui, "field").node(), "data-invalid"),
@@ -1026,7 +1036,7 @@ export component Main() {
     set(&mut ui, "issue", "");
     click_submit(&mut ui);
     assert!(
-        matches!(ui.take_output().actions.as_slice(), [UiAction::Trigger {action,..}] if ui.store.action_interner().resolve(*action)==Some("save"))
+        matches!(ui.take_output().actions(), [UiAction::Trigger {action,..}] if ui.store.action_interner().resolve(*action)==Some("save"))
     );
 }
 
@@ -1079,7 +1089,7 @@ export component Main() {{
         frame(&mut ui);
         assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), "Draft");
         assert!(
-            matches!(ui.take_output().actions.as_slice(), [UiAction::Trigger {action,..}] if ui.store.action_interner().resolve(*action)==Some("reset.done"))
+            matches!(ui.take_output().actions(), [UiAction::Trigger {action,..}] if ui.store.action_interner().resolve(*action)==Some("reset.done"))
         );
     }
 }
@@ -1120,7 +1130,7 @@ export component Main() {
     let reset = part(&ui, "form", "reset");
     Projection::new(&ui).invoke(&mut ui, reset);
     frame(&mut ui);
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     let [
         UiAction::SetPath {
             mode: fret_core::EditMode::Absolute(UiValue::F64(7.0)),
@@ -1338,7 +1348,7 @@ export component Main() {
         let id = ui.store.path("response");
         assert!(ui.store.set(id, revision.into()));
         set(ui, "issue", message);
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
     };
     for (old, message) in [
         (submission, "Submission rejected"),
@@ -1380,5 +1390,5 @@ export component Main() {
     expect_event(&mut ui, "cleared", None);
     set(&mut ui, "generation", current + 1);
     assert!(Projection::new(&ui).node(editor).error_message().is_none());
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
