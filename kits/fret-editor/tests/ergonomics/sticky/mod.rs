@@ -207,8 +207,8 @@ fn warm_scroll_push_up_jump_and_remove() {
     assert!((v.snapshot().overlay_hits()[1].bounds().height - h * 0.5).abs() < 0.1);
     let pos = v.rope().line_start_byte(20).unwrap();
     v.set_selection(SelectionSet::caret(pos));
-    super::offer(&mut v, "${1:x} $1$0");
-    super::key(&mut v, IdeKey::Tab);
+    super::snippets::offer(&mut v, "${1:x} $1$0");
+    super::snippets::key(&mut v, IdeKey::Tab);
     v.ime_set_preedit(Some(ActivePreedit::new(pos, "拼", 3..3)))
         .unwrap();
     let selection = v.selection().clone();
@@ -509,8 +509,8 @@ fn stale_painted_header_never_transfers_press_to_text_or_another_scope() {
         let mut cache = scene_cache();
         let pos = v.rope().line_start_byte(10).unwrap();
         v.set_selection(SelectionSet::caret(pos));
-        super::offer(&mut v, "${1:x} $1$0");
-        super::key(&mut v, IdeKey::Tab);
+        super::snippets::offer(&mut v, "${1:x} $1$0");
+        super::snippets::key(&mut v, IdeKey::Tab);
         v.ime_begin_or_update(ActivePreedit::new(pos, "拼", 3..3))
             .unwrap();
         v.prepare_frame(bounds(), &mut cache);

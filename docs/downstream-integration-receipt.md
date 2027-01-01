@@ -1388,4 +1388,4 @@ picker interaction remains unverified.
 Fret adds `UiSession::unmount_bundle` so `UiDocument` can retire a bundle's nodes and
 controls with one mutable session borrow. The regression test mounts two bundles
 and checks that unmounting one leaves the other's nodes and controller connected.
-[Fret session API](../crates/fret-base/src/session.rs) · [Session regression](../crates/fret-base/tests/session.rs)
+[Fret session API](../crates/fret-base/src/session.rs) · [Session regression](../crates/fret-base/tests/session/lifecycle.rs)

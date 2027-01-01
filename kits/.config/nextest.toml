@@ -6,18 +6,71 @@ max-threads = 2
 [test-groups.gpu-sw]
 max-threads = 1
 
-[test-groups.heavy-catalog]
+[test-groups.heavy-layout]
+max-threads = 2
+
+[test-groups.heavy-registry]
 max-threads = 2
 
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
 
+# Keep this adapter filter in sync with fast and ci-sw-gpu.
+# Matrix and registry fixtures can request GPU captures via environment variables.
 [[profile.default.overrides]]
 filter = """
-    binary(=gpu_goldens) | binary(=golden) | binary(=shader_graph) | binary(=external_widget)
-    | binary(=stress_helios_breach) | test(/stress_phantom_stage::/) | test(/stress_pie_chaos::/)
+    (package(=fret-test) & (
+        binary(=golden) | binary(=external_widget) | binary(=stress_helios_breach)
+        | test(/^(stress_phantom_stage|stress_pie_chaos)::/)
+        | test(/::(remote_tag_matrix_|manual_navigation_matrix_|rating_states$|hold_and_transfer_matrix_|compact_locale_matrix_)/)))
+    | (package(=fret-ui-assets) & (
+        binary(=gpu_goldens)
+        | (binary(=craft_oracle) & (
+            test(/^craft_oracle_sweep::(high_contrast_disabled_|pin_caret_|masked_pin_|tag_input_|search_tracks_|dropzone_|coarse_search_)/)
+            | test(/::(toast_viewport_projects_|maximum_pin_|compact_app_targets_|autocomplete_waits_|code_editor_two_columns_|studio_gallery_)/)
+            | test(/::(radial_wheel_.*_chips_and_hub_fit$|hud_(safe_frame_|keybind_capture_|markers_project_|dense_tv_|scoreboard_|readouts_)|game_tv_wheel_)/)
+            | test(/::(fixed_controls_center_|inventory_transfer_truncates_|tag_chips_wrap_|native_tab_focus_|recycled_workbench_|virtual_outliner_)/)
+            | test(/::(p49_(steppers_|outliner_|narrow_touch_)|disabled_menu_captions_|studio_(command_and_range_|workspace_fits_|vectors_reflow_|property_actions_|transform_columns_|workspace_timeline_tab_|narrow_asset_and_tree_))/)))
+        | (binary(=registries) & (
+            test(/^(grouped_choices|app_virtual_grid|studio_virtual|kbd)::/)
+            | test(/::(app_theme_|game_theme_text_scale_|segmented_tabs_and_segments_|p49_rating_|p49_tag_|studio_scrub_bar_and_checkbox_)/)
+            | test(/::(app_gallery_overlay_triggers_|calendar_accesskit_numbers_|app_segmented_control_preserves_|app_solid_button_ink_|asset_captions_keep_)/)
+            | test(/^skins::(official_l10n::|.*::(active_segments_|studio_drag_keeps_|hud_touch_stick_|combat_inventory_replays_|radial_wheel_|arabic_mirrors_|slider_track_contrasts_|disclosure_hover_|combobox_option_keeps_))/)))))
+    | (package(=fret-graph) & binary(=shader_graph))
+    | (package(=fret-editor) & (test(=sticky::gpu_sticky_scroll_parity) | test(/::gpu_composition_lines_and_tight_underlines$/)))
+    | (package(=fret-editor-ai) & test(=gpu_ai_ghost_diff_parity))
+    | (package(=fret-editor-diff) & test(=gpu_diff_parity))
+    | (package(=fret-rich-editor) & test(=gpu_rich_editor_parity))
+    | (package(=fret-cli) & test(/(gpu_reports_uploads_|phantom_renders_offscreen_)/))
 """
 test-group = "gpu"
+slow-timeout = { period = "60s", terminate-after = 4 }
+
+[[profile.default.overrides]]
+filter = """
+    test(/(ten_thousand|hundred_thousand|_10k|_50k|_100k|_200k|hundred_million_cells?)/)
+    | (package(=fret-editor) & (
+        test(/(resident_two_pane_scroll_|dense_row_and_folded_stack_|dispersed_rows_stream_|dense_suffix_moves_)/)
+        | test(/(sparse_refresh_skips_|warmed_inline_scroll_|active_preedit_scroll_|smooth_scroll_preserves_caret_)/)))
+    | (package(=fret-editor-diff) & test(/^(resident_scroll$|deleted_lines_are_virtualized_|incremental_update_retains_tall_band_)/))
+    | (package(=fret-rich-editor) & test(/(prefix_insert_after_full_traversal_|shrinking_host_reseeks_)/))
+    | (package(=fret-table) & (
+        test(/(both_axes_virtualize_large_data_|million_rows_keep_reconciliation_|pixel_scroll_preserves_layout_)/)
+        | test(/(grouped_headers_and_row_parents_|sparse_holes_do_not_split_|moving_preview_over_sorted_)/)))
+    | (package(=fret-timeline) & test(/(scrolling_up_from_the_canonical_tail_|live_curve_geometry_moves_)/))
+"""
+test-group = "heavy-layout"
+slow-timeout = { period = "60s", terminate-after = 4 }
+
+[[profile.default.overrides]]
+filter = """
+    (package(=fret-ui-assets) & (
+        (binary(=craft_oracle) & test(/^craft_oracle_sweep::universal_ux_sweep::/))
+        | (binary(=parity) & (test(=every_embedded_blueprint_compiles) | test(/^story_sources/)))
+        | (binary(=registries) & test(/^catalog::/))))
+    | (package(=fret-cli) & binary(=suite) & test(/^add::stories_/))
+"""
+test-group = "heavy-registry"
 slow-timeout = { period = "60s", terminate-after = 4 }
 
 [[profile.default.overrides]]
@@ -28,24 +81,51 @@ filter = """
 threads-required = 4
 slow-timeout = { period = "60s", terminate-after = 4 }
 
-[[profile.default.overrides]]
-filter = """
-    (package(=fret-ui-assets) & binary(=craft_oracle) & test(/^craft_oracle_sweep::universal_ux_sweep::/))
-    | (package(=fret-cli) & binary(=suite) & test(/^add::stories_/))
-"""
-test-group = "heavy-catalog"
-slow-timeout = { period = "60s", terminate-after = 4 }
-
 [profile.fast]
 inherits = "default"
 default-filter = """
     not (
-    binary(=gpu_goldens) | binary(=golden) | binary(=shader_graph) | binary(=external_widget)
-    | binary(=stress_helios_breach) | test(/stress_phantom_stage::/) | test(/stress_pie_chaos::/)
+    (package(=fret-test) & (
+        binary(=golden) | binary(=external_widget) | binary(=stress_helios_breach)
+        | test(/^(stress_phantom_stage|stress_pie_chaos)::/)
+        | test(/::(remote_tag_matrix_|manual_navigation_matrix_|rating_states$|hold_and_transfer_matrix_|compact_locale_matrix_)/)))
+    | (package(=fret-ui-assets) & (
+        binary(=gpu_goldens)
+        | (binary(=craft_oracle) & (
+            test(/^craft_oracle_sweep::(high_contrast_disabled_|pin_caret_|masked_pin_|tag_input_|search_tracks_|dropzone_|coarse_search_)/)
+            | test(/::(toast_viewport_projects_|maximum_pin_|compact_app_targets_|autocomplete_waits_|code_editor_two_columns_|studio_gallery_)/)
+            | test(/::(radial_wheel_.*_chips_and_hub_fit$|hud_(safe_frame_|keybind_capture_|markers_project_|dense_tv_|scoreboard_|readouts_)|game_tv_wheel_)/)
+            | test(/::(fixed_controls_center_|inventory_transfer_truncates_|tag_chips_wrap_|native_tab_focus_|recycled_workbench_|virtual_outliner_)/)
+            | test(/::(p49_(steppers_|outliner_|narrow_touch_)|disabled_menu_captions_|studio_(command_and_range_|workspace_fits_|vectors_reflow_|property_actions_|transform_columns_|workspace_timeline_tab_|narrow_asset_and_tree_))/)))
+        | (binary(=registries) & (
+            test(/^(grouped_choices|app_virtual_grid|studio_virtual|kbd)::/)
+            | test(/::(app_theme_|game_theme_text_scale_|segmented_tabs_and_segments_|p49_rating_|p49_tag_|studio_scrub_bar_and_checkbox_)/)
+            | test(/::(app_gallery_overlay_triggers_|calendar_accesskit_numbers_|app_segmented_control_preserves_|app_solid_button_ink_|asset_captions_keep_)/)
+            | test(/^skins::(official_l10n::|.*::(active_segments_|studio_drag_keeps_|hud_touch_stick_|combat_inventory_replays_|radial_wheel_|arabic_mirrors_|slider_track_contrasts_|disclosure_hover_|combobox_option_keeps_))/)))))
+    | (package(=fret-graph) & binary(=shader_graph))
+    | (package(=fret-editor) & (test(=sticky::gpu_sticky_scroll_parity) | test(/::gpu_composition_lines_and_tight_underlines$/)))
+    | (package(=fret-editor-ai) & test(=gpu_ai_ghost_diff_parity))
+    | (package(=fret-editor-diff) & test(=gpu_diff_parity))
+    | (package(=fret-rich-editor) & test(=gpu_rich_editor_parity))
+    | (package(=fret-cli) & test(/(gpu_reports_uploads_|phantom_renders_offscreen_)/))
+    | test(/(ten_thousand|hundred_thousand|_10k|_50k|_100k|_200k|hundred_million_cells?)/)
+    | (package(=fret-editor) & (
+        test(/(resident_two_pane_scroll_|dense_row_and_folded_stack_|dispersed_rows_stream_|dense_suffix_moves_)/)
+        | test(/(sparse_refresh_skips_|warmed_inline_scroll_|active_preedit_scroll_|smooth_scroll_preserves_caret_)/)))
+    | (package(=fret-editor-diff) & test(/^(resident_scroll$|deleted_lines_are_virtualized_|incremental_update_retains_tall_band_)/))
+    | (package(=fret-rich-editor) & test(/(prefix_insert_after_full_traversal_|shrinking_host_reseeks_)/))
+    | (package(=fret-table) & (
+        test(/(both_axes_virtualize_large_data_|million_rows_keep_reconciliation_|pixel_scroll_preserves_layout_)/)
+        | test(/(grouped_headers_and_row_parents_|sparse_holes_do_not_split_|moving_preview_over_sorted_)/)))
+    | (package(=fret-timeline) & test(/(scrolling_up_from_the_canonical_tail_|live_curve_geometry_moves_)/))
+    | (package(=fret-ui-assets) & (
+        (binary(=craft_oracle) & test(/^craft_oracle_sweep::universal_ux_sweep::/))
+        | (binary(=parity) & (test(=every_embedded_blueprint_compiles) | test(/^story_sources/)))
+        | (binary(=registries) & test(/^catalog::/))))
+    | (package(=fret-cli) & binary(=suite) & test(/^add::stories_/))
     | test(/^stress_/) | binary(/^stress_/)
     | (package(=fret-ui-assets) & (binary(=registries) | binary(=craft_oracle)
-        | binary(=completeness_matrix) | binary(=facade_cases)
-        | (binary(=parity) & (test(=story_sources_are_executable_embedded_documents) | test(/^story_sources::/)))))
+        | binary(=completeness_matrix) | binary(=facade_cases)))
     | (package(=fret-test) & test(/^(zag_matrix_.*|matrix_smoke|page_oracles)::/)))
 """
 slow-timeout = { period = "20s", terminate-after = 4 }
@@ -57,20 +137,33 @@ status-level = "pass"
 final-status-level = "slow"
 slow-timeout = { period = "45s", terminate-after = 3 }
 
-[[profile.ci.overrides]]
-filter = """
-    (package(=fret-ui-assets) & binary(=craft_oracle) & test(/^craft_oracle_sweep::universal_ux_sweep::/))
-    | (package(=fret-cli) & binary(=suite) & test(/^add::stories_/))
-"""
-test-group = "heavy-catalog"
-slow-timeout = { period = "60s", terminate-after = 4 }
-
 [profile.ci-sw-gpu]
 inherits = "ci"
 
 [[profile.ci-sw-gpu.overrides]]
 filter = """
-    binary(=gpu_goldens) | binary(=golden) | binary(=shader_graph) | binary(=external_widget)
-    | binary(=stress_helios_breach) | test(/stress_phantom_stage::/) | test(/stress_pie_chaos::/)
+    (package(=fret-test) & (
+        binary(=golden) | binary(=external_widget) | binary(=stress_helios_breach)
+        | test(/^(stress_phantom_stage|stress_pie_chaos)::/)
+        | test(/::(remote_tag_matrix_|manual_navigation_matrix_|rating_states$|hold_and_transfer_matrix_|compact_locale_matrix_)/)))
+    | (package(=fret-ui-assets) & (
+        binary(=gpu_goldens)
+        | (binary(=craft_oracle) & (
+            test(/^craft_oracle_sweep::(high_contrast_disabled_|pin_caret_|masked_pin_|tag_input_|search_tracks_|dropzone_|coarse_search_)/)
+            | test(/::(toast_viewport_projects_|maximum_pin_|compact_app_targets_|autocomplete_waits_|code_editor_two_columns_|studio_gallery_)/)
+            | test(/::(radial_wheel_.*_chips_and_hub_fit$|hud_(safe_frame_|keybind_capture_|markers_project_|dense_tv_|scoreboard_|readouts_)|game_tv_wheel_)/)
+            | test(/::(fixed_controls_center_|inventory_transfer_truncates_|tag_chips_wrap_|native_tab_focus_|recycled_workbench_|virtual_outliner_)/)
+            | test(/::(p49_(steppers_|outliner_|narrow_touch_)|disabled_menu_captions_|studio_(command_and_range_|workspace_fits_|vectors_reflow_|property_actions_|transform_columns_|workspace_timeline_tab_|narrow_asset_and_tree_))/)))
+        | (binary(=registries) & (
+            test(/^(grouped_choices|app_virtual_grid|studio_virtual|kbd)::/)
+            | test(/::(app_theme_|game_theme_text_scale_|segmented_tabs_and_segments_|p49_rating_|p49_tag_|studio_scrub_bar_and_checkbox_)/)
+            | test(/::(app_gallery_overlay_triggers_|calendar_accesskit_numbers_|app_segmented_control_preserves_|app_solid_button_ink_|asset_captions_keep_)/)
+            | test(/^skins::(official_l10n::|.*::(active_segments_|studio_drag_keeps_|hud_touch_stick_|combat_inventory_replays_|radial_wheel_|arabic_mirrors_|slider_track_contrasts_|disclosure_hover_|combobox_option_keeps_))/)))))
+    | (package(=fret-graph) & binary(=shader_graph))
+    | (package(=fret-editor) & (test(=sticky::gpu_sticky_scroll_parity) | test(/::gpu_composition_lines_and_tight_underlines$/)))
+    | (package(=fret-editor-ai) & test(=gpu_ai_ghost_diff_parity))
+    | (package(=fret-editor-diff) & test(=gpu_diff_parity))
+    | (package(=fret-rich-editor) & test(=gpu_rich_editor_parity))
+    | (package(=fret-cli) & test(/(gpu_reports_uploads_|phantom_renders_offscreen_)/))
 """
 test-group = "gpu-sw"
