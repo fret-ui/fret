@@ -192,7 +192,12 @@ KIT_DEPS: dict[str, set[str]] = {
     "fret-ui-assets": {"fret-base", "fret-data", "fret-syntax"},
 }
 
+MACOS_PRESENTATION_DEPS = {
+    "objc2-core-foundation", "objc2-core-graphics", "objc2-io-surface", "objc2-quartz-core",
+}
+
 HOST_RAW_OS_DEPS = {
+    *MACOS_PRESENTATION_DEPS,
     "objc2", "objc2-app-kit", "objc2-foundation", "kqueue",
     "windows", "windows-core", "windows-sys", "windows-registry", "winsafe", "clipboard-win",
     "wl-clipboard-rs", "x11rb", "zbus",
@@ -256,7 +261,9 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-graph": {"jellyflow", "rustc-hash", "smol_str"},
     "fret-lsp": {"dunce", "serde_json", "tempfile", "tokio", "tower-lsp-server"},
     "fret-platform-windows": {"windows", "winsafe", "clipboard-win", "windows-registry"},
-    "fret-platform-macos": {"kqueue", "objc2", "objc2-foundation", "objc2-app-kit", "raw-window-handle"},
+    "fret-platform-macos": {
+        "kqueue", "objc2", "objc2-foundation", "objc2-app-kit", "raw-window-handle", *MACOS_PRESENTATION_DEPS,
+    },
     "fret-platform-linux": {"wl-clipboard-rs", "x11rb", "zbus"},
     "fret-table": {"gridloom-core", "serde", "thiserror"},
     "fret-tooling": {"serde", "serde_json", "sha2", "thiserror", "toml"},
