@@ -667,6 +667,11 @@ impl MountedBundle {
     }
 
     pub(super) fn reindex_nodes(&mut self) {
+        self.bundle
+            .lifecycle
+            .control_changes
+            .nodes
+            .reserve(self.bundle.nodes.live_len());
         self.bundle.lifecycle.structure.focus_sites.clear();
         self.bundle.lifecycle.structure.focus_policy_sites.clear();
         for (index, node) in self.bundle.nodes.indexed() {
@@ -746,6 +751,18 @@ impl Pending {
 }
 
 impl ControlChanges {
+    pub(super) fn reserve_insertions(&mut self, count: usize, capture: bool) {
+        self.nodes.reserve(count);
+        let pending = self.pending();
+        if capture {
+            pending.changed_properties.reserve(count);
+        }
+        if pending.baseline != Baseline::Cold {
+            pending.spawned.reserve(count);
+        }
+        pending.structure.reserve_parent_changes(count);
+    }
+
     pub(super) fn attach(&mut self, site: &super::Retained, index: usize) {
         let node = site.node;
         if !matches!(
@@ -880,6 +897,9 @@ impl ControlChanges {
                 after.iter().copied().filter(authored),
             );
         if before.len() != after.len() || before.iter().any(|id| !authored(id)) {
+            changes
+                .authored_ranks
+                .reserve(after.len().saturating_sub(before.len()));
             for (rank, &node) in after.iter().enumerate() {
                 if let Some(index) = changes.node_index(node) {
                     changes.authored_ranks.insert(index, rank);

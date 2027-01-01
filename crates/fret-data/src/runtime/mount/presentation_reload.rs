@@ -566,9 +566,10 @@ impl MountedBundle {
         let relink = expressions_changed
             || styles_changed
             || metrics_changed
-            || changed
-                .iter()
-                .any(|&dag| rom_view.reads_keyed_table(bundle, dag));
+            || changed.iter().any(|&dag| {
+                rom_view.reads_keyed_table(bundle, dag)
+                    || environment_units(old, dag) != environment_units(bundle, dag)
+            });
         let reverse_dags = (!relink
             && rom.is_none()
             && pools.is_none()
@@ -963,6 +964,35 @@ impl MountedBundle {
     }
 }
 
+impl super::Binding {
+    pub(super) fn relinked(self, mount: &MountedBundle) -> Option<Self> {
+        let owner = mount.bundle.rom.owners.get(&self.owner_id)?;
+        owner.bindings.get(self.binding_index as usize).copied()
+    }
+}
+
+impl super::build::DisplayTemplate {
+    // Empty loops have no entries in Sites. Rebuild their constant proofs
+    // lazily against the published image, including relocated ink handles.
+    pub(super) fn relink(&mut self, mount: &MountedBundle) -> Option<()> {
+        let props = if let Some(plan) = &self.initial {
+            self.initial = Some(plan.relink(mount, &self.tag)?);
+            self.initial.as_ref()?.props()
+        } else {
+            for prop in &mut self.props {
+                prop.binding = prop.binding.relinked(mount)?;
+                if !mount.display_prop_admissible(prop) {
+                    return None;
+                }
+            }
+            &self.props
+        };
+        self.direct = style::DirectPlan::link(&mount.bundle.program, props);
+        self.features = super::dirty::Features::read(props);
+        Some(())
+    }
+}
+
 // These values project appearance without rebinding a node's routes or identity.
 fn presentation_property(name: &str) -> bool {
     let prop = BuiltinProp::from_name(name);
@@ -970,6 +1000,25 @@ fn presentation_property(name: &str) -> bool {
         // The staged projector also expands skin calls and renders plain text.
         || matches!(prop, Some(BuiltinProp::Skin | BuiltinProp::Text | BuiltinProp::Content))
         || matches!(name, "@transition:duration" | "@transition:curve")
+}
+
+// Identical instructions can read different length tags from the constant pool.
+// Keep the constant fast path distinct from a linked DAG with no unit readers.
+fn environment_units(bundle: &FretBundle, id: u32) -> Option<u8> {
+    if bundle.constant_dag(id) {
+        return None;
+    }
+    let dag = bundle.dag(id)?;
+    Some(
+        dag.ops
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(dag.reg_types)
+            .fold(0, |mask, (op, &ty)| {
+                mask | super::dirty::unit_mask(bundle, dag.const_base, op, ty, false)
+            }),
+    )
 }
 
 fn changed_dags(old: &FretBundle, next: &FretBundle, relink: bool) -> Option<SmallVec<[u32; 4]>> {

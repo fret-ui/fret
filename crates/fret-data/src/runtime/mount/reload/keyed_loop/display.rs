@@ -2,31 +2,79 @@
 //! Prepare owns one immutable template and future ordinals. Only commit spawns.
 use super::*;
 use crate::runtime::mount::{
-    ParameterBinding,
+    Binding, ParameterBinding,
     build::{DisplayTemplate, LoopInputs},
     dirty,
     events::RowEvents,
 };
 use fret_loader::OP_LOAD_PSEUDO_STATE;
 
+#[derive(Clone, Copy)]
+enum Source {
+    Row(usize),
+    Ancestor(usize),
+}
+
+#[derive(Clone)]
 pub(super) struct FrameTemplate {
     pub(super) caller: usize,
     pub(super) record: usize,
     owner: u16,
     parent: Option<usize>,
-    actuals: Vec<(ParameterBinding, Option<usize>)>,
+    actuals: Vec<(Source, u16, Binding)>,
     provided: SmallVec<[u16; 4]>,
 }
 
 pub(super) struct Shape {
+    image: crate::runtime::bundle::BundleImage,
+    owner: u16,
+    group: u64,
     pub(super) calls: Vec<FrameTemplate>,
     nodes: Vec<(Option<usize>, usize, DisplayTemplate)>,
 }
 
+impl Shape {
+    fn owner(&self, frame: usize) -> u16 {
+        if frame == 0 {
+            self.owner
+        } else {
+            self.calls[frame - 1].owner
+        }
+    }
+
+    fn for_image(self: &Arc<Self>, mount: &MountedBundle) -> Option<Arc<Self>> {
+        if self.image.matches(&mount.bundle.program) {
+            return Some(Arc::clone(self));
+        }
+        // Presentation publication keeps structural sites, but expressions
+        // and constant pools can change while this loop has no readers.
+        let mut nodes = self.nodes.clone();
+        for (_, _, seed) in &mut nodes {
+            seed.relink(mount)?;
+        }
+        let mut calls = self.calls.clone();
+        for (i, call) in calls.iter_mut().enumerate() {
+            for (source, _, b) in &mut call.actuals {
+                *b = b.relinked(mount)?;
+                if !mount.display_argument(b.dag)
+                    || matches!(*source, Source::Row(offset) if offset == i + 1 && mount.bundle.program.dag(b.dag)?.sources().len() != 0)
+                {
+                    return None;
+                }
+            }
+        }
+        Some(Arc::new(Self {
+            image: mount.bundle.program.image_ref(),
+            owner: self.owner,
+            group: self.group,
+            calls,
+            nodes,
+        }))
+    }
+}
+
 pub(super) struct DisplayRows {
-    template: Shape,
-    inputs: LoopInputs,
-    frames: Vec<usize>,
+    pub(super) template: Arc<Shape>,
     nodes: Vec<usize>,
     identities: Vec<SiteIdentity>,
     events: RowEvents,
@@ -35,14 +83,14 @@ pub(super) struct DisplayRows {
 impl DisplayRows {
     pub(super) fn can_commit(&self, mount: &MountedBundle, scratch: &KeyedLoopScratch) -> bool {
         scratch.leaving.is_empty()
-            && self.frames.len() == scratch.entering.len() * (1 + self.template.calls.len())
+            && self.events.frames.len() == scratch.entering.len() * (1 + self.template.calls.len())
             && !self.template.nodes.is_empty()
             && scratch
                 .entering
                 .len()
                 .checked_mul(self.template.nodes.len())
                 == Some(self.nodes.len())
-            && self.identities.len() == self.frames.len() + self.nodes.len()
+            && self.identities.len() == self.events.frames.len() + self.nodes.len()
             && self.events.can_attach(mount)
     }
 }
@@ -55,7 +103,11 @@ impl KeyedLoopPlan {
         let Some(Insertion::Display(rows)) = self.insertion.as_deref_mut() else {
             panic!("expected display admission")
         };
-        (&mut rows.identities, &mut rows.frames, &mut rows.nodes)
+        (
+            &mut rows.identities,
+            &mut rows.events.frames,
+            &mut rows.nodes,
+        )
     }
 }
 
@@ -130,28 +182,37 @@ impl MountedBundle {
             && frame.host_parameters.is_empty()
             && owner.outputs.is_empty()
             && RecycleMode::KeyedSwap.accepts_frame(frame)
-            && frame.actuals.iter().all(|a| {
-                self.bundle.program.dag(a.binding.dag).is_some_and(|d| {
-                    self.bundle
-                        .rom
-                        .split_lets(&self.bundle.program, a.binding.dag)
-                        .is_empty()
-                        && d.sources().all(|s| {
-                            matches!(s.opcode, OP_LOAD_PARAM | fret_loader::OP_LOAD_EXTERN)
-                        })
-                        && !d.ops.as_chunks::<8>().0.iter().any(|op| {
-                            matches!(
-                                op[0],
-                                OP_LOAD_PSEUDO_STATE
-                                    | fret_loader::OP_HAS_SLOT
-                                    | fret_loader::OP_IS_PROVIDED
-                            )
-                        })
-                })
-            })
+            && frame
+                .actuals
+                .iter()
+                .all(|a| self.display_argument(a.binding.dag))
     }
 
-    pub(super) fn display_template(&self, tree: &UiTree, scope: usize, row: &Row) -> Option<Shape> {
+    fn display_argument(&self, dag: u32) -> bool {
+        self.bundle.program.dag(dag).is_some_and(|d| {
+            self.bundle
+                .rom
+                .split_lets(&self.bundle.program, dag)
+                .is_empty()
+                && d.sources()
+                    .all(|s| matches!(s.opcode, OP_LOAD_PARAM | fret_loader::OP_LOAD_EXTERN))
+                && !d.ops.as_chunks::<8>().0.iter().any(|op| {
+                    matches!(
+                        op[0],
+                        OP_LOAD_PSEUDO_STATE
+                            | fret_loader::OP_HAS_SLOT
+                            | fret_loader::OP_IS_PROVIDED
+                    )
+                })
+        })
+    }
+
+    pub(super) fn display_template(
+        &self,
+        tree: &UiTree,
+        scope: usize,
+        row: &Row,
+    ) -> Option<Arc<Shape>> {
         let frame = &self.bundle.instances[row.frames[0]];
         let anchor = &self.bundle.scopes[scope];
         let owner = &self.bundle.rom.owners[&frame.owner];
@@ -167,8 +228,59 @@ impl MountedBundle {
             || !frame.host_parameters.is_empty()
             || !RecycleMode::KeyedSwap.accepts_frame(frame)
             || frame.theme_parent != anchor.parent
-            || !owner.supports_display_body(body.clone())
         {
+            return None;
+        }
+        // Recheck mutable tree state even on a cache hit. Once every parent
+        // matches, counting edges also rules out foreign children.
+        let mut members = row.roots.len();
+        for &index in &row.nodes {
+            let node = &self.bundle.nodes[index];
+            if !node.plain_display()
+                || !node.positional
+                || node.row_structural_branch
+                || !node.keyed_row
+                || node.theme_parent != node.parent
+                || tree.text_edit(node.node).is_some()
+                || tree.key(node.node).is_some()
+                || tree.parent(node.node)
+                    != Some(
+                        node.parent
+                            .map_or(self.bundle.root, |p| self.bundle.nodes[p].node),
+                    )
+            {
+                return None;
+            }
+            members += tree.children(node.node).len();
+        }
+        if members != row.nodes.len() {
+            return None;
+        }
+        let group = frame.loop_inputs?.group;
+        // Rebase and parent changes discard the proof. After a presentation
+        // edit, take the new shared plans from the surviving row.
+        if let Some(shape) = anchor.keyed.as_ref()?.shape.as_ref()
+            && shape.image.matches(&self.bundle.program)
+            && shape.owner == frame.owner
+            && shape.group == group
+            && shape.calls.len() + 1 == row.frames.len()
+            && shape.nodes.len() == row.nodes.len()
+            && shape
+                .nodes
+                .iter()
+                .zip(&row.nodes)
+                .all(|((parent, source, seed), &index)| {
+                    let node = &self.bundle.nodes[index];
+                    node.record == seed.record
+                        && node.instance == row.frames[*source]
+                        && node.parent == parent.map(|i| row.nodes[i]).or(anchor.parent)
+                        && node.structural_branch == seed.structural_branch
+                        && tree.is_item_group(node.node) == seed.item_group
+                })
+        {
+            return Some(Arc::clone(shape));
+        }
+        if !owner.supports_display_body(body.clone()) {
             return None;
         }
         let offsets: FxHashMap<_, _> = row
@@ -213,20 +325,24 @@ impl MountedBundle {
                 }
                 // A call reads an earlier row frame or a surviving lexical
                 // ancestor. Constant defaults are evaluated in the callee.
-                let local = frames.get(&actual.source).copied();
-                match local {
-                    Some(i) if i < offset => {}
+                let source = match frames.get(&actual.source).copied() {
                     Some(i)
-                        if i == offset
-                            && self.bundle.program.dag(actual.binding.dag)?.sources().len()
-                                == 0 => {}
-                    None if std::iter::successors(frame.lexical_parent, |&i| {
-                        self.bundle.instances[i].lexical_parent
-                    })
-                    .any(|i| i == actual.source) => {}
+                        if i < offset
+                            || i == offset
+                                && self.bundle.program.dag(actual.binding.dag)?.sources().len()
+                                    == 0 =>
+                    {
+                        Source::Row(i)
+                    }
+                    None => Source::Ancestor(
+                        std::iter::successors(frame.lexical_parent, |&i| {
+                            self.bundle.instances[i].lexical_parent
+                        })
+                        .position(|i| i == actual.source)?,
+                    ),
                     _ => return None,
-                }
-                actuals.push((actual, local));
+                };
+                actuals.push((source, actual.slot, actual.binding));
             }
             calls.push(FrameTemplate {
                 caller,
@@ -244,23 +360,6 @@ impl MountedBundle {
             let frame = &self.bundle.instances[node.instance];
             let owner = &self.bundle.rom.owners[&frame.owner];
             if source == 0 && !body.contains(&(node.record as usize))
-                || !node.plain_display()
-                || !node.positional
-                || node.row_structural_branch
-                || !node.keyed_row
-                || node.theme_parent != node.parent
-                || tree.text_edit(node.node).is_some()
-                || tree.key(node.node).is_some()
-                || tree.parent(node.node)
-                    != Some(
-                        node.parent
-                            .map_or(self.bundle.root, |p| self.bundle.nodes[p].node),
-                    )
-                || tree.children(node.node).iter().any(|&id| {
-                    !self
-                        .node_index(id)
-                        .is_some_and(|i| offsets.contains_key(&i))
-                })
                 || node.props().iter().any(|p| {
                     node.prop_instance(p) != node.instance || !self.display_prop_admissible(p)
                 })
@@ -293,17 +392,65 @@ impl MountedBundle {
                     tag: node.tag.clone(),
                     defaults: node.defaults.clone(),
                     input_role: node.input_role.clone(),
-                    props: node.props.clone(),
+                    props: node
+                        .props
+                        .iter()
+                        .cloned()
+                        .map(|mut p| {
+                            p.instance = source;
+                            p
+                        })
+                        .collect(),
                     direct: node.direct,
                     initial: node.initial.clone(),
                     features: dirty::Features::read(node.props()),
                 },
             ));
         }
-        Some(Shape {
+        Some(Arc::new(Shape {
+            image: self.bundle.program.image_ref(),
+            owner: frame.owner,
+            group,
             calls,
             nodes: template,
-        })
+        }))
+    }
+
+    fn live_display_shape(
+        &self,
+        tree: &UiTree,
+        scope: usize,
+        live: &RetainedKeyedLoop,
+    ) -> Option<Arc<Shape>> {
+        self.keyed_template(live)?;
+        let row = live.rows.first()?;
+        let frame = &self.bundle.instances[row.frames[0]];
+        let inputs = frame.loop_inputs?;
+        if inputs.parent != live.outer
+            || frame.lexical_parent != Some(live.outer)
+            || inputs.source != Some(live.dags[0])
+            || [inputs.item, inputs.index] != live.slots
+            || frame.owner != self.bundle.instances[live.outer].owner
+            || live.rows.iter().any(|r| r.key.1 != 0)
+        {
+            return None;
+        }
+        self.display_template(tree, scope, row)
+    }
+
+    pub(super) fn retiring_display_shape(
+        &self,
+        tree: &UiTree,
+        scope: usize,
+        live: &RetainedKeyedLoop,
+    ) -> Option<Arc<Shape>> {
+        if !self.host.mods.is_empty()
+            || live.rebuild_routes
+            || self.has_row_events(&live.rows.first()?.nodes)
+        {
+            return None;
+        }
+        self.live_display_shape(tree, scope, live)
     }
 
     pub(super) fn prepare_display_rows(
@@ -319,28 +466,22 @@ impl MountedBundle {
             || !self.host.mods.is_empty()
             || live.rebuild_routes
             || !live.flat
-            || live.rows.iter().any(|r| r.key.1 != 0)
         {
             return Ok(None);
         }
-        let Some(identity) = self.keyed_template(live) else {
+        let template = if live.rows.is_empty() {
+            live.shape
+                .as_ref()
+                .filter(|shape| shape.owner == self.bundle.instances[live.outer].owner)
+                .and_then(|shape| shape.for_image(self))
+        } else {
+            self.live_display_shape(tree, scope, live)
+        };
+        let Some(template) = template else {
             return Ok(None);
         };
-        let row = &live.rows[0];
-        let Some(template) = self.display_template(tree, scope, row) else {
-            return Ok(None);
-        };
-        let frame = &self.bundle.instances[row.frames[0]];
-        let inputs = frame.loop_inputs.ok_or(rom::INVALID)?;
-        if inputs.parent != live.outer
-            || inputs.source != Some(live.dags[0])
-            || [inputs.item, inputs.index] != live.slots
-            || frame.owner != self.bundle.instances[live.outer].owner
-        {
-            return Ok(None);
-        }
         let count = template.nodes.len().saturating_mul(scratch.entering.len());
-        let frame_count = row.frames.len().saturating_mul(scratch.entering.len());
+        let frame_count = (1 + template.calls.len()).saturating_mul(scratch.entering.len());
         if !self.check_row_capacity(live, scratch, count, frame_count)? {
             return Ok(None);
         }
@@ -362,12 +503,11 @@ impl MountedBundle {
             .iter()
             .zip(nodes.chunks_exact(template.nodes.len()))
         {
-            let id = row_identity(identity, scratch.keys[ordinal]);
+            let id = row_identity(live.identity, scratch.keys[ordinal]);
             let base = identities.len();
             identities.push(id);
             for call in &template.calls {
-                let owner =
-                    &self.bundle.rom.owners[&self.bundle.instances[row.frames[call.caller]].owner];
+                let owner = &self.bundle.rom.owners[&template.owner(call.caller)];
                 identities.push(site_identity(
                     &self.bundle.program,
                     identities[base + call.caller],
@@ -376,8 +516,7 @@ impl MountedBundle {
                 )?);
             }
             for (i, (parent, source, node)) in template.nodes.iter().enumerate() {
-                let owner =
-                    &self.bundle.rom.owners[&self.bundle.instances[row.frames[*source]].owner];
+                let owner = &self.bundle.rom.owners[&template.owner(*source)];
                 if parent
                     .map(|p| slots[p])
                     .or(self.bundle.scopes[scope].parent)
@@ -393,14 +532,18 @@ impl MountedBundle {
                 )?);
             }
         }
-        let Some(events) = self.prepare_display_events(&row.nodes, &row.frames, &nodes, &frames)?
-        else {
-            return Ok(None);
+        let events = if let Some(row) = live.rows.first() {
+            let Some(events) =
+                self.prepare_display_events(&row.nodes, &row.frames, &nodes, frames)?
+            else {
+                return Ok(None);
+            };
+            events
+        } else {
+            RowEvents::without_handlers(frames)
         };
         Ok(Some(DisplayRows {
             template,
-            inputs,
-            frames,
             nodes,
             identities,
             events,
@@ -413,19 +556,33 @@ impl MountedBundle {
         live: &mut RetainedKeyedLoop,
         tree: &mut UiTree,
         store: &mut DataStore,
-        scratch: &KeyedLoopScratch,
+        scratch: &mut KeyedLoopScratch,
         items: &[UiValue],
     ) -> Result<Vec<Row>, BundleError> {
         let DisplayRows {
             template,
-            inputs,
-            frames,
             nodes,
             identities,
             events,
         } = display;
-        let mut rows = Vec::with_capacity(scratch.entering.len());
+        let prior_nodes = self.bundle.nodes.len();
+        let prior_frames = self.bundle.instances.len();
+        let mut rows = if live.rows.is_empty() {
+            std::mem::take(&mut scratch.rows)
+        } else {
+            Vec::new()
+        };
+        rows.reserve_exact(scratch.entering.len());
         let parent = self.node_index(live.parent);
+        let roots = template
+            .nodes
+            .iter()
+            .filter(|(p, _, _)| p.is_none())
+            .count();
+        scratch
+            .after
+            .reserve(scratch.before.len() + roots * scratch.entering.len());
+        let [item, index] = live.slots;
         let mut identities = identities.into_iter();
         // Record the actual slots as they are claimed, including a partial row.
         // No lifecycle tables or routes are published until every slot matches.
@@ -433,7 +590,7 @@ impl MountedBundle {
             for (i, &(ordinal, _)) in scratch.entering.iter().enumerate() {
                 let outer = &self.bundle.instances[live.outer];
                 let width = template.calls.len() + 1;
-                let frame_slots = &frames[i * width..(i + 1) * width];
+                let frame_slots = &events.frames[i * width..(i + 1) * width];
                 let node_slots = &nodes[i * template.nodes.len()..(i + 1) * template.nodes.len()];
                 let frame = frame_slots[0];
                 let mut instance = Instance {
@@ -446,14 +603,19 @@ impl MountedBundle {
                     loop_inputs: Some(LoopInputs {
                         frame,
                         row_key: scratch.row_keys[ordinal].map(|key| (live.dags[1], key)),
-                        ..inputs
+                        group: template.group,
+                        duplicate_group: false,
+                        parent: live.outer,
+                        source: Some(live.dags[0]),
+                        item,
+                        index,
                     }),
                     ..Default::default()
                 };
-                if let Some(slot) = inputs.item {
+                if let Some(slot) = item {
                     instance.parameters.insert(slot, items[ordinal].clone());
                 }
-                if let Some(slot) = inputs.index {
+                if let Some(slot) = index {
                     instance
                         .parameters
                         .insert(slot, UiValue::I64(ordinal as i64));
@@ -462,10 +624,13 @@ impl MountedBundle {
                     .bundle
                     .instances
                     .insert(&mut live.vacant_frames, instance);
+                let mut claimed = SmallVec::with_capacity(width);
+                claimed.push(actual);
                 rows.push(Row {
                     key: scratch.keys[ordinal],
-                    frames: smallvec::smallvec![actual],
-                    ..Default::default()
+                    frames: claimed,
+                    nodes: SmallVec::with_capacity(node_slots.len()),
+                    roots: SmallVec::with_capacity(roots),
                 });
                 if actual != frame {
                     return Err(rom::INVALID.into());
@@ -477,12 +642,25 @@ impl MountedBundle {
                     let actuals = call
                         .actuals
                         .iter()
-                        .map(|&(actual, local)| ParameterBinding {
-                            source: local.map_or(actual.source, |i| frame_slots[i]),
-                            theme_parent,
-                            ..actual
+                        .map(|&(source, slot, binding)| {
+                            let source = match source {
+                                Source::Row(i) => frame_slots[i],
+                                Source::Ancestor(depth) => {
+                                    std::iter::successors(Some(live.outer), |&i| {
+                                        self.bundle.instances[i].lexical_parent
+                                    })
+                                    .nth(depth)
+                                    .ok_or(rom::INVALID)?
+                                }
+                            };
+                            Ok(ParameterBinding {
+                                source,
+                                theme_parent,
+                                slot,
+                                binding,
+                            })
                         })
-                        .collect();
+                        .collect::<Result<_, BundleError>>()?;
                     let instance = Instance {
                         owner: call.owner,
                         state_scope: frame,
@@ -524,6 +702,11 @@ impl MountedBundle {
                     tree.set_item_group(id, seed.item_group);
                     let node = seed.instantiate(admitted, identity, frame, parent_index);
                     let slot = self.bundle.nodes.insert(&mut live.vacant_nodes, node);
+                    if i == 0
+                        && let Some(plan) = &self.bundle.nodes[slot].initial
+                    {
+                        plan.prepare(self, slot, tree, store);
+                    }
                     let expected = node_slots[row.nodes.len()];
                     if offset.is_none() {
                         row.roots.push(slot);
@@ -542,10 +725,14 @@ impl MountedBundle {
                     let _ = tree.remove_subtree(self.bundle.nodes[root].node);
                 }
                 for &index in row.nodes.iter().rev() {
-                    self.bundle.nodes.remove(&mut live.vacant_nodes, index);
+                    self.bundle
+                        .nodes
+                        .undo_insert(&mut live.vacant_nodes, index, prior_nodes);
                 }
                 for &slot in row.frames.iter().rev() {
-                    self.bundle.instances.remove(&mut live.vacant_frames, slot);
+                    self.bundle
+                        .instances
+                        .undo_insert(&mut live.vacant_frames, slot, prior_frames);
                 }
             }
             return Err(error);

@@ -865,6 +865,7 @@ fn reduced_motion(environment: Option<SurfaceEnvironment>) -> Option<bool> {
 macro_rules! registrations {
     (lists { $($list:ident: $flag:ident),* } maps { $($map:ident: $source:ident($key:ty)),* }) => {
         #[derive(Clone, Copy)]
+        #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
         enum Source {
             $($flag,)*
             $($source($key),)*
@@ -1119,9 +1120,13 @@ impl Link<'_> {
             for guard in &node.gates {
                 self.dag(guard.dag, Some(guard.instance), scope, target);
             }
+            let props = node.props();
+            let dependencies = node.initial.as_ref().map(|plan| &*plan.dependencies);
+            let count = dependencies.map_or(props.len(), <[u16]>::len);
             #[cfg(test)]
-            LINKED_PROPERTIES.set(LINKED_PROPERTIES.get() + node.props().len());
-            for prop in node.props() {
+            LINKED_PROPERTIES.set(LINKED_PROPERTIES.get() + count);
+            for i in 0..count {
+                let prop = &props[dependencies.map_or(i, |indices| usize::from(indices[i]))];
                 for guard in &prop.guards {
                     self.dag(guard.dag, Some(guard.instance), scope, target);
                 }
@@ -5157,6 +5162,81 @@ export component Main() { col { if shown { text &a(first) } else { text &b(secon
             let ordinal = graph.subscription.as_ref().unwrap().index(active).unwrap();
             assert_eq!(&*graph.path_readers[ordinal], &[Target::node(slot)]);
         }
+    }
+
+    #[test]
+    fn display_dependency_indices_match_full_linkage_and_release_edges() {
+        use crate::UiValue;
+        let (mut tree, mut store, mut mount) = scene(
+            r#"@fret(1)
+tokens Palette as ui { ink: Color = #123456 }
+extern readonly items: List<Int>
+extern readonly label: String
+skin Card { bg: #223344
+    when .hover { bg: #445566 } }
+export component Main() {
+    state count: Int = 1
+    col { for item in items key item {
+        row(skin: Card, w: 40px, h: 16dp, gap: 2px, pad: 1vw) {
+            text(f"{item} {label} {count}", font_size: 1rem, color: #112233)
+            frame(w: 4px, h: 4px, bg: #ffeedd)
+            text("token", color: $ui.ink)
+        }
+    } }
+}"#,
+            &[
+                (
+                    "items",
+                    UiValue::from(vec![UiValue::I64(1), UiValue::I64(2)]),
+                ),
+                ("label", "x".into()),
+            ],
+        );
+        let link = |mount: &MountedBundle| {
+            let mut link = Link {
+                mount,
+                tree: Some(&tree),
+                store: None,
+                slots: &graph(mount).slots,
+                readers: Readers::default(),
+                virtual_rows: Default::default(),
+            };
+            LINKED_PROPERTIES.set(0);
+            link.link_nodes(
+                1..mount.bundle.nodes.len(),
+                &mut FxHashMap::default(),
+                |_| {},
+            );
+            let mut registrations = Registrations::default();
+            registrations.index(&link.readers);
+            (registrations.edges, LINKED_PROPERTIES.get())
+        };
+        let (fast, linked) = link(&mount);
+        let readers = &graph(&mount).readers;
+        assert!(!readers.pseudo.is_empty() && !readers.token_readers.is_empty());
+        assert!(
+            !readers.units[0].is_empty()
+                && !readers.units[2].is_empty()
+                && !readers.units[3].is_empty()
+        );
+        for node in mount.bundle.nodes.iter_mut() {
+            node.detach_properties();
+        }
+        let (full, total) = link(&mount);
+        assert!(linked < total);
+        assert_eq!(fast.heads, full.heads);
+        assert_eq!(fast.slots, full.slots);
+        let path = store.path("items");
+        assert!(store.set(path, UiValue::empty_list()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        let graph = graph(&mount);
+        assert!(graph.readers.units.iter().all(|edges| edges.is_empty()));
+        assert!(graph.readers.pseudo.is_empty() && graph.readers.token_readers.is_empty());
+        assert!(
+            fast.heads
+                .keys()
+                .all(|target| !graph.registrations.edges.heads.contains_key(target))
+        );
     }
 
     #[test]

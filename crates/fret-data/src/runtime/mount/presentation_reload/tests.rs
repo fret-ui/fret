@@ -7,6 +7,77 @@ use fret_render::Color;
 
 use super::*;
 
+#[test]
+fn constant_length_unit_edits_relink_surviving_display_rows() {
+    use crate::{SurfaceEnvironment, UiValue};
+    use fret_core::layout::ViewportMetrics;
+
+    let compile = |length| {
+        FretBundle::compile_single_module(&format!(
+            r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() {{
+    col &list {{ for item in items key item {{ frame(radius: {length}) }} }}
+}}"#
+        ))
+        .unwrap()
+    };
+    let base = SurfaceEnvironment::new(ViewportMetrics::new([800., 600.]), 1., 1.);
+    let scene = |bundle: &FretBundle, env| {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let items = store.path("items");
+        assert!(store.set(items, UiValue::from(vec![UiValue::I64(1)])));
+        let options = BundleMountOptions::default().with_environment(env);
+        let mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                options.with_extern_paths(&[items]),
+            )
+            .unwrap();
+        let id = tree.children(mount.named_node("list").unwrap())[0];
+        (mount, tree, store, id)
+    };
+    for (from, to, relink) in [
+        ("8px", "8dp", true),
+        ("8dp", "8rem", true),
+        ("8rem", "8dp", true),
+        ("8dp", "8px", true),
+        ("8dp", "9dp", false),
+    ] {
+        let (old, next) = (compile(from), compile(to));
+        let (mut mount, mut tree, mut store, id) = scene(&old, base);
+        let paths = [store.path("items")];
+        let options = BundleMountOptions::default()
+            .with_environment(base)
+            .with_extern_paths(&paths);
+        let plan = mount
+            .prepare_presentation_reload(&next, "Main", &tree, &store, options)
+            .unwrap();
+        assert_eq!(plan.relink, relink, "{from} -> {to}");
+        mount
+            .publish_presentation_reload(plan, &mut tree, &mut store)
+            .unwrap();
+        for env in [
+            base,
+            base.with_hud_scale(2.),
+            base,
+            base.with(|env| env.viewport.root_font_size = 24.),
+        ] {
+            mount.set_surface_environment(env);
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert_eq!(tree.children(mount.named_node("list").unwrap()), [id]);
+            let (_, cold, _, fresh) = scene(&next, env);
+            assert_eq!(
+                tree.style(id),
+                cold.style(fresh),
+                "{from} -> {to} at {env:?}"
+            );
+        }
+    }
+}
+
 fn assert_matches_rebuild(mount: &MountedBundle, bundle: &FretBundle) {
     assert_eq!(
         mount.bundle.rom.as_ref(),

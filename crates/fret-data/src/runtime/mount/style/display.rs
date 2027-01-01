@@ -215,13 +215,14 @@ impl Retained {
 #[derive(Debug)]
 pub(in crate::runtime::mount) struct InitialPlan {
     props: Box<[Property]>,
+    pub(in crate::runtime::mount) dependencies: Box<[u16]>,
     resting: OnceLock<Option<Box<Resting>>>,
     pub(super) skin: Option<(u32, u32)>,
-    pub(super) declarations: Vec<Declaration>,
+    pub(super) declarations: Box<[Declaration]>,
     pub(super) inline_start: usize,
     pub(super) deferrable: bool,
     pub(super) decorative: bool,
-    winners: Vec<usize>,
+    winners: Box<[usize]>,
 }
 
 const _: () = assert!(size_of::<InitialPlan>() <= 112);
@@ -293,6 +294,10 @@ impl Declaration {
 }
 
 impl InitialPlan {
+    pub(in crate::runtime::mount) fn props(&self) -> &[Property] {
+        &self.props
+    }
+
     pub(super) fn resting(&self) -> Option<&Resting> {
         self.resting.get()?.as_deref()
     }
@@ -481,12 +486,14 @@ impl InitialPlan {
 
     // Presentation edits retain binding sites, but can relocate ink handles
     // and change constant proofs. Rebuild both from the newly published image.
-    pub(super) fn relink(&self, mount: &MountedBundle, tag: &str) -> Option<Arc<Self>> {
+    pub(in crate::runtime::mount) fn relink(
+        &self,
+        mount: &MountedBundle,
+        tag: &str,
+    ) -> Option<Arc<Self>> {
         let mut props = self.props.to_vec();
         for prop in &mut props {
-            let binding = prop.binding;
-            let owner = mount.bundle.rom.owners.get(&binding.owner_id)?;
-            prop.binding = *owner.bindings.get(binding.binding_index as usize)?;
+            prop.binding = prop.binding.relinked(mount)?;
         }
         Self::link(mount, tag, &mut props)
     }
@@ -521,9 +528,55 @@ impl InitialPlan {
                 constant: bundle.constant_dag(binding.dag).then(Constant::default),
             })
         };
-        for prop in props.iter() {
+        let mut dependencies = Vec::new();
+        for (index, prop) in props.iter().enumerate() {
             if !mount.display_prop_admissible(prop) {
                 return None;
+            }
+            // Admission already excludes guards, split lets and pooled tokens.
+            // Even constant skins and properties with implicit effects still link.
+            use BuiltinProp::*;
+            let b = prop.binding;
+            if !bundle.constant_dag(b.dag)
+                || mount.bundle.pools.binding_units(b) != 0
+                || !matches!(
+                    b.key.builtin(),
+                    Some(
+                        Text | Content
+                            | W
+                            | H
+                            | Bg
+                            | Color
+                            | Opacity
+                            | Hit
+                            | Selectable
+                            | A11y
+                            | Radius
+                            | Pad
+                            | Padding
+                            | PadX
+                            | PadY
+                            | PadStart
+                            | PadEnd
+                            | PadTop
+                            | PadBottom
+                            | Gap
+                            | AlignX
+                            | AlignY
+                            | Align
+                            | Wrap
+                            | FontSize
+                            | FontWeight
+                            | TextAlign
+                            | LineHeight
+                            | Border
+                            | BorderBottom
+                            | BorderTop
+                            | BoxShadow
+                    )
+                )
+            {
+                dependencies.push(u16::try_from(index).ok()?);
             }
             if prop.binding.key == PropKey::Builtin(BuiltinProp::Skin) {
                 let dag = prop.binding.dag;
@@ -590,12 +643,17 @@ impl InitialPlan {
             winners[slot] = index;
             declaration.slot = slot;
         }
+        // All plan properties are local to the instantiating frame.
+        for prop in props.iter_mut() {
+            prop.instance = 0;
+        }
         Some(Arc::new(Self {
             resting: OnceLock::new(),
             props: std::mem::take(props).into_boxed_slice(),
-            winners,
+            dependencies: dependencies.into_boxed_slice(),
+            winners: winners.into_boxed_slice(),
             skin,
-            declarations,
+            declarations: declarations.into_boxed_slice(),
             inline_start,
             deferrable,
             decorative,
