@@ -10,12 +10,35 @@ use crate::{TimeAxisTransform, TimelineController, TimelineSelectId, TimelineTra
 /// Borrowed track and row geometry for a visible dope sheet entry.
 #[derive(Debug, Clone, Copy)]
 pub struct TrackRow<'a> {
+    pub(crate) index: usize,
+    pub(crate) track: &'a TimelineTrack,
+    pub(crate) bounds: Rect,
+}
+
+impl<'a> TrackRow<'a> {
+    /// Creates a view of a track in the expanded order.
+    pub const fn new(index: usize, track: &'a TimelineTrack, bounds: Rect) -> Self {
+        Self {
+            index,
+            track,
+            bounds,
+        }
+    }
+
     /// Index in the expanded track order, independent of recycling and scroll.
-    pub index: usize,
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
     /// Model row whose keys are projected here.
-    pub track: &'a TimelineTrack,
+    pub const fn track(&self) -> &'a TimelineTrack {
+        self.track
+    }
+
     /// Row rectangle in surface pixels.
-    pub bounds: Rect,
+    pub const fn bounds(&self) -> Rect {
+        self.bounds
+    }
 }
 
 impl TrackRow<'_> {

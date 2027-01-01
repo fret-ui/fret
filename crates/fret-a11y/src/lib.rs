@@ -9,6 +9,7 @@ pub use scheduler::{A11yFrame, A11yScrollFrame, A11yValueUpdate};
 pub use text::{TextA11yAdapter, WindowedTextProjection};
 pub use virtual_viewport::{VirtualItem, VirtualReveal, VirtualViewport, VirtualWindows};
 
+mod admission;
 mod custom_text;
 mod presentation;
 #[cfg(test)]
@@ -17,10 +18,12 @@ mod scheduler;
 mod text;
 mod virtual_viewport;
 
+use admission::{Frontier, Prepared, ProjectionScratch, ProjectionWork};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::{
-    collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     iter::successors,
+    num::NonZeroUsize,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -92,11 +95,11 @@ struct ProjectionPass<'a> {
     tree: &'a UiTree,
     scope: &'a SemanticPresentation,
     windows: &'a VirtualWindows,
-    custom: &'a mut HashMap<NodeId, custom_text::Slot>,
+    custom: &'a mut FxHashMap<NodeId, custom_text::Slot>,
     semantics: SemanticsProjection<'a>,
-    membership: HashMap<NodeId, Option<NodeId>>,
-    path: Vec<NodeId>,
-    reserved: HashMap<NodeId, Exposure>,
+    membership: &'a mut FxHashMap<NodeId, Option<NodeId>>,
+    path: &'a mut Vec<NodeId>,
+    admitted: &'a mut FxHashMap<NodeId, Option<(AccessId, F)>>,
     scroll_due: bool,
     scroll_containers: &'a [NodeId],
     timed: bool,
@@ -136,19 +139,19 @@ impl ProjectionPass<'_> {
     }
 
     fn node(&mut self, id: NodeId) -> Option<SemanticsNode> {
-        let flags = self.flags(id)?;
+        self.presented_root(id)?;
         let mut semantic = self.semantics.node(id)?;
-        semantic.flags = flags;
+        semantic.flags = self.scope.project_flags(id, semantic.flags)?;
         Some(semantic)
     }
 
     fn exposure(
-        &mut self,
-        published: &HashMap<NodeId, PublishedNode>,
+        &self,
+        old: Option<&PublishedNode>,
         id: NodeId,
         flags: F,
+        root: NodeId,
     ) -> Option<Exposure> {
-        let root = self.presented_root(id)?;
         let identity = ExposureIdentity::current(self.tree, id, self.scope.openings[&root], flags)?;
         if let Some(slot) = self
             .custom
@@ -173,17 +176,24 @@ impl ProjectionPass<'_> {
                 custom: false,
             });
         }
-        if let Some(old) = published.get(&id).filter(|node| {
+        if let Some(old) = old.filter(|node| {
             !node.exposure.custom && !node.exposure.logical && node.exposure.identity == identity
         }) {
             return Some(old.exposure);
         }
-        Some(
-            *self
-                .reserved
-                .entry(id)
-                .or_insert_with(|| Exposure::issue(identity)),
-        )
+        Some(Exposure::issue(identity))
+    }
+
+    // A tombstone shadows a still-published address until the commit retires it.
+    fn projected(
+        &self,
+        published: &FxHashMap<NodeId, PublishedNode>,
+        id: NodeId,
+    ) -> Option<(AccessId, F)> {
+        self.admitted
+            .get(&id)
+            .copied()
+            .unwrap_or_else(|| published.get(&id).map(|n| (n.exposure.id, n.flags)))
     }
 
     fn table_ancestor(&mut self, parent: NodeId) -> Option<NodeId> {
@@ -207,13 +217,10 @@ impl ProjectionPass<'_> {
             .copied()
             .collect();
         while let Some(id) = pending.pop() {
-            if self.scope.openings.contains_key(&id)
-                || self.tree.layers().is_layer_root(id)
-                || self.flags(id).is_none()
-            {
+            if self.scope.openings.contains_key(&id) || self.tree.layers().is_layer_root(id) {
                 continue;
             }
-            let Some(semantic) = self.semantics.node(id) else {
+            let Some(semantic) = self.node(id) else {
                 continue;
             };
             match semantic.role {
@@ -227,19 +234,6 @@ impl ProjectionPass<'_> {
             }
         }
         None
-    }
-}
-
-#[derive(Default)]
-struct ProjectionWork {
-    pending: Vec<NodeId>,
-    full: HashSet<NodeId>,
-}
-
-impl ProjectionWork {
-    fn rebuild(&mut self, ids: impl IntoIterator<Item = NodeId>) {
-        self.pending
-            .extend(ids.into_iter().filter(|&id| self.full.insert(id)));
     }
 }
 
@@ -347,7 +341,8 @@ struct PublishedNode {
     links: Vec<NodeId>,
     text: Option<PublishedText>,
     shell: Node,
-    contents: Option<AccessId>,
+    flow_grid_rows: Vec<AccessId>,
+    contents: Option<(AccessId, Vec<AccessId>)>,
     scroll: Option<(AccessId, Node)>,
     virtual_actions: Vec<AccessId>,
     virtual_focus: Option<AccessId>,
@@ -358,7 +353,7 @@ struct PublishedNode {
 #[derive(Default)]
 struct PublishedWindow {
     children: Vec<AccessId>,
-    branches: HashSet<NodeId>,
+    branches: FxHashSet<NodeId>,
     actions: Vec<AccessId>,
     focus: Option<AccessId>,
 }
@@ -366,7 +361,7 @@ struct PublishedWindow {
 struct FocusGuard<'a> {
     tree: &'a UiTree,
     scope: &'a SemanticPresentation,
-    published: &'a HashMap<NodeId, PublishedNode>,
+    published: &'a FxHashMap<NodeId, PublishedNode>,
 }
 
 impl FocusGuard<'_> {
@@ -418,6 +413,11 @@ impl GraftTarget {
 /// Retains the topology and text positions already published to one consumer.
 #[derive(Debug, Default)]
 pub struct Accessibility {
+    frame_node_budget: Option<NonZeroUsize>,
+    deferred_frontier: Frontier,
+    demands: FxHashSet<NodeId>,
+    retry_links: FxHashSet<NodeId>,
+    scratch: ProjectionScratch,
     active: bool,
     cursor: Option<A11yCursor>,
     announcements: Option<A11yAnnouncementCursor>,
@@ -425,27 +425,54 @@ pub struct Accessibility {
     source_tree: Option<fret_core::TreeId>,
     scope: Option<(NodeId, TreeId)>,
     roots: Vec<NodeId>,
-    occluded: HashSet<NodeId>,
+    occluded: FxHashSet<NodeId>,
     requested_focus: Option<NodeId>,
     focus: Option<AccessId>,
     window_active: bool,
     scale: f64,
     origin: [f64; 2],
-    nodes: HashMap<NodeId, PublishedNode>,
-    addressed: HashMap<AccessId, NodeId>,
-    link_users: HashMap<NodeId, HashSet<NodeId>>,
+    nodes: FxHashMap<NodeId, PublishedNode>,
+    addressed: FxHashMap<AccessId, NodeId>,
+    link_users: FxHashMap<NodeId, FxHashSet<NodeId>>,
     next_synthetic: u64,
     scheduler: A11yThrottleScheduler,
     native_changes: Vec<(NodeId, A11yChange)>,
     native_snapshot_pending: bool,
-    custom: HashMap<NodeId, custom_text::Slot>,
-    custom_dirty: HashSet<NodeId>,
+    custom: FxHashMap<NodeId, custom_text::Slot>,
+    custom_dirty: FxHashSet<NodeId>,
     virtual_windows: VirtualWindows,
-    virtual_targets: HashMap<AccessId, RevealTarget>,
-    virtual_live_users: HashMap<AccessId, HashSet<NodeId>>,
+    virtual_targets: FxHashMap<AccessId, RevealTarget>,
+    virtual_live_users: FxHashMap<AccessId, FxHashSet<NodeId>>,
 }
 
 impl Accessibility {
+    /// Limits newly materialized retained nodes per update after activation. The initial
+    /// tree, already published nodes, urgent paths and atomic composites are never split.
+    pub fn set_frame_node_budget(&mut self, max_nodes: Option<NonZeroUsize>) {
+        self.frame_node_budget = max_nodes;
+    }
+
+    /// Returns the post-activation budget, or `None` for unlimited projection.
+    pub fn frame_node_budget(&self) -> Option<NonZeroUsize> {
+        self.frame_node_budget
+    }
+
+    /// Whether another accepted update is needed to finish projection or resolve links.
+    pub fn has_pending_projection(&self) -> bool {
+        self.active
+            && (!self.deferred_frontier.is_empty()
+                || !self.demands.is_empty()
+                || !self.retry_links.is_empty())
+    }
+
+    /// Requests this node and its exposed ancestry in the next accepted update.
+    /// Hidden, removed and out-of-scope nodes cannot be forced into the presentation.
+    pub fn ensure_node_projected(&mut self, node: NodeId) {
+        if self.active {
+            self.demands.insert(node);
+        }
+    }
+
     fn track_virtual_live(
         &mut self,
         node: NodeId,
@@ -565,10 +592,9 @@ impl Accessibility {
         self.cursor.as_ref()?;
         self.scope.filter(|&(_, target)| tree == target)?;
         if id.0 & TEXT_RUN_TAG == TEXT_RUN_TAG {
-            return self
-                .custom
-                .iter()
-                .find_map(|(&node, slot)| slot.adapter.owns_run(id).then_some(node));
+            return self.custom.iter().find_map(|(&node, slot)| {
+                (slot.committed && slot.adapter.owns_run(id)).then_some(node)
+            });
         }
         self.addressed.get(&id).copied()
     }
@@ -577,6 +603,7 @@ impl Accessibility {
     pub fn reset(&mut self) {
         *self = Self {
             active: self.active,
+            frame_node_budget: self.frame_node_budget,
             next_synthetic: self.next_synthetic,
             ..Self::default()
         };
@@ -774,6 +801,7 @@ impl Accessibility {
                 || self.window_active != tree.window_has_focus(root)
                 || !self.native_changes.is_empty()
                 || self.native_snapshot_pending
+                || self.has_pending_projection()
                 || !self.custom_dirty.is_empty()
                 || self.virtual_windows.has_dirty()
                 || self.published_announcements
@@ -864,6 +892,9 @@ impl Accessibility {
             let custom = std::mem::take(&mut self.custom);
             self.reset();
             self.custom = custom;
+            for slot in self.custom.values_mut() {
+                slot.committed = false;
+            }
             self.virtual_windows = windows;
             self.announcements = announcements;
         }
@@ -907,10 +938,11 @@ impl Accessibility {
             .drain(..)
             .chain(changes.into_iter().flatten());
         let mut semantics = tree.semantics_projection();
-        let scope = SemanticPresentation::new(tree, root, &mut semantics);
+        let mut scope = SemanticPresentation::branches(tree, root, &mut semantics);
         let mut roots_changed = scope.roots != self.roots;
         let mut windows = std::mem::take(&mut self.virtual_windows);
-        let mut window_changes = Vec::new();
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let window_changes = &mut scratch.window_changes;
         if !windows.is_empty() {
             window_changes.extend(changes.by_ref());
             if snapshot
@@ -923,8 +955,17 @@ impl Accessibility {
                 windows.revoke_stale(tree, &scope);
             }
         }
+        scope.attach_submenus(tree, &mut semantics, &windows);
         if let Some(frame) = frame {
             for &(node, policy) in frame.values {
+                // Deferred nodes have no prior value to mask. Admission reads the live value.
+                if self.scope.is_some()
+                    && self.frame_node_budget.is_some()
+                    && !self.nodes.contains_key(&node)
+                {
+                    self.scheduler.retire(node);
+                    continue;
+                }
                 let flags = semantics.flags(node);
                 if let Some(root) = scope.presented_root(tree, node)
                     && NodeEligibility::projects_semantics(flags)
@@ -956,9 +997,9 @@ impl Accessibility {
             scope: &scope,
             windows: &windows,
             semantics,
-            membership: HashMap::new(),
-            path: Vec::new(),
-            reserved: HashMap::new(),
+            membership: &mut scratch.membership,
+            path: &mut scratch.path,
+            admitted: &mut scratch.admitted,
             scroll_due: scroll_due || snapshot,
             scroll_containers: frame.map_or(&[], |frame| frame.scroll_containers),
             timed,
@@ -969,13 +1010,18 @@ impl Accessibility {
             pass,
             text,
             changes
-                .chain(window_changes)
+                .chain(window_changes.drain(..))
                 .chain(custom_dirty.drain().map(|id| (id, A11yChange::Full)))
                 .chain(windows.dirty().map(|id| (id, A11yChange::Full))),
             snapshot,
             &mut roots_changed,
+            &mut scratch.work,
         );
-        custom.retain(|id, _| self.nodes.get(id).is_some_and(|n| n.exposure.custom));
+        scratch.clear();
+        self.scratch = scratch;
+        custom.retain(|id, slot| {
+            !slot.committed || self.nodes.get(id).is_some_and(|n| n.exposure.custom)
+        });
         self.custom = custom;
         self.custom_dirty = custom_dirty;
         let announcements =
@@ -1121,34 +1167,46 @@ impl Accessibility {
         changes: impl Iterator<Item = (NodeId, A11yChange)>,
         snapshot: bool,
         roots_changed: &mut bool,
+        work: &mut ProjectionWork,
     ) -> Nodes {
         let tree = pass.tree;
         let scope = pass.scope;
-        let mut work = ProjectionWork::default();
-        work.rebuild(self.scheduler.ready_values(pass.value_focus, pass.timed));
+        let queue = &mut work.queue;
+        queue.rebuild(
+            self.retry_links
+                .drain()
+                .filter(|id| self.nodes.contains_key(id)),
+        );
+        queue.rebuild(self.scheduler.ready_values(pass.value_focus, pass.timed));
         if !pass.timed {
             self.scheduler.clear_values();
         }
-        let mut transforms = Vec::new();
-        let ready_scroll: Vec<_> = self.scheduler.take_scroll(pass.scroll_due).collect();
+        work.ready_scroll
+            .extend(self.scheduler.take_scroll(pass.scroll_due));
+        let transforms = &mut work.transforms;
         for (id, change) in changes.chain(
-            ready_scroll
-                .into_iter()
+            work.ready_scroll
+                .drain(..)
                 .map(|id| (id, A11yChange::Transform)),
         ) {
             // A resize can move a cell to a different synthetic row without
             // changing its retained parent or semantic identity.
-            if let Some(parent) = self
-                .nodes
-                .get(&id)
-                .filter(|node| node.shell.role() == Role::GridCell)
-                .and_then(|node| node.parent)
+            let grid_parent = match self.nodes.get(&id) {
+                Some(node)
+                    if change != A11yChange::Transform || node.shell.role() == Role::GridCell =>
+                {
+                    node.parent
+                }
+                None if change == A11yChange::Transform => scope.parent(tree, id),
+                _ => None,
+            };
+            if let Some(parent) = grid_parent
                 && self
                     .nodes
                     .get(&parent)
                     .is_some_and(|node| node.shell.role() == Role::Grid)
             {
-                work.rebuild([parent]);
+                queue.rebuild([parent]);
             }
             if change == A11yChange::Transform {
                 if !pass.scroll_due && self.defer_scroll_geometry(tree, id, pass.scroll_containers)
@@ -1157,15 +1215,15 @@ impl Accessibility {
                 }
                 if let Some(old) = self.nodes.get(&id) {
                     if text_bounds_changed(tree, id, old) {
-                        work.rebuild([id]);
+                        queue.rebuild([id]);
                     } else {
                         transforms.push(id);
                     }
                 }
             } else {
-                work.rebuild([id]);
+                queue.rebuild([id]);
                 if !pass.windows.is_empty() {
-                    work.rebuild(ancestors(tree, id).skip(1).filter(|parent| {
+                    queue.rebuild(ancestors(tree, id).skip(1).filter(|parent| {
                         self.nodes
                             .get(parent)
                             .is_some_and(|node| node.virtual_live.is_some())
@@ -1173,163 +1231,68 @@ impl Accessibility {
                 }
             }
             if let Some(users) = self.link_users.get(&id)
-                && tree.scroll_viewport_rect(id).is_some()
+                && (tree.scroll_viewport_rect(id).is_some()
+                    || self
+                        .nodes
+                        .get(&id)
+                        .is_some_and(|old| old.shell.scroll_x().is_some()))
             {
-                work.rebuild(users.iter().copied().filter(|user| {
+                queue.rebuild(users.iter().copied().filter(|user| {
                     self.nodes
                         .get(user)
                         .is_some_and(|old| old.shell.role() == Role::ScrollBar)
                 }));
             }
         }
-        work.rebuild(
+        queue.rebuild(
             self.roots
                 .iter()
                 .copied()
                 .filter(|id| !scope.openings.contains_key(id)),
         );
-        work.rebuild(self.occluded.symmetric_difference(&scope.occluded).copied());
+        queue.rebuild(self.occluded.symmetric_difference(&scope.occluded).copied());
         for &id in &scope.roots {
-            let flags = pass.flags(id);
             let parent = scope.parent(tree, id);
             let published = self.nodes.get(&id);
             if snapshot
-                || published.map(|old| old.flags) != flags
+                || published.map(|old| old.flags) != pass.flags(id)
                 || published.is_some_and(|old| {
                     old.parent != parent || old.exposure.identity.opening != scope.openings[&id]
                 })
             {
-                work.rebuild([id]);
+                queue.rebuild([id]);
             } else if parent.is_some() || tree.parent(id).is_some() {
                 transforms.push(id);
             }
         }
+        self.admit(&mut pass, snapshot, roots_changed, work);
         let mut output = Vec::new();
-        while let Some(id) = work.pending.pop() {
-            self.scheduler.published(id);
-            let semantic = pass.node(id);
-            let exposure = semantic
-                .as_ref()
-                .and_then(|sem| pass.exposure(&self.nodes, id, sem.flags));
-            let old = self.nodes.remove(&id);
-            let prior_live = old.as_ref().and_then(|node| node.virtual_live);
-            let rotated = old
-                .as_ref()
-                .is_some_and(|old| Some(old.exposure) != exposure);
-            if let Some(old) = &old {
-                if rotated && self.addressed.get(&old.exposure.id) == Some(&id) {
-                    self.addressed.remove(&old.exposure.id);
-                }
-                for id in &old.virtual_actions {
-                    self.virtual_targets.remove(id);
-                }
-            }
-            let links = semantic
-                .as_ref()
-                .map_or_else(Vec::new, |sem| link_targets(tree, id, sem));
-            self.track_links(
+        self.commit_extensions(&pass, work, &mut output);
+        for Prepared {
+            id,
+            mut semantic,
+            exposure,
+            mut children,
+            flow_grid,
+            virtual_row,
+        } in work.prepared.drain(..)
+        {
+            let parent = scope.parent(tree, id);
+            let flags = semantic.flags;
+            let old = self.nodes.get(&id);
+            let rotated = old.is_some_and(|old| old.exposure != exposure);
+            let prior_live = old.and_then(|old| old.virtual_live);
+            let links = link_targets(tree, id, &semantic, pass.windows.get(id));
+            Self::track_links(
+                &mut self.link_users,
                 id,
-                old.as_ref().map_or(&[], |old| old.links.as_slice()),
+                old.map_or(&[], |old| old.links.as_slice()),
                 &links,
             );
-            let flags = semantic.as_ref().map_or(F::empty(), |sem| sem.flags);
-            let changed = old.as_ref().map_or(F::empty(), |old| old.flags) ^ flags;
-            if rotated
-                || old.is_some() != semantic.is_some()
-                || changed.intersects(F::SECRET | F::DISABLED | F::AGENT_HIDDEN)
-            {
-                work.rebuild(self.link_users.get(&id).into_iter().flatten().copied());
+            if old.is_none_or(|n| n.exposure.id != exposure.id) {
+                self.addressed.insert(exposure.id, id);
             }
-            let parent = semantic.as_ref().and_then(|_| scope.parent(tree, id));
-            let old_parent = old.as_ref().and_then(|old| old.parent);
-            if scope.openings.contains_key(&id) && (rotated || old_parent != parent) {
-                *roots_changed = true;
-            }
-            if rotated || old_parent != parent {
-                work.rebuild(old_parent.into_iter().chain(parent));
-            }
-            let children: Vec<_> = if semantic.is_some() {
-                scope
-                    .children(tree, id, pass.windows)
-                    .filter(|&child| pass.flags(child).is_some())
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            if !snapshot {
-                let old_columns = old
-                    .as_ref()
-                    .filter(|old| old.shell.role() == Role::Row)
-                    .and_then(|old| old.shell.size_of_set());
-                let columns = semantic
-                    .as_ref()
-                    .filter(|sem| sem.role == SemanticsRole::Row)
-                    .and_then(|sem| sem.size_of_set);
-                let role = semantic.as_ref().map(|sem| role(sem, false));
-                let table_boundary = |role| table_like(role) || role == Role::Row;
-                if old_columns != columns
-                    || old
-                        .as_ref()
-                        .is_some_and(|old| table_boundary(old.shell.role()))
-                        != role.is_some_and(table_boundary)
-                    || old.as_ref().is_some_and(|old| old.children != children)
-                    || old.is_some() && old_parent != parent
-                {
-                    work.rebuild(
-                        old_parent.and_then(|parent| self.published_table_ancestor(parent)),
-                    );
-                    work.rebuild(parent.and_then(|parent| pass.table_ancestor(parent)));
-                }
-            }
-            if let Some(old) = &old
-                && !old.children.is_empty()
-                && old.children != children
-            {
-                let projected = (children.len().min(old.children.len()) > INLINE_CHILD_LIMIT)
-                    .then(|| children.iter().copied().collect::<HashSet<_>>());
-                work.rebuild(old.children.iter().copied().filter(|child| {
-                    !projected
-                        .as_ref()
-                        .map_or_else(|| children.contains(child), |set| set.contains(child))
-                }));
-            }
-            let (Some(mut semantic), Some(exposure)) = (semantic, exposure) else {
-                self.track_virtual_live(id, prior_live, None);
-                self.scheduler.retire(id);
-                continue;
-            };
-            self.addressed.insert(exposure.id, id);
-            pass.reserved.remove(&id);
             let virtual_item = pass.windows.slot(tree, id);
-            let virtual_row = virtual_item.map(|(_, item)| (item.id, !item.overscan));
-            let prior_row = old.as_ref().and_then(|old| old.virtual_row);
-            if prior_row != virtual_row {
-                work.rebuild(
-                    prior_row
-                        .into_iter()
-                        .chain(virtual_row)
-                        .flat_map(|(item, _)| self.virtual_live_users.get(&item))
-                        .flatten()
-                        .copied(),
-                );
-            }
-            let inherited_actions =
-                A::SHOW_CONTEXT_MENU | A::SCROLL_INTO_VIEW | A::SET_SCROLL_OFFSET;
-            let cascade = snapshot
-                || changed.intersects(INHERITED_FLAGS)
-                || old.as_ref().is_some_and(|old| {
-                    (old.actions ^ semantic.actions).intersects(inherited_actions)
-                        || old.exposure.identity.opening != exposure.identity.opening
-                        || old.exposure.logical != exposure.logical
-                        || old.virtual_row != virtual_row
-                });
-            work.rebuild(
-                children
-                    .iter()
-                    .copied()
-                    .filter(|child| cascade || !self.nodes.contains_key(child)),
-            );
-
             let scrollable = tree.node_scrolls(id);
             let mut virtual_live = None;
             if let Some(priority) = semantic.live.filter(|live| *live != LiveRegion::Off)
@@ -1390,7 +1353,7 @@ impl Accessibility {
             if tree.portal_panel_surface_clip(id).is_some() {
                 node.set_clips_children();
             }
-            project_links(&mut pass, &self.nodes, id, &semantic, &mut node);
+            project_links(&pass, &self.nodes, id, &semantic, &mut node);
             if scrollable || node.role() == Role::ScrollView {
                 project_scroll(tree, id, &mut node);
             }
@@ -1399,7 +1362,7 @@ impl Accessibility {
                 .filter(|_| !semantic.flags.contains(F::SECRET))
                 .map_or_else(PublishedWindow::default, |window| {
                     self.project_virtual_window(
-                        &mut pass,
+                        &pass,
                         id,
                         window,
                         semantic.flags,
@@ -1407,51 +1370,33 @@ impl Accessibility {
                         &mut output,
                     )
                 });
-            let mut child_ids: Vec<_> = children
-                .iter()
-                .filter(|&&child| !projected_window.branches.contains(&child))
-                .filter_map(|&child| {
-                    let flags = pass.flags(child)?;
-                    pass.exposure(&self.nodes, child, flags)
-                        .map(|exposure| exposure.id)
-                })
-                .collect();
+            // Keep only committed edges. Candidate children remain in the frontier.
+            let mut child_ids = Vec::with_capacity(children.len());
+            children.retain(|&child| {
+                let Some((address, _)) = pass.projected(&self.nodes, child) else {
+                    return false;
+                };
+                if !flow_grid && !projected_window.branches.contains(&child) {
+                    child_ids.push(address);
+                }
+                true
+            });
             child_ids.extend(projected_window.children);
-            // Flow grids have no retained row nodes. Preserve cell addresses
-            // across wrapping. Absolute items can span several logical rows
-            // and cannot describe a row band by their bounding boxes.
-            let flow_grid = node.role() == Role::Grid
-                && !children.is_empty()
-                && window.is_none()
-                && children.len() == child_ids.len()
-                && children.iter().all(|&cell| {
-                    pass.node(cell)
-                        .is_some_and(|s| s.role == SemanticsRole::GridCell)
-                        && tree.style(cell).is_some_and(|style| {
-                            style.position != fret_core::layout::Position::Absolute
-                        })
-                });
+            let old = self.nodes.get(&id);
             if flow_grid {
                 let mut cells = children.clone();
-                let previous = old.as_ref().filter(|old| {
-                    !rotated && old.shell.role() == Role::Grid && old.shell.row_count().is_some()
-                });
+                let previous = old.filter(|_| !rotated);
                 let mut columns = 0;
-                child_ids.clear();
                 for (index, row) in tree.visual_grid_rows(id, &mut cells).enumerate() {
                     let row_id = previous
-                        .and_then(|old| old.shell.children().get(index))
-                        .filter(|id| id.0 & SYNTHETIC_BIT != 0)
+                        .and_then(|old| old.flow_grid_rows.get(index))
                         .copied()
                         .unwrap_or_else(|| synthetic_id(&mut self.next_synthetic));
                     let mut group = Node::new(Role::Row);
                     group.set_row_index(index);
                     group.set_children(
                         row.iter()
-                            .filter_map(|&cell| {
-                                let flags = pass.flags(cell)?;
-                                Some(pass.exposure(&self.nodes, cell, flags)?.id)
-                            })
+                            .map(|&cell| pass.projected(&self.nodes, cell).unwrap().0)
                             .collect::<Vec<_>>(),
                     );
                     columns = columns.max(row.len());
@@ -1461,24 +1406,30 @@ impl Accessibility {
                 node.set_row_count(child_ids.len());
                 node.set_column_count(columns);
             }
+            let flow_grid_rows = if flow_grid {
+                child_ids.clone()
+            } else {
+                Vec::new()
+            };
             let wide = !flow_grid && child_ids.len() > INLINE_CHILD_LIMIT;
             // A revision rotates the action target, but an unchanged run is still
             // addressable under the new shell. Never carry it across occupants.
-            let mut old = old;
-            let old_text = old
-                .as_mut()
+            let old_text = self
+                .nodes
+                .get_mut(&id)
                 .filter(|old| {
                     let mut identity = old.exposure.identity;
                     identity.text = exposure.identity.text;
                     identity == exposure.identity && old.exposure.logical == exposure.logical
                 })
                 .and_then(|old| old.text.take());
-            let previous = old.filter(|_| !rotated);
+            let previous = self.nodes.get(&id).filter(|_| !rotated);
             let old_scroll = previous
                 .as_ref()
                 .and_then(|old| old.scroll.as_ref())
                 .map(|(id, _)| *id);
-            let mut contents = previous.as_ref().and_then(|old| old.contents);
+            let old_contents = previous.and_then(|old| old.contents.as_ref());
+            let mut contents = None;
             let published_text = if exposure.custom {
                 let slot = pass.custom.get_mut(&id).expect("reserved text slot");
                 slot.graft(
@@ -1489,7 +1440,14 @@ impl Accessibility {
                 );
                 None
             } else {
-                self.project_text(tree, id, text, &semantic, old_text)
+                Self::project_text(
+                    &mut self.next_synthetic,
+                    tree,
+                    id,
+                    text,
+                    &semantic,
+                    old_text,
+                )
             };
             let text = published_text.map(|(text, runs)| {
                 if let Some(selection) = tree.text_edit(id).and_then(|edit| text.selection(edit)) {
@@ -1505,30 +1463,34 @@ impl Accessibility {
                 output.extend(runs);
                 text
             });
-            let scroll = if !exposure.custom
-                && !child_ids.is_empty()
-                && (scrollable || old_scroll.is_some() || wide)
-            {
-                let contents =
-                    *contents.get_or_insert_with(|| synthetic_id(&mut self.next_synthetic));
-                let mut children = Node::new(Role::GenericContainer);
-                children.set_children(child_ids);
-                output.push((contents, children));
-                if scrollable || old_scroll.is_some() {
+            let scroll = if !exposure.custom && !child_ids.is_empty() && (scrollable || wide) {
+                let content_id = old_contents
+                    .map_or_else(|| synthetic_id(&mut self.next_synthetic), |(id, _)| *id);
+                if old_contents.is_none_or(|(_, ids)| *ids != child_ids) {
+                    let mut group = Node::new(Role::GenericContainer);
+                    group.set_children(child_ids.clone());
+                    output.push((content_id, group));
+                }
+                contents = Some((content_id, child_ids));
+                if scrollable {
                     let scroll =
                         old_scroll.unwrap_or_else(|| synthetic_id(&mut self.next_synthetic));
                     let mut container = Node::new(Role::GenericContainer);
-                    container.set_children([contents]);
+                    container.set_children([content_id]);
                     container.set_transform(content_transform(tree, id));
-                    output.push((scroll, container.clone()));
+                    if previous
+                        .and_then(|old| old.scroll.as_ref())
+                        .is_none_or(|(_, old)| *old != container)
+                    {
+                        output.push((scroll, container.clone()));
+                    }
                     node.set_children([scroll]);
                     Some((scroll, container))
                 } else {
-                    node.set_children([contents]);
+                    node.set_children([content_id]);
                     None
                 }
             } else {
-                contents = None;
                 node.set_children(child_ids);
                 None
             };
@@ -1548,7 +1510,7 @@ impl Accessibility {
                 self.scheduler.retire(id);
                 true
             };
-            if publish_shell {
+            if publish_shell && previous.is_none_or(|p| p.shell != node) {
                 output.push((exposure.id, node.clone()));
             }
             self.nodes.insert(
@@ -1562,6 +1524,7 @@ impl Accessibility {
                     links,
                     text,
                     shell: node,
+                    flow_grid_rows,
                     contents,
                     scroll,
                     virtual_actions: projected_window.actions,
@@ -1572,14 +1535,15 @@ impl Accessibility {
             );
         }
         let mut index = 0;
-        let mut seen_transforms = HashSet::new();
+        let seen_transforms = &mut work.seen_transforms;
+        let transforms = &mut work.transforms;
         while index < transforms.len() {
             let id = transforms[index];
             index += 1;
             if !seen_transforms.insert(id) {
                 continue;
             }
-            if work.full.contains(&id) {
+            if work.queue.full.contains(&id) {
                 if tree.world_affine(id).is_none()
                     && let Some(node) = self.nodes.get(&id)
                 {
@@ -1594,7 +1558,8 @@ impl Accessibility {
             let (rect, transform) = spatial(tree, id, old.parent);
             let scrolled =
                 old.shell.scroll_x().is_some() && project_scroll(tree, id, &mut old.shell);
-            if scrolled
+            if work.extended_shells.remove(&id)
+                || scrolled
                 || old.shell.transform() != Some(&transform)
                 || old.shell.bounds() != Some(bounds(rect))
             {
@@ -1612,12 +1577,18 @@ impl Accessibility {
                 transforms.extend(old.children.iter().copied());
             }
         }
+        // Deferred inline additions and a simultaneous transform must result in
+        // a single replacement of the shell, even when the transform cascaded.
+        for id in work.extended_shells.drain() {
+            let node = &self.nodes[&id];
+            output.push((node.exposure.id, node.shell.clone()));
+        }
         output
     }
 
     fn project_virtual_window(
         &mut self,
-        pass: &mut ProjectionPass<'_>,
+        pass: &ProjectionPass<'_>,
         container: NodeId,
         window: &Window,
         flags: F,
@@ -1630,22 +1601,18 @@ impl Accessibility {
         for item in window.items().filter(|item| !item.revoked) {
             let (id, reveal, focusable) = if let Some(binding) = item.binding {
                 let child = binding.occupant.node;
-                let Some(flags) = pass.flags(child) else {
-                    continue;
-                };
-                let Some(exposure) = pass.exposure(&self.nodes, child, flags) else {
+                let Some((exposure, flags)) = pass.projected(&self.nodes, child) else {
                     continue;
                 };
                 let eligible = !flags.contains(F::SECRET)
                     && NodeEligibility::semantics_allow_interaction(flags);
                 if let Some(branch) = window.branch_for(child)
                     && published.branches.insert(branch)
-                    && let Some(flags) = pass.flags(branch)
-                    && let Some(exposure) = pass.exposure(&self.nodes, branch, flags)
+                    && let Some((exposure, _)) = pass.projected(&self.nodes, branch)
                 {
-                    published.children.push(exposure.id);
+                    published.children.push(exposure);
                 }
-                (exposure.id, item.overscan && eligible, eligible)
+                (exposure, item.overscan && eligible, eligible)
             } else {
                 output.push((
                     item.id,
@@ -1677,20 +1644,25 @@ impl Accessibility {
         loop {
             let published = self.nodes.get(&id)?;
             match published.shell.role() {
-                Role::Table | Role::Grid | Role::TreeGrid => return Some(id),
+                role if table_like(role) => return Some(id),
                 Role::Row => return None,
                 _ => id = published.parent?,
             }
         }
     }
 
-    fn track_links(&mut self, id: NodeId, old: &[NodeId], new: &[NodeId]) {
+    fn track_links(
+        link_users: &mut FxHashMap<NodeId, FxHashSet<NodeId>>,
+        id: NodeId,
+        old: &[NodeId],
+        new: &[NodeId],
+    ) {
         for target in old
             .iter()
             .filter(|target| new.binary_search(target).is_err())
         {
             if let std::collections::hash_map::Entry::Occupied(mut users) =
-                self.link_users.entry(*target)
+                link_users.entry(*target)
             {
                 users.get_mut().remove(&id);
                 if users.get().is_empty() {
@@ -1702,12 +1674,12 @@ impl Accessibility {
             .iter()
             .filter(|target| old.binary_search(target).is_err())
         {
-            self.link_users.entry(target).or_default().insert(id);
+            link_users.entry(target).or_default().insert(id);
         }
     }
 
     fn project_text(
-        &mut self,
+        next_synthetic: &mut u64,
         tree: &UiTree,
         id: NodeId,
         cache: &mut TextLayoutCache,
@@ -1737,7 +1709,7 @@ impl Accessibility {
             runs,
             editor,
             old,
-            &mut self.next_synthetic,
+            next_synthetic,
         ))
     }
 
@@ -2122,7 +2094,12 @@ fn ancestors(tree: &UiTree, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
     })
 }
 
-fn link_targets(tree: &UiTree, id: NodeId, semantic: &SemanticsNode) -> Vec<NodeId> {
+fn link_targets(
+    tree: &UiTree,
+    id: NodeId,
+    semantic: &SemanticsNode,
+    window: Option<&Window>,
+) -> Vec<NodeId> {
     // Track unresolved links too so an eligible target can be published later.
     let relations = tree.authored_semantics(id).unwrap_or(semantic);
     let mut targets: Vec<_> = [
@@ -2133,10 +2110,9 @@ fn link_targets(tree: &UiTree, id: NodeId, semantic: &SemanticsNode) -> Vec<Node
     .flatten()
     .chain(relations.column_header_targets())
     .chain(relations.row_parent)
-    .chain(relations.labelled_by_targets())
-    .chain(relations.described_by_targets())
-    .chain(semantic.labelled_by_targets())
-    .chain(semantic.described_by_targets())
+    .chain(tree.semantic_relation_targets(id))
+    // A virtual owner refers directly to the realized address, even through wrappers.
+    .chain(window.into_iter().flat_map(Window::exposure_dependencies))
     .chain(semantic.controls.iter().copied())
     .chain(semantic.owns.iter().copied())
     .filter(|&target| target != id)
@@ -2147,8 +2123,8 @@ fn link_targets(tree: &UiTree, id: NodeId, semantic: &SemanticsNode) -> Vec<Node
 }
 
 fn project_links(
-    pass: &mut ProjectionPass<'_>,
-    published: &HashMap<NodeId, PublishedNode>,
+    pass: &ProjectionPass<'_>,
+    published: &FxHashMap<NodeId, PublishedNode>,
     id: NodeId,
     semantic: &SemanticsNode,
     node: &mut Node,
@@ -2157,18 +2133,16 @@ fn project_links(
         if target == id || pass.tree.kind(target).is_none() {
             return None;
         }
-        let flags = pass
-            .flags(target)
-            .filter(|flags| !flags.contains(F::SECRET))?;
-        Some((pass.exposure(published, target, flags)?.id, flags))
+        let (exposure, flags) = pass.projected(published, target)?;
+        (!flags.contains(F::SECRET)).then_some((exposure, flags))
     };
-    let mut relation = |targets: &mut dyn Iterator<Item = NodeId>| {
+    let relation = |targets: &mut dyn Iterator<Item = NodeId>| {
         let mut ids = Vec::new();
         let mut seen = None;
         for target in targets {
             if let Some((external, _)) = resolved(target) {
                 if seen.is_none() && ids.len() >= 5 {
-                    seen = Some(ids.iter().copied().collect::<HashSet<_>>());
+                    seen = Some(ids.iter().copied().collect::<FxHashSet<_>>());
                 }
                 if seen
                     .as_mut()
@@ -2218,7 +2192,7 @@ fn project_links(
         ),
         (semantic.owns.as_slice(), Node::push_owned),
     ] {
-        let mut seen = HashSet::new();
+        let mut seen = FxHashSet::default();
         for &target in targets {
             if seen.insert(target)
                 && let Some((target, _)) = resolved(target)

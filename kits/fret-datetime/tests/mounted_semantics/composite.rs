@@ -5,11 +5,10 @@ fn mounted_date_segments_and_composite_drilldown_share_live_semantics_and_receip
     let mut field = DateFieldState::new(
         Some(date(28)),
         date(29),
-        DateFieldOptions {
-            format: DateFormatSpec::DMY,
-            labels: ["Année".into(), "Mois".into(), "Jour".into()],
-            ..Default::default()
-        },
+        DateFieldOptions::default().with(|opts| {
+            opts.format = DateFormatSpec::DMY;
+            opts.labels = ["Année".into(), "Mois".into(), "Jour".into()];
+        }),
     )
     .unwrap();
     let baseline = Date::new(2024, 2, 1)
@@ -18,11 +17,10 @@ fn mounted_date_segments_and_composite_drilldown_share_live_semantics_and_receip
     let mut composite = DateTimePickerState::new(
         baseline,
         DateFieldOptions::default(),
-        CalendarOptions {
-            number_of_months: 2,
-            paged_navigation: true,
-            ..Default::default()
-        },
+        CalendarOptions::default().with(|opts| {
+            opts.number_of_months = 2;
+            opts.paged_navigation = true;
+        }),
         TimePickerOptions::default(),
     )
     .unwrap();
@@ -111,7 +109,7 @@ fn mounted_date_segments_and_composite_drilldown_share_live_semantics_and_receip
     let set = widget(bridge.action(&mut tester.tree, set));
     let edit = atomic_commit(field_mount.date_field_action(&tester.tree, &mut field, set));
     assert_eq!(
-        (edit.baseline, edit.value),
+        (edit.baseline(), edit.value()),
         (Some(date(28)), Some(date(29)))
     );
     assert!(
@@ -119,7 +117,7 @@ fn mounted_date_segments_and_composite_drilldown_share_live_semantics_and_receip
             .settle_date_field(
                 &tester.tree,
                 &mut field,
-                edit.key.unwrap(),
+                edit.key().unwrap(),
                 WriteOutcome::Accepted {
                     canonical: Some(date(29)),
                     revision: 1
@@ -190,7 +188,10 @@ fn mounted_date_segments_and_composite_drilldown_share_live_semantics_and_receip
     .collect::<Vec<_>>()
     .try_into()
     .unwrap();
-    assert_eq!((home.phase, home.value), (EditPhase::Live, Some(date(1))));
+    assert_eq!(
+        (home.phase(), home.value()),
+        (EditPhase::Live, Some(date(1)))
+    );
     assert_eq!(field.value(), Some(date(29)));
     project(
         &mut tester,
@@ -212,15 +213,15 @@ fn mounted_date_segments_and_composite_drilldown_share_live_semantics_and_receip
     );
     let home_commit = field.commit().edits().next().unwrap();
     assert_eq!(
-        (home_commit.tx, home_commit.key, home_commit.phase),
-        (home.tx, home.key, EditPhase::Commit)
+        (home_commit.tx(), home_commit.key(), home_commit.phase()),
+        (home.tx(), home.key(), EditPhase::Commit)
     );
     assert!(
         field_mount
             .settle_date_field(
                 &tester.tree,
                 &mut field,
-                home_commit.key.unwrap(),
+                home_commit.key().unwrap(),
                 WriteOutcome::Accepted {
                     canonical: Some(date(1)),
                     revision: 2
@@ -251,12 +252,12 @@ fn mounted_date_segments_and_composite_drilldown_share_live_semantics_and_receip
             .try_into()
             .unwrap();
         assert_eq!(
-            (begin.phase, begin.baseline),
+            (begin.phase(), begin.baseline()),
             (EditPhase::Begin, Some(baseline))
         );
         assert_eq!(
-            (live_edit.tx, live_edit.phase, live_edit.value),
-            (begin.tx, EditPhase::Live, Some(end))
+            (live_edit.tx(), live_edit.phase(), live_edit.value()),
+            (begin.tx(), EditPhase::Live, Some(end))
         );
         assert_eq!(field.value(), Some(baseline));
         assert!(field_mount.project_date_field(&mut tester.tree, &field));
@@ -266,15 +267,15 @@ fn mounted_date_segments_and_composite_drilldown_share_live_semantics_and_receip
         assert_eq!(spin.data().max_numeric_value(), Some(f64::from(end.day())));
         let commit = field.commit().edits().next().unwrap();
         assert_eq!(
-            (commit.tx, commit.key, commit.phase, commit.value),
-            (begin.tx, begin.key, EditPhase::Commit, Some(end))
+            (commit.tx(), commit.key(), commit.phase(), commit.value()),
+            (begin.tx(), begin.key(), EditPhase::Commit, Some(end))
         );
         assert!(
             field_mount
                 .settle_date_field(
                     &tester.tree,
                     &mut field,
-                    commit.key.unwrap(),
+                    commit.key().unwrap(),
                     WriteOutcome::Accepted {
                         canonical: Some(end),
                         revision: revision + 1
@@ -331,7 +332,7 @@ fn mounted_date_segments_and_composite_drilldown_share_live_semantics_and_receip
         })
         .unwrap();
     let begin = update.edits().next().unwrap();
-    assert_eq!(begin.phase, EditPhase::Begin);
+    assert_eq!(begin.phase(), EditPhase::Begin);
     assert_eq!(composite.value(), baseline);
     assert_eq!(composite.displayed().unwrap().minute(), 16);
 
@@ -363,7 +364,7 @@ fn mounted_date_segments_and_composite_drilldown_share_live_semantics_and_receip
         live.state().focus().unwrap().label().as_deref(),
         Some("Monday, April 1, 2024")
     );
-    assert_eq!(composite.edit_session().active_tx(), Some(begin.tx));
+    assert_eq!(composite.edit_session().active_tx(), Some(begin.tx()));
     assert_eq!(
         composite_mount
             .bind_date_time_picker_edits(&tester.tree, &mut composite)
@@ -441,18 +442,18 @@ fn mounted_date_segments_and_composite_drilldown_share_live_semantics_and_receip
         .unwrap();
     assert_eq!(
         edit.edits()
-            .map(|edit| (edit.tx, edit.phase))
+            .map(|edit| (edit.tx(), edit.phase()))
             .collect::<Vec<_>>(),
-        [(begin.tx, EditPhase::Live)]
+        [(begin.tx(), EditPhase::Live)]
     );
     let commit = composite.blur().edits().next().unwrap();
-    assert_eq!(commit.tx, begin.tx);
-    assert_eq!(commit.key, begin.key);
-    assert_eq!(commit.value.to_string(), "2024-03-01T09:16:00");
+    assert_eq!(commit.tx(), begin.tx());
+    assert_eq!(commit.key(), begin.key());
+    assert_eq!(commit.value().to_string(), "2024-03-01T09:16:00");
     assert_eq!(composite.value(), baseline);
-    let key = commit.key.unwrap();
+    let key = commit.key().unwrap();
     let canonical = commit
-        .value
+        .value()
         .date()
         .to_datetime(Time::new(9, 20, 0, 0).unwrap());
     assert!(
@@ -521,7 +522,7 @@ fn mounted_date_segments_and_composite_drilldown_share_live_semantics_and_receip
                 .next()
                 .unwrap()
                 .week_start()
-                .0,
+                .weekday(),
             labels.first_day_of_week
         );
         publish_date_time_picker(&mut tester.store, composite_path, &localized, &labels);
@@ -591,11 +592,10 @@ fn mounted_composite() -> (
         baseline,
         DateFieldOptions::default(),
         CalendarOptions::default(),
-        TimePickerOptions {
-            min_time: Some(clock(15)),
-            max_time: Some(clock(45)),
-            ..Default::default()
-        },
+        TimePickerOptions::default().with(|opts| {
+            opts.min_time = Some(clock(15));
+            opts.max_time = Some(clock(45));
+        }),
     )
     .unwrap();
     let labels = CalendarLocaleLabels::default();
@@ -696,12 +696,12 @@ fn read_only_calendar_browses_without_staging_or_committing_a_day() {
     let selected = state.calendar().focused_date();
     let update = key(&mut tester, &mut state, KeyCode::Enter);
     assert_eq!(
-        update.edits().map(|edit| edit.phase).collect::<Vec<_>>(),
+        update.edits().map(|edit| edit.phase()).collect::<Vec<_>>(),
         [EditPhase::Begin, EditPhase::Live]
     );
     let commit = state.blur().edits().next().unwrap();
     assert_eq!(
-        (commit.phase, commit.value.date()),
+        (commit.phase(), commit.value().date()),
         (EditPhase::Commit, selected)
     );
 }
@@ -765,7 +765,7 @@ fn calendar_activation_uses_the_originating_seat_and_honors_global_modals() {
     assert!(
         update
             .edits()
-            .any(|edit| edit.phase == EditPhase::Commit && edit.value.date() == date(21))
+            .any(|edit| edit.phase() == EditPhase::Commit && edit.value().date() == date(21))
     );
     let modal = tester.tree.spawn(NodeKind::Box, NodeStyle::default());
     tester
@@ -854,7 +854,10 @@ fn mounted_composite_routes_date_and_time_errors_to_the_focused_subfield() {
     }
     let update = key(&mut tester, &mounted, &mut state, day, KeyCode::Backspace);
     let [begin]: [_; 1] = update.edits().collect::<Vec<_>>().try_into().unwrap();
-    assert_eq!((begin.phase, begin.baseline), (EditPhase::Begin, baseline));
+    assert_eq!(
+        (begin.phase(), begin.baseline()),
+        (EditPhase::Begin, baseline)
+    );
     assert_eq!(
         key(&mut tester, &mounted, &mut state, day, KeyCode::Enter)
             .edits()
@@ -893,8 +896,8 @@ fn mounted_composite_routes_date_and_time_errors_to_the_focused_subfield() {
     .unwrap();
     let leap_day = date(29).to_datetime(clock(30));
     assert_eq!(
-        (end.tx, end.phase, end.value),
-        (begin.tx, EditPhase::Live, leap_day)
+        (end.tx(), end.phase(), end.value()),
+        (begin.tx(), EditPhase::Live, leap_day)
     );
     project(&mut tester, &mut mounted, &state);
     apply(&mut tester, &mut bridge, &mut live);
@@ -956,8 +959,8 @@ fn mounted_composite_routes_date_and_time_errors_to_the_focused_subfield() {
     .try_into()
     .unwrap();
     assert_eq!(
-        (home.tx, home.phase, home.value),
-        (begin.tx, EditPhase::Live, date(29).to_datetime(clock(15)))
+        (home.tx(), home.phase(), home.value()),
+        (begin.tx(), EditPhase::Live, date(29).to_datetime(clock(15)))
     );
     project(&mut tester, &mut mounted, &state);
     apply(&mut tester, &mut bridge, &mut live);
@@ -974,8 +977,8 @@ fn mounted_composite_routes_date_and_time_errors_to_the_focused_subfield() {
         .try_into()
         .unwrap();
     assert_eq!(
-        (commit.tx, commit.key, commit.phase, commit.value),
-        (begin.tx, begin.key, EditPhase::Commit, home.value)
+        (commit.tx(), commit.key(), commit.phase(), commit.value()),
+        (begin.tx(), begin.key(), EditPhase::Commit, home.value())
     );
     assert_eq!(state.value(), baseline);
     assert!(
@@ -983,15 +986,15 @@ fn mounted_composite_routes_date_and_time_errors_to_the_focused_subfield() {
             .settle_date_time_picker(
                 &tester.tree,
                 &mut state,
-                commit.key.unwrap(),
+                commit.key().unwrap(),
                 WriteOutcome::Accepted {
-                    canonical: commit.value,
+                    canonical: commit.value(),
                     revision: 1
                 }
             )
             .unwrap()
     );
-    assert_eq!(state.value(), home.value);
+    assert_eq!(state.value(), home.value());
 
     for (draft, step, bound) in [
         (50.0, Action::Increment, 45),
@@ -1022,7 +1025,7 @@ fn mounted_composite_routes_date_and_time_errors_to_the_focused_subfield() {
                 let expected = date(29).to_datetime(clock(bound));
                 assert_eq!(state.displayed(), Some(expected));
                 assert_eq!(state.validation(), None);
-                assert!(update.edits().any(|edit| edit.value == expected));
+                assert!(update.edits().any(|edit| edit.value() == expected));
             }
         }
     }

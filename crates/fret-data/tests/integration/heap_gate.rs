@@ -211,10 +211,10 @@ fn editor_heap(compact: &str, dense: &str) {
     let edit_allocations = measure(|| {
         current = Some(reparse_incremental(
             &previous,
-            TextEdit {
-                range: TextRange::new(0, u32::try_from(compact.len()).unwrap()),
-                replacement: dense.into(),
-            },
+            TextEdit::new(
+                TextRange::new(0, u32::try_from(compact.len()).unwrap()),
+                dense.into(),
+            ),
         ));
     });
     let current = current.unwrap();

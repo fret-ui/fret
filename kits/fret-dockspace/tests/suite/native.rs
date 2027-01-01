@@ -78,11 +78,11 @@ fn a_tab_drag_cancels_its_preview_or_opens_exactly_one_native_window() {
         let tab = frame
             .tabs()
             .iter()
-            .find(|tab| tab.item == Some(pane))
+            .find(|tab| tab.item() == Some(pane))
             .unwrap();
         let start = LogicalPoint::new(
-            f64::from(tab.bounds.x + 10.0),
-            f64::from(tab.bounds.y + tab.bounds.height * 0.5),
+            f64::from(tab.bounds().x + 10.0),
+            f64::from(tab.bounds().y + tab.bounds().height * 0.5),
         )
         .unwrap();
         let (route, _) = input
@@ -327,13 +327,13 @@ fn closing_last_tab_on_native_surface_via_input_surfaces_close_surface_effect() 
     let tab = frame
         .tabs()
         .iter()
-        .find(|tab| tab.item == Some(source))
+        .find(|tab| tab.item() == Some(source))
         .expect("popped-out tab");
-    let strip = frame.strip(tab.tabs_node).expect("tab strip");
+    let strip = frame.strip(tab.tabs_node()).expect("tab strip");
     let close_rect = strip
         .tabs
         .iter()
-        .find(|entry| entry.key == tab.key)
+        .find(|entry| entry.key == tab.key())
         .and_then(|entry| entry.close_bounds())
         .expect("closable tab close button");
     let close_center = LogicalPoint::new(

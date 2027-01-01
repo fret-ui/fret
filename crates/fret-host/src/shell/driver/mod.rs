@@ -318,9 +318,9 @@ impl HostSession {
         frame
             .surface
             .all_panes()
-            .filter(|pane| dock.is_primary_item(pane.item))
+            .filter(|pane| dock.is_primary_item(pane.item()))
             .filter_map(|pane| {
-                let surface = dock.surface(pane.item);
+                let surface = dock.surface(pane.item());
                 Some((self.surface_modal_opening(surface)?, surface))
             })
             .max()
@@ -445,8 +445,8 @@ impl HostSession {
                         && self.dock.as_ref().is_some_and(|dock| {
                             dock.presented.as_ref().is_some_and(|frame| {
                                 frame.surface.all_panes().any(|pane| {
-                                    dock.is_primary_item(pane.item)
-                                        && has_modal(dock.surface(pane.item))
+                                    dock.is_primary_item(pane.item())
+                                        && has_modal(dock.surface(pane.item()))
                                 })
                             })
                         })

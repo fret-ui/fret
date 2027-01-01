@@ -51,7 +51,7 @@ impl<'a> MeasureInput<'a> {
 }
 
 fn style_bytes(style: &TextStyle) -> usize {
-    // Charge each resident for a complete stored style even when equal styles share an Arc.
+    // Include both Arc counters and owned, out-of-line normalized style data.
     let font_family = if style.font_family.is_heap_allocated() {
         style.font_family.len()
     } else {
@@ -355,6 +355,17 @@ impl MeasuredTemplates {
         })
     }
 
+    pub(super) fn peek(
+        &self,
+        input: MeasureInput<'_>,
+        width: AvailableSpace,
+    ) -> Option<MeasuredText> {
+        self.0
+            .get(self.find(input)?)?
+            .metrics
+            .get(width, input.scale)
+    }
+
     pub(super) fn get(
         &mut self,
         index: usize,
@@ -407,6 +418,15 @@ pub(super) struct MeasuredEntry {
     pub(super) metrics: Metrics,
 }
 
+impl super::entries::SharedPayload for MeasuredEntry {
+    fn shared_payload(&self) -> (usize, bool) {
+        (
+            style_bytes(&self.style),
+            Arc::strong_count(&self.style) == 1,
+        )
+    }
+}
+
 impl MeasuredEntry {
     pub(super) fn changing_misses(&self, input: MeasureInput<'_>, miss: bool) -> u8 {
         self.changing_misses.saturating_add(u8::from(
@@ -450,7 +470,7 @@ impl MeasuredEntry {
         let mut text = previous.map_or_else(SmallVec::new, |entry| entry.text);
         text.clear();
         text.extend_from_slice(input.text.as_bytes());
-        let payload_bytes = style_bytes(&style).saturating_add(spilled_bytes(&text));
+        let payload_bytes = spilled_bytes(&text);
         entries.insert(
             key,
             Self {
@@ -484,6 +504,161 @@ mod tests {
         let mut cache = TextLayoutCache::with_budget(bytes);
         assert_eq!(cache.register_font_bytes(ttf_noto_sans::REGULAR), 1);
         cache
+    }
+
+    #[test]
+    fn repeated_short_labels_remount_without_node_lru_churn() {
+        for with_font in [false, true] {
+            let mut cache = TextLayoutCache::new();
+            if with_font {
+                assert_eq!(cache.register_font_bytes(ttf_noto_sans::REGULAR), 1);
+            }
+            let style = TextStyle::default();
+            let style = style.resolved(14.);
+            let width = AvailableSpace::Definite(300.);
+            let mut expected = Vec::new();
+            let labels = (0..208)
+                .map(|i| {
+                    format!(
+                        "Author {}{}",
+                        char::from(b'A' + i / 26),
+                        char::from(b'A' + i % 26)
+                    )
+                })
+                .collect::<Vec<_>>();
+            for pass in 0..2 {
+                let mut tree = UiTree::new();
+                for i in 0..15_000 {
+                    let label = labels[i % labels.len()].as_str();
+                    let id = tree.spawn(NodeKind::Text(label.into()), NodeStyle::default());
+                    let key = (tree.id(), id);
+                    let size = cache.measure_intrinsic(key, label, style, width, 1.25);
+                    if pass == 0 && i < labels.len() {
+                        expected.push(size);
+                    } else {
+                        assert_eq!(size, expected[i % labels.len()]);
+                        assert!(cache.measured.get(key).is_none());
+                    }
+                    assert!(cache.measured.used_bytes() <= cache.measured.budget());
+                    assert!(cache.entries.used_bytes() <= cache.entry_budget());
+                    if i == 14_999 {
+                        let mut variations = crate::text::FontVariationSettings::new();
+                        let input = MeasureInput::new(
+                            label.into(),
+                            style,
+                            1.25,
+                            cache.font_db_rev(),
+                            &mut variations,
+                        )
+                        .unwrap();
+                        assert_eq!(cache.paint_metrics(key, input, width).unwrap().size, size);
+                    }
+                }
+                assert!(cache.measured.len() <= labels.len());
+                if !with_font {
+                    assert_eq!(cache.shaper.numeric_profiles.1, 1);
+                }
+                let id = tree.spawn(NodeKind::Text("private".into()), NodeStyle::default());
+                for presentation in [
+                    TextPresentation {
+                        mask: Some('*'),
+                        ..Default::default()
+                    },
+                    TextPresentation {
+                        editable: true,
+                        ..Default::default()
+                    },
+                ] {
+                    cache.measure_leaf(
+                        (tree.id(), id),
+                        "private".into(),
+                        style,
+                        (width, 1.25),
+                        (presentation, None, true, false),
+                    );
+                    let pool = &mut cache.shaper.short_layouts;
+                    let slot = pool.metrics_slot("private", style, 1.25).unwrap();
+                    assert!(pool.find(slot, "private", style, 1.25).is_none());
+                    assert!(cache.measured.get((tree.id(), id)).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn normalized_style_is_charged_until_its_last_resident_leaves() {
+        let mut tree = UiTree::new();
+        let mut cache = TextLayoutCache::new();
+        let style = TextStyle::default();
+        let [first, second] = ["abc", "xyz"].map(|label| {
+            let key = (
+                tree.id(),
+                tree.spawn(NodeKind::Text(label.into()), NodeStyle::default()),
+            );
+            cache.measure_intrinsic(
+                key,
+                label,
+                style.resolved(14.),
+                AvailableSpace::MaxContent,
+                1.,
+            );
+            key
+        });
+        let entries = &mut cache.measured;
+        let charge = style_bytes(&entries.get(first).unwrap().style);
+        let both = entries.used_bytes();
+        entries.remove(first);
+        assert_eq!(2 * entries.used_bytes(), both + charge);
+        entries.remove(second);
+        assert_eq!(entries.used_bytes(), 0);
+    }
+
+    #[test]
+    fn wrapped_digit_metrics_survive_width_changes_and_template_eviction() {
+        let style = TextStyle::default().with(|s| {
+            s.font_family = "Ahem".into();
+            s.word_break = crate::text::WordBreak::BreakAll;
+        });
+        for count in [2, TEMPLATE_COUNT + 1] {
+            let mut cache = TextLayoutCache::new();
+            assert_eq!(cache.register_font_bytes(font_test_data::AHEM), 1);
+            let mut tree = UiTree::new();
+            let rows = (0..count)
+                .map(|i| {
+                    let label = if count == 2 {
+                        ["1111", "2222"][i].to_owned()
+                    } else {
+                        "1".repeat(i + 4)
+                    };
+                    let node =
+                        tree.spawn(NodeKind::Text(label.as_str().into()), NodeStyle::default());
+                    (
+                        (tree.id(), node),
+                        label,
+                        AvailableSpace::Definite(if i % 2 == 0 { 12. } else { 24. }),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let measure = |cache: &mut TextLayoutCache, i: usize| {
+                let (key, label, width) = &rows[i];
+                cache.measure_intrinsic(*key, label.as_str(), style.resolved(12.), *width, 1.)
+            };
+            let expected = (0..count)
+                .map(|i| measure(&mut cache, i))
+                .collect::<Vec<_>>();
+            assert!(expected[0].1 > expected[1].1);
+            assert_eq!(
+                cache.shaper.templates.0.len(),
+                if count == 2 { 1 } else { TEMPLATE_COUNT }
+            );
+            let shapes = cache.shape_count();
+            for _ in 0..3 {
+                for (i, size) in expected.iter().enumerate() {
+                    assert_eq!(measure(&mut cache, i), *size);
+                }
+            }
+            assert_eq!(cache.shape_count(), shapes, "{count} counters");
+        }
     }
 
     #[test]

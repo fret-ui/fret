@@ -749,7 +749,7 @@ impl crate::session::driver::Driver<()> {
                 .unwrap()
                 .ime_anchor_rect();
             let physical = mapping
-                .physical_rect(local.translated([pane.layout_bounds.x, pane.layout_bounds.y]));
+                .physical_rect(local.translated([pane.layout_bounds().x, pane.layout_bounds().y]));
             let expected = [
                 physical.x,
                 physical.y,
@@ -816,7 +816,7 @@ impl crate::session::driver::Driver<()> {
                 .unwrap();
             driver.native_test_move(
                 events,
-                [pane.layout_bounds.x + 8.0, pane.layout_bounds.y + 8.0],
+                [pane.layout_bounds().x + 8.0, pane.layout_bounds().y + 8.0],
             );
             driver.native_test_button(events, winit::event::ElementState::Pressed);
             driver.native_test_button(events, winit::event::ElementState::Released);
@@ -876,7 +876,7 @@ impl crate::session::driver::Driver<()> {
 
         driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
         let floating = driver.session.windows[&PRIMARY].pane_placement.unwrap();
-        assert_ne!(floating.layout_bounds, before.layout_bounds);
+        assert_ne!(floating.layout_bounds(), before.layout_bounds());
         let ui = &driver.session.surfaces[&DOCUMENT].0;
         assert_eq!(ui.tree.id(), tree_id);
         assert_eq!(ui.tree.focused(), Some(node));

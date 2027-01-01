@@ -67,7 +67,7 @@ impl DockDamage {
     ) {
         let order = self.current.panes.len();
         let revision = list.revision();
-        let old = self.previous.panes.get(&pane.item);
+        let old = self.previous.panes.get(&pane.item());
         let has_focus_ring = old
             .filter(|old| old.identity == identity && old.revision == revision)
             .map_or_else(|| has_focus_ring(list), |old| old.has_focus_ring);
@@ -84,20 +84,20 @@ impl DockDamage {
             self.damage = DamageRegion::FULL;
         } else if complete || local_damage.is_full() {
             if complete && let Some(old) = old {
-                self.damage.add(old.pane.clip);
+                self.damage.add(old.pane.clip());
             }
-            self.damage.add(pane.clip);
+            self.damage.add(pane.clip());
         } else {
             for mut rect in local_damage.iter() {
-                rect.x += pane.layout_bounds.x;
-                rect.y += pane.layout_bounds.y;
-                if let Some(rect) = rect.intersection(pane.clip) {
+                rect.x += pane.layout_bounds().x;
+                rect.y += pane.layout_bounds().y;
+                if let Some(rect) = rect.intersection(pane.clip()) {
                     self.damage.add(rect);
                 }
             }
         }
         self.current.panes.insert(
-            pane.item,
+            pane.item(),
             PaneFrame {
                 pane,
                 order,
@@ -118,7 +118,7 @@ impl DockDamage {
                 if old.has_focus_ring {
                     return DamageRegion::FULL;
                 }
-                damage.add(old.pane.clip);
+                damage.add(old.pane.clip());
             }
         }
         self.previous
@@ -303,12 +303,12 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
     let mut tree = UiTree::new();
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());
     let identity = (SurfaceId::ROOT, tree.id(), root);
-    let mut pane = PanePlacement {
-        surface: dockspace::SurfaceId::const_new::<1>(),
-        item: ItemId::try_new(1).unwrap(),
-        layout_bounds: Rect::new(13.2, 15.7, 36.0, 24.0),
-        clip: Rect::new(16.0, 16.0, 32.0, 21.0),
-    };
+    let mut pane = PanePlacement::new(
+        dockspace::SurfaceId::const_new::<1>(),
+        ItemId::try_new(1).unwrap(),
+        Rect::new(13.2, 15.7, 36.0, 24.0),
+        Rect::new(16.0, 16.0, 32.0, 21.0),
+    );
     let base = Rect::new(0.0, 0.0, 36.0, 24.0);
     let highlight = Rect::new(1.0, 4.0, 9.0, 4.0);
     let chrome_quad = Rect::new(10.0, 5.0, 40.0, 8.0);
@@ -323,14 +323,14 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
         renderer
             .render(
                 list,
-                CpuTarget {
+                CpuTarget::new(
                     pixels,
                     width,
                     height,
-                    stride: (width * 4) as usize,
-                    format: Default::default(),
-                    scale_factor: mapping.scale(),
-                },
+                    (width * 4) as usize,
+                    Default::default(),
+                    mapping.scale(),
+                ),
                 region,
                 &fonts,
             )
@@ -380,12 +380,10 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
             }
         }
         if frame == 2 {
-            pane.layout_bounds.x += 49.0;
-            pane.clip.x += 49.0;
+            pane = pane.translated([49.0, 0.0]);
         }
         if frame == 7 {
-            pane.layout_bounds.y += 20.0;
-            pane.clip.y += 20.0;
+            pane = pane.translated([0.0, 20.0]);
         }
         let chrome_ink = if frame < 2 { ink } else { accent };
         composed.clear();
@@ -426,16 +424,16 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
             _ => assert!(region.is_empty()),
         }
         if matches!(frame, 4..=8) {
-            let [out_x, out_y] =
-                mapping.physical_point([pane.layout_bounds.x - 4.0, pane.layout_bounds.y + 6.0]);
+            let [out_x, out_y] = mapping
+                .physical_point([pane.layout_bounds().x - 4.0, pane.layout_bounds().y + 6.0]);
             let out_start = 4 * (out_y as usize * width as usize + out_x as usize);
             assert_eq!(
                 actual[out_start + 3],
                 0,
                 "host pane clip must keep focus rings from bleeding outside pane.clip"
             );
-            let [in_x, in_y] =
-                mapping.physical_point([pane.layout_bounds.x + 13.0, pane.layout_bounds.y + 6.0]);
+            let [in_x, in_y] = mapping
+                .physical_point([pane.layout_bounds().x + 13.0, pane.layout_bounds().y + 6.0]);
             let in_start = 4 * (in_y as usize * width as usize + in_x as usize);
             let expected_in = if matches!(frame, 4 | 6..=8) {
                 [255, 255, 255, 255]
@@ -447,7 +445,7 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
                 &expected_in,
                 "in-pane ring frame {frame}"
             );
-            let [old_x, old_y] = mapping.physical_point([pane.layout_bounds.x + 13.0, 21.7]);
+            let [old_x, old_y] = mapping.physical_point([pane.layout_bounds().x + 13.0, 21.7]);
             let old_start = 4 * (old_y as usize * width as usize + old_x as usize);
             let expected_old = match frame {
                 4 | 6 => [255, 255, 255, 255],

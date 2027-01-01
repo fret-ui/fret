@@ -23,16 +23,55 @@ use crate::{PaneMetrics, PanePlacement, measure::TabLabelMeasurer, pane::rect};
 /// Visible tab header geometry for one solved tab entry.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PresentedTab {
+    pub(crate) tabs_node: NodeId,
+    pub(crate) key: TabKey,
+    pub(crate) item: Option<ItemId>,
+    pub(crate) bounds: Rect,
+    pub(crate) selected: bool,
+}
+
+impl PresentedTab {
+    /// Records the visible header of a solved tab.
+    pub const fn new(
+        tabs_node: NodeId,
+        key: TabKey,
+        item: Option<ItemId>,
+        bounds: Rect,
+        selected: bool,
+    ) -> Self {
+        Self {
+            tabs_node,
+            key,
+            item,
+            bounds,
+            selected,
+        }
+    }
+
     /// Tab group containing this entry.
-    pub tabs_node: NodeId,
+    pub const fn tabs_node(&self) -> NodeId {
+        self.tabs_node
+    }
+
     /// Identity of the item or nested layout.
-    pub key: TabKey,
+    pub const fn key(&self) -> TabKey {
+        self.key
+    }
+
     /// Direct pane identity for an item tab.
-    pub item: Option<ItemId>,
+    pub const fn item(&self) -> Option<ItemId> {
+        self.item
+    }
+
     /// Visible portion of the tab in surface coordinates.
-    pub bounds: Rect,
+    pub const fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
     /// Whether this entry is active.
-    pub selected: bool,
+    pub const fn selected(&self) -> bool {
+        self.selected
+    }
 }
 
 /// Active overflow tab-list popup state persisted across frames by [`DockChromeState`].
@@ -48,14 +87,47 @@ struct OpenPopup {
 /// Solved overflow tab-list popup ready to paint and hit-test.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SolvedOpenPopup {
+    pub(crate) tabs_node: NodeId,
+    pub(crate) anchor: LogicalRect,
+    pub(crate) menu: SolvedPopupMenu,
+    pub(crate) members: Vec<TabMemberInfo>,
+}
+
+impl SolvedOpenPopup {
+    /// Associates a solved overflow menu with its tab group and members.
+    pub const fn new(
+        tabs_node: NodeId,
+        anchor: LogicalRect,
+        menu: SolvedPopupMenu,
+        members: Vec<TabMemberInfo>,
+    ) -> Self {
+        Self {
+            tabs_node,
+            anchor,
+            menu,
+            members,
+        }
+    }
+
     /// Group whose overflow control opened the menu.
-    pub tabs_node: NodeId,
+    pub const fn tabs_node(&self) -> NodeId {
+        self.tabs_node
+    }
+
     /// Header rectangle used for menu positioning.
-    pub anchor: LogicalRect,
+    pub const fn anchor(&self) -> LogicalRect {
+        self.anchor
+    }
+
     /// Clipped rows and scroll geometry.
-    pub menu: SolvedPopupMenu,
+    pub const fn menu(&self) -> &SolvedPopupMenu {
+        &self.menu
+    }
+
     /// Tab metadata in menu order.
-    pub members: Vec<TabMemberInfo>,
+    pub fn members(&self) -> &[TabMemberInfo] {
+        &self.members
+    }
 }
 
 /// Front-to-back hit-test result on a [`SolvedSurface`].

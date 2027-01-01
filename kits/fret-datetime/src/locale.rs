@@ -7,7 +7,7 @@ impl CalendarData {
         let language = tags.next().unwrap_or_default();
         if !(2..=8).contains(&language.len()) || !alpha(language) {
             // Includes private-use-only tags.
-            return self.first_day_of_week;
+            return self.first_day_of_week();
         }
         if language.len() <= 3 {
             for _ in 0..3 {
@@ -17,7 +17,7 @@ impl CalendarData {
             }
         }
         tags.next_if(|s| s.len() == 4 && alpha(s));
-        let mut day = self.first_day_of_week;
+        let mut day = self.first_day_of_week();
         if let Some(region) = tags.next_if(|s| {
             (s.len() == 2 && alpha(s)) || (s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
         }) {

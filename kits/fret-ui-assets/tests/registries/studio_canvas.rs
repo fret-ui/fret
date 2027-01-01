@@ -301,8 +301,8 @@ export component Main() {
     dispatch(&mut ui, PointerPhase::Down(button), start);
     let scrub = timeline.begin_scrub(f64::from(start[0])).unwrap();
     dispatch(&mut ui, PointerPhase::Move([end[0] - start[0], 0.0]), end);
-    let moved = timeline.scrub_to(scrub.id, f64::from(end[0])).unwrap();
-    assert!(moved.time_secs > scrub.time_secs);
+    let moved = timeline.scrub_to(scrub.id(), f64::from(end[0])).unwrap();
+    assert!(moved.time_secs() > scrub.time_secs());
     flush(&mut ui, &timeline, pane);
     let playhead = keyed(&ui, "timeline-playhead");
     let assert_frame = |ui: &FretTester, expected: &str| {
@@ -310,29 +310,29 @@ export component Main() {
             matches!(ui.tree.text_content(playhead), Some(fret_core::text::TextContent::Plain(value)) if value == expected)
         );
     };
-    assert_frame(&ui, &format!("Frame {:.0}", moved.time_secs * 24.0));
+    assert_frame(&ui, &format!("Frame {:.0}", moved.time_secs() * 24.0));
     let mut journal = Journal(Vec::<TimelineTransaction>::new());
     let mut keyboard = |ui: &FretTester, timeline: &mut TimelineController, key: KeyCode| {
         assert_eq!(ui.tree.focused(), Some(curve));
         timeline
             .handle_key(
-                TimelineKeyInput {
-                    key: &key,
-                    modifiers: Modifiers::default(),
-                    seat: SeatId::PRIMARY,
-                    pane: TimelinePane::CurveEditor,
-                    bounds: pane,
-                },
+                TimelineKeyInput::new(
+                    &key,
+                    Modifiers::default(),
+                    SeatId::PRIMARY,
+                    TimelinePane::CurveEditor,
+                    pane,
+                ),
                 &mut journal,
             )
             .unwrap()
     };
     assert!(matches!(keyboard(&ui, &mut timeline, KeyCode::Escape),
         TimelineKeyOutcome::Cancelled(TimelineCancel::Scrub(cancelled))
-            if cancelled.id == scrub.id && cancelled.phase == EditPhase::Cancel && cancelled.time_secs == 0.0
+            if cancelled.id() == scrub.id() && cancelled.phase() == EditPhase::Cancel && cancelled.time_secs() == 0.0
     ));
     dispatch(&mut ui, PointerPhase::Up(button), end);
-    assert!(timeline.commit_scrub(scrub.id).is_none());
+    assert!(timeline.commit_scrub(scrub.id()).is_none());
     flush(&mut ui, &timeline, pane);
     assert_frame(&ui, "Frame 0");
     assert_eq!(

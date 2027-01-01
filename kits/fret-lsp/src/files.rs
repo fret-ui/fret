@@ -190,17 +190,17 @@ impl Files {
         }
         let builtin_manifests = builtin
             .manifest()
-            .packages
+            .packages()
             .iter()
             .filter_map(|package| {
-                let name = &package.package_id;
+                let name = package.package_id();
                 let AssetStatus::Ready { bytes, .. } =
                     builtin.fetch(&format!("{name}/{MANIFEST_FILENAME}"))
                 else {
                     return None;
                 };
                 let manifest = read_manifest(std::str::from_utf8(bytes.as_ref()).ok()?).ok()?;
-                (manifest.name() == *name).then(|| (name.clone(), manifest))
+                (manifest.name() == name).then(|| (name.to_owned(), manifest))
             })
             .collect();
         Self {
@@ -649,9 +649,9 @@ fn embedded_packages(
             let mut provider = BuiltinAssetProvider::new();
             let paths = builtin
                 .manifest()
-                .packages
+                .packages()
                 .iter()
-                .flat_map(|package| package.assets.iter().map(|asset| asset.uri.as_str()));
+                .flat_map(|package| package.assets().iter().map(|asset| asset.uri()));
             EmbeddedPackages::new(Path::new(""), &mut provider, paths)
         })
         .as_ref()
@@ -709,15 +709,15 @@ impl AssetProvider for Files {
         let assets = self
             .builtin
             .manifest()
-            .packages
+            .packages()
             .iter()
-            .find(|entry| entry.package_id == package)
+            .find(|entry| entry.package_id() == package)
             .into_iter()
-            .flat_map(|entry| &entry.assets);
+            .flat_map(|entry| entry.assets());
         candidates.extend(
             assets
-                .filter(|asset| asset.kind == AssetKind::Blueprint)
-                .filter_map(|asset| self.roots.resolve(&asset.uri).ok())
+                .filter(|asset| asset.kind() == AssetKind::Blueprint)
+                .filter_map(|asset| self.roots.resolve(asset.uri()).ok())
                 .filter(|uri| uri.companion_palette_directory_scope() == Some(package)),
         );
         candidates

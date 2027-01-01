@@ -21,6 +21,7 @@ mod split;
 mod state;
 mod style;
 mod surface;
+mod sync;
 #[cfg(test)]
 mod tests;
 
@@ -633,6 +634,7 @@ pub(crate) struct LayoutState {
     gutter_changes: FxHashMap<NodeId, [bool; 2]>,
     roots: FxHashSet<NodeId>,
     pending: FxHashMap<NodeId, PendingLayout>,
+    sync_work: sync::SyncWork,
     default_surface: SurfaceLayout,
     surfaces: SparseSecondaryMap<NodeId, SurfaceLayout>,
     surface_geometry: SparseSecondaryMap<NodeId, u64>,

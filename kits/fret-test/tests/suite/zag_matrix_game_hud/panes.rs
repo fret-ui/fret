@@ -156,23 +156,14 @@ export component Scene() {
     let chat = node(&ui, "hud-chat");
     let mut stack =
         ActivatableStack::new(&mut ui.tree, hud, InputRoutePolicy::GAME_AND_UI).unwrap();
-    let mut controller = ChatOverlay::new(
-        &mut ui.tree,
-        &stack,
-        chat,
-        ChatTiming {
-            hold_seconds: 2.0,
-            fade_in_seconds: 0.0,
-            fade_out_seconds: 0.1,
-        },
-    )
-    .unwrap();
+    let mut controller =
+        ChatOverlay::new(&mut ui.tree, &stack, chat, ChatTiming::new(2.0, 0.0, 0.1)).unwrap();
     controller.notify_message();
     let log = super::labelled_role(&ui, "Chat", SemanticsRole::List);
     assert_eq!(ui.tree.focus_mode(log), fret_core::FocusMode::None);
     focus(&mut ui, P1, opener);
     assert!(controller.set_open(&mut ui.tree, &mut stack, true).unwrap());
-    set(&mut ui, "opened", controller.project(&stack).open);
+    set(&mut ui, "opened", controller.project(&stack).open());
     present(&mut ui);
     super::key(&mut ui, KeyCode::Tab);
     present(&mut ui);
@@ -212,10 +203,10 @@ export component Scene() {
             .set_open(&mut ui.tree, &mut stack, false)
             .unwrap()
     );
-    set(&mut ui, "opened", controller.project(&stack).open);
+    set(&mut ui, "opened", controller.project(&stack).open());
     present(&mut ui);
     assert_eq!(stack.active_node(), hud);
-    assert_eq!(controller.project(&stack).opacity, 1.0);
+    assert_eq!(controller.project(&stack).opacity(), 1.0);
     if ui.tree.focused().is_none() {
         super::key(&mut ui, KeyCode::Tab);
     }

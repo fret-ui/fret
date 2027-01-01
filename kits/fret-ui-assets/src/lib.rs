@@ -146,14 +146,47 @@ pub mod app_core {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "manifest-json", derive(Serialize, Deserialize))]
 pub struct AssetBundleManifest {
+    schema_version: u32,
+    bundle_id: String,
+    version: String,
+    packages: Vec<PackageManifest>,
+}
+
+impl AssetBundleManifest {
+    /// Groups the packages distributed in a versioned release.
+    pub const fn new(
+        schema_version: u32,
+        bundle_id: String,
+        version: String,
+        packages: Vec<PackageManifest>,
+    ) -> Self {
+        Self {
+            schema_version,
+            bundle_id,
+            version,
+            packages,
+        }
+    }
+
     /// Revision of the manifest format understood by consumers.
-    pub schema_version: u32,
+    pub const fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+
     /// Name shared by releases of this bundle.
-    pub bundle_id: String,
+    pub fn bundle_id(&self) -> &str {
+        &self.bundle_id
+    }
+
     /// Release version of the bundled assets.
-    pub version: String,
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
     /// Packages shipped together, ordered by ID in the built-in bundle.
-    pub packages: Vec<PackageManifest>,
+    pub fn packages(&self) -> &[PackageManifest] {
+        &self.packages
+    }
 }
 
 #[cfg(feature = "manifest-json")]
@@ -169,36 +202,120 @@ impl AssetBundleManifest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "manifest-json", derive(Serialize, Deserialize))]
 pub struct PackageManifest {
+    package_id: String,
+    assets: Vec<AssetEntry>,
+    required_kits: Vec<String>,
+    l10n_uris: Vec<String>,
+    sprite_uris: Vec<String>,
+    cue_uris: Vec<String>,
+}
+
+impl PackageManifest {
+    /// Collects package assets, required kits and referenced resources.
+    pub const fn new(
+        package_id: String,
+        assets: Vec<AssetEntry>,
+        required_kits: Vec<String>,
+        l10n_uris: Vec<String>,
+        sprite_uris: Vec<String>,
+        cue_uris: Vec<String>,
+    ) -> Self {
+        Self {
+            package_id,
+            assets,
+            required_kits,
+            l10n_uris,
+            sprite_uris,
+            cue_uris,
+        }
+    }
+
     /// Scoped root used to resolve imports such as `@fret_ui/app`.
-    pub package_id: String,
+    pub fn package_id(&self) -> &str {
+        &self.package_id
+    }
+
     /// Fingerprints and metadata for the files in this package.
-    pub assets: Vec<AssetEntry>,
+    pub fn assets(&self) -> &[AssetEntry] {
+        &self.assets
+    }
+
     /// Fret crates supplying controller tags used by this package's authored templates.
-    pub required_kits: Vec<String>,
+    pub fn required_kits(&self) -> &[String] {
+        &self.required_kits
+    }
+
     /// Canonical URIs of localization resources in this package.
-    pub l10n_uris: Vec<String>,
+    pub fn l10n_uris(&self) -> &[String] {
+        &self.l10n_uris
+    }
+
     /// Both standalone sprite images and atlas descriptors.
-    pub sprite_uris: Vec<String>,
+    pub fn sprite_uris(&self) -> &[String] {
+        &self.sprite_uris
+    }
+
     /// Embedded cues and logical cue identifiers resolved by the host.
-    pub cue_uris: Vec<String>,
+    pub fn cue_uris(&self) -> &[String] {
+        &self.cue_uris
+    }
 }
 
 /// A canonical URI and the fingerprint of its exact asset bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "manifest-json", derive(Serialize, Deserialize))]
 pub struct AssetEntry {
+    uri: String,
+    kind: AssetKind,
+    content_hash: String,
+    #[cfg_attr(feature = "manifest-json", serde(with = "decimal_u64"))]
+    revision: u64,
+    byte_len: usize,
+}
+
+impl AssetEntry {
+    /// Records the fingerprint and size of one package asset.
+    pub const fn new(
+        uri: String,
+        kind: AssetKind,
+        content_hash: String,
+        revision: u64,
+        byte_len: usize,
+    ) -> Self {
+        Self {
+            uri,
+            kind,
+            content_hash,
+            revision,
+            byte_len,
+        }
+    }
+
     /// Package-qualified path used to fetch these bytes.
-    pub uri: String,
+    pub fn uri(&self) -> &str {
+        &self.uri
+    }
+
     /// Role of the file in the package.
-    pub kind: AssetKind,
+    pub const fn kind(&self) -> AssetKind {
+        self.kind
+    }
+
     /// Lowercase SHA-256 hex digest.
-    pub content_hash: String,
+    pub fn content_hash(&self) -> &str {
+        &self.content_hash
+    }
+
     /// For built-in assets, the first eight SHA-256 bytes interpreted as a big-endian `u64`.
     /// Encoded as a decimal string in the manifest so all 64 bits survive a JSON round-trip.
-    #[cfg_attr(feature = "manifest-json", serde(with = "decimal_u64"))]
-    pub revision: u64,
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Size of the exact payload covered by `content_hash`, in bytes.
-    pub byte_len: usize,
+    pub const fn byte_len(&self) -> usize {
+        self.byte_len
+    }
 }
 
 #[cfg(feature = "manifest-json")]

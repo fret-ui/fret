@@ -405,7 +405,7 @@ fn overflow_accessibility_tracks_the_presented_row_then_restores_the_strip() {
             let row = frame
                 .popup()
                 .unwrap()
-                .menu
+                .menu()
                 .rows
                 .iter()
                 .find(|row| row.key == key)

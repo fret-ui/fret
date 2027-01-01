@@ -42,7 +42,8 @@ impl<A: HostApp> Driver<A> {
         #[cfg(feature = "devtools")]
         if let Some(dock) = &host.dock {
             for pane in solved.all_panes() {
-                if let Some((ui, _)) = host.surfaces.get_mut(&solved.surface_id(dock, pane.item)) {
+                if let Some((ui, _)) = host.surfaces.get_mut(&solved.surface_id(dock, pane.item()))
+                {
                     ui.inspector.abandon_frame();
                 }
             }
@@ -260,7 +261,7 @@ impl<A: HostApp> Driver<A> {
                 .as_ref()?
                 .surface
                 .all_panes()
-                .map(|pane| dock.surface(pane.item))
+                .map(|pane| dock.surface(pane.item()))
                 .find(|&surface| Some(surface) != exclude && available(surface))
         };
         let active = resolve_dock_focus_target(
@@ -323,7 +324,7 @@ impl<A: HostApp> Driver<A> {
                         .as_ref()?
                         .surface
                         .all_panes()
-                        .map(|pane| dock.surface(pane.item))
+                        .map(|pane| dock.surface(pane.item()))
                         .find(|&surface| surface != overlay && available(surface))
                 })
         });
@@ -380,6 +381,7 @@ impl<A: HostApp> Driver<A> {
             return;
         };
         dock.a11y.next_scroll_update = None;
+        dock.a11y.pending_projection = false;
         let Some(window) = live_window(&mut host.windows, HostWindowId::PRIMARY) else {
             return;
         };
@@ -392,10 +394,10 @@ impl<A: HostApp> Driver<A> {
         let panes: Vec<_> = frame
             .surface
             .all_panes()
-            .filter(|pane| dock.is_primary_item(pane.item))
-            .map(|&pane| (dock.surface(pane.item), pane))
+            .filter(|pane| dock.is_primary_item(pane.item()))
+            .map(|&pane| (dock.surface(pane.item()), pane))
             .collect();
-        dock.a11y.publish_with_chrome(
+        dock.a11y.publish_to_adapter(
             (
                 &panes,
                 Some(crate::session::docking::DockA11yChrome {
@@ -409,7 +411,7 @@ impl<A: HostApp> Driver<A> {
             frame.mapping,
             (&mut host.surfaces, &mut host.text, &mut self.app),
             now,
-            |update| window.accesskit.update_if_active(|| update),
+            |produce| window.accesskit.update_if_active(produce),
         );
     }
 }

@@ -1826,6 +1826,22 @@ export component Main() {
     assert!(u1.nodes.iter().any(|(_, n)| n.label() == Some("Item 0")));
     assert!(u1.nodes.iter().any(|(_, n)| n.label() == Some("Item 1")));
 
+    let mut consumer = Tree::new(u1, true);
+    let list_id = access_id(&bridge, list);
+    let rows = [
+        (access_id(&bridge, row0_node), "Item 0"),
+        (access_id(&bridge, row1_node), "Item 1"),
+    ];
+    let item_ids = |tree: &Tree| {
+        let mut parent = tree
+            .state()
+            .node_by_tree_local_id(list_id, TreeId::ROOT)
+            .unwrap();
+        while parent.data().children().len() == 1 {
+            parent = parent.children().next().unwrap();
+        }
+        parent.data().children().to_vec()
+    };
     // Scroll to 100..104 with sticky row 0 and pinned focused row 1!
     let _ = ui.tree.set_scroll_offset(list, [0.0, 100.0 * 32.0]);
     {
@@ -1848,23 +1864,29 @@ export component Main() {
     .unwrap();
     ui.publish_mounted_virtual_viewports(&mut bridge);
     let u2 = update(&mut bridge, &ui.tree, ui.root, &mut text);
-    let labels_u2: Vec<&str> = u2.nodes.iter().filter_map(|(_, n)| n.label()).collect();
-    assert!(
-        labels_u2.contains(&"Item 0"),
-        "sticky row 0 must remain exposed in a11y tree while scrolled to 100..104: {labels_u2:?}"
-    );
-    assert!(
-        labels_u2.contains(&"Item 1"),
-        "offscreen focused row 1 must remain exposed in a11y tree while scrolled to 100..104: {labels_u2:?}"
-    );
-
-    // P1-13: Swap provider generation (1 -> 2) -> stale stub AccessIds must be revoked!
-    let list_id = access_id(&bridge, list);
-    let mut items_parent = node(&u2, list_id);
-    while items_parent.children().len() == 1 {
-        items_parent = node(&u2, items_parent.children()[0]);
+    // Unchanged shells can be absent from the delta. Check the retained list and original IDs.
+    consumer.update_and_process_changes(u2, &mut IgnoreAccessibilityChanges);
+    let children = item_ids(&consumer);
+    for (id, label) in rows {
+        assert!(children.contains(&id), "{label} missing from the list");
+        assert_eq!(
+            consumer
+                .state()
+                .node_by_tree_local_id(id, TreeId::ROOT)
+                .unwrap()
+                .data()
+                .label(),
+            Some(label)
+        );
     }
-    let old_stub_id = *items_parent.children().last().unwrap();
+    // A provider generation swap must revoke old stub addresses.
+    let old_stub_id = *children.last().unwrap();
+    assert!(
+        consumer
+            .state()
+            .node_by_tree_local_id(old_stub_id, TreeId::ROOT)
+            .is_some()
+    );
     {
         let (tree, store, _, bundle) = ui.mount_parts_mut().unwrap();
         bundle
@@ -1885,12 +1907,13 @@ export component Main() {
     .unwrap();
     ui.publish_mounted_virtual_viewports(&mut bridge);
     let u3 = update(&mut bridge, &ui.tree, ui.root, &mut text);
-    let mut items_parent_3 = node(&u3, list_id);
-    while items_parent_3.children().len() == 1 {
-        items_parent_3 = node(&u3, items_parent_3.children()[0]);
-    }
+    consumer.update_and_process_changes(u3, &mut IgnoreAccessibilityChanges);
+    assert!(!item_ids(&consumer).contains(&old_stub_id));
     assert!(
-        !items_parent_3.children().contains(&old_stub_id),
+        consumer
+            .state()
+            .node_by_tree_local_id(old_stub_id, TreeId::ROOT)
+            .is_none(),
         "provider generation swap must revoke stale stub AccessIds"
     );
 

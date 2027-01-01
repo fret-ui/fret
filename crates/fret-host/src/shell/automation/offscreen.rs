@@ -84,14 +84,14 @@ impl OffscreenRenderer {
         cpu.renderer
             .render(
                 list,
-                CpuTarget {
-                    pixels: &mut pixels,
+                CpuTarget::new(
+                    &mut pixels,
                     width,
                     height,
                     stride,
-                    format: CpuPixelFormat::Rgba8Srgb,
-                    scale_factor: scale,
-                },
+                    CpuPixelFormat::Rgba8Srgb,
+                    scale,
+                ),
                 DamageRegion::FULL,
                 fonts,
             )

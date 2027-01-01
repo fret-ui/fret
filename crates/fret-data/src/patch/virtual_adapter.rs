@@ -319,9 +319,7 @@ impl VirtualAdapterSnapshot {
     pub fn visible(&self) -> Range<usize> {
         match &self.data {
             SnapshotData::Eager(_) => self.eager_visible.clone(),
-            SnapshotData::Window(data) => data
-                .axis(VirtualAxis::Row)
-                .map_or(0..0, |axis| axis.visible.clone()),
+            SnapshotData::Window(data) => data.visible_range(VirtualAxis::Row).unwrap_or_default(),
         }
     }
 
@@ -531,6 +529,27 @@ struct LeasePool {
     free_proofs: Vec<Arc<()>>,
 }
 
+impl LeasePool {
+    fn proof(&mut self, key: &VirtualItemKey) -> Arc<()> {
+        if let Some(proof) = self.active.get(key).and_then(Weak::upgrade) {
+            return proof;
+        }
+        // External pins have no release callback. Sweep at the growth threshold,
+        // then size the reservation from live proofs with room for recycling.
+        let threshold = |len: usize| (len + 1).saturating_mul(2).max(16);
+        if self.active.capacity() < threshold(self.active.len()) {
+            self.active.retain(|_, proof| proof.strong_count() != 0);
+            let len = self.active.len();
+            if self.active.capacity() < threshold(len) {
+                self.active.reserve(threshold(len).saturating_mul(2) - len);
+            }
+        }
+        let proof = self.free_proofs.pop().unwrap_or_else(|| Arc::new(()));
+        self.active.insert(key.clone(), Arc::downgrade(&proof));
+        proof
+    }
+}
+
 #[derive(Clone, Debug)]
 struct AdapterEntry {
     revision: VirtualRevision,
@@ -578,12 +597,25 @@ impl VirtualAdapters {
                 .snapshot
                 .as_ref()
                 .is_some_and(|prior| prior.same_order_and_provider_sizes(&snapshot))
-                && snapshot
-                    .as_window()
-                    .is_none_or(|window| window.persisted_keys().next().is_none())
             {
-                if let SnapshotData::Window(window) = &snapshot.data {
+                if let SnapshotData::Window(window) = &mut snapshot.data {
                     window.check_revision()?;
+                    // Only requested pins need coordinates. Keep the lease pool and
+                    // release its lock before calling the revisioned oracle.
+                    window.resolve_persisted_keys(|window, lease| {
+                        let valid = old
+                            .leases
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .active
+                            .get(lease.key())
+                            .is_some_and(|proof| lease.matches(revision.generation, proof));
+                        if valid {
+                            window.item_indices(lease.key())
+                        } else {
+                            Ok(None)
+                        }
+                    })?;
                 }
                 old.revision = revision;
                 old.snapshot = Some(snapshot);
@@ -620,11 +652,12 @@ impl VirtualAdapters {
         }
         if let SnapshotData::Window(window) = &mut snapshot.data {
             window.check_revision()?;
-            window.resolve_persisted_keys(|lease| {
-                lease
-                    .matches(revision.generation, leases.get(lease.key())?)
-                    .then(|| positions[lease.key()])
-            });
+            window.resolve_persisted_keys(|_, lease| {
+                Ok(leases
+                    .get(lease.key())
+                    .is_some_and(|proof| lease.matches(revision.generation, proof))
+                    .then(|| positions[lease.key()]))
+            })?;
         }
         self.entries.insert(
             id,
@@ -683,23 +716,7 @@ impl VirtualAdapters {
     ) -> Option<VirtualKeyLease> {
         let entry = self.entries.get(id)?;
         let mut pool = entry.leases.lock().unwrap_or_else(PoisonError::into_inner);
-        let proof = pool
-            .active
-            .get(&key)
-            .and_then(Weak::upgrade)
-            .unwrap_or_else(|| {
-                let proof = pool.free_proofs.pop().unwrap_or_else(|| Arc::new(()));
-                // Keep load factor well below 50% so steady-state delete+insert cycles
-                // rehash in-place without reallocating.
-                let len = pool.active.len();
-                let needed = len.saturating_add(1);
-                if pool.active.capacity() < needed.saturating_mul(2).max(16) {
-                    let target = needed.saturating_mul(4).max(32);
-                    pool.active.reserve(target - len);
-                }
-                pool.active.insert(key.clone(), Arc::downgrade(&proof));
-                proof
-            });
+        let proof = pool.proof(&key);
         Some(VirtualKeyLease {
             generation: entry.revision.generation,
             key,
@@ -739,21 +756,7 @@ impl VirtualAdapters {
         let entry = self.entries.get(id)?;
         let mut pool = entry.leases.lock().unwrap_or_else(PoisonError::into_inner);
         Self::release_proof(&mut pool, entry.revision.generation, old_lease);
-        let proof = pool
-            .active
-            .get(&new_key)
-            .and_then(Weak::upgrade)
-            .unwrap_or_else(|| {
-                let proof = pool.free_proofs.pop().unwrap_or_else(|| Arc::new(()));
-                let len = pool.active.len();
-                let needed = len.saturating_add(1);
-                if pool.active.capacity() < needed.saturating_mul(2).max(16) {
-                    let target = needed.saturating_mul(4).max(32);
-                    pool.active.reserve(target - len);
-                }
-                pool.active.insert(new_key.clone(), Arc::downgrade(&proof));
-                proof
-            });
+        let proof = pool.proof(&new_key);
         Some(VirtualKeyLease {
             generation: entry.revision.generation,
             key: new_key,

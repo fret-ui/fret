@@ -129,7 +129,7 @@ fn reactive_configuration_and_hot_reload_keep_keyed_state_and_clean_retagged_nod
     ui.reload(&SOURCE.replace("row_height: row_height", "row_height: 31.5px"));
     let table = ui.tables.get_mut(ui.id).unwrap();
     assert_eq!(table.table.row_height(), 31.5);
-    assert_eq!(table.table.column("name").unwrap().size, 45.25);
+    assert_eq!(table.table.column("name").unwrap().size(), 45.25);
     assert!(table.table.row_selection().contains("one"));
     assert!(table.table.cell_selected("one", "name"));
     assert_eq!(table.table.window(request).content_size[1], 63.0);
@@ -143,7 +143,9 @@ fn reactive_configuration_and_hot_reload_keep_keyed_state_and_clean_retagged_nod
     assert_eq!(through_clip(&ui.tree, cell), Some(row));
 
     let bad_source = SOURCE.replace("row_height: row_height", "row_height: missing_height");
-    let err = fret_data::blueprint::parse_blueprint_with_tags(&bad_source, &[fret_table::DATA_TABLE_TAG]).unwrap_err();
+    let err =
+        fret_data::blueprint::parse_blueprint_with_tags(&bad_source, &[fret_table::DATA_TABLE_TAG])
+            .unwrap_err();
     assert!(err.message.contains("missing_height"));
     assert_eq!(ui.mounted.tag(ui.id), Some("data_table"));
     ui.reload(&SOURCE.replace("row_height: row_height, ", ""));
@@ -245,7 +247,10 @@ fn hot_reload_releases_placement_on_surviving_header_parts() {
     assert_eq!(ui.tree.local_bounds(parts[2]).unwrap().x, 72.);
     ui.reload(&source.replace(" wraps headless::DataTable", ""));
     assert!(ui.tables.get(viewport).is_none());
-    assert_eq!(parts, keys.map(|key| ui.tree.find_by_key(ui.id, key).unwrap()));
+    assert_eq!(
+        parts,
+        keys.map(|key| ui.tree.find_by_key(ui.id, key).unwrap())
+    );
     for part in parts {
         assert!(!ui.tree.set_virtual_offset(part, [0.; 2]));
     }

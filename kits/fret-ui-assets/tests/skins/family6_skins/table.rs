@@ -147,17 +147,14 @@ fn table_skins_replay_fixed_headers_selected_cells_and_sorted_rows() {
                 [("alpha", 1), ("beta", 3), ("gamma", 2), ("delta", 4)]
                     .map(|(key, rank)| {
                         let mut row = Row::new(key);
-                        row.cells.insert(rank_key.clone(), UiValue::I64(rank));
+                        row.set_cell(rank_key.clone(), UiValue::I64(rank));
                         row
                     })
                     .into(),
             )
             .unwrap();
         let root = ui.root();
-        let request = WindowRequest {
-            viewport: [300.0, 90.0],
-            ..Default::default()
-        };
+        let request = WindowRequest::new([300.0, 90.0]);
         let window = table.table.window(request);
         table
             .reconcile_nodes(&mut ui.tree, &window, bind_table_cell)
@@ -202,10 +199,10 @@ fn table_skins_replay_fixed_headers_selected_cells_and_sorted_rows() {
         assert!(ui.tree.set_focus_in(root, beta));
         assert!(table.handle_row_key(&mut ui.tree, &window, &key(KeyCode::Enter)));
         assert!(table.table.select_cell("beta", &rank_key, false, false));
-        table.table.set_sort(vec![SortColumn {
-            column: rank_key.clone(),
-            direction: SortDirection::Ascending,
-        }]);
+        table.table.set_sort(vec![SortColumn::new(
+            rank_key.clone(),
+            SortDirection::Ascending,
+        )]);
         let window = table.table.window(request);
         table
             .reconcile_nodes(&mut ui.tree, &window, bind_table_cell)
@@ -227,10 +224,7 @@ fn table_skins_replay_fixed_headers_selected_cells_and_sorted_rows() {
         #[cfg(feature = "registry-goldens")]
         capture_skin(&ui, table_key);
 
-        let window = table.table.window(WindowRequest {
-            scroll: [0.0, 30.0],
-            ..request
-        });
+        let window = table.table.window(request.with_scroll([0.0, 30.0]));
         table
             .reconcile_nodes(&mut ui.tree, &window, bind_table_cell)
             .unwrap();
@@ -245,10 +239,7 @@ fn table_skins_replay_fixed_headers_selected_cells_and_sorted_rows() {
         );
         assert!(consumer.get(alpha_id).is_none());
         assert!(table.table.move_column(&rank_key, 0));
-        let request = WindowRequest {
-            scroll: [0.0, 30.0],
-            ..request
-        };
+        let request = request.with_scroll([0.0, 30.0]);
         let moved = table.table.window(request);
         table
             .reconcile_nodes(&mut ui.tree, &moved, bind_table_cell)
@@ -307,10 +298,7 @@ fn mounted_table_extends_selection_through_a_row_outside_the_window() {
         .table
         .set_rows((0..BANDS).map(|i| Row::new(band_key(i))).collect())
         .unwrap();
-    let mut request = WindowRequest {
-        viewport: [300.0, 90.0],
-        ..Default::default()
-    };
+    let mut request = WindowRequest::new([300.0, 90.0]);
     let window = table.table.window(request);
     table
         .reconcile_nodes(&mut ui.tree, &window, bind_table_cell)
@@ -331,8 +319,9 @@ fn mounted_table_extends_selection_through_a_row_outside_the_window() {
     let surface = ui.root();
     assert!(ui.tree.set_focus_in(surface, anchor_node));
     assert!(table.handle_row_key(&mut ui.tree, &window, &shift_page_down()));
-    request.scroll[1] = table.take_scroll_request_in(&ui.tree).unwrap();
-    assert!(request.scroll[1] > 0.0);
+    let scroll_y = table.take_scroll_request_in(&ui.tree).unwrap();
+    request = request.with_scroll([0.0, scroll_y]);
+    assert!(request.scroll()[1] > 0.0);
     let window = table.table.window(request);
     table
         .reconcile_nodes(&mut ui.tree, &window, bind_table_cell)
@@ -389,10 +378,7 @@ fn mounted_table_keeps_inline_edit_across_scroll_and_cancels_header_gestures() {
         .table
         .set_rows((0..BANDS).map(|i| Row::new(band_key(i))).collect())
         .unwrap();
-    let request = WindowRequest {
-        viewport: [300.0, 90.0],
-        ..Default::default()
-    };
+    let request = WindowRequest::new([300.0, 90.0]);
     let first = table.table.window(request);
     let bind = |tree: &mut fret_core::UiTree, change: TableNodeChange<'_>| {
         if let TableNodeChange::Cell(fret_table::PoolChange::Bind { node, .. }) = change {
@@ -420,10 +406,7 @@ fn mounted_table_keeps_inline_edit_across_scroll_and_cancels_header_gestures() {
     );
     let draft = ui.tree.text_edit(editor).unwrap().draft().to_owned();
     assert!(draft.ends_with(" draft"));
-    let scrolled = table.table.window(WindowRequest {
-        scroll: [0.0, 150.0],
-        ..request
-    });
+    let scrolled = table.table.window(request.with_scroll([0.0, 150.0]));
     table
         .reconcile_nodes(&mut ui.tree, &scrolled, bind)
         .unwrap();
@@ -457,7 +440,7 @@ fn mounted_table_keeps_inline_edit_across_scroll_and_cancels_header_gestures() {
     let up = PointerPhase::Up(PointerButton::Primary);
     let start = point(&ui, divider);
     let end = [start[0] + 24.0, start[1]];
-    let original = table.table.column(&name_key).unwrap().size;
+    let original = table.table.column(&name_key).unwrap().size();
     send(&mut ui, table, down.at(mouse, start));
     assert_eq!(ui.tree.pointer_capture(mouse).unwrap().target, divider);
     send(
@@ -465,9 +448,9 @@ fn mounted_table_keeps_inline_edit_across_scroll_and_cancels_header_gestures() {
         table,
         PointerPhase::Move([24.0, 0.0]).at(mouse, end),
     );
-    assert!(table.table.column(&name_key).unwrap().size > original);
+    assert!(table.table.column(&name_key).unwrap().size() > original);
     send(&mut ui, table, key(KeyCode::Escape));
-    assert_eq!(table.table.column(&name_key).unwrap().size, original);
+    assert_eq!(table.table.column(&name_key).unwrap().size(), original);
     assert!(ui.tree.pointer_capture(mouse).is_none());
     send(&mut ui, table, up.at(mouse, end));
 
@@ -491,7 +474,7 @@ fn mounted_table_keeps_inline_edit_across_scroll_and_cancels_header_gestures() {
     assert_eq!(
         order
             .iter()
-            .map(|column| column.key.as_str())
+            .map(|column| column.key().as_str())
             .collect::<Vec<_>>(),
         [name_key.as_str(), rank_key.as_str()]
     );

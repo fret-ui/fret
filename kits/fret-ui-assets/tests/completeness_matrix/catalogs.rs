@@ -84,9 +84,9 @@ pub(crate) fn extract_instantiated_package_components_recursive(
     let provider = BuiltinAssetProvider::new();
     let known_uris: BTreeSet<&str> = provider
         .manifest()
-        .packages
+        .packages()
         .iter()
-        .flat_map(|p| p.assets.iter().map(|a| a.uri.as_str()))
+        .flat_map(|p| p.assets().iter().map(|a| a.uri()))
         .collect();
     for import in parsed.root().descendants().filter_map(ast::Import::cast) {
         let Some(rel) = import_source_text(&import) else {
@@ -198,20 +198,20 @@ pub(crate) fn extract_instantiated_package_components(
 fn library_instantiation_graph(package_id: &str) -> BTreeMap<String, BTreeSet<String>> {
     let provider = BuiltinAssetProvider::new();
     let mut graph = BTreeMap::<String, BTreeSet<String>>::new();
-    for pkg in &provider.manifest().packages {
-        if pkg.package_id != package_id {
+    for pkg in provider.manifest().packages() {
+        if pkg.package_id() != package_id {
             continue;
         }
-        for asset in &pkg.assets {
-            if !asset.uri.ends_with(".fret") {
+        for asset in pkg.assets() {
+            if !asset.uri().ends_with(".fret") {
                 continue;
             }
-            let source = crate::package_fixtures::source(&asset.uri);
+            let source = crate::package_fixtures::source(asset.uri());
             let parsed = fret_syntax::parse(source);
             assert!(
                 parsed.is_ok(),
                 "{}: failed to parse library source: {:?}",
-                asset.uri,
+                asset.uri(),
                 parsed.diagnostics()
             );
             for comp in parsed.root().descendants().filter_map(ast::Component::cast) {

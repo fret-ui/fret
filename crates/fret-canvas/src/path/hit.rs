@@ -9,18 +9,63 @@ use super::{Bezier, Curve, Span, VectorPath, WideEdge};
 /// Closest point on a tested centerline within the caller's distance threshold.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PathHit {
+    point: Point,
+    distance: f32,
+    t: f32,
+    arc_length: f64,
+    subpath_index: usize,
+    segment_index: usize,
+}
+
+impl PathHit {
+    /// Creates a hit on a path segment.
+    pub const fn new(
+        point: Point,
+        distance: f32,
+        t: f32,
+        arc_length: f64,
+        subpath_index: usize,
+        segment_index: usize,
+    ) -> Self {
+        Self {
+            point,
+            distance,
+            t,
+            arc_length,
+            subpath_index,
+            segment_index,
+        }
+    }
+
     /// Picked point in path coordinates.
-    pub point: Point,
+    pub const fn point(&self) -> Point {
+        self.point
+    }
+
     /// Euclidean distance to the query in the same units as the path.
-    pub distance: f32,
+    pub const fn distance(&self) -> f32 {
+        self.distance
+    }
+
     /// Local parameter on the original segment.
-    pub t: f32,
+    pub const fn t(&self) -> f32 {
+        self.t
+    }
+
     /// Approximate length from the beginning of the path to the picked point.
-    pub arc_length: f64,
+    pub const fn arc_length(&self) -> f64 {
+        self.arc_length
+    }
+
     /// Zero-based subpath containing the point.
-    pub subpath_index: usize,
+    pub const fn subpath_index(&self) -> usize {
+        self.subpath_index
+    }
+
     /// Zero-based segment within that subpath.
-    pub segment_index: usize,
+    pub const fn segment_index(&self) -> usize {
+        self.segment_index
+    }
 }
 
 /// Position and frame evaluated at one point on a cubic Bézier curve.

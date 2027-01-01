@@ -40,7 +40,8 @@ export component Main() {
                 &mut tree,
                 &mut store,
                 "Main",
-                fret_data::patch::MountOptions::default().with(|options| options.track_changes = true),
+                fret_data::patch::MountOptions::default()
+                    .with(|options| options.track_changes = true),
             )
             .unwrap();
     let mut tables = fret_table::Tables::default();
@@ -66,10 +67,10 @@ export component Main() {
 
     let table_state = tables.get_mut(viewport).expect("mounted viewport");
     let mut col_name_def = ColumnDef::new("name", 120.0);
-    col_name_def.pin = ColumnPin::Left;
+    col_name_def.set_pin(ColumnPin::Left);
     let mut col_size_def = ColumnDef::new("size", 100.0);
-    col_size_def.min_size = 60.0;
-    col_size_def.max_size = 240.0;
+    col_size_def.set_min_size(60.0);
+    col_size_def.set_max_size(240.0);
     let col_state_def = ColumnDef::new("state", 140.0);
     table_state
         .table
@@ -78,19 +79,15 @@ export component Main() {
     let rows: Vec<Row> = (0..100)
         .map(|i| {
             let mut r = Row::new(format!("r{i}"));
-            r.cells.insert("name".into(), format!("Bundle-{i:03}").into());
-            r.cells.insert("size".into(), format!("{:04} KB", 100 - i).into());
-            r.cells.insert("state".into(), "Verified".into());
+            r.set_cell("name".into(), format!("Bundle-{i:03}").into());
+            r.set_cell("size".into(), format!("{:04} KB", 100 - i).into());
+            r.set_cell("state".into(), "Verified".into());
             r
         })
         .collect();
     table_state.table.set_rows(rows).unwrap();
 
-    let request = WindowRequest {
-        viewport: [360.0, 160.0],
-        scroll: [0.0, 0.0],
-        ..Default::default()
-    };
+    let request = WindowRequest::new([360.0, 160.0]).with_scroll([0.0, 0.0]);
     let window = table_state.table.window(request);
     reconcile(&mut tree, table_state, &window);
     layout(&mut tree, [360.0, 280.0]);
@@ -156,7 +153,7 @@ export component Main() {
             .table
             .sort_spec()
             .first()
-            .map(|s| (&s.column, s.direction)),
+            .map(|s| (s.column(), s.direction())),
         Some((&"size".into(), SortDirection::Ascending))
     );
     assert_eq!(
@@ -198,9 +195,9 @@ export component Main() {
         .consumed
     );
     assert!(
-        (table_state.table.column("size").unwrap().size - 130.0).abs() < 1.0,
+        (table_state.table.column("size").unwrap().size() - 130.0).abs() < 1.0,
         "expected resized column width ~130, got {}",
-        table_state.table.column("size").unwrap().size
+        table_state.table.column("size").unwrap().size()
     );
     let window = table_state.table.window(request);
     reconcile(&mut tree, table_state, &window);
@@ -234,18 +231,17 @@ export component Main() {
 "#;
     let mut tree = UiTree::new();
     let mut store = fret_data::DataStore::new();
-    let mounted =
-        fret_data::blueprint::parse_blueprint_with_tags(NESTED_SOURCE, &[DATA_TABLE_TAG])
-            .unwrap()
-            .compile(&[DATA_TABLE_TAG])
-            .unwrap()
-            .mount(
-                &mut tree,
-                &mut store,
-                "Main",
-                fret_data::patch::MountOptions::default().with(|options| options.track_changes = true),
-            )
-            .unwrap();
+    let mounted = fret_data::blueprint::parse_blueprint_with_tags(NESTED_SOURCE, &[DATA_TABLE_TAG])
+        .unwrap()
+        .compile(&[DATA_TABLE_TAG])
+        .unwrap()
+        .mount(
+            &mut tree,
+            &mut store,
+            "Main",
+            fret_data::patch::MountOptions::default().with(|options| options.track_changes = true),
+        )
+        .unwrap();
     let mut tables = fret_table::Tables::default();
     let delta = mounted.take_delta(&mut store);
     tables.apply_delta(&mut tree, &store, Some(&mounted), &delta, |_, _| {});
@@ -260,19 +256,17 @@ export component Main() {
     let nested_col = tree.find_by_key(root, "nested_col").unwrap();
     let outer_caption = tree.find_by_key(root, "outer_caption").unwrap();
 
-    let table_state = tables.get_mut(outer_viewport).expect("viewport inside TableBody");
+    let table_state = tables
+        .get_mut(outer_viewport)
+        .expect("viewport inside TableBody");
     table_state
         .table
         .set_columns(vec![ColumnDef::new("metric", 180.0)])
         .unwrap();
     let mut r0 = Row::new("m0");
-    r0.cells.insert("metric".into(), "42 ms".into());
+    r0.set_cell("metric".into(), "42 ms".into());
     table_state.table.set_rows(vec![r0]).unwrap();
-    let request = WindowRequest {
-        viewport: [320.0, 120.0],
-        scroll: [0.0, 0.0],
-        ..Default::default()
-    };
+    let request = WindowRequest::new([320.0, 120.0]).with_scroll([0.0, 0.0]);
     let window = table_state.table.window(request);
     reconcile(&mut tree, table_state, &window);
 

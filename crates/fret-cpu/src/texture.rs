@@ -34,11 +34,28 @@ pub enum CpuTextureAddress {
 
 /// Software texture sampling options. Defaults to linear filtering and clamped edges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct CpuSampler {
     /// Texel filter used for each sample.
     pub filter: CpuTextureFilter,
     /// Addressing modes for the U and V axes, respectively.
     pub address: [CpuTextureAddress; 2],
+}
+
+impl CpuSampler {
+    /// Selects how neighboring texels contribute to a sample.
+    #[must_use]
+    pub const fn with_filter(mut self, filter: CpuTextureFilter) -> Self {
+        self.filter = filter;
+        self
+    }
+
+    /// Sets the U and V addressing modes, in that order.
+    #[must_use]
+    pub const fn with_address(mut self, address: [CpuTextureAddress; 2]) -> Self {
+        self.address = address;
+        self
+    }
 }
 
 /// A CPU texture registered by the caller, sampled in linear light.

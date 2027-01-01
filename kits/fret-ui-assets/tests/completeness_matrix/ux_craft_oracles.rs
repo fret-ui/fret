@@ -459,20 +459,25 @@ fn motion_restraint_and_settled_wake_quiescence_gate() {
     let provider = BuiltinAssetProvider::new();
     let mut checked_exits = 0usize;
     let mut violations = Vec::new();
-    for pkg in &provider.manifest().packages {
+    for pkg in provider.manifest().packages() {
         if !matches!(
-            pkg.package_id.as_str(),
+            pkg.package_id(),
             "@fret_ui/app" | "@fret_ui/studio" | "@fret_ui/game" | "@fret_ui/hud_recipes"
         ) {
             continue;
         }
-        for asset in &pkg.assets {
-            if !asset.uri.ends_with(".fret") || asset.uri.ends_with("/edge_overlays.fret") {
+        for asset in pkg.assets() {
+            if !asset.uri().ends_with(".fret") || asset.uri().ends_with("/edge_overlays.fret") {
                 continue;
             }
-            let source = crate::package_fixtures::source(&asset.uri);
+            let source = crate::package_fixtures::source(asset.uri());
             let parsed = fret_syntax::parse(source);
-            assert!(parsed.is_ok(), "{}: {:?}", asset.uri, parsed.diagnostics());
+            assert!(
+                parsed.is_ok(),
+                "{}: {:?}",
+                asset.uri(),
+                parsed.diagnostics()
+            );
             for directive in parsed
                 .root()
                 .descendants()
@@ -485,7 +490,7 @@ fn motion_restraint_and_settled_wake_quiescence_gate() {
                 {
                     checked_exits += 1;
                     if text.contains(".ease_in") && !text.contains(".ease_in_out") {
-                        violations.push(format!("{}: {}", asset.uri, text.replace('\n', " ")));
+                        violations.push(format!("{}: {}", asset.uri(), text.replace('\n', " ")));
                     }
                 }
             }

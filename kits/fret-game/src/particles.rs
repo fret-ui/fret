@@ -192,10 +192,28 @@ impl Particle {
 /// The first arrival of a particle at any attraction field, with the host's spawn tag.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ParticleArrival {
+    position: [f32; 2],
+    user_data: u32,
+}
+
+impl ParticleArrival {
+    /// Creates a first-contact notification.
+    pub const fn new(position: [f32; 2], user_data: u32) -> Self {
+        Self {
+            position,
+            user_data,
+        }
+    }
+
     /// First contact with the attraction region in logical pixels.
-    pub position: [f32; 2],
+    pub const fn position(&self) -> [f32; 2] {
+        self.position
+    }
+
     /// Host tag copied from the arriving particle.
-    pub user_data: u32,
+    pub const fn user_data(&self) -> u32 {
+        self.user_data
+    }
 }
 
 /// Continuous emission driven by the host's elapsed seconds.

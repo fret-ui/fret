@@ -46,11 +46,11 @@ fn only_the_splitter_press_is_admitted_to_the_host_continuation_set() {
                     })
                     .unwrap(),
             );
-            let scroll_edge = DockPointerButton {
-                device: InputDeviceId(2),
-                pointer: PointerId::Touch(7),
-                button: PointerButton::Primary,
-            };
+            let scroll_edge = DockPointerButton::new(
+                InputDeviceId(2),
+                PointerId::Touch(7),
+                PointerButton::Primary,
+            );
             let down = |input: &mut DockInputController,
                         dock: &mut Dockspace,
                         chrome: &mut DockChromeState,

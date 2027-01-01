@@ -787,8 +787,9 @@ impl<A: HostApp> Driver<A> {
             {
                 let renderer_stats = Some(renderer_stats_snapshot(stats));
                 for pane in display.all_panes() {
-                    if let Some((ui, _)) =
-                        host.surfaces.get_mut(&display.surface_id(dock, pane.item))
+                    if let Some((ui, _)) = host
+                        .surfaces
+                        .get_mut(&display.surface_id(dock, pane.item()))
                     {
                         fret_devtools::DevTools::publish_renderer_stats(
                             &ui.tree,

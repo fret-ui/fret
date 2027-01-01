@@ -28,10 +28,7 @@ fn virtual_nodes_preserve_surviving_keys_and_rebind_reused_cells() {
         (Some(1), None)
     );
     let live_count = ui.tree.len();
-    let second = table.table.window(WindowRequest {
-        scroll: [0.0, 10.5],
-        ..request
-    });
+    let second = table.table.window(request.with_scroll([0.0, 10.5]));
     let mut rebinds = 0;
     table
         .reconcile_nodes(&mut ui.tree, &second, |_, event| {
@@ -58,10 +55,7 @@ fn virtual_nodes_preserve_surviving_keys_and_rebind_reused_cells() {
         (Some(3), Some(2))
     );
 
-    let moved = table.table.window(WindowRequest {
-        scroll: [40.0, 10.5],
-        ..request
-    });
+    let moved = table.table.window(request.with_scroll([40.0, 10.5]));
     reconcile(&mut ui.tree, table, &moved);
     assert_eq!(ui.tree.len(), live_count);
     assert!(table.cell_node(&cell("two", "name")).is_none());
@@ -78,10 +72,7 @@ fn virtual_nodes_preserve_surviving_keys_and_rebind_reused_cells() {
         .set_rows(["new", "one", "two", "three"].map(Row::new).into())
         .unwrap();
     assert!(table.table.set_column_visible("name", false));
-    let changed = table.table.window(WindowRequest {
-        scroll: [0.0, 21.0],
-        ..request
-    });
+    let changed = table.table.window(request.with_scroll([0.0, 21.0]));
     let mut refreshed = 0;
     table
         .reconcile_nodes(&mut ui.tree, &changed, |_, event| match event {
@@ -325,10 +316,7 @@ fn active_edit_pins_exact_cell_across_both_axes_until_it_becomes_ineligible() {
     assert_eq!(ui.tree.focused(), Some(node));
     assert_eq!(ui.tree.text_edit(node).unwrap().draft(), "First draft");
 
-    let second = table.table.window(WindowRequest {
-        scroll: [40.0, 10.5],
-        ..request
-    });
+    let second = table.table.window(request.with_scroll([40.0, 10.5]));
     table.reconcile_nodes(&mut ui.tree, &second, bind).unwrap();
     assert_eq!(table.row_node(&row("one")), Some(row_node));
     assert_eq!(table.cell_node(&cell("one", "name")), Some(node));
@@ -338,10 +326,7 @@ fn active_edit_pins_exact_cell_across_both_axes_until_it_becomes_ineligible() {
     assert!(table.cell_node(&cell("two", "name")).is_none());
     assert!(table.cell_node(&cell("two", "value")).is_some());
     assert!(table.table.set_column_visible("name", false));
-    let hidden = table.table.window(WindowRequest {
-        scroll: second.scroll,
-        ..request
-    });
+    let hidden = table.table.window(request.with_scroll(second.scroll));
     table.reconcile_nodes(&mut ui.tree, &hidden, bind).unwrap();
     assert!(table.cell_node(&cell("one", "name")).is_none());
     assert_ne!(ui.tree.focused(), Some(node));
@@ -379,11 +364,10 @@ fn swapping_equal_revision_tables_rebinds_every_live_subscription() {
         ])
         .unwrap();
         let mut row = Row::new("one");
-        row.cells.insert("name".into(), UiValue::Str(source.into()));
-        row.cells
-            .insert("value".into(), UiValue::Str(source.into()));
-        let mut second = row.clone();
-        second.key = "two".into();
+        row.set_cell("name".into(), UiValue::Str(source.into()));
+        row.set_cell("value".into(), UiValue::Str(source.into()));
+        let mut second = Row::new("two");
+        second.set_cells(row.cells().clone());
         // Both instances have exactly one dataset revision.
         model.set_rows(vec![row, second]).unwrap();
         let path = ui.store.path(source);

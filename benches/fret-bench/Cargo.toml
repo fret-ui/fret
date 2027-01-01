@@ -167,6 +167,16 @@ path = "src/bin/fret_hud_bench.rs"
 required-features = ["fret"]
 
 [[bin]]
+name = "tbdr-bench"
+path = "src/bin/tbdr_bench.rs"
+required-features = ["fret"]
+
+[[bin]]
+name = "a11y-bench"
+path = "src/bin/a11y_bench.rs"
+required-features = ["fret"]
+
+[[bin]]
 name = "slint"
 path = "src/bin/slint.rs"
 required-features = ["slint"]

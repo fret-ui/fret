@@ -160,6 +160,9 @@ struct PrepareUse {
 
 #[derive(Clone, Copy)]
 struct MeasureSharing {
+    // A digit-bearing source was checked against the current front profile.
+    // A transformed display string must obtain its own proof.
+    numeric: Option<bool>,
     home: Option<usize>,
     admit_shape: bool,
 }
@@ -1416,7 +1419,21 @@ impl TextShaper {
             _ => None,
         };
         entry.numeric = numeric_width.zip(counter).and_then(|(width, text)| {
-            self.prepare_numeric(key, text, style, scale, width, &mut entry.glyphs)
+            let checked = usage
+                .measurement
+                .and_then(|m| m.numeric)
+                .filter(|_| entry.map.is_none());
+            if checked == Some(false) {
+                return None;
+            }
+            self.prepare_numeric(
+                key,
+                text,
+                style,
+                scale,
+                (width, checked.is_some()),
+                &mut entry.glyphs,
+            )
         });
         if let Some(line) = entry.numeric {
             // A numeric entry must not keep the previous content's shape attached to it.
@@ -3063,8 +3080,7 @@ impl TextLayoutCache {
                 && edit.is_none()
                 && self.trees.get(&tree.id()).and_then(|input| input.isolates.get(&id)).is_none()
                 && let Some(input) = MeasureInput::new(TextContent::Plain(value), style, scale, self.font_db_rev(), &mut FontVariationSettings::new())
-                && let Some(measured) = self.measured.get((tree.id(), id)).filter(|entry| entry.matches(input))
-                && let Some(size) = measured.metrics.get(AvailableSpace::Definite(bounds.width), input.scale)
+                && let Some(size) = self.paint_metrics((tree.id(), id), input, AvailableSpace::Definite(bounds.width))
             {
                 let block = size.first_line.map_or(
                     TextBlock { height: size.size.1, top_trim: 0.0 },
@@ -3109,6 +3125,25 @@ impl TextLayoutCache {
         .size
     }
 
+    // Culling is read-only. Do not promote a shared measurement to either LRU.
+    fn paint_metrics(
+        &self,
+        key: LayoutKey,
+        input: MeasureInput<'_>,
+        width: AvailableSpace,
+    ) -> Option<MeasuredText> {
+        self.measured
+            .get(key)
+            .filter(|entry| entry.matches(input))
+            .and_then(|entry| entry.metrics.get(width, input.scale))
+            .or_else(|| self.shaper.short_layouts.peek(input, width))
+            .or_else(|| {
+                measured::MeasuredTemplates::eligible(input)
+                    .then(|| self.shaper.templates.peek(input, width))
+                    .flatten()
+            })
+    }
+
     fn measure_plain(
         &mut self,
         key: LayoutKey,
@@ -3145,19 +3180,28 @@ impl TextLayoutCache {
             return Some(size);
         }
 
+        let mut numeric = None;
         let template = if measured::MeasuredTemplates::eligible(input) {
             let index = self.shaper.templates.find(input);
             if let Some(i) = index
                 && let Some(size) = self.shaper.templates.get(i, available_width, &mut metrics)
             {
                 self.entries.discard_transient();
+                if size.lines > 1 {
+                    let misses = previous.map_or(0, |entry| entry.changing_misses(input, false));
+                    MeasuredEntry::store(&mut self.measured, key, input, metrics, misses);
+                    self.sync_entry_budget();
+                }
                 return Some(size);
             }
-            (index.is_some()
-                || self
-                    .shaper
-                    .equivalent_digits(key, input.text, input.style, input.scale))
-            .then_some(index)
+            let equivalent = index.is_some() || {
+                let result =
+                    self.shaper
+                        .equivalent_digits(key, input.text, input.style, input.scale);
+                numeric = Some(result.is_some());
+                result == Some(true)
+            };
+            equivalent.then_some(index)
         } else {
             None
         };
@@ -3183,8 +3227,16 @@ impl TextLayoutCache {
             metrics.merge(shared.metrics);
             if let Some(size) = metrics.get(available_width, input.scale) {
                 self.entries.discard_transient();
-                MeasuredEntry::store(&mut self.measured, key, input, metrics, changing_misses);
-                self.sync_entry_budget();
+                // Keep width-dependent paragraphs and aligned runs local. A
+                // repeated short start-aligned label already has a complete key.
+                if input.text.len() > 64
+                    || size.lines > 1
+                    || input.style.alignment != Alignment::Start
+                    || self.entries.get(key).is_some()
+                {
+                    MeasuredEntry::store(&mut self.measured, key, input, metrics, changing_misses);
+                    self.sync_entry_budget();
+                }
                 return Some(size);
             }
         }
@@ -3208,6 +3260,7 @@ impl TextLayoutCache {
                     // Large measurement-only shapes should never displace the
                     // working set of visible labels. Paint admits them separately.
                     measurement: Some(MeasureSharing {
+                        numeric,
                         home,
                         admit_shape: admit_key
                             && input.text.len().saturating_mul(256) <= MEASURE_SCRATCH_BUDGET,
@@ -3250,10 +3303,7 @@ impl TextLayoutCache {
             }
         }
         if let Some(slot) = home
-            && let Some(shared) =
-                self.shaper
-                    .short_layouts
-                    .measure(slot, input, admit_key && entry.numeric.is_none())
+            && let Some(shared) = self.shaper.short_layouts.measure(slot, input, admit_key)
         {
             if let Some((layout, width)) = wrapped
                 && let Some(shape) = &mut shared.shape
@@ -3272,7 +3322,11 @@ impl TextLayoutCache {
                 .templates
                 .store(index, input, available_width, size, metrics);
         }
-        let stored = MeasuredEntry::store(&mut self.measured, key, input, metrics, changing_misses);
+        // A template retains only one definite width and can be evicted. Keep
+        // wrapped Parley measurements local even for equivalent digits.
+        let shared_only = template.is_some() && (entry.numeric.is_some() || size.lines <= 1);
+        let stored = shared_only
+            || MeasuredEntry::store(&mut self.measured, key, input, metrics, changing_misses);
         if resident {
             self.entries.finish_at_budget(key, self.entry_budget());
             self.entries.discard_transient();

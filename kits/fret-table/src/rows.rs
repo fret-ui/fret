@@ -15,15 +15,42 @@ use crate::{
 /// A record in source order. Parent keys refer to other records in the same dataset.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
-    /// Unique identity of this record within the dataset.
-    pub key: RowKey,
-    /// Parent record, or `None` for a root.
-    pub parent: Option<RowKey>,
-    /// Sparse field values indexed by column key.
-    pub cells: BTreeMap<ColumnKey, UiValue>,
+    pub(crate) key: RowKey,
+    pub(crate) parent: Option<RowKey>,
+    pub(crate) cells: BTreeMap<ColumnKey, UiValue>,
 }
 
 impl Row {
+    /// Unique identity of this record within the dataset.
+    pub const fn key(&self) -> &RowKey {
+        &self.key
+    }
+
+    /// Parent record, or `None` for a root.
+    pub const fn parent(&self) -> Option<&RowKey> {
+        self.parent.as_ref()
+    }
+
+    /// Sparse field values indexed by column key.
+    pub const fn cells(&self) -> &BTreeMap<ColumnKey, UiValue> {
+        &self.cells
+    }
+
+    /// Sets the parent key, or promotes the record to a root with `None`.
+    pub fn set_parent(&mut self, parent: Option<RowKey>) {
+        self.parent = parent;
+    }
+
+    /// Replaces all sparse values without changing the key or parent.
+    pub fn set_cells(&mut self, cells: BTreeMap<ColumnKey, UiValue>) {
+        self.cells = cells;
+    }
+
+    /// Inserts or replaces a field and returns the previous value.
+    pub fn set_cell(&mut self, column: ColumnKey, value: UiValue) -> Option<UiValue> {
+        self.cells.insert(column, value)
+    }
+
     /// Creates a root record with no field values.
     pub fn new(key: impl Into<RowKey>) -> Self {
         Self {
@@ -51,10 +78,25 @@ pub enum SortDirection {
 /// Earlier entries have higher priority. Ties preserve source order among siblings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SortColumn {
+    pub(crate) column: ColumnKey,
+    pub(crate) direction: SortDirection,
+}
+
+impl SortColumn {
+    /// Creates a sort criterion for a column.
+    pub const fn new(column: ColumnKey, direction: SortDirection) -> Self {
+        Self { column, direction }
+    }
+
     /// Field whose values break ties from earlier sort keys.
-    pub column: ColumnKey,
+    pub const fn column(&self) -> &ColumnKey {
+        &self.column
+    }
+
     /// Ordering to apply to comparable field values.
-    pub direction: SortDirection,
+    pub const fn direction(&self) -> SortDirection {
+        self.direction
+    }
 }
 
 /// Stable group identity. Values supported by Fret's selector keys use `Key`.
@@ -95,14 +137,42 @@ pub enum TableRowKey {
 /// A row in the filtered, sorted, and expanded order before virtualization.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableRow {
+    pub(crate) key: TableRowKey,
+    pub(crate) depth: usize,
+    pub(crate) has_children: bool,
+    pub(crate) expanded: bool,
+}
+
+impl TableRow {
+    /// Creates a projected row with its tree state.
+    pub const fn new(key: TableRowKey, depth: usize, has_children: bool, expanded: bool) -> Self {
+        Self {
+            key,
+            depth,
+            has_children,
+            expanded,
+        }
+    }
+
     /// Stable identity of the projected band.
-    pub key: TableRowKey,
+    pub const fn key(&self) -> &TableRowKey {
+        &self.key
+    }
+
     /// Nesting level, starting at zero and including synthetic ancestors.
-    pub depth: usize,
+    pub const fn depth(&self) -> usize {
+        self.depth
+    }
+
     /// Whether the projection retains any children of this row.
-    pub has_children: bool,
+    pub const fn has_children(&self) -> bool {
+        self.has_children
+    }
+
     /// Whether retained children are exposed by this row.
-    pub expanded: bool,
+    pub const fn expanded(&self) -> bool {
+        self.expanded
+    }
 }
 
 impl crate::Table {

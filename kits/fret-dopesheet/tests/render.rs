@@ -199,14 +199,14 @@ fn pixels(list: &DrawList) -> Vec<u8> {
     CpuUiRenderer::new()
         .render(
             list,
-            CpuTarget {
-                pixels: &mut buf,
-                width: W as u32,
-                height: H as u32,
-                stride: W * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: 1.0,
-            },
+            CpuTarget::new(
+                &mut buf,
+                W as u32,
+                H as u32,
+                W * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                1.0,
+            ),
             DamageRegion::FULL,
             &font_resolver(|_| None),
         )
@@ -246,10 +246,7 @@ impl DopesheetClipPainter for Peaks {
         r: Rect,
     ) {
         let y = r.y + r.height * 0.5;
-        let stroke = fret_canvas::Stroke {
-            width: 2.0,
-            color: self.0,
-        };
+        let stroke = fret_canvas::Stroke::new(2.0, self.0);
         for i in 0..72 {
             let x = r.x + 6.0 + i as f32 * (r.width - 12.0) / 71.0;
             let t = (x - clip.x0) * 0.09;

@@ -11,16 +11,76 @@ pub struct PickerEditKey {
 /// A typed edit intent. Persist committed values through the host's model and Undo system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PickerEdit<T> {
+    pub(crate) tx: TransactionId,
+    pub(crate) key: Option<PickerEditKey>,
+    pub(crate) phase: EditPhase,
+    pub(crate) baseline: T,
+    pub(crate) value: T,
+}
+
+impl<T> PickerEdit<T> {
+    /// Pairs a transaction phase with its original and proposed values.
+    pub const fn new(
+        tx: TransactionId,
+        key: Option<PickerEditKey>,
+        phase: EditPhase,
+        baseline: T,
+        value: T,
+    ) -> Self {
+        Self {
+            tx,
+            key,
+            phase,
+            baseline,
+            value,
+        }
+    }
+
     /// Transaction identifier shared by phases of the same edit.
-    pub tx: TransactionId,
+    pub const fn tx(&self) -> TransactionId {
+        self.tx
+    }
+
     /// Use this key to settle a host-controlled commit through `DateTimeMount`.
-    pub key: Option<PickerEditKey>,
+    pub const fn key(&self) -> Option<PickerEditKey> {
+        self.key
+    }
+
     /// Stage of the edit to publish to the host.
-    pub phase: EditPhase,
+    pub const fn phase(&self) -> EditPhase {
+        self.phase
+    }
+
     /// Value at the start of the transaction.
-    pub baseline: T,
+    pub fn baseline(&self) -> T
+    where
+        T: Copy,
+    {
+        self.baseline
+    }
+
+    /// Borrows the value at the start of the transaction.
+    pub const fn baseline_ref(&self) -> &T {
+        &self.baseline
+    }
+
     /// Value proposed for this phase.
-    pub value: T,
+    pub fn value(&self) -> T
+    where
+        T: Copy,
+    {
+        self.value
+    }
+
+    /// Borrows the value proposed for this phase.
+    pub const fn value_ref(&self) -> &T {
+        &self.value
+    }
+
+    /// Consumes the edit and returns its `(baseline, value)` pair.
+    pub fn into_parts(self) -> (T, T) {
+        (self.baseline, self.value)
+    }
 }
 
 /// An input can start an edit and publish one subsequent phase in the same call.
@@ -250,5 +310,27 @@ pub(crate) fn key_digit(key: &fret_core::input::KeyCode) -> Option<u8> {
         Numpad8 => Some(8),
         Numpad9 => Some(9),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picker_edit_exposes_non_copy_values() {
+        let edit = PickerEdit::new(
+            TransactionId::allocate(),
+            None,
+            EditPhase::Commit,
+            String::from("2026-01-01"),
+            String::from("2026-01-02"),
+        );
+        assert_eq!(edit.baseline_ref(), "2026-01-01");
+        assert_eq!(edit.value_ref(), "2026-01-02");
+        assert_eq!(
+            edit.into_parts(),
+            (String::from("2026-01-01"), String::from("2026-01-02"))
+        );
     }
 }

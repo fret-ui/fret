@@ -221,7 +221,7 @@ fn a_lagged_projection_rebuilds_against_the_latest_topology() {
             .unwrap()
             .any(|entry| entry == (removed, A11yChange::Removed))
     );
-    for batch in 0..16 {
+    for batch in 0..129 {
         for offset in 0..512 {
             tree.node_mut(stable)
                 .and_then(|mut node| {
@@ -325,7 +325,7 @@ fn a_lagged_projection_reattaches_children_when_shown_again() {
     ))
     .unwrap();
     assert!(tree.close_layer(popup));
-    for offset in 1..=8192 {
+    for offset in 1..=65_537 {
         tree.node_mut(stable)
             .and_then(|mut node| node.set_bounds(Rect::new(offset as f32, 0.0, 0.0, 0.0)))
             .unwrap();
@@ -725,4 +725,41 @@ fn a_declined_factory_does_not_advance_the_cursor_and_interrupted_grafts_rebuild
     bridge.update_if_active(&tree, root, &mut text, target, |_| {
         panic!("the accepted update advanced the cursor");
     });
+}
+
+#[test]
+fn independent_cursors_preserve_order_through_bursts_and_recover_after_exact_limit() {
+    use fret_core::{
+        DirtyFlags,
+        semantics::{A11yChange::*, A11yLagged},
+    };
+    let mut tree = UiTree::new();
+    let ids = [spawn_box(&mut tree), spawn_box(&mut tree)];
+    let mut fast = tree.subscribe_a11y();
+    let mut exact = tree.subscribe_a11y();
+    let mut slow = tree.subscribe_a11y();
+    let record = |i: usize| (ids[i % 2], Full);
+    for range in [0..10_000, 10_000..65_536] {
+        for i in range.clone() {
+            tree.mark_dirty(record(i).0, DirtyFlags::A11Y);
+        }
+        assert!(fast.changes(&tree).unwrap().eq(range.map(record)));
+    }
+    assert!(exact.changes(&tree).unwrap().eq((0..65_536).map(record)));
+    tree.mark_dirty(ids[0], DirtyFlags::A11Y);
+    assert!(matches!(slow.changes(&tree), Err(A11yLagged)));
+    assert!(!slow.has_pending(&tree));
+    assert!(fast.pull(&tree).unwrap().eq([record(0)]));
+    for id in ids {
+        tree.node_mut(id)
+            .unwrap()
+            .set_bounds(Rect::new(1., 2., 3., 4.))
+            .unwrap();
+        tree.mark_dirty(id, DirtyFlags::A11Y);
+    }
+    assert!(tree.remove_subtree(ids[1]));
+    let changes: Vec<_> = slow.pull(&tree).unwrap().collect();
+    assert_eq!(changes.len(), 2);
+    assert!(changes.contains(&(ids[0], Full)));
+    assert!(changes.contains(&(ids[1], Removed)));
 }

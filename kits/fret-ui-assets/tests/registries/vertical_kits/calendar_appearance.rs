@@ -18,11 +18,10 @@ fn calendar_accesskit_numbers_each_month_header_and_its_actual_weeks() {
         let number_of_months = weeks.len();
         let calendar = CalendarState::new(
             Date::new(2021, 2, 15).unwrap(),
-            CalendarOptions {
-                number_of_months,
-                fixed_weeks,
-                ..Default::default()
-            },
+            CalendarOptions::default().with(|opts| {
+                opts.number_of_months = number_of_months;
+                opts.fixed_weeks = fixed_weeks;
+            }),
         );
         let mut store = DataStore::new();
         let path = store.path("month");

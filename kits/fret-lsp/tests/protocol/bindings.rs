@@ -100,7 +100,7 @@ async fn generated_binding_index_matches_the_member_with_a_same_named_workspace_
     let target = workspace.join("target");
     let asset_uri = AssetUri::new("src/hud.fret").unwrap();
     write_symbol_index(&target, [(&generated, rust_path, Some(&asset_uri))]).unwrap();
-    let hud_rust = &generated.code;
+    let hud_rust = generated.code();
     let fret = uri(&member.join("src/hud.fret"));
     let rust = uri(&workspace.join(rust_path));
     let mut lsp = Session::new(&workspace).await;
@@ -309,10 +309,13 @@ async fn binding_definitions_use_live_overlays_and_discard_stale_anchors() {
     let entry_site = at(&rust, &hud_rust, hud_rust.find("HUD").unwrap());
     let entry = lsp.request("textDocument/definition", entry_site).await;
     let hud = hud_fret.find("Hud()").unwrap();
-    assert_eq!(entry, json!([{"uri": fret, "range": {
-        "start": position(&hud_fret, hud),
-        "end": position(&hud_fret, hud + "Hud".len()),
-    }}]));
+    assert_eq!(
+        entry,
+        json!([{"uri": fret, "range": {
+            "start": position(&hud_fret, hud),
+            "end": position(&hud_fret, hud + "Hud".len()),
+        }}])
+    );
 
     fs::write(&index, BINDING_INDEX).unwrap();
     let renamed = hud_fret
@@ -349,10 +352,13 @@ async fn binding_definitions_use_live_overlays_and_discard_stale_anchors() {
         .await;
     let generated = draft.find("PLAYER_HP").unwrap();
     assert_eq!(forward.as_array().unwrap().len(), 2);
-    assert_eq!(forward[1], json!({"uri": rust, "range": {
-        "start": position(&draft, generated),
-        "end": position(&draft, generated + "PLAYER_HP".len()),
-    }}));
+    assert_eq!(
+        forward[1],
+        json!({"uri": rust, "range": {
+            "start": position(&draft, generated),
+            "end": position(&draft, generated + "PLAYER_HP".len()),
+        }})
+    );
     let reverse = lsp
         .request_at(
             "textDocument/definition",
@@ -361,9 +367,12 @@ async fn binding_definitions_use_live_overlays_and_discard_stale_anchors() {
             draft.find("PLAYER_HP").unwrap(),
         )
         .await;
-    assert_eq!(reverse, json!([{"uri": fret, "range": {
-        "start": fret_site["position"],
-        "end": position(&hud_fret, hud_fret.find("hp:").unwrap() + "hp".len()),
-    }}]));
+    assert_eq!(
+        reverse,
+        json!([{"uri": fret, "range": {
+            "start": fret_site["position"],
+            "end": position(&hud_fret, hud_fret.find("hp:").unwrap() + "hp".len()),
+        }}])
+    );
     assert_eq!(forward[0], reverse[0]);
 }

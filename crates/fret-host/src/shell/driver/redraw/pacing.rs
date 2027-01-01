@@ -51,7 +51,7 @@ pub(in crate::session::driver) fn window_control_timer(
             .iter()
             .flat_map(|frame| frame.surface.all_panes());
         control_timer_redraw(
-            visible.filter_map(|pane| surface(dock.surface(pane.item))),
+            visible.filter_map(|pane| surface(dock.surface(pane.item()))),
             now,
         )
     } else {
@@ -205,20 +205,19 @@ impl<A: HostApp> Driver<A> {
                 || modal.is_some_and(|lock| lock.blocks_target(&self.session, id, window.active));
             blocked.then_some(id)
         }));
-        if dock_semantics_changed
-            || self
-                .session
-                .dock
-                .as_ref()
-                .is_some_and(|dock| dock.a11y.needs_publish())
+        if self
+            .session
+            .dock
+            .as_ref()
+            .is_some_and(|dock| dock.a11y.publish_on_wait(dock_semantics_changed))
         {
             self.publish_dock_accessibility(now);
         }
         let host = &mut self.session;
         let mut a11y_deadline = host
             .dock
-            .as_ref()
-            .and_then(|dock| dock.a11y.next_scroll_update);
+            .as_mut()
+            .and_then(|dock| dock.a11y.take_deadline(now));
         let mut retry_platform_release = host.pointer_lock.retry(&mut host.windows);
         for (&id, window) in &mut host.windows {
             if !(window.retiring || id == HostWindowId::PRIMARY && host.dock.is_some())

@@ -24,11 +24,7 @@ const EVENTS: TrackId = TrackId(2);
 const SECONDARY: SeatId = SeatId(1);
 
 fn event(id: u64, time_secs: f64) -> EventKey {
-    EventKey {
-        id,
-        time_secs,
-        label: "Cue".into(),
-    }
+    EventKey::new(id, time_secs, "Cue".into())
 }
 
 fn snapshot() -> (TimelineSnapshot, [CurveKeyId; 3]) {
@@ -93,13 +89,13 @@ impl TransactionSink<TimelineTransaction> for Document {
 fn escape(timeline: &mut TimelineController, seat: SeatId) -> TimelineKeyOutcome<TransactionId> {
     timeline
         .handle_key(
-            TimelineKeyInput {
-                key: &KeyCode::Escape,
-                modifiers: Modifiers::default(),
+            TimelineKeyInput::new(
+                &KeyCode::Escape,
+                Modifiers::default(),
                 seat,
-                pane: TimelinePane::DopeSheet,
-                bounds: PANE,
-            },
+                TimelinePane::DopeSheet,
+                PANE,
+            ),
             &mut Document::default(),
         )
         .unwrap()
@@ -158,12 +154,12 @@ fn routed_scrub_checks_the_pointer_lease_before_moving_or_finishing() {
     else {
         panic!("captured motion must route to the scrub");
     };
-    assert_eq!(id, begin.id);
+    assert_eq!(id, begin.id());
     assert_eq!(
         timeline
             .scrub_to(id, f64::from(point[0]))
             .unwrap()
-            .time_secs,
+            .time_secs(),
         2.5
     );
 
@@ -174,7 +170,10 @@ fn routed_scrub_checks_the_pointer_lease_before_moving_or_finishing() {
         timeline.handle_pointer_route(&mut tree, route, response.released_pointer_capture()),
         TimelinePointerOutcome::Release { id, point }
     );
-    assert_eq!(timeline.commit_scrub(id).unwrap().phase, EditPhase::Commit);
+    assert_eq!(
+        timeline.commit_scrub(id).unwrap().phase(),
+        EditPhase::Commit
+    );
     assert!(tree.pointer_capture(mouse).is_none());
 }
 
@@ -226,7 +225,7 @@ fn routed_scrub_ignores_stale_terminations_and_continues_outside_the_window() {
     let first = start(&mut tree, &mut timeline, old);
     assert!(
         matches!(route(&mut tree, &mut timeline, InputEvent::PointerCancel { id }, old).0,
-        TimelinePointerOutcome::Cancelled(TimelineCancel::Scrub(cancel)) if cancel.id == first.id)
+        TimelinePointerOutcome::Cancelled(TimelineCancel::Scrub(cancel)) if cancel.id() == first.id())
     );
 
     let second = start(&mut tree, &mut timeline, live);
@@ -240,7 +239,7 @@ fn routed_scrub_ignores_stale_terminations_and_continues_outside_the_window() {
         assert!(response.suppressed);
         assert_eq!(response.verdict, InputRoutingVerdict::CleanupOnly);
         assert_eq!(tree.controller_capture_token(id), Some(token));
-        assert_eq!(timeline.active_transaction(), Some(second.id));
+        assert_eq!(timeline.active_transaction(), Some(second.id()));
     }
     assert_eq!(
         route(
@@ -263,12 +262,14 @@ fn routed_scrub_ignores_stale_terminations_and_continues_outside_the_window() {
         )
         .0,
         TimelinePointerOutcome::Move {
-            id: second.id,
+            id: second.id(),
             point: outside
         }
     );
-    let moved = timeline.scrub_to(second.id, f64::from(outside[0])).unwrap();
-    assert!(moved.time_secs > second.time_secs);
+    let moved = timeline
+        .scrub_to(second.id(), f64::from(outside[0]))
+        .unwrap();
+    assert!(moved.time_secs() > second.time_secs());
     assert_eq!(
         route(
             &mut tree,
@@ -278,13 +279,13 @@ fn routed_scrub_ignores_stale_terminations_and_continues_outside_the_window() {
         )
         .0,
         TimelinePointerOutcome::Release {
-            id: second.id,
+            id: second.id(),
             point: outside
         }
     );
     assert_eq!(
-        timeline.commit_scrub(second.id).unwrap().time_secs,
-        moved.time_secs
+        timeline.commit_scrub(second.id()).unwrap().time_secs(),
+        moved.time_secs()
     );
     assert!(tree.pointer_capture(id).is_none());
 }
@@ -341,7 +342,7 @@ fn read_only_pointer_key_drag_preserves_selection_and_seat_cursors() {
         })
         .unwrap();
     assert!(
-        matches!(timeline.cancel_pointer_gesture(&mut tree), Some(TimelineCancel::Scrub(cancel)) if cancel.id == scrub.id)
+        matches!(timeline.cancel_pointer_gesture(&mut tree), Some(TimelineCancel::Scrub(cancel)) if cancel.id() == scrub.id())
     );
     let _ = tree.dispatch(pane, InputEvent::PointerCancel { id }, Default::default());
 
@@ -456,7 +457,7 @@ fn dope_sheet_picks_a_key_across_a_row_boundary() {
     let mut rows = sheet.rows();
     let first = rows.next().unwrap();
     let second = rows.next().unwrap();
-    let point = [150.0, second.bounds.y - 1.0];
+    let point = [150.0, second.bounds().y - 1.0];
     let dy = second.key_y() - point[1];
     assert!(point[1] > first.key_y());
     assert_eq!(
@@ -483,7 +484,7 @@ fn curve_editor_ignores_fully_clipped_tangents_but_picks_visible_slivers() {
         .tangent_handle(NUMERIC, key, TangentSide::Out)
         .unwrap();
     let [x, y] = editor
-        .data_to_screen(handle.point)
+        .data_to_screen(handle.point())
         .map(|point| point as f32);
     for (clipped, expected) in [(4.0, None), (1.0, Some(handle))] {
         let pane = Rect::new(CURVES.x, CURVES.y, x - clipped, CURVES.height);
@@ -526,19 +527,19 @@ fn virtual_rows_seek_into_ten_thousand_tracks_with_constant_work_per_row() {
             assert!(rows.len() <= 5);
             for (i, row) in rows.enumerate() {
                 visits += 1;
-                assert_eq!(row.track.id, TrackId((index + i) as u64));
+                assert_eq!(row.track().id, TrackId((index + i) as u64));
                 if row.key_y() < pane.y + pane.height {
                     assert_eq!(
                         sheet.hit_test([200.0, row.key_y()], 5.0),
-                        Some(TimelineSelectId::Key(row.track.id, KeyId::Event(1)))
+                        Some(TimelineSelectId::Key(row.track().id, KeyId::Event(1)))
                     );
                     assert_eq!(
                         sheet.hit_test([90.0, row.key_y()], 3.0),
-                        Some(TimelineSelectId::Track(row.track.id))
+                        Some(TimelineSelectId::Track(row.track().id))
                     );
                 }
                 if i == 0 {
-                    assert_eq!(row.bounds.y, 44.0);
+                    assert_eq!(row.bounds().y, 44.0);
                 }
             }
         }
@@ -562,9 +563,9 @@ fn scrolling_up_from_the_canonical_tail_moves_the_rows_immediately() {
     assert!(timeline.set_scroll_offset(f64::MAX));
     assert_eq!(timeline.scroll_offset(), 279_880.0);
     assert_eq!(timeline.dope_sheet(PANE).visible_range().end, 10_000);
-    let top = timeline.dope_sheet(PANE).rows().next().unwrap().bounds.y;
+    let top = timeline.dope_sheet(PANE).rows().next().unwrap().bounds().y;
     assert!(timeline.set_scroll_offset(timeline.scroll_offset() - 1.0));
-    let moved = timeline.dope_sheet(PANE).rows().next().unwrap().bounds.y;
+    let moved = timeline.dope_sheet(PANE).rows().next().unwrap().bounds().y;
     assert_eq!(moved - top, 1.0);
 
     let taller = Rect::new(PANE.x, PANE.y, PANE.width, 240.0);
@@ -589,7 +590,7 @@ fn collapsed_parents_hide_descendants_but_not_unrelated_rows() {
         timeline
             .dope_sheet(PANE)
             .rows()
-            .map(|row| row.track.id)
+            .map(|row| row.track().id)
             .collect::<Vec<_>>()
     };
     assert_eq!(ids(&timeline), [TrackId(89), TrackId(92)]);
@@ -609,8 +610,8 @@ fn playhead_scrub_reports_phases_and_restores_host_position_on_cancel() {
     timeline.set_snap_mode(TimeSnapMode::WholeFrames);
     assert!(timeline.set_playhead(0.33));
     let begin = timeline.begin_scrub(106.0).unwrap();
-    assert_eq!(begin.phase, EditPhase::Begin);
-    assert!((begin.time_secs - 25.0 / 24.0).abs() < 1e-12);
+    assert_eq!(begin.phase(), EditPhase::Begin);
+    assert!((begin.time_secs() - 25.0 / 24.0).abs() < 1e-12);
     assert!(!timeline.set_playhead(10.0));
     assert_eq!(timeline.begin_scrub(110.0), Err(TimelineError::Busy));
     assert!(
@@ -618,34 +619,34 @@ fn playhead_scrub_reports_phases_and_restores_host_position_on_cancel() {
             .scrub_to(TransactionId::allocate(), 135.0)
             .is_none()
     );
-    let live = timeline.scrub_to(begin.id, 206.3).unwrap();
-    assert_eq!((live.id, live.phase), (begin.id, EditPhase::Live));
-    assert!((live.time_secs - 50.0 / 24.0).abs() < 1e-12);
+    let live = timeline.scrub_to(begin.id(), 206.3).unwrap();
+    assert_eq!((live.id(), live.phase()), (begin.id(), EditPhase::Live));
+    assert!((live.time_secs() - 50.0 / 24.0).abs() < 1e-12);
     assert_eq!(
         escape(&mut timeline, SECONDARY),
         TimelineKeyOutcome::Ignored
     );
-    assert_eq!(timeline.active_transaction(), Some(begin.id));
-    assert_eq!(timeline.playhead(), live.time_secs);
+    assert_eq!(timeline.active_transaction(), Some(begin.id()));
+    assert_eq!(timeline.playhead(), live.time_secs());
     let TimelineKeyOutcome::Cancelled(TimelineCancel::Scrub(cancelled)) =
         escape(&mut timeline, SeatId::PRIMARY)
     else {
         panic!("expected Escape to end the scrub")
     };
     assert_eq!(
-        (cancelled.id, cancelled.phase, cancelled.time_secs),
-        (begin.id, EditPhase::Cancel, 0.33)
+        (cancelled.id(), cancelled.phase(), cancelled.time_secs()),
+        (begin.id(), EditPhase::Cancel, 0.33)
     );
-    assert!(timeline.commit_scrub(begin.id).is_none());
+    assert!(timeline.commit_scrub(begin.id()).is_none());
     let second = timeline.begin_scrub_for_seat(SECONDARY, 250.0).unwrap();
     assert_eq!(
         escape(&mut timeline, SeatId::PRIMARY),
         TimelineKeyOutcome::Ignored
     );
-    let commit = timeline.commit_scrub(second.id).unwrap();
+    let commit = timeline.commit_scrub(second.id()).unwrap();
     assert_eq!(
-        (commit.id, commit.phase, timeline.playhead()),
-        (second.id, EditPhase::Commit, 2.5)
+        (commit.id(), commit.phase(), timeline.playhead()),
+        (second.id(), EditPhase::Commit, 2.5)
     );
 }
 
@@ -1121,7 +1122,7 @@ fn tangent_drag_and_modes_share_one_batch_with_cancel_and_rejection_rollback() {
             .unwrap();
         let pointer = timeline
             .curve_editor(CURVES, 120.0)
-            .data_to_screen(handle.point)
+            .data_to_screen(handle.point())
             .map(|p| p as f32);
         assert_eq!(
             timeline
@@ -1130,7 +1131,7 @@ fn tangent_drag_and_modes_share_one_batch_with_cancel_and_rejection_rollback() {
             Some(handle)
         );
         let id = timeline
-            .begin_tangent_edit(handle.track, handle.key, handle.side)
+            .begin_tangent_edit(handle.track(), handle.key(), handle.side())
             .unwrap();
         assert!(timeline.drag_tangent(id, [0.5, 0.6]));
         assert_eq!(
@@ -1234,7 +1235,7 @@ fn value_zoom_pan_and_fit_never_modify_shared_time_projection() {
     assert!(value.pan_by(40.0));
     assert!((value.value_to_screen(CURVES, anchor) - 220.0).abs() < 1e-9);
     assert!(value.grid(CURVES).is_some_and(|grid| {
-        grid.ticks
+        grid.ticks()
             .iter()
             .any(|tick| tick.major && tick.data == 0.0 && tick.label.parse::<f64>() == Ok(0.0))
     }));
@@ -1358,13 +1359,7 @@ fn press(
         TimelinePane::CurveEditor => CURVES,
     };
     timeline.handle_key(
-        TimelineKeyInput {
-            key: &key,
-            modifiers,
-            seat: SeatId::PRIMARY,
-            pane,
-            bounds,
-        },
+        TimelineKeyInput::new(&key, modifiers, SeatId::PRIMARY, pane, bounds),
         document,
     )
 }
@@ -1434,8 +1429,8 @@ fn keyboard_insert_and_delete_batch_reindexes_events_through_rejection_undo_and_
     let numeric = doc.snapshot.track(NUMERIC).unwrap().curve().unwrap().keys()[1];
     assert_eq!(numeric.position_f64(), [1.25, f64::from(sampled)]);
     let inserted = &doc.snapshot.track(EVENTS).unwrap().event_keys().unwrap()[0];
-    assert_eq!(inserted.label.as_str(), "Sound");
-    let event_id = inserted.id;
+    assert_eq!(inserted.label().as_str(), "Sound");
+    let event_id = inserted.id();
     assert_ne!(event_id, 8);
     assert_ne!(event_id, 9);
     let keys = [
@@ -1555,11 +1550,7 @@ fn clipboard_keeps_subframe_offsets_authored_tangents_holds_and_event_labels() {
             assert!(curve.set_tangent_mode(id, mode));
         }
         let time_secs = 1.125 + 2_f64.powi(-32);
-        let event = EventKey {
-            id: 0,
-            time_secs,
-            label: "Slate A".into(),
-        };
+        let event = EventKey::new(0, time_secs, "Slate A".into());
         let tracks = vec![
             TimelineTrack::events(EVENTS, "Sound", vec![event]).unwrap(),
             TimelineTrack::numeric(NUMERIC, "Position", curve),
@@ -1613,8 +1604,8 @@ fn clipboard_keeps_subframe_offsets_authored_tangents_holds_and_event_labels() {
     );
     let clipboard = timeline.clipboard().clone();
     assert_eq!(
-        clipboard.keys()[0].time_offset,
-        original_event.time_secs - 1.0
+        clipboard.keys()[0].time_offset(),
+        original_event.time_secs() - 1.0
     );
 
     // The event channel stages a new key before the numeric channel discovers its collision.
@@ -1660,15 +1651,15 @@ fn clipboard_keeps_subframe_offsets_authored_tangents_holds_and_event_labels() {
     let events = doc.snapshot.track(EVENTS).unwrap().event_keys().unwrap();
     for (index, base) in [4.0, 8.0].into_iter().enumerate() {
         let event = &events[index + 1];
-        assert_eq!(event.time_secs, base + original_event.time_secs - 1.0);
-        assert_eq!(event.label, original_event.label);
-        assert_ne!(event.id, original_event.id);
+        assert_eq!(event.time_secs(), base + original_event.time_secs() - 1.0);
+        assert_eq!(event.label(), original_event.label());
+        assert_ne!(event.id(), original_event.id());
         assert_eq!(
             doc.snapshot
                 .track(EVENTS)
                 .unwrap()
-                .key_position(KeyId::Event(event.id)),
-            Some([event.time_secs, 0.0])
+                .key_position(KeyId::Event(event.id())),
+            Some([event.time_secs(), 0.0])
         );
         for (source, copy) in original.iter().zip(&keys[(index + 1) * 4..(index + 2) * 4]) {
             assert_ne!(source.id, copy.id);
@@ -1693,7 +1684,7 @@ fn clipboard_keeps_subframe_offsets_authored_tangents_holds_and_event_labels() {
             }
         }
     }
-    assert_ne!(events[1].id, events[2].id);
+    assert_ne!(events[1].id(), events[2].id());
 }
 
 #[test]
@@ -1875,12 +1866,8 @@ fn secondary_seat_delete_and_cut_are_atomic_and_skip_locked_keys() {
             ..Default::default()
         };
         let select_all = character("a");
-        let input = |key, modifiers| TimelineKeyInput {
-            key,
-            modifiers,
-            seat: SECONDARY,
-            pane: TimelinePane::DopeSheet,
-            bounds: PANE,
+        let input = |key, modifiers| {
+            TimelineKeyInput::new(key, modifiers, SECONDARY, TimelinePane::DopeSheet, PANE)
         };
         assert_eq!(
             timeline.handle_key(input(&select_all, Modifiers::PRIMARY), &mut doc),
@@ -2002,7 +1989,7 @@ fn copy_visible_locked_event_replaces_numeric_clipboard_without_authorizing_edit
         Ok(TimelineKeyOutcome::Copied(1))
     );
     let numeric = timeline.clipboard().clone();
-    assert_eq!(numeric.keys()[0].track, NUMERIC);
+    assert_eq!(numeric.keys()[0].track(), NUMERIC);
     select_keys(&mut timeline, &[event_id]);
     assert_eq!(
         press(&mut timeline, &mut doc, character("c"), ctrl, pane),
@@ -2011,11 +1998,11 @@ fn copy_visible_locked_event_replaces_numeric_clipboard_without_authorizing_edit
     let [copied] = timeline.clipboard().keys() else {
         panic!("expected one copied event")
     };
-    assert_eq!(copied.track, EVENTS);
+    assert_eq!(copied.track(), EVENTS);
     assert_eq!(
-        copied.value,
+        *copied.value(),
         TimelineKeyValue::Event {
-            label: event(8, 1.5).label
+            label: "Cue".into()
         }
     );
     assert!(timeline.set_playhead(5.0));
@@ -2046,9 +2033,9 @@ fn copy_visible_locked_event_replaces_numeric_clipboard_without_authorizing_edit
     ));
     let events = doc.snapshot.track(EVENTS).unwrap().event_keys().unwrap();
     assert_eq!(events.len(), 3);
-    assert_eq!(events[2].time_secs, 5.0);
-    assert_eq!(events[2].label, events[0].label);
-    assert_ne!(events[2].id, 8);
+    assert_eq!(events[2].time_secs(), 5.0);
+    assert_eq!(events[2].label(), events[0].label());
+    assert_ne!(events[2].id(), 8);
 
     timeline.set_clipboard(numeric.clone());
     select_keys(&mut timeline, &[event_id]);
@@ -2211,8 +2198,8 @@ fn curve_authoring_filters_mixed_selections_and_whole_timeline_clipboards() {
             ),
             Ok(TimelineKeyOutcome::Copied(1))
         );
-        assert_eq!(timeline.clipboard().keys()[0].track, NUMERIC);
-        assert_eq!(timeline.clipboard().keys()[0].time_offset, 0.0);
+        assert_eq!(timeline.clipboard().keys()[0].track(), NUMERIC);
+        assert_eq!(timeline.clipboard().keys()[0].time_offset(), 0.0);
         assert_eq!(timeline.copy_selected_keys(), Ok(2));
         assert!(matches!(
             press(&mut timeline, &mut doc, key, mods, pane),

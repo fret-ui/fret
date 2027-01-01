@@ -632,13 +632,13 @@ impl TransactionSink<InventoryMove> for PlacementHost {
     type Rejection = &'static str;
 
     fn apply(&mut self, proposal: InventoryMove) -> Result<Self::Receipt, Self::Rejection> {
-        assert_eq!(proposal.item, 7);
-        assert_eq!(proposal.from, self.placement);
+        assert_eq!(proposal.item(), 7);
+        assert_eq!(proposal.from(), self.placement);
         self.calls.push(proposal);
         if self.reject {
             return Err("reserved destination");
         }
-        self.placement = proposal.to;
+        self.placement = proposal.to();
         Ok(proposal)
     }
 }
@@ -657,30 +657,33 @@ fn inventory_grid_veto_restores_all_cells_and_retry_commits_one_atomic_move() {
     };
 
     assert!(grid.pick_in(&ui.tree, P2));
-    assert!(grid.set_cursor(to.anchor));
-    assert_eq!(grid.preview().unwrap().placement, to);
-    assert_eq!(grid.occupant(from.anchor), Some(7));
-    assert_eq!(grid.occupant(to.anchor), None);
+    assert!(grid.set_cursor(to.anchor()));
+    assert_eq!(grid.preview().unwrap().placement(), to);
+    assert_eq!(grid.occupant(from.anchor()), Some(7));
+    assert_eq!(grid.occupant(to.anchor()), None);
     assert_eq!(
         grid.place_in(&ui.tree, &mut host),
         Err(InventoryPlaceError::HostRejected("reserved destination"))
     );
     assert_eq!(host.calls.len(), 1);
-    assert_eq!(host.calls[0].seat, P2);
+    assert_eq!(host.calls[0].seat(), P2);
     assert_eq!(grid.placement(7), Some(from));
-    assert_eq!(grid.cursor(), from.anchor);
+    assert_eq!(grid.cursor(), from.anchor());
     assert_eq!(grid.preview(), None);
-    assert_eq!(grid.occupant(to.anchor), None);
+    assert_eq!(grid.occupant(to.anchor()), None);
 
     host.reject = false;
     assert!(grid.pick_in(&ui.tree, P2));
-    assert!(grid.set_cursor(to.anchor));
+    assert!(grid.set_cursor(to.anchor()));
     let receipt = grid.place_in(&ui.tree, &mut host).unwrap().unwrap();
     assert_eq!(host.calls.as_slice(), &[host.calls[0], receipt]);
-    assert_ne!(host.calls[0].tx, receipt.tx);
-    assert_eq!((receipt.from, receipt.to, receipt.seat), (from, to, P2));
+    assert_ne!(host.calls[0].tx(), receipt.tx());
+    assert_eq!(
+        (receipt.from(), receipt.to(), receipt.seat()),
+        (from, to, P2)
+    );
     assert_eq!(grid.placement(7), Some(host.placement));
-    assert_eq!(grid.occupant(from.anchor), None);
+    assert_eq!(grid.occupant(from.anchor()), None);
     assert_eq!(grid.occupant(GridCell { row: 1, column: 2 }), Some(7));
 
     assert!(grid.pick_in(&ui.tree, P2));
@@ -877,22 +880,22 @@ export component Scene() {
             take_trigger(&mut ui, "moved", P1, transfer(7_u64.into(), 8_u64.into()));
             host.reject = !accepted;
             assert_eq!(grid.handle_input_in(&ui.tree, &right, &mut host), Ok(true));
-            assert_eq!(grid.preview().unwrap().placement, destination);
+            assert_eq!(grid.preview().unwrap().placement(), destination);
             match grid.handle_input_in(&ui.tree, &confirm, &mut host) {
                 Ok(true) => {
                     let receipt = *host.calls.last().unwrap();
                     assert!(accepted);
                     assert_eq!(
-                        (receipt.seat, receipt.from, receipt.to),
+                        (receipt.seat(), receipt.from(), receipt.to()),
                         (P1, initial, destination)
                     );
-                    assert_eq!(grid.occupant(initial.anchor), None);
-                    assert_eq!(grid.occupant(destination.anchor), Some(7));
+                    assert_eq!(grid.occupant(initial.anchor()), None);
+                    assert_eq!(grid.occupant(destination.anchor()), Some(7));
                     set(&mut ui, "accepted", true);
                 }
                 Err(InventoryPlaceError::HostRejected("reserved destination")) => {
                     assert!(!accepted);
-                    assert_eq!(grid.occupant(destination.anchor), None);
+                    assert_eq!(grid.occupant(destination.anchor()), None);
                     assert_eq!(grid.placement(7), Some(initial));
                 }
                 other => panic!("unexpected drop {other:?}"),
@@ -911,7 +914,7 @@ export component Scene() {
             Some(true)
         );
         assert_eq!(host.calls.len(), 2);
-        assert_ne!(host.calls[0].tx, host.calls[1].tx);
+        assert_ne!(host.calls[0].tx(), host.calls[1].tx());
         assert_eq!(grid.placement(7), Some(destination));
         #[cfg(feature = "golden")]
         if gamepad_retry {

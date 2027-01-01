@@ -198,16 +198,12 @@ pub(super) fn run(id: &'static str) -> Report {
                             .enumerate()
                             .filter_map(|(index, name)| name.contains(query).then_some(index)),
                     );
-                    grid.set_sections(vec![GridSection {
-                        items: matches
+                    grid.set_sections(vec![GridSection::new(
+                        matches
                             .iter()
-                            .map(|&index| GridItem {
-                                key: RowKey::Uint(index as u64),
-                                value: UiValue::Null,
-                            })
+                            .map(|&index| GridItem::new(RowKey::Uint(index as u64), UiValue::Null))
                             .collect(),
-                        ..Default::default()
-                    }])
+                    )])
                     .unwrap();
                 }
 
@@ -290,7 +286,7 @@ pub(super) fn run(id: &'static str) -> Report {
                     let plan = grid
                         .sync_nodes_borrowed(&mut active.tree, grid_host, &[], |_, _| {})
                         .unwrap();
-                    assert!(plan.tiles.len() <= 35);
+                    assert!(plan.tiles().len() <= 35);
                 }
 
                 // Drive all 8 visible dock panes through fret-host's production OnDirty

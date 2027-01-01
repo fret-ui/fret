@@ -66,10 +66,35 @@ mod public_boundary_contracts {
 /// The baseline and proposal of a gesture. The caller owns acceptance and history.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditTransaction<Snapshot> {
+    before: Snapshot,
+    after: Snapshot,
+}
+
+impl<Snapshot> EditTransaction<Snapshot> {
+    /// Pairs the snapshot at gesture start with the proposed replacement.
+    pub const fn new(before: Snapshot, after: Snapshot) -> Self {
+        Self { before, after }
+    }
+
     /// Snapshot captured at the beginning of the gesture.
-    pub before: Snapshot,
+    pub const fn before(&self) -> &Snapshot {
+        &self.before
+    }
+
     /// Proposed snapshot at the end of the gesture.
-    pub after: Snapshot,
+    pub const fn after(&self) -> &Snapshot {
+        &self.after
+    }
+
+    /// Returns both snapshots in baseline, proposal order without cloning.
+    pub fn into_parts(self) -> (Snapshot, Snapshot) {
+        (self.before, self.after)
+    }
+
+    /// Takes the proposed snapshot, dropping the baseline.
+    pub fn into_after(self) -> Snapshot {
+        self.after
+    }
 }
 
 /// Identifies one opening of a gesture on one Canvas model, even if the model moves in memory.

@@ -155,7 +155,7 @@ impl NodeLifecycle {
         {
             tables.inspected_node = None;
         }
-        control_changes.attach(id, index);
+        control_changes.attach(node, index);
         if let Some(token) = ctx.binding_mount {
             ctx.store.track_mount_node(token, id, node.host_container);
         }
@@ -385,7 +385,7 @@ impl MountedBundle {
             .take()
             .ok_or(rom::INVALID)?;
         // Both failure points precede publication of node tracking and deltas.
-        dirty.patch_values(self, tree, store, events.frames.iter().copied(), true);
+        dirty.link_frames(self, tree, store, events.frames.iter().copied());
         if let Err(error) = self.add_scoped_events(events, tree, store, None) {
             self.bundle.lifecycle.invalidation = Some(dirty);
             return Err(error);
@@ -422,12 +422,12 @@ impl MountedBundle {
             .take()
             .ok_or(rom::INVALID)?;
         dirty.unlink_nodes(self, tree, store, removed);
-        dirty.patch_values(self, tree, store, frames.clone(), false);
+        dirty.unlink_frames(self, tree, store, frames);
         self.bundle.lifecycle.invalidation = Some(dirty);
         let mut sites = std::mem::take(&mut self.bundle.lifecycle.presentation_sites);
         sites.remove_nodes(self, removed);
         self.bundle.lifecycle.presentation_sites = sites;
-        self.remove_row_events(removed, frames, tree, store);
+        self.remove_row_events(removed, tree, store);
         let (lifecycle, mut ctx, nodes) = self.lifecycle_parts(tree, store);
         lifecycle
             .control_changes
@@ -489,7 +489,7 @@ impl MountedBundle {
         }
         dirty.unlink_nodes(self, tree, store, &old.nodes);
         dirty.patch_structure(self, tree, store, old, false);
-        dirty.patch_values(self, tree, store, old.frames.iter().copied(), false);
+        dirty.unlink_frames(self, tree, store, old.frames.iter().copied());
         let previous_queries = self
             .bundle
             .lifecycle
@@ -516,7 +516,7 @@ impl MountedBundle {
                 self.publish_icon_sample(i, tree, None);
             }
         }
-        self.remove_row_events(&old.nodes, old.frames.iter().copied(), tree, store);
+        self.remove_row_events(&old.nodes, tree, store);
         let mut sites = std::mem::take(&mut self.bundle.lifecycle.presentation_sites);
         sites.remove_nodes(self, &old.nodes);
         Ok(DetachedScope {
@@ -557,12 +557,11 @@ impl MountedBundle {
         for &i in &next.nodes {
             self.install_node_write_bindings(tree, i);
         }
-        dirty.patch_values(
+        dirty.link_frames(
             self,
             tree,
             store,
             next.frames[context_frames..].iter().copied(),
-            true,
         );
         dirty.patch_structure(self, tree, store, next, true);
         if self.bundle.program.reads_scroll_queries() {

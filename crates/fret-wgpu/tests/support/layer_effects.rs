@@ -32,14 +32,14 @@ fn render_pair(
     CpuUiRenderer::new()
         .render(
             list,
-            CpuTarget {
-                pixels: &mut bytes,
-                width: SIDE,
-                height: SIDE,
-                stride: SIDE as usize * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: 1.0,
-            },
+            CpuTarget::new(
+                &mut bytes,
+                SIDE,
+                SIDE,
+                SIDE as usize * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                1.0,
+            ),
             DamageRegion::FULL,
             &font_resolver(|_| None),
         )

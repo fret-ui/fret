@@ -101,10 +101,10 @@ impl<A: HostApp> Driver<A> {
             };
             (
                 dock.scroll.retire(|receiver| {
-                    matches!(receiver, ScrollReceiver::Pane(capture) if capture.placement.item == item)
+                    matches!(receiver, ScrollReceiver::Pane(capture) if capture.placement().item() == item)
                 }),
                 dock.gestures.retire(|receiver| {
-                    matches!(receiver, ScrollReceiver::Pane(capture) if capture.placement.item == item)
+                    matches!(receiver, ScrollReceiver::Pane(capture) if capture.placement().item() == item)
                 }),
             )
         } else {
@@ -139,17 +139,17 @@ impl<A: HostApp> Driver<A> {
             let Some(dock) = &self.session.dock else {
                 continue;
             };
-            let surface = dock.surface(capture.placement.item);
+            let surface = dock.surface(capture.placement().item());
             let event = match stream.kind {
                 DockGestureKind::Pinch => InputEvent::Pinch {
                     pointer: stream.pointer,
-                    position: capture.local,
+                    position: capture.local(),
                     delta: 0.0,
                     phase: ScrollPhase::Cancelled,
                 },
                 DockGestureKind::Rotate => InputEvent::Rotate {
                     pointer: stream.pointer,
-                    position: capture.local,
+                    position: capture.local(),
                     delta: 0.0,
                     phase: ScrollPhase::Cancelled,
                 },
@@ -205,7 +205,7 @@ impl<A: HostApp> Driver<A> {
                 let matches = |receiver: ScrollReceiver| {
                     block_all
                         || modal_item.is_some_and(|modal| {
-                            !matches!(receiver, ScrollReceiver::Pane(capture) if capture.placement.item == modal)
+                            !matches!(receiver, ScrollReceiver::Pane(capture) if capture.placement().item() == modal)
                         })
                 };
                 (dock.scroll.retire(matches), dock.gestures.retire(matches))
@@ -271,7 +271,7 @@ impl<A: HostApp> Driver<A> {
                     let removed = dock.scroll.sequences.remove(&key)?;
                     match removed.receiver {
                         ScrollReceiver::Pane(capture) => {
-                            Some((dock.surface(capture.placement.item), capture.local))
+                            Some((dock.surface(capture.placement().item()), capture.local()))
                         }
                         ScrollReceiver::Dock | ScrollReceiver::Blocked => None,
                     }
@@ -351,13 +351,13 @@ impl<A: HostApp> Driver<A> {
             && !finished
             && let Some(dock) = &self.session.dock
         {
-            let surface = dock.surface(capture.placement.item);
+            let surface = dock.surface(capture.placement().item());
             let scroll = NativeScroll::new(
                 ScrollSample {
                     source,
                     phase: ScrollPhase::Cancelled,
                     delta: [0.0; 2],
-                    point: capture.local,
+                    point: capture.local(),
                     time_ns,
                 },
                 Modifiers::default(),

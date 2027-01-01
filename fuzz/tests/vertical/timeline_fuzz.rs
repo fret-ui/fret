@@ -56,16 +56,8 @@ fn make_snapshot() -> (TimelineSnapshot, [CurveKeyId; 3], CurveKeyId) {
         EVENTS_ID,
         "Footsteps",
         vec![
-            EventKey {
-                id: 10,
-                time_secs: 1.0,
-                label: "StepL".into(),
-            },
-            EventKey {
-                id: 11,
-                time_secs: 3.0,
-                label: "StepR".into(),
-            },
+            EventKey::new(10, 1.0, "StepL".into()),
+            EventKey::new(11, 3.0, "StepR".into()),
         ],
     )
     .unwrap();
@@ -111,19 +103,19 @@ pub(super) fn fuzz_timeline(stream: &[u8]) {
                 let start_x = 40.0 + f64::from(a) * 2.0;
                 let drag_x = 40.0 + f64::from(b) * 2.0;
                 if let Ok(begin) = timeline.begin_scrub_for_seat(seat, start_x) {
-                    assert_eq!(begin.phase, EditPhase::Begin);
-                    let _ = timeline.scrub_to(begin.id, drag_x);
+                    assert_eq!(begin.phase(), EditPhase::Begin);
+                    let _ = timeline.scrub_to(begin.id(), drag_x);
                     // Another seat's Escape must not hijack the scrub.
                     assert_eq!(
                         timeline
                             .handle_key(
-                                TimelineKeyInput {
-                                    key: &KeyCode::Escape,
-                                    modifiers: Modifiers::default(),
-                                    seat: other,
-                                    pane: TimelinePane::DopeSheet,
-                                    bounds: DOPE_PANE,
-                                },
+                                TimelineKeyInput::new(
+                                    &KeyCode::Escape,
+                                    Modifiers::default(),
+                                    other,
+                                    TimelinePane::DopeSheet,
+                                    DOPE_PANE
+                                ),
                                 &mut doc,
                             )
                             .unwrap(),
@@ -132,13 +124,13 @@ pub(super) fn fuzz_timeline(stream: &[u8]) {
                     if a & 1 == 0 {
                         let outcome = timeline
                             .handle_key(
-                                TimelineKeyInput {
-                                    key: &KeyCode::Escape,
-                                    modifiers: Modifiers::default(),
+                                TimelineKeyInput::new(
+                                    &KeyCode::Escape,
+                                    Modifiers::default(),
                                     seat,
-                                    pane: TimelinePane::DopeSheet,
-                                    bounds: DOPE_PANE,
-                                },
+                                    TimelinePane::DopeSheet,
+                                    DOPE_PANE,
+                                ),
                                 &mut doc,
                             )
                             .unwrap();
@@ -148,8 +140,8 @@ pub(super) fn fuzz_timeline(stream: &[u8]) {
                         ));
                         assert!((timeline.playhead() - before).abs() < 1e-9);
                     } else {
-                        let committed = timeline.commit_scrub(begin.id).unwrap();
-                        assert_eq!(committed.phase, EditPhase::Commit);
+                        let committed = timeline.commit_scrub(begin.id()).unwrap();
+                        assert_eq!(committed.phase(), EditPhase::Commit);
                         assert!(timeline.playhead().is_finite());
                     }
                 }

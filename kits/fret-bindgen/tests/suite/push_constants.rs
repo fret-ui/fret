@@ -81,11 +81,11 @@ extern writable: Fixed
 "#;
     let blueprint = parse_blueprint(source).unwrap();
     let output = generate(&blueprint, &Options::default()).unwrap();
-    assert!(output.code.contains("pub mod fixed {"));
+    assert!(output.code().contains("pub mod fixed {"));
     for name in ["optional", "text_values", "writable"] {
-        assert!(!output.code.contains(&format!("pub mod {name} {{")));
+        assert!(!output.code().contains(&format!("pub mod {name} {{")));
     }
-    assert!(output.code.contains("pub writable: SchemaPath<"));
+    assert!(output.code().contains("pub writable: SchemaPath<"));
 }
 
 #[test]
@@ -99,11 +99,11 @@ fn dirty_mask_covers_exactly_sixty_four_fields() {
     let output = generate(&parse_blueprint(&source).unwrap(), &Options::default()).unwrap();
     assert!(
         output
-            .code
+            .code()
             .contains("pub const ALL_DIRTY: ::core::primitive::u64 = 18446744073709551615;")
     );
-    assert!(output.code.contains("*dirty |= 0x8000000000000000;"));
-    assert!(!output.code.contains("pub mod too_wide"));
+    assert!(output.code().contains("*dirty |= 0x8000000000000000;"));
+    assert!(!output.code().contains("pub mod too_wide"));
 }
 
 const OFFSETS: &[(&str, usize)] = &[
@@ -122,7 +122,7 @@ fn c99_and_cpp20_headers_match_the_rust_layout_and_all_hash_bytes() {
         (TargetLanguage::Cpp20, "c++", "cpp", "-std=c++20"),
     ] {
         let expected = telemetry(target);
-        fs::write(directory.path().join("schema.h"), expected.code).unwrap();
+        fs::write(directory.path().join("schema.h"), expected.code()).unwrap();
         let mut source = String::from("#include \"schema.h\"\nint main(void) {\n");
         for (name, offset) in OFFSETS {
             source.push_str(&format!(
@@ -175,7 +175,7 @@ fn c99_and_cpp20_headers_match_the_rust_layout_and_all_hash_bytes() {
 
 #[test]
 fn csharp_schema_uses_explicit_offsets_abi_widths_and_the_full_hash() {
-    let code = telemetry(TargetLanguage::CSharp).code;
+    let (code, _, _) = telemetry(TargetLanguage::CSharp).into_parts();
     assert!(code.contains("LayoutKind.Explicit, Size = 48"));
     assert!(code.contains("public const int AbiAlignment = 8;"));
     assert!(code.contains("[FieldOffset(0)] public byte field_ready;"));

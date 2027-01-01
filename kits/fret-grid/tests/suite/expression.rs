@@ -69,15 +69,11 @@ fn ten_thousand_rows_refresh_one_occupant_and_store_three_exceptions() {
     })
     .unwrap();
     grid.set_viewport([100., 120.]).unwrap();
-    grid.set_sections(vec![GridSection {
-        items: (0..10_000)
-            .map(|id| GridItem {
-                key: RowKey::Uint(id),
-                value: UiValue::U64(id),
-            })
+    grid.set_sections(vec![GridSection::new(
+        (0..10_000)
+            .map(|id| GridItem::new(RowKey::Uint(id), UiValue::U64(id)))
             .collect(),
-        ..Default::default()
-    }])
+    )])
     .unwrap();
     let mut tree = UiTree::new();
     let root = tree.spawn(NodeKind::Box, Default::default());
@@ -136,8 +132,8 @@ fn ten_thousand_rows_refresh_one_occupant_and_store_three_exceptions() {
     })
     .unwrap();
     assert_eq!(
-        grid.item_at(Cell::new(8888, 0)).unwrap().value,
-        UiValue::Bool(true)
+        grid.item_at(Cell::new(8888, 0)).unwrap().value(),
+        &UiValue::Bool(true)
     );
 }
 
@@ -153,14 +149,8 @@ fn matrix_replacement_and_global_refresh_supersede_pending_keyed_work() {
     let root = tree.spawn(NodeKind::Box, Default::default());
     let cell = Cell::new(0, 0);
     for id in 1..=2 {
-        grid.insert_cell(
-            cell,
-            GridItem {
-                key: RowKey::Uint(id),
-                value: UiValue::Null,
-            },
-        )
-        .unwrap();
+        grid.insert_cell(cell, GridItem::new(RowKey::Uint(id), UiValue::Null))
+            .unwrap();
         let mut count = 0;
         grid.sync_nodes_borrowed(&mut tree, root, &[], |_, change| {
             if let PoolChange::Bind { .. } = change {
@@ -184,16 +174,11 @@ fn matrix_replacement_and_global_refresh_supersede_pending_keyed_work() {
 #[test]
 fn standalone_scoped_expression_preserves_off_page_keys_across_paging_until_reconcile() {
     let page = |keys: &[u64]| {
-        vec![GridSection {
-            items: keys
-                .iter()
-                .map(|&id| GridItem {
-                    key: RowKey::Uint(id),
-                    value: UiValue::U64(id),
-                })
+        vec![GridSection::new(
+            keys.iter()
+                .map(|&id| GridItem::new(RowKey::Uint(id), UiValue::U64(id)))
                 .collect(),
-            ..Default::default()
-        }]
+        )]
     };
     let a = RowKey::Uint(1);
     let b = RowKey::Uint(2);
@@ -251,15 +236,11 @@ fn offscreen_item_update_and_invalidate_evict_stale_disabled_eligibility() {
     .unwrap();
     grid.set_options(GridOptions::default().with_overscan(0));
     grid.set_viewport([100., 40.]).unwrap();
-    grid.set_sections(vec![GridSection {
-        items: (0..10u64)
-            .map(|id| GridItem {
-                key: RowKey::Uint(id),
-                value: UiValue::Bool(id >= 2),
-            })
+    grid.set_sections(vec![GridSection::new(
+        (0..10u64)
+            .map(|id| GridItem::new(RowKey::Uint(id), UiValue::Bool(id >= 2)))
             .collect(),
-        ..Default::default()
-    }])
+    )])
     .unwrap();
 
     let mut tree = UiTree::new();
@@ -344,14 +325,12 @@ fn lazy_count_tracks_only_current_selectable_exclusions_at_50k() {
     })
     .unwrap();
     grid.set_viewport([100., 20.]).unwrap();
-    let section = |range: std::ops::Range<u64>| GridSection {
-        items: range
-            .map(|id| GridItem {
-                key: RowKey::Uint(id),
-                value: UiValue::Null,
-            })
-            .collect(),
-        ..Default::default()
+    let section = |range: std::ops::Range<u64>| {
+        GridSection::new(
+            range
+                .map(|id| GridItem::new(RowKey::Uint(id), UiValue::Null))
+                .collect(),
+        )
     };
     grid.set_sections(vec![section(0..50_000)]).unwrap();
     assert!(grid.set_selection_expr(&GridSelectionExpr::all_except(
@@ -409,17 +388,14 @@ fn disabled_matrix_item_does_not_follow_a_reused_key() {
     })
     .unwrap();
     grid.set_viewport([20.; 2]).unwrap();
-    let item = GridItem {
-        key: RowKey::Uint(0),
-        value: UiValue::Null,
-    };
+    let item = GridItem::new(RowKey::Uint(0), UiValue::Null);
     let cell = Cell::new(0, 0);
     grid.insert_cell(cell, item.clone()).unwrap();
     assert!(grid.set_selection_expr(&GridSelectionExpr::all_except(1, [])));
     let mut tree = UiTree::new();
     let root = tree.spawn(NodeKind::Box, Default::default());
     grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
-    let node = grid.node(&GridSlot::Item(item.key.clone())).unwrap();
+    let node = grid.node(&GridSlot::Item(item.key().clone())).unwrap();
     tree.set_pseudo_state(node, fret_core::PseudoState::DISABLED, true);
     grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
     assert!(grid.selected_view().is_empty());
@@ -441,15 +417,11 @@ fn responsive_items(viewport: [f64; 2], count: u64) -> Grid {
     .unwrap();
     grid.set_options(fret_grid::GridOptions::default().with_overscan(0));
     grid.set_viewport(viewport).unwrap();
-    grid.set_sections(vec![GridSection {
-        items: (0..count)
-            .map(|id| GridItem {
-                key: RowKey::Uint(id),
-                value: UiValue::Null,
-            })
+    grid.set_sections(vec![GridSection::new(
+        (0..count)
+            .map(|id| GridItem::new(RowKey::Uint(id), UiValue::Null))
             .collect(),
-        ..Default::default()
-    }])
+    )])
     .unwrap();
     grid
 }
@@ -472,8 +444,8 @@ fn changed_resident_values_are_invalidated_before_scroll_out() {
     // B's old content becomes disabled after the last snapshot.
     tree.set_pseudo_state(b, PseudoState::DISABLED, true);
     let mut sections = grid.sections().unwrap().to_vec();
-    sections[0].items[0].value = UiValue::Bool(true);
-    sections[0].items[1].value = UiValue::Bool(true);
+    sections[0].items[0].set_value(UiValue::Bool(true));
+    sections[0].items[1].set_value(UiValue::Bool(true));
     grid.set_sections(sections).unwrap();
     grid.scroll_to([0., 20.]);
     sync(&mut grid, &mut tree);

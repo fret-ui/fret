@@ -37,10 +37,10 @@ fn packages() -> &'static EmbeddedPackages {
         let mut provider = BuiltinAssetProvider::new();
         let paths = provider
             .manifest()
-            .packages
+            .packages()
             .iter()
-            .flat_map(|package| &package.assets)
-            .map(|entry| entry.uri.as_str());
+            .flat_map(|package| package.assets())
+            .map(|entry| entry.uri());
         EmbeddedPackages::new(Path::new("registry"), &mut provider, paths).unwrap()
     })
 }
@@ -130,10 +130,7 @@ fn table_reorder_and_marquee_keep_the_starting_physical_pointer() {
         .table
         .set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
     let bounds = ui.tree.bounds(node).unwrap();
-    let request = WindowRequest {
-        viewport: [f64::from(bounds.width), f64::from(bounds.height)],
-        ..Default::default()
-    };
+    let request = WindowRequest::new([f64::from(bounds.width), f64::from(bounds.height)]);
     let reconcile = |ui: &mut FretTester, table: &mut fret_table::MountedTable| {
         let window = table.table.window(request);
         table
@@ -257,9 +254,9 @@ fn default_header_aligns_clips_sorts_and_resizes_through_dispatch() {
     let name_divider = divider(&ui, name);
     let table = tables.get_mut(viewport).unwrap();
     let mut left = ColumnDef::new(name_key.clone(), 34.0);
-    left.pin = ColumnPin::Left;
+    left.set_pin(ColumnPin::Left);
     let mut right = ColumnDef::new(total_key.clone(), 34.0);
-    right.pin = ColumnPin::Right;
+    right.set_pin(ColumnPin::Right);
     table
         .table
         .set_columns(vec![
@@ -275,19 +272,16 @@ fn default_header_aligns_clips_sorts_and_resizes_through_dispatch() {
             [("high", 10), ("low", 1)]
                 .map(|(key, value)| {
                     let mut row = Row::new(key);
-                    row.cells.insert(price_key.clone(), UiValue::I64(value));
+                    row.set_cell(price_key.clone(), UiValue::I64(value));
                     row
                 })
                 .into(),
         )
         .unwrap();
     let bounds = ui.tree.bounds(viewport).unwrap();
-    let request = WindowRequest {
-        viewport: [f64::from(bounds.width), f64::from(bounds.height)],
-        scroll: [30.0, 0.0],
-        overscan: [1, 0],
-        ..Default::default()
-    };
+    let request = WindowRequest::new([f64::from(bounds.width), f64::from(bounds.height)])
+        .with_scroll([30.0, 0.0])
+        .with_overscan([1, 0]);
     let reconcile = |ui: &mut FretTester, table: &mut fret_table::MountedTable, request| {
         let window = table.table.window(request);
         table
@@ -345,7 +339,7 @@ fn default_header_aligns_clips_sorts_and_resizes_through_dispatch() {
             assert_eq!(sem.label.as_deref(), Some("Price"));
             assert_eq!(sem.properties.unwrap().sort_direction, Some(direction));
             assert_eq!(
-                window.rows[0].row.key,
+                *window.rows[0].row().key(),
                 fret_table::TableRowKey::Data(first.into())
             );
         };
@@ -396,26 +390,19 @@ fn default_header_aligns_clips_sorts_and_resizes_through_dispatch() {
     ));
     assert!(dispatch(&mut ui, table, event_at(up, end)));
     check_sort(&mut ui, table, SortDirection::Descending, "high");
-    assert_eq!(table.table.column(&name_key).unwrap().size, 44.0);
+    assert_eq!(table.table.column(&name_key).unwrap().size(), 44.0);
     assert_eq!(ui.tree.bounds(name).unwrap().width, 44.0);
     assert_eq!(
         ui.tree.bounds(total).unwrap().x,
-        name_bounds.x + request.viewport[0] as f32 - 34.0
+        name_bounds.x + request.viewport()[0] as f32 - 34.0
     );
-    let end = reconcile(
-        &mut ui,
-        table,
-        WindowRequest {
-            scroll: [200.0, 0.0],
-            ..request
-        },
-    );
+    let end = reconcile(&mut ui, table, request.with_scroll([200.0, 0.0]));
     assert!(
         !end.columns
             .iter()
-            .find(|col| col.key == price_key)
+            .find(|col| col.key() == &price_key)
             .unwrap()
-            .visible
+            .visible()
     );
     assert!(ui.tree.bounds(price).is_none() || !ui.tree.is_available(price));
 }
@@ -501,10 +488,7 @@ fn elastic_header_reserves_the_full_hit_area_at_one_and_two_times_in_both_direct
             let bounds = ui.tree.bounds(viewport).unwrap();
             let window = table.window(
                 &ui.tree,
-                WindowRequest {
-                    viewport: [f64::from(bounds.width), f64::from(bounds.height)],
-                    ..Default::default()
-                },
+                WindowRequest::new([f64::from(bounds.width), f64::from(bounds.height)]),
             );
             table
                 .reconcile_nodes(&mut ui.tree, &window, |_, _| {})
@@ -743,11 +727,7 @@ fn header_offsets_release_on_reparent_reload_and_table_removal() {
         .unwrap();
     let window = table.window(
         &ui.tree,
-        WindowRequest {
-            viewport: [180., 100.],
-            scroll: [10., 0.],
-            ..Default::default()
-        },
+        WindowRequest::new([180., 100.]).with_scroll([10., 0.]),
     );
     for phase in 0..3 {
         let table = tables.get_mut(viewport).unwrap();
@@ -823,18 +803,15 @@ fn mounted_table_resize_divider_keeps_density_width_edge_alignment_and_pressed_s
 
             let table = tables.get_mut(viewport).unwrap();
             let mut left = ColumnDef::new(left_key.clone(), 64.0);
-            left.pin = ColumnPin::Left;
+            left.set_pin(ColumnPin::Left);
             let mut main = ColumnDef::new(main_key.clone(), 96.0);
-            main.min_size = 4.0;
+            main.set_min_size(4.0);
             let mut right = ColumnDef::new(right_key.clone(), 64.0);
-            right.pin = ColumnPin::Right;
+            right.set_pin(ColumnPin::Right);
             table.table.set_columns(vec![left, main, right]).unwrap();
             table.table.set_rows(vec![Row::new("r1")]).unwrap();
 
-            let request = WindowRequest {
-                viewport: [280.0, 140.0],
-                ..Default::default()
-            };
+            let request = WindowRequest::new([280.0, 140.0]);
             let reconcile = |ui: &mut FretTester, table: &mut fret_table::MountedTable| {
                 let window = table.window(&ui.tree, request);
                 table
@@ -900,7 +877,7 @@ fn mounted_table_resize_divider_keeps_density_width_edge_alignment_and_pressed_s
                 ),
                 ("right_pin", &right_key, right_div, -14.0, 1.0_f32),
             ] {
-                let initial_w = table.table.column(key).unwrap().size;
+                let initial_w = table.table.column(key).unwrap().size();
                 let db = ui.tree.bounds(div).unwrap();
                 let center = [db.x + db.width * 0.5, db.y + db.height * 0.5];
                 assert_eq!(ui.tree.hit_test(ui.root(), center), Some(div));
@@ -937,7 +914,7 @@ fn mounted_table_resize_divider_keeps_density_width_edge_alignment_and_pressed_s
                     "{direction:?}/{hud_scale}/{label}: expected ACTIVE to persist during drag"
                 );
                 assert!(
-                    (table.table.column(key).unwrap().size
+                    (table.table.column(key).unwrap().size()
                         - (initial_w + delta_x.abs() * expected_sign))
                         .abs()
                         <= 0.5,
@@ -957,7 +934,7 @@ fn mounted_table_resize_divider_keeps_density_width_edge_alignment_and_pressed_s
                     "{direction:?}/{hud_scale}/{label}: expected ACTIVE cleared on cancel"
                 );
                 assert!(
-                    (table.table.column(key).unwrap().size - initial_w).abs() <= 0.5,
+                    (table.table.column(key).unwrap().size() - initial_w).abs() <= 0.5,
                     "{direction:?}/{hud_scale}/{label}: expected width rolled back on cancel"
                 );
 
@@ -983,7 +960,7 @@ fn mounted_table_resize_divider_keeps_density_width_edge_alignment_and_pressed_s
                     "{direction:?}/{hud_scale}/{label}: expected ACTIVE cleared on release"
                 );
                 assert!(
-                    (table.table.column(key).unwrap().size
+                    (table.table.column(key).unwrap().size()
                         - (initial_w + delta_x.abs() * expected_sign))
                         .abs()
                         <= 0.5,
@@ -1050,10 +1027,7 @@ fn pump_tables(ui: &mut FretTester, tables: &mut Tables) {
 }
 
 fn place_table(ui: &mut FretTester, table: &mut fret_table::MountedTable) {
-    let window = table.table.window(WindowRequest {
-        viewport: [620., 80.],
-        ..Default::default()
-    });
+    let window = table.table.window(WindowRequest::new([620., 80.]));
     table
         .reconcile_nodes(&mut ui.tree, &window, |_, _| {})
         .unwrap();
@@ -1163,7 +1137,7 @@ fn compound_table_sort_button_owns_focus_and_all_activation_paths_across_remount
             assert_eq!(actions.iter().filter(|a| matches!(a, fret_core::UiAction::Trigger{action,..} if ui.store.action_interner().resolve(*action) == Some("sorted"))).count(),1,"path {path}: {actions:?}");
             place_table(&mut ui, table);
             assert_eq!(table.table.sort_spec().len(), 1);
-            assert_eq!(table.table.sort_spec()[0].column.as_str(), "name");
+            assert_eq!(table.table.sort_spec()[0].column().as_str(), "name");
             assert_eq!(
                 ui.tree
                     .semantic_node(primary)
@@ -1196,7 +1170,7 @@ fn compound_table_sort_button_owns_focus_and_all_activation_paths_across_remount
                 numeric: None
             }
         ));
-        assert_eq!(table.table.sort_spec()[0].column.as_str(), "state");
+        assert_eq!(table.table.sort_spec()[0].column().as_str(), "state");
     }
     assert!(
         tables
@@ -1238,7 +1212,7 @@ fn compound_viewport_inherits_density_and_restores_scaled_grip_width() {
             .unwrap();
         for width in [160., 10., 160.] {
             let mut col = ColumnDef::new("name", width);
-            col.min_size = 4.;
+            col.set_min_size(4.);
             table.table.set_columns(vec![col]).unwrap();
             place_table(&mut ui, table);
             assert_eq!(ui.tree.bounds(divider).unwrap().width, width.min(24.));

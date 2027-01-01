@@ -61,6 +61,7 @@ pub enum StrokePaint<'ramp> {
 
 /// Repeating longitudinal dash pattern in path units.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct StrokeDash {
     /// Length of each visible dash, which must be positive.
     pub dash_len: f32,
@@ -70,8 +71,30 @@ pub struct StrokeDash {
     pub phase: f32,
 }
 
+impl Default for StrokeDash {
+    fn default() -> Self {
+        Self {
+            dash_len: 4.0,
+            gap_len: 4.0,
+            phase: 0.0,
+        }
+    }
+}
+
+impl StrokeDash {
+    /// Sets visible length, gap and starting phase in path units.
+    pub const fn new(dash_len: f32, gap_len: f32, phase: f32) -> Self {
+        Self {
+            dash_len,
+            gap_len,
+            phase,
+        }
+    }
+}
+
 /// Geometry and paint settings for [`StrokeMesh::append_path`].
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct StrokeOptions<'ramp> {
     /// Full stroke width in path units before the antialiasing fringe.
     pub width: f32,
@@ -85,6 +108,50 @@ pub struct StrokeOptions<'ramp> {
     pub miter_limit: f32,
     /// Optional dash pattern. `None` draws a continuous stroke.
     pub dash: Option<StrokeDash>,
+}
+
+impl<'ramp> StrokeOptions<'ramp> {
+    /// Sets the full width in path units before antialiasing.
+    #[must_use]
+    pub const fn with_width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// Selects the source of color along the path.
+    #[must_use]
+    pub const fn with_paint(mut self, paint: StrokePaint<'ramp>) -> Self {
+        self.paint = paint;
+        self
+    }
+
+    /// Shapes open endpoints and dash breaks.
+    #[must_use]
+    pub const fn with_line_cap(mut self, line_cap: StrokeLineCap) -> Self {
+        self.line_cap = line_cap;
+        self
+    }
+
+    /// Shapes the joins between consecutive segments.
+    #[must_use]
+    pub const fn with_line_join(mut self, line_join: StrokeLineJoin) -> Self {
+        self.line_join = line_join;
+        self
+    }
+
+    /// Limits miter reach in multiples of the half-width.
+    #[must_use]
+    pub const fn with_miter_limit(mut self, miter_limit: f32) -> Self {
+        self.miter_limit = miter_limit;
+        self
+    }
+
+    /// Applies a dash pattern, or restores a continuous stroke with `None`.
+    #[must_use]
+    pub const fn with_dash(mut self, dash: Option<StrokeDash>) -> Self {
+        self.dash = dash;
+        self
+    }
 }
 
 impl Default for StrokeOptions<'_> {
@@ -120,13 +187,26 @@ pub struct StrokeMesh {
 /// One layer's index range and local bounds within a shared [`StrokeMesh`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct StrokeBatch {
-    /// Index interval within the containing mesh's index stream.
-    pub indices: Range<u32>,
-    /// Conservative local bounds of the vertices used by this interval.
-    pub bounds: Rect,
+    indices: Range<u32>,
+    bounds: Rect,
 }
 
 impl StrokeBatch {
+    /// Creates a batch within a stroke mesh.
+    pub const fn new(indices: Range<u32>, bounds: Rect) -> Self {
+        Self { indices, bounds }
+    }
+
+    /// Index interval within the containing mesh's index stream.
+    pub fn indices(&self) -> Range<u32> {
+        self.indices.clone()
+    }
+
+    /// Conservative local bounds of the vertices used by this interval.
+    pub const fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
     /// The GPU offset is relative to the beginning of the entire mesh's uploaded index stream.
     pub fn emit_vertex_pulled_material(
         &self,

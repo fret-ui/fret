@@ -4,19 +4,54 @@ use crate::{Diagnostic, DiagnosticCode as D, ParseLimits, SyntaxKind as K, TextR
 /// Source-backed token before syntax tree construction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LexToken {
-    /// Lexical classification, including trivia and errors.
-    pub kind: K,
-    /// Half-open UTF-8 byte span of the spelling.
-    pub range: TextRange,
+    pub(crate) kind: K,
+    pub(crate) range: TextRange,
 }
+
+impl LexToken {
+    /// Associates a lexical kind with its byte span.
+    pub const fn new(kind: K, range: TextRange) -> Self {
+        Self { kind, range }
+    }
+
+    /// Lexical classification, including trivia and errors.
+    pub const fn kind(&self) -> K {
+        self.kind
+    }
+
+    /// Half-open UTF-8 byte span of the spelling.
+    pub const fn range(&self) -> TextRange {
+        self.range
+    }
+}
+
 /// A restart point in normal mode, outside any format token tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LexerCheckpoint {
-    /// Byte offset at which scanning can resume.
-    pub offset: u32,
-    /// Index of the next token at this checkpoint.
-    pub token_index: usize,
+    pub(crate) offset: u32,
+    pub(crate) token_index: usize,
 }
+
+impl LexerCheckpoint {
+    /// Records a byte offset and the index of the next token.
+    pub const fn new(offset: u32, token_index: usize) -> Self {
+        Self {
+            offset,
+            token_index,
+        }
+    }
+
+    /// Byte offset at which scanning can resume.
+    pub const fn offset(&self) -> u32 {
+        self.offset
+    }
+
+    /// Index of the next token at this checkpoint.
+    pub const fn token_index(&self) -> usize {
+        self.token_index
+    }
+}
+
 /// Output of a bounded scan, including any recovery information.
 #[derive(Debug)]
 pub struct Lexed {

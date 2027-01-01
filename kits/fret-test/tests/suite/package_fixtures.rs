@@ -29,10 +29,10 @@ pub fn packages() -> &'static EmbeddedPackages {
         let mut provider = BuiltinAssetProvider::new();
         let paths = provider
             .manifest()
-            .packages
+            .packages()
             .iter()
-            .flat_map(|package| &package.assets)
-            .map(|entry| entry.uri.as_str());
+            .flat_map(|package| package.assets())
+            .map(|entry| entry.uri());
         EmbeddedPackages::new(Path::new("registry"), &mut provider, paths).unwrap()
     })
 }

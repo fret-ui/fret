@@ -51,6 +51,9 @@ struct Profile {
 }
 
 enum ProfileData {
+    // No primary face for this style in the current font database. Unlike an
+    // alphabet rejection this applies to every spelling, including subsets.
+    Unavailable,
     Rejected,
     // No digit has requested a shape yet. This proof covers the entire mask.
     Monospaced,
@@ -58,7 +61,7 @@ enum ProfileData {
 }
 
 #[derive(Default)]
-pub(super) struct NumericProfiles(VecDeque<Profile>);
+pub(super) struct NumericProfiles(VecDeque<Profile>, #[cfg(test)] pub(super) usize);
 
 struct NumericGlyphs {
     key: GlyphKey,
@@ -79,7 +82,7 @@ impl TextShaper {
         text: &str,
         style: ResolvedTextStyle<'_>,
         scale: f32,
-        width: AvailableSpace,
+        (width, checked): (AvailableSpace, bool),
         out: &mut Vec<PositionedGlyph>,
     ) -> Option<NumericLine> {
         if style.alignment != Alignment::Start
@@ -109,7 +112,11 @@ impl TextShaper {
         {
             return None;
         }
-        let profile = self.profile(key, repertoire, style, scale, text.starts_with(' '))?;
+        let profile = if checked {
+            self.numeric_profiles.ready(text.starts_with(' '))?
+        } else {
+            self.profile(key, repertoire, style, scale, text.starts_with(' '))?
+        };
         // Monospaced labels with no positioning benefit from preserving a
         // complete shared shape for wrap and editor transitions.
         if repertoire & DIGITS == 0 && profile.monospaced {
@@ -174,22 +181,21 @@ impl TextShaper {
         text: &str,
         style: ResolvedTextStyle<'_>,
         scale: f32,
-    ) -> bool {
+    ) -> Option<bool> {
         if style.direction == TextDirection::Rtl
             || !style.font_features.is_empty()
             || !style.font_variations.is_empty()
             || style.letter_spacing != 0.
             || style.word_spacing != 0.
         {
-            return false;
+            return None;
         }
-        let Some(seen) = repertoire(text) else {
-            return false;
-        };
-        seen & DIGITS != 0
-            && self
-                .profile(key, seen, style, scale, text.starts_with(' '))
-                .is_some_and(|p| p.uniform_digits)
+        let seen = repertoire(text)?;
+        if seen & DIGITS == 0 {
+            return None;
+        }
+        self.profile(key, seen, style, scale, text.starts_with(' '))
+            .map(|p| p.uniform_digits)
     }
 
     fn profile(
@@ -200,17 +206,36 @@ impl TextShaper {
         scale: f32,
         leading: bool,
     ) -> Option<&NumericGlyphs> {
-        let request = repertoire;
+        // All digit-bearing requests prove all ten digits, including failures.
+        let request = if repertoire & DIGITS != 0 {
+            repertoire | DIGITS
+        } else {
+            repertoire
+        };
         let repertoire = repertoire | DIGITS;
         let index = self.numeric_profiles.0.iter().position(|profile| {
             // A failed proof for a larger alphabet says nothing about its subsets.
-            (profile.repertoire == request
+            (matches!(profile.data, ProfileData::Unavailable)
+                || profile.repertoire == request
                 || (!matches!(profile.data, ProfileData::Rejected)
                     && profile.repertoire & repertoire == repertoire))
                 && profile.scale == scale
                 && profile.style.font_size == Length::Px(style.font_size)
                 && profile.style.resolved(style.font_size) == style
         });
+        // A hot profile already has the correct recency. Do not move its
+        // glyph table or clone a normalized style on a counter hit.
+        if index == Some(0)
+            && let Some(profile) = self.numeric_profiles.0.front()
+        {
+            match &profile.data {
+                ProfileData::Unavailable | ProfileData::Rejected => return None,
+                ProfileData::Ready(glyphs) if !leading || glyphs.leading_space.is_some() => {
+                    return self.numeric_profiles.ready(leading);
+                }
+                _ => {}
+            }
+        }
         let cached = index.and_then(|index| self.numeric_profiles.0.remove(index));
         let mut profile = match cached {
             Some(profile)
@@ -241,12 +266,7 @@ impl TextShaper {
             glyphs.leading_space = Some(self.check_leading_space(key, style, scale, glyphs));
         }
         self.numeric_profiles.0.push_front(profile);
-        match &self.numeric_profiles.0.front()?.data {
-            ProfileData::Ready(glyphs) if !leading || glyphs.leading_space == Some(true) => {
-                Some(glyphs)
-            }
-            _ => None,
-        }
+        self.numeric_profiles.ready(leading)
     }
 
     // The alphabet sample measures an interior space. Verify once that a
@@ -294,8 +314,16 @@ impl TextShaper {
         style: ResolvedTextStyle<'_>,
         scale: f32,
     ) -> Option<(u128, ProfileData)> {
-        let (primary, _) = self.primary_family(style)?;
-        let face = FontRef::from_index(primary.blob.as_ref(), primary.index).ok()?;
+        #[cfg(test)]
+        {
+            self.numeric_profiles.1 += 1;
+        }
+        let Some((primary, _)) = self.primary_family(style) else {
+            return Some((0, ProfileData::Unavailable));
+        };
+        let Ok(face) = FontRef::from_index(primary.blob.as_ref(), primary.index) else {
+            return Some((0, ProfileData::Unavailable));
+        };
         let cmap = face.charmap();
         let needs_digits = repertoire & DIGITS != 0;
         let repertoire = repertoire | DIGITS;
@@ -469,6 +497,15 @@ impl TextShaper {
 }
 
 impl NumericProfiles {
+    fn ready(&self, leading: bool) -> Option<&NumericGlyphs> {
+        match &self.0.front()?.data {
+            ProfileData::Ready(glyphs) if !leading || glyphs.leading_space == Some(true) => {
+                Some(glyphs)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn clear(&mut self) {
         self.0.clear();
     }
@@ -517,7 +554,7 @@ fn monospaced_labels_reuse_one_profile_without_evicting_counters() {
             text,
             style.resolved(size),
             1.,
-            AvailableSpace::MaxContent,
+            (AvailableSpace::MaxContent, false),
             &mut glyphs,
         )
     };

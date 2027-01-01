@@ -250,8 +250,8 @@ impl DockContainer {
             && let Some(popup) = solved.popup()
             && let Some(key) = self.popup_highlight
         {
-            let delta = popup.menu.ensure_row_visible(key) - popup.menu.scroll_offset;
-            revealed |= self.chrome.scroll_popup(delta, &popup.menu);
+            let delta = popup.menu().ensure_row_visible(key) - popup.menu().scroll_offset;
+            revealed |= self.chrome.scroll_popup(delta, popup.menu());
         }
         if revealed {
             solved = self.chrome.solve_panes(
@@ -319,7 +319,7 @@ impl DockContainer {
         Ok(self.presented.as_ref().map_or([None; 3], |old| {
             let [top, bottom] = old.surface.bars;
             [top, bottom, old.surface.overlay].map(|pane| {
-                let id = self.slots.surface(pane?.item)?;
+                let id = self.slots.surface(pane?.item())?;
                 let visible = surface
                     .slots
                     .item(id)
@@ -354,14 +354,14 @@ impl DockContainer {
             .as_ref()
             .is_some_and(|frame| frame.mapping.scale() != mapping.scale());
         for &placement in surface.all_panes() {
-            let pane = self
-                .pane_presentations
-                .entry(placement.item)
-                .or_insert(PanePresentation {
-                    placement,
-                    generation: epoch,
-                    last_seen: epoch,
-                });
+            let pane =
+                self.pane_presentations
+                    .entry(placement.item())
+                    .or_insert(PanePresentation {
+                        placement,
+                        generation: epoch,
+                        last_seen: epoch,
+                    });
             if scale_changed || pane.placement != placement {
                 pane.placement = placement;
                 pane.generation = epoch;
@@ -397,6 +397,6 @@ impl DockContainer {
     }
 
     pub(in crate::session) fn pane_presentation(&self, pane: PanePlacement) -> Option<u64> {
-        Some(self.pane_presentations.get(&pane.item)?.generation)
+        Some(self.pane_presentations.get(&pane.item())?.generation)
     }
 }

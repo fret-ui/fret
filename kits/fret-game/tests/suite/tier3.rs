@@ -223,10 +223,7 @@ fn stick_clamps_large_finite_motion_even_with_a_small_radius() {
 
 #[test]
 fn qte_latency_extends_closed_window_and_deadline() {
-    let window = TimingWindow {
-        start: 0.5,
-        end: 1.0,
-    };
+    let window = TimingWindow::new(0.5, 1.0);
     let mut track = TimingTrack::new(1.0, window, None, 0.125).unwrap();
     assert_eq!(track.tick(f32::NAN), None);
     assert_eq!(track.tick(-1.0), None);
@@ -250,14 +247,8 @@ fn qte_latency_extends_closed_window_and_deadline() {
 
 #[test]
 fn active_reload_distinguishes_miss_hit_and_sweet_press() {
-    let success = TimingWindow {
-        start: 0.25,
-        end: 0.75,
-    };
-    let sweet = TimingWindow {
-        start: 0.5,
-        end: 0.625,
-    };
+    let success = TimingWindow::new(0.25, 0.75);
+    let sweet = TimingWindow::new(0.5, 0.625);
     assert!(TimingTrack::new(1.0, sweet, Some(success), 0.0625).is_none());
     let mut track = TimingTrack::new(1.0, success, Some(sweet), 0.0625).unwrap();
     for (elapsed, expected) in [
@@ -568,26 +559,10 @@ fn turn_preview_tracks_keyed_ghosts_and_settles_atomically() {
     assert_eq!(
         track.ghosts(),
         &[
-            ActionPreviewDelta {
-                key: third,
-                from_index: Some(2),
-                to_index: Some(1)
-            },
-            ActionPreviewDelta {
-                key: second,
-                from_index: Some(1),
-                to_index: Some(2)
-            },
-            ActionPreviewDelta {
-                key: inserted,
-                from_index: None,
-                to_index: Some(3)
-            },
-            ActionPreviewDelta {
-                key: removed,
-                from_index: Some(3),
-                to_index: None
-            },
+            ActionPreviewDelta::new(third, Some(2), Some(1)),
+            ActionPreviewDelta::new(second, Some(1), Some(2)),
+            ActionPreviewDelta::new(inserted, None, Some(3)),
+            ActionPreviewDelta::new(removed, Some(3), None),
         ]
     );
     assert!(!track.preview(vec![first.clone(), first]));

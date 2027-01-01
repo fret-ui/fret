@@ -671,8 +671,9 @@ fn context_menu_blur_and_tooltip_actions_stay_in_the_projected_surface() {
     assert!(tree.pending_actions().is_empty());
 
     tree.set_event_actions(surface, &[(EventKind::ContextMenu, ActionId(2))]);
-    let local = projection.update(&mut tree, surface);
-    assert!(node(&local, projection.id(surface)).supports_action(Action::ShowContextMenu));
+    // The inherited capability already exists. Only its local routing changed.
+    assert!(node(&initial, projection.id(surface)).supports_action(Action::ShowContextMenu));
+    assert!(projection.updates(&mut tree, surface).is_empty());
     assert_eq!(
         projection.act(
             &mut tree,

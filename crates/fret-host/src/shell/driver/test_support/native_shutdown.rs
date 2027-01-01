@@ -1363,7 +1363,7 @@ impl Driver<()> {
                 .unwrap();
             driver.native_test_move(
                 events,
-                [pane.layout_bounds.x + 20.0, pane.layout_bounds.y + 20.0],
+                [pane.layout_bounds().x + 20.0, pane.layout_bounds().y + 20.0],
             );
             driver.flush_mouse_motion(events);
             assert!(
@@ -1374,7 +1374,7 @@ impl Driver<()> {
                     .unwrap()
                     .hovered
                     .values()
-                    .any(|item| *item == pane.item)
+                    .any(|item| *item == pane.item())
             );
             driver.app.exit_on_leave = Some(DOCUMENT);
             driver
@@ -1643,7 +1643,7 @@ impl Driver<()> {
             .unwrap();
         driver.native_test_move(
             events,
-            [pane.layout_bounds.x + 20.0, pane.layout_bounds.y + 20.0],
+            [pane.layout_bounds().x + 20.0, pane.layout_bounds().y + 20.0],
         );
         driver.native_test_button(events, winit::event::ElementState::Pressed);
         driver.native_test_button(events, winit::event::ElementState::Released);

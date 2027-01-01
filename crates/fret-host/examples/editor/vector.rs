@@ -1069,10 +1069,7 @@ fn marker(
         center,
         radius: if selected { radius + 1.0 } else { radius },
         fill_color: fill,
-        stroke: Some(Stroke {
-            width: if selected { 2.0 } else { 1.0 },
-            color: ink,
-        }),
+        stroke: Some(Stroke::new(if selected { 2.0 } else { 1.0 }, ink)),
     });
 }
 
@@ -1239,10 +1236,10 @@ mod tests {
             assert!(scene.document.commit_curve(edit.clone()));
             assert_eq!(scene.document.history.undo_len(), 1);
             assert_eq!(scene.document.revision, 1);
-            assert!(scene.document.commit_curve(EditTransaction {
-                before: edit.after.clone(),
-                after: edit.after.clone()
-            }));
+            assert!(scene.document.commit_curve(EditTransaction::new(
+                edit.after().clone(),
+                edit.after().clone()
+            )));
             assert_eq!(scene.document.revision, 1);
             assert!(scene.document.replay(HistoryDirection::Undo).unwrap());
             scene.canvas.sync_curve(&mut scene.tree, &scene.document);
@@ -1389,7 +1386,7 @@ mod tests {
         let [DocumentEdit::Gradient(edit)] = redo.commands() else {
             panic!("Missing gradient redo")
         };
-        assert_eq!(edit.after, accepted);
+        assert_eq!(*edit.after(), accepted);
         assert!(scene.tree.pointer_capture(PointerId::Mouse).is_none());
     }
 

@@ -27,7 +27,7 @@ fn date_picker() -> DatePickerState {
 }
 
 fn phases<T: Copy>(update: PickerUpdate<T>) -> Vec<EditPhase> {
-    update.edits().map(|edit| edit.phase).collect()
+    update.edits().map(|edit| edit.phase()).collect()
 }
 
 #[test]
@@ -37,11 +37,10 @@ fn range_keyboard_crosses_leap_day_and_keeps_the_two_month_page() {
     let march = Date::new(2024, 3, 1).unwrap();
     let mut calendar = CalendarState::new(
         start,
-        CalendarOptions {
-            number_of_months: 2,
-            selection_mode: CalendarSelectionMode::Range,
-            ..Default::default()
-        },
+        CalendarOptions::default().with(|opts| {
+            opts.number_of_months = 2;
+            opts.selection_mode = CalendarSelectionMode::Range;
+        }),
     );
     let mods = Modifiers::default();
     let next = KeyCode::Arrow(NavDirection::Right);
@@ -72,11 +71,10 @@ fn calendar_month_and_year_jumps_preserve_the_pending_range() {
     let leap_day = date(29);
     let mut calendar = CalendarState::new(
         leap_day,
-        CalendarOptions {
-            number_of_months: 2,
-            selection_mode: CalendarSelectionMode::Range,
-            ..Default::default()
-        },
+        CalendarOptions::default().with(|opts| {
+            opts.number_of_months = 2;
+            opts.selection_mode = CalendarSelectionMode::Range;
+        }),
     );
     let selection = CalendarSelection::RangePending(leap_day);
     assert!(calendar.set_selection(selection));
@@ -113,10 +111,9 @@ fn date_picker_presets_use_injected_today_and_the_normal_edit_path() {
     let today = Date::new(2024, 3, 2).unwrap();
     let calendar = CalendarState::new(
         initial,
-        CalendarOptions {
-            selection_mode: CalendarSelectionMode::Range,
-            ..Default::default()
-        },
+        CalendarOptions::default().with(|opts| {
+            opts.selection_mode = CalendarSelectionMode::Range;
+        }),
     );
     let mut picker = DatePickerState::new(calendar, DateFormatSpec::ISO);
     picker.open_calendar();
@@ -147,16 +144,14 @@ fn date_picker_presets_use_injected_today_and_the_normal_edit_path() {
 
     let constrained = CalendarState::new(
         today,
-        CalendarOptions {
-            today: Some(today),
-            selection_mode: CalendarSelectionMode::Range,
-            constraint: DateConstraint {
-                exclude_disabled: true,
-                filter: Some(DateFilter::Set([date(29)].into())),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+        CalendarOptions::default().with(|opts| {
+            opts.today = Some(today);
+            opts.selection_mode = CalendarSelectionMode::Range;
+            opts.constraint = DateConstraint::default().with(|limits| {
+                limits.exclude_disabled = true;
+                limits.filter = Some(DateFilter::Set([date(29)].into()));
+            });
+        }),
     );
     let mut picker = DatePickerState::new(constrained, DateFormatSpec::ISO);
     picker.open_calendar();
@@ -171,7 +166,7 @@ fn date_picker_preserves_raw_draft_during_late_punish_and_early_forgive() {
     picker.focus();
     let first = picker.input("02/");
     assert_eq!(phases(first), [EditPhase::Begin]);
-    let tx = first.edits().next().unwrap().tx;
+    let tx = first.edits().next().unwrap().tx();
     assert_eq!(picker.validation(), DatePickerValidation::Valid);
     assert_eq!(picker.draft(), "02/");
     assert!(phases(picker.handle_key(&KeyCode::Enter, Modifiers::default())).is_empty());
@@ -191,7 +186,7 @@ fn date_picker_preserves_raw_draft_during_late_punish_and_early_forgive() {
     assert_eq!(picker.draft(), " 2/29/2024 ");
     assert_eq!(picker.validation(), DatePickerValidation::Valid);
     assert_eq!(
-        next.edits().next().unwrap().value,
+        next.edits().next().unwrap().value(),
         CalendarSelection::Single(date(29))
     );
     assert_eq!(
@@ -202,7 +197,7 @@ fn date_picker_preserves_raw_draft_during_late_punish_and_early_forgive() {
     let commit = picker.handle_key(&KeyCode::Enter, Modifiers::default());
     let terminal = commit.edits().next().unwrap();
     assert_eq!(
-        (terminal.tx, terminal.phase, terminal.baseline),
+        (terminal.tx(), terminal.phase(), terminal.baseline()),
         (tx, EditPhase::Commit, CalendarSelection::Single(date(20)))
     );
     assert_eq!(picker.draft(), "02/29/2024");
@@ -228,14 +223,14 @@ fn alt_down_opens_escape_reverts_and_blur_preserves_invalid_text() {
         .try_into()
         .unwrap();
     assert_eq!(
-        (begin.phase, live.tx, live.phase),
-        (EditPhase::Begin, begin.tx, EditPhase::Live)
+        (begin.phase(), live.tx(), live.phase()),
+        (EditPhase::Begin, begin.tx(), EditPhase::Live)
     );
     let cancel = picker.handle_key(&KeyCode::Escape, Modifiers::default());
     let cancel = cancel.edits().next().unwrap();
     assert_eq!(
-        (cancel.tx, cancel.phase, cancel.value),
-        (live.tx, EditPhase::Cancel, live.baseline)
+        (cancel.tx(), cancel.phase(), cancel.value()),
+        (live.tx(), EditPhase::Cancel, live.baseline())
     );
     assert_eq!(picker.value(), picker.calendar().selection());
     assert_eq!(picker.draft(), "02/20/2024");
@@ -310,7 +305,7 @@ fn paste_composition_and_authoritative_sync_preserve_local_editor_ownership() {
     let composition = picker.commit_composition("2/23/2024");
     assert_eq!(phases(composition), [EditPhase::Begin, EditPhase::Live]);
     let begin = composition.edits().next().unwrap();
-    assert_eq!(begin.baseline, external_value);
+    assert_eq!(begin.baseline(), external_value);
     assert_eq!(picker.draft(), "2/23/2024");
     assert_eq!(phases(picker.revert()), [EditPhase::Cancel]);
     assert_eq!(picker.draft(), "02/24/2024");
@@ -339,15 +334,13 @@ fn date_picker_range_is_one_transaction_and_rejects_blocked_interiors() {
     let (start, end) = (date(21), date(24));
     let calendar = CalendarState::new(
         start,
-        CalendarOptions {
-            selection_mode: CalendarSelectionMode::Range,
-            constraint: DateConstraint {
-                exclude_disabled: true,
-                filter: Some(DateFilter::Set([date(25)].into())),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+        CalendarOptions::default().with(|opts| {
+            opts.selection_mode = CalendarSelectionMode::Range;
+            opts.constraint = DateConstraint::default().with(|limits| {
+                limits.exclude_disabled = true;
+                limits.filter = Some(DateFilter::Set([date(25)].into()));
+            });
+        }),
     );
     let mut picker = DatePickerState::new(calendar, DateFormatSpec::ISO);
     let opened = picker.open_calendar();
@@ -359,11 +352,11 @@ fn date_picker_range_is_one_transaction_and_rejects_blocked_interiors() {
         .collect::<Vec<_>>()
         .try_into()
         .unwrap();
-    assert_eq!(begin.phase, EditPhase::Begin);
+    assert_eq!(begin.phase(), EditPhase::Begin);
     assert_eq!(
-        (live.tx, live.phase, live.value),
+        (live.tx(), live.phase(), live.value()),
         (
-            begin.tx,
+            begin.tx(),
             EditPhase::Live,
             CalendarSelection::RangePending(end)
         )
@@ -384,10 +377,13 @@ fn date_picker_range_is_one_transaction_and_rejects_blocked_interiors() {
             .cells()
             .iter()
             .flatten()
-            .any(|cell| cell.date == start && cell.is_in_preview_range)
+            .any(|cell| cell.date() == start && cell.is_in_preview_range())
     );
     let commit = picker.click_date(start).edits().next().unwrap();
-    assert_eq!((commit.tx, commit.phase), (begin.tx, EditPhase::Commit));
+    assert_eq!(
+        (commit.tx(), commit.phase()),
+        (begin.tx(), EditPhase::Commit)
+    );
     assert_eq!(
         picker.value(),
         CalendarSelection::Range(DateRange::new(start, end))
@@ -425,9 +421,9 @@ fn time_picker_edits_24_hour_digits_in_one_transaction_and_cancels() {
     let mut picker = TimePickerState::new(time(9, 7, 0), TimePickerOptions::default()).unwrap();
     let start = picker.handle_key(&KeyCode::Character("1".into()), Modifiers::default(), false);
     assert_eq!(phases(start), [EditPhase::Begin, EditPhase::Live]);
-    let tx = start.edits().next().unwrap().tx;
+    let tx = start.edits().next().unwrap().tx();
     let next = picker.handle_key(&KeyCode::Numpad4, Modifiers::default(), false);
-    assert_eq!(next.edits().next().unwrap().tx, tx);
+    assert_eq!(next.edits().next().unwrap().tx(), tx);
     assert_eq!(picker.displayed(), time(14, 7, 0));
     assert_eq!(picker.value(), time(9, 7, 0));
     // Clock digits stay left-to-right (`HH:MM`) in RTL, so ArrowRight moves from Hour to Minute.
@@ -443,7 +439,7 @@ fn time_picker_edits_24_hour_digits_in_one_transaction_and_cancels() {
     let cancel = picker.handle_key(&KeyCode::Escape, Modifiers::default(), false);
     let cancel = cancel.edits().next().unwrap();
     assert_eq!(
-        (cancel.tx, cancel.phase, cancel.value),
+        (cancel.tx(), cancel.phase(), cancel.value()),
         (tx, EditPhase::Cancel, time(9, 7, 0))
     );
     assert_eq!(picker.displayed(), time(9, 7, 0));
@@ -454,13 +450,9 @@ fn time_picker_edits_24_hour_digits_in_one_transaction_and_cancels() {
 fn time_picker_12_hour_digits_and_meridiem_handle_midnight_and_noon() {
     let mut picker = TimePickerState::new(
         time(9, 5, 27),
-        TimePickerOptions {
-            format: TimeFormatSpec {
-                hour_cycle: HourCycle::Hour12,
-                show_seconds: true,
-            },
-            ..Default::default()
-        },
+        TimePickerOptions::default().with(|opts| {
+            opts.format = TimeFormatSpec::new(HourCycle::Hour12, true);
+        }),
     )
     .unwrap();
     picker.input_digit(1);
@@ -473,7 +465,7 @@ fn time_picker_12_hour_digits_and_meridiem_handle_midnight_and_noon() {
     picker.input_digit(8);
     assert_eq!(picker.displayed(), time(12, 5, 8));
     assert_eq!(
-        picker.segment_value(TimeSegment::Meridiem).unwrap().text,
+        picker.segment_value(TimeSegment::Meridiem).unwrap().text(),
         "PM"
     );
     assert_eq!(
@@ -492,15 +484,11 @@ fn bounded_hour_digit_pairs_preserve_the_other_fields_of_the_original_time() {
         let original = Time::new(13, 42, 37, 123).unwrap();
         let mut picker = TimePickerState::new(
             original,
-            TimePickerOptions {
-                format: TimeFormatSpec {
-                    hour_cycle,
-                    show_seconds: true,
-                },
-                min_time: Some(time(9, 15, 0)),
-                max_time: Some(time(18, 59, 0)),
-                ..Default::default()
-            },
+            TimePickerOptions::default().with(|opts| {
+                opts.format = TimeFormatSpec::new(hour_cycle, true);
+                opts.min_time = Some(time(9, 15, 0));
+                opts.max_time = Some(time(18, 59, 0));
+            }),
         )
         .unwrap();
         let first = if hour_cycle == HourCycle::Hour24 {
@@ -528,14 +516,13 @@ fn time_picker_steps_wrap_or_clamp_and_projects_bounded_slots() {
     for policy in [TimeStepPolicy::Wrap, TimeStepPolicy::Clamp] {
         let mut picker = TimePickerState::new(
             time(11, 15, 0),
-            TimePickerOptions {
-                min_time: Some(min),
-                max_time: Some(max),
-                step_minutes: 15,
-                step_policy: policy,
-                slot_interval_minutes: NonZeroU16::new(15),
-                ..Default::default()
-            },
+            TimePickerOptions::default().with(|opts| {
+                opts.min_time = Some(min);
+                opts.max_time = Some(max);
+                opts.step_minutes = 15;
+                opts.step_policy = policy;
+                opts.slot_interval_minutes = NonZeroU16::new(15);
+            }),
         )
         .unwrap();
         assert_eq!(picker.value(), max);
@@ -554,7 +541,7 @@ fn time_picker_steps_wrap_or_clamp_and_projects_bounded_slots() {
         );
         assert_eq!(picker.displayed(), if wraps { max } else { time(9, 47, 0) });
         assert_eq!(
-            picker.slots().map(|slot| slot.time).collect::<Vec<_>>(),
+            picker.slots().map(|slot| slot.time()).collect::<Vec<_>>(),
             [
                 time(9, 15, 0),
                 time(9, 30, 0),
@@ -579,15 +566,11 @@ fn time_picker_steps_wrap_or_clamp_and_projects_bounded_slots() {
 
     let mut midnight = TimePickerState::new(
         time(23, 59, 57),
-        TimePickerOptions {
-            format: TimeFormatSpec {
-                show_seconds: true,
-                ..Default::default()
-            },
-            step_seconds: 5,
-            step_policy: TimeStepPolicy::Wrap,
-            ..Default::default()
-        },
+        TimePickerOptions::default().with(|opts| {
+            opts.format = TimeFormatSpec::new(Default::default(), true);
+            opts.step_seconds = 5;
+            opts.step_policy = TimeStepPolicy::Wrap;
+        }),
     )
     .unwrap();
     assert!(midnight.set_active_segment(TimeSegment::Second));
@@ -599,11 +582,10 @@ fn time_picker_steps_wrap_or_clamp_and_projects_bounded_slots() {
     assert!(matches!(
         TimePickerState::new(
             min,
-            TimePickerOptions {
-                min_time: Some(max),
-                max_time: Some(min),
-                ..Default::default()
-            }
+            TimePickerOptions::default().with(|opts| {
+                opts.min_time = Some(max);
+                opts.max_time = Some(min);
+            })
         ),
         Err(TimePickerError::InvertedBounds)
     ));
@@ -615,13 +597,9 @@ fn default_midnight_clamps_use_the_visible_precision_and_preserve_external_value
         (false, TimeSegment::Minute, time(23, 59, 0)),
         (true, TimeSegment::Second, time(23, 59, 59)),
     ] {
-        let options = TimePickerOptions {
-            format: TimeFormatSpec {
-                show_seconds,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        let options = TimePickerOptions::default().with(|opts| {
+            opts.format = TimeFormatSpec::new(Default::default(), show_seconds);
+        });
         let mut picker = TimePickerState::new(ceiling, options.clone()).unwrap();
         assert!(picker.set_active_segment(segment));
         picker.step(true);
@@ -651,10 +629,9 @@ fn default_midnight_clamps_use_the_visible_precision_and_preserve_external_value
 
         let mut wrapping = TimePickerState::new(
             ceiling,
-            TimePickerOptions {
-                step_policy: TimeStepPolicy::Wrap,
-                ..options.clone()
-            },
+            options.clone().with(|opts| {
+                opts.step_policy = TimeStepPolicy::Wrap;
+            }),
         )
         .unwrap();
         assert!(wrapping.set_active_segment(segment));
@@ -666,10 +643,9 @@ fn default_midnight_clamps_use_the_visible_precision_and_preserve_external_value
         let explicit = Time::constant(23, 59, 59, 42);
         let mut bounded = TimePickerState::new(
             ceiling,
-            TimePickerOptions {
-                max_time: Some(explicit),
-                ..options
-            },
+            options.with(|opts| {
+                opts.max_time = Some(explicit);
+            }),
         )
         .unwrap();
         assert!(bounded.set_active_segment(segment));
@@ -683,18 +659,16 @@ fn blur_keeps_structured_range_errors_until_correction_or_explicit_revert() {
     let mut picker = DatePickerState::new(
         CalendarState::new(
             date(21),
-            CalendarOptions {
-                selection_mode: CalendarSelectionMode::Range,
-                constraint: DateConstraint {
-                    min_date: Some(date(20)),
-                    min_span: Some(2),
-                    max_span: Some(5),
-                    exclude_disabled: true,
-                    filter: Some(DateFilter::Set([date(25)].into())),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
+            CalendarOptions::default().with(|opts| {
+                opts.selection_mode = CalendarSelectionMode::Range;
+                opts.constraint = DateConstraint::default().with(|limits| {
+                    limits.min_date = Some(date(20));
+                    limits.min_span = Some(2);
+                    limits.max_span = Some(5);
+                    limits.exclude_disabled = true;
+                    limits.filter = Some(DateFilter::Set([date(25)].into()));
+                });
+            }),
         ),
         DateFormatSpec::ISO,
     );
@@ -730,14 +704,13 @@ fn segmented_date_entry_validates_leap_days_and_preserves_empty_segments() {
         DateFieldOptions, DateFieldState,
         DateSegment::{Day, Month, Year},
     };
-    let options = DateFieldOptions {
-        format: DateFormatSpec::DMY,
-        wrap: true,
-        ..Default::default()
-    };
+    let options = DateFieldOptions::default().with(|opts| {
+        opts.format = DateFormatSpec::DMY;
+        opts.wrap = true;
+    });
     let mut field = DateFieldState::new(None, date(29), options).unwrap();
     assert_eq!(field.segments(), &[Day, Month, Year]);
-    assert_eq!(field.segment_value(Day).text, "dd");
+    assert_eq!(field.segment_value(Day).text(), "dd");
     assert_eq!(phases(field.input_digit(2)), [EditPhase::Begin]);
     field.input_digit(9);
     assert_eq!(field.active_segment(), Month);
@@ -753,8 +726,8 @@ fn segmented_date_entry_validates_leap_days_and_preserves_empty_segments() {
     let key = |key| (key, Modifiers::default(), false);
     let (backspace, modifiers, rtl) = key(KeyCode::Backspace);
     field.handle_key(&backspace, modifiers, rtl);
-    assert_eq!(field.segment_value(Year).value, None);
-    assert_eq!(field.segment_value(Year).text, "yyyy");
+    assert_eq!(field.segment_value(Year).value(), None);
+    assert_eq!(field.segment_value(Year).text(), "yyyy");
     assert!(phases(field.blur()).is_empty());
     assert!(field.validation().is_some());
     assert_eq!(field.value(), Some(date(29)));
@@ -763,7 +736,7 @@ fn segmented_date_entry_validates_leap_days_and_preserves_empty_segments() {
     assert_eq!(field.displayed(), Some(Date::new(2025, 2, 28).unwrap()));
     field.set_active_segment(Day);
     field.handle_key(&KeyCode::Arrow(NavDirection::Up), modifiers, rtl);
-    assert_eq!(field.segment_value(Day).value, Some(1));
+    assert_eq!(field.segment_value(Day).value(), Some(1));
     field.handle_key(&KeyCode::Arrow(NavDirection::Right), modifiers, true);
     assert_eq!(field.active_segment(), Month);
     field.handle_key(&KeyCode::Arrow(NavDirection::Left), modifiers, true);
@@ -771,7 +744,7 @@ fn segmented_date_entry_validates_leap_days_and_preserves_empty_segments() {
     field.sync_external(Some(Date::MIN)).unwrap();
     field.set_active_segment(Year);
     field.handle_key(&KeyCode::Arrow(NavDirection::Down), modifiers, rtl);
-    assert_eq!(field.segment_value(Year).value, Some(Date::MAX.year()));
+    assert_eq!(field.segment_value(Year).value(), Some(Date::MAX.year()));
 }
 
 #[test]
@@ -791,7 +764,7 @@ fn composite_coordinates_three_editors_in_one_civil_transaction() {
     let edit = state.handle_date_key(&KeyCode::Arrow(NavDirection::Up), mods, false);
     let [begin, day]: [_; 2] = edit.edits().collect::<Vec<_>>().try_into().unwrap();
     assert_eq!(
-        (begin.phase, day.phase, day.value),
+        (begin.phase(), day.phase(), day.value()),
         (
             EditPhase::Begin,
             EditPhase::Live,
@@ -806,18 +779,18 @@ fn composite_coordinates_three_editors_in_one_civil_transaction() {
     let edit = state.handle_time_key(&KeyCode::Arrow(NavDirection::Up), mods, false);
     assert!(
         edit.edits()
-            .all(|edit| edit.tx == begin.tx && edit.phase == EditPhase::Live)
+            .all(|edit| edit.tx() == begin.tx() && edit.phase() == EditPhase::Live)
     );
     let selection = state.click_date(date(29)).edits().next().unwrap();
-    assert_eq!(selection.tx, begin.tx);
+    assert_eq!(selection.tx(), begin.tx());
     assert_eq!(state.date_field().displayed(), Some(date(29)));
     assert_eq!(state.value(), baseline);
     assert!(!state.date_field().edit_session().is_active());
     assert!(!state.time_picker().edit_session().is_active());
     let commit = state.blur().edits().next().unwrap();
     assert_eq!(
-        (commit.tx, commit.phase, commit.baseline),
-        (begin.tx, EditPhase::Commit, baseline)
+        (commit.tx(), commit.phase(), commit.baseline()),
+        (begin.tx(), EditPhase::Commit, baseline)
     );
     let value = date(29).to_datetime(time(12, 35, 56));
     assert_eq!(
@@ -853,22 +826,22 @@ fn typing_zero_zero_on_month_or_day_stays_on_segment_and_resets_digits() {
         DateSegment::Month,
         "invalid `00` must not silently advance away from Month"
     );
-    assert_eq!(field.segment_value(DateSegment::Month).value, None);
+    assert_eq!(field.segment_value(DateSegment::Month).value(), None);
 
     // Subsequent valid entry (`0` then `9`) should immediately succeed and advance to Day.
     assert!(field.input_digit(0).handled);
     assert!(field.input_digit(9).handled);
-    assert_eq!(field.segment_value(DateSegment::Month).value, Some(9));
+    assert_eq!(field.segment_value(DateSegment::Month).value(), Some(9));
     assert_eq!(field.active_segment(), DateSegment::Day);
 
     // Same guard on Day (`1..=30` for September): `00` stays on Day, then `28` commits and stays on last segment.
     assert!(field.input_digit(0).handled);
     assert!(field.input_digit(0).handled);
     assert_eq!(field.active_segment(), DateSegment::Day);
-    assert_eq!(field.segment_value(DateSegment::Day).value, None);
+    assert_eq!(field.segment_value(DateSegment::Day).value(), None);
     assert!(field.input_digit(2).handled);
     assert!(field.input_digit(8).handled);
-    assert_eq!(field.segment_value(DateSegment::Day).value, Some(28));
+    assert_eq!(field.segment_value(DateSegment::Day).value(), Some(28));
 }
 
 #[test]
@@ -880,13 +853,9 @@ fn time_picker_rtl_arrows_follow_visual_ltr_digits_with_leading_meridiem() {
     // 12-hour RTL renders visually as `AM 09:30`: [Meridiem, Hour, Minute].
     let mut clock12 = TimePickerState::new(
         time(9, 30, 0),
-        TimePickerOptions {
-            format: TimeFormatSpec {
-                hour_cycle: HourCycle::Hour12,
-                show_seconds: false,
-            },
-            ..Default::default()
-        },
+        TimePickerOptions::default().with(|opts| {
+            opts.format = TimeFormatSpec::new(HourCycle::Hour12, false);
+        }),
     )
     .unwrap();
     assert_eq!(clock12.active_segment(), TimeSegment::Hour);
@@ -904,13 +873,9 @@ fn time_picker_rtl_arrows_follow_visual_ltr_digits_with_leading_meridiem() {
     // 24-hour RTL renders visually as `09:30:15`: [Hour, Minute, Second].
     let mut clock24 = TimePickerState::new(
         time(9, 30, 15),
-        TimePickerOptions {
-            format: TimeFormatSpec {
-                hour_cycle: HourCycle::Hour24,
-                show_seconds: true,
-            },
-            ..Default::default()
-        },
+        TimePickerOptions::default().with(|opts| {
+            opts.format = TimeFormatSpec::new(HourCycle::Hour24, true);
+        }),
     )
     .unwrap();
     assert_eq!(clock24.active_segment(), TimeSegment::Hour);
@@ -957,18 +922,13 @@ fn time_digits_advance_in_clock_order_and_backspace_restores_partial_input() {
 fn twelve_hour_clock_accepts_localized_meridiems_and_ascii_fallbacks() {
     let mut picker = TimePickerState::new(
         time(9, 0, 0),
-        TimePickerOptions {
-            format: TimeFormatSpec {
-                hour_cycle: HourCycle::Hour12,
-                show_seconds: true,
-            },
-            labels: fret_datetime::CalendarLocaleLabels {
-                am: "Vormittag".into(),
-                pm: "Nachmittag".into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+        TimePickerOptions::default().with(|opts| {
+            opts.format = TimeFormatSpec::new(HourCycle::Hour12, true);
+            opts.labels = fret_datetime::CalendarLocaleLabels::default().with(|labels| {
+                labels.am = "Vormittag".into();
+                labels.pm = "Nachmittag".into();
+            });
+        }),
     )
     .unwrap();
     for (digit, segment) in [
@@ -1006,14 +966,12 @@ fn year_backspace_and_bounds_wait_for_segment_completion_or_blur() {
     let mut field = DateFieldState::new(
         Some(date(29)),
         date(1),
-        DateFieldOptions {
-            constraint: DateConstraint {
-                min_date: Some(Date::new(2020, 1, 1).unwrap()),
-                max_date: Some(Date::new(2030, 12, 31).unwrap()),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+        DateFieldOptions::default().with(|opts| {
+            opts.constraint = DateConstraint::default().with(|limits| {
+                limits.min_date = Some(Date::new(2020, 1, 1).unwrap());
+                limits.max_date = Some(Date::new(2030, 12, 31).unwrap());
+            });
+        }),
     )
     .unwrap();
     for digit in [2, 0, 2] {
@@ -1021,20 +979,20 @@ fn year_backspace_and_bounds_wait_for_segment_completion_or_blur() {
             !field
                 .input_digit(digit)
                 .edits()
-                .any(|edit| edit.phase == EditPhase::Live)
+                .any(|edit| edit.phase() == EditPhase::Live)
         );
         assert_eq!(field.validation(), None);
     }
     field.handle_key(&KeyCode::Backspace, Modifiers::default(), false);
-    assert_eq!(field.segment_value(DateSegment::Year).value, Some(20));
-    assert_eq!(field.segment_value(DateSegment::Day).value, Some(29));
+    assert_eq!(field.segment_value(DateSegment::Year).value(), Some(20));
+    assert_eq!(field.segment_value(DateSegment::Day).value(), Some(29));
     field.input_digit(2);
     field.input_digit(6);
     assert_eq!(field.active_segment(), DateSegment::Month);
     assert_eq!(field.displayed(), Some(Date::new(2026, 2, 28).unwrap()));
     assert_eq!(field.validation(), None);
     field.handle_key(&KeyCode::Delete, Modifiers::default(), false);
-    assert_eq!(field.segment_value(DateSegment::Month).value, None);
+    assert_eq!(field.segment_value(DateSegment::Month).value(), None);
     field.revert();
     field.set_active_segment(DateSegment::Year);
     field.input_digit(2);
@@ -1057,10 +1015,9 @@ fn composite_clears_stale_errors_and_escape_discards_even_unchanged_prefixes() {
         baseline,
         DateFieldOptions::default(),
         CalendarOptions::default(),
-        TimePickerOptions {
-            min_time: Some(time(9, 15, 0)),
-            ..Default::default()
-        },
+        TimePickerOptions::default().with(|opts| {
+            opts.min_time = Some(time(9, 15, 0));
+        }),
     )
     .unwrap();
     let mods = Modifiers::default();
@@ -1095,7 +1052,7 @@ fn composite_clears_stale_errors_and_escape_discards_even_unchanged_prefixes() {
 fn collapsing_the_calendar_keeps_the_typed_draft_and_escape_reverts_it() {
     let mut picker = date_picker();
     let typed = picker.input("02/2");
-    let tx = typed.edits().next().unwrap().tx;
+    let tx = typed.edits().next().unwrap().tx();
     picker.open_calendar();
     assert!(phases(picker.close_popup()).is_empty());
     assert!(!picker.is_open());
@@ -1136,18 +1093,13 @@ fn calendar_escape_steps_down_before_the_picker_cancels() {
 fn shared_meridiem_prefix_accepts_incremental_and_whole_labels() {
     let mut picker = TimePickerState::new(
         time(9, 15, 0),
-        TimePickerOptions {
-            format: TimeFormatSpec {
-                hour_cycle: HourCycle::Hour12,
-                show_seconds: false,
-            },
-            labels: fret_datetime::CalendarLocaleLabels {
-                am: "午前".into(),
-                pm: "午後".into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+        TimePickerOptions::default().with(|opts| {
+            opts.format = TimeFormatSpec::new(HourCycle::Hour12, false);
+            opts.labels = fret_datetime::CalendarLocaleLabels::default().with(|labels| {
+                labels.am = "午前".into();
+                labels.pm = "午後".into();
+            });
+        }),
     )
     .unwrap();
     let type_text = |picker: &mut TimePickerState, text: &str| {

@@ -157,11 +157,7 @@ impl Sphere {
     }
 
     pub fn texture(&self) -> Result<CpuTexture, CpuRenderError> {
-        Ok(
-            CpuTexture::from_rgba8(WIDTH, HEIGHT, &self.rgba)?.with_sampler(CpuSampler {
-                filter: CpuTextureFilter::Linear,
-                ..Default::default()
-            }),
-        )
+        Ok(CpuTexture::from_rgba8(WIDTH, HEIGHT, &self.rgba)?
+            .with_sampler(CpuSampler::default().with_filter(CpuTextureFilter::Linear)))
     }
 }

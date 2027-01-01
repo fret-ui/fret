@@ -57,7 +57,7 @@ export component Wrapped() {
     assert_eq!(opened.edits().count(), 0);
     assert!(picker.is_open());
     let begin = picker.input("2024-02-").edits().next().unwrap();
-    assert_eq!(begin.phase, EditPhase::Begin);
+    assert_eq!(begin.phase(), EditPhase::Begin);
     assert!(tester.tree.set_text_selection_utf16(input, [0, 10]));
     let preedit = tester.dispatch_raw(InputEvent::ImePreedit {
         text: "２０２４-2".into(),
@@ -76,7 +76,10 @@ export component Wrapped() {
         .edits()
         .next()
         .unwrap();
-    assert_eq!((cancel.tx, cancel.phase), (begin.tx, EditPhase::Cancel));
+    assert_eq!(
+        (cancel.tx(), cancel.phase()),
+        (begin.tx(), EditPhase::Cancel)
+    );
     assert!(date_mount.project_date_picker(&mut tester.tree, &picker));
     assert_eq!(date_mount.editor_text(&tester.tree), Some("２０２４-2"));
     assert_eq!(tester.tree.marked_range_utf16(input), Some(marked));
@@ -104,7 +107,7 @@ export component Wrapped() {
         stroke: enter.clone(),
     });
     let composition = picker.commit_composition(date_mount.editor_text(&tester.tree).unwrap());
-    assert_eq!(composition.edits().next().unwrap().baseline, external);
+    assert_eq!(composition.edits().next().unwrap().baseline(), external);
     assert!(date_mount.project_date_picker(&mut tester.tree, &picker));
     assert_eq!(date_mount.editor_text(&tester.tree), Some("2024-2-27"));
     assert_eq!(
@@ -122,7 +125,7 @@ export component Wrapped() {
         .next()
         .unwrap();
     assert_eq!(
-        (commit.phase, commit.value),
+        (commit.phase(), commit.value()),
         (EditPhase::Commit, CalendarSelection::Single(date(27)))
     );
     assert!(date_mount.project_date_picker(&mut tester.tree, &picker));
@@ -227,8 +230,8 @@ export component Pickers() {
         &live,
         "2024-02-22",
     ));
-    assert_eq!(first.baseline, selection(20));
-    assert_eq!(first.value, selection(22));
+    assert_eq!(first.baseline(), selection(20));
+    assert_eq!(first.value(), selection(22));
     assert_eq!(date_picker.value(), selection(20));
     assert_eq!(date_picker.draft(), "2024-02-22");
     assert!(!date_picker.edit_session().is_active());
@@ -238,7 +241,7 @@ export component Pickers() {
     apply(&mut tester, &mut bridge, &mut live);
     let newer = set_date(&mut tester, &mut date_picker, &bridge, &live, " 2024-2-24 ");
     assert_eq!(
-        newer.edits().map(|edit| edit.phase).collect::<Vec<_>>(),
+        newer.edits().map(|edit| edit.phase()).collect::<Vec<_>>(),
         [EditPhase::Begin, EditPhase::Live]
     );
     assert!(
@@ -246,7 +249,7 @@ export component Pickers() {
             .settle_date_picker(
                 &tester.tree,
                 &mut date_picker,
-                first.key.unwrap(),
+                first.key().unwrap(),
                 rejection.clone()
             )
             .unwrap()
@@ -256,7 +259,7 @@ export component Pickers() {
             .settle_date_picker(
                 &tester.tree,
                 &mut date_picker,
-                first.key.unwrap(),
+                first.key().unwrap(),
                 rejection
             )
             .unwrap()
@@ -275,7 +278,7 @@ export component Pickers() {
             .settle_date_picker(
                 &tester.tree,
                 &mut date_picker,
-                newer.key.unwrap(),
+                newer.key().unwrap(),
                 WriteOutcome::Accepted {
                     canonical: selection(25),
                     revision: 3,
@@ -301,11 +304,11 @@ export component Pickers() {
         let action = widget(bridge.action(&mut tester.tree, request));
         let edit =
             atomic_commit(time_mount.time_picker_action(&tester.tree, &mut time_picker, action));
-        assert_eq!(edit.value, result);
+        assert_eq!(edit.value(), result);
         assert_eq!(time_picker.displayed(), result);
         assert_eq!(time_picker.value(), clock(7));
         assert!(!time_picker.edit_session().is_active());
-        edits.push(edit.key.unwrap());
+        edits.push(edit.key().unwrap());
         assert!(time_mount.project_time_picker(&mut tester.tree, &time_picker));
         apply(&mut tester, &mut bridge, &mut live);
     }
@@ -354,7 +357,7 @@ export component Pickers() {
         .unwrap();
     let cancelled = cancel.edits().next().unwrap();
     assert_eq!(
-        (cancelled.tx, cancelled.phase),
+        (cancelled.tx(), cancelled.phase()),
         (reset_tx, EditPhase::Cancel)
     );
     assert!(!time_mount.settle_time_picker(&tester.tree, &mut time_picker, edits[1], reject));
@@ -398,7 +401,7 @@ export component Picker() wraps headless::DatePicker {
     );
     assert_eq!(picker.open_calendar().edits().count(), 0);
     let commit = atomic_commit(picker.click_date(date(22)));
-    assert_eq!((commit.baseline, commit.value), (baseline, pending));
+    assert_eq!((commit.baseline(), commit.value()), (baseline, pending));
     assert!(!picker.is_open());
     assert_eq!(picker.open_calendar().edits().count(), 0);
     assert_eq!(
@@ -416,7 +419,7 @@ export component Picker() wraps headless::DatePicker {
             .settle_date_picker(
                 &tester.tree,
                 &mut picker,
-                commit.key.unwrap(),
+                commit.key().unwrap(),
                 WriteOutcome::Rejected(WriteRejection::new(
                     "rejected".into(),
                     "Date no longer available".into()
@@ -507,8 +510,8 @@ export component Picker() wraps headless::DatePicker {
                 .handled
         );
         let commit = picker.handle_calendar_key(&KeyCode::Enter, Modifiers::default(), false);
-        assert!(commit.edits().any(|edit| edit.phase == EditPhase::Commit
-            && edit.value == CalendarSelection::Single(date(22))));
+        assert!(commit.edits().any(|edit| edit.phase() == EditPhase::Commit
+            && edit.value() == CalendarSelection::Single(date(22))));
     }
 }
 

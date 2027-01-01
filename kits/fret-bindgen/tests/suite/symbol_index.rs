@@ -42,19 +42,19 @@ fn index_links_v1_authored_names_to_wrapped_output_and_overrides() {
         ),
     ] {
         let anchor = output
-            .manifest
-            .symbols
+            .manifest()
+            .symbols()
             .iter()
-            .find(|anchor| anchor.symbol == symbol && anchor.kind == kind)
+            .find(|anchor| anchor.symbol() == symbol && anchor.kind() == kind)
             .unwrap();
-        assert_eq!(anchor.fret_offset, SOURCE.find(authored).unwrap());
-        assert_eq!(anchor.fret_name, fret_name);
-        assert_eq!(anchor.host_name.as_deref(), host_name);
+        assert_eq!(anchor.fret_offset(), SOURCE.find(authored).unwrap());
+        assert_eq!(anchor.fret_name(), fret_name);
+        assert_eq!(anchor.host_name(), host_name);
         assert!(
             output
-                .code
+                .code()
                 .lines()
-                .nth(anchor.rust_line - 1)
+                .nth(anchor.rust_line() - 1)
                 .unwrap()
                 .contains(declaration)
         );
@@ -82,8 +82,8 @@ fn source_only_line_movement_updates_the_index_independently_of_rust_bytes() {
         |source: &str| generate(&parse_blueprint(source).unwrap(), &Options::default()).unwrap();
     let original = prepare(SOURCE);
     let updated = prepare(&SOURCE.replace("/// Host", "// separate source note\n/// Host"));
-    assert_eq!(original.code, updated.code);
-    assert_ne!(original.manifest.symbols, updated.manifest.symbols);
+    assert_eq!(original.code(), updated.code());
+    assert_ne!(original.manifest().symbols(), updated.manifest().symbols());
     let directory = tempfile::tempdir().unwrap();
     let uri = AssetUri::new("hud.fret").unwrap();
     let rust = Path::new("hud.rs");

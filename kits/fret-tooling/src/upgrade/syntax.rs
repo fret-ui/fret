@@ -13,12 +13,12 @@ pub(super) type DigestBytes = [u8; 32];
 pub(super) fn parse(bytes: &[u8], side: InputSide) -> Result<Parse, SyntaxError> {
     let error = |diagnostic: &fret_syntax::Diagnostic| SyntaxError {
         side,
-        code: diagnostic.code,
+        code: diagnostic.code(),
         span: crate::ByteSpan {
-            start: diagnostic.range.start as usize,
-            end: diagnostic.range.end as usize,
+            start: diagnostic.range().start as usize,
+            end: diagnostic.range().end as usize,
         },
-        message: diagnostic.message.clone(),
+        message: diagnostic.message().to_owned(),
     };
     let parsed = fret_syntax::parse_bytes(bytes).map_err(|diagnostic| error(&diagnostic))?;
     if let Some(diagnostic) = parsed.diagnostics().first() {
@@ -35,8 +35,8 @@ pub(super) fn digest(root: &SyntaxNode) -> String {
             let end = offset + child.text_len() as usize;
             match child {
                 GreenElement::Node(child) => visit(child, &text[offset..end], hash),
-                GreenElement::Token(token) if !token.kind.is_trivia() => {
-                    hash_token(hash, token.kind, &text[offset..end]);
+                GreenElement::Token(token) if !token.kind().is_trivia() => {
+                    hash_token(hash, token.kind(), &text[offset..end]);
                 }
                 _ => {}
             }
@@ -137,7 +137,7 @@ impl<'a> Document<'a> {
                 match child {
                     GreenElement::Node(child) => collect(child, offset, tokens),
                     GreenElement::Token(token) if offset < end => tokens.push(Token {
-                        kind: token.kind,
+                        kind: token.kind(),
                         range: offset..end,
                     }),
                     _ => {}
@@ -883,10 +883,10 @@ pub(super) fn reindent(text: &str, from: &str, to: &str, output: &mut String) {
     let parsed = fret_syntax::lexer::lex(text, fret_syntax::ParseLimits::default());
     let mut start = 0;
     for token in parsed.tokens {
-        if token.kind != K::Newline {
+        if token.kind() != K::Newline {
             continue;
         }
-        let next = token.range.end as usize;
+        let next = token.range().end as usize;
         if next < text.len() && text[next..].starts_with(from) {
             output.push_str(&text[start..next]);
             output.push_str(to);

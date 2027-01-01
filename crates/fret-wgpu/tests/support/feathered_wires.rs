@@ -69,17 +69,11 @@ fn warmed_feathered_wire_batch_and_upload_allocate_nothing() {
     let mut ramp = GradientRamp::new(super::RED, super::BLUE).unwrap();
     let middle = ramp.add_stop(0.5).unwrap();
     assert!(ramp.set_color(middle, super::GREEN));
-    let options = StrokeOptions {
-        paint: StrokePaint::Ramp(&ramp),
-        line_cap: StrokeLineCap::Round,
-        line_join: StrokeLineJoin::Round,
-        dash: Some(StrokeDash {
-            dash_len: 13.0,
-            gap_len: 7.0,
-            phase: 4.0,
-        }),
-        ..Default::default()
-    };
+    let options = StrokeOptions::default()
+        .with_paint(StrokePaint::Ramp(&ramp))
+        .with_line_cap(StrokeLineCap::Round)
+        .with_line_join(StrokeLineJoin::Round)
+        .with_dash(Some(StrokeDash::new(13.0, 7.0, 4.0)));
     let mut frame = || {
         builder
             .clear()
@@ -145,14 +139,12 @@ fn thousand_animated_feathered_wires_use_one_vertex_pulled_draw_and_no_atlas() {
                         [82.0, center],
                         [122.0, center],
                     ],
-                    StrokeOptions {
-                        width: 4.5,
-                        paint: StrokePaint::Gradient {
+                    StrokeOptions::default()
+                        .with_width(4.5)
+                        .with_paint(StrokePaint::Gradient {
                             start: super::RED,
                             end: super::BLUE,
-                        },
-                        ..Default::default()
-                    },
+                        }),
                 ),
                 999 => (
                     [
@@ -161,11 +153,9 @@ fn thousand_animated_feathered_wires_use_one_vertex_pulled_draw_and_no_atlas() {
                         [80.0, 106.0 - 6.0 * wave],
                         [100.0, 106.0],
                     ],
-                    StrokeOptions {
-                        width: 3.0,
-                        paint: StrokePaint::Solid(super::GREEN),
-                        ..Default::default()
-                    },
+                    StrokeOptions::default()
+                        .with_width(3.0)
+                        .with_paint(StrokePaint::Solid(super::GREEN)),
                 ),
                 _ => {
                     let left = 13.0 + (wire % 36) as f32 * 2.8;
@@ -177,11 +167,9 @@ fn thousand_animated_feathered_wires_use_one_vertex_pulled_draw_and_no_atlas() {
                             [left + 0.6, top + 0.7 - wave],
                             [left + 2.6, top + 1.2],
                         ],
-                        StrokeOptions {
-                            width: 0.6,
-                            paint: StrokePaint::Solid(Color::WHITE),
-                            ..Default::default()
-                        },
+                        StrokeOptions::default()
+                            .with_width(0.6)
+                            .with_paint(StrokePaint::Solid(Color::WHITE)),
                     )
                 }
             };

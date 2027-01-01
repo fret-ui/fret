@@ -1,4 +1,5 @@
-use std::{borrow::Cow, collections::HashMap, ops::Range};
+use rustc_hash::FxHashMap;
+use std::{borrow::Cow, ops::Range};
 
 use accesskit::{
     Action, ActionData, ActionRequest, Node, NodeId as AccessId, Role, TextPosition, TextSelection,
@@ -280,7 +281,7 @@ impl WindowedTextProjection {
 struct Publication {
     parent: AccessId,
     meta: TextA11yProjectionMeta,
-    runs: HashMap<u64, (AccessId, usize)>,
+    runs: FxHashMap<u64, (AccessId, usize)>,
 }
 impl Publication {
     fn same_authority(&self, meta: TextA11yProjectionMeta) -> bool {
@@ -376,7 +377,7 @@ impl TextA11yAdapter {
         let mut publication = Publication {
             meta,
             parent,
-            runs: HashMap::new(),
+            runs: FxHashMap::default(),
         };
         let role = if meta.is_protected() {
             Role::PasswordInput
@@ -744,6 +745,138 @@ mod tests {
         fn node_removed(&mut self, _: &NodeRef) {}
         fn node_updated(&mut self, _: &NodeRef, _: &NodeRef) {}
         fn focus_moved(&mut self, _: Option<&NodeRef>, _: Option<&NodeRef>) {}
+    }
+
+    #[test]
+    fn nested_pinned_item_follows_the_realized_editor_and_custom_text_addresses() {
+        use crate::{Accessibility, GraftTarget, VirtualItem, VirtualViewport};
+        use fret_core::{
+            FocusMode, NodeKind, NodeStyle,
+            semantics::{SemanticsNode, SemanticsRole},
+        };
+        for kind in [NodeKind::Box, NodeKind::Text("editable".into())] {
+            let editable = matches!(kind, NodeKind::Text(_));
+            let mut tree = UiTree::new();
+            let focusable = || NodeStyle::default().with(|s| s.focus_mode = FocusMode::All);
+            let list = tree.spawn(NodeKind::Box, focusable());
+            tree.node_mut(list)
+                .unwrap()
+                .set_semantics(Some(SemanticsNode::new(SemanticsRole::ListBox)))
+                .unwrap();
+            let body = tree
+                .spawn_child(list, NodeKind::Box, NodeStyle::default())
+                .unwrap();
+            let leaf = tree.spawn_child(body, kind, focusable()).unwrap();
+            assert!(tree.set_focus_in(list, list));
+            let mut bridge = Accessibility::default();
+            bridge.set_active(true);
+            bridge.set_frame_node_budget(std::num::NonZeroUsize::new(1));
+            bridge.set_virtual_viewport(
+                &tree,
+                VirtualViewport::new(list, 20, 0..0)
+                    .with_focused_item(Some((19, VirtualItem::new("pin", Some(leaf))))),
+                |_| None,
+            );
+            let mut cache = TextLayoutCache::new();
+            cache.register_font_bytes(ttf_noto_sans::REGULAR);
+            let target = GraftTarget::new(TreeId::ROOT, 1.);
+            let mut consumer = Tree::new(
+                bridge
+                    .update(&tree, list, &mut cache, target)
+                    .pop()
+                    .unwrap(),
+                true,
+            );
+            let owner = bridge.published_id(list).unwrap();
+            let original = bridge.published_id(leaf).unwrap();
+            assert_eq!(consumer.state().focus_in_tree().locate().0, original);
+            let mut prior = original;
+            let source = Source::new("custom".into());
+            for mode in ["custom", "plain", "editor", "custom", "editor", "plain"] {
+                if !editable && mode == "editor" {
+                    continue;
+                }
+                if mode == "custom" {
+                    bridge.publish_custom_text(&tree, leaf, &source).unwrap();
+                } else {
+                    bridge.clear_custom_text(leaf);
+                    if editable {
+                        tree.set_text_input(leaf, (mode == "editor").then(Default::default));
+                    }
+                }
+                let [update]: [_; 1] = bridge
+                    .update(&tree, list, &mut cache, target)
+                    .try_into()
+                    .unwrap();
+                let current = bridge.published_id(leaf).unwrap();
+                assert_ne!(prior, current);
+                assert_eq!(update.focus, current);
+                consumer.update_and_process_changes(update, &mut Changes);
+                let state = consumer.state();
+                assert_eq!(state.focus_in_tree().locate().0, current);
+                assert_eq!(
+                    state
+                        .node_by_tree_local_id(owner, TreeId::ROOT)
+                        .unwrap()
+                        .active_descendant()
+                        .unwrap()
+                        .locate()
+                        .0,
+                    current
+                );
+                assert!(state.node_by_tree_local_id(prior, TreeId::ROOT).is_none());
+                assert!(!bridge.virtual_targets.contains_key(&prior));
+                assert_eq!(bridge.virtual_targets[&current].container, list);
+                prior = current;
+            }
+        }
+    }
+
+    #[test]
+    fn staged_runs_stay_private_until_the_entire_deferred_slot_commits() {
+        use crate::{Accessibility, GraftTarget};
+        use fret_core::{FocusMode, NodeKind, NodeStyle};
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let mut bridge = Accessibility::default();
+        bridge.set_active(true);
+        bridge.set_frame_node_budget(std::num::NonZeroUsize::new(1));
+        let target = GraftTarget::new(TreeId::ROOT, 1.);
+        let mut cache = TextLayoutCache::new();
+        let _ = bridge.update(&tree, root, &mut cache, target);
+        tree.spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let leaf = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| s.focus_mode = FocusMode::All),
+            )
+            .unwrap();
+        let mut source = Source::new("hello".into());
+        source.selection = Some(TextA11ySelection::new((0, 0), (0, 1)));
+        bridge.publish_custom_text(&tree, leaf, &source).unwrap();
+        let run = bridge.custom[&leaf].runs[0].0;
+        let _ = bridge.update(&tree, root, &mut cache, target);
+        assert_eq!(bridge.published_id(leaf), None);
+        assert_eq!(bridge.published_node(TreeId::ROOT, run), None);
+        assert!(bridge.retain_custom_text(&tree, leaf, &source));
+        bridge.update_if_active(&tree, root, &mut cache, target, |_| {});
+        assert_eq!(bridge.published_node(TreeId::ROOT, run), None);
+        let update = bridge
+            .update(&tree, root, &mut cache, target)
+            .pop()
+            .unwrap();
+        let parent = bridge.published_id(leaf).unwrap();
+        let shell = &update.nodes.iter().find(|(id, _)| *id == parent).unwrap().1;
+        assert_eq!(shell.text_selection().unwrap().focus.node, run);
+        assert!(
+            update
+                .nodes
+                .iter()
+                .any(|(id, n)| *id == run && n.role() == Role::TextRun)
+        );
+        assert_eq!(bridge.published_node(TreeId::ROOT, run), Some(leaf));
     }
 
     #[test]

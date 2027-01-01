@@ -12,14 +12,7 @@ let mut pixels = vec![0; 800 * 600 * 4];
 let fonts = font_resolver(|_| None);
 let stats = renderer.render(
     &list,
-    CpuTarget {
-        pixels: &mut pixels,
-        width: 800,
-        height: 600,
-        stride: 800 * 4,
-        format: CpuPixelFormat::Rgba8Srgb,
-        scale_factor: 1.0,
-    },
+    CpuTarget::new(&mut pixels, 800, 600, 800 * 4, CpuPixelFormat::Rgba8Srgb, 1.0),
     DamageRegion::FULL,
     &fonts,
 )?;

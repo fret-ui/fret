@@ -54,51 +54,59 @@ fn generated_contracts_cover_all_five_verified_tables() {
     );
     assert_eq!(bus.header.entry_port_count, 6);
     assert_eq!(generated::HOST_SCHEMA_HASH, bundle.header().binding_hash);
-    assert_eq!(bindings.manifest.schema_hash, generated::HOST_SCHEMA_HASH);
+    assert_eq!(
+        bindings.manifest().schema_hash(),
+        generated::HOST_SCHEMA_HASH
+    );
     generated::Bindings::verify_schema(&bundle).unwrap();
 
-    let contract = &bindings.manifest;
-    assert_eq!(contract.paths.len(), 4);
-    assert!(contract.paths.iter().any(|path| path.name == "hud.token"));
-    assert!(!bindings.code.contains("taffy"));
-    assert_eq!(contract.entry_ports.len(), generated::ENTRY_PORTS.len());
+    let contract = bindings.manifest();
+    assert_eq!(contract.paths().len(), 4);
+    assert!(
+        contract
+            .paths()
+            .iter()
+            .any(|path| path.name() == "hud.token")
+    );
+    assert!(!bindings.code().contains("taffy"));
+    assert_eq!(contract.entry_ports().len(), generated::ENTRY_PORTS.len());
     for (index, (port, rust)) in contract
-        .entry_ports
+        .entry_ports()
         .iter()
         .zip(generated::ENTRY_PORTS)
         .enumerate()
     {
         let verified = bus.entry_port(index).unwrap();
         assert_eq!(rust.id, verified.port_id());
-        assert_eq!(port.id, verified.port_id());
+        assert_eq!(port.id(), verified.port_id());
         assert_eq!(rust.entry_hash, verified.comp_name_hash());
         assert_eq!(rust.name_hash, verified.port_name_hash());
         assert_eq!(rust.type_layout_hash, verified.type_layout_hash());
         assert_eq!(rust.kind as u8, verified.port_kind() as u8);
-        assert_eq!(port.kind as u8, verified.port_kind() as u8);
+        assert_eq!(port.kind() as u8, verified.port_kind() as u8);
         assert_eq!(rust.required, verified.flags() & 1 != 0);
         assert_eq!(rust.inout, verified.flags() & 2 != 0);
     }
     let parameters: Vec<_> = contract
-        .entry_ports
+        .entry_ports()
         .iter()
-        .filter(|port| port.kind == EntryPortKind::Parameter)
-        .map(|port| (port.required, port.inout))
+        .filter(|port| port.kind() == EntryPortKind::Parameter)
+        .map(|port| (port.required(), port.inout()))
         .collect();
     assert_eq!(parameters, [(false, false), (true, false), (true, true)]);
     assert_eq!(
         contract
-            .entry_ports
+            .entry_ports()
             .iter()
-            .filter(|port| port.kind == EntryPortKind::Event)
+            .filter(|port| port.kind() == EntryPortKind::Event)
             .count(),
         2
     );
     assert_eq!(
         contract
-            .entry_ports
+            .entry_ports()
             .iter()
-            .filter(|port| port.kind == EntryPortKind::Output)
+            .filter(|port| port.kind() == EntryPortKind::Output)
             .count(),
         1
     );
@@ -132,8 +140,8 @@ export component Main() { row }
     let blueprint = parse_blueprint(source).unwrap();
     let output = generate(&blueprint, &Options::default()).unwrap();
     assert_eq!(
-        output.manifest.actions,
-        [
+        output.manifest().actions(),
+        &[
             ("host.ping".into(), BindingPayload::Unit),
             (
                 "host.submit".into(),
@@ -145,7 +153,7 @@ export component Main() { row }
         ]
         .into()
     );
-    assert!(output.code.contains("pub fn submit_receipt"));
+    assert!(output.code().contains("pub fn submit_receipt"));
     let module = blueprint.compile(&[]).unwrap();
     let signatures = abi_signatures(&module, &Options::default()).unwrap();
     assert_eq!(
@@ -195,7 +203,7 @@ fn every_entry_port_kind_changes_the_host_fingerprint_and_its_signature() {
         let options = Options::default().with(|options| options.target = target);
         let first = generate(original.documents(), &options).unwrap();
         let next = generate(visual.documents(), &options).unwrap();
-        assert_eq!(first.code, next.code);
+        assert_eq!(first.code(), next.code());
     }
 }
 
@@ -211,16 +219,16 @@ export component Panel() {
 "#;
     let output = generate(&blueprint(source), &Options::default()).unwrap();
     assert!(
-        output.code.contains("(0.0..=1.0).contains"),
+        output.code().contains("(0.0..=1.0).contains"),
         "Ratio codec must enforce 0.0..=1.0 bounds:\n{}",
-        output.code
+        output.code()
     );
     assert!(
         output
-            .code
+            .code()
             .contains("::fret_data::ActionWireEnvelope::decode_length_payload(value, true)"),
         "Size codec must validate Length instead of accepting arbitrary UiValue:\n{}",
-        output.code
+        output.code()
     );
 }
 
@@ -255,15 +263,15 @@ export component Hidden() { frame(w: 10dp, h: 10dp) }
     .unwrap();
     let all = generate(&bp, &Options::default()).unwrap();
     assert!(
-        all.code
+        all.code()
             .contains("pub const HOVERCARD: &::core::primitive::str = \"HoverCard\";")
     );
     assert!(
-        all.code
+        all.code()
             .contains("pub const STATUSBADGE: &::core::primitive::str = \"StatusBadge\";")
     );
-    assert!(!all.code.contains("PRIVATE"));
-    assert!(!all.code.contains("HIDDEN"));
+    assert!(!all.code().contains("PRIVATE"));
+    assert!(!all.code().contains("HIDDEN"));
     let selected = generate(
         &bp,
         &Options::default().with(|options| options.entry = Some("HoverCard".into())),
@@ -271,10 +279,10 @@ export component Hidden() { frame(w: 10dp, h: 10dp) }
     .unwrap();
     assert!(
         selected
-            .code
+            .code()
             .contains("pub const HOVERCARD: &::core::primitive::str = \"HoverCard\";")
     );
-    assert!(!selected.code.contains("STATUSBADGE"));
+    assert!(!selected.code().contains("STATUSBADGE"));
 }
 
 #[test]
@@ -288,12 +296,17 @@ fn virtual_adapter_extern_emits_adapter_signature_without_field_collision() {
     .unwrap();
     assert!(
         generated
-            .manifest
-            .paths
+            .manifest()
+            .paths()
             .iter()
-            .any(|path| path.name == "assets.catalog" && !path.writable)
+            .any(|path| path.name() == "assets.catalog" && !path.writable())
     );
-    assert!(generated.manifest.type_signatures.contains_key("AssetRow"));
+    assert!(
+        generated
+            .manifest()
+            .type_signatures()
+            .contains_key("AssetRow")
+    );
     let compiled = blueprint(source).compile(&[]).unwrap();
     let signatures = abi_signatures(
         &compiled,
@@ -365,11 +378,11 @@ export component Workspace(
     assert_eq!(bus.header.control_wrap_count, 1);
 
     let params: Vec<_> = output
-        .manifest
-        .entry_ports
+        .manifest()
+        .entry_ports()
         .iter()
-        .filter(|port| port.kind == EntryPortKind::Parameter)
-        .map(|port| (port.id, port.required, port.inout))
+        .filter(|port| port.kind() == EntryPortKind::Parameter)
+        .map(|port| (port.id(), port.required(), port.inout()))
         .collect();
     assert_eq!(
         params,
@@ -378,20 +391,20 @@ export component Workspace(
     );
     assert_eq!(
         output
-            .manifest
-            .entry_ports
+            .manifest()
+            .entry_ports()
             .iter()
-            .filter(|port| port.kind == EntryPortKind::Event)
+            .filter(|port| port.kind() == EntryPortKind::Event)
             .count(),
         1,
         "forwarded `export on tab_changed = changed` must be projected into ENTRY_PORTS"
     );
     assert_eq!(
         output
-            .manifest
-            .entry_ports
+            .manifest()
+            .entry_ports()
             .iter()
-            .filter(|port| port.kind == EntryPortKind::Output)
+            .filter(|port| port.kind() == EntryPortKind::Output)
             .count(),
         1
     );
@@ -407,9 +420,9 @@ export component Workspace(
         "required_count: RootPort { mount: mount.clone(), id: 3,",
     ] {
         assert!(
-            output.code.contains(expected),
+            output.code().contains(expected),
             "missing `{expected}` in generated ADR-0029 bindings:\n{}",
-            output.code
+            output.code()
         );
     }
     let signatures = abi_signatures(&module, &Options::default()).unwrap();

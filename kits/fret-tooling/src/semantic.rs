@@ -423,12 +423,13 @@ impl DocumentIndex {
         let end = u32::try_from(edit.end).map_err(|_| invalid)?;
         let parse = fret_syntax::reparse_incremental(
             &self.parse,
-            fret_syntax::TextEdit {
-                range: TextRange::new(start, end),
-                replacement: edit.replacement.clone(),
-            },
+            fret_syntax::TextEdit::new(TextRange::new(start, end), edit.replacement.clone()),
         );
-        match parse.diagnostics().last().map(|diagnostic| diagnostic.code) {
+        match parse
+            .diagnostics()
+            .last()
+            .map(|diagnostic| diagnostic.code())
+        {
             Some(fret_syntax::DiagnosticCode::ByteLimitExceeded) => {
                 return Err(EditError::ByteLimitExceeded);
             }

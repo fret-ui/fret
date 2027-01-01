@@ -98,7 +98,7 @@ fn publish_accessibility(host: &mut HostSession, focused: SurfaceId) {
         .surface
         .panes()
         .iter()
-        .map(|&pane| (dock.surface(pane.item), pane))
+        .map(|&pane| (dock.surface(pane.item()), pane))
         .collect();
     dock.a11y.publish_with_chrome(
         (
@@ -387,7 +387,7 @@ fn middle_pane_capture_survives_primary_and_other_device_releases() {
         .prepare(&(), &mut host.text, mapping.logical_size(), 1.0)
         .unwrap();
     let placement = frame.placement(origin).unwrap();
-    let adjacent_bounds = frame.placement(adjacent).unwrap().layout_bounds;
+    let adjacent_bounds = frame.placement(adjacent).unwrap().layout_bounds();
     dock.present_for_test(frame, mapping).unwrap();
     let contact = (InputDeviceId(1), PointerId::Mouse);
     let other_device = (InputDeviceId(2), PointerId::Mouse);
@@ -403,11 +403,11 @@ fn middle_pane_capture_survives_primary_and_other_device_releases() {
     let local = placement.captured_point(point);
     dock.update_pane_capture(contact, origin, local, primary);
     let primary_capture = dock.release_pane_capture(contact, primary).unwrap();
-    assert_eq!(primary_capture.placement, placement);
+    assert_eq!(primary_capture.placement(), placement);
     assert!(dock.captures[&contact].owns(PointerButton::Middle));
     let middle_capture = dock.release_pane_capture(contact, middle).unwrap();
-    assert_eq!(middle_capture.placement, placement);
-    assert_eq!(middle_capture.local, local);
+    assert_eq!(middle_capture.placement(), placement);
+    assert_eq!(middle_capture.local(), local);
     assert!(!dock.captures.contains_key(&contact));
 }
 
@@ -562,7 +562,7 @@ fn dock_chrome_publishes_tablist_tabs_close_and_overflow_actions() {
         .panes()
         .iter()
         .copied()
-        .map(|pane| (SurfaceId(pane.item.get()), pane))
+        .map(|pane| (SurfaceId(pane.item().get()), pane))
         .collect();
     let mapping = SurfaceCoordinates::new([260, 200], 1.0, 1.0).mapping();
     let bindings = HashMap::new();
@@ -698,7 +698,7 @@ fn dock_modal_projection_withdraws_background_panes_tabs_and_close_actions() {
     let panes: Vec<_> = frame
         .panes()
         .iter()
-        .map(|&pane| (dock.surface(pane.item), pane))
+        .map(|&pane| (dock.surface(pane.item()), pane))
         .collect();
     let activate = DockChromeAction::ActivateTab {
         tabs_node,
@@ -887,7 +887,7 @@ fn dock_accessibility_keeps_the_failed_pane_and_publishes_the_healthy_pane() {
     let panes: Vec<_> = frame
         .panes()
         .iter()
-        .map(|&pane| (dock.surface(pane.item), pane))
+        .map(|&pane| (dock.surface(pane.item()), pane))
         .collect();
     dock.a11y.set_active(true);
     let mut publish = |surfaces: &mut crate::session::Surfaces,

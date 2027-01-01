@@ -265,41 +265,41 @@ fn visit<'a>(
 
 fn builtin_manifest(provider: &BuiltinAssetProvider) -> CliResult<(Manifest, Origin)> {
     let catalog = provider.manifest();
-    let version = &catalog.version;
+    let version = catalog.version();
     let mut reader = BuiltinAssetProvider::new();
     let mut manifests = BTreeMap::new();
-    for package in &catalog.packages {
-        let id = &package.package_id;
+    for package in catalog.packages() {
+        let id = package.package_id();
         let uri = format!("{id}/{MANIFEST_FILENAME}");
         let AssetStatus::Ready { bytes, .. } = reader.fetch(&uri) else {
             return Err(format!("missing embedded manifest {uri}").into());
         };
         let manifest = read_manifest(std::str::from_utf8(bytes.as_ref())?)?;
-        if manifest.name() != *id {
+        if manifest.name() != id {
             return Err(format!("{uri}: package name must be {id}").into());
         }
-        manifests.insert(id.as_str(), manifest);
+        manifests.insert(id, manifest);
     }
     let mut recipes = Vec::new();
-    for package in &catalog.packages {
-        let id = &package.package_id;
+    for package in catalog.packages() {
+        let id = package.package_id();
         let package_prefix = format!("{id}/");
         let files = package
-            .assets
+            .assets()
             .iter()
             .map(|entry| {
                 let path = entry
-                    .uri
+                    .uri()
                     .strip_prefix(&package_prefix)
-                    .ok_or_else(|| format!("invalid built-in asset URI {:?}", entry.uri))?;
+                    .ok_or_else(|| format!("invalid built-in asset URI {:?}", entry.uri()))?;
                 Ok(Asset {
                     path: path.into(),
-                    uri: entry.uri.clone(),
-                    sha256: entry.content_hash.clone(),
+                    uri: entry.uri().to_owned(),
+                    sha256: entry.content_hash().to_owned(),
                 })
             })
             .collect::<CliResult<Vec<_>>>()?;
-        let manifest = &manifests[id.as_str()];
+        let manifest = &manifests[id];
         let entry = manifest
             .exports()
             .get(".")
@@ -307,7 +307,7 @@ fn builtin_manifest(provider: &BuiltinAssetProvider) -> CliResult<(Manifest, Ori
             .or(manifest.entry())
             .ok_or_else(|| format!("{id}: missing package entry or root export"))?;
         recipes.push(Recipe {
-            id: id.clone(),
+            id: id.to_owned(),
             version: package_version(manifest),
             license: "MIT OR Apache-2.0".into(),
             entry: entry.to_owned(),
@@ -324,7 +324,7 @@ fn builtin_manifest(provider: &BuiltinAssetProvider) -> CliResult<(Manifest, Ori
                     })
                 })
                 .collect::<CliResult<_>>()?,
-            required_kits: package.required_kits.clone(),
+            required_kits: package.required_kits().to_vec(),
             files,
         });
     }
@@ -334,7 +334,7 @@ fn builtin_manifest(provider: &BuiltinAssetProvider) -> CliResult<(Manifest, Ori
             recipes,
         },
         Origin::Builtin {
-            version: version.clone(),
+            version: version.to_owned(),
         },
     ))
 }

@@ -83,32 +83,30 @@ fn ruler_ticks_are_deterministic_frame_aligned_and_bounded() {
     assert!(
         ticks
             .windows(2)
-            .all(|pair| pair[0].screen_x < pair[1].screen_x)
+            .all(|pair| pair[0].screen_x() < pair[1].screen_x())
     );
     assert!(
         ticks
             .iter()
-            .any(|tick| !tick.major && tick.label.is_empty())
+            .any(|tick| !tick.major() && tick.label().is_empty())
     );
     assert!(
         ticks
             .iter()
-            .any(|tick| tick.major && tick.label == "00:00:00")
+            .any(|tick| tick.major() && tick.label() == "00:00:00")
     );
     for tick in ticks {
-        close(tick.time_secs * 24.0, tick.frame as f64);
-        close(tick.screen_x, axis.time_to_screen(tick.time_secs));
+        close(tick.time_secs() * 24.0, tick.frame() as f64);
+        close(tick.screen_x(), axis.time_to_screen(tick.time_secs()));
     }
     let frame_ticks = axis.ruler_ticks(0.0..720.0, FrameRate::Fps24, RulerLabel::Frames);
-    assert!(
-        frame_ticks
-            .iter()
-            .any(|tick| tick.major && tick.frame < 0 && tick.label == tick.frame.to_string())
-    );
+    assert!(frame_ticks.iter().any(|tick| tick.major()
+        && tick.frame() < 0
+        && tick.label().as_str() == tick.frame().to_string()));
     for scale in [f64::MIN_POSITIVE, f64::MAX] {
         let axis = TimeAxisTransform::new(0.0, scale);
         let ticks = axis.ruler_ticks(0.0..1e12, FrameRate::Fps60, RulerLabel::Frames);
         assert!(ticks.len() <= MAX_RULER_TICKS);
-        assert!(ticks.iter().all(|tick| tick.screen_x.is_finite()));
+        assert!(ticks.iter().all(|tick| tick.screen_x().is_finite()));
     }
 }

@@ -6,15 +6,15 @@ const SOURCE: &str = include_str!("../fixtures/unified.fret");
 fn unified_bindings() {
     let output = generate(&parse_blueprint(SOURCE).unwrap(), &Options::default()).unwrap();
     super::support::assert_fixture("unified.rs", &output);
-    assert_eq!(output.code.matches("pub enum ItemWrite").count(), 1);
-    assert!(!output.code.contains("ReadOnlyWrite"));
+    assert_eq!(output.code().matches("pub enum ItemWrite").count(), 1);
+    assert!(!output.code().contains("ReadOnlyWrite"));
 }
 
 #[test]
 fn write_router_erases_both_backend_and_handler_before_matching() {
     let output = generate(&parse_blueprint(SOURCE).unwrap(), &Options::default()).unwrap();
     let (_, wrapper) = output
-        .code
+        .code()
         .split_once("pub fn settle_write<B: ::fret_data::SettleBackend>")
         .unwrap();
     let (_, body) = wrapper
@@ -39,10 +39,10 @@ fn write_router_erases_both_backend_and_handler_before_matching() {
 fn recursive_lists_box_only_the_back_edge() {
     let source = "@fret(1)\nexport struct Node { count: Int, children: List<Node> }\nextern root: Node\nexport component App() { row }\n";
     let output = generate(&parse_blueprint(source).unwrap(), &Options::default()).unwrap();
-    assert_eq!(output.code.matches("pub enum NodeWrite").count(), 1);
+    assert_eq!(output.code().matches("pub enum NodeWrite").count(), 1);
     assert!(
         output
-            .code
+            .code()
             .contains("Children { index: usize, edit: ::std::boxed::Box<NodeWrite<'s>> }")
     );
 }
@@ -411,9 +411,9 @@ fn generated_names_are_checked_before_emitting_rust() {
 #[test]
 fn multiple_buses_share_one_erased_publisher() {
     let source = "@fret(1)\nextern label: String\nbus First { extern count: Int }\nbus Second { extern on_flag: Bool }\nexport component App() { row }";
-    let code = generate(&parse_blueprint(source).unwrap(), &Options::default())
+    let (code, _, _) = generate(&parse_blueprint(source).unwrap(), &Options::default())
         .unwrap()
-        .code;
+        .into_parts();
     assert_eq!(code.matches("#[inline(never)]\nfn publish(").count(), 1);
     assert_eq!(code.matches("let changed = publish(").count(), 3);
     assert!(!code.contains("fn publish<"));
@@ -804,8 +804,8 @@ fn channel_proposals_preserve_siblings_and_acknowledge_the_canonical_scalar_once
 #[test]
 fn view_model_keeps_one_state_and_skips_clean_collections() {
     let output = generate(&parse_blueprint(SOURCE).unwrap(), &Options::default()).unwrap();
-    assert!(!output.code.contains("pending: ViewModelState"));
-    assert!(!output.code.contains("store.write_lenses()"));
+    assert!(!output.code().contains("pending: ViewModelState"));
+    assert!(!output.code().contains("store.write_lenses()"));
     let bundle = super::support::bundle(&parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap());
     let mut store = DataStore::new();
     let paths = ui::Paths::intern(&mut store);

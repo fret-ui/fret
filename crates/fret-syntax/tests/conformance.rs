@@ -30,7 +30,7 @@ fn expect_code(parsed: &Parse, code: D) -> &Diagnostic {
     parsed
         .diagnostics()
         .iter()
-        .find(|d| d.code == code)
+        .find(|d| d.code() == code)
         .unwrap_or_else(|| panic!("expected {code:?}: {:?}", parsed.diagnostics()))
 }
 
@@ -192,7 +192,7 @@ component Wrapper() {
             parsed
                 .diagnostics()
                 .iter()
-                .any(|diagnostic| diagnostic.message.contains("wildcard")),
+                .any(|diagnostic| diagnostic.message().contains("wildcard")),
             "{clause}: {:#?}",
             parsed.diagnostics()
         );
@@ -367,7 +367,7 @@ fn scalar_color_and_numeric_limits() {
         let p = invalid(parse_expr, source);
         let d = expect_code(&p, D::InvalidNumberSuffix);
         assert_eq!(d.spec_code(), Some("E104"));
-        assert_eq!(d.range, TextRange::new(0, source.len() as u32));
+        assert_eq!(d.range(), TextRange::new(0, source.len() as u32));
     }
     for source in ["0.", ".5", "-1u64", "50%2"] {
         invalid(parse_expr, source);
@@ -379,7 +379,7 @@ fn scalar_color_and_numeric_limits() {
         let p = invalid(parse_expr, source);
         let d = expect_code(&p, D::InvalidColor);
         assert_eq!(d.spec_code(), Some("E103"));
-        assert_eq!(d.range, TextRange::new(0, source.len() as u32));
+        assert_eq!(d.range(), TextRange::new(0, source.len() as u32));
     }
 }
 
@@ -392,7 +392,7 @@ fn reserved_punctuation_and_optional_chaining() {
         lexed
             .tokens
             .iter()
-            .filter_map(|token| (!token.kind.is_trivia()).then_some(token.kind))
+            .filter_map(|token| (!token.kind().is_trivia()).then_some(token.kind()))
             .collect::<Vec<_>>(),
         [
             K::QuestionDot,
@@ -627,9 +627,9 @@ fn format_precision_requires_adjacent_colon_and_dot() {
             let [diagnostic] = parsed.diagnostics() else {
                 panic!("{source:?}: {:?}", parsed.diagnostics());
             };
-            assert_eq!(diagnostic.code, D::InvalidPrecision);
+            assert_eq!(diagnostic.code(), D::InvalidPrecision);
             assert_eq!(
-                diagnostic.range,
+                diagnostic.range(),
                 TextRange::new(prefix.len() as u32, (prefix.len() + gap.len()) as u32)
             );
         }
@@ -1403,7 +1403,7 @@ fn all_builtin_directives_have_typed_payloads() {
     let p = invalid(parse_directive_payload, source);
     let diagnostic = expect_code(&p, D::InvalidDirective);
     assert_eq!(diagnostic.spec_code(), Some("E108"));
-    assert_eq!(diagnostic.range, TextRange::new(1, 4));
+    assert_eq!(diagnostic.range(), TextRange::new(1, 4));
     assert!(
         p.root()
             .descendants()
@@ -1478,7 +1478,7 @@ fn loop_directives_attach_to_the_source_or_an_eager_inner_loop() {
         let target = expect_code(&parsed, D::InvalidDirectiveTarget);
         let start = source.rfind(directive).unwrap();
         assert_eq!(
-            target.range,
+            target.range(),
             TextRange::new(start as u32, (start + directive.len()) as u32)
         );
     }
@@ -1610,10 +1610,10 @@ fn bare_if_let_wildcards_report_e206() {
         let [diagnostic] = parsed.diagnostics() else {
             panic!("{source:?}: {:?}", parsed.diagnostics());
         };
-        assert_eq!(diagnostic.code, D::WildcardLetPattern);
+        assert_eq!(diagnostic.code(), D::WildcardLetPattern);
         assert_eq!(diagnostic.spec_code(), Some("E206"));
         let wildcard = source.find('_').unwrap() as u32;
-        assert_eq!(diagnostic.range, TextRange::new(wildcard, wildcard + 1));
+        assert_eq!(diagnostic.range(), TextRange::new(wildcard, wildcard + 1));
     }
     ok(parse_body_item, "if let .Some(_) = v { node }");
 }
@@ -1883,6 +1883,6 @@ fn obsolete_port_and_binding_spellings_have_migration_diagnostics() {
     ] {
         let p = invalid(parse_top_item, source);
         assert_eq!(p.diagnostics().len(), 1, "{source}: {:?}", p.diagnostics());
-        assert!(p.diagnostics()[0].message.contains(replacement));
+        assert!(p.diagnostics()[0].message().contains(replacement));
     }
 }

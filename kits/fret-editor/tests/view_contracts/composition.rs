@@ -923,14 +923,14 @@ fn gpu_composition_lines_and_tight_underlines() {
         let stats = CpuUiRenderer::default()
             .render(
                 &list,
-                CpuTarget {
-                    pixels: &mut pixels,
-                    width: size[0],
-                    height: size[1],
-                    stride: 400 * 4,
-                    format: CpuPixelFormat::Rgba8Srgb,
-                    scale_factor: 1.,
-                },
+                CpuTarget::new(
+                    &mut pixels,
+                    size[0],
+                    size[1],
+                    400 * 4,
+                    CpuPixelFormat::Rgba8Srgb,
+                    1.,
+                ),
                 fret_render::DamageRegion::FULL,
                 &cache,
             )

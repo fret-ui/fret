@@ -1339,14 +1339,14 @@ fn signed_focus_rings_match_cpu_pixels_and_screen_snapping_at_each_dpi() {
         let mut cpu_pixels = vec![[0; 4]; (SIDE * SIDE) as usize];
         cpu.render(
             &list,
-            CpuTarget {
-                pixels: bytemuck::cast_slice_mut(&mut cpu_pixels),
-                width: SIDE,
-                height: SIDE,
-                stride: SIDE as usize * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
+            CpuTarget::new(
+                bytemuck::cast_slice_mut(&mut cpu_pixels),
+                SIDE,
+                SIDE,
+                SIDE as usize * 4,
+                CpuPixelFormat::Rgba8Srgb,
                 scale_factor,
-            },
+            ),
             DamageRegion::FULL,
             &font_resolver(|_| None),
         )
@@ -1461,14 +1461,14 @@ fn rounded_padding_box_border_and_inset_ring_keep_shared_aa_samples_opaque() {
     CpuUiRenderer::new()
         .render(
             &list,
-            CpuTarget {
-                pixels: bytemuck::cast_slice_mut(&mut cpu),
-                width: SIDE,
-                height: SIDE,
-                stride: SIDE as usize * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: 1.0,
-            },
+            CpuTarget::new(
+                bytemuck::cast_slice_mut(&mut cpu),
+                SIDE,
+                SIDE,
+                SIDE as usize * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                1.0,
+            ),
             DamageRegion::FULL,
             &font_resolver(|_| None),
         )

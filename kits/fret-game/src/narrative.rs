@@ -10,13 +10,26 @@ use crate::{seconds, unit};
 /// A closed interval in seconds from the start of a timing track.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimingWindow {
-    /// Earliest accepted time in seconds before latency tolerance.
-    pub start: f32,
-    /// Latest accepted time in seconds before latency tolerance.
-    pub end: f32,
+    start: f32,
+    end: f32,
 }
 
 impl TimingWindow {
+    /// Specifies a closed interval in seconds. The track checks both bounds against its duration.
+    pub const fn new(start: f32, end: f32) -> Self {
+        Self { start, end }
+    }
+
+    /// Earliest accepted time in seconds before latency tolerance.
+    pub const fn start(&self) -> f32 {
+        self.start
+    }
+
+    /// Latest accepted time in seconds before latency tolerance.
+    pub const fn end(&self) -> f32 {
+        self.end
+    }
+
     fn valid(self, duration: f32) -> bool {
         0.0 <= self.start && self.start <= self.end && self.end <= duration
     }

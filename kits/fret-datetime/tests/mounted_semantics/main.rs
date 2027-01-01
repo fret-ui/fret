@@ -275,12 +275,12 @@ fn atomic_commit<T: Copy + std::fmt::Debug + PartialEq>(
     assert!(update.handled);
     let [begin, commit]: [_; 2] = update.edits().collect::<Vec<_>>().try_into().unwrap();
     assert_eq!(
-        (begin.phase, commit.phase),
+        (begin.phase(), commit.phase()),
         (EditPhase::Begin, EditPhase::Commit)
     );
-    assert_eq!(begin.tx, commit.tx);
-    assert_eq!(begin.key, commit.key);
-    assert_eq!(begin.baseline, commit.baseline);
+    assert_eq!(begin.tx(), commit.tx());
+    assert_eq!(begin.key(), commit.key());
+    assert_eq!(begin.baseline(), commit.baseline());
     commit
 }
 

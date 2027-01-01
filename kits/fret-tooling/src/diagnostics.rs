@@ -390,13 +390,13 @@ fn inspect_projection(
         };
         let mut diagnostic = SourceDiagnostic::new(
             index,
-            SourceDiagnosticCode::Syntax(syntax.code),
-            index.span(syntax.range)?,
-            syntax.message.clone(),
+            SourceDiagnosticCode::Syntax(syntax.code()),
+            index.span(syntax.range())?,
+            syntax.message().to_owned(),
         );
-        diagnostic.inferred = syntax.inferred;
+        diagnostic.inferred = syntax.inferred();
         diagnostic.related = syntax
-            .related
+            .related()
             .iter()
             .filter_map(|range| index.span(*range).map(|span| Location::new(index, span)))
             .collect();
@@ -592,12 +592,12 @@ fn inspect_projection(
 fn syntax_quick_fix(index: &DocumentIndex, syntax: &fret_syntax::Diagnostic) -> Option<QuickFix> {
     use fret_syntax::SyntaxKind as K;
 
-    let range = syntax.range;
+    let range = syntax.range();
     let text = index.parse().source();
     let start = range.start as usize;
     let end = range.end as usize;
     let subject = text.get(start..end)?;
-    let (title, edits) = if syntax.code == fret_syntax::DiagnosticCode::InvalidColor {
+    let (title, edits) = if syntax.code() == fret_syntax::DiagnosticCode::InvalidColor {
         let digits = subject.strip_prefix('#')?;
         if !matches!(digits.len(), 2 | 5 | 7) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
@@ -611,7 +611,7 @@ fn syntax_quick_fix(index: &DocumentIndex, syntax: &fret_syntax::Diagnostic) -> 
                 replacement,
             }],
         )
-    } else if syntax.message.starts_with("event names use snake_case") {
+    } else if syntax.message().starts_with("event names use snake_case") {
         let replacement = subject.replace('-', "_");
         if replacement == subject {
             return None;
@@ -624,7 +624,8 @@ fn syntax_quick_fix(index: &DocumentIndex, syntax: &fret_syntax::Diagnostic) -> 
                 replacement,
             }],
         )
-    } else if syntax.message == "node handle must precede the property list" && subject.len() > 1 {
+    } else if syntax.message() == "node handle must precede the property list" && subject.len() > 1
+    {
         let node = index.parse().root().descendants().find(|node| {
             node.kind() == K::Node
                 && node

@@ -45,15 +45,21 @@ fn visual_edits_preserve_generated_bytes_and_mtime_but_port_edits_rewrite() {
             "col &panel(w: 200dp) @transition(prop: .opacity, duration: 120ms, curve: .ease_out) {",
         );
     let visual = render(&visual_source);
-    assert_eq!(visual.manifest.schema_hash, original.manifest.schema_hash);
+    assert_eq!(
+        visual.manifest().schema_hash(),
+        original.manifest().schema_hash()
+    );
     assert!(!visual.write_if_changed(&path).unwrap());
     assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), mtime);
 
     let abi_source = source.replace("out saved: Int = draft", "out saved: String = title");
     let abi = render(&abi_source);
-    assert_ne!(abi.manifest.schema_hash, original.manifest.schema_hash);
+    assert_ne!(
+        abi.manifest().schema_hash(),
+        original.manifest().schema_hash()
+    );
     assert!(abi.write_if_changed(&path).unwrap());
-    assert_eq!(fs::read_to_string(&path).unwrap(), abi.code);
+    assert_eq!(fs::read_to_string(&path).unwrap(), abi.code());
 }
 
 #[test]
@@ -65,8 +71,8 @@ fn view_model_uses_another_dirty_word_after_field_sixty_three() {
     let output = generate(&parse_blueprint(&source).unwrap(), &Options::default()).unwrap();
     assert!(
         output
-            .code
+            .code()
             .contains("dirty_words: [::core::primitive::u64; 2]")
     );
-    assert!(output.code.contains("self.dirty_words[1] |= 0x1;"));
+    assert!(output.code().contains("self.dirty_words[1] |= 0x1;"));
 }

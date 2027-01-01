@@ -282,10 +282,7 @@ impl PaintOverlay for Diagnostics {
                 history.paint_sparkline(
                     series,
                     band,
-                    Stroke {
-                        width: height.min(1.0),
-                        color: color.modulate_alpha(context.opacity),
-                    },
+                    Stroke::new(height.min(1.0), color.modulate_alpha(context.opacity)),
                     &mut self.painter,
                 );
             }

@@ -32,10 +32,7 @@ fn cubic_and_explicit_chords_have_identical_indexed_stroke_geometry() {
     builder.move_to(start).cubic_to(first, second, end);
     let chords = fret_canvas::flatten_cubic([start, first, second, end], 0.25);
     let explicit = path(&chords, false).build();
-    let options = StrokeOptions {
-        width: 2.0,
-        ..StrokeOptions::default()
-    };
+    let options = StrokeOptions::default().with_width(2.0);
     let mut expected = StrokeMesh::new();
     assert!(expected.append_path(&explicit, options, 1.0, 0.25, None));
     let mut actual = StrokeMesh::new();
@@ -99,11 +96,9 @@ fn wide_strokes_keep_inner_coverage_at_a_short_corner() {
         for direction in [-1.0, 1.0] {
             let mesh = mesh(
                 &[[0.0, 0.0], [1.0, 0.0], [1.0, 20.0 * direction]],
-                StrokeOptions {
-                    width: 20.0,
-                    line_join,
-                    ..Default::default()
-                },
+                StrokeOptions::default()
+                    .with_width(20.0)
+                    .with_line_join(line_join),
             );
             for point in [[-5.0, 2.0], [-8.0, 4.0], [-8.0, 12.0], [0.5, 2.0]] {
                 let [x, y] = point;
@@ -115,16 +110,10 @@ fn wide_strokes_keep_inner_coverage_at_a_short_corner() {
 
 #[test]
 fn offscreen_dashes_preserve_phase_and_budget_across_edges_and_moves() {
-    let options = StrokeOptions {
-        width: 4.0,
-        line_join: StrokeLineJoin::Bevel,
-        dash: Some(StrokeDash {
-            dash_len: 1.0,
-            gap_len: 1.0,
-            phase: 0.25,
-        }),
-        ..Default::default()
-    };
+    let options = StrokeOptions::default()
+        .with_width(4.0)
+        .with_line_join(StrokeLineJoin::Bevel)
+        .with_dash(Some(StrokeDash::new(1.0, 1.0, 0.25)));
     let long = path(&[[0.0, 0.0], [50_000.0, 0.0]], false);
     let mut split = path(&[[0.0, -5.0], [9_999.0, -5.0]], false);
     split
@@ -157,16 +146,10 @@ fn offscreen_dashes_preserve_phase_and_budget_across_edges_and_moves() {
 #[test]
 fn dense_visible_dashes_report_truncation_and_keep_a_repeatable_prefix() {
     let path = path(&[[0.0, 0.0], [50_000.0, 0.0]], false);
-    let options = StrokeOptions {
-        width: 4.0,
-        line_join: StrokeLineJoin::Bevel,
-        dash: Some(StrokeDash {
-            dash_len: 1.0,
-            gap_len: 1.0,
-            phase: 0.0,
-        }),
-        ..Default::default()
-    };
+    let options = StrokeOptions::default()
+        .with_width(4.0)
+        .with_line_join(StrokeLineJoin::Bevel)
+        .with_dash(Some(StrokeDash::new(1.0, 1.0, 0.0)));
     let viewport = Some(Rect::new(20_000.0, -3.0, 15_000.0, 6.0));
     let mut mesh = StrokeMesh::new();
     let mut expected = None;
@@ -190,12 +173,10 @@ fn square_cap_extension_keeps_endpoint_colors_and_centerline_stops() {
     assert!(ramp.set_color(stop, Color::WHITE));
     let mesh = mesh(
         &[[0.0, 0.0], [100.0, 0.0]],
-        StrokeOptions {
-            width: 20.0,
-            line_cap: StrokeLineCap::Square,
-            paint: StrokePaint::Ramp(&ramp),
-            ..Default::default()
-        },
+        StrokeOptions::default()
+            .with_width(20.0)
+            .with_line_cap(StrokeLineCap::Square)
+            .with_paint(StrokePaint::Ramp(&ramp)),
     );
     assert_eq!(sample(&mesh, [25.0, 0.0]), Some([1.0; 4]));
     for point in [[-5.0, 0.0], [105.0, 0.0]] {
@@ -208,11 +189,9 @@ fn overlapping_butt_feathers_fade_with_run_length() {
     for length in [0.5, 0.1, 0.01] {
         let mesh = mesh(
             &[[0.0, 0.0], [length, 0.0]],
-            StrokeOptions {
-                width: 4.0,
-                paint: StrokePaint::Solid(Color::from_linear(0.5, 0.0, 0.0, 0.8)),
-                ..Default::default()
-            },
+            StrokeOptions::default()
+                .with_width(4.0)
+                .with_paint(StrokePaint::Solid(Color::from_linear(0.5, 0.0, 0.0, 0.8))),
         );
         let [red, _, _, alpha] = sample(&mesh, [length * 0.5, 0.0]).unwrap();
         assert!((alpha - 0.8 * length).abs() < 1e-6);
@@ -231,12 +210,10 @@ fn oklab_tessellates_even_between_close_ramp_stops() {
     ramp.set_interpolation(GradientInterpolation::Oklab);
     let mesh = mesh(
         &[[0.0, 0.0], [1000.0, 0.0]],
-        StrokeOptions {
-            width: 4.0,
-            line_cap: StrokeLineCap::Round,
-            paint: StrokePaint::Ramp(&ramp),
-            ..Default::default()
-        },
+        StrokeOptions::default()
+            .with_width(4.0)
+            .with_line_cap(StrokeLineCap::Round)
+            .with_paint(StrokePaint::Ramp(&ramp)),
     );
     for (x, amount) in [(502.0, 0.502), (503.0, 0.503), (504.0, 0.504)] {
         let actual = sample(&mesh, [x, 0.0]).unwrap();
@@ -294,18 +271,16 @@ fn repeated_appends_preserve_the_exact_union_before_rounding() {
         assert!(mesh.append_path(path.as_path(), options, 1.0, 0.05, None));
         assert_eq!(mesh.bounds, first);
     }
-    assert_eq!(mesh.finish_batch().map(|batch| batch.bounds), first);
+    assert_eq!(mesh.finish_batch().map(|batch| batch.bounds()), first);
 }
 
 #[test]
 fn solid_and_thin_strokes_have_premultiplied_core_and_transparent_pixel_fringe() {
     let points = [[0.0, 0.0], [10.0, 0.0]];
     let tint = Color::from_linear(0.5, 1.0, 0.25, 0.8);
-    let options = StrokeOptions {
-        width: 4.0,
-        paint: StrokePaint::Solid(tint),
-        ..Default::default()
-    };
+    let options = StrokeOptions::default()
+        .with_width(4.0)
+        .with_paint(StrokePaint::Solid(tint));
     let thick = mesh(&points, options);
     assert_eq!(thick.bounds, Some(Rect::new(-0.5, -2.5, 11.0, 5.0)));
     assert!(
@@ -322,10 +297,7 @@ fn solid_and_thin_strokes_have_premultiplied_core_and_transparent_pixel_fringe()
     );
 
     let mut thin = StrokeMesh::new();
-    let options = StrokeOptions {
-        width: 0.125,
-        ..options
-    };
+    let options = options.with_width(0.125);
     assert!(thin.append_path(path(&points, false).as_path(), options, 2.0, 0.05, None));
     let peak = thin
         .vertices
@@ -341,14 +313,12 @@ fn solid_and_thin_strokes_have_premultiplied_core_and_transparent_pixel_fringe()
 fn stroke_gradients_follow_length_back_through_the_same_x_and_sample_inner_ramp_stops() {
     let red = Color::from_linear(1.0, 0.0, 0.0, 1.0);
     let blue = Color::from_linear(0.0, 0.0, 1.0, 1.0);
-    let options = StrokeOptions {
-        width: 2.0,
-        paint: StrokePaint::Gradient {
+    let options = StrokeOptions::default()
+        .with_width(2.0)
+        .with_paint(StrokePaint::Gradient {
             start: red,
             end: blue,
-        },
-        ..Default::default()
-    };
+        });
     let mut builder = path(
         &[[0.0, 0.0], [100.0, 0.0], [100.0, 30.0], [0.0, 30.0]],
         false,
@@ -381,10 +351,7 @@ fn stroke_gradients_follow_length_back_through_the_same_x_and_sample_inner_ramp_
     mesh.clear();
     assert!(mesh.append_path(
         path(&[[0.0; 2], [100.0, 0.0]], false).as_path(),
-        StrokeOptions {
-            paint: StrokePaint::Ramp(&ramp),
-            ..options
-        },
+        options.with_paint(StrokePaint::Ramp(&ramp)),
         1.0,
         0.05,
         None
@@ -399,31 +366,10 @@ fn stroke_gradients_follow_length_back_through_the_same_x_and_sample_inner_ramp_
 #[test]
 fn caps_and_joins_have_distinct_geometry_and_miter_limit_bevels_acute_spikes() {
     let line = [[0.0; 2], [10.0, 0.0]];
-    let options = StrokeOptions {
-        width: 4.0,
-        ..Default::default()
-    };
-    let butt = mesh(
-        &line,
-        StrokeOptions {
-            line_cap: StrokeLineCap::Butt,
-            ..options
-        },
-    );
-    let round = mesh(
-        &line,
-        StrokeOptions {
-            line_cap: StrokeLineCap::Round,
-            ..options
-        },
-    );
-    let square = mesh(
-        &line,
-        StrokeOptions {
-            line_cap: StrokeLineCap::Square,
-            ..options
-        },
-    );
+    let options = StrokeOptions::default().with_width(4.0);
+    let butt = mesh(&line, options.with_line_cap(StrokeLineCap::Butt));
+    let round = mesh(&line, options.with_line_cap(StrokeLineCap::Round));
+    let square = mesh(&line, options.with_line_cap(StrokeLineCap::Square));
     assert_eq!(butt.bounds.unwrap().x, -0.5);
     assert_eq!(round.bounds.unwrap().x, -2.5);
     assert_eq!(square.bounds.unwrap().x, -2.5);
@@ -443,20 +389,8 @@ fn caps_and_joins_have_distinct_geometry_and_miter_limit_bevels_acute_spikes() {
 
     let bend = [[0.0; 2], [10.0, 0.0], [10.0, 10.0]];
     let miter = mesh(&bend, options);
-    let bevel = mesh(
-        &bend,
-        StrokeOptions {
-            line_join: StrokeLineJoin::Bevel,
-            ..options
-        },
-    );
-    let round = mesh(
-        &bend,
-        StrokeOptions {
-            line_join: StrokeLineJoin::Round,
-            ..options
-        },
-    );
+    let bevel = mesh(&bend, options.with_line_join(StrokeLineJoin::Bevel));
+    let round = mesh(&bend, options.with_line_join(StrokeLineJoin::Round));
     assert!(
         miter
             .vertices
@@ -472,13 +406,7 @@ fn caps_and_joins_have_distinct_geometry_and_miter_limit_bevels_acute_spikes() {
     assert!(round.indices.len() > bevel.indices.len());
     let acute = [[0.0; 2], [10.0, 0.0], [0.0, 0.25]];
     let clamped = mesh(&acute, options);
-    let bevel = mesh(
-        &acute,
-        StrokeOptions {
-            line_join: StrokeLineJoin::Bevel,
-            ..options
-        },
-    );
+    let bevel = mesh(&acute, options.with_line_join(StrokeLineJoin::Bevel));
     assert_eq!(clamped.vertices, bevel.vertices);
     assert_eq!(clamped.indices, bevel.indices);
 }
@@ -489,16 +417,8 @@ fn dash_phase_carries_through_vertices_and_subpaths_without_caps_at_internal_joi
     builder.move_to([20.0, 0.0]).line_to([28.0, 0.0]);
     let generate = |phase| {
         let mut mesh = StrokeMesh::new();
-        let dash = Some(StrokeDash {
-            dash_len: 3.0,
-            gap_len: 2.0,
-            phase,
-        });
-        let options = StrokeOptions {
-            width: 2.0,
-            dash,
-            ..Default::default()
-        };
+        let dash = Some(StrokeDash::new(3.0, 2.0, phase));
+        let options = StrokeOptions::default().with_width(2.0).with_dash(dash);
         assert!(mesh.append_path(builder.as_path(), options, 1.0, 0.05, None));
         assert_valid_mesh(&mesh);
         mesh
@@ -523,16 +443,8 @@ fn dash_phase_carries_through_vertices_and_subpaths_without_caps_at_internal_joi
 
     let closed = path(&[[0.0; 2], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]], true);
     let mut mesh = StrokeMesh::new();
-    let dash = Some(StrokeDash {
-        dash_len: 5.0,
-        gap_len: 2.0,
-        phase: 3.5,
-    });
-    let options = StrokeOptions {
-        width: 2.0,
-        dash,
-        ..Default::default()
-    };
+    let dash = Some(StrokeDash::new(5.0, 2.0, 3.5));
+    let options = StrokeOptions::default().with_width(2.0).with_dash(dash);
     assert!(mesh.append_path(closed.as_path(), options, 1.0, 0.05, None));
     assert_valid_mesh(&mesh);
     assert!(
@@ -559,18 +471,13 @@ fn cusps_degenerate_inputs_and_culling_keep_the_batch_finite() {
         ];
         let mesh = mesh(
             &points,
-            StrokeOptions {
-                width: 4.0,
-                line_join,
-                ..Default::default()
-            },
+            StrokeOptions::default()
+                .with_width(4.0)
+                .with_line_join(line_join),
         );
         assert!(mesh.bounds.unwrap().width < 16.0);
     }
-    let options = StrokeOptions {
-        width: 4.0,
-        ..Default::default()
-    };
+    let options = StrokeOptions::default().with_width(4.0);
     let mut mesh = StrokeMesh::new();
     let cull = Some(Rect::new(0.0, 0.0, 30.0, 30.0));
     let outside = path(&[[-100.0, -200.0], [-100.0, 50.0]], false);
@@ -587,10 +494,7 @@ fn cusps_degenerate_inputs_and_culling_keep_the_batch_finite() {
         .line_to([5.0; 2]);
     assert!(!mesh.append_path(builder.as_path(), options, 1.0, f32::NAN, cull));
     assert!(!mesh.append_path(fringe.as_path(), options, f32::NAN, 0.05, cull));
-    let invalid = StrokeOptions {
-        width: f32::INFINITY,
-        ..options
-    };
+    let invalid = options.with_width(f32::INFINITY);
     assert!(!mesh.append_path(fringe.as_path(), invalid, 1.0, 0.05, cull));
     assert_eq!(mesh.indices.len(), count);
     assert_valid_mesh(&mesh);
@@ -621,10 +525,7 @@ fn a_thousand_animated_wires_reuse_one_mesh_and_emit_one_atlas_free_draw() {
             );
             let emitted = mesh.append_path(
                 &builder.build(),
-                StrokeOptions {
-                    width: 2.0,
-                    ..StrokeOptions::default()
-                },
+                StrokeOptions::default().with_width(2.0),
                 1.0,
                 0.25,
                 Some(viewport),
@@ -683,13 +584,13 @@ fn layers_share_the_same_upload_with_distinct_index_ranges_and_local_bounds() {
         let line = path(&[[2.0, y], [12.0, y]], false);
         assert!(mesh.append_path(line.as_path(), StrokeOptions::default(), 1.0, 0.25, None));
         let layer = mesh.finish_batch().unwrap();
-        assert_eq!(layer.bounds, Rect::new(1.5, y - 1.0, 11.0, 2.0));
+        assert_eq!(layer.bounds(), Rect::new(1.5, y - 1.0, 11.0, 2.0));
         layers.push(layer);
         assert!(mesh.finish_batch().is_none());
     }
     let [first, second] = layers.try_into().unwrap();
-    assert_eq!(first.indices.end, second.indices.start);
-    assert_eq!(second.indices.end as usize, mesh.indices.len());
+    assert_eq!(first.indices().end, second.indices().start);
+    assert_eq!(second.indices().end as usize, mesh.indices.len());
     let stream_offset = (mesh.vertices.len() * 6) as u32;
     for layer in [first, second] {
         assert!(!layer.emit_vertex_pulled_material(&mut list, MaterialId(9), u32::MAX, 1.0));
@@ -703,12 +604,12 @@ fn layers_share_the_same_upload_with_distinct_index_ranges_and_local_bounds() {
         else {
             panic!("expected a layer draw");
         };
-        assert_eq!(bounds, layer.bounds);
-        assert_eq!(vertex_count, layer.indices.end - layer.indices.start);
+        assert_eq!(bounds, layer.bounds());
+        assert_eq!(vertex_count, layer.indices().end - layer.indices().start);
         assert_eq!(
             list.material_payload(payload),
             Some(
-                (stream_offset + layer.indices.start)
+                (stream_offset + layer.indices().start)
                     .to_le_bytes()
                     .as_slice()
             )

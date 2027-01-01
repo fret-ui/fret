@@ -247,10 +247,7 @@ fn the_attached_table_exposes_rows_and_resolves_links_across_the_scoped_slot() {
         .table
         .set_rows(vec![Row::new("Beacon"), Row::new("Weather")])
         .unwrap();
-    let request = WindowRequest {
-        viewport: [220.0, 72.0],
-        ..Default::default()
-    };
+    let request = WindowRequest::new([220.0, 72.0]);
     let window = table.table.window(request);
     table
         .reconcile_nodes(&mut ui.tree, &window, |_, _| {})
@@ -267,10 +264,7 @@ fn the_attached_table_exposes_rows_and_resolves_links_across_the_scoped_slot() {
         &key(KeyCode::Arrow(NavDirection::Down))
     ));
     let scroll = table.take_scroll_request().unwrap_or_default();
-    let window = table.table.window(WindowRequest {
-        scroll: [0.0, scroll],
-        ..request
-    });
+    let window = table.table.window(request.with_scroll([0.0, scroll]));
     table
         .reconcile_nodes(&mut ui.tree, &window, |_, _| {})
         .unwrap();

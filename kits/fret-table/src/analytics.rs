@@ -160,12 +160,30 @@ fn exact_key(value: &UiValue) -> Option<TypedValueKey> {
 }
 
 /// Distribution and numeric extent of a field under the other filters.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnFacets {
+    unique_counts: Vec<(UiValue, usize)>,
+    min_max: Option<[UiValue; 2]>,
+}
+
+impl ColumnFacets {
+    /// Creates a summary of value counts and numeric bounds.
+    pub const fn new(unique_counts: Vec<(UiValue, usize)>, min_max: Option<[UiValue; 2]>) -> Self {
+        Self {
+            unique_counts,
+            min_max,
+        }
+    }
+
     /// Distinct values and counts in source order of first occurrence.
-    pub unique_counts: Vec<(UiValue, usize)>,
+    pub fn unique_counts(&self) -> &[(UiValue, usize)] {
+        &self.unique_counts
+    }
+
     /// Exact typed minimum and maximum among finite numbers.
-    pub min_max: Option<[UiValue; 2]>,
+    pub const fn min_max(&self) -> Option<&[UiValue; 2]> {
+        self.min_max.as_ref()
+    }
 }
 
 /// `Count` counts matching records. The other operations use finite numeric cells only.

@@ -734,13 +734,13 @@ impl GameHudMount {
             let tx = tree.transform(node).unwrap_or_default().translate[0];
             let travel = tape.width - bounds.width;
             let x =
-                tape.x - bounds.x + travel * 0.5 + (unit(marker.x) - 0.5) * travel.max(0.0) - tx;
-            let edge = match marker.edge {
+                tape.x - bounds.x + travel * 0.5 + (unit(marker.x()) - 0.5) * travel.max(0.0) - tx;
+            let edge = match marker.edge() {
                 Some(CompassEdge::Left) => Some("left"),
                 Some(CompassEdge::Right) => Some("right"),
                 None => None,
             };
-            let elevation = match marker.elevation {
+            let elevation = match marker.elevation() {
                 Elevation::Above => Some("above"),
                 Elevation::Level => Some("level"),
                 Elevation::Below => Some("below"),
@@ -777,10 +777,10 @@ impl GameHudMount {
             let center = [bounds.width * 0.5, bounds.height * 0.5];
             let [cx, cy] = center;
             let authored = tree.transform(node).unwrap_or_default().rotation;
-            let (sin, cos) = (sample.bearing_rad - authored).sin_cos();
+            let (sin, cos) = (sample.bearing_rad() - authored).sin_cos();
             let offset = [cx - (cx * cos - cy * sin), cy - (cx * sin + cy * cos)];
             let rotation = Affine2d::from_cols([cos, sin], [-sin, cos], offset);
-            Some((rotation, sample.alpha))
+            Some((rotation, sample.alpha()))
         })
     }
 
@@ -833,10 +833,10 @@ impl GameHudMount {
                 paint(
                     tree,
                     slot.carrier,
-                    Affine2d::translation([sample.offset[0] - tx, sample.offset[1] - ty]),
-                    Some(sample.alpha),
+                    Affine2d::translation([sample.offset()[0] - tx, sample.offset()[1] - ty]),
+                    Some(sample.alpha()),
                 );
-                let desired_critical = sample.event.critical.then_some("true");
+                let desired_critical = sample.event().critical().then_some("true");
                 if slot.carrier.is_live_in(tree)
                     && tree.state_attr(slot.carrier.node, "data-critical") != desired_critical
                 {
@@ -851,7 +851,7 @@ impl GameHudMount {
                     && text.occupant.is_live_in(tree)
                 {
                     let mut buf = [0u8; 23];
-                    let formatted = format_damage_into(&mut buf, sample.event);
+                    let formatted = format_damage_into(&mut buf, sample.event());
                     if !text.is_current(tree, formatted) {
                         text.write(tree, SmolStr::new_inline(formatted));
                     }
@@ -949,7 +949,7 @@ impl GameHudMount {
             }
             let node = slot.carrier.node;
             let marker = markers.get(slot.index).copied().flatten();
-            let indicator = marker.and_then(|m| match m.placement {
+            let indicator = marker.and_then(|m| match m.placement() {
                 WorldMarkerPlacement::Onscreen(_) => None,
                 WorldMarkerPlacement::Offscreen(edge) => Some(edge),
             });
@@ -959,14 +959,14 @@ impl GameHudMount {
                 node,
                 channel,
                 "data-behind-camera",
-                indicator.is_some_and(|edge| edge.behind_camera),
+                indicator.is_some_and(|edge| edge.behind_camera()),
             );
             sync_bool_attr(
                 tree,
                 node,
                 channel,
                 "data-occluded",
-                marker.is_some_and(|m| m.occluded),
+                marker.is_some_and(|m| m.occluded()),
             );
             tree.set_aria_hidden(node, marker.is_none());
             let Some(marker) = marker else {
@@ -978,11 +978,11 @@ impl GameHudMount {
             {
                 MarkerPaint {
                     border: match indicator {
-                        Some(edge) if edge.behind_camera => palette.text_color,
+                        Some(edge) if edge.behind_camera() => palette.text_color,
                         Some(_) => palette.background,
                         None => tree.style(node).unwrap_or_default().text_color,
                     },
-                    stroke: if marker.occluded && self.high_contrast {
+                    stroke: if marker.occluded() && self.high_contrast {
                         BorderStyle::Dashed
                     } else {
                         BorderStyle::Solid
@@ -1009,7 +1009,7 @@ impl GameHudMount {
                 && text.occupant.is_live_in(tree)
             {
                 let glyph = text.occupant.node;
-                let angle = indicator.map_or(0., |edge| edge.angle_rad)
+                let angle = indicator.map_or(0., |edge| edge.angle_rad())
                     - tree.transform(glyph).unwrap_or_default().rotation;
                 let (sin, cos) = angle.sin_cos();
                 let rect = tree.local_bounds(glyph).unwrap_or_default();
@@ -1042,7 +1042,7 @@ impl GameHudMount {
                     ])),
                 );
             }
-            let opacity = if marker.occluded && !self.high_contrast {
+            let opacity = if marker.occluded() && !self.high_contrast {
                 0.35
             } else {
                 1.0
@@ -1264,10 +1264,10 @@ impl<K: PartialEq> AuraTimerMount<K> {
         sample: crate::combat::AuraProjection<'_, K>,
         duration: f32,
     ) -> bool {
-        let Some(remaining) = sample.aura.remaining else {
+        let Some(remaining) = sample.aura().remaining() else {
             return false;
         };
-        if self.key != sample.aura.key
+        if &self.key != sample.aura().key()
             || !duration.is_finite()
             || duration <= 0.0
             || !remaining.is_finite()

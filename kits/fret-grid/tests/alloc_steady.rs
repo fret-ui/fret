@@ -17,7 +17,7 @@ fn unchanged_and_subcell_scrolled_viewports_reuse_storage() {
         let plan = grid
             .sync_nodes_borrowed(&mut tree, root, &[], |_, _| {})
             .unwrap();
-        assert!(plan.tiles.len() >= 16);
+        assert!(plan.tiles().len() >= 16);
     };
     for offset in [1., 2., 1.] {
         sync(offset);
@@ -52,16 +52,10 @@ fn populated_flow_and_matrix_recycle_one_band_at_a_time() {
         }
         grid.set_options(GridOptions::default().with_overscan(0));
         grid.set_viewport([80., 80.]).unwrap();
-        let item = |key| GridItem {
-            key: RowKey::Uint(key),
-            value: fret_core::UiValue::U64(key),
-        };
+        let item = |key| GridItem::new(RowKey::Uint(key), fret_core::UiValue::U64(key));
         if flow {
-            grid.set_sections(vec![GridSection {
-                items: (0..400).map(item).collect(),
-                ..Default::default()
-            }])
-            .unwrap();
+            grid.set_sections(vec![GridSection::new((0..400).map(item).collect())])
+                .unwrap();
         } else {
             for i in 0..1000 {
                 grid.insert_cell(Cell::new(i / 10, i % 10), item(i as u64))
@@ -96,7 +90,7 @@ fn populated_flow_and_matrix_recycle_one_band_at_a_time() {
                     }
                 })
                 .unwrap();
-            assert_eq!(plan.tiles.len(), 20);
+            assert_eq!(plan.tiles().len(), 20);
             recycled
         };
         for i in 0..8 {
@@ -141,15 +135,11 @@ fn sole_grid_subscriber_recycles_without_reallocating_semantic_history() {
     grid.set_options(GridOptions::default().with_overscan(0));
     grid.set_drag_payload_mapper(|_| None);
     grid.set_viewport([20.; 2]).unwrap();
-    grid.set_sections(vec![GridSection {
-        items: (0..2)
-            .map(|id| GridItem {
-                key: RowKey::Uint(id),
-                value: fret_core::UiValue::Null,
-            })
+    grid.set_sections(vec![GridSection::new(
+        (0..2)
+            .map(|id| GridItem::new(RowKey::Uint(id), fret_core::UiValue::Null))
             .collect(),
-        ..Default::default()
-    }])
+    )])
     .unwrap();
     let mut tree = UiTree::new();
     let root = tree.spawn(NodeKind::Box, Default::default());

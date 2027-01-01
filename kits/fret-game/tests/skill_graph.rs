@@ -12,17 +12,11 @@ fn panner() -> ViewPanner {
 }
 
 fn node(id: u64, position: [f32; 2]) -> SkillNode {
-    SkillNode {
-        id: SkillNodeId(id),
-        position,
-    }
+    SkillNode::new(SkillNodeId(id), position)
 }
 
 fn edge(from: u64, to: u64) -> SkillEdge {
-    SkillEdge {
-        from: SkillNodeId(from),
-        to: SkillNodeId(to),
-    }
+    SkillEdge::new(SkillNodeId(from), SkillNodeId(to))
 }
 
 #[test]
@@ -86,20 +80,18 @@ fn projected_edges_share_a_batch_and_take_host_paint() {
     assert_eq!(graph.screen_position(SkillNodeId(3)), Some([140.0, 70.0]));
 
     let mut mesh = StrokeMesh::new();
-    let options = StrokeOptions {
-        width: 6.0,
-        paint: StrokePaint::Solid(Color::from_linear(0.25, 0.5, 0.75, 0.5)),
-        ..StrokeOptions::default()
-    };
+    let options = StrokeOptions::default()
+        .with_width(6.0)
+        .with_paint(StrokePaint::Solid(Color::from_linear(0.25, 0.5, 0.75, 0.5)));
     let batch = graph
         .append_edges(&mut mesh, options, 2.0, 0.1, Some(PANE))
         .unwrap();
-    assert_eq!(batch.indices, 0..mesh.indices.len() as u32);
-    assert!(!batch.indices.is_empty());
-    assert!(batch.bounds.contains(40.0, 50.0));
-    assert!(batch.bounds.contains(140.0, 70.0));
-    assert!(batch.bounds.height > 24.0);
-    assert!(batch.bounds.x + batch.bounds.width < PANE.width);
+    assert_eq!(batch.indices(), 0..mesh.indices.len() as u32);
+    assert!(!batch.indices().is_empty());
+    assert!(batch.bounds().contains(40.0, 50.0));
+    assert!(batch.bounds().contains(140.0, 70.0));
+    assert!(batch.bounds().height > 24.0);
+    assert!(batch.bounds().x + batch.bounds().width < PANE.width);
     assert!(
         mesh.vertices
             .iter()
@@ -111,11 +103,11 @@ fn projected_edges_share_a_batch_and_take_host_paint() {
         .append_edges(&mut mesh, options, 2.0, 0.1, Some(PANE))
         .unwrap();
     assert_eq!(
-        far_batch.indices,
-        batch.indices.end..mesh.indices.len() as u32
+        far_batch.indices(),
+        batch.indices().end..mesh.indices.len() as u32
     );
-    assert!(far_batch.bounds.contains(100.0, 50.0));
-    assert!(far_batch.bounds.contains(120.0, 50.0));
+    assert!(far_batch.bounds().contains(100.0, 50.0));
+    assert!(far_batch.bounds().contains(120.0, 50.0));
     assert!(graph.panner_mut().set_view([500.0, 0.0], 2.0));
     let end = mesh.indices.len();
     assert_eq!(

@@ -116,14 +116,14 @@ fn ancestor_opacity_culls_and_composites_materials_and_external_textures() {
         let cpu_stats = cpu
             .render(
                 &list,
-                CpuTarget {
-                    pixels: &mut cpu_pixels,
-                    width: SIDE,
-                    height: SIDE,
-                    stride: (SIDE * 4) as usize,
-                    format: CpuPixelFormat::Rgba8Srgb,
-                    scale_factor: 1.0,
-                },
+                CpuTarget::new(
+                    &mut cpu_pixels,
+                    SIDE,
+                    SIDE,
+                    (SIDE * 4) as usize,
+                    CpuPixelFormat::Rgba8Srgb,
+                    1.0,
+                ),
                 DamageRegion::FULL,
                 &text,
             )

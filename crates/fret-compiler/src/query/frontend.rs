@@ -37,7 +37,7 @@ impl Snapshot {
         let ds = self.0.diagnostics();
         if ds.iter().any(|d| {
             matches!(
-                d.code,
+                d.code(),
                 D::ByteLimitExceeded
                     | D::TokenLimitExceeded
                     | D::DepthLimitExceeded
@@ -45,7 +45,7 @@ impl Snapshot {
             )
         }) {
             FrontendStatus::BudgetExceeded
-        } else if ds.iter().any(|d| d.code == D::UnsupportedGrammarRevision) {
+        } else if ds.iter().any(|d| d.code() == D::UnsupportedGrammarRevision) {
             FrontendStatus::UnsupportedVersion
         } else if !ds.is_empty() || self.1 {
             FrontendStatus::Recovered

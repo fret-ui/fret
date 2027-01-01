@@ -18,6 +18,30 @@ fn date(year: i16, month: i8, day: i8) -> Date {
 }
 
 #[test]
+fn individual_calendar_cells_match_pending_range_grid() {
+    let start = date(2024, 4, 10);
+    let mut calendar = CalendarState::new(
+        start,
+        CalendarOptions::default().with(|options| {
+            options.selection_mode = CalendarSelectionMode::Range;
+            options.constraint.min_span = Some(2);
+            options.constraint.exclude_disabled = true;
+            options.constraint.filter = Some(DateFilter::Set([date(2024, 4, 15)].into()));
+        }),
+    );
+    calendar.click_date(start);
+    assert_eq!(calendar.selection(), CalendarSelection::RangePending(start));
+    calendar.hover_date(Some(date(2024, 4, 13)));
+    let grid = calendar.month_grids().next().unwrap();
+    for cell in grid.cells().iter().flatten() {
+        assert_eq!(
+            fret_datetime::CalendarCell::new(&calendar, start, cell.date()),
+            *cell
+        );
+    }
+}
+
+#[test]
 fn gregorian_grid_and_paging_clamp_at_february_in_century_and_leap_years() {
     for (year, last_day) in [(1900, 28), (2000, 29), (2024, 29), (2025, 28)] {
         let mut calendar = CalendarState::new(date(year, 1, 31), CalendarOptions::default());
@@ -32,8 +56,8 @@ fn gregorian_grid_and_paging_clamp_at_february_in_century_and_leap_years() {
             .cells()
             .iter()
             .flatten()
-            .filter(|cell| cell.in_current_month)
-            .map(|cell| cell.date)
+            .filter(|cell| cell.in_current_month())
+            .map(|cell| cell.date())
             .collect();
         assert_eq!(february.len(), last_day as usize);
         assert_eq!(february.last(), Some(&target));
@@ -68,16 +92,15 @@ fn exact_rows_respect_week_start_and_injected_today() {
     ] {
         let mut calendar = CalendarState::new(
             february,
-            CalendarOptions {
-                week_start: WeekStart(weekday),
-                fixed_weeks: false,
-                ..Default::default()
-            },
+            CalendarOptions::default().with(|opts| {
+                opts.week_start = WeekStart::new(weekday);
+                opts.fixed_weeks = false;
+            }),
         );
         let grid = calendar.month_grids().next().unwrap();
         assert_eq!(grid.rows().len(), rows);
-        assert_eq!(grid.cells()[0].unwrap().date, first);
-        assert!(grid.cells().iter().flatten().all(|cell| !cell.is_today));
+        assert_eq!(grid.cells()[0].unwrap().date(), first);
+        assert!(grid.cells().iter().flatten().all(|cell| !cell.is_today()));
         calendar.set_today(Some(first));
         assert_eq!(
             calendar
@@ -87,8 +110,8 @@ fn exact_rows_respect_week_start_and_injected_today() {
                 .cells()
                 .iter()
                 .flatten()
-                .filter(|cell| cell.is_today)
-                .map(|cell| cell.date)
+                .filter(|cell| cell.is_today())
+                .map(|cell| cell.date())
                 .collect::<Vec<_>>(),
             [first]
         );
@@ -101,7 +124,7 @@ fn exact_rows_respect_week_start_and_injected_today() {
                 .cells()
                 .iter()
                 .flatten()
-                .all(|cell| !cell.is_today)
+                .all(|cell| !cell.is_today())
         );
     }
 }
@@ -111,10 +134,9 @@ fn civil_limits_keep_real_dates_in_their_columns() {
     for (edge, key) in [(Date::MIN, KeyCode::PageUp), (Date::MAX, KeyCode::PageDown)] {
         let mut calendar = CalendarState::new(
             edge,
-            CalendarOptions {
-                week_start: WeekStart(Weekday::Thursday),
-                ..Default::default()
-            },
+            CalendarOptions::default().with(|opts| {
+                opts.week_start = WeekStart::new(Weekday::Thursday);
+            }),
         );
         assert_eq!(
             calendar.handle_key(&key, Modifiers::default(), false),
@@ -127,14 +149,14 @@ fn civil_limits_keep_real_dates_in_their_columns() {
         let weekdays: Vec<_> = grid.week_start().weekdays().collect();
         for (col, cell) in grid.rows().flat_map(|row| row.iter().enumerate()) {
             if let Some(cell) = cell {
-                assert_eq!(cell.date.weekday(), weekdays[col]);
+                assert_eq!(cell.date().weekday(), weekdays[col]);
             }
         }
         let days: Vec<_> = grid
             .cells()
             .iter()
             .flatten()
-            .map(|cell| cell.date)
+            .map(|cell| cell.date())
             .collect();
         assert!(
             days.windows(2)
@@ -150,15 +172,13 @@ fn keyboard_navigation_moves_in_two_dimensions_and_skips_disabled_dates() {
 
     let mut calendar = CalendarState::new(
         date(2024, 4, 10),
-        CalendarOptions {
-            constraint: DateConstraint {
-                filter: Some(DateFilter::Set(
+        CalendarOptions::default().with(|opts| {
+            opts.constraint = DateConstraint::default().with(|limits| {
+                limits.filter = Some(DateFilter::Set(
                     [date(2024, 4, 8), date(2024, 4, 11), date(2024, 4, 19)].into(),
-                )),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+                ));
+            });
+        }),
     );
     for (key, rtl, expected) in [
         (Arrow(Right), false, date(2024, 4, 12)),
@@ -187,16 +207,14 @@ fn keyboard_navigation_moves_in_two_dimensions_and_skips_disabled_dates() {
     let counter = checks.clone();
     let mut blocked = CalendarState::new(
         date(2024, 4, 10),
-        CalendarOptions {
-            constraint: DateConstraint {
-                filter: Some(DateFilter::Predicate(Arc::new(move |_| {
+        CalendarOptions::default().with(|opts| {
+            opts.constraint = DateConstraint::default().with(|limits| {
+                limits.filter = Some(DateFilter::Predicate(Arc::new(move |_| {
                     counter.fetch_add(1, Ordering::Relaxed);
                     true
-                }))),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+                })));
+            });
+        }),
     );
     checks.store(0, Ordering::Relaxed);
     assert_eq!(
@@ -212,13 +230,11 @@ fn confirm_uses_the_projected_active_day_and_keeps_the_displayed_month() {
     let march = date(2024, 3, 1);
     let mut calendar = CalendarState::new(
         january,
-        CalendarOptions {
-            constraint: DateConstraint {
-                min_date: Some(march),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+        CalendarOptions::default().with(|opts| {
+            opts.constraint = DateConstraint::default().with(|limits| {
+                limits.min_date = Some(march);
+            });
+        }),
     );
     assert!(!calendar.can_navigate_page(false, false));
     assert!(!calendar.can_navigate_page(false, true));
@@ -271,18 +287,16 @@ fn range_preview_and_commit_share_disabled_and_endpoint_rules() {
         for exclude_disabled in [false, true] {
             let mut calendar = CalendarState::new(
                 end,
-                CalendarOptions {
-                    selection_mode: CalendarSelectionMode::Range,
-                    constraint: DateConstraint {
-                        min_date: Some(start),
-                        max_date: Some(end),
-                        min_span: Some(1),
-                        filter: Some(filter.clone()),
-                        exclude_disabled,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
+                CalendarOptions::default().with(|opts| {
+                    opts.selection_mode = CalendarSelectionMode::Range;
+                    opts.constraint = DateConstraint::default().with(|limits| {
+                        limits.min_date = Some(start);
+                        limits.max_date = Some(end);
+                        limits.min_span = Some(1);
+                        limits.filter = Some(filter.clone());
+                        limits.exclude_disabled = exclude_disabled;
+                    });
+                }),
             );
             assert_eq!(
                 calendar.click_date(end),
@@ -295,19 +309,19 @@ fn range_preview_and_commit_share_disabled_and_endpoint_rules() {
                 .cells()
                 .iter()
                 .flatten()
-                .find(|cell| cell.date == blocked)
+                .find(|cell| cell.date() == blocked)
                 .unwrap();
-            assert!(cell.is_disabled);
+            assert!(cell.is_disabled());
             let across = !exclude_disabled;
-            assert_eq!(cell.is_in_preview_range, across);
+            assert_eq!(cell.is_in_preview_range(), across);
             let endpoint = grid
                 .cells()
                 .iter()
                 .flatten()
-                .find(|cell| cell.date == start)
+                .find(|cell| cell.date() == start)
                 .unwrap();
             assert_eq!(
-                (endpoint.is_disabled, endpoint.is_in_preview_range),
+                (endpoint.is_disabled(), endpoint.is_in_preview_range()),
                 (!across, across)
             );
             assert_eq!(
@@ -343,11 +357,13 @@ fn range_preview_and_commit_share_disabled_and_endpoint_rules() {
                     .cells()
                     .iter()
                     .flatten()
-                    .filter(|cell| range.contains(cell.date))
+                    .filter(|cell| range.contains(cell.date()))
                 {
-                    assert!(cell.is_in_range && cell.is_selected && !cell.is_in_preview_range);
-                    assert_eq!(cell.is_range_start, cell.date == start);
-                    assert_eq!(cell.is_range_end, cell.date == end);
+                    assert!(
+                        cell.is_in_range() && cell.is_selected() && !cell.is_in_preview_range()
+                    );
+                    assert_eq!(cell.is_range_start(), cell.date() == start);
+                    assert_eq!(cell.is_range_end(), cell.date() == end);
                 }
             } else {
                 assert_eq!(calendar.selection(), CalendarSelection::RangePending(end));
@@ -364,16 +380,14 @@ fn range_arrows_skip_invalid_endpoints_across_months() {
     let endpoint = date(2024, 3, 2);
     let mut calendar = CalendarState::new(
         anchor,
-        CalendarOptions {
-            selection_mode: CalendarSelectionMode::Range,
-            constraint: DateConstraint {
-                min_span: Some(2),
-                max_span: Some(3),
-                filter: Some(DateFilter::Set([blocked].into())),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+        CalendarOptions::default().with(|opts| {
+            opts.selection_mode = CalendarSelectionMode::Range;
+            opts.constraint = DateConstraint::default().with(|limits| {
+                limits.min_span = Some(2);
+                limits.max_span = Some(3);
+                limits.filter = Some(DateFilter::Set([blocked].into()));
+            });
+        }),
     );
     let pending = CalendarSelection::RangePending(anchor);
     assert_eq!(
@@ -391,7 +405,7 @@ fn range_arrows_skip_invalid_endpoints_across_months() {
             grid.cells()
                 .iter()
                 .flatten()
-                .any(|cell| cell.date == excluded && cell.is_disabled)
+                .any(|cell| cell.date() == excluded && cell.is_disabled())
         );
     }
 
@@ -429,14 +443,12 @@ fn range_arrows_cross_long_minimum_spans_without_losing_the_weekday_stride() {
     let anchor = date(2024, 2, 28);
     let mut calendar = CalendarState::new(
         anchor,
-        CalendarOptions {
-            selection_mode: CalendarSelectionMode::Range,
-            constraint: DateConstraint {
-                min_span: Some(400),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+        CalendarOptions::default().with(|opts| {
+            opts.selection_mode = CalendarSelectionMode::Range;
+            opts.constraint = DateConstraint::default().with(|limits| {
+                limits.min_span = Some(400);
+            });
+        }),
     );
     assert!(calendar.set_selection(CalendarSelection::RangePending(anchor)));
 
@@ -468,17 +480,15 @@ fn range_arrows_keep_the_active_endpoint_when_extension_crosses_a_disabled_day()
     let across = date(2024, 5, 1);
     let mut calendar = CalendarState::new(
         anchor,
-        CalendarOptions {
-            selection_mode: CalendarSelectionMode::Range,
-            constraint: DateConstraint {
-                min_span: Some(8),
-                max_span: Some(21),
-                filter: Some(DateFilter::Set([date(2024, 4, 25)].into())),
-                exclude_disabled: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+        CalendarOptions::default().with(|opts| {
+            opts.selection_mode = CalendarSelectionMode::Range;
+            opts.constraint = DateConstraint::default().with(|limits| {
+                limits.min_span = Some(8);
+                limits.max_span = Some(21);
+                limits.filter = Some(DateFilter::Set([date(2024, 4, 25)].into()));
+                limits.exclude_disabled = true;
+            });
+        }),
     );
     assert!(calendar.set_selection(CalendarSelection::RangePending(anchor)));
     assert!(calendar.options().constraint.allows(across));
@@ -496,7 +506,7 @@ fn range_arrows_keep_the_active_endpoint_when_extension_crosses_a_disabled_day()
         grid.cells()
             .iter()
             .flatten()
-            .any(|cell| cell.date == across && cell.is_disabled)
+            .any(|cell| cell.date() == across && cell.is_disabled())
     );
     assert_eq!(grid.active_date(), Some(endpoint));
     assert_eq!(
@@ -512,18 +522,16 @@ fn range_projection_can_use_an_interval_query_across_the_civil_domain() {
     let queries = calls.clone();
     let mut calendar = CalendarState::new(
         Date::MIN,
-        CalendarOptions {
-            selection_mode: CalendarSelectionMode::Range,
-            constraint: DateConstraint {
-                filter: Some(DateFilter::Interval(Arc::new(move |range| {
+        CalendarOptions::default().with(|opts| {
+            opts.selection_mode = CalendarSelectionMode::Range;
+            opts.constraint = DateConstraint::default().with(|limits| {
+                limits.filter = Some(DateFilter::Interval(Arc::new(move |range| {
                     queries.fetch_add(1, Ordering::Relaxed);
                     range.contains(barrier)
-                }))),
-                exclude_disabled: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+                })));
+                limits.exclude_disabled = true;
+            });
+        }),
     );
     calendar.click_date(Date::MIN);
     calls.store(0, Ordering::Relaxed);
@@ -540,13 +548,13 @@ fn range_projection_can_use_an_interval_query_across_the_civil_domain() {
         grid.cells()
             .iter()
             .flatten()
-            .any(|cell| cell.date == barrier && cell.is_disabled)
+            .any(|cell| cell.date() == barrier && cell.is_disabled())
     );
     assert!(
         grid.cells()
             .iter()
             .flatten()
-            .all(|cell| cell.is_disabled == (cell.date >= barrier))
+            .all(|cell| cell.is_disabled() == (cell.date() >= barrier))
     );
     assert!(calls.load(Ordering::Relaxed) <= 45);
 }
@@ -612,15 +620,11 @@ fn civil_formats_round_trip_and_reject_malformed_input() {
 
 #[test]
 fn time_formats_resolve_noon_midnight_and_custom_meridiems() {
-    let labels = CalendarLocaleLabels {
-        am: "上午".into(),
-        pm: "下午".into(),
-        ..Default::default()
-    };
-    let format = TimeFormatSpec {
-        hour_cycle: HourCycle::Hour12,
-        show_seconds: true,
-    };
+    let labels = CalendarLocaleLabels::default().with(|labels| {
+        labels.am = "上午".into();
+        labels.pm = "下午".into();
+    });
+    let format = TimeFormatSpec::new(HourCycle::Hour12, true);
     for (input, hour) in [
         ("12:07:06 上午", 0),
         ("12:07:06 下午", 12),
@@ -686,12 +690,12 @@ fn compact_calendar_labels_resolve_locale_and_week_start() {
         assert_eq!(labels.era(2024), era);
         assert_eq!(labels.first_day_of_week, first_day);
         let options = CalendarOptions::for_locale(locale);
-        assert_eq!(options.week_start, WeekStart(first_day));
+        assert_eq!(options.week_start, WeekStart::new(first_day));
         let calendar = CalendarState::new(new_year, options);
         assert_eq!(
             calendar.month_grids().next().unwrap().cells()[0]
                 .unwrap()
-                .date
+                .date()
                 .weekday(),
             first_day
         );
@@ -710,11 +714,10 @@ fn two_month_pages_keep_one_focus_and_fit_at_civil_edges() {
     use KeyCode::{Arrow, PageDown, PageUp};
     let mut calendar = CalendarState::new(
         date(2024, 1, 31),
-        CalendarOptions {
-            number_of_months: 2,
-            paged_navigation: true,
-            ..Default::default()
-        },
+        CalendarOptions::default().with(|opts| {
+            opts.number_of_months = 2;
+            opts.paged_navigation = true;
+        }),
     );
     let months = |calendar: &CalendarState| {
         calendar
@@ -761,10 +764,9 @@ fn two_month_pages_keep_one_focus_and_fit_at_civil_edges() {
     assert_eq!(
         CalendarState::new(
             Date::MIN,
-            CalendarOptions {
-                number_of_months: 0,
-                ..Default::default()
-            }
+            CalendarOptions::default().with(|opts| {
+                opts.number_of_months = 0;
+            })
         )
         .month_grids()
         .len(),
@@ -773,10 +775,9 @@ fn two_month_pages_keep_one_focus_and_fit_at_civil_edges() {
 
     let mut sliding = CalendarState::new(
         date(2024, 1, 31),
-        CalendarOptions {
-            number_of_months: 2,
-            ..Default::default()
-        },
+        CalendarOptions::default().with(|opts| {
+            opts.number_of_months = 2;
+        }),
     );
     sliding.navigate_page(true, false);
     assert_eq!(months(&sliding), [date(2024, 2, 1), date(2024, 3, 1)]);
@@ -806,17 +807,15 @@ fn dual_month_range_paging_keeps_a_valid_visible_endpoint() {
     ] {
         let mut calendar = CalendarState::new(
             start,
-            CalendarOptions {
-                selection_mode: CalendarSelectionMode::Range,
-                number_of_months: 2,
-                paged_navigation: true,
-                constraint: DateConstraint {
-                    min_date,
-                    max_date,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
+            CalendarOptions::default().with(|opts| {
+                opts.selection_mode = CalendarSelectionMode::Range;
+                opts.number_of_months = 2;
+                opts.paged_navigation = true;
+                opts.constraint = DateConstraint::default().with(|limits| {
+                    limits.min_date = min_date;
+                    limits.max_date = max_date;
+                });
+            }),
         );
         assert_eq!(
             calendar.click_date(endpoint),
@@ -898,18 +897,16 @@ fn span_limits_apply_to_hover_click_and_validated_ranges_across_months() {
     );
     let mut calendar = CalendarState::new(
         anchor,
-        CalendarOptions {
-            number_of_months: 2,
-            selection_mode: CalendarSelectionMode::Range,
-            constraint: DateConstraint {
-                min_span: Some(2),
-                max_span: Some(5),
-                exclude_disabled: true,
-                filter: Some(DateFilter::Set([blocked].into())),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+        CalendarOptions::default().with(|opts| {
+            opts.number_of_months = 2;
+            opts.selection_mode = CalendarSelectionMode::Range;
+            opts.constraint = DateConstraint::default().with(|limits| {
+                limits.min_span = Some(2);
+                limits.max_span = Some(5);
+                limits.exclude_disabled = true;
+                limits.filter = Some(DateFilter::Set([blocked].into()));
+            });
+        }),
     );
     calendar.click_date(anchor);
     for (date, error) in [
@@ -934,8 +931,8 @@ fn span_limits_apply_to_hover_click_and_validated_ranges_across_months() {
                 .month_grids()
                 .flat_map(|grid| grid.cells().to_vec())
                 .flatten()
-                .filter(|cell| cell.date == date)
-                .all(|cell| cell.is_disabled && !cell.is_in_preview_range)
+                .filter(|cell| cell.date() == date)
+                .all(|cell| cell.is_disabled() && !cell.is_in_preview_range())
         );
         assert_eq!(calendar.click_date(date), CalendarKeyAction::Unchanged);
         assert_eq!(
@@ -949,7 +946,7 @@ fn span_limits_apply_to_hover_click_and_validated_ranges_across_months() {
             .month_grids()
             .flat_map(|grid| grid.cells().to_vec())
             .flatten()
-            .any(|cell| cell.date == valid && cell.is_in_preview_range && !cell.is_disabled)
+            .any(|cell| cell.date() == valid && cell.is_in_preview_range() && !cell.is_disabled())
     );
     let range = DateRange::new(valid, anchor);
     assert_eq!(range.span(), 3);
@@ -971,14 +968,12 @@ fn bounded_pages_and_periods_keep_a_live_focus_on_both_edges() {
     ] {
         let mut calendar = CalendarState::new(
             seed,
-            CalendarOptions {
-                constraint: DateConstraint {
-                    min_date: Some(min),
-                    max_date: Some(max),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
+            CalendarOptions::default().with(|opts| {
+                opts.constraint = DateConstraint::default().with(|limits| {
+                    limits.min_date = Some(min);
+                    limits.max_date = Some(max);
+                });
+            }),
         );
         assert_eq!(calendar.month(), edge.first_of_month());
         assert_eq!(calendar.focused_date(), edge);
@@ -1044,16 +1039,14 @@ fn page_navigation_skips_unavailable_grids_and_stops_at_bounds() {
     let start = date(2024, 1, 1);
     let mut calendar = CalendarState::new(
         start,
-        CalendarOptions {
-            selection_mode: CalendarSelectionMode::Range,
-            constraint: DateConstraint {
-                min_date: Some(start),
-                max_date: Some(date(2024, 4, 30)),
-                min_span: Some(80),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+        CalendarOptions::default().with(|opts| {
+            opts.selection_mode = CalendarSelectionMode::Range;
+            opts.constraint = DateConstraint::default().with(|limits| {
+                limits.min_date = Some(start);
+                limits.max_date = Some(date(2024, 4, 30));
+                limits.min_span = Some(80);
+            });
+        }),
     );
     calendar.click_date(start);
     assert!(calendar.can_navigate_page(true, false));
@@ -1081,17 +1074,15 @@ fn page_navigation_skips_unavailable_grids_and_stops_at_bounds() {
     ] {
         let mut calendar = CalendarState::new(
             start,
-            CalendarOptions {
-                constraint: DateConstraint {
-                    min_date: Some(start),
-                    max_date: Some(end),
-                    filter: Some(DateFilter::Predicate(Arc::new(move |date| {
+            CalendarOptions::default().with(|opts| {
+                opts.constraint = DateConstraint::default().with(|limits| {
+                    limits.min_date = Some(start);
+                    limits.max_date = Some(end);
+                    limits.filter = Some(DateFilter::Predicate(Arc::new(move |date| {
                         date != start && date != end
-                    }))),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
+                    })));
+                });
+            }),
         );
         calendar.set_view(view);
         for (forward, target) in [(true, end), (false, start)] {
@@ -1115,16 +1106,14 @@ fn page_probes_have_a_finite_budget_even_without_bounds() {
     let count = calls.clone();
     let mut calendar = CalendarState::new(
         date(2024, 1, 1),
-        CalendarOptions {
-            constraint: DateConstraint {
-                filter: Some(DateFilter::Predicate(Arc::new(move |_| {
+        CalendarOptions::default().with(|opts| {
+            opts.constraint = DateConstraint::default().with(|limits| {
+                limits.filter = Some(DateFilter::Predicate(Arc::new(move |_| {
                     count.fetch_add(1, Ordering::Relaxed);
                     true
-                }))),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+                })));
+            });
+        }),
     );
     calls.store(0, Ordering::Relaxed);
     assert!(!calendar.can_navigate_page(true, false));

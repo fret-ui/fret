@@ -2517,6 +2517,147 @@ pub trait HostApp {
 
 impl HostApp for () {}
 
+// Keep the native presentation timestamp supplied by the backend. A redraw can
+// return successfully without presenting (occlusion, resize or device loss).
+struct SessionDriver {
+    core: HostSessionDriver,
+    startup: Option<Arc<StartupTrace>>,
+}
+
+impl std::ops::Deref for SessionDriver {
+    type Target = HostSessionDriver;
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+
+impl std::ops::DerefMut for SessionDriver {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.core
+    }
+}
+
+impl SessionDriver {
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    fn note_presented(&mut self, real: Instant, window: HostWindowId, surface: SurfaceId) {
+        self.core.note_presented(real, window, surface);
+        if let Some(trace) = self.startup.take() {
+            trace.report(real);
+        }
+    }
+}
+
+#[derive(Debug)]
+struct StartupTrace {
+    start: Instant,
+    phases: Mutex<StartupPhases>,
+}
+
+#[derive(Debug, Default)]
+struct StartupPhases {
+    instance: std::time::Duration,
+    window: std::time::Duration,
+    surface: std::time::Duration,
+    adapter_device: std::time::Duration,
+    renderer: std::time::Duration,
+    fonts: std::time::Duration,
+    font_wait: std::time::Duration,
+    layout: std::time::Duration,
+    prepare: std::time::Duration,
+    submit: std::time::Duration,
+    renderer_start: Option<Instant>,
+    submit_start: Option<Instant>,
+}
+
+impl StartupTrace {
+    fn from_env(value: Option<&std::ffi::OsStr>) -> Option<Arc<Self>> {
+        Self::enabled(value.and_then(std::ffi::OsStr::to_str).is_some_and(|s| {
+            let s = s.trim();
+            !s.is_empty()
+                && !["0", "false", "off"]
+                    .iter()
+                    .any(|flag| s.eq_ignore_ascii_case(flag))
+        }))
+    }
+
+    fn enabled(enabled: bool) -> Option<Arc<Self>> {
+        enabled.then(|| {
+            Arc::new(Self {
+                start: Instant::now(),
+                phases: Mutex::default(),
+            })
+        })
+    }
+
+    fn phases(&self) -> std::sync::MutexGuard<'_, StartupPhases> {
+        self.phases.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    fn report(&self, presented: Instant) {
+        let p = self.phases();
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+        eprintln!(
+            concat!(
+                "FRET_STARTUP_TRACE instance_ms={:.3} window_ms={:.3} surface_ms={:.3} ",
+                "adapter_device_ms={:.3} renderer_ms={:.3} fonts_ms={:.3} font_wait_ms={:.3} ",
+                "first_layout_ms={:.3} first_prepare_ms={:.3} first_submit_ms={:.3} total_to_present_ms={:.3}"
+            ),
+            ms(p.instance),
+            ms(p.window),
+            ms(p.surface),
+            ms(p.adapter_device),
+            ms(p.renderer),
+            ms(p.fonts),
+            ms(p.font_wait),
+            ms(p.layout),
+            ms(p.prepare),
+            ms(p.submit),
+            ms(presented.saturating_duration_since(self.start)),
+        );
+    }
+}
+
+#[cfg(feature = "backend-wgpu")]
+impl crate::surface::GpuStartupObserver for StartupTrace {
+    fn renderer_started(&self) {
+        self.phases().renderer_start = Some(Instant::now());
+    }
+    fn submit_started(&self) {
+        self.phases().submit_start = Some(Instant::now());
+    }
+    fn submit_finished(&self) {
+        let mut phases = self.phases();
+        if let Some(start) = phases.submit_start.take() {
+            phases.submit = start.elapsed();
+        }
+    }
+}
+
+#[cfg(all(test, any(feature = "backend-cpu", feature = "backend-wgpu")))]
+#[test]
+fn startup_trace_is_opt_in_and_consumed_only_by_first_present() {
+    assert!(StartupTrace::enabled(false).is_none());
+    assert!(StartupTrace::from_env(None).is_none());
+    for value in ["", " ", "0", "FALSE", "FaLsE", "off", " Off "] {
+        assert!(StartupTrace::from_env(Some(value.as_ref())).is_none());
+    }
+    for value in ["1", "True", "ON"] {
+        assert!(StartupTrace::from_env(Some(value.as_ref())).is_some());
+    }
+    let mut driver = SessionDriver {
+        core: HostSessionDriver::default(),
+        startup: StartupTrace::enabled(true),
+    };
+    assert!(driver.startup.is_some());
+    driver.core.enable_blackbox();
+    for _ in 0..2 {
+        driver.note_presented(Instant::now(), HostWindowId::PRIMARY, SurfaceId::ROOT);
+        assert!(driver.startup.is_none());
+    }
+    assert_eq!(driver.blackbox(Instant::now()).count(), 2);
+}
+
 records! {
     /// Owns the surfaces, windows, rendering resources and event routing for one application.
     pub struct HostSession {
@@ -2533,7 +2674,7 @@ records! {
         config: HostConfig, surfaces: Surfaces, windows: Windows,
         shared_store: Option<fret_data::SharedReadStore>, native: HashMap<WindowId, HostWindowId>,
         text: fonts::SessionFonts,
-        dock: Option<Box<DockContainer>>, drag: MouseDrag, driver: HostSessionDriver,
+        dock: Option<Box<DockContainer>>, drag: MouseDrag, driver: SessionDriver,
         gamepads: Option<(SurfaceId, Box<crate::gamepad::NativeGamepadBackend>)>,
         platform_services: Option<Box<crate::services::PlatformServices>>,
         #[cfg(target_os = "macos")]
@@ -2796,13 +2937,13 @@ impl HostSession {
                     self.capture_mismatched_layouts.get(&surface)
                     && ui.tree.id() == tree_id
                     && ui.tree.settled_layout_revision() == revision
-                    && ((captured_size[0] - pane.layout_bounds.width).abs() > 0.5
-                        || (captured_size[1] - pane.layout_bounds.height).abs() > 0.5)
+                    && ((captured_size[0] - pane.layout_bounds().width).abs() > 0.5
+                        || (captured_size[1] - pane.layout_bounds().height).abs() > 0.5)
                 {
                     return None;
                 }
-                rect = rect.translated([pane.layout_bounds.x, pane.layout_bounds.y]);
-                return rect.intersection(pane.clip);
+                rect = rect.translated([pane.layout_bounds().x, pane.layout_bounds().y]);
+                return rect.intersection(pane.clip());
             }
             if dock.presented.is_some() {
                 return None;
@@ -2812,8 +2953,8 @@ impl HostSession {
                     return None;
                 }
                 if let Some(pane) = native.pane_placement {
-                    rect = rect.translated([pane.layout_bounds.x, pane.layout_bounds.y]);
-                    return rect.intersection(pane.clip);
+                    rect = rect.translated([pane.layout_bounds().x, pane.layout_bounds().y]);
+                    return rect.intersection(pane.clip());
                 }
             }
             return Some(rect);
@@ -2823,8 +2964,8 @@ impl HostSession {
                 return None;
             }
             if let Some(pane) = native.pane_placement {
-                rect = rect.translated([pane.layout_bounds.x, pane.layout_bounds.y]);
-                return rect.intersection(pane.clip);
+                rect = rect.translated([pane.layout_bounds().x, pane.layout_bounds().y]);
+                return rect.intersection(pane.clip());
             }
             return Some(rect);
         }
@@ -2914,15 +3055,23 @@ impl HostSession {
             #[cfg(feature = "backend-wgpu")] gpu_ownership: GpuOwnership,
         ) -> Self = {
             let primary = primary.into();
+            let startup = StartupTrace::from_env(std::env::var_os("FRET_STARTUP_TRACE").as_deref());
+            let text = fonts::SessionFonts::with_trace(policy, text, startup.as_ref());
+            #[cfg(feature = "backend-wgpu")]
+            let rendering = if config.backend == HostBackend::Cpu {
+                Default::default()
+            } else {
+                let start = startup.as_ref().map(|_| Instant::now());
+                let runtime = crate::surface::SurfaceRuntime::with_gpu(gpu_ownership);
+                if let (Some(trace), Some(start)) = (&startup, start) {
+                    trace.phases().instance = start.elapsed();
+                }
+                runtime
+            };
+            #[cfg(not(feature = "backend-wgpu"))]
+            let rendering = Default::default();
             Self {
-                #[cfg(feature = "backend-wgpu")]
-                rendering: if config.backend == HostBackend::Cpu {
-                    Default::default()
-                } else {
-                    crate::surface::SurfaceRuntime::with_gpu(gpu_ownership)
-                },
-                #[cfg(not(feature = "backend-wgpu"))]
-                rendering: Default::default(),
+                rendering,
                 config, shared_store: None, surfaces: HashMap::from([(SurfaceId::ROOT, (primary, KeepLifecycle::Keep))]),
                 #[cfg(feature = "external-driver")]
                 external_driver: None,
@@ -2930,7 +3079,7 @@ impl HostSession {
                 driver_denied_windows: HashMap::new(),
                 #[cfg(feature = "external-driver")]
                 headless_active: SurfaceId::ROOT,
-                text: fonts::SessionFonts::new(policy, text),
+                text,
                 on_action: None, texture_wake_revision: 0, profiler: None,
                 #[cfg(target_os = "windows")]
                 modal_redraw: ModalRedraw::default(),
@@ -2938,7 +3087,7 @@ impl HostSession {
                 spare_frame_stats: None,
                 windows: HashMap::new(), native: HashMap::new(), dock: None, modal_lock_window_id: None, modal_shortcut_lock: None, modal_focus_owner: None,
                 monitor_work_areas: Default::default(),
-                drag: MouseDrag::default(), driver: HostSessionDriver::default(), gamepads: None,
+                drag: MouseDrag::default(), driver: SessionDriver { core: HostSessionDriver::default(), startup }, gamepads: None,
                 platform_services: None,
                 #[cfg(target_os = "macos")]
                 macos_menus: None,
@@ -2992,7 +3141,7 @@ impl HostSession {
         on_action: Option<crate::app_host::ActionHandler>,
         #[cfg(feature = "backend-wgpu")] slots: crate::RenderSlots,
     ) {
-        self.driver = driver;
+        self.driver.core = driver;
         self.on_action = on_action;
         #[cfg(feature = "backend-wgpu")]
         {

@@ -181,18 +181,18 @@ fn resource_healing_and_reduced_motion_leave_no_new_damage_effects() {
 fn compass_wraps_both_ways_and_pins_outside_the_horizontal_fov() {
     let tape = CompassTape::new(90.0, 2.0).unwrap();
     let right = tape.project(359.0, 1.0, 3.0).unwrap();
-    near(right.delta_deg, 2.0);
-    near(right.x, 0.5 + 2.0 / 90.0);
-    assert_eq!((right.edge, right.elevation), (None, Elevation::Above));
+    near(right.delta_deg(), 2.0);
+    near(right.x(), 0.5 + 2.0 / 90.0);
+    assert_eq!((right.edge(), right.elevation()), (None, Elevation::Above));
     let left = tape.project(1.0, 359.0, -2.0).unwrap();
-    near(left.delta_deg, -2.0);
-    near(left.x, 0.5 - 2.0 / 90.0);
-    assert_eq!((left.edge, left.elevation), (None, Elevation::Level));
+    near(left.delta_deg(), -2.0);
+    near(left.x(), 0.5 - 2.0 / 90.0);
+    assert_eq!((left.edge(), left.elevation()), (None, Elevation::Level));
     let left = tape.project(0.0, 180.0, -3.0).unwrap();
-    assert_eq!((left.x, left.edge), (0.0, Some(CompassEdge::Left)));
-    assert_eq!(left.elevation, Elevation::Below);
+    assert_eq!((left.x(), left.edge()), (0.0, Some(CompassEdge::Left)));
+    assert_eq!(left.elevation(), Elevation::Below);
     let right = tape.project(0.0, 136.0, 0.0).unwrap();
-    assert_eq!((right.x, right.edge), (1.0, Some(CompassEdge::Right)));
+    assert_eq!((right.x(), right.edge()), (1.0, Some(CompassEdge::Right)));
     assert!(tape.project(f32::NAN, 0.0, 0.0).is_none());
 }
 
@@ -209,13 +209,13 @@ fn threats_merge_in_world_space_and_bearings_follow_the_camera() {
     assert_ne!(first, second);
     assert_eq!(ring.record(world_dir(-15.0), 0.6, 0.8), Some(first));
     let initial = ring.project(first, world_dir(0.0)).unwrap();
-    assert_eq!(initial.hits, 2);
-    near(initial.bearing_rad, 0.0);
-    near(initial.strength, 0.6);
+    assert_eq!(initial.hits(), 2);
+    near(initial.bearing_rad(), 0.0);
+    near(initial.strength(), 0.6);
     let rotated = ring.project(first, world_dir(90.0)).unwrap();
-    near(rotated.bearing_rad, -std::f32::consts::FRAC_PI_2);
+    near(rotated.bearing_rad(), -std::f32::consts::FRAC_PI_2);
     ring.tick(0.5);
-    near(ring.project(first, world_dir(90.0)).unwrap().alpha, 0.5);
+    near(ring.project(first, world_dir(90.0)).unwrap().alpha(), 0.5);
     assert!(ring.project(second, world_dir(90.0)).is_none());
     assert_eq!(ring.record(world_dir(90.0), 0.8, 0.1), Some(second));
     assert!(ring.project(first, [0.0, 1.0, 0.0]).is_none());
@@ -237,24 +237,24 @@ fn dynamic_reticle_projects_angular_spread_parallax_and_hitmarker_decay() {
                 90.0,
                 [1600.0, 800.0],
                 10.0,
-                Some(MuzzleParallax {
-                    lateral_offset: [0.25, 0.125],
-                    forward_depth: 1.0,
-                }),
+                Some(MuzzleParallax::new([0.25, 0.125], 1.0)),
             )
             .unwrap();
-        near(projected.spread_radius, 400.0 * 10.0_f32.to_radians().tan());
-        near(projected.center_offset[0], 100.0);
-        near(projected.center_offset[1], -50.0);
-        let hit = projected.hitmarker.unwrap();
-        assert_eq!(hit.kind, kind);
-        near(hit.alpha, 0.75);
+        near(
+            projected.spread_radius(),
+            400.0 * 10.0_f32.to_radians().tan(),
+        );
+        near(projected.center_offset()[0], 100.0);
+        near(projected.center_offset()[1], -50.0);
+        let hit = projected.hitmarker().unwrap();
+        assert_eq!(hit.kind(), kind);
+        near(hit.alpha(), 0.75);
     }
     reticle.tick(0.375);
     let clamped = reticle.project(0.0, [1600.0, 800.0], 10.0, None).unwrap();
-    assert!(clamped.spread_radius.is_finite());
-    assert!(clamped.spread_radius > 400.0);
-    assert!(clamped.hitmarker.is_none());
+    assert!(clamped.spread_radius().is_finite());
+    assert!(clamped.spread_radius() > 400.0);
+    assert!(clamped.hitmarker().is_none());
 }
 
 #[test]

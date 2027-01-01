@@ -2174,20 +2174,20 @@ fn avatar_order_stepper_2x_and_sidebar_iconless_fallback() {
     // 1. AvatarImage + AvatarFallback in BOTH declaration orders with a real solid vivid green texture!
     let mut provider = BuiltinAssetProvider::new();
     let mut fs = MemoryPackageFs::new();
-    for pkg in &provider.manifest().packages {
-        let root = match pkg.package_id.as_str() {
+    for pkg in provider.manifest().packages() {
+        let root = match pkg.package_id() {
             "@fret_ui/app" => "fret-ui-app",
             "@fret_ui/icons" => "fret-ui-icons",
             _ => continue,
         };
-        for asset in &pkg.assets {
-            let Some(rel) = asset.uri.strip_prefix(&format!("{}/", pkg.package_id)) else {
+        for asset in pkg.assets() {
+            let Some(rel) = asset.uri().strip_prefix(&format!("{}/", pkg.package_id())) else {
                 continue;
             };
             if let AssetStatus::Ready {
                 bytes: AssetBytes::Static(bytes),
                 ..
-            } = provider.fetch(&asset.uri)
+            } = provider.fetch(asset.uri())
             {
                 let path = format!("{root}/{rel}");
                 if let Ok(text) = std::str::from_utf8(bytes) {

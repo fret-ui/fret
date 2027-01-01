@@ -23,17 +23,53 @@ pub enum PointerClearance {
 /// An application's pane in the dockspace surface's logical coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PanePlacement {
-    /// Surface containing the pane.
-    pub surface: SurfaceId,
-    /// Application item rendered here.
-    pub item: ItemId,
-    /// Unclipped rectangle used for layout and coordinate conversion.
-    pub layout_bounds: Rect,
-    /// Visible clipping rectangle in surface coordinates.
-    pub clip: Rect,
+    pub(crate) surface: SurfaceId,
+    pub(crate) item: ItemId,
+    pub(crate) layout_bounds: Rect,
+    pub(crate) clip: Rect,
 }
 
 impl PanePlacement {
+    /// Places an item on a surface with a layout rectangle and visible clip.
+    pub const fn new(surface: SurfaceId, item: ItemId, layout_bounds: Rect, clip: Rect) -> Self {
+        Self {
+            surface,
+            item,
+            layout_bounds,
+            clip,
+        }
+    }
+
+    /// Surface containing the pane.
+    pub const fn surface(&self) -> SurfaceId {
+        self.surface
+    }
+
+    /// Application item rendered here.
+    pub const fn item(&self) -> ItemId {
+        self.item
+    }
+
+    /// Unclipped rectangle used for layout and coordinate conversion.
+    pub const fn layout_bounds(&self) -> Rect {
+        self.layout_bounds
+    }
+
+    /// Visible clipping rectangle in surface coordinates.
+    pub const fn clip(&self) -> Rect {
+        self.clip
+    }
+
+    /// Moves both the layout rectangle and clip by the same surface offset.
+    #[must_use]
+    pub fn translated(self, offset: [f32; 2]) -> Self {
+        Self {
+            layout_bounds: self.layout_bounds.translated(offset),
+            clip: self.clip.translated(offset),
+            ..self
+        }
+    }
+
     /// Converts a solved pane into a retained presentation placement.
     pub fn from_solved(surface: SurfaceId, pane: &SolvedPane) -> Self {
         Self {

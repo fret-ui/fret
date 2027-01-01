@@ -383,11 +383,13 @@ pub(super) fn check_leaf_measurements(
             .unwrap_or_else(|| resolved.style(node.style));
         let calc = |handle, basis| resolved.calc(&tree.styles.calcs, handle, basis);
         // A content edit may preserve the old probes while changing natural width.
-        layout.caches.single_lines.remove(id);
+        if !layout.caches.single_lines.is_empty() {
+            layout.caches.single_lines.remove(id);
+        }
         leaves.envelopes.remove(&id);
         // Validation replays finals in cache order without touching the clock.
         let mut final_slot = 0;
-        work.stable_measure = layout.caches.measures_as_before(node, |input| {
+        work.stable_measure = layout.caches.measures_as_before(id, node, |input| {
             let envelope_slot = final_slot;
             final_slot += usize::from(input.run_mode == taffy::RunMode::PerformLayout);
             leaves.layout(

@@ -153,6 +153,16 @@ impl ShortLayouts {
         }
         None
     }
+    pub(super) fn peek(
+        &self,
+        input: super::MeasureInput<'_>,
+        width: super::AvailableSpace,
+    ) -> Option<super::MeasuredText> {
+        let home = self.metrics_slot(input.text, input.style, input.scale)?;
+        let index = self.index(home, input.text, input.style, input.scale)?;
+        self.slots[index].as_ref()?.metrics.get(width, input.scale)
+    }
+
     pub(super) fn find(
         &mut self,
         home: usize,

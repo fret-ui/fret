@@ -38,10 +38,10 @@ async fn canonical_story_resolves_to_its_exact_builtin_source() {
     let mut provider = fret_ui_assets::BuiltinAssetProvider::new();
     let paths = provider
         .manifest()
-        .packages
+        .packages()
         .iter()
-        .flat_map(|package| &package.assets)
-        .map(|asset| asset.uri.clone())
+        .flat_map(|package| package.assets())
+        .map(|asset| asset.uri().to_owned())
         .collect::<Vec<_>>();
     let catalog = fret_tooling::stories::StoryCatalog::discover(
         fret_tooling::stories::embedded_story_sources(

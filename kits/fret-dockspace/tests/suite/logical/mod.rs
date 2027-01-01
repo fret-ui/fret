@@ -104,7 +104,7 @@ impl DockPainter for Recorder {
     }
 
     fn paint_pane(&mut self, placement: PanePlacement) -> Result<(), Self::Error> {
-        self.0.push(PaintOp::Pane(placement.item));
+        self.0.push(PaintOp::Pane(placement.item()));
         Ok(())
     }
 
@@ -123,9 +123,9 @@ fn tab_center(surface: &SolvedSurface, item: ItemId) -> LogicalPoint {
     let bounds = surface
         .tabs()
         .iter()
-        .find(|tab| tab.item == Some(item))
+        .find(|tab| tab.item() == Some(item))
         .unwrap()
-        .bounds;
+        .bounds();
     LogicalPoint::new(
         f64::from(bounds.x + bounds.width * 0.5),
         f64::from(bounds.y + bounds.height * 0.5),

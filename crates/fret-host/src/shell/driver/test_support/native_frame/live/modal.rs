@@ -134,7 +134,7 @@ pub(super) fn modal_sibling_retires_captured_touch_before_deferred_blur(
             .unwrap();
         let [x, y] = driver.session.windows[&PRIMARY]
             .input_mapping()
-            .physical_point([pane.layout_bounds.x + 20.0, pane.layout_bounds.y + 20.0]);
+            .physical_point([pane.layout_bounds().x + 20.0, pane.layout_bounds().y + 20.0]);
         PhysicalPosition::new(f64::from(x), f64::from(y))
     };
     let [origin, sibling] = [SURFACE, SIBLING].map(pane_point);
@@ -348,7 +348,7 @@ export component Main() {
         .unwrap();
     let [x, y] = driver.session.windows[&PRIMARY]
         .input_mapping()
-        .physical_point([pane.layout_bounds.x + 20.0, pane.layout_bounds.y + 80.0]);
+        .physical_point([pane.layout_bounds().x + 20.0, pane.layout_bounds().y + 80.0]);
     let touch = |state| WindowEvent::PointerButton {
         device_id: None,
         state,

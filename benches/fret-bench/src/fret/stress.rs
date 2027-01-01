@@ -271,15 +271,8 @@ struct Hud {
 }
 impl Hud {
     fn spawn(&mut self, n: usize) {
-        let event = DamageNumberEvent {
-            amount: (100 + n % 9900) as f32,
-            critical: n.is_multiple_of(5),
-        };
-        let motion = DamageNumberMotion {
-            duration: 2.,
-            drift: [10., -20.],
-            arc_height: 12.,
-        };
+        let event = DamageNumberEvent::new((100 + n % 9900) as f32, n.is_multiple_of(5));
+        let motion = DamageNumberMotion::new(2., [10., -20.], 12.);
         let point = [
             24. + (n % 16) as f32 * 77.,
             260. + ((n / 16) % 8) as f32 * 66.,
@@ -299,7 +292,7 @@ impl Work for Hud {
         }
         for (slot, &id) in self.slots.iter().enumerate() {
             let b = s.visible_box(id);
-            let [x, y] = self.pool.project(slot).unwrap().offset;
+            let [x, y] = self.pool.project(slot).unwrap().offset();
             assert!(
                 (b.x - x).abs() < 0.01 && (b.y - y).abs() < 0.01,
                 "damage slot {slot} at {b:?} vs {x},{y}"
@@ -320,11 +313,11 @@ impl Work for Hud {
         for (slot, &id) in self.slots.iter().enumerate() {
             let p = self.pool.project(slot).unwrap();
             let mut buf = [0; 23];
-            let label = format_damage_into(&mut buf, p.event);
+            let label = format_damage_into(&mut buf, p.event());
             s.tree.set_text_decorative_fixed(id, label).unwrap();
             s.tree
-                .set_paint_transform(id, Some(Affine2d::translation(p.offset)));
-            s.tree.node_mut(id).unwrap().set_opacity(p.alpha).unwrap();
+                .set_paint_transform(id, Some(Affine2d::translation(p.offset())));
+            s.tree.node_mut(id).unwrap().set_opacity(p.alpha()).unwrap();
         }
     }
 }

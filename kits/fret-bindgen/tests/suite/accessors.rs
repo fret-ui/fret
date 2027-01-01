@@ -22,8 +22,8 @@ fn bundle_reload_keeps_generated_handles_and_compatible_state_live() {
         .replace("160dp", "180dp");
     let candidate = parse_blueprint(&replacement).unwrap();
     assert_eq!(
-        output.code,
-        generate(&candidate, &Options::default()).unwrap().code
+        output.code(),
+        generate(&candidate, &Options::default()).unwrap().code()
     );
     let replacement = support::bundle(&candidate.compile(&[]).unwrap());
     assert_ne!(
@@ -89,16 +89,14 @@ fn bundle_reload_keeps_generated_handles_and_compatible_state_live() {
 fn private_state_is_not_a_host_path_or_an_override_target() {
     let blueprint = parse_blueprint(SOURCE).unwrap();
     let mut options = Options::default();
-    let paths = generate(&blueprint, &options).unwrap().manifest.paths;
+    let generated = generate(&blueprint, &options).unwrap();
+    let paths = generated.manifest().paths();
     assert_eq!(
-        paths
-            .iter()
-            .map(|path| path.name.as_str())
-            .collect::<Vec<_>>(),
+        paths.iter().map(|path| path.name()).collect::<Vec<_>>(),
         ["host.count", "host.title"]
     );
-    assert!(paths[0].writable);
-    assert!(!paths[1].writable);
+    assert!(paths[0].writable());
+    assert!(!paths[1].writable());
     options
         .path_names
         .insert("local:Main::draft".into(), "draft".into());

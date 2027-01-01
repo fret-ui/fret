@@ -21,16 +21,16 @@ impl TransactionSink<(CurveTransaction, GradientTransaction)> for CanvasDocument
         &mut self,
         (curve, gradient): (CurveTransaction, GradientTransaction),
     ) -> Result<(), &'static str> {
-        if self.curve != curve.before {
+        if self.curve != *curve.before() {
             return Err("curve");
         }
-        let staged_curve = curve.after;
-        if !self.gradient_editable || self.gradient != gradient.before {
+        let staged_curve = curve.into_after();
+        if !self.gradient_editable || self.gradient != *gradient.before() {
             return Err("gradient");
         }
         self.undo.push((
             std::mem::replace(&mut self.curve, staged_curve),
-            std::mem::replace(&mut self.gradient, gradient.after),
+            std::mem::replace(&mut self.gradient, gradient.into_after()),
         ));
         Ok(())
     }
@@ -67,8 +67,8 @@ fn second_target_rejection_leaves_both_gestures_available_for_retry_or_rollback(
             curve.pending_transaction().unwrap(),
             gradient.pending_transaction().unwrap(),
         );
-        assert_eq!(preview.0.before, baseline.0);
-        assert_eq!(preview.1.before, baseline.1);
+        assert_eq!(*preview.0.before(), baseline.0);
+        assert_eq!(*preview.1.before(), baseline.1);
         assert_eq!(document.apply(preview.clone()), Err("gradient"));
         assert_eq!(document.curve, baseline.0);
         assert_eq!(document.gradient, baseline.1);
@@ -114,13 +114,13 @@ fn curve_replay_keeps_keys_and_handles_and_accepts_duplicate_delivery() {
     let empty = replica.snapshot();
     assert!(!replica.replay_transaction(&edit));
     assert_eq!(replica.snapshot(), empty);
-    replica.restore(&edit.before);
+    replica.restore(edit.before());
     assert!(replica.begin_gesture());
     assert!(!replica.replay_transaction(&edit));
     assert!(replica.cancel_gesture());
     for _ in 0..2 {
         assert!(replica.replay_transaction(&edit));
-        assert_eq!(replica.snapshot(), edit.after);
+        assert_eq!(replica.snapshot(), *edit.after());
     }
     assert_ne!(replica.add_key([0.75, 0.75]).unwrap(), added);
 }
@@ -136,10 +136,10 @@ fn gradient_replay_keeps_stop_identity_color_and_interpolation() {
     let edit = gradient.commit_gesture().unwrap();
 
     let mut replica = GradientRamp::new(Color::BLACK, Color::WHITE).unwrap();
-    assert_eq!(replica.snapshot(), edit.before);
+    assert_eq!(replica.snapshot(), *edit.before());
     for _ in 0..2 {
         assert!(replica.replay_transaction(&edit));
-        assert_eq!(replica.snapshot(), edit.after);
+        assert_eq!(replica.snapshot(), *edit.after());
     }
     assert_ne!(replica.add_stop(0.5).unwrap(), added);
     let branched = replica.snapshot();

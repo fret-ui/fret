@@ -342,12 +342,12 @@ impl TableShowcaseApp {
             let mut total = 0usize;
             let mut counts: HashMap<&str, usize> = HashMap::new();
             if let Some(facets) = mounted.table.column_facets("status") {
-                for (val, count) in facets.unique_counts {
+                for (val, count) in facets.unique_counts() {
                     total += count;
                     if let Some(s) = val.as_str() {
                         for &known in &STATUS_VALUES {
                             if s == known {
-                                counts.insert(known, count);
+                                counts.insert(known, *count);
                             }
                         }
                     }
@@ -446,16 +446,16 @@ impl TableShowcaseApp {
                 let col_items: Vec<TableColItem> = COLUMNS
                     .iter()
                     .map(|spec| {
-                        let pin_tag = match mounted.table.column(spec.key).map(|c| c.pin) {
+                        let pin_tag = match mounted.table.column(spec.key).map(|c| c.pin()) {
                             Some(ColumnPin::Left) => "[L] ",
                             Some(ColumnPin::Right) => "[R] ",
                             _ => "",
                         };
                         let sort_tag = sort
                             .iter()
-                            .position(|s| s.column.as_str() == spec.key)
+                            .position(|s| s.column().as_str() == spec.key)
                             .map(|idx| {
-                                let arrow = match sort[idx].direction {
+                                let arrow = match sort[idx].direction() {
                                     SortDirection::Ascending => "↑",
                                     SortDirection::Descending => "↓",
                                 };
@@ -536,14 +536,12 @@ impl TableShowcaseApp {
 
         let window = table.window(
             tree,
-            WindowRequest {
-                viewport: viewport.map(f64::from),
-                scroll: self.scroll,
-                overscan: [1, 2],
-                row_anchor: ScrollAnchor::Start,
-                sticky_groups: true,
-                pinned_rows: &[],
-            },
+            WindowRequest::new(viewport.map(f64::from))
+                .with_scroll(self.scroll)
+                .with_overscan([1, 2])
+                .with_row_anchor(ScrollAnchor::Start)
+                .with_sticky_groups(true)
+                .with_pinned_rows(&[]),
         );
         self.scroll = window.scroll;
 
@@ -555,12 +553,12 @@ impl TableShowcaseApp {
         ]);
         let mut group_labels: HashMap<TableRowKey, String> = HashMap::new();
         for row in &window.rows {
-            if let TableRowKey::Group { column, value } = &row.row.key {
-                let chevron = if row.row.expanded { "[-]" } else { "[+]" };
+            if let TableRowKey::Group { column, value } = row.row().key() {
+                let chevron = if row.row().expanded() { "[-]" } else { "[+]" };
                 let display_val = format_group_value(value);
                 let summary = table
                     .table
-                    .group_aggregates(&row.row.key, &group_specs)
+                    .group_aggregates(row.row().key(), &group_specs)
                     .map(|aggs| {
                         let count = aggs.get("asset").and_then(UiValue::as_u64).unwrap_or(0);
                         let kb = aggs
@@ -579,7 +577,7 @@ impl TableShowcaseApp {
                         )
                     })
                     .unwrap_or_else(|| format!("{chevron}  {column}: {display_val}"));
-                group_labels.insert(row.row.key.clone(), summary);
+                group_labels.insert(row.row().key().clone(), summary);
             }
         }
 
@@ -588,25 +586,25 @@ impl TableShowcaseApp {
         let mut cell_statuses: HashMap<CellKey, String> = HashMap::new();
         let mut row_is_parent: HashMap<String, bool> = HashMap::new();
         for row in &window.rows {
-            let TableRowKey::Data(row_key) = &row.row.key else {
+            let TableRowKey::Data(row_key) = row.row().key() else {
                 continue;
             };
-            row_is_parent.insert(row_key.to_string(), row.row.has_children);
+            row_is_parent.insert(row_key.to_string(), row.row().has_children());
             let Some(record) = table.table.row(row_key) else {
                 continue;
             };
             for col in &window.columns {
                 let key = CellKey {
                     row: row_key.clone(),
-                    column: col.key.clone(),
+                    column: col.key().clone(),
                 };
-                let raw = record.cell(col.key.as_str());
-                let formatted = if col.key.as_str() == "asset" {
+                let raw = record.cell(col.key().as_str());
+                let formatted = if col.key().as_str() == "asset" {
                     let base = raw.and_then(UiValue::as_str).unwrap_or("");
-                    let indent = "    ".repeat(row.row.depth);
-                    let marker = if row.row.has_children {
-                        if row.row.expanded { "[-] " } else { "[+] " }
-                    } else if row.row.depth > 0 {
+                    let indent = "    ".repeat(row.row().depth());
+                    let marker = if row.row().has_children() {
+                        if row.row().expanded() { "[-] " } else { "[+] " }
+                    } else if row.row().depth() > 0 {
                         "· "
                     } else {
                         ""
@@ -618,7 +616,7 @@ impl TableShowcaseApp {
                         Some(UiValue::U64(n)) => format_int(*n as i64),
                         Some(UiValue::F64(n)) => format!("{n:.1}"),
                         Some(UiValue::Str(s)) => {
-                            if col.key.as_str() == "status" {
+                            if col.key().as_str() == "status" {
                                 cell_statuses.insert(key.clone(), s.to_string());
                             }
                             s.to_string()
@@ -653,13 +651,13 @@ impl TableShowcaseApp {
 
         // Style all resident rows (group banners, sticky banners, data rows) and cells.
         for row in &window.rows {
-            let Some(row_node_id) = table.row_node(&row.row.key) else {
+            let Some(row_node_id) = table.row_node(row.row().key()) else {
                 continue;
             };
             tree.set_control_activation(row_node_id, true);
-            match &row.row.key {
+            match row.row().key() {
                 TableRowKey::Group { .. } => {
-                    if let Some(label) = group_labels.get(&row.row.key) {
+                    if let Some(label) = group_labels.get(row.row().key()) {
                         let _ = tree
                             .node_mut(row_node_id)
                             .and_then(|mut n| n.set_text(label.as_str()));
@@ -677,7 +675,7 @@ impl TableShowcaseApp {
                     let _ = n.apply_property("text-overflow", &"ellipsis".into());
                     let _ = n.apply_property(
                         "border-color",
-                        &UiValue::Color(if row.sticky {
+                        &UiValue::Color(if row.sticky() {
                             palette.selected_border
                         } else {
                             palette.border_default
@@ -685,7 +683,7 @@ impl TableShowcaseApp {
                     );
                     let _ = n.apply_property(
                         "border-bottom-width",
-                        &UiValue::I64(if row.sticky { 2 } else { 1 }),
+                        &UiValue::I64(if row.sticky() { 2 } else { 1 }),
                     );
                     n.edit_style(|style| {
                         style.padding.left = Some(Length::Px(12.0));
@@ -704,7 +702,7 @@ impl TableShowcaseApp {
                         .unwrap_or(false);
                     let base_bg = if row_selected {
                         palette.selected_bg
-                    } else if row.index % 2 == 1 {
+                    } else if row.index() % 2 == 1 {
                         palette.row_alt_bg
                     } else {
                         palette.row_bg
@@ -719,7 +717,7 @@ impl TableShowcaseApp {
                     for col in &window.columns {
                         let key = CellKey {
                             row: data_key.clone(),
-                            column: col.key.clone(),
+                            column: col.key().clone(),
                         };
                         let Some(cell_node_id) = table.cell_node(&key) else {
                             continue;
@@ -729,8 +727,8 @@ impl TableShowcaseApp {
                                 .node_mut(cell_node_id)
                                 .and_then(|mut n| n.set_text(caption.as_str()));
                         }
-                        let cell_selected = table.table.cell_selected(data_key, col.key.as_str());
-                        let spec = COLUMNS.iter().find(|s| s.key == col.key.as_str());
+                        let cell_selected = table.table.cell_selected(data_key, col.key().as_str());
+                        let spec = COLUMNS.iter().find(|s| s.key == col.key().as_str());
                         let numeric = spec.is_some_and(|s| s.numeric);
                         let (cell_bg, ink) = if cell_selected {
                             (palette.selected_bg, palette.ink_primary)
@@ -741,12 +739,12 @@ impl TableShowcaseApp {
                             } else {
                                 (tint, status_ink)
                             }
-                        } else if !row_selected && col.pin != ColumnPin::None {
+                        } else if !row_selected && col.pin() != ColumnPin::None {
                             (palette.pinned_bg, palette.ink_primary)
                         } else {
                             (
                                 base_bg,
-                                if is_parent || col.key.as_str() == "asset" {
+                                if is_parent || col.key().as_str() == "asset" {
                                     palette.ink_primary
                                 } else {
                                     palette.ink_secondary
@@ -761,8 +759,8 @@ impl TableShowcaseApp {
                         let _ = cell_node.apply_property(
                             "font-weight",
                             &UiValue::I64(
-                                if (is_parent && col.key.as_str() == "asset")
-                                    || col.key.as_str() == "status"
+                                if (is_parent && col.key().as_str() == "asset")
+                                    || col.key().as_str() == "status"
                                 {
                                     600
                                 } else {
@@ -779,7 +777,7 @@ impl TableShowcaseApp {
                         let _ = cell_node.apply_property("text-overflow", &"ellipsis".into());
                         let align = if numeric {
                             "end"
-                        } else if col.key.as_str() == "status" || col.key.as_str() == "lod" {
+                        } else if col.key().as_str() == "status" || col.key().as_str() == "lod" {
                             "center"
                         } else {
                             "start"
@@ -787,7 +785,7 @@ impl TableShowcaseApp {
                         let _ = cell_node.apply_property("text-align", &align.into());
                         let border_color = if cell_selected {
                             palette.selected_border
-                        } else if col.pin != ColumnPin::None {
+                        } else if col.pin() != ColumnPin::None {
                             palette.border_default
                         } else {
                             palette.border_subtle
@@ -796,7 +794,7 @@ impl TableShowcaseApp {
                             cell_node.apply_property("border-color", &UiValue::Color(border_color));
                         let _ = cell_node.apply_property(
                             "border-right-width",
-                            &UiValue::I64(if cell_selected || col.pin == ColumnPin::Left {
+                            &UiValue::I64(if cell_selected || col.pin() == ColumnPin::Left {
                                 1
                             } else {
                                 0
@@ -804,7 +802,7 @@ impl TableShowcaseApp {
                         );
                         let _ = cell_node.apply_property(
                             "border-left-width",
-                            &UiValue::I64(if cell_selected || col.pin == ColumnPin::Right {
+                            &UiValue::I64(if cell_selected || col.pin() == ColumnPin::Right {
                                 1
                             } else {
                                 0
@@ -891,20 +889,20 @@ impl TableShowcaseApp {
         let Some(top_row) = window.header_groups.first() else {
             return Ok(());
         };
-        for cell in &top_row.cells {
-            if !cell.visible || matches!(cell.kind, HeaderKind::Placeholder(_)) {
+        for cell in top_row.cells() {
+            if !cell.visible() || matches!(cell.kind(), HeaderKind::Placeholder(_)) {
                 continue;
             }
-            let (label, is_group) = match &cell.kind {
+            let (label, is_group) = match cell.kind() {
                 HeaderKind::Group { label, .. } => (label.as_str(), true),
-                HeaderKind::Leaf(_) => match cell.pin {
+                HeaderKind::Leaf(_) => match cell.pin() {
                     ColumnPin::Left => ("Pinned Left", false),
                     ColumnPin::Right => ("Pinned Right", false),
                     ColumnPin::None => ("", false),
                 },
                 HeaderKind::Placeholder(_) => continue,
             };
-            let zone = match cell.pin {
+            let zone = match cell.pin() {
                 ColumnPin::Left => 0,
                 ColumnPin::None => 1,
                 ColumnPin::Right => 2,
@@ -913,7 +911,7 @@ impl TableShowcaseApp {
                 continue;
             };
             let region = &regions[zone];
-            let local_x = (cell.x - region.start) as f32;
+            let local_x = (cell.x() - region.start) as f32;
             let node =
                 tree.spawn_child(clip_id, NodeKind::Text(label.into()), NodeStyle::default())?;
             self.group_band_cells.push(node);
@@ -954,7 +952,7 @@ impl TableShowcaseApp {
                     style.position = Position::Absolute;
                     style.inset.left = Some(Length::Px(local_x));
                     style.inset.top = Length::Px(0.0);
-                    style.w = Some(AxisSizing::Length(Length::Px(cell.width as f32)));
+                    style.w = Some(AxisSizing::Length(Length::Px(cell.width() as f32)));
                     style.h = Some(AxisSizing::Length(Length::Px(band_h)));
                     style.padding.left = Some(Length::Px(10.0));
                     style.padding.right = Some(Length::Px(10.0));
@@ -1045,7 +1043,12 @@ impl TableShowcaseApp {
             return;
         };
         let total_rows = mounted.table.row_order().len();
-        let total_cols = mounted.table.columns().iter().filter(|c| c.visible).count();
+        let total_cols = mounted
+            .table
+            .columns()
+            .iter()
+            .filter(|c| c.visible())
+            .count();
         if total_rows == 0 || total_cols == 0 {
             self.status_banner = "Nothing to export (0 matching rows)".into();
             self.store_dirty = true;
@@ -1207,8 +1210,10 @@ impl TableShowcaseApp {
                         .table
                         .row_order()
                         .iter()
-                        .filter(|r| r.has_children || matches!(r.key, TableRowKey::Group { .. }))
-                        .map(|r| r.key.clone())
+                        .filter(|r| {
+                            r.has_children() || matches!(*r.key(), TableRowKey::Group { .. })
+                        })
+                        .map(|r| r.key().clone())
                         .collect();
                     for key in keys {
                         let _ = mounted.table.set_expanded(key, expand);
@@ -1510,7 +1515,7 @@ impl HostApp for TableShowcaseApp {
                 .table
                 .columns()
                 .iter()
-                .map(|c| (c.key.clone(), c.size))
+                .map(|c| (c.key().clone(), c.size()))
                 .collect();
             let handled = table.handle_input(&mut ui.tree, event, response);
             if handled {
@@ -1524,8 +1529,8 @@ impl HostApp for TableShowcaseApp {
                             .iter()
                             .map(|s| format!(
                                 "{} {}",
-                                s.column,
-                                if s.direction == SortDirection::Ascending {
+                                s.column(),
+                                if s.direction() == SortDirection::Ascending {
                                     "↑"
                                 } else {
                                     "↓"
@@ -1537,13 +1542,15 @@ impl HostApp for TableShowcaseApp {
                 } else if let Some(change) = table.take_column_order_change() {
                     self.status_banner = format!(
                         "Reordered column `{}` ({} -> {})",
-                        change.column, change.from, change.to
+                        change.column(),
+                        change.from(),
+                        change.to()
                     );
                 } else if table
                     .table
                     .columns()
                     .iter()
-                    .map(|c| (c.key.clone(), c.size))
+                    .map(|c| (c.key().clone(), c.size()))
                     .collect::<Vec<_>>()
                     != cols_before
                 {
@@ -1563,17 +1570,17 @@ impl HostApp for TableShowcaseApp {
                 && let Some(target) = ui.tree.input_activation()
                 && let Some(window) = &self.table_window
                 && let Some(vis_row) = window.rows.iter().find(|row| {
-                    let row_node = table.row_node(&row.row.key);
+                    let row_node = table.row_node(row.row().key());
                     row_node == Some(target)
-                        || matches!(&row.row.key, TableRowKey::Data(data_key) if window.columns.iter().any(|c| {
+                        || matches!(row.row().key(), TableRowKey::Data(data_key) if window.columns.iter().any(|c| {
                             table.cell_node(&CellKey {
                                 row: data_key.clone(),
-                                column: c.key.clone(),
+                                column: c.key().clone(),
                             }) == Some(target)
                         }))
                 })
             {
-                let key = vis_row.row.key.clone();
+                let key = vis_row.row().key().clone();
                 let now = Instant::now();
                 let is_double_click = self
                     .last_click
@@ -1582,14 +1589,14 @@ impl HostApp for TableShowcaseApp {
                 self.last_click = Some((key.clone(), now));
                 match &key {
                     TableRowKey::Group { .. } => {
-                        let next = !vis_row.row.expanded;
+                        let next = !vis_row.row().expanded();
                         let _ = table.table.set_expanded(key, next);
                         self.table_dirty = true;
                         self.store_dirty = true;
                         response.consumed = true;
                     }
                     TableRowKey::Data(data_key) => {
-                        let clicked_chevron = vis_row.row.has_children
+                        let clicked_chevron = vis_row.row().has_children()
                             && table
                                 .cell_node(&CellKey {
                                     row: data_key.clone(),
@@ -1602,10 +1609,10 @@ impl HostApp for TableShowcaseApp {
                                     } else {
                                         point[0] - bounds.x
                                     };
-                                    dx <= 36.0 + (vis_row.row.depth as f32) * 16.0
+                                    dx <= 36.0 + (vis_row.row().depth() as f32) * 16.0
                                 });
-                        if vis_row.row.has_children && (clicked_chevron || is_double_click) {
-                            let next = !vis_row.row.expanded;
+                        if vis_row.row().has_children() && (clicked_chevron || is_double_click) {
+                            let next = !vis_row.row().expanded();
                             let _ = table.table.set_expanded(key.clone(), next);
                             self.status_banner = format!(
                                 "{} `{}`",
@@ -2043,7 +2050,7 @@ fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
     {
         let window = app.table_window.as_ref().ok_or("missing grouped window")?;
         assert!(
-            window.rows.iter().any(|r| r.sticky),
+            window.rows.iter().any(|r| r.sticky()),
             "scrolled grouped table should display a sticky group header"
         );
         assert!(
@@ -2076,7 +2083,7 @@ fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
             window
                 .rows
                 .iter()
-                .any(|r| (r.height - f64::from(TALL_PARENT_HEIGHT)).abs() < 0.5),
+                .any(|r| (r.height() - f64::from(TALL_PARENT_HEIGHT)).abs() < 0.5),
             "variable row height override should be reflected in window"
         );
     }
@@ -2207,7 +2214,7 @@ mod tests {
             .table
             .column_facets("status")
             .ok_or("missing status column facets")?;
-        assert!(!facets.unique_counts.is_empty());
+        assert!(!facets.unique_counts().is_empty());
         Ok(())
     }
 

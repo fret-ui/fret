@@ -997,10 +997,10 @@ where
         if !self.cards() {
             return self.paint_content(placement);
         }
-        let card = if let Some(&bounds) = self.titles.card_bounds.get(&placement.item) {
-            self.card(rect(bounds), Some(placement.item))
+        let card = if let Some(&bounds) = self.titles.card_bounds.get(&placement.item()) {
+            self.card(rect(bounds), Some(placement.item()))
         } else {
-            let card = self.card(placement.layout_bounds, Some(placement.item));
+            let card = self.card(placement.layout_bounds(), Some(placement.item()));
             self.paint_card(card);
             card
         };
@@ -1037,8 +1037,8 @@ where
         popup: &SolvedOpenPopup,
     ) -> Result<(), HostError> {
         let palette = self.theme();
-        self.fill_framed(popup.menu.bounds, palette.chrome, palette.guide_border);
-        for row in &popup.menu.rows {
+        self.fill_framed(popup.menu().bounds, palette.chrome, palette.guide_border);
+        for row in &popup.menu().rows {
             if let Some(clip) = row.visible_bounds {
                 let highlight = self
                     .titles
@@ -1047,7 +1047,7 @@ where
                 if highlight {
                     self.fill(clip, palette.selected);
                 }
-                if let Some(member) = popup.members.get(row.member_ordinal) {
+                if let Some(member) = popup.members().get(row.member_ordinal) {
                     let fill = if highlight {
                         palette.selected
                     } else {
@@ -1160,8 +1160,9 @@ pub(super) fn compose_pane(
     pane: PanePlacement,
     place_slot: impl FnMut(u32) -> u32,
 ) -> Result<(), HostError> {
-    destination.push(DrawCmd::PushClip(ClipShape::host_rect(pane.clip)));
-    let transform = Affine2d::translation([pane.layout_bounds.x, pane.layout_bounds.y]).matrix();
+    destination.push(DrawCmd::PushClip(ClipShape::host_rect(pane.clip())));
+    let transform =
+        Affine2d::translation([pane.layout_bounds().x, pane.layout_bounds().y]).matrix();
     let result =
         destination.append_remapped(source, Some((transform, SnapMode::Pixel)), place_slot);
     destination.push(DrawCmd::PopClip);
@@ -1231,7 +1232,7 @@ fn dock_overflow_renders_decorations_and_close_on_both_edges() {
             )
             .unwrap();
         let popup = frame.popup().unwrap();
-        let row = &popup.menu.rows[0];
+        let row = &popup.menu().rows[0];
         titles.popup_id = frame.popup_id();
         let target = (frame.popup_id().unwrap(), row.key);
         titles.update_popup_close(Some(target), Some(direction == LayoutDirection::Rtl));
@@ -1256,14 +1257,14 @@ fn dock_overflow_renders_decorations_and_close_on_both_edges() {
         CpuUiRenderer::new()
             .render(
                 &list,
-                CpuTarget {
-                    pixels: &mut pixels,
+                CpuTarget::new(
+                    &mut pixels,
                     width,
                     height,
-                    stride: width as usize * 4,
-                    format: CpuPixelFormat::Rgba8Srgb,
-                    scale_factor: scale,
-                },
+                    width as usize * 4,
+                    CpuPixelFormat::Rgba8Srgb,
+                    scale,
+                ),
                 fret_render::DamageRegion::FULL,
                 &text,
             )
@@ -1273,7 +1274,7 @@ fn dock_overflow_renders_decorations_and_close_on_both_edges() {
         let close = row.close_bounds().unwrap();
         let edge = pixel(px(close.x() + 1.), px(close.y() + 1.));
         assert_ne!(edge, pixel(px(row.bounds.x() + 1.), px(close.y() + 1.)));
-        let plain = popup.menu.rows[1].slots.text.layout_bounds;
+        let plain = popup.menu().rows[1].slots.text.layout_bounds;
         let start = match direction {
             LayoutDirection::Ltr => plain.x(),
             LayoutDirection::Rtl => plain.x() + plain.width() - 20.,
@@ -1461,14 +1462,14 @@ fn scroll_buttons_paint_and_scroll_logically_in_ltr_and_rtl() {
             CpuUiRenderer::new()
                 .render(
                     &list,
-                    CpuTarget {
-                        pixels: &mut pixels,
-                        width: SIZE[0],
-                        height: SIZE[1],
-                        stride: SIZE[0] as usize * 4,
-                        format: CpuPixelFormat::Rgba8Srgb,
-                        scale_factor: 1.,
-                    },
+                    CpuTarget::new(
+                        &mut pixels,
+                        SIZE[0],
+                        SIZE[1],
+                        SIZE[0] as usize * 4,
+                        CpuPixelFormat::Rgba8Srgb,
+                        1.,
+                    ),
                     DamageRegion::FULL,
                     &text,
                 )
@@ -1505,11 +1506,8 @@ fn scroll_buttons_paint_and_scroll_logically_in_ltr_and_rtl() {
         }
 
         let mut input = DockInputController::new();
-        let press = DockPointerButton {
-            device: Default::default(),
-            pointer: PointerId::Mouse,
-            button: PointerButton::Primary,
-        };
+        let press =
+            DockPointerButton::new(Default::default(), PointerId::Mouse, PointerButton::Primary);
         let mut frame = frame;
         let mut advanced = 0.;
         for (hit, point) in [
@@ -1556,12 +1554,12 @@ fn dock_focus_rings_stay_out_of_the_neighbor_and_tab_header() {
 
     const SIZE: [u32; 2] = [128, 64];
     let pane_bounds = Rect::new(8.0, 12.0, 24.0, 24.0);
-    let pane = PanePlacement {
-        surface: SurfaceId::const_new::<1>(),
-        item: dockspace::ItemId::const_new::<1>(),
-        layout_bounds: pane_bounds,
-        clip: pane_bounds,
-    };
+    let pane = PanePlacement::new(
+        SurfaceId::const_new::<1>(),
+        dockspace::ItemId::const_new::<1>(),
+        pane_bounds,
+        pane_bounds,
+    );
     let mut list = DrawList::new();
     let header = Color::from_srgb8(36, 54, 95, 255);
     let neighbor = Color::from_srgb8(48, 85, 61, 255);
@@ -1611,16 +1609,13 @@ fn dock_focus_rings_stay_out_of_the_neighbor_and_tab_header() {
     palette.group_border_width = 2.;
     for (x, tabbed) in [(68., false), (100., true)] {
         let bounds = Rect::new(x, 12., 24., 24.);
-        let placement = PanePlacement {
-            layout_bounds: bounds,
-            clip: bounds,
-            ..pane
-        };
+        let placement = PanePlacement::new(pane.surface(), pane.item(), bounds, bounds);
         let card = Rect::new(x, 6., 24., 30.);
         if tabbed {
-            titles
-                .card_bounds
-                .insert(pane.item, LogicalRect::new(x.into(), 6., 24., 30.).unwrap());
+            titles.card_bounds.insert(
+                pane.item(),
+                LogicalRect::new(x.into(), 6., 24., 30.).unwrap(),
+            );
         }
         let mut painter = Painter {
             list: &mut list,
@@ -1689,14 +1684,14 @@ fn dock_focus_rings_stay_out_of_the_neighbor_and_tab_header() {
     CpuUiRenderer::new()
         .render(
             &list,
-            CpuTarget {
-                pixels: &mut cpu,
-                width: SIZE[0],
-                height: SIZE[1],
-                stride: SIZE[0] as usize * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: 1.0,
-            },
+            CpuTarget::new(
+                &mut cpu,
+                SIZE[0],
+                SIZE[1],
+                SIZE[0] as usize * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                1.0,
+            ),
             DamageRegion::FULL,
             &font_resolver(|_| None),
         )
@@ -1989,14 +1984,14 @@ fn dock_composition_uses_the_content_origin_and_clip_at_native_scale() {
                 #[cfg(feature = "backend-cpu")]
                 chrome: None,
                 pane: |pane: PanePlacement, list: &mut DrawList, _: &mut TextLayoutCache| {
-                    let [red, green, blue] = pane_ink(pane.item);
+                    let [red, green, blue] = pane_ink(pane.item());
                     let mut source = DrawList::new();
                     source.push_quad(
                         Rect::new(
                             0.0,
                             0.0,
-                            pane.layout_bounds.width,
-                            pane.layout_bounds.height,
+                            pane.layout_bounds().width,
+                            pane.layout_bounds().height,
                         ),
                         Color::from_srgb8(red, green, blue, 255),
                         Default::default(),
@@ -2017,14 +2012,14 @@ fn dock_composition_uses_the_content_origin_and_clip_at_native_scale() {
     renderer
         .render(
             &list,
-            CpuTarget {
-                pixels: &mut pixels,
+            CpuTarget::new(
+                &mut pixels,
                 width,
                 height,
                 stride,
-                format: Default::default(),
-                scale_factor: mapping.scale(),
-            },
+                Default::default(),
+                mapping.scale(),
+            ),
             DamageRegion::FULL,
             &text,
         )
@@ -2041,9 +2036,9 @@ fn dock_composition_uses_the_content_origin_and_clip_at_native_scale() {
     );
     assert_ne!(pixel(10, content.y as u32), [12, 16, 20, 255]);
     for &pane in solved.panes() {
-        let point = [pane.layout_bounds.x + 20.0, pane.layout_bounds.y + 20.0];
+        let point = [pane.layout_bounds().x + 20.0, pane.layout_bounds().y + 20.0];
         let [x, y] = mapping.physical_point(point);
-        let [red, green, blue] = pane_ink(pane.item);
+        let [red, green, blue] = pane_ink(pane.item());
         assert_eq!(pixel(x as u32, y as u32), [red, green, blue, 255]);
     }
     if let Some(path) = std::env::var_os("FRET_DOCK_CAPTURE_RGBA") {
@@ -2144,14 +2139,14 @@ fn drop_guide_renders_five_way_directional_cues_in_dark_and_light() {
     renderer
         .render(
             &list,
-            CpuTarget {
-                pixels: &mut pixels,
-                width: size[0],
-                height: size[1],
+            CpuTarget::new(
+                &mut pixels,
+                size[0],
+                size[1],
                 stride,
-                format: Default::default(),
-                scale_factor: 1.0,
-            },
+                Default::default(),
+                1.0,
+            ),
             DamageRegion::FULL,
             &text,
         )
@@ -2252,14 +2247,14 @@ fn focused_splitter_paints_contrasting_divider() {
         CpuUiRenderer::new()
             .render(
                 &list,
-                CpuTarget {
-                    pixels: &mut pixels,
-                    width: WIDTH,
-                    height: HEIGHT,
-                    stride: WIDTH as usize * 4,
-                    format: CpuPixelFormat::Rgba8Srgb,
-                    scale_factor: 1.,
-                },
+                CpuTarget::new(
+                    &mut pixels,
+                    WIDTH,
+                    HEIGHT,
+                    WIDTH as usize * 4,
+                    CpuPixelFormat::Rgba8Srgb,
+                    1.,
+                ),
                 fret_render::DamageRegion::FULL,
                 &text,
             )
@@ -2480,14 +2475,14 @@ fn oversized_active_tab_indicator_never_covers_keyboard_focus_frame() {
     CpuUiRenderer::new()
         .render(
             &list,
-            CpuTarget {
-                pixels: &mut pixels,
-                width: SIZE[0],
-                height: SIZE[1],
-                stride: SIZE[0] as usize * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: 1.0,
-            },
+            CpuTarget::new(
+                &mut pixels,
+                SIZE[0],
+                SIZE[1],
+                SIZE[0] as usize * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                1.0,
+            ),
             DamageRegion::FULL,
             &text,
         )
@@ -2648,7 +2643,7 @@ fn dock_chrome_polish() {
             palette,
             pane: |placement: PanePlacement, list: &mut DrawList, _: &mut TextLayoutCache| {
                 list.push_quad(
-                    placement.layout_bounds,
+                    placement.layout_bounds(),
                     Color::from_srgb8(28, 34, 44, 255),
                     Default::default(),
                     1.,
@@ -2665,14 +2660,14 @@ fn dock_chrome_polish() {
     CpuUiRenderer::new()
         .render(
             &list,
-            CpuTarget {
-                pixels: &mut pixels,
-                width: WIDTH,
-                height: HEIGHT,
-                stride: WIDTH as usize * 4,
-                format: CpuPixelFormat::Rgba8Srgb,
-                scale_factor: 1.,
-            },
+            CpuTarget::new(
+                &mut pixels,
+                WIDTH,
+                HEIGHT,
+                WIDTH as usize * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                1.,
+            ),
             fret_render::DamageRegion::FULL,
             &host.text,
         )

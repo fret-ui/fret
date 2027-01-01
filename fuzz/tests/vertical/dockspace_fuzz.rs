@@ -96,13 +96,14 @@ impl DockPainter for InvariantPainter {
     }
 
     fn paint_pane(&mut self, placement: PanePlacement) -> Result<(), Self::Error> {
+        let bounds = placement.layout_bounds();
         assert!(
-            placement.layout_bounds.x.is_finite()
-                && placement.layout_bounds.y.is_finite()
-                && placement.layout_bounds.width.is_finite()
-                && placement.layout_bounds.height.is_finite()
-                && placement.layout_bounds.width >= 0.0
-                && placement.layout_bounds.height >= 0.0
+            bounds.x.is_finite()
+                && bounds.y.is_finite()
+                && bounds.width.is_finite()
+                && bounds.height.is_finite()
+                && bounds.width >= 0.0
+                && bounds.height >= 0.0
         );
         self.panes += 1;
         Ok(())
@@ -117,7 +118,7 @@ impl DockPainter for InvariantPainter {
         _: SurfaceId,
         popup: &fret_dockspace::SolvedOpenPopup,
     ) -> Result<(), Self::Error> {
-        assert_finite_rect(popup.menu.bounds);
+        assert_finite_rect(popup.menu().bounds);
         self.popups += 1;
         Ok(())
     }
@@ -295,8 +296,9 @@ pub(super) fn fuzz_dockspace(stream: &[u8]) {
                     .tabs()
                     .get(usize::from(a) % surface.tabs().len().max(1))
                 {
-                    let start_x = f64::from(tab.bounds.x + tab.bounds.width * 0.5);
-                    let start_y = f64::from(tab.bounds.y + tab.bounds.height * 0.5);
+                    let bounds = tab.bounds();
+                    let start_x = f64::from(bounds.x + bounds.width * 0.5);
+                    let start_y = f64::from(bounds.y + bounds.height * 0.5);
                     let dest_x = (f64::from(b) / 255.0) * size.0;
                     let dest_y = (f64::from(c) / 255.0) * size.1;
                     if let (Ok(start), Ok(dest)) = (
@@ -342,10 +344,11 @@ pub(super) fn fuzz_dockspace(stream: &[u8]) {
             }
             6 => {
                 // Drive tab spring-load hover dwell and activate on trigger.
-                if let Some(tab) = surface.tabs().iter().find(|t| !t.selected) {
+                if let Some(tab) = surface.tabs().iter().find(|t| !t.selected()) {
+                    let bounds = tab.bounds();
                     let pt = [
-                        tab.bounds.x + tab.bounds.width * 0.5,
-                        tab.bounds.y + tab.bounds.height * 0.5,
+                        bounds.x + bounds.width * 0.5,
+                        bounds.y + bounds.height * 0.5,
                     ];
                     let dwell = Duration::from_millis(u64::from(b) * 2);
                     if let Some(item) = spring.update(&surface, true, Some(pt), dwell) {

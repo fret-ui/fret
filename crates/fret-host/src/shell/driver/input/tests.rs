@@ -74,7 +74,7 @@ fn overflow_keyboard_visits_visible_members_and_reveals_clipped_rows() {
             .surface
             .popup()
             .unwrap()
-            .menu;
+            .menu();
         let selected = dock.popup_highlight.unwrap();
         let row = menu.rows.iter().find(|row| row.key == selected).unwrap();
         assert_eq!(row.visible_bounds, Some(row.bounds));
@@ -94,7 +94,7 @@ fn overflow_keyboard_visits_visible_members_and_reveals_clipped_rows() {
         .surface
         .popup()
         .unwrap()
-        .menu;
+        .menu();
     let partial = menu
         .rows
         .iter()
@@ -282,12 +282,12 @@ fn dock_scroll_session(config: crate::session::HostConfig) -> crate::session::Ho
 
 fn seed_dock_scroll(driver: &mut Driver<()>) {
     let dock = driver.session.dock.as_mut().unwrap();
-    let placement = fret_dockspace::PanePlacement {
-        surface: DOCK_SURFACE,
-        item: dock.bound_item(SurfaceId::ROOT).unwrap(),
-        layout_bounds: Default::default(),
-        clip: Default::default(),
-    };
+    let placement = fret_dockspace::PanePlacement::new(
+        DOCK_SURFACE,
+        dock.bound_item(SurfaceId::ROOT).unwrap(),
+        Default::default(),
+        Default::default(),
+    );
     let source = ScrollSourceId {
         device: InputDeviceId::DEFAULT,
         pointer: PointerId::Mouse,
@@ -297,10 +297,7 @@ fn seed_dock_scroll(driver: &mut Driver<()>) {
         (source.device, source.pointer),
         DockScrollStream {
             source,
-            receiver: ScrollReceiver::Pane(PaneCapture {
-                placement,
-                local: [10.0; 2],
-            }),
+            receiver: ScrollReceiver::Pane(PaneCapture::new(placement, [10.0; 2])),
             await_until_ns: None,
         },
     );
@@ -1003,15 +1000,15 @@ fn retired_overlay_keeps_native_momentum_off_the_page_after_escape_or_click() {
                 sequence: fret_core::PhysicalSequenceId(1),
             },
             await_until_ns: None,
-            receiver: ScrollReceiver::Pane(PaneCapture {
-                placement: fret_dockspace::PanePlacement {
-                    surface: DOCK_SURFACE,
-                    item: pane_a_item,
-                    layout_bounds: Default::default(),
-                    clip: Default::default(),
-                },
-                local: origin,
-            }),
+            receiver: ScrollReceiver::Pane(PaneCapture::new(
+                fret_dockspace::PanePlacement::new(
+                    DOCK_SURFACE,
+                    pane_a_item,
+                    Default::default(),
+                    Default::default(),
+                ),
+                origin,
+            )),
         },
     );
     assert_eq!(
@@ -1808,15 +1805,15 @@ fn dock_gestures_lock_pinch_stream_to_originating_pane_and_retire_on_cancel() {
     let mut gestures = DockGestures::default();
     let contact = (InputDeviceId(7), PointerId::Mouse);
     let rect = Rect::new(0.0, 0.0, 400.0, 400.0);
-    let pane_a = PaneCapture {
-        placement: PanePlacement {
-            surface: dockspace::SurfaceId::try_new(1).unwrap(),
-            item: ItemId::try_new(1).unwrap(),
-            layout_bounds: rect,
-            clip: rect,
-        },
-        local: [120.0, 80.0],
-    };
+    let pane_a = PaneCapture::new(
+        PanePlacement::new(
+            dockspace::SurfaceId::try_new(1).unwrap(),
+            ItemId::try_new(1).unwrap(),
+            rect,
+            rect,
+        ),
+        [120.0, 80.0],
+    );
 
     // Started has no prior owner; remembering locks the stream to Pane A.
     assert!(
@@ -1833,11 +1830,11 @@ fn dock_gestures_lock_pinch_stream_to_originating_pane_and_retire_on_cancel() {
     // Moved resolves to Pane A even while cursor moves elsewhere.
     assert!(matches!(
         gestures.sample(contact, DockGestureKind::Pinch, ScrollPhase::Moved),
-        Some(ScrollReceiver::Pane(capture)) if capture.placement.item == pane_a.placement.item
+        Some(ScrollReceiver::Pane(capture)) if capture.placement().item() == pane_a.placement().item()
     ));
     // Retiring Pane A marks the stream blocked and returns it for cancellation dispatch.
     let retired = gestures.retire(|receiver| {
-        matches!(receiver, ScrollReceiver::Pane(capture) if capture.placement.item == pane_a.placement.item)
+        matches!(receiver, ScrollReceiver::Pane(capture) if capture.placement().item() == pane_a.placement().item())
     });
     assert_eq!(retired.len(), 1);
     assert_eq!(retired[0].device, contact.0);
@@ -2117,7 +2114,7 @@ fn native_dock_gesture_replacement_and_modal_fence_cancel_old_pane(
             .surface
             .placement(item)
             .unwrap()
-            .clip;
+            .clip();
         [p.x + p.width * 0.5, p.y + p.height * 0.5]
     };
     let pane_a_center = pane_center(&driver, item_a);
@@ -2351,10 +2348,7 @@ fn dock_gesture_replacement_and_modal_fence_cancel_old_pane_and_overlay_lock_is_
         contact,
         DockGestureKind::Pinch,
         ScrollPhase::Started,
-        ScrollReceiver::Pane(PaneCapture {
-            placement: placement_a,
-            local: [50.0, 50.0],
-        }),
+        ScrollReceiver::Pane(PaneCapture::new(placement_a, [50.0, 50.0])),
     );
     let replaced = dock
         .gestures
@@ -2362,7 +2356,7 @@ fn dock_gesture_replacement_and_modal_fence_cancel_old_pane_and_overlay_lock_is_
         .expect("active pane stream must be extracted for cancellation before Started replacement");
     assert!(matches!(
         replaced.receiver,
-        ScrollReceiver::Pane(capture) if capture.placement.item == item_a
+        ScrollReceiver::Pane(capture) if capture.placement().item() == item_a
     ));
     assert!(
         dock.gestures
@@ -2373,14 +2367,11 @@ fn dock_gesture_replacement_and_modal_fence_cancel_old_pane_and_overlay_lock_is_
         contact,
         DockGestureKind::Pinch,
         ScrollPhase::Started,
-        ScrollReceiver::Pane(PaneCapture {
-            placement: placement_b,
-            local: [50.0, 50.0],
-        }),
+        ScrollReceiver::Pane(PaneCapture::new(placement_b, [50.0, 50.0])),
     );
-    let retired = dock
-        .gestures
-        .retire(|r| matches!(r, ScrollReceiver::Pane(capture) if capture.placement.item == item_b));
+    let retired = dock.gestures.retire(
+        |r| matches!(r, ScrollReceiver::Pane(capture) if capture.placement().item() == item_b),
+    );
     assert_eq!(retired.len(), 1);
     assert!(
         dock.gestures
@@ -2452,10 +2443,7 @@ fn dock_gesture_replacement_and_modal_fence_cancel_old_pane_and_overlay_lock_is_
         contact,
         DockGestureKind::Pinch,
         ScrollPhase::Started,
-        ScrollReceiver::Pane(PaneCapture {
-            placement: overlay_placement,
-            local: [40.0, 100.0],
-        }),
+        ScrollReceiver::Pane(PaneCapture::new(overlay_placement, [40.0, 100.0])),
     );
     let dock = host.dock.as_ref().unwrap();
     assert_eq!(

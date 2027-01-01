@@ -46,12 +46,12 @@ fn header_and_revision_selection() {
         assert_lossless(&parsed, source);
         assert_eq!(parsed.root().kind(), K::TokenTree);
         assert_eq!(parsed.revision(), None);
-        assert_eq!(parsed.diagnostics()[0].code, expected, "{source:?}");
+        assert_eq!(parsed.diagnostics()[0].code(), expected, "{source:?}");
         assert!(
             !parsed
                 .diagnostics()
                 .iter()
-                .any(|d| d.code == D::RepeatedHeader)
+                .any(|d| d.code() == D::RepeatedHeader)
         );
     }
     let source = "@fret(1)\n@fret(1)\ncomponent Good() {}";
@@ -62,8 +62,8 @@ fn header_and_revision_selection() {
     let [diagnostic] = parsed.diagnostics() else {
         panic!("{:?}", parsed.diagnostics())
     };
-    assert_eq!(diagnostic.code, D::RepeatedHeader);
-    assert_eq!(diagnostic.range, TextRange::new(9, 14));
+    assert_eq!(diagnostic.code(), D::RepeatedHeader);
+    assert_eq!(diagnostic.range(), TextRange::new(9, 14));
     assert!(
         parsed
             .root()
@@ -89,9 +89,9 @@ fn unsupported_revisions_keep_the_tolerant_tree() {
         let [d] = parsed.diagnostics() else {
             panic!("{:?}", parsed.diagnostics())
         };
-        assert_eq!(d.code, D::UnsupportedGrammarRevision);
+        assert_eq!(d.code(), D::UnsupportedGrammarRevision);
         assert_eq!(
-            &source[d.range.start as usize..d.range.end as usize],
+            &source[d.range().start as usize..d.range().end as usize],
             revision
         );
     }
@@ -114,8 +114,8 @@ fn byte_entry_rejects_the_first_invalid_byte() {
         (&b"@fret(1)\n// \xf0\x9f"[..], 12),
     ] {
         let diagnostic = parse_bytes(source).unwrap_err();
-        assert_eq!(diagnostic.code, D::InvalidUtf8);
-        assert_eq!(diagnostic.range, TextRange::new(start, start + 1));
+        assert_eq!(diagnostic.code(), D::InvalidUtf8);
+        assert_eq!(diagnostic.range(), TextRange::new(start, start + 1));
     }
     let source = "\u{feff}@fret(1)\n/* 🧪 */";
     assert_valid(&parse_bytes(source.as_bytes()).unwrap(), source);
@@ -160,8 +160,8 @@ fn forbidden_controls_in_all_lexical_modes() {
                 assert_lossless(&p, &source);
                 let start = ("@fret(1)\n".len() + prefix.len()) as u32;
                 assert!(
-                    p.diagnostics().iter().any(|d| d.code == code
-                        && d.range == TextRange::new(start, start + ch.len_utf8() as u32)),
+                    p.diagnostics().iter().any(|d| d.code() == code
+                        && d.range() == TextRange::new(start, start + ch.len_utf8() as u32)),
                     "{source:?}: {:?}",
                     p.diagnostics()
                 );
@@ -184,9 +184,9 @@ fn unterminated_comments_include_the_original_nested_span() {
     let [diagnostic] = p.diagnostics() else {
         panic!("{:?}", p.diagnostics())
     };
-    assert_eq!(diagnostic.code, D::UnterminatedComment);
+    assert_eq!(diagnostic.code(), D::UnterminatedComment);
     assert_eq!(diagnostic.spec_code(), Some("E105"));
-    assert_eq!(diagnostic.range, comment.range());
+    assert_eq!(diagnostic.range(), comment.range());
 }
 
 #[test]
@@ -232,7 +232,7 @@ fn missing_initializer_keeps_the_following_declaration() {
             assert!(
                 p.diagnostics()
                     .iter()
-                    .any(|d| d.code == D::MissingExpression),
+                    .any(|d| d.code() == D::MissingExpression),
                 "{module}: {:?}",
                 p.diagnostics()
             );
@@ -286,7 +286,7 @@ fn misplaced_node_handle_recovers_the_body_and_following_node() {
         panic!("{:?}", p.diagnostics())
     };
     assert_eq!(
-        &source[d.range.start as usize..d.range.end as usize],
+        &source[d.range().start as usize..d.range().end as usize],
         "&wrong"
     );
 }
@@ -296,10 +296,10 @@ fn check_edit(original: &Parse, start: usize, end: usize, replacement: &str) -> 
     expected.replace_range(start..end, replacement);
     let incremental = reparse_incremental(
         original,
-        TextEdit {
-            range: TextRange::new(start as u32, end as u32),
-            replacement: replacement.to_owned(),
-        },
+        TextEdit::new(
+            TextRange::new(start as u32, end as u32),
+            replacement.to_owned(),
+        ),
     );
     let cold = parse(&expected);
     assert_lossless(&incremental, &expected);
@@ -557,23 +557,17 @@ fn invalid_edit_diagnostics_anchor_to_valid_boundaries() {
         TextRange::new(4, 3),
         TextRange::new(emoji + 1, emoji + 2),
     ] {
-        let after = reparse_incremental(
-            &before,
-            TextEdit {
-                range,
-                replacement: String::new(),
-            },
-        );
+        let after = reparse_incremental(&before, TextEdit::new(range, String::new()));
         let diagnostic = &after.diagnostics()[0];
-        assert_eq!(diagnostic.code, DiagnosticCode::InvalidEdit);
+        assert_eq!(diagnostic.code(), DiagnosticCode::InvalidEdit);
         assert!(
             source
-                .get(diagnostic.range.start as usize..diagnostic.range.end as usize)
+                .get(diagnostic.range().start as usize..diagnostic.range().end as usize)
                 .is_some()
         );
         assert!(
             diagnostic
-                .message
+                .message()
                 .contains(&format!("{}..{}", range.start, range.end))
         );
         assert_lossless(&after, source);
@@ -585,22 +579,16 @@ fn byte_budget_rejects_inputs_and_edits_without_a_new_snapshot() {
     let limits = ParseLimits::default().with(|options| options.max_bytes = 32);
     let rejected = parse_with_limits(&"x".repeat(33), limits);
     assert_eq!(
-        rejected.diagnostics()[0].code,
+        rejected.diagnostics()[0].code(),
         DiagnosticCode::ByteLimitExceeded
     );
     assert_lossless(&rejected, "");
 
     let source = "@fret(1)\ncomponent Good() {}";
     let before = parse_with_limits(source, limits);
-    let after = reparse_incremental(
-        &before,
-        TextEdit {
-            range: TextRange::new(0, 0),
-            replacement: "x".repeat(33),
-        },
-    );
+    let after = reparse_incremental(&before, TextEdit::new(TextRange::new(0, 0), "x".repeat(33)));
     assert_eq!(
-        after.diagnostics()[0].code,
+        after.diagnostics()[0].code(),
         DiagnosticCode::ByteLimitExceeded
     );
     assert_lossless(&after, source);
@@ -659,17 +647,14 @@ fn dense_sources_bound_lexer_storage_and_incremental_edits_match_cold() {
     let before = parse_with_limits(&source, limits);
     assert!(before.is_ok(), "{:?}", before.diagnostics());
     let start = (prefix.find("a;").unwrap()) as u32;
-    let edit = TextEdit {
-        range: TextRange::new(start, start + 1),
-        replacement: "a + b".into(),
-    };
+    let edit = TextEdit::new(TextRange::new(start, start + 1), "a + b".into());
     let after = reparse_incremental(&before, edit);
     let cold = parse_with_limits(after.source(), limits);
     assert_eq!(after.diagnostics(), cold.diagnostics());
     assert_eq!(after.checkpoints(), cold.checkpoints());
     assert_eq!(after.root().green(), cold.root().green());
     assert_eq!(
-        cold.diagnostics()[0].code,
+        cold.diagnostics()[0].code(),
         DiagnosticCode::TokenLimitExceeded
     );
     assert_eq!(
@@ -681,7 +666,7 @@ fn dense_sources_bound_lexer_storage_and_incremental_edits_match_cold() {
     let source = format!("f\"{}\"", "{{".repeat(token_budget));
     let lexed = lexer::lex(&source, limits);
     assert_eq!(
-        lexed.diagnostics[0].code,
+        lexed.diagnostics[0].code(),
         DiagnosticCode::TokenLimitExceeded
     );
     assert_eq!(lexed.truncation, Some((2 * token_budget) as u32));
@@ -691,7 +676,7 @@ fn dense_sources_bound_lexer_storage_and_incremental_edits_match_cold() {
     let source = format!("{prefix}{}", "(".repeat(4096));
     let lexed = lexer::lex(&source, limits);
     assert_eq!(
-        lexed.diagnostics[0].code,
+        lexed.diagnostics[0].code(),
         DiagnosticCode::DepthLimitExceeded
     );
     assert_eq!(
@@ -810,7 +795,7 @@ fn unmatched_token_tree_closers_progress_with_a_zero_depth_budget() {
         parsed
             .diagnostics()
             .iter()
-            .filter(|d| d.code == D::UnexpectedToken)
+            .filter(|d| d.code() == D::UnexpectedToken)
             .count(),
         3
     );
@@ -826,7 +811,7 @@ fn missing_generic_closers_preserve_outer_items() {
             let [diagnostic] = p.diagnostics() else {
                 panic!("{:?}", p.diagnostics())
             };
-            assert!(diagnostic.inferred);
+            assert!(diagnostic.inferred());
             let sibling = p.root().children().last().unwrap();
             assert_eq!(sibling.kind(), K::State);
             assert_eq!(sibling.text(), next);
@@ -888,4 +873,21 @@ fn incremental_telemetry_counts_lexer_work_even_when_falling_back() {
         fallback.reparse_stats().scanned_bytes,
         fallback.source().len()
     );
+}
+
+#[test]
+fn diagnostic_keeps_primary_and_related_ranges_separate() {
+    let primary = fret_syntax::TextRange::new(5, 5);
+    let opening = fret_syntax::TextRange::new(1, 2);
+    let diagnostic = fret_syntax::Diagnostic::new(
+        fret_syntax::DiagnosticCode::UnexpectedToken,
+        primary,
+        "missing delimiter",
+    )
+    .with_related(vec![opening])
+    .with_inferred(true);
+    assert_eq!(diagnostic.range(), primary);
+    assert_eq!(diagnostic.related(), &[opening]);
+    assert!(diagnostic.inferred());
+    assert_eq!(diagnostic.into_message(), "missing delimiter");
 }

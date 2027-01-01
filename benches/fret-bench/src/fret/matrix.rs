@@ -517,7 +517,7 @@ fn wires(id: &'static str) -> Report {
                 let [start, control_a, control_b, end] = wire_points(wire, index);
                 let mut path = PathBuilder::new();
                 path.move_to(start).cubic_to(control_a, control_b, end);
-                assert!(mesh.append_path(&path.build(), StrokeOptions { width: 2.0, ..Default::default() }, 1.0, 0.25, None));
+                assert!(mesh.append_path(&path.build(), StrokeOptions::default().with_width(2.0), 1.0, 0.25, None));
             }
             assert!(mesh.indices.len() >= WIRE_COUNT * 6);
             black_box(&mesh);

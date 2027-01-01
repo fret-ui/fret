@@ -43,15 +43,34 @@ impl InventoryRotation {
 /// Item origin, unrotated size and orientation in grid cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InventoryPlacement {
-    /// Cell at the start of the occupied rectangle.
-    pub anchor: GridCell,
-    /// Unrotated width and height in cells, in that order.
-    pub size: [usize; 2],
-    /// Orientation applied before checking occupancy.
-    pub rotation: InventoryRotation,
+    anchor: GridCell,
+    size: [usize; 2],
+    rotation: InventoryRotation,
 }
 
 impl InventoryPlacement {
+    /// Cell at the start of the occupied rectangle.
+    pub const fn anchor(&self) -> GridCell {
+        self.anchor
+    }
+
+    /// Unrotated width and height in cells, in that order.
+    pub const fn size(&self) -> [usize; 2] {
+        self.size
+    }
+
+    /// Orientation applied before checking occupancy.
+    pub const fn rotation(&self) -> InventoryRotation {
+        self.rotation
+    }
+
+    /// Rotates the footprint around the anchor without changing its base dimensions.
+    #[must_use]
+    pub const fn with_rotation(mut self, rotation: InventoryRotation) -> Self {
+        self.rotation = rotation;
+        self
+    }
+
     /// Creates an unrotated placement from an anchor and dimensions in cells.
     pub const fn new(anchor: GridCell, size: [usize; 2]) -> Self {
         Self {
@@ -74,16 +93,55 @@ impl InventoryPlacement {
 /// item and applies exactly `to` on success. The sink owns any Undo entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InventoryMove {
+    tx: TransactionId,
+    seat: SeatId,
+    item: u64,
+    from: InventoryPlacement,
+    to: InventoryPlacement,
+}
+
+impl InventoryMove {
+    /// Creates a move proposal for the given transaction and seat.
+    pub const fn new(
+        tx: TransactionId,
+        seat: SeatId,
+        item: u64,
+        from: InventoryPlacement,
+        to: InventoryPlacement,
+    ) -> Self {
+        Self {
+            tx,
+            seat,
+            item,
+            from,
+            to,
+        }
+    }
+
     /// Transaction identifying the grab and its proposed placement.
-    pub tx: TransactionId,
+    pub const fn tx(&self) -> TransactionId {
+        self.tx
+    }
+
     /// Input seat that owns the grab.
-    pub seat: SeatId,
+    pub const fn seat(&self) -> SeatId {
+        self.seat
+    }
+
     /// Host identity of the item being moved.
-    pub item: u64,
+    pub const fn item(&self) -> u64 {
+        self.item
+    }
+
     /// Committed placement before the grab.
-    pub from: InventoryPlacement,
+    pub const fn from(&self) -> InventoryPlacement {
+        self.from
+    }
+
     /// Proposed placement including any rotation.
-    pub to: InventoryPlacement,
+    pub const fn to(&self) -> InventoryPlacement {
+        self.to
+    }
 }
 
 /// Reason an item cannot occupy a proposed rectangle.
@@ -122,12 +180,39 @@ pub enum InventoryPlaceError<E> {
 /// Uncommitted placement with the result of its occupancy check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InventoryPreview {
+    item: u64,
+    placement: InventoryPlacement,
+    fit: Result<(), InventoryFitError>,
+}
+
+impl InventoryPreview {
+    /// Creates a preview of a proposed placement.
+    pub const fn new(
+        item: u64,
+        placement: InventoryPlacement,
+        fit: Result<(), InventoryFitError>,
+    ) -> Self {
+        Self {
+            item,
+            placement,
+            fit,
+        }
+    }
+
     /// Identity of the item following the cursor.
-    pub item: u64,
+    pub const fn item(&self) -> u64 {
+        self.item
+    }
+
     /// Candidate footprint and rotation for the current grab.
-    pub placement: InventoryPlacement,
+    pub const fn placement(&self) -> InventoryPlacement {
+        self.placement
+    }
+
     /// Whether the candidate fits, including the blocking cell on collision.
-    pub fit: Result<(), InventoryFitError>,
+    pub const fn fit(&self) -> Result<(), InventoryFitError> {
+        self.fit
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -693,15 +778,27 @@ impl CellRect {
 /// Surface-local logical bounds for a pair of side-by-side cards.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompareTooltip {
-    /// Logical bounds of the hovered item's card.
-    pub primary: Rect,
-    /// Logical bounds of the second card presented alongside the first.
-    pub comparison: Rect,
-    /// Side of the anchor chosen for the pair after fitting.
-    pub side: PlacementSide,
+    primary: Rect,
+    comparison: Rect,
+    side: PlacementSide,
 }
 
 impl CompareTooltip {
+    /// Logical bounds of the hovered item's card.
+    pub const fn primary(&self) -> Rect {
+        self.primary
+    }
+
+    /// Logical bounds of the second card presented alongside the first.
+    pub const fn comparison(&self) -> Rect {
+        self.comparison
+    }
+
+    /// Side of the anchor chosen for the pair after fitting.
+    pub const fn side(&self) -> PlacementSide {
+        self.side
+    }
+
     /// Places measured cards to the right of the slot, with a horizontal flip
     /// and vertical alignment flip or slide. The second preference is below
     /// the slot with the corresponding axis adjustments. `None` means the

@@ -85,13 +85,10 @@ button &after(key: "after", w: 70px, h: 28px, a11y_label: "After")
         .unwrap();
     let viewport = keyed(&tester, "data_grid_viewport");
     let grid = grids.get_mut(viewport).unwrap();
-    grid.set_sections(vec![GridSection {
-        category: None,
-        items: vec![GridItem {
-            key: "atlas".into(),
-            value: "Atlas".into(),
-        }],
-    }])
+    grid.set_sections(vec![GridSection::new(vec![GridItem::new(
+        "atlas".into(),
+        "Atlas".into(),
+    )])])
     .unwrap();
     let bounds = tester.tree.bounds(viewport).unwrap();
     grid.set_viewport([f64::from(bounds.width), f64::from(bounds.height)])
@@ -221,10 +218,10 @@ fn datatable_publishes_the_virtual_row_count_on_the_table_with_the_fixed_header(
             bounds.width,
         )])
         .unwrap();
-    let window = runtime.table.window(WindowRequest {
-        viewport: [f64::from(bounds.width), f64::from(bounds.height)],
-        ..Default::default()
-    });
+    let window = runtime.table.window(WindowRequest::new([
+        f64::from(bounds.width),
+        f64::from(bounds.height),
+    ]));
     runtime
         .reconcile_nodes(&mut tester.tree, &window, |_, _| {})
         .unwrap();
@@ -305,10 +302,7 @@ fn hosted_table_rows_match_text_scale_and_reveal_the_last_row() {
                 .table
                 .set_rows((0..40).map(|index| Row::new(key(index).as_str())).collect())
                 .unwrap();
-            let request = WindowRequest {
-                viewport: [f64::from(bounds.width), f64::from(bounds.height)],
-                ..Default::default()
-            };
+            let request = WindowRequest::new([f64::from(bounds.width), f64::from(bounds.height)]);
             let window = mounted.table.window(request);
             mounted
                 .reconcile_nodes(&mut tester.tree, &window, |_, _| {})
@@ -334,10 +328,7 @@ fn hosted_table_rows_match_text_scale_and_reveal_the_last_row() {
             assert!(mounted.handle_row_key(&mut tester.tree, &window, &navigate));
             let scroll = mounted.take_scroll_request_in(&tester.tree).unwrap();
             assert!(scroll > f64::from(bounds.height));
-            let tail = mounted.table.window(WindowRequest {
-                scroll: [0.0, scroll],
-                ..request
-            });
+            let tail = mounted.table.window(request.with_scroll([0.0, scroll]));
             mounted
                 .reconcile_nodes(&mut tester.tree, &tail, |_, _| {})
                 .unwrap();

@@ -252,8 +252,9 @@ impl<A: HostApp> Driver<A> {
                 );
                 #[cfg(feature = "devtools")]
                 for pane in display.all_panes() {
-                    if let Some((ui, _)) =
-                        host.surfaces.get_mut(&display.surface_id(dock, pane.item))
+                    if let Some((ui, _)) = host
+                        .surfaces
+                        .get_mut(&display.surface_id(dock, pane.item()))
                     {
                         fret_devtools::DevTools::publish_renderer_stats(&ui.tree, ui.root, None);
                         ui.inspector.record_presented(

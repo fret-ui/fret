@@ -25,38 +25,35 @@ fn make_row(
     status: &str,
 ) -> Row {
     let mut row = Row::new(key);
-    row.parent = parent.map(Into::into);
-    row.cells.insert("asset".into(), UiValue::Str(asset.into()));
-    row.cells
-        .insert("category".into(), UiValue::Str(category.into()));
-    row.cells.insert("size_kb".into(), UiValue::I64(size_kb));
-    row.cells
-        .insert("triangles".into(), UiValue::I64(triangles));
-    row.cells
-        .insert("status".into(), UiValue::Str(status.into()));
+    row.set_parent(parent.map(Into::into));
+    row.set_cell("asset".into(), UiValue::Str(asset.into()));
+    row.set_cell("category".into(), UiValue::Str(category.into()));
+    row.set_cell("size_kb".into(), UiValue::I64(size_kb));
+    row.set_cell("triangles".into(), UiValue::I64(triangles));
+    row.set_cell("status".into(), UiValue::Str(status.into()));
     row
 }
 
 fn build_asset_table() -> Table {
     let mut asset = ColumnDef::new("asset", 140.0);
-    asset.pin = ColumnPin::Left;
+    asset.set_pin(ColumnPin::Left);
     let category = ColumnDef::new("category", 96.0);
     let size_kb = ColumnDef::new("size_kb", 88.0);
     let triangles = ColumnDef::new("triangles", 96.0);
     let mut status = ColumnDef::new("status", 96.0);
-    status.pin = ColumnPin::Right;
+    status.set_pin(ColumnPin::Right);
 
     let mut table = Table::new(vec![asset, category, size_kb, triangles, status])
         .expect("valid column definitions");
     table
-        .set_column_groups(vec![ColumnGroup {
-            key: "metrics".into(),
-            label: "Geometry & Memory".into(),
-            children: vec![
+        .set_column_groups(vec![ColumnGroup::new(
+            "metrics".into(),
+            "Geometry & Memory".into(),
+            vec![
                 ColumnGroupChild::Leaf("size_kb".into()),
                 ColumnGroupChild::Leaf("triangles".into()),
             ],
-        }])
+        )])
         .expect("valid header group hierarchy");
 
     table
@@ -142,10 +139,10 @@ fn main() {
 
     // 1. TreeGrid filtering + sorting + PreserveExpansion policy
     println!("=== 1. TreeGrid + Sort + Filter (PreserveExpansion) ===");
-    table.set_sort(vec![SortColumn {
-        column: "size_kb".into(),
-        direction: SortDirection::Descending,
-    }]);
+    table.set_sort(vec![SortColumn::new(
+        "size_kb".into(),
+        SortDirection::Descending,
+    )]);
     table.set_filters(vec![Filter::Equals {
         column: "status".into(),
         value: UiValue::Str("Ready".into()),
@@ -157,15 +154,18 @@ fn main() {
     for row in &collapsed_rows {
         println!(
             "  depth={} key={} has_children={} expanded={}",
-            row.depth,
-            format_row_key(&row.key),
-            row.has_children,
-            row.expanded
+            row.depth(),
+            format_row_key(row.key()),
+            row.has_children(),
+            row.expanded()
         );
     }
     assert_eq!(collapsed_rows.len(), 3);
-    assert_eq!(collapsed_rows[0].key, TableRowKey::Data("hero_rig".into()));
-    assert!(collapsed_rows[0].has_children && !collapsed_rows[0].expanded);
+    assert_eq!(
+        *collapsed_rows[0].key(),
+        TableRowKey::Data("hero_rig".into())
+    );
+    assert!(collapsed_rows[0].has_children() && !collapsed_rows[0].expanded());
 
     assert!(table.set_expanded(TableRowKey::Data("hero_rig".into()), true));
     let expanded_rows: Vec<_> = table.row_order().to_vec();
@@ -173,14 +173,17 @@ fn main() {
     for row in &expanded_rows {
         println!(
             "    {}depth={} key={}",
-            "  ".repeat(row.depth),
-            row.depth,
-            format_row_key(&row.key)
+            "  ".repeat(row.depth()),
+            row.depth(),
+            format_row_key(row.key())
         );
     }
     assert_eq!(expanded_rows.len(), 4);
-    assert_eq!(expanded_rows[1].key, TableRowKey::Data("hero_armor".into()));
-    assert_eq!(expanded_rows[1].depth, 1);
+    assert_eq!(
+        *expanded_rows[1].key(),
+        TableRowKey::Data("hero_armor".into())
+    );
+    assert_eq!(expanded_rows[1].depth(), 1);
 
     // 2. Root grouping + column facets + collapsed group & footer aggregates
     println!("\n=== 2. Grouping + Column Facets + Aggregates ===");
@@ -195,11 +198,11 @@ fn main() {
         .expect("size_kb column exists");
     println!(
         "  status facets (source order): {:?}",
-        status_facets.unique_counts
+        status_facets.unique_counts()
     );
-    println!("  size_kb min/max: {:?}", size_facets.min_max);
+    println!("  size_kb min/max: {:?}", size_facets.min_max());
     assert_eq!(
-        status_facets.unique_counts,
+        status_facets.unique_counts(),
         vec![
             (UiValue::Str("Ready".into()), 5),
             (UiValue::Str("Review".into()), 2),
@@ -207,16 +210,16 @@ fn main() {
         ]
     );
     assert_eq!(
-        size_facets.min_max,
-        Some([UiValue::I64(45), UiValue::I64(640)])
+        size_facets.min_max(),
+        Some(&[UiValue::I64(45), UiValue::I64(640)])
     );
 
     let char_group = table
         .row_order()
         .iter()
-        .find(|row| matches!(row.key, TableRowKey::Group { .. }))
+        .find(|row| matches!(*row.key(), TableRowKey::Group { .. }))
         .expect("at least one group row")
-        .key
+        .key()
         .clone();
 
     let agg_specs = BTreeMap::from([
@@ -260,14 +263,14 @@ fn main() {
     assert!(table.set_row_height(28.0));
     assert!(table.resize_row("hero_rig", Some(52.0)));
 
-    let window = table.window(WindowRequest {
-        viewport: [320.0, 96.0],
-        scroll: [32.0, 44.0],
-        overscan: [0, 0],
-        row_anchor: ScrollAnchor::Start,
-        sticky_groups: true,
-        pinned_rows: &["fx_pack".into()],
-    });
+    let window = table.window(
+        WindowRequest::new([320.0, 96.0])
+            .with_scroll([32.0, 44.0])
+            .with_overscan([0, 0])
+            .with_row_anchor(ScrollAnchor::Start)
+            .with_sticky_groups(true)
+            .with_pinned_rows(&["fx_pack".into()]),
+    );
     println!(
         "  total projected rows={}, columns={}, content_size={:?}, scroll={:?}",
         window.row_count(),
@@ -282,18 +285,18 @@ fn main() {
         window.column_clip(ColumnPin::Right),
     );
     for header_row in &window.header_groups {
-        println!("  header row depth={}:", header_row.depth);
-        for cell in &header_row.cells {
-            if !matches!(cell.kind, HeaderKind::Placeholder(_)) {
+        println!("  header row depth={}:", header_row.depth());
+        for cell in header_row.cells() {
+            if !matches!(*cell.kind(), HeaderKind::Placeholder(_)) {
                 println!(
                     "    kind={:?} pin={:?} col={} span={}x{} x={:.1} w={:.1}",
-                    cell.kind,
-                    cell.pin,
-                    cell.first_column,
-                    cell.col_span,
-                    cell.row_span,
-                    cell.x,
-                    cell.width
+                    *cell.kind(),
+                    cell.pin(),
+                    cell.first_column(),
+                    cell.col_span(),
+                    cell.row_span(),
+                    cell.x(),
+                    cell.width()
                 );
             }
         }
@@ -301,28 +304,25 @@ fn main() {
     for row in &window.rows {
         println!(
             "  row[{}] key={} y={:.1} h={:.1} sticky={} visible={}",
-            row.index,
-            format_row_key(&row.row.key),
-            row.y,
-            row.height,
-            row.sticky,
-            row.visible
+            row.index(),
+            format_row_key(row.row().key()),
+            row.y(),
+            row.height(),
+            row.sticky(),
+            row.visible()
         );
     }
 
     assert_eq!(window.header_groups.len(), 2);
-    assert!(window.rows.iter().any(|row| row.sticky && row.y == 0.0));
+    assert!(window.rows.iter().any(|row| row.sticky() && row.y() == 0.0));
+    assert!(window.rows.iter().any(
+        |row| *row.row().key() == TableRowKey::Data("hero_rig".into()) && row.height() == 52.0
+    ));
     assert!(
         window
             .rows
             .iter()
-            .any(|row| row.row.key == TableRowKey::Data("hero_rig".into()) && row.height == 52.0)
-    );
-    assert!(
-        window
-            .rows
-            .iter()
-            .any(|row| row.row.key == TableRowKey::Data("fx_pack".into()) && !row.visible),
+            .any(|row| *row.row().key() == TableRowKey::Data("fx_pack".into()) && !row.visible()),
         "offscreen pinned row should remain resident in the window"
     );
     assert_eq!(window.column_clip(ColumnPin::Left), 0.0..140.0);

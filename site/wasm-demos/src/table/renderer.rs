@@ -296,15 +296,15 @@ impl Painter<'_> {
             _ => hover
                 .filter(|pt| pt[1] < HEADER)
                 .and_then(|pt| s.divider(pt[0]))
-                .map(|c| c.index),
+                .map(|c| c.index()),
         };
         let height = self.scene.content_rect().height;
         let width = w.viewport[0] as f32;
         ctx.fill_rect(self.rect(0., 0., width, HEADER), p.raised);
-        for c in w.columns.iter().filter(|c| c.visible) {
-            let x = c.x as f32;
-            let cw = c.width as f32;
-            let clip = w.column_clip(c.pin);
+        for c in w.columns.iter().filter(|c| c.visible()) {
+            let x = c.x() as f32;
+            let cw = c.width() as f32;
+            let clip = w.column_clip(c.pin());
             let pane = self.rect(
                 clip.start as f32,
                 0.,
@@ -316,13 +316,13 @@ impl Painter<'_> {
             };
             ctx.with_clip(col, 0., |ctx| {
                 let sort = s.table.sort_spec();
-                let sorted = sort.iter().enumerate().find(|(_, k)| k.column == c.key);
+                let sorted = sort.iter().enumerate().find(|(_, k)| k.column() == c.key());
                 let head = self.rect(x, 0., cw, HEADER);
                 if hover.is_some_and(|[mx, my]| my < HEADER && mx >= x && mx < x + cw) {
                     ctx.fill_rect(head, p.hover);
                 }
                 let mut left = x + 16.;
-                if c.pin != ColumnPin::None {
+                if c.pin() != ColumnPin::None {
                     self.icon(ctx, "pin", self.rect(left, 13., 14., 14.), p.muted);
                     left += 20.;
                 }
@@ -334,14 +334,14 @@ impl Painter<'_> {
                         x + cw - left - if sorted.is_some() { 32. } else { 8. },
                         HEADER,
                     ),
-                    &c.key,
+                    c.key(),
                     if sorted.is_some() { accent } else { p.ink },
                     true,
                 );
                 if let Some((i, k)) = sorted {
                     self.icon(
                         ctx,
-                        if k.direction == SortDirection::Ascending {
+                        if k.direction() == SortDirection::Ascending {
                             "arrow_up"
                         } else {
                             "arrow_down"
@@ -363,41 +363,41 @@ impl Painter<'_> {
                 ctx.fill_rect(self.rect(handle, 12., 2., 16.), p.grip);
                 ctx.with_clip(self.rect(x, HEADER, cw, height - HEADER), 0., |ctx| {
                     for row in &w.rows {
-                        let TableRowKey::Data(key) = &row.row.key else {
+                        let TableRowKey::Data(key) = row.row().key() else {
                             continue;
                         };
                         let Some(raw) = s.table.row(key) else {
                             continue;
                         };
-                        let group = row.row.depth == 0 && self.scene.preset == "table-tree";
-                        let y = row.y as f32 + HEADER;
-                        let h = row.height as f32;
-                        let cell = Cell::new(row.index, c.index);
+                        let group = row.row().depth() == 0 && self.scene.preset == "table-tree";
+                        let y = row.y() as f32 + HEADER;
+                        let h = row.height() as f32;
+                        let cell = Cell::new(row.index(), c.index());
                         let r = self.rect(x, y, cw, h);
-                        let selected = s.selected_at(cell, key, &c.key);
+                        let selected = s.selected_at(cell, key, c.key());
                         let bg = if selected {
                             tint
-                        } else if active.is_some_and(|a| a.row == cell.row) {
+                        } else if active.is_some_and(|a| a.row() == cell.row()) {
                             p.hover
                         } else if group {
                             p.raised
-                        } else if c.pin != ColumnPin::None {
+                        } else if c.pin() != ColumnPin::None {
                             p.panel
                         } else {
                             p.base
                         };
                         ctx.fill_rect(r, bg);
                         ctx.fill_rect(self.rect(x, y + h - 1., cw, 1.), p.line);
-                        let v = raw.cell(&c.key);
+                        let v = raw.cell(c.key());
                         let text = v.and_then(|v| v.as_str()).unwrap_or_default();
                         let n = v.and_then(|v| v.as_i64()).unwrap_or_default();
                         let mut left = x + 16.;
-                        let mut ink = if selected || c.index == 1 || group {
+                        let mut ink = if selected || c.index() == 1 || group {
                             p.ink
                         } else {
                             p.muted
                         };
-                        match c.key.as_str() {
+                        match c.key().as_str() {
                             "Status" => {
                                 let tone = STATUSES.iter().position(|&s| s == text).unwrap_or(0);
                                 let (bg, fg) = p.tones[tone];
@@ -407,8 +407,8 @@ impl Painter<'_> {
                                 self.label(ctx, self.rect(left + 24., y, 64., h), text, fg, true);
                             }
                             "Asset" => {
-                                if row.row.has_children {
-                                    let arrow = if row.row.expanded {
+                                if row.row().has_children() {
+                                    let arrow = if row.row().expanded() {
                                         "chevron_down"
                                     } else if self.rtl {
                                         "chevron_left"
@@ -424,7 +424,7 @@ impl Painter<'_> {
                                     left += 20.;
                                     self.icon(
                                         ctx,
-                                        if row.row.expanded {
+                                        if row.row().expanded() {
                                             "folder_open"
                                         } else {
                                             "folder"
@@ -433,7 +433,7 @@ impl Painter<'_> {
                                         p.tones[2].1,
                                     );
                                 } else {
-                                    if row.row.depth != 0 {
+                                    if row.row().depth() != 0 {
                                         left += 38.;
                                         ctx.fill_rect(self.rect(x + 43., y, 1., h), p.divider);
                                     }
@@ -483,7 +483,7 @@ impl Painter<'_> {
                                 );
                             }
                             _ => {
-                                let value = match c.key.as_str() {
+                                let value = match c.key().as_str() {
                                     "Version" => format_args!("v{n:02}"),
                                     "Size" => format_args!("{:.1} MB", n as f32 / 10.),
                                     "Triangles" => format_args!("{},{:03}", n / 1000, n % 1000),
@@ -512,7 +512,7 @@ impl Painter<'_> {
                                     }
                                     _ => format_args!("{text}"),
                                 };
-                                if c.index == 0 && selected {
+                                if c.index() == 0 && selected {
                                     ink = accent;
                                 }
                                 self.label(
@@ -526,25 +526,25 @@ impl Painter<'_> {
                         }
                         if selected {
                             let contains = |ri: usize, ci: usize| {
-                                w.rows.iter().find(|v| v.index == ri).is_some_and(|v| {
-                                    let TableRowKey::Data(k) = &v.row.key else {
+                                w.rows.iter().find(|v| v.index() == ri).is_some_and(|v| {
+                                    let TableRowKey::Data(k) = v.row().key() else {
                                         return false;
                                     };
                                     s.table.columns().get(ci).is_some_and(|c| {
-                                        s.selected_at(Cell::new(ri, ci), k, &c.key)
+                                        s.selected_at(Cell::new(ri, ci), k, c.key())
                                     })
                                 })
                             };
-                            if !contains(row.index.wrapping_sub(1), c.index) {
+                            if !contains(row.index().wrapping_sub(1), c.index()) {
                                 ctx.fill_rect(self.rect(x, y, cw, 2.), accent);
                             }
-                            if !contains(row.index + 1, c.index) {
+                            if !contains(row.index() + 1, c.index()) {
                                 ctx.fill_rect(self.rect(x, y + h - 2., cw, 2.), accent);
                             }
-                            if !contains(row.index, c.index.wrapping_sub(1)) {
+                            if !contains(row.index(), c.index().wrapping_sub(1)) {
                                 ctx.fill_rect(self.rect(x, y, 2., h), accent);
                             }
-                            if !contains(row.index, c.index + 1) {
+                            if !contains(row.index(), c.index() + 1) {
                                 ctx.fill_rect(self.rect(x + cw - 2., y, 2., h), accent);
                             }
                         }
@@ -555,7 +555,7 @@ impl Painter<'_> {
                         }
                     }
                 });
-                if resizing == Some(c.index) {
+                if resizing == Some(c.index()) {
                     ctx.fill_rect(self.rect(handle, 0., 2., height), accent);
                 }
             });
@@ -581,12 +581,12 @@ impl Painter<'_> {
             .drag
             .as_ref()
             .is_some_and(|d| d.moved && matches!(d.gesture, Gesture::Transfer(_)));
-        for tile in &g.plan.tiles {
-            let r = tile.rect;
+        for tile in g.plan.tiles() {
+            let r = tile.rect();
             let (x, y, w, h) = (r.x as f32, r.y as f32, r.width as f32, r.height as f32);
             let slot = self.rect(x + 5., y + 5., w - 10., h - 10.);
             let over = hover == Some(tile);
-            match &tile.slot {
+            match tile.slot() {
                 GridSlot::Header(key) => {
                     ctx.fill_rect(self.rect(0., y, self.scene.bounds.width, h), p.raised);
                     self.icon(
@@ -596,7 +596,7 @@ impl Painter<'_> {
                         p.tones[2].1,
                     );
                     if let Some(cat) = g.grid.category(key) {
-                        self.label(ctx, self.rect(44., y, w - 48., h), &cat.label, p.ink, true);
+                        self.label(ctx, self.rect(44., y, w - 48., h), cat.label(), p.ink, true);
                     }
                 }
                 GridSlot::Empty(_) => {
@@ -622,7 +622,7 @@ impl Painter<'_> {
                     let id = g
                         .grid
                         .item(key)
-                        .and_then(|i| i.value.as_u64())
+                        .and_then(|i| i.value().as_u64())
                         .unwrap_or_default() as usize;
                     let idx = item_type(id);
                     let (bg, fg) = p.tones[idx];

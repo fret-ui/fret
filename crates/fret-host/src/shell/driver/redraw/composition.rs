@@ -89,7 +89,7 @@ impl HostSession {
                     pane: |pane: fret_dockspace::PanePlacement,
                            list: &mut DrawList,
                            text: &mut TextLayoutCache| {
-                        let id = solved.surface_id(&dock, pane.item);
+                        let id = solved.surface_id(&dock, pane.item());
                         let (ui, _) = self
                             .surfaces
                             .get_mut(&id)
@@ -136,7 +136,7 @@ impl HostSession {
                                 (
                                     ui.tree.id(),
                                     ui.tree.settled_layout_revision(),
-                                    [pane.layout_bounds.width, pane.layout_bounds.height],
+                                    [pane.layout_bounds().width, pane.layout_bounds().height],
                                 ),
                             );
                             list.set_font_scope(ui.list.font_scope());
@@ -532,7 +532,7 @@ fn compose_dock_panes<A: HostApp>(
                 pane: |pane: fret_dockspace::PanePlacement,
                        list: &mut DrawList,
                        text: &mut TextLayoutCache| {
-                    let surface = surface.surface_id(dock, pane.item);
+                    let surface = surface.surface_id(dock, pane.item());
                     let was_hidden = dock.placement(surface).is_none();
                     let (ui, _) = surfaces
                         .get_mut(&surface)

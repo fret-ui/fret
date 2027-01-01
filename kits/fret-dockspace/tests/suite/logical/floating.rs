@@ -56,8 +56,8 @@ fn contained_panes_and_overflow_popup_paint_in_back_to_front_order_and_occlude_h
     // While popup is open, clicking backdrop blocks pane hits and dismisses popup.
     let float_pane = with_popup.placement(FLOAT).unwrap();
     let outside_popup = LogicalPoint::new(
-        f64::from(float_pane.layout_bounds.x + 12.0),
-        f64::from(float_pane.layout_bounds.y + float_pane.layout_bounds.height - 12.0),
+        f64::from(float_pane.layout_bounds().x + 12.0),
+        f64::from(float_pane.layout_bounds().y + float_pane.layout_bounds().height - 12.0),
     )
     .unwrap();
     assert!(with_popup.pane_hit(outside_popup).is_none());
@@ -128,7 +128,7 @@ fn floating_tabs_hide_their_strip_and_dismiss_its_popup_for_one_visible_tab() {
             .pane_hit(center(frame.content_bounds))
             .unwrap()
             .0
-            .item,
+            .item(),
         FLOAT
     );
 }
@@ -426,8 +426,8 @@ fn spacing_and_island_layers_follow_engine_paint_and_hit_order() {
         layout.topmost_hit_owner(point),
         Some(SurfaceHitOwner::IslandEdge(root))
     );
-    assert_eq!(island.pane_hit(point).unwrap().0.item, FRONT);
-    assert_eq!(island.panes().last().unwrap().item, FRONT);
+    assert_eq!(island.pane_hit(point).unwrap().0.item(), FRONT);
+    assert_eq!(island.panes().last().unwrap().item(), FRONT);
     let mut recorder = Recorder::default();
     paint_surface(&island, &mut recorder).unwrap();
     assert_eq!(
@@ -707,7 +707,7 @@ fn raised_header_keeps_its_first_click_but_reorders_paint_and_hits() {
         .center();
     let overlap = LogicalPoint::new(210., 160.).unwrap();
     assert!(
-        matches!(frame.hit_test(overlap),Some(SurfaceHit::Pane{placement,..}) if placement.item == FRONT)
+        matches!(frame.hit_test(overlap),Some(SurfaceHit::Pane{placement,..}) if placement.item() == FRONT)
     );
     let before = frame.revision();
     dock.drain_events();
@@ -742,7 +742,7 @@ fn raised_header_keeps_its_first_click_but_reorders_paint_and_hits() {
     let after = solve(&dock, &mut chrome, &mut titles, &mut text, 500.);
     assert_eq!(after.layout().contained.last().unwrap().id, back);
     assert!(
-        matches!(after.hit_test(overlap),Some(SurfaceHit::Pane{placement,..}) if placement.item == FLOAT)
+        matches!(after.hit_test(overlap),Some(SurfaceHit::Pane{placement,..}) if placement.item() == FLOAT)
     );
     let up = input
         .pointer_up(

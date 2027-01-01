@@ -69,13 +69,10 @@ export component Main() {
     let [first_slot, second_slot, survivor_slot] = [first, second, survivor].map(|root| {
         let grid = grids.get_mut(root).unwrap();
         grid.set_viewport([60.0, 40.0]).unwrap();
-        grid.set_sections(vec![GridSection {
-            items: vec![GridItem {
-                key: "asset".into(),
-                value: UiValue::Null,
-            }],
-            ..Default::default()
-        }])
+        grid.set_sections(vec![GridSection::new(vec![GridItem::new(
+            "asset".into(),
+            UiValue::Null,
+        )])])
         .unwrap();
         grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
         let slot = grid.node(&GridSlot::Item("asset".into())).unwrap();
@@ -150,15 +147,11 @@ fn tag_delta_reconfigures_in_place_and_reclaims_slots_when_retagged() {
 
     let grid = runtime.get_mut(id).unwrap();
     grid.set_viewport([90.0, 60.0]).unwrap();
-    grid.set_sections(vec![GridSection {
-        items: (0..12_i64)
-            .map(|key| GridItem {
-                key: key.to_string().into(),
-                value: UiValue::I64(key),
-            })
+    grid.set_sections(vec![GridSection::new(
+        (0..12_i64)
+            .map(|key| GridItem::new(key.to_string().into(), UiValue::I64(key)))
             .collect(),
-        ..Default::default()
-    }])
+    )])
     .unwrap();
     grid.select_marquee([0.0, 0.0], [20.0, 19.0], false);
     grid.scroll_to([0.0, 12.0]);
@@ -314,14 +307,8 @@ export component Inventory() {
     assert!(errors.is_empty(), "{errors:?}");
     let grid = runtime.get_mut(id).unwrap();
     let stored = Cell::new(1, 1);
-    grid.insert_cell(
-        stored,
-        GridItem {
-            key: "10".into(),
-            value: UiValue::Bool(true),
-        },
-    )
-    .unwrap();
+    grid.insert_cell(stored, GridItem::new("10".into(), UiValue::Bool(true)))
+        .unwrap();
     grid.resize_column(0, 12.0).unwrap();
     grid.resize_row(1, 13.5).unwrap();
     let options = GridOptions::default()
@@ -375,7 +362,7 @@ export component Inventory() {
     let grid = runtime.get(id).unwrap();
     assert_eq!(grid.content_size(), [42.0, 18.0]);
     assert_eq!(grid.options(), updated_options);
-    assert_eq!(grid.item_at(stored).unwrap().key, "10".into());
+    assert_eq!(grid.item_at(stored).unwrap().key().as_str(), Some("10"));
 
     let _ = store.set(columns, authored_columns);
     mounted.flush(&mut tree, &mut store).unwrap();
@@ -446,15 +433,11 @@ fn resetting_a_positional_grid_cancels_sessions_on_its_retained_slots() {
     );
     let grid = grids.get_mut(id).unwrap();
     grid.set_viewport([90.0, 60.0]).unwrap();
-    grid.set_sections(vec![GridSection {
-        items: [1_i64, 2]
-            .map(|key| GridItem {
-                key: key.to_string().into(),
-                value: UiValue::I64(key),
-            })
+    grid.set_sections(vec![GridSection::new(
+        [1_i64, 2]
+            .map(|key| GridItem::new(key.to_string().into(), UiValue::I64(key)))
             .into(),
-        ..Default::default()
-    }])
+    )])
     .unwrap();
     grid.sync_nodes(&mut tree, id, &[], |_, _| {}).unwrap();
     let slots = ["1", "2"].map(|key| grid.node(&GridSlot::Item(key.into())).unwrap());
@@ -559,13 +542,10 @@ fn delta_prunes_missing_roots_and_ignores_stale_spawned_nodes() {
     );
     let grid = grids.get_mut(root).unwrap();
     grid.set_viewport([90.0, 60.0]).unwrap();
-    grid.set_sections(vec![GridSection {
-        items: vec![GridItem {
-            key: "asset".into(),
-            value: UiValue::Null,
-        }],
-        ..Default::default()
-    }])
+    grid.set_sections(vec![GridSection::new(vec![GridItem::new(
+        "asset".into(),
+        UiValue::Null,
+    )])])
     .unwrap();
     grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
     let slot = grid.node(&GridSlot::Item("asset".into())).unwrap();

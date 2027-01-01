@@ -96,12 +96,12 @@ impl<A: HostApp> Driver<A> {
             .presented
             .as_ref()
             .and_then(|frame| frame.surface.popup())
-            .filter(|popup| dock.chrome.open_popup_node() == Some(popup.tabs_node))
+            .filter(|popup| dock.chrome.open_popup_node() == Some(popup.tabs_node()))
         else {
             return false;
         };
-        let tabs_node = popup.tabs_node;
-        let rows = &popup.menu.rows;
+        let tabs_node = popup.tabs_node();
+        let rows = &popup.menu().rows;
         if rows.is_empty() {
             return false;
         }

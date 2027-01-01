@@ -1,7 +1,5 @@
-use std::{
-    collections::{HashMap, HashSet},
-    time::Duration,
-};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::time::Duration;
 
 use accesskit::{Node, Role};
 use fret_core::{
@@ -135,8 +133,8 @@ struct PendingAnnouncement {
 pub(super) struct A11yThrottleScheduler {
     now: Duration,
     next_scroll: Option<Duration>,
-    scroll: HashSet<NodeId>,
-    values: HashMap<NodeId, ValueState>,
+    scroll: FxHashSet<NodeId>,
+    values: FxHashMap<NodeId, ValueState>,
     polite: Option<PendingAnnouncement>,
     assertive: Option<PendingAnnouncement>,
 }

@@ -18,10 +18,10 @@ fn one_pixel_moves_the_hit_boundary_and_published_cell_without_relayout() {
             .set_rows((0..30).map(|i| Row::new(format!("row{i}"))).collect())
             .unwrap();
         assert!(table.table.resize_row("row2", Some(22.5)));
-        let request = |offset| WindowRequest {
-            scroll: [0., offset],
-            overscan: [0, 2],
-            ..window_request([120., 120.])
+        let request = |offset| {
+            window_request([120., 120.])
+                .with_scroll([0., offset])
+                .with_overscan([0, 2])
         };
         let window = table.window(&ui.tree, request(1.));
         reconcile(&mut ui.tree, table, &window);
@@ -84,9 +84,9 @@ fn center_overscan_cannot_hit_pinned_columns_or_the_sticky_header() {
     let mut ui = Fixture::new();
     let table = ui.tables.get_mut(ui.id).unwrap();
     let mut left = ColumnDef::new("left", 20.0);
-    left.pin = ColumnPin::Left;
+    left.set_pin(ColumnPin::Left);
     let mut right = ColumnDef::new("right", 20.0);
-    right.pin = ColumnPin::Right;
+    right.set_pin(ColumnPin::Right);
     table
         .table
         .set_columns(vec![left, ColumnDef::new("center", 160.0), right])
@@ -96,13 +96,12 @@ fn center_overscan_cannot_hit_pinned_columns_or_the_sticky_header() {
         .set_rows(["a", "b", "c", "d", "e", "f"].map(Row::new).into())
         .unwrap();
     table.table.set_group_by(Some("group".into()));
-    let window = table.table.window(WindowRequest {
-        viewport: [120.0, 31.5],
-        scroll: [30.0, 15.5],
-        sticky_groups: true,
-        overscan: [1, 1],
-        ..Default::default()
-    });
+    let window = table.table.window(
+        WindowRequest::new([120.0, 31.5])
+            .with_scroll([30.0, 15.5])
+            .with_sticky_groups(true)
+            .with_overscan([1, 1]),
+    );
     reconcile(&mut ui.tree, table, &window);
     layout(&mut ui.tree, [120.0, 120.0]);
     let bounds = ui.tree.bounds(ui.id).unwrap();
@@ -110,14 +109,14 @@ fn center_overscan_cannot_hit_pinned_columns_or_the_sticky_header() {
         ui.tree
             .hit_test(ui.mounted.root(), [bounds.x + x, bounds.y + y])
     };
-    let sticky = window.rows.iter().find(|row| row.sticky).unwrap();
-    assert_eq!(hit(90.0, 1.0), table.row_node(&sticky.row.key));
+    let sticky = window.rows.iter().find(|row| row.sticky()).unwrap();
+    assert_eq!(hit(90.0, 1.0), table.row_node(sticky.row().key()));
     let data = window
         .rows
         .iter()
-        .find(|row| row.y <= 13.0 && row.y + row.height > 13.0)
+        .find(|row| row.y() <= 13.0 && row.y() + row.height() > 13.0)
         .unwrap();
-    let TableRowKey::Data(key) = &data.row.key else {
+    let TableRowKey::Data(key) = data.row().key() else {
         panic!("expected data below the sticky header");
     };
     assert_eq!(hit(10.0, 13.0), table.cell_node(&cell(key, "left")));
@@ -137,15 +136,17 @@ fn sticky_header_reveal_clears_the_row_in_one_scroll() {
         .set_rows(["a", "b", "c", "d", "e", "f", "g"].map(Row::new).into())
         .unwrap();
     table.table.set_group_by(Some("group".into()));
-    let request = WindowRequest {
-        viewport: [120.0, 60.0],
-        scroll: [0.0, 80.0],
-        sticky_groups: true,
-        ..Default::default()
-    };
+    let request = WindowRequest::new([120.0, 60.0])
+        .with_scroll([0.0, 80.0])
+        .with_sticky_groups(true);
     let window = table.table.window(request);
     assert_eq!(
-        window.rows.iter().find(|row| row.sticky).unwrap().height,
+        window
+            .rows
+            .iter()
+            .find(|row| row.sticky())
+            .unwrap()
+            .height(),
         20.0
     );
     reconcile(&mut ui.tree, table, &window);
@@ -164,10 +165,7 @@ fn sticky_header_reveal_clears_the_row_in_one_scroll() {
     assert_eq!(ui.tree.focused(), Some(id));
     assert_eq!(ui.tree.semantic_node(id).unwrap().active_descendant, None);
     assert_eq!(table.take_scroll_request_in(&ui.tree), Some(60.0));
-    let revealed = table.table.window(WindowRequest {
-        scroll: [0.0, 60.0],
-        ..request
-    });
+    let revealed = table.table.window(request.with_scroll([0.0, 60.0]));
     assert_eq!(revealed.scroll, [0.0, 60.0]);
     reconcile(&mut ui.tree, table, &revealed);
     settle_and_audit(&mut ui, table);
@@ -196,7 +194,7 @@ fn sticky_header_reveal_clears_the_row_in_one_scroll() {
     assert!(table.focus_item(&mut ui.tree, surface, SeatId::PRIMARY, row("g"), &revealed));
     let scroll = table.take_scroll_offsets_in(&ui.tree).unwrap();
     assert_eq!(scroll, [0.0, 100.0]);
-    let end = table.table.window(WindowRequest { scroll, ..request });
+    let end = table.table.window(request.with_scroll(scroll));
     reconcile(&mut ui.tree, table, &end);
     settle_and_audit(&mut ui, table);
     let last = table.row_node(&row("g")).unwrap();
@@ -211,27 +209,20 @@ fn center_cell_focus_waits_for_clearance_from_both_frozen_edges() {
     let surface = ui.mounted.root();
     let table = ui.tables.get_mut(ui.id).unwrap();
     let mut leading = ColumnDef::new("leading", 15.0);
-    leading.pin = ColumnPin::Left;
+    leading.set_pin(ColumnPin::Left);
     let mut trailing = ColumnDef::new("trailing", 25.0);
-    trailing.pin = ColumnPin::Right;
+    trailing.set_pin(ColumnPin::Right);
     let mut columns = vec![leading, trailing];
     columns.extend(["c0", "c1", "c2", "c3", "c4"].map(|key| ColumnDef::new(key, 20.0)));
     table.table.set_columns(columns).unwrap();
     table.table.set_rows(vec![Row::new("row")]).unwrap();
-    let request = WindowRequest {
-        viewport: [80.0, 10.5],
-        scroll: [30.0, 0.0],
-        ..Default::default()
-    };
+    let request = WindowRequest::new([80.0, 10.5]).with_scroll([30.0, 0.0]);
     for (from, direction, target, origin, expected) in [
         ("c2", NavDirection::Left, "c1", 30.0, 20.0),
         ("c2", NavDirection::Right, "c3", 30.0, 40.0),
         ("c3", NavDirection::Right, "c4", 50.0, 60.0),
     ] {
-        let window = table.table.window(WindowRequest {
-            scroll: [origin, 0.0],
-            ..request
-        });
+        let window = table.table.window(request.with_scroll([origin, 0.0]));
         reconcile(&mut ui.tree, table, &window);
         layout_and_settle(&mut ui.tree, table);
         assert_eq!(window.column_clip(ColumnPin::None), 15.0..55.0);
@@ -249,7 +240,7 @@ fn center_cell_focus_waits_for_clearance_from_both_frozen_edges() {
         assert_eq!(ui.tree.focused(), Some(ui.id));
         let scroll = table.take_scroll_offsets_in(&ui.tree).unwrap();
         assert_eq!(scroll, [expected, 0.0]);
-        let revealed = table.table.window(WindowRequest { scroll, ..request });
+        let revealed = table.table.window(request.with_scroll(scroll));
         reconcile(&mut ui.tree, table, &revealed);
         layout_and_settle(&mut ui.tree, table);
         let focused = table.cell_node(&cell("row", target)).unwrap();
@@ -277,17 +268,10 @@ fn million_rows_keep_reconciliation_and_nearby_navigation_window_bounded() {
     table
         .table
         .set_selection_mode(SelectionMode::Multiple, SelectionMode::Single);
-    let request = WindowRequest {
-        viewport: [120.0, 60.0],
-        overscan: [0, 1],
-        ..Default::default()
-    };
+    let request = WindowRequest::new([120.0, 60.0]).with_overscan([0, 1]);
     for index in [0, 500_000, 999_990, 2, 999_995] {
         let offset = index as f64 * 20.0 + f64::from(index != 0);
-        let window = table.table.window(WindowRequest {
-            scroll: [0.0, offset],
-            ..request
-        });
+        let window = table.table.window(request.with_scroll([0.0, offset]));
         assert_eq!(window.row_count(), ROWS);
         assert_eq!(window.content_size[1], 20_000_001.0);
         assert!(window.rows.len() <= 5);
@@ -386,16 +370,16 @@ fn rtl_columns_preserve_pins_and_navigate_by_physical_position() {
     }
     let rtl = table.window(&ui.tree, request);
     for (column, (key, x)) in rtl.columns.iter().zip(positions) {
-        assert_eq!((column.key.as_str(), column.x), (key, f64::from(x)));
-        let header = &rtl.header_groups[0].cells[column.index];
-        assert_eq!(header.kind, fret_table::HeaderKind::Leaf(key.into()));
+        assert_eq!((column.key().as_str(), column.x()), (key, f64::from(x)));
+        let header = &rtl.header_groups[0].cells()[column.index()];
+        assert_eq!(*header.kind(), fret_table::HeaderKind::Leaf(key.into()));
         assert_eq!(
-            (header.first_column, header.col_span, header.row_span),
-            (column.index, 1, 1)
+            (header.first_column(), header.col_span(), header.row_span()),
+            (column.index(), 1, 1)
         );
         assert_eq!(
-            (header.x, header.width, header.visible),
-            (column.x, column.width, true)
+            (header.x(), header.width(), header.visible()),
+            (column.x(), column.width(), true)
         );
     }
     let seat = SeatId(6);
@@ -456,13 +440,7 @@ fn rtl_columns_preserve_pins_and_navigate_by_physical_position() {
         ui.tree
             .set_pseudo_state(node(table, pin), PseudoState::DISABLED, false);
     }
-    let clipped = table.window(
-        &ui.tree,
-        WindowRequest {
-            viewport: [50.0, 24.0],
-            ..request
-        },
-    );
+    let clipped = table.window(&ui.tree, request.with_viewport([50.0, 24.0]));
     reconcile(&mut ui.tree, table, &clipped);
     layout_and_settle(&mut ui.tree, table);
     assert!(
@@ -489,18 +467,16 @@ fn rtl_columns_preserve_pins_and_navigate_by_physical_position() {
     let clipped = table.window(&ui.tree, window_request([15.0, 24.0]));
     assert_eq!(clipped.columns.len(), 2);
     let right = &clipped.columns[1];
-    let header = &clipped.header_groups[0].cells[1];
-    assert_eq!(right.key, "right");
-    assert_eq!((right.x, right.visible), (-15.0, false));
-    assert_eq!((header.x, header.visible), (right.x, right.visible));
+    let header = &clipped.header_groups[0].cells()[1];
+    assert_eq!(right.key(), "right");
+    assert_eq!((right.x(), right.visible()), (-15.0, false));
+    assert_eq!((header.x(), header.visible()), (right.x(), right.visible()));
 
     let scrolled = table.window(
         &ui.tree,
-        WindowRequest {
-            viewport: [100.0, 24.0],
-            scroll: [8.875, 0.0],
-            ..request
-        },
+        request
+            .with_viewport([100.0, 24.0])
+            .with_scroll([8.875, 0.0]),
     );
     assert_eq!(scrolled.content_point([5.25, 2.0])[0], 5.25);
     assert_eq!(scrolled.content_point([25.5, 2.0])[0], 36.625);

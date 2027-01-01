@@ -67,14 +67,14 @@ fn render_cpu_premultiplied(
     renderer
         .render(
             list,
-            fret_cpu::CpuTarget {
-                pixels: pixels.as_flattened_mut(),
+            fret_cpu::CpuTarget::new(
+                pixels.as_flattened_mut(),
                 width,
                 height,
-                stride: width as usize * 4,
-                format: Default::default(),
+                width as usize * 4,
+                Default::default(),
                 scale_factor,
-            },
+            ),
             DamageRegion::FULL,
             resolver,
         )

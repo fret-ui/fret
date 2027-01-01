@@ -26,12 +26,35 @@ pub enum MinimapBoundary {
 /// Projected icon center and orientation after applying map rotation and clipping.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MinimapIcon {
+    position: [f32; 2],
+    counter_rotation_rad: f32,
+    clamped: bool,
+}
+
+impl MinimapIcon {
+    /// Creates a map icon at the projected position.
+    pub const fn new(position: [f32; 2], counter_rotation_rad: f32, clamped: bool) -> Self {
+        Self {
+            position,
+            counter_rotation_rad,
+            clamped,
+        }
+    }
+
     /// Final center in the viewport's logical pixel coordinates.
-    pub position: [f32; 2],
+    pub const fn position(&self) -> [f32; 2] {
+        self.position
+    }
+
     /// Local rotation to apply to an icon under the rotated map transform.
-    pub counter_rotation_rad: f32,
+    pub const fn counter_rotation_rad(&self) -> f32 {
+        self.counter_rotation_rad
+    }
+
     /// Whether the icon was moved inward to the map boundary.
-    pub clamped: bool,
+    pub const fn clamped(&self) -> bool {
+        self.clamped
+    }
 }
 
 /// Projects map offsets around a validated center and clips them along radial lines.

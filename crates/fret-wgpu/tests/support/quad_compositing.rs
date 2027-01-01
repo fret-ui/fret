@@ -59,14 +59,14 @@ fn sdr_ign_matches_cpu_on_quads_and_external_textures_and_skips_float_targets() 
     let mut cpu_pixels = vec![0; (SIDE * SIDE * 4) as usize];
     cpu.render(
         &list,
-        CpuTarget {
-            pixels: &mut cpu_pixels,
-            width: SIDE,
-            height: SIDE,
-            stride: (SIDE * 4) as usize,
-            format: CpuPixelFormat::Rgba8Srgb,
-            scale_factor: 1.0,
-        },
+        CpuTarget::new(
+            &mut cpu_pixels,
+            SIDE,
+            SIDE,
+            (SIDE * 4) as usize,
+            CpuPixelFormat::Rgba8Srgb,
+            1.0,
+        ),
         DamageRegion::FULL,
         &font_resolver(|_| None),
     )

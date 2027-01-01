@@ -167,11 +167,11 @@ fn gradient_commits_one_transaction_and_undoes_crossing_color_and_precision_edit
     assert!((stop.offset - 0.73).abs() < 1e-6);
     let edit = ramp.commit_gesture().unwrap();
     assert!(ramp.commit_gesture().is_none());
-    assert_eq!(edit.before, original);
-    assert_eq!(edit.after, ramp.snapshot());
-    ramp.restore(&edit.before);
+    assert_eq!(*edit.before(), original);
+    assert_eq!(*edit.after(), ramp.snapshot());
+    ramp.restore(edit.before());
     assert_eq!(ramp.stops()[1].id, dragged);
-    ramp.restore(&edit.after);
+    ramp.restore(edit.after());
     assert_eq!(ramp.stops()[2], stop);
 
     assert!(ramp.begin_gesture());
@@ -180,7 +180,7 @@ fn gradient_commits_one_transaction_and_undoes_crossing_color_and_precision_edit
     assert!(ramp.set_color(dragged, Color::WHITE));
     ramp.set_interpolation(GradientInterpolation::Step);
     assert!(ramp.cancel_gesture());
-    assert_eq!(ramp.snapshot(), edit.after);
+    assert_eq!(ramp.snapshot(), *edit.after());
     assert!(ramp.commit_gesture().is_none());
     assert_ne!(ramp.add_stop(0.7).unwrap(), temporary);
 }
