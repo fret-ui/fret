@@ -1,10 +1,7 @@
 //! Compact, measurement-only projection of a plain Parley shape.
-use super::{MeasureInput, MeasuredText, SameLines};
-use crate::text::cache::{
-    self, AvailableSpace, FirstLine, LayoutKey, ResolvedTextStyle, TextContent, TextLayout,
-    TextLayoutCache, TextPresentation,
-};
-use crate::text::{Alignment, OverflowWrap, TextBoxTrim, TextDirection, WhiteSpace};
+use super::{MeasureInput, MeasuredText, Metrics, SameLines};
+use crate::text::cache::{self, FirstLine, LayoutKey, TextLayout, TextLayoutCache};
+use crate::text::{Alignment, OverflowWrap, TextBoxTrim, TextDirection, WhiteSpace, WordBreak};
 
 // Each unit is a sequence of palette indices terminated by a soft or hard
 // boundary. Retain the individual additions: summing word advances first would
@@ -60,7 +57,12 @@ impl BreakUnits {
     // Parley exposes taken breaks, not the engine's private boundary bits.
     // A zero-width pass enumerates the soft opportunities in logical order.
     // Verify every atom against the unbroken shape before trusting that map.
-    fn extract(layout: &mut TextLayout, text: &str, preserve: bool) -> Option<Self> {
+    fn extract(
+        layout: &mut TextLayout,
+        text: &str,
+        preserve: bool,
+        policy: WordBreak,
+    ) -> Option<Self> {
         if layout.is_rtl() || layout.inline_boxes().len() != 0 {
             return None;
         }
@@ -77,6 +79,13 @@ impl BreakUnits {
             for c in line.runs().flat_map(|r| r.clusters()) {
                 let range = c.text_range();
                 if c.is_rtl() || range.start != cursor {
+                    return None;
+                }
+                // BreakAll may reshape inside a ligature at an intermediate
+                // width even when the zero-width pass left it intact.
+                if policy == WordBreak::BreakAll
+                    && (c.is_ligature_start() || c.is_ligature_continuation())
+                {
                     return None;
                 }
                 cursor = range.end;
@@ -167,7 +176,11 @@ impl BreakUnits {
         })
     }
 
-    fn measure(&self, width: f32, scale: f32) -> (MeasuredText, SameLines) {
+    pub(in crate::text::cache) fn measure(
+        &self,
+        width: f32,
+        scale: f32,
+    ) -> (MeasuredText, SameLines) {
         let limit = if width > 0. {
             width + cache::LAYOUT_WIDTH_FLOAT_TOLERANCE
         } else {
@@ -260,88 +273,36 @@ impl BreakUnits {
         )
     }
 }
+
+impl super::MeasuredEntry {
+    pub(in crate::text::cache) fn reflow(&mut self, physical: f32) -> Option<MeasuredText> {
+        let (size, range) = self.units.as_ref()?.measure(physical, self.scale);
+        self.metrics.record_wrap(physical, size, Some(range));
+        Some(size)
+    }
+}
+
 impl TextLayoutCache {
-    pub(crate) fn measure_layout_leaf(
-        &mut self,
-        key: LayoutKey,
-        content: TextContent<'_>,
-        style: ResolvedTextStyle<'_>,
-        constraint: (AvailableSpace, f32),
-        context: (TextPresentation, Option<&str>, bool, bool),
-    ) -> ((f32, f32), Option<FirstLine>) {
-        if context == (TextPresentation::default(), None, false, false)
-            && let TextContent::Plain(text) = content
-            // Short display strings already share their complete Parley shape.
-            && text.len() > cache::MEASURE_SCRATCH_BUDGET / 256 && text.len() <= 4096
-            && let AvailableSpace::Definite(width) = constraint.0
-            && let Some(size) = self.measure_paragraph(key, text, style, width, constraint.1)
-        {
-            return (size.size, size.first_line);
-        }
-        self.measure_leaf(key, content, style, constraint, context)
+    #[cfg(test)]
+    pub(crate) fn has_break_units(&self, key: LayoutKey) -> bool {
+        self.measured
+            .get(key)
+            .is_some_and(|entry| entry.units.is_some())
     }
 
-    fn measure_paragraph(
+    pub(in crate::text::cache) fn measure_paragraph(
         &mut self,
         key: LayoutKey,
-        text: &str,
-        style: ResolvedTextStyle<'_>,
-        width: f32,
-        scale: f32,
+        input: MeasureInput<'_>,
+        physical: f32,
+        mut metrics: Metrics,
+        misses: u8,
+        home: Option<usize>,
     ) -> Option<MeasuredText> {
-        if self.measured.budget() == 0
-            || !width.is_finite()
-            || width < 0.
-            || self
-                .trees
-                .get(&key.0)
-                .is_some_and(|tree| tree.isolates.contains_key(&key.1))
-        {
-            return None;
-        }
-        let mut variations = Default::default();
-        let input = MeasureInput::new(
-            text.into(),
-            style,
-            scale,
-            self.font_db_rev(),
-            &mut variations,
-        )?;
-        let physical = width * input.scale;
-        if !physical.is_finite() {
-            return None;
-        }
-        let available = AvailableSpace::Definite(width);
-        if let Some(entry) = self.measured.get_mut(key).filter(|e| e.matches(input))
-            && let Some(units) = &entry.units
-        {
-            let result = entry
-                .metrics
-                .get(available, input.scale)
-                .unwrap_or_else(|| {
-                    let (size, range) = units.measure(physical, input.scale);
-                    entry.metrics.record_wrap(physical, size, Some(range));
-                    size
-                });
-            self.entries.discard_transient();
-            self.measured.touch(key);
-            return Some(result);
-        }
         if !BreakUnits::eligible(input) {
             return None;
         }
-        // The node can have intrinsic metrics from a digit-equivalent template.
-        // Such a hit does not imply the existence of a shape for these bytes.
-        let previous = self.measured.get(key).filter(|e| e.matches(input));
-        // Repeated labels share the ordinary exact-key metrics. A previous
-        // rejected shape keeps the original Parley fallback on future misses.
-        if previous.is_some_and(|e| e.metrics.definite.is_some())
-            || self.shaper.short_layouts.peek(input, available).is_some()
-        {
-            return self.measure_plain(key, text.into(), style, available, scale);
-        }
-        let mut metrics = previous.map_or_else(Default::default, |e| e.metrics);
-        let misses = previous.map_or(0, |e| e.changing_misses);
+        let text = input.text;
         let map = cache::display_map(text, input.style, &[], None);
         let display = map.as_deref().map_or(text, cache::DisplayMap::text);
         let mut layout = std::mem::take(&mut self.shaper.probe_layout);
@@ -358,6 +319,7 @@ impl TextLayoutCache {
             &mut layout,
             display,
             input.style.white_space == WhiteSpace::PreWrap,
+            input.style.word_break,
         );
         cache::break_text_lines(&mut layout, Some(physical.to_bits()));
         let result = MeasuredText::new(&layout, layout.width(), layout.len(), None, None);
@@ -371,10 +333,7 @@ impl TextLayoutCache {
         });
         metrics.record_wrap(physical, result, checked.as_ref().map(|pair| pair.1));
         self.entries.discard_transient();
-        if let Some(slot) = self
-            .shaper
-            .short_layouts
-            .metrics_slot(text, input.style, input.scale)
+        if let Some(slot) = home
             && let Some(line) = self.shaper.short_layouts.measure(slot, input, true)
         {
             line.metrics = metrics;
@@ -406,10 +365,8 @@ fn first(line: FirstLine) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        NodeKind, NodeStyle, UiTree,
-        text::{TextStyle, WordBreak},
-    };
+    use crate::{NodeKind, NodeStyle, UiTree, text::TextStyle};
+    use cache::{AvailableSpace, TextPresentation};
 
     fn cache_with_font(budget: usize) -> TextLayoutCache {
         let mut cache = TextLayoutCache::with_budget(budget);
@@ -454,12 +411,8 @@ mod tests {
                     let width = w as f32;
                     let mode = AvailableSpace::Definite(width);
                     let actual = cache
-                        .measure_paragraph(key, &text, style, width, scale)
-                        .unwrap_or_else(|| {
-                            cache
-                                .measure_plain(key, text.as_str().into(), style, mode, scale)
-                                .unwrap()
-                        });
+                        .measure_plain_impl(key, text.as_str().into(), style, mode, scale, true)
+                        .unwrap();
                     let expected = oracle.measure_presented(
                         key,
                         text.as_str().into(),
@@ -489,6 +442,256 @@ mod tests {
         }
     }
 
+    fn measure(
+        cache: &mut TextLayoutCache,
+        key: LayoutKey,
+        text: &str,
+        style: &TextStyle,
+        width: AvailableSpace,
+    ) -> MeasuredText {
+        cache
+            .measure_plain_impl(key, text.into(), style.resolved(14.), width, 1., true)
+            .unwrap()
+    }
+
+    #[test]
+    fn break_all_rejects_internal_ligature_boundaries() {
+        let mut tree = UiTree::new();
+        // The regular Noto Sans fixture has no liga feature.
+        let with_ligatures = |budget| {
+            let mut cache = TextLayoutCache::with_budget(budget);
+            cache.register_font_bytes(font_test_data::NOTOSERIF_AUTOHINT_SHAPING);
+            cache
+        };
+        let style = TextStyle::default().with(|s| {
+            s.word_break = WordBreak::BreakAll;
+            s.font_family = "Noto Serif".into();
+        });
+        for label in ["[fi", "ffi"] {
+            let text = label.repeat(50);
+            let id = tree.spawn(NodeKind::Text(text.as_str().into()), NodeStyle::default());
+            let key = (tree.id(), id);
+            let mut cache = with_ligatures(8 << 20);
+            let mut layout = TextLayout::new();
+            cache
+                .shaper
+                .build(&mut layout, &text, None, None, style.resolved(14.), 1.);
+            layout.break_all_lines(None);
+            let mut pen = 0.;
+            let mut widths = vec![0., f32::INFINITY];
+            for cluster in layout
+                .lines()
+                .flat_map(|l| l.runs())
+                .flat_map(|r| r.clusters())
+                .take(9)
+            {
+                if cluster.is_ligature_continuation() {
+                    let split: f32 = pen - cache::LAYOUT_WIDTH_FLOAT_TOLERANCE;
+                    widths.extend([split.next_down(), split, split.next_up(), pen]);
+                }
+                pen += cluster.advance();
+            }
+            assert!(widths.len() > 2, "missing ligature for {label}");
+            assert!(BreakUnits::extract(&mut layout, &text, false, WordBreak::BreakAll).is_none());
+            let mut oracle = with_ligatures(0);
+            for width in widths {
+                let mode = AvailableSpace::Definite(width);
+                let actual = measure(&mut cache, key, &text, &style, mode);
+                let expected = oracle.measure_presented(
+                    key,
+                    text.as_str().into(),
+                    style.resolved(14.),
+                    (mode, 1.),
+                    TextPresentation::default(),
+                    (false, false, false),
+                );
+                assert_eq!(
+                    (actual.size, actual.lines, actual.first_line.map(first)),
+                    (
+                        expected.size,
+                        expected.lines,
+                        expected.first_line.map(first)
+                    ),
+                    "{label} at {width}"
+                );
+                assert!(!cache.has_break_units(key));
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_shared_style_leaves_only_base_metrics() {
+        let mut tree = UiTree::new();
+        let text = "The quick brown fox jumps over the lazy dog. ".repeat(5);
+        let key = (
+            tree.id(),
+            tree.spawn(NodeKind::Text(text.as_str().into()), NodeStyle::default()),
+        );
+        let mut cache = cache_with_font(256 << 10);
+        let cap = cache.shared_budget / 4 * 3;
+        let family = |n| {
+            TextStyle::default().with(|s| {
+                s.font_family = "a".repeat(n).into();
+                s.locale = Some("en-US-x-long-private-locale".into());
+            })
+        };
+        // Calibrate against this platform's resident and Arc sizes.
+        measure(
+            &mut cache,
+            key,
+            &text,
+            &family(128),
+            AvailableSpace::MinContent,
+        );
+        let style = family(128 + cap - cache.measured.used_bytes() - 16);
+        for mode in [
+            AvailableSpace::Definite(120.),
+            AvailableSpace::MinContent,
+            AvailableSpace::MaxContent,
+        ] {
+            measure(&mut cache, key, &text, &style, mode);
+            assert_eq!(cache.measured.budget(), cap);
+            assert!(cache.measured.used_bytes() >= cap - 32);
+            assert!(cache.measured.used_bytes() <= cache.measured.budget());
+            assert!(!cache.has_break_units(key));
+        }
+    }
+
+    #[test]
+    fn changing_long_counters_reuse_uniform_digit_metrics() {
+        let mut tree = UiTree::new();
+        let key = (
+            tree.id(),
+            tree.spawn(NodeKind::Text("".into()), NodeStyle::default()),
+        );
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(font_test_data::AHEM);
+        let style = TextStyle::default().with(|s| {
+            s.font_family = "Ahem".into();
+            s.word_break = WordBreak::BreakAll;
+        });
+        let labels = (0..128).map(|i| format!("{i:0130}")).collect::<Vec<_>>();
+        let frame = |cache: &mut TextLayoutCache, label: &str| {
+            measure(cache, key, label, &style, AvailableSpace::Definite(140.))
+        };
+        let initial = frame(&mut cache, &labels[0]);
+        assert_eq!(initial.lines, 13);
+        let count = cache.shape_count();
+        let warm = allocation_counter::measure(|| {
+            for label in &labels[1..] {
+                assert_eq!(frame(&mut cache, label).size, initial.size);
+            }
+        });
+        assert_eq!(cache.shape_count(), count);
+        assert_eq!((warm.count_total, warm.bytes_total), (0, 0));
+        for c in ['a', 'b', 'c', 'd'] {
+            frame(&mut cache, &c.to_string().repeat(130));
+        }
+        assert!(cache.measured.get(key).unwrap().changing_misses >= cache::CHANGING_MISS_LIMIT);
+        assert!(!cache.has_break_units(key));
+    }
+
+    #[test]
+    fn break_units_follow_style_font_and_node_lifetimes() {
+        let mut tree = UiTree::new();
+        let page = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let mut cache = cache_with_font(8 << 20);
+        let labels = ["one ".repeat(48), "two ".repeat(48)];
+        let keys = labels.each_ref().map(|label| {
+            (
+                tree.id(),
+                tree.spawn_child(
+                    page,
+                    NodeKind::Text(label.as_str().into()),
+                    NodeStyle::default(),
+                )
+                .unwrap(),
+            )
+        });
+        cache.bind_tree(&tree, 1.);
+        let probe = |cache: &mut TextLayoutCache, i: usize, style: &TextStyle| {
+            measure(
+                cache,
+                keys[i],
+                &labels[i],
+                style,
+                AvailableSpace::Definite(120.),
+            )
+        };
+        let style = TextStyle::default();
+        probe(&mut cache, 0, &style);
+        assert!(cache.has_break_units(keys[0]));
+        probe(
+            &mut cache,
+            0,
+            &TextStyle::default().with(|s| s.wrap = false),
+        );
+        assert!(!cache.has_break_units(keys[0]));
+        probe(&mut cache, 1, &style);
+        assert!(cache.has_break_units(keys[1]));
+        let rev = cache.font_db_rev();
+        cache.register_font_bytes(font_test_data::AHEM);
+        assert!(cache.font_db_rev() > rev);
+        assert_eq!(cache.measured.used_bytes(), 0);
+        for (i, key) in keys.iter().enumerate() {
+            probe(&mut cache, i, &style);
+            assert!(cache.has_break_units(*key));
+        }
+        cache.measured.set_budget(cache.measured.used_bytes() - 1);
+        assert!(!cache.has_break_units(keys[0]));
+        assert!(cache.has_break_units(keys[1]));
+        assert!(tree.remove_subtree(keys[1].1));
+        cache.prune_removed(&tree);
+        assert_eq!(cache.measured.used_bytes(), 0);
+        probe(
+            &mut cache,
+            0,
+            &TextStyle::default().with(|s| s.word_break = WordBreak::BreakAll),
+        );
+        assert!(cache.has_break_units(keys[0]));
+        assert!(tree.remove_subtree(page));
+        cache.prune_removed(&tree);
+        assert_eq!(cache.measured.used_bytes(), 0);
+        assert_eq!(cache.entries.budget(), cache.shared_budget);
+    }
+
+    #[test]
+    fn short_to_long_evictions_release_sparse_buckets() {
+        const BUDGET: usize = 8 << 20;
+        let mut tree = UiTree::new();
+        let mut cache = cache_with_font(BUDGET);
+        let style = TextStyle::default();
+        let rows = (0..7700)
+            .map(|i| {
+                let len = if i < 7200 { 130 } else { 4096 };
+                let label = format!("{i:04}{}", "a ".repeat((len - 4) / 2));
+                let key = (
+                    tree.id(),
+                    tree.spawn(NodeKind::Text(label.as_str().into()), NodeStyle::default()),
+                );
+                (key, label)
+            })
+            .collect::<Vec<_>>();
+        let sweep = |cache: &mut TextLayoutCache, range: std::ops::Range<usize>| {
+            allocation_counter::measure(|| {
+                for (key, text) in &rows[range] {
+                    measure(cache, *key, text, &style, AvailableSpace::Definite(200.));
+                    assert!(cache.has_break_units(*key));
+                }
+            })
+        };
+        let short = sweep(&mut cache, 0..7200);
+        let high = cache.measured.len();
+        assert_eq!(high, 7200);
+        assert!(short.bytes_current <= BUDGET as i64, "{short:?}");
+        let long = sweep(&mut cache, 7200..7700);
+        assert!(cache.measured.len() < high / 4);
+        assert!(
+            short.bytes_current + long.bytes_current <= BUDGET as i64,
+            "{short:?} {long:?}"
+        );
+    }
+
     #[test]
     fn paragraph_sweep_keeps_three_thousand_unique_shapes_compact() {
         const BUDGET: usize = 8 << 20;
@@ -510,7 +713,7 @@ mod tests {
             let mut height = 0.;
             for (key, text) in &rows {
                 height += cache
-                    .measure_layout_leaf(
+                    .measure_leaf(
                         *key,
                         text.as_str().into(),
                         style,

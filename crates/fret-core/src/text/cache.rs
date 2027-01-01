@@ -3223,6 +3223,18 @@ impl TextLayoutCache {
         available_width: AvailableSpace,
         scale: f32,
     ) -> Option<MeasuredText> {
+        self.measure_plain_impl(key, content, style, available_width, scale, false)
+    }
+
+    fn measure_plain_impl(
+        &mut self,
+        key: LayoutKey,
+        content: TextContent<'_>,
+        style: ResolvedTextStyle<'_>,
+        available_width: AvailableSpace,
+        scale: f32,
+        layout_leaf: bool,
+    ) -> Option<MeasuredText> {
         if self.measured.budget() == 0 {
             return None;
         }
@@ -3241,14 +3253,29 @@ impl TextLayoutCache {
             }
             return None;
         };
-        let previous = self.measured.get(key);
-        let mut metrics = previous
-            .filter(|entry| entry.matches(input))
-            .map_or_else(Default::default, |entry| entry.metrics);
-        if let Some(size) = metrics.get(available_width, input.scale) {
-            self.entries.discard_transient();
-            self.measured.touch(key);
-            return Some(size);
+        let paragraph_width = match available_width {
+            AvailableSpace::Definite(width)
+                if layout_leaf
+                    && width >= 0.
+                    && (MEASURE_SCRATCH_BUDGET / 256 + 1..=4096).contains(&input.text.len()) =>
+            {
+                let physical = width * input.scale;
+                physical.is_finite().then_some(physical)
+            }
+            _ => None,
+        };
+        let mut previous = self.measured.get_mut(key);
+        let mut metrics = measured::Metrics::default();
+        if let Some(entry) = previous.as_deref_mut().filter(|entry| entry.matches(input)) {
+            metrics = entry.metrics;
+            if let Some(size) = metrics
+                .get(available_width, input.scale)
+                .or_else(|| entry.reflow(paragraph_width?))
+            {
+                self.entries.discard_transient();
+                self.measured.touch(key);
+                return Some(size);
+            }
         }
 
         let mut numeric = None;
@@ -3265,13 +3292,20 @@ impl TextLayoutCache {
                 }
                 return Some(size);
             }
-            let equivalent = index.is_some() || {
-                let result =
-                    self.shaper
-                        .equivalent_digits(key, input.text, input.style, input.scale);
-                numeric = Some(result.is_some());
-                result == Some(true)
-            };
+            // A static paragraph with an embedded number should pay for just
+            // its own shape. Look up proven templates immediately, but defer
+            // a new alphabet proof until the node changes or is all digits.
+            let prove = paragraph_width.is_none()
+                || previous.is_some()
+                || input.text.bytes().all(|b| b.is_ascii_digit());
+            let equivalent = index.is_some()
+                || prove && {
+                    let result =
+                        self.shaper
+                            .equivalent_digits(key, input.text, input.style, input.scale);
+                    numeric = Some(result.is_some());
+                    result == Some(true)
+                };
             equivalent.then_some(index)
         } else {
             None
@@ -3314,7 +3348,23 @@ impl TextLayoutCache {
             }
         }
         let repeated_width_miss = paragraph && metrics.definite.is_some();
-        let resident = self.entries.get(key).is_some();
+        let display = self.entries.get(key);
+        let resident = display.is_some();
+        let misses = display
+            .or(self.measure_scratch.as_ref())
+            .map_or(0, |entry| entry.changing_misses);
+        let admit_key = changing_misses < CHANGING_MISS_LIMIT && misses < CHANGING_MISS_LIMIT;
+        // Only build a new projection after template and exact-key lookup.
+        // A prior definite measurement without units already tried this shape.
+        if let Some(physical) = paragraph_width
+            && admit_key
+            && template.is_none()
+            && !repeated_width_miss
+            && let Some(size) =
+                self.measure_paragraph(key, input, physical, metrics, changing_misses, home)
+        {
+            return Some(size);
+        }
         let entry = if resident {
             self.entries.begin(key)
         } else {
@@ -3331,8 +3381,6 @@ impl TextLayoutCache {
             }
             self.measure_scratch.get_or_insert_with(Default::default)
         };
-        let admit_key =
-            changing_misses < CHANGING_MISS_LIMIT && entry.changing_misses < CHANGING_MISS_LIMIT;
         self.shaper.prepare(
             key,
             entry,
@@ -3430,7 +3478,10 @@ impl TextLayoutCache {
         } else {
             // Recycle one paragraph's buffers using unused metric capacity. The
             // live high-water charge is deducted from the paint budget below.
-            let spare = self.measured.budget() - self.measured.used_bytes();
+            let spare = self
+                .measured
+                .budget()
+                .saturating_sub(self.measured.used_bytes());
             let limit = MEASURE_SCRATCH_BUDGET + spare.min(64 * 1024);
             if entry.estimated_bytes() > limit - size_of::<CachedTextLayout>() {
                 self.measure_scratch = None;
@@ -3502,7 +3553,7 @@ impl TextLayoutCache {
             && placeholder.is_none()
             && presentation == TextPresentation::default()
         {
-            if let Some(size) = self.measure_plain(key, content, style, width, scale) {
+            if let Some(size) = self.measure_plain_impl(key, content, style, width, scale, true) {
                 return (size.size, size.first_line);
             }
         } else if self.measured.remove(key).is_some() {

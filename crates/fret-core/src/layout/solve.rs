@@ -2336,6 +2336,21 @@ pub(super) fn flex_minimum_is_independent(item: &Style, container: &Style) -> bo
             })
 }
 
+fn first_item_baseline(first: Option<f32>, height: f32, overflow: Overflow) -> f32 {
+    let baseline = first.unwrap_or(height);
+    if overflow.is_scroll_container() {
+        baseline.min(height).max(0.)
+    } else {
+        baseline
+    }
+}
+
+// Flex basis sums each box separately. The final border-box floor instead
+// adds the edges first, which can round differently for fractional insets.
+fn basis_insets(padding: Edges<f32>, border: Edges<f32>) -> Size<f32> {
+    padding.sum_axes() + border.sum_axes()
+}
+
 // Single-line subset of the Taffy 0.17 flex algorithm. Keep arithmetic in
 // solver order (notably gap sums and fractional flex factors). All admission
 // checks precede child probes, so fallback never repeats a measurement.
@@ -2571,7 +2586,7 @@ mod single_line {
                 a.size(s.margin().resolve_or_zero(width, no_calc).sum_axes())
             };
             let floor = a.size((padding + border).sum_axes()).width;
-            let pb = a.size(padding.sum_axes()).width + a.size(border.sum_axes()).width;
+            let pb = a.size(basis_insets(padding, border)).width;
             let stretch = self.align(s) == Align::STRETCH && a.size(s.size).height.is_auto();
             let cross_space = match self.available.height {
                 AvailableSpace::Definite(v) => AvailableSpace::Definite(
@@ -3156,13 +3171,8 @@ mod single_line {
                     Point { x: cross, y: main }
                 };
                 if order == 0 && !self.suppress {
-                    let h = result.size.height;
-                    let baseline = result.baselines.first.unwrap_or(h);
-                    let baseline = if axes.y.is_scroll_container() {
-                        baseline.min(h).max(0.)
-                    } else {
-                        baseline
-                    };
+                    let baseline =
+                        first_item_baseline(result.baselines.first, result.size.height, axes.y);
                     output.baselines = Baselines::from_first(Some(location.y + baseline));
                 }
                 let layout = Layout {
@@ -4050,6 +4060,274 @@ mod flex_parity {
         },
         text::TextLayoutCache,
     };
+
+    fn resize_oracle(
+        build: impl Fn() -> (UiTree, crate::NodeId),
+        viewports: impl IntoIterator<Item = [f32; 2]>,
+        mut check: impl FnMut(&UiTree, crate::NodeId, &TextLayoutCache, [f32; 2]),
+    ) {
+        let (mut tree, row) = build();
+        let mut text = TextLayoutCache::new();
+        text.register_font_bytes(font_test_data::AHEM);
+        for (step, viewport) in viewports.into_iter().enumerate() {
+            let metrics = ViewportMetrics::new(viewport);
+            tree.layout(LayoutPass::new(metrics).with_text(&mut text, 1.));
+            let (mut oracle, _) = build();
+            oracle.layout.caches.reference_flex = true;
+            let mut cold = TextLayoutCache::with_budget(0);
+            cold.register_font_bytes(font_test_data::AHEM);
+            oracle.layout(LayoutPass::new(metrics).with_text(&mut cold, 1.));
+            for id in tree.node_ids() {
+                let baseline = |t: &UiTree| {
+                    t.layout
+                        .caches
+                        .entries
+                        .final_baseline(t.layout.nodes[id].cache_id)
+                };
+                assert_eq!(
+                    layout_bits(tree.layout.nodes[id].measured),
+                    layout_bits(oracle.layout.nodes[id].measured),
+                    "{viewport:?} {id:?}"
+                );
+                assert_eq!(baseline(&tree), baseline(&oracle), "{viewport:?} {id:?}");
+            }
+            assert_eq!(
+                tree.take_resized_rows(),
+                usize::from(step != 0),
+                "{viewport:?} {:?}",
+                tree.layout.caches.rows.get(row)
+            );
+            check(&tree, row, &text, viewport);
+            tree.clear_dirty();
+        }
+    }
+
+    fn auto_row(stretched: bool, fixed_height: f32) -> (UiTree, crate::NodeId) {
+        use crate::layout::AxisSizing;
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Percent(100.);
+                s.height = Length::Percent(100.);
+                s.flex_direction = if stretched {
+                    FlexDirection::Row
+                } else {
+                    FlexDirection::Column
+                };
+                s.align_items = AlignItems::STRETCH;
+            }),
+        );
+        let row = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Percent(100.);
+                    s.flex_direction = FlexDirection::Row;
+                    s.flex_shrink = 0.;
+                    s.align_items = AlignItems::START;
+                    if stretched {
+                        s.padding = EdgeInsets::all(Length::Px(4.));
+                        s.border_width = 2.;
+                    }
+                }),
+            )
+            .unwrap();
+        tree.spawn_child(
+            row,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.w = Some(AxisSizing::Length(Length::Px(16.)));
+                s.height = Length::Px(fixed_height);
+                s.overflow_y = Overflow::Hidden;
+                s.flex_direction = FlexDirection::Column;
+            }),
+        )
+        .unwrap();
+        tree.spawn_child(
+            row,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.w = Some(AxisSizing::Fr(1.));
+                s.flex_direction = FlexDirection::Column;
+            }),
+        )
+        .unwrap();
+        if !stretched {
+            tree.spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| s.height = Length::Px(1.)),
+            )
+            .unwrap();
+        }
+        (tree, row)
+    }
+
+    #[test]
+    fn stretched_auto_row_preserves_outer_inset_floor() {
+        for height in [8., 12., 24.] {
+            resize_oracle(
+                || {
+                    let (mut tree, row) = auto_row(true, 4.);
+                    let column = tree.children(row)[1];
+                    tree.spawn_child(column, NodeKind::Text("abc".into()), NodeStyle::default())
+                        .unwrap();
+                    (tree, row)
+                },
+                (160..180)
+                    .chain((160..179).rev())
+                    .map(|w| [w as f32, height]),
+                |tree, row, _, _| {
+                    assert_eq!(tree.layout.nodes[row].measured.size.height, height.max(12.));
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn hidden_first_item_clamps_both_baseline_extremes() {
+        for negative in [false, true] {
+            resize_oracle(
+                || {
+                    let (mut tree, row) = auto_row(false, 10.);
+                    let fixed = tree.children(row)[0];
+                    let column = tree.children(row)[1];
+                    tree.node_mut(fixed)
+                        .unwrap()
+                        .edit_style(|s| {
+                            if negative {
+                                s.justify_content = JustifyContent::END;
+                            }
+                        })
+                        .unwrap();
+                    let inner = tree
+                        .spawn_child(
+                            fixed,
+                            NodeKind::Box,
+                            NodeStyle::default().with(|s| {
+                                s.height = Length::Px(80.);
+                                s.flex_shrink = 0.;
+                            }),
+                        )
+                        .unwrap();
+                    if negative {
+                        tree.spawn_child(
+                            inner,
+                            NodeKind::Box,
+                            NodeStyle::default().with(|s| s.height = Length::Px(1.)),
+                        )
+                        .unwrap();
+                    }
+                    tree.spawn_child(column, NodeKind::Text("abc".into()), NodeStyle::default())
+                        .unwrap();
+                    (tree, row)
+                },
+                (160..164).map(|w| [w as f32, 200.]),
+                |tree, row, _, _| {
+                    let first = tree.children(row)[0];
+                    let baseline = tree
+                        .layout
+                        .caches
+                        .entries
+                        .first_baseline(tree.layout.nodes[first].cache_id)
+                        .unwrap();
+                    assert!(
+                        if negative {
+                            baseline < 0.
+                        } else {
+                            baseline > 10.
+                        },
+                        "{baseline}"
+                    );
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn nested_text_basis_rounds_padding_and_border_separately() {
+        use crate::text::{LineHeight, TextStyle};
+        resize_oracle(
+            || {
+                let (mut tree, row) = auto_row(false, 0.);
+                let column = tree.children(row)[1];
+                let body = tree
+                    .spawn_child(
+                        column,
+                        NodeKind::Text("x".into()),
+                        NodeStyle::default().with(|s| {
+                            s.padding.top = Length::Px(1.1);
+                            s.padding.bottom = Length::Px(1.2);
+                            s.border_width = 0.1;
+                        }),
+                    )
+                    .unwrap();
+                tree.set_text_style(
+                    body,
+                    Some(TextStyle::default().with(|s| s.line_height = LineHeight::Absolute(0.))),
+                )
+                .unwrap();
+                (tree, row)
+            },
+            (160..164).map(|w| [w as f32, 200.]),
+            |tree, row, _, _| {
+                let height = (1.1f32 + 1.2) + (0.1 + 0.1);
+                assert_eq!(
+                    tree.layout.nodes[row].measured.size.height.to_bits(),
+                    height.to_bits()
+                );
+                let sibling = tree.children(tree.layout.nodes[row].parent.unwrap())[1];
+                assert_eq!(
+                    tree.layout.nodes[sibling].measured.location.y.to_bits(),
+                    height.to_bits()
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn retained_breaks_match_uncached_flex_at_adjacent_widths() {
+        use crate::text::{TextStyle, WordBreak};
+        let widths = (8..=16)
+            .flat_map(|n| {
+                let exact = 16. + n as f32 * 10. - 0.001;
+                [exact.next_down(), exact, exact.next_up()]
+            })
+            .collect::<Vec<_>>();
+        resize_oracle(
+            || {
+                let (mut tree, row) = auto_row(false, 1.);
+                let column = tree.children(row)[1];
+                let body = tree
+                    .spawn_child(
+                        column,
+                        NodeKind::Text("x".repeat(160).into()),
+                        NodeStyle::default(),
+                    )
+                    .unwrap();
+                tree.set_text_style(
+                    body,
+                    Some(TextStyle::default().with(|s| {
+                        s.font_family = "Ahem".into();
+                        s.font_size = Length::Px(10.);
+                        s.word_break = WordBreak::BreakAll;
+                    })),
+                )
+                .unwrap();
+                (tree, row)
+            },
+            widths
+                .iter()
+                .chain(widths.iter().rev().skip(1))
+                .map(|&w| [w, 800.]),
+            |tree, row, text, _| {
+                let body = tree.children(tree.children(row)[1])[0];
+                assert!(text.has_break_units((tree.id(), body)));
+            },
+        );
+    }
 
     #[test]
     fn retained_rows_match_taffy_through_continuous_resize() {

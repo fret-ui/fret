@@ -152,7 +152,12 @@ fn natural_height(tree: &mut Solve<'_>, i: Column) -> Option<f32> {
             vertical_margins_are_collapsible: taffy::Line::FALSE,
         },
     );
-    Some(headers + body.size.height + gaps + padding)
+    let mut height = body.size.height;
+    if leaf != i.id {
+        let edges = tree.nodes[node_id(leaf)].measured;
+        height = height.max(basis_insets(edges.padding, edges.border).height);
+    }
+    Some(headers + height + gaps + padding)
 }
 
 impl Plan {
@@ -215,12 +220,13 @@ impl Plan {
             if auto && first == 0 && grow == 0. && i.grow == 0. && baseline.is_some() {
                 // Keep the child-local baseline. Subtracting the old origin from
                 // the row baseline could lose low bits before the next alignment.
-                baseline = Some(
+                baseline = Some(first_item_baseline(
                     tree.caches
                         .entries
-                        .first_baseline(tree.nodes[child].cache_id)
-                        .unwrap_or(i.cross),
-                );
+                        .first_baseline(tree.nodes[child].cache_id),
+                    i.cross,
+                    style.overflow.y,
+                ));
             }
             if i.grow == 0. {
                 fixed_height =
@@ -290,13 +296,15 @@ impl Plan {
         {
             return None;
         }
+        // Keep the natural inner line independent of the parent's stretch target.
+        let outer_height = |natural: f32| known.height.unwrap_or(natural + inset).max(inset);
         if let Some((w, height, residual)) = self.natural
             && w == width
         {
             return Some((
                 Size {
                     width,
-                    height: known.height.unwrap_or(height + inset),
+                    height: outer_height(height),
                 },
                 residual,
             ));
@@ -345,7 +353,7 @@ impl Plan {
                 return None;
             }
             self.natural = Some((width, height, residual));
-            known.height.unwrap_or(height + inset)
+            outer_height(height)
         } else {
             self.height
         };
