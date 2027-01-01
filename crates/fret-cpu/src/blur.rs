@@ -9,6 +9,8 @@ const MAX_SAMPLE: f32 = u16::MAX as f32;
 /// starting row or column, so banded and partial redraws produce identical pixels.
 #[derive(Debug, Default)]
 pub(crate) struct Blur {
+    #[cfg(test)]
+    pub(crate) passes: usize,
     horizontal: Vec<Sample>,
     row_quant: Vec<Sample>,
     vertical: Vec<Sum>,
@@ -70,6 +72,10 @@ impl Blur {
         mut samples: impl for<'a> FnMut(&'a [P], &'a mut Vec<Sample>) -> &'a [Sample],
         mut composite: impl FnMut(i64, i64, Sum, &BoxAverage, &mut P),
     ) {
+        #[cfg(test)]
+        {
+            self.passes += 1;
+        }
         let width = output.width();
         let sample = output.expand(radius, canvas);
         let radius = radius as i64;

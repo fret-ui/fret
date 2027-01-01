@@ -20,7 +20,7 @@ fn gradient(g: GradientView<'_>) -> bool {
 
 // Classify original commands, including those culled by damage. Otherwise an
 // off-tile HDR draw could change the precision of untouched SDR content.
-pub(super) fn eligible(setup: &Setup<'_>, cmd: &DrawCmd) -> bool {
+fn eligible(setup: &Setup<'_>, cmd: &DrawCmd) -> bool {
     let list = setup.list;
     match *cmd {
         DrawCmd::PushLayer { .. } | DrawCmd::CustomMaterial { .. } => false,
@@ -94,36 +94,27 @@ pub(super) fn eligible(setup: &Setup<'_>, cmd: &DrawCmd) -> bool {
     }
 }
 
-pub(super) fn base(setup: &Setup<'_>) -> bool {
+fn base(setup: &Setup<'_>) -> bool {
     !setup.world && color(setup.clear)
 }
 
 // Oversaturation is linear, so convex mixtures of safe colors are safe too.
 // Allow a margin for IGN and UNORM rounding, and require independent kernels
 // so the saturation matrix is never applied twice. Unknown texels use float.
-pub(super) fn saturation_safe(setup: &Setup<'_>, independent: bool) -> bool {
-    let list = setup.list;
-    let boost = list.commands().iter().fold(1.0f32, |m, c| match c {
-        DrawCmd::BackdropBlur { saturation, .. } => m.max(*saturation),
-        _ => m,
-    });
-    if boost <= 1.0 {
-        return true;
-    }
+const MAX_BOOST: f32 = 1.5;
+fn saturation_safe(setup: &Setup<'_>, cmd: &DrawCmd) -> bool {
     let safe = |c: Color| {
         if c.a == 0.0 || (c.r == c.g && c.g == c.b) {
             return true;
         }
-        let [r, g, b, _] = crate::pixel::saturate(c.to_array(), boost);
+        let [r, g, b, _] = crate::pixel::saturate(c.to_array(), MAX_BOOST);
         [r, g, b].into_iter().all(|v| (0.004..=0.996).contains(&v))
     };
-    independent
-        && boost <= 1.5
-        && safe(setup.clear)
-        && list.commands().iter().all(|cmd| match *cmd {
+    safe(setup.clear)
+        && match *cmd {
             DrawCmd::SdfQuad { fill, .. } => {
                 safe(fill)
-                    && list.resolve_cmd(cmd).is_some_and(|p| {
+                    && setup.list.resolve_cmd(cmd).is_some_and(|p| {
                         safe(p.quad.border_color)
                             && p.gradient.is_none()
                             && p.decoration.is_none_or(|d| {
@@ -140,7 +131,14 @@ pub(super) fn saturation_safe(setup: &Setup<'_>, independent: bool) -> bool {
                 false
             }
             _ => true,
-        })
+        }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Range {
+    Float,
+    Sdr,
+    Boostable,
 }
 
 // Repeated faint overlays can accumulate rounding error at the dark end
@@ -148,24 +146,113 @@ pub(super) fn saturation_safe(setup: &Setup<'_>, independent: bool) -> bool {
 // conservative grid to keep deep stacks on the float path, without
 // penalizing long lists of disjoint cards.
 #[derive(Default, Debug)]
-pub(super) struct Overdraw([[u8; 32]; 32]);
+pub(super) struct Overdraw {
+    strips: Vec<Strip>,
+    rows: usize,
+    column_width: usize,
+    check_boost: bool,
+}
+
+#[derive(Default, Debug, Clone)]
+struct Strip {
+    depth: [[u8; 32]; 4],
+    float: bool,
+    boost_may_clip: bool,
+}
 
 impl Overdraw {
-    pub fn include(&mut self, bounds: PixelRect, extent: PixelRect) -> bool {
-        let b = bounds.intersection(extent);
-        if b.is_empty() {
-            return true;
+    pub fn reset(&mut self, setup: &Setup<'_>) -> Result<(), CpuRenderError> {
+        self.rows = bins::Bins::strip_rows(setup.extent);
+        self.column_width = setup.extent.width().div_ceil(32);
+        self.strips.clear();
+        self.check_boost = setup.list.summary().is_none_or(|s| s.has_layers_or_blurs())
+            && setup.list.commands().iter().any(
+                |cmd| matches!(cmd, DrawCmd::BackdropBlur { saturation, .. } if *saturation > 1.0),
+            );
+        let count = setup.extent.height().div_ceil(self.rows);
+        // Match the binning cap. An absent grid always selects float.
+        if base(setup) && count <= 65536 {
+            crate::raster::reserve_vec(&mut self.strips, count)?;
+            self.strips.resize(count, Strip::default());
         }
-        let w = extent.width().div_ceil(32);
-        let h = extent.height().div_ceil(32);
-        for row in &mut self.0[b.y0 as usize / h..(b.y1 as usize).div_ceil(h)] {
-            for depth in &mut row[b.x0 as usize / w..(b.x1 as usize).div_ceil(w)] {
-                *depth += 1;
-                if *depth > 12 {
-                    return false;
+        Ok(())
+    }
+
+    fn range(&self, bounds: PixelRect) -> std::ops::Range<usize> {
+        bounds.y0 as usize / self.rows..(bounds.y1 as usize).div_ceil(self.rows)
+    }
+
+    pub fn eligible(&self, bounds: PixelRect) -> bool {
+        !self.strips.is_empty() && self.strips[self.range(bounds)].iter().all(|s| !s.float)
+    }
+
+    pub fn exclude(&mut self, bounds: PixelRect) {
+        if !self.strips.is_empty() && !bounds.is_empty() {
+            let range = self.range(bounds);
+            for strip in &mut self.strips[range] {
+                strip.float = true;
+            }
+        }
+    }
+
+    pub fn classify(&self, setup: &Setup<'_>, cmd: &DrawCmd) -> Range {
+        if self.strips.is_empty() || !eligible(setup, cmd) {
+            Range::Float
+        } else if self.check_boost && !saturation_safe(setup, cmd) {
+            Range::Sdr
+        } else {
+            Range::Boostable
+        }
+    }
+
+    pub fn check_blur(
+        &mut self,
+        output: PixelRect,
+        sample: PixelRect,
+        saturation: f32,
+        independent: bool,
+    ) {
+        if saturation > 1.0
+            && !self.strips.is_empty()
+            && !sample.is_empty()
+            && (!independent
+                || saturation > MAX_BOOST
+                || self.strips[self.range(sample)]
+                    .iter()
+                    .any(|s| s.boost_may_clip))
+        {
+            self.exclude(output);
+        }
+    }
+
+    pub fn include(&mut self, b: PixelRect, range: Range) {
+        if self.strips.is_empty() || b.is_empty() {
+            return;
+        }
+        if matches!(range, Range::Float) {
+            self.exclude(b);
+            return;
+        }
+        let cols = b.x0 as usize / self.column_width..(b.x1 as usize).div_ceil(self.column_width);
+        for i in self.range(b) {
+            let strip = &mut self.strips[i];
+            strip.boost_may_clip |= matches!(range, Range::Sdr);
+            if strip.float {
+                continue;
+            }
+            let top = i * self.rows;
+            let h = self.rows.div_ceil(4);
+            let first = (b.y0 as usize).saturating_sub(top) / h;
+            let end = (b.y1 as usize - top).min(self.rows).div_ceil(h);
+            'cells: for row in &mut strip.depth[first..end] {
+                for depth in &mut row[cols.clone()] {
+                    *depth += 1;
+                    if *depth > 12 {
+                        strip.float = true;
+                        break 'cells;
+                    }
                 }
             }
         }
-        true
     }
 }

@@ -29,25 +29,7 @@ pub fn scroll_pixels(
         if r.is_empty() {
             return;
         }
-        // Bias each edge inward by at most one representable step. The
-        // outward floor/ceil in cover then lands on the original pixel edge,
-        // without joining the two legs of diagonal damage at fractional DPI.
-        let axis = |lo: i64, hi: i64| {
-            let scale = f64::from(scale);
-            let mut start = (lo as f64 / scale) as f32;
-            if f64::from(start) * scale < lo as f64 {
-                start = start.next_up();
-            }
-            let mut len = (hi as f64 / scale - f64::from(start)) as f32;
-            if f64::from(start + len) * scale > hi as f64 {
-                len = ((start + len).next_down() - start).next_down();
-            }
-            (start, len)
-        };
-        let (x, w) = axis(r.x0, r.x1);
-        let (y, h) = axis(r.y0, r.y1);
-        let logical = Rect::new(x, y, w, h);
-        if PixelRect::cover(logical, extent, scale, 0.0).intersection(r) == r {
+        if let Some(logical) = exposed_rect(r, extent, scale) {
             damage.add(logical);
         } else {
             damage = DamageRegion::FULL;
@@ -93,11 +75,50 @@ pub fn scroll_pixels(
     Ok(damage)
 }
 
+fn exposed_rect(r: PixelRect, extent: PixelRect, scale: f32) -> Option<Rect> {
+    // Bias each edge inward by at most one representable step. The
+    // outward floor/ceil in cover then lands on the original pixel edge,
+    // without joining the two legs of diagonal damage at fractional DPI.
+    let axis = |lo: i64, hi: i64| {
+        let scale = f64::from(scale);
+        let mut start = (lo as f64 / scale) as f32;
+        if f64::from(start) * scale < lo as f64 {
+            start = start.next_up();
+        }
+        let mut len = (hi as f64 / scale - f64::from(start)) as f32;
+        if f64::from(start + len) * scale > hi as f64 {
+            len = ((start + len).next_down() - start).next_down();
+        }
+        (start, len)
+    };
+    let (x, w) = axis(r.x0, r.x1);
+    let (y, h) = axis(r.y0, r.y1);
+    let logical = Rect::new(x, y, w, h);
+    // A rounded-away edge can still cover a physical pixel after floor/ceil,
+    // but DamageRegion drops logically empty rectangles.
+    (x.is_finite()
+        && y.is_finite()
+        && x + w > x
+        && y + h > y
+        && PixelRect::cover(logical, extent, scale, 0.0).intersection(r) == r)
+        .then_some(logical)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{CpuPixelFormat, CpuUiRenderer};
     use fret_render::{Color, DrawList, font_resolver};
+
+    #[test]
+    fn collapsed_logical_scroll_edge_requires_full_damage() {
+        let extent = PixelRect::new(7_340_034, 1);
+        let strip = PixelRect {
+            x0: extent.x1 - 1,
+            ..extent
+        };
+        assert!(exposed_rect(strip, extent, 1.75).is_none());
+    }
 
     fn pattern(scale: f32, [dx, dy]: [i32; 2]) -> DrawList {
         let mut list = DrawList::new();
@@ -150,6 +171,7 @@ mod tests {
                 for format in [
                     CpuPixelFormat::Rgba8Srgb,
                     CpuPixelFormat::Bgra8Srgb,
+                    CpuPixelFormat::Bgrx8Srgb,
                     CpuPixelFormat::Xrgb8888,
                 ] {
                     let render = |renderer: &mut CpuUiRenderer, incremental| {

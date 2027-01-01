@@ -12,6 +12,7 @@ use crate::geometry::{PixelRect, Space, affine};
 use crate::glyph::{CpuGlyphCache, GlyphPass, GlyphReplay, PlacedMask};
 use crate::pixel::unit;
 use crate::quad::{Quad, QuadStyle, Spans};
+use crate::span::Dither;
 use crate::{BackdropPolicy, CpuFrameStats, CpuMaterialHook, CpuRenderError, CpuTexture};
 
 pub(crate) struct Setup<'a> {
@@ -31,8 +32,8 @@ pub(crate) struct Setup<'a> {
 pub(crate) struct Scene {
     pub ops: Vec<Op>,
     pub bins: bins::Bins,
-    pub sdr: bool,
     overdraw: sdr::Overdraw,
+    preserve_dither: bool,
     pub independent_blurs: bool,
     pub masks: Vec<(PlacedMask, Color)>,
     pub layers: Vec<Layer>,
@@ -47,10 +48,9 @@ pub(crate) struct Scene {
     transforms: Vec<Option<Space>>,
     clip_stack: Vec<(usize, Option<usize>)>,
     layer_stack: Vec<usize>,
-    backdrops: Vec<(PixelRect, usize)>,
+    backdrops: Vec<(PixelRect, usize, f32)>,
     spatial: Vec<SpatialInput>,
-    pub canvas_stack: Vec<PixelRect>,
-    pub depth_peak: Vec<(u64, u64)>,
+    canvas_stack: Vec<PixelRect>,
 }
 
 #[derive(Debug)]
@@ -181,6 +181,16 @@ impl Layer {
 }
 
 impl Scene {
+    pub fn dither(&self, root: bool) -> Dither {
+        if !root {
+            Dither::Off
+        } else if self.preserve_dither {
+            Dither::Blended
+        } else {
+            Dither::Output
+        }
+    }
+
     pub fn quad_spans(&self, id: usize) -> Option<Spans> {
         self.quads[id].spans.map(|i| self.spans[i as usize])
     }
@@ -191,8 +201,7 @@ impl Scene {
         replay: &mut [PixelRect],
         (glyphs, private_glyphs): (&mut CpuGlyphCache, &mut Option<Box<CpuGlyphCache>>),
     ) -> Result<CpuFrameStats, CpuRenderError> {
-        self.sdr = sdr::base(setup);
-        self.overdraw = sdr::Overdraw::default();
+        self.overdraw.reset(setup)?;
         self.ops.clear();
         self.backdrops.clear();
         self.spatial.clear();
@@ -220,8 +229,12 @@ impl Scene {
         ));
         // Keep root draws, glyphs and diagnostic counts pending until the
         // replay includes the required backdrop reads and spatial crops.
+        let effects = setup.list.summary().is_none_or(|s| s.has_layers_or_blurs());
+        self.preserve_dither = effects && setup.list.commands().iter().any(|cmd| {
+            matches!(cmd, DrawCmd::PushLayer { blend_mode, .. } if *blend_mode != BlendMode::SrcOver)
+        });
         let staged = setup.replay != [setup.extent]
-            && setup.list.summary().is_none_or(|s| s.has_layers_or_blurs())
+            && effects
             && setup.list.commands().iter().any(|command| match *command {
                 DrawCmd::BackdropBlur {
                     radius, opacity, ..
@@ -249,7 +262,6 @@ impl Scene {
         let mut measure_ink = false;
         for (index, command) in setup.list.commands().iter().enumerate() {
             validate_paint(setup.list, command)?;
-            self.sdr = self.sdr && sdr::eligible(setup, command);
             let space = self.transforms.last().copied().flatten();
             let parent = self.layer_stack.last().copied();
             let clip_floor = parent.map_or(0, |id| self.layers[id].clip_floor);
@@ -498,20 +510,35 @@ impl Scene {
         }
         // Straight-alpha output can amplify a half-UNORM error arbitrarily
         // near zero. Only enter fixed point when every pixel stays opaque.
-        self.sdr &= setup.clear.a == 1.0 || self.opaque_first_command(setup.extent);
+        if setup.clear.a != 1.0 && !self.opaque_first_command(setup.extent) {
+            self.overdraw.exclude(setup.extent);
+        }
+        // Layer canvases and resolves require float, including ink outside
+        // the layer sizing hint. Do not change unrelated presentation rows.
+        for layer in &self.layers {
+            if layer.visible {
+                self.overdraw
+                    .exclude(layer.bounds.intersection(setup.extent));
+            }
+        }
         self.independent_blurs = self.backdrops.len() <= 32
             && self
                 .backdrops
                 .iter()
                 .enumerate()
-                .all(|(i, &(output, radius))| {
+                .all(|(i, &(output, radius, _))| {
                     let sample = output.expand(radius, setup.extent);
                     self.backdrops[..i]
                         .iter()
-                        .all(|&(prior, _)| sample.intersection(prior).is_empty())
+                        .all(|&(prior, _, _)| sample.intersection(prior).is_empty())
                 });
-        if self.sdr && self.has_backdrops() {
-            self.sdr = sdr::saturation_safe(setup, self.independent_blurs);
+        for &(output, radius, saturation) in &self.backdrops {
+            self.overdraw.check_blur(
+                output.intersection(setup.extent),
+                output.expand(radius, setup.extent),
+                saturation,
+                self.independent_blurs,
+            );
         }
         self.bins.build(setup.extent, &self.ops, &self.layers)?;
         Ok(stats)
@@ -530,29 +557,25 @@ impl Scene {
             if rect == extent && fill.color[3] == 1.0)
     }
 
+    pub fn sdr(&self, bounds: PixelRect) -> bool {
+        self.overdraw.eligible(bounds)
+    }
+
     pub fn strip_rows(&self) -> usize {
         self.bins.rows
     }
     pub fn spatial(&self) -> bool {
         !self.spatial.is_empty()
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn full_spatial_crop(&self, rect: PixelRect) -> bool {
-        self.spatial
-            .iter()
-            .any(|s| s.output.intersection(rect) == rect && s.source.intersection(rect) == rect)
-    }
     pub fn has_backdrops(&self) -> bool {
         !self.backdrops.is_empty()
     }
     pub fn draws(&self, bounds: PixelRect) -> impl Iterator<Item = &Draw> + Clone {
-        let ids = self.bins.get(bounds);
-        (0..ids.map_or(self.ops.len(), <[u32]>::len)).filter_map(move |i| {
-            let id = ids.map_or(i, |ids| ids[i] as usize);
+        self.roots(bounds).map(|id| {
             let Op::Draw(draw) = &self.ops[id] else {
                 unreachable!()
             };
-            (!draw.bounds.intersection(bounds).is_empty()).then_some(draw)
+            draw
         })
     }
 
@@ -905,6 +928,14 @@ impl Scene {
                 if draw.bounds.is_empty() || unit(color.a) == 0.0 {
                     return Ok(false);
                 }
+                let root = self.layer_stack.is_empty();
+                let range = root.then(|| self.overdraw.classify(setup, command));
+                let mut track = |pixels: PixelRect| {
+                    if let Some(range) = range {
+                        self.overdraw
+                            .include(pixels.intersection(setup.extent), range);
+                    }
+                };
                 let mut bounds = PixelRect::default();
                 let start = self.masks.len();
                 let mut include = |mask: PlacedMask, color| {
@@ -913,6 +944,7 @@ impl Scene {
                     if intersects(pixels) {
                         self.masks.push((mask, color));
                     }
+                    pixels
                 };
                 match source {
                     GlyphRunSource::Text { start, count }
@@ -941,6 +973,10 @@ impl Scene {
                             return Ok(false);
                         }
                         let clip_fully_replayed = spatial_input || setup.covers(draw.bounds);
+                        // Preserve the ink probe when damage culls a glyph before
+                        // mask placement. Count each glyph only once, even if a
+                        // cache miss tries multiple representations or probes.
+                        let probed = std::cell::Cell::new(PixelRect::default());
                         let ink_needed = |local| {
                             let rect = draw.space.world.bounds(local);
                             let Rect {
@@ -955,6 +991,7 @@ impl Scene {
                                 || {
                                     let inside_clip =
                                         PixelRect::cover(rect, draw.bounds, setup.scale, 0.0);
+                                    probed.set(inside_clip);
                                     !inside_clip.is_empty()
                                         && (clip_fully_replayed || needed(inside_clip))
                                 }
@@ -981,6 +1018,7 @@ impl Scene {
                             if unit(color.a) == 0.0 {
                                 continue;
                             }
+                            probed.set(PixelRect::default());
                             match cache.glyph_for_replay(
                                 setup.list.font_scope(),
                                 glyph,
@@ -997,8 +1035,8 @@ impl Scene {
                                     probe_visible_pens: !clip_fully_replayed,
                                 }),
                             ) {
-                                Ok(Some(mask)) => include(mask, color),
-                                Ok(None) => {}
+                                Ok(Some(mask)) => track(include(mask, color)),
+                                Ok(None) => track(probed.get()),
                                 Err(_) => missing += 1,
                             }
                         }
@@ -1020,7 +1058,7 @@ impl Scene {
                                 draw.space.snap,
                                 setup.pixel_origin(),
                             ) {
-                                include(mask, color);
+                                track(include(mask, color));
                             }
                         } else {
                             stats.unsupported_commands += 1;
@@ -1109,13 +1147,17 @@ impl Scene {
         if bounds.is_empty() {
             return Ok(false);
         }
-        // Count geometric paint before damage culling. Glyph mask selection
-        // is damage-dependent, so never use its clipped bounds here.
-        if self.sdr && !matches!(command, DrawCmd::GlyphRun { .. }) {
-            self.sdr = self.overdraw.include(bounds, setup.extent);
+        // Classify geometry before damage culling, on the absolute strip grid.
+        if self.layer_stack.is_empty() && !matches!(draw.paint, Paint::GlyphRun { .. }) {
+            self.overdraw.include(
+                bounds.intersection(setup.extent),
+                self.overdraw.classify(setup, command),
+            );
         }
-        if blur != 0 {
-            self.backdrops.push((bounds, blur));
+        if blur != 0
+            && let Paint::BackdropBlur { saturation, .. } = draw.paint
+        {
+            self.backdrops.push((bounds, blur, saturation));
         }
         if let Some(&layer) = self.layer_stack.last() {
             let layer = &mut self.layers[layer];
@@ -1143,7 +1185,7 @@ impl Scene {
                         draw.space,
                         setup.scale,
                         bounds,
-                        self.layer_stack.is_empty(),
+                        self.dither(self.layer_stack.is_empty()),
                     )
                 {
                     self.spans
@@ -1221,6 +1263,20 @@ impl Scene {
         Ok(())
     }
 
+    pub fn merge_end(&self, strip: PixelRect, replay: PixelRect) -> i64 {
+        // A large blur may cover many rows beyond the first input halo.
+        // Reconstruct its output together, leaving smaller kernels tiled.
+        self.backdrops
+            .iter()
+            .fold(replay.y1, |end, &(output, radius, _)| {
+                if radius > self.strip_rows() / 2 && !output.intersection(strip).is_empty() {
+                    end.max(output.y1)
+                } else {
+                    end
+                }
+            })
+    }
+
     pub fn replay_region(&self, dirty: PixelRect, extent: PixelRect) -> PixelRect {
         let mut base = dirty;
         // A reverse-ordered chain can grow by a single crop per sweep.
@@ -1233,7 +1289,7 @@ impl Scene {
             // spatial closure step, restarting from the unblurred base so a
             // single blur never recursively samples its own output.
             let mut replay = base;
-            for &(output, radius) in self.backdrops.iter().rev() {
+            for &(output, radius, _) in self.backdrops.iter().rev() {
                 let hit = replay.intersection(output);
                 if !hit.is_empty() {
                     replay = replay.union(hit.expand(radius, extent));

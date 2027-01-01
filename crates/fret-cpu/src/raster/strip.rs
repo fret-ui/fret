@@ -42,16 +42,30 @@ impl Frame {
                 } else {
                     self.scene.replay_region(strip, self.extent)
                 };
-                // Spatial crops have a fixed sampling grid. Coalesce rows that
-                // must replay the same crop, then include their backdrop halo.
-                if self.scene.spatial() && bounds.y1 > strip.y1 && strip.y1 < dirty.y1 {
-                    strip.y1 = bounds.y1.min(dirty.y1);
+                // Choose precision on the absolute grid. A tiny dirty rect or a
+                // worker boundary can omit a halo needed elsewhere in this row.
+                let fixed = self.strip_sdr(strip, bounds);
+                // Fixed spatial crops and large overlapping backdrop halos can
+                // otherwise reconstruct the entire viewport for every strip.
+                if (self.scene.spatial() || bounds.height() >= 2 * self.scene.strip_rows())
+                    && bounds.y1 > strip.y1
+                    && strip.y1 < dirty.y1
+                {
+                    let end = self.scene.merge_end(strip, bounds).min(dirty.y1);
+                    while strip.y1 < end {
+                        let next = PixelRect {
+                            y0: strip.y1,
+                            y1: (strip.y1 + rows).min(end),
+                            ..strip
+                        };
+                        if self.strip_sdr(next, next) != fixed {
+                            break;
+                        }
+                        strip.y1 = next.y1;
+                    }
                     bounds = self.scene.replay_region(strip, self.extent);
                 }
-                if !self.scene.layers.is_empty() {
-                    self.replay(scratch, bounds)?;
-                    band.output(&scratch.canvases[0], strip);
-                } else if self.scene.sdr {
+                if fixed {
                     self.flat_strip(
                         &mut scratch.sdr,
                         &mut scratch.lut16,
@@ -60,6 +74,9 @@ impl Frame {
                         strip,
                         bounds,
                     )?;
+                } else if !self.scene.layers.is_empty() {
+                    self.replay(scratch, bounds)?;
+                    band.output(&scratch.canvases[0], strip);
                 } else {
                     scratch.ensure_root()?;
                     self.flat_strip(
@@ -75,6 +92,23 @@ impl Frame {
             }
         }
         Ok(count)
+    }
+
+    fn strip_sdr(&self, strip: PixelRect, bounds: PixelRect) -> bool {
+        if !self.scene.sdr(bounds) {
+            return false;
+        }
+        if !self.scene.has_backdrops() {
+            return true;
+        }
+        let rows = self.scene.strip_rows() as i64;
+        let y0 = strip.y0 / rows * rows;
+        let full = PixelRect {
+            y0,
+            y1: (y0 + rows).min(self.extent.y1),
+            ..self.extent
+        };
+        self.scene.sdr(self.scene.replay_region(full, self.extent))
     }
 
     fn spans(&self, draw: &Draw) -> Option<Spans> {
@@ -94,7 +128,7 @@ impl Frame {
         bounds: PixelRect,
     ) -> Result<(), CpuRenderError> {
         let mut draws = self.scene.draws(bounds).peekable();
-        let mut base = Solid::new(self.clear, false);
+        let mut base = Solid::new(self.clear, span::Dither::Off);
         if let Some(Spans::SolidAxisRect { rect, fill }) =
             draws.peek().and_then(|draw| self.spans(draw))
             && fill.color[3] == 1.0

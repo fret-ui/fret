@@ -113,9 +113,10 @@ fn opaque_clear_elision_requires_every_replayed_center() {
         list.push(DrawCmd::PopTransform);
         prepare(&mut renderer, &list, 1.0);
         let frame = &renderer.frame;
-        assert_eq!(frame.opaque_background(frame.extent), opaque);
+        let opaque_at = |rect| frame.opaque_background(rect, frame.scene.roots(rect).next());
+        assert_eq!(opaque_at(frame.extent), opaque);
         assert_eq!(
-            frame.opaque_background(PixelRect::from_edges([[1, 0], [160, 144]])),
+            opaque_at(PixelRect::from_edges([[1, 0], [160, 144]])),
             alpha == 1.0
         );
         let mut scratch = Scratch::default();
@@ -166,7 +167,7 @@ fn disjoint_nested_spatial_masks_need_no_canvas_or_filter_storage() {
         list.extend_commands([DrawCmd::PopLayer, DrawCmd::PopClip, DrawCmd::PopLayer]);
         prepare(&mut r, &list, 1.0);
         let frame = crate::unique(&mut r.frame);
-        let peak = peak_canvas_bytes(&mut frame.scene, &[frame.extent]).unwrap();
+        let peak = peak_canvas_bytes(&mut r.scratch, &frame.scene, &[frame.extent]).unwrap();
         assert_eq!(
             peak,
             ((frame.extent.area() + 16 * 16) * size_of::<Pixel>()) as u64
@@ -179,12 +180,14 @@ fn disjoint_nested_spatial_masks_need_no_canvas_or_filter_storage() {
 fn shadow_plateaus_and_short_cards_match_every_scalar_pixel() {
     use fret_render::BoxShadow;
     let mut r = CpuUiRenderer::new();
-    for (radius, smoothing, offset, blur, spread, multiple) in [
-        (0.0, 0.0, [0.0, 2.0], 3.0, 0.0, false),
-        (3.25, 0.8, [-4.0, -1.0], 6.0, 1.0, true),
-        (5.0, 0.3, [7.5, 4.0], 2.0, -2.0, true),
-        (7.0, 0.0, [1.0, 1.0], 0.0, 1.5, false),
-        (6.0, 0.0, [0.0, 0.0], 20.0, -0.5, false),
+    for (radius, smoothing, offset, blur, spread, multiple, alpha) in [
+        (0.0, 0.0, [0.0, 2.0], 3.0, 0.0, false, 1.0),
+        (3.25, 0.8, [-4.0, -1.0], 6.0, 1.0, true, 1.0),
+        (5.0, 0.3, [7.5, 4.0], 2.0, -2.0, true, 1.0),
+        (7.0, 0.0, [1.0, 1.0], 0.0, 1.5, false, 1.0),
+        (6.0, 0.0, [0.0, 0.0], 20.0, -0.5, false, 1.0),
+        (3.25, 0.0, [-4.0, -1.0], 6.0, 1.0, true, 0.14),
+        (4.0, 0.0, [1.0, 2.0], 3.0, 0.0, false, 0.5),
     ] {
         for scale in [1.0, 1.25, 2.0] {
             let mut list = DrawList::new();
@@ -217,7 +220,7 @@ fn shadow_plateaus_and_short_cards_match_every_scalar_pixel() {
             });
             list.push_quad(
                 Rect::new(9.5, 23.0, 61.0, 13.5),
-                Color::WHITE,
+                Color::from_linear(1.0, 1.0, 1.0, alpha),
                 BorderWidths::all(1.0),
                 1.0,
                 paint,
@@ -363,7 +366,7 @@ fn fixed_point_strips_match_unbinned_float_replay_and_partial_bands() {
             0
         );
         let frame = &renderer.frame;
-        assert!(frame.scene.sdr);
+        assert!(frame.scene.sdr(frame.extent));
         assert!(renderer.scratch.sdr.pixels.capacity() <= 521 * (64 + 4 * 9));
         // Rendering releases the frame's mask pins. Prepare a separate full
         // frame and keep its pins live through the untiled float oracle.
@@ -441,7 +444,7 @@ fn uniform_bypass_and_precision_are_independent_of_damage() {
         Default::default(),
     );
     prepare(&mut r, &list, 1.0);
-    assert!(r.frame.scene.sdr);
+    assert!(r.frame.scene.sdr(r.frame.extent));
     assert_eq!(r.scratch.sdr.pixels.capacity(), 0);
     for value in [1.1, -0.01, f32::NAN, f32::INFINITY] {
         let mut list = list.clone();
@@ -460,7 +463,7 @@ fn uniform_bypass_and_precision_are_independent_of_damage() {
             &font_resolver(|_| None),
         )
         .unwrap();
-        assert!(!r.frame.scene.sdr);
+        assert!(!r.frame.scene.sdr(r.frame.extent));
     }
 }
 
@@ -488,7 +491,7 @@ fn opaque_occlusion_matches_full_background_and_deep_stacks_keep_float_precision
         )
         .unwrap();
     let f = &renderer.frame;
-    assert!(f.scene.sdr);
+    assert!(f.scene.sdr(f.extent));
     let mut canvas = Canvas::<Pixel16> {
         rect: f.extent,
         pixels: vec![crate::pixel::pixel16(f.clear); f.extent.area()],
@@ -512,5 +515,205 @@ fn opaque_occlusion_matches_full_background_and_deep_stacks_keep_float_precision
         );
     }
     prepare(&mut renderer, &list, 1.0);
-    assert!(!renderer.frame.scene.sdr);
+    assert!(!renderer.frame.scene.sdr(renderer.frame.extent));
+}
+
+#[test]
+fn bottom_edits_do_not_change_precision_in_retained_top_strip() {
+    let mut renderer = CpuUiRenderer::new();
+    let mut list = DrawList::new();
+    list.push_quad(
+        Rect::new(0.0, 0.0, 160.0, 144.0),
+        Color::BLACK,
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    list.push_quad(
+        Rect::new(0.0, 0.0, 160.0, 48.0),
+        Color::WHITE,
+        Default::default(),
+        0.00015,
+        Default::default(),
+    );
+    let mut draw = |list: &DrawList, p: &mut [u8], damage| {
+        renderer
+            .render(
+                list,
+                crate::CpuTarget::new(p, 160, 144, 640, Default::default(), 1.0),
+                damage,
+                &font_resolver(|_| None),
+            )
+            .unwrap();
+    };
+    let bottom = Rect::new(0.0, 130.0, 160.0, 14.0);
+    for blur in [false, true] {
+        if blur {
+            list.push(DrawCmd::BackdropBlur {
+                bounds: Rect::new(80.0, 12.0, 48.0, 32.0),
+                corners: Corners::all(4.0),
+                radius: 3.0,
+                opacity: 1.0,
+                saturation: 1.2,
+            });
+        }
+        for layer in [false, true] {
+            let mut partial = vec![99; 640 * 144];
+            draw(&list, &mut partial, DamageRegion::FULL);
+            assert_eq!(partial[0], 1);
+            let mut edited = list.clone();
+            if layer {
+                edited.push(DrawCmd::PushLayer {
+                    bounds: bottom,
+                    opacity: 0.5,
+                    blend_mode: BlendMode::SrcOver,
+                    effect: None,
+                });
+            }
+            edited.push_quad(
+                bottom,
+                if layer {
+                    Color::WHITE
+                } else {
+                    Color::from_linear(2.0, 0.0, 0.0, 1.0)
+                },
+                Default::default(),
+                1.0,
+                Default::default(),
+            );
+            if layer {
+                edited.push(DrawCmd::PopLayer);
+            }
+            draw(&edited, &mut partial, DamageRegion::from(bottom));
+            let mut full = vec![0; partial.len()];
+            draw(&edited, &mut full, DamageRegion::FULL);
+            assert_eq!(partial[..4], full[..4]);
+            assert!(partial == full);
+        }
+    }
+}
+
+#[test]
+fn large_backdrop_reconstructs_once_and_matches_untiled_replay() {
+    let mut list = DrawList::new();
+    let mut renderer = CpuUiRenderer::new();
+    let mut output = vec![0; 32 * 512 * 4];
+    list.push_quad(
+        Rect::new(0.0, 90.0, 32.0, 240.0),
+        Color::WHITE,
+        Default::default(),
+        0.65,
+        Default::default(),
+    );
+    list.push(DrawCmd::BackdropBlur {
+        bounds: Rect::new(0.0, 0.0, 32.0, 512.0),
+        corners: Default::default(),
+        radius: 512.0,
+        opacity: 1.0,
+        saturation: 1.0,
+    });
+    renderer
+        .render(
+            &list,
+            crate::CpuTarget::new(&mut output, 32, 512, 128, Default::default(), 1.0),
+            DamageRegion::FULL,
+            &font_resolver(|_| None),
+        )
+        .unwrap();
+    assert_eq!(renderer.scratch.blur.passes, 1);
+    let frame = &renderer.frame;
+    let mut reference = Scratch::default();
+    frame.replay(&mut reference, frame.extent).unwrap();
+    for (&actual, &expected) in output
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(&reference.canvases[0].pixels)
+    {
+        assert_eq!(actual, crate::pixel::rgba8(expected));
+    }
+}
+
+#[test]
+fn precision_includes_the_entire_strip_halo_even_for_one_dirty_pixel() {
+    let mut list = DrawList::new();
+    list.push_quad(
+        Rect::new(0.0, 0.0, 160.0, 48.0),
+        Color::WHITE,
+        Default::default(),
+        0.00015,
+        Default::default(),
+    );
+    list.push_quad(
+        Rect::new(90.0, 66.0, 32.0, 8.0),
+        Color::from_linear(2.0, 0.0, 0.0, 1.0),
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    list.push(DrawCmd::BackdropBlur {
+        bounds: Rect::new(80.0, 50.0, 60.0, 14.0),
+        corners: Default::default(),
+        radius: 12.0,
+        opacity: 1.0,
+        saturation: 1.0,
+    });
+    let mut renderer = CpuUiRenderer::new();
+    renderer.set_clear_color(Color::BLACK);
+    let mut draw = |damage| {
+        let mut out = vec![99; 640 * 144];
+        renderer
+            .render(
+                &list,
+                crate::CpuTarget::new(&mut out, 160, 144, 640, Default::default(), 1.0),
+                damage,
+                &font_resolver(|_| None),
+            )
+            .unwrap();
+        out[0]
+    };
+    assert_eq!(
+        draw(DamageRegion::FULL),
+        draw(Rect::new(0.0, 0.0, 1.0, 1.0).into())
+    );
+}
+
+#[test]
+fn opaque_background_uses_binned_roots_and_skips_disjoint_subtrees() {
+    let mut list = DrawList::new();
+    let mut r = CpuUiRenderer::new();
+    for y in [0.0, 64.0] {
+        let bounds = Rect::new(0.0, y, 40.0, 32.0);
+        list.push(DrawCmd::PushLayer {
+            bounds,
+            opacity: 0.8,
+            blend_mode: BlendMode::SrcOver,
+            effect: None,
+        });
+        list.push_quad(
+            bounds,
+            Color::BLACK,
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        list.push(DrawCmd::PopLayer);
+    }
+    list.push_quad(
+        Rect::new(0.0, 64.0, 160.0, 80.0),
+        Color::WHITE,
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    prepare(&mut r, &list, 1.0);
+    let f = &r.frame;
+    for end in [128, 144] {
+        let left = PixelRect::from_edges([[0, 64], [160, end]]);
+        let right = PixelRect { x0: 64, ..left };
+        assert!(f.scene.roots(left).eq([3, 6]));
+        assert!(f.scene.roots(right).eq([6]));
+        assert!(!f.opaque_background(left, f.scene.roots(left).next()));
+        assert!(f.opaque_background(right, f.scene.roots(right).next()));
+    }
 }

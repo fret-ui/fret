@@ -51,6 +51,9 @@ pub enum CpuPixelFormat {
     Bgra8Srgb,
     /// Native-endian `0x00RRGGBB` words, composited over black in linear light.
     Xrgb8888,
+    /// Opaque `[B, G, R, 255]` bytes for native presentation. As with
+    /// [`Self::Xrgb8888`], RGB is composited over black in linear light.
+    Bgrx8Srgb,
 }
 
 #[derive(Debug)]
@@ -103,7 +106,11 @@ impl<'a> CpuTarget<'a> {
             pixels: Pixels::Words(pixels),
             width,
             height,
-            stride: stride_pixels.saturating_mul(4),
+            // An unaligned sentinel fails validation even on empty targets.
+            stride: match stride_pixels.checked_mul(4) {
+                Some(bytes) => bytes,
+                None => usize::MAX,
+            },
             format: CpuPixelFormat::Xrgb8888,
             scale_factor,
         }
@@ -493,7 +500,7 @@ impl CpuUiRenderer {
             let Some(budget) = world_budget else {
                 return Ok((stats, self.threads));
             };
-            let peak = raster::peak_canvas_bytes(&mut frame.scene, replay)?;
+            let peak = raster::peak_canvas_bytes(&mut self.scratch, &frame.scene, replay)?;
             if peak > budget {
                 return Err(CpuRenderError::AllocationLimit);
             }
@@ -535,15 +542,15 @@ fn validate_target(target: &CpuTarget<'_>) -> Result<PixelRect, CpuRenderError> 
     if !target.scale_factor.is_finite() || target.scale_factor <= 0.0 || target.stride < row {
         return Err(CpuRenderError::InvalidTarget);
     }
+    let available = match &target.pixels {
+        Pixels::Bytes(p) => p.len(),
+        Pixels::Words(p) if target.stride.is_multiple_of(4) => p.len() * 4,
+        Pixels::Words(_) => return Err(CpuRenderError::InvalidTarget),
+    };
     if width != 0 && height != 0 {
         let required = (height - 1)
             .checked_mul(target.stride)
             .and_then(|n| n.checked_add(row));
-        let available = match &target.pixels {
-            Pixels::Bytes(p) => p.len(),
-            Pixels::Words(p) if target.stride.is_multiple_of(4) => p.len() * 4,
-            Pixels::Words(_) => return Err(CpuRenderError::InvalidTarget),
-        };
         if required.is_none_or(|n| n > available) {
             return Err(CpuRenderError::InvalidTarget);
         }

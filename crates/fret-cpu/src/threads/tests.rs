@@ -324,7 +324,7 @@ fn worker_reuses_fixed_and_float_filter_scratch_after_warmup() {
             &font_resolver(|_| None),
         )
         .unwrap();
-        assert_eq!(r.frame.scene.sdr, !spatial);
+        assert_eq!(r.frame.scene.sdr(r.frame.extent), !spatial);
         let job = Job {
             frame: r.frame,
             rect: PixelRect::from_edges([[0, 37], [256, 206]]),
@@ -352,4 +352,116 @@ fn worker_reuses_fixed_and_float_filter_scratch_after_warmup() {
         .join()
         .unwrap();
     }
+}
+
+#[test]
+fn opaque_bgrx_matches_xrgb_over_black_with_destination_masks() {
+    use fret_render::{BlendMode, DrawCmd};
+    let mut r = CpuUiRenderer::new();
+    r.pool.parallelism = Some(4);
+    let mut list = DrawList::new();
+    let mut words = vec![0; 512 * 512];
+    let mut bytes = vec![[0; 4]; words.len()];
+    for masked in [false, true] {
+        r.set_clear_color(if masked {
+            Color::TRANSPARENT
+        } else {
+            Color::BLACK
+        });
+        let bounds = Rect::new(8.0, 0.0, 500.0, 512.0);
+        list.push_quad(
+            bounds,
+            Color::from_srgb8(217, 90, 37, 112),
+            Default::default(),
+            0.8,
+            Default::default(),
+        );
+        if masked {
+            for (x, blend_mode) in [(32.0, BlendMode::DstIn), (288.0, BlendMode::DstOut)] {
+                let bounds = Rect::new(x, 12.0, 180.0, 470.0);
+                list.push(DrawCmd::PushLayer {
+                    bounds,
+                    blend_mode,
+                    opacity: 1.0,
+                    effect: None,
+                });
+                list.push_quad(
+                    bounds,
+                    Color::WHITE,
+                    Default::default(),
+                    0.3,
+                    Default::default(),
+                );
+                list.push(DrawCmd::PopLayer);
+            }
+        }
+        let fonts = font_resolver(|_| None);
+        r.set_threads(1);
+        r.render(
+            &list,
+            CpuTarget::from_xrgb32(&mut words, 512, 512, 512, 1.0),
+            DamageRegion::FULL,
+            &fonts,
+        )
+        .unwrap();
+        r.set_threads(4);
+        r.render(
+            &list,
+            CpuTarget::new(
+                bytes.as_flattened_mut(),
+                512,
+                512,
+                2048,
+                CpuPixelFormat::Bgrx8Srgb,
+                1.0,
+            ),
+            DamageRegion::FULL,
+            &fonts,
+        )
+        .unwrap();
+        for (&word, &pixel) in words.iter().zip(&bytes) {
+            let [_, r, g, b] = word.to_be_bytes();
+            assert_eq!(pixel, [b, g, r, 255]);
+        }
+    }
+}
+
+#[test]
+fn one_pixel_inset_spatial_crop_does_not_duplicate_worker_scratch() {
+    use fret_render::{BlendMode, DrawCmd, LayerEffect};
+    let mut list = DrawList::new();
+    // The 3-sigma expansion leaves a single pixel on each side.
+    let bounds = Rect::new(4.0, 4.0, 504.0, 504.0);
+    let effect = list.push_layer_effect(LayerEffect::default().with_blur(1.0));
+    list.push(DrawCmd::PushLayer {
+        bounds,
+        effect: Some(effect),
+        opacity: 1.0,
+        blend_mode: BlendMode::SrcOver,
+    });
+    list.push_quad(
+        bounds,
+        Color::WHITE,
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    list.push(DrawCmd::PopLayer);
+    let mut r = CpuUiRenderer::new();
+    r.set_threads(4);
+    r.pool.parallelism = Some(4);
+    let mut words = vec![0; 512 * 512];
+    r.render(
+        &list,
+        CpuTarget::from_xrgb32(&mut words, 512, 512, 512, 1.0),
+        DamageRegion::FULL,
+        &font_resolver(|_| None),
+    )
+    .unwrap();
+    assert_eq!(
+        r.frame.scene.layers[0].bounds,
+        PixelRect::from_edges([[1, 1], [511, 511]])
+    );
+    assert_eq!(r.pool.workers.len(), 0);
+    assert_eq!(words[256 * 512 + 256], 0xffffff);
 }

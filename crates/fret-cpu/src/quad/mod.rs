@@ -7,7 +7,7 @@ mod shadow;
 
 use crate::geometry::{PixelRect, Space, axis_aligned};
 use crate::pixel::{Pixel, premultiply, scale, src_over, unit};
-use crate::span::Solid;
+use crate::span::{Dither, Solid};
 use fret_render::{
     BackgroundClip, BorderStyle, BorderWidths, ClipBox, DrawCmd, DrawList, MAX_BOX_SHADOWS,
     PixelSnap, QuadDecorationView, QuadPattern, Rect, ResolvedShadow,
@@ -501,13 +501,13 @@ impl Quad {
         space: Space,
         scale_factor: f32,
         pixels: PixelRect,
-        root: bool,
+        dither: Dither,
     ) -> Option<Spans> {
         let [a, b, c, d, ..] = space.inverse.to_cols_array();
         if !axis_aligned([[a, b], [c, d]]) {
             return None;
         }
-        let fill = Solid::new(scale(self.fill, self.opacity), root);
+        let fill = Solid::new(scale(self.fill, self.opacity), dither);
         let Some(style) = self.style(styles) else {
             let contour = ClipBox::rect(self.rect).resolve(None);
             let rect = crate::clip::interior(
@@ -520,8 +520,7 @@ impl Quad {
             return (!rect.is_empty()).then_some(Spans::SolidAxisRect { rect, fill });
         };
         let shadows = &style.shadows[..style.shadow_count];
-        if (!shadows.is_empty()
-            && (fill.color[3] != 1.0 || style.padding_fill || shadows.iter().any(|s| s.inset())))
+        if (!shadows.is_empty() && (style.padding_fill || shadows.iter().any(|s| s.inset())))
             || style.ring.is_some()
             || style.gradient.is_some()
             || style.border_gradient.is_some()
@@ -606,9 +605,19 @@ impl Quad {
             flat[0] = partition(core.x0, core.x1, |x| position(x) <= -limit);
             flat[1] = partition(flat[0], core.x1, |x| position(x) < limit);
         }
+        // A translucent interior still sees the outer shadow. Only the
+        // common plateau may reuse a single fully composited sample.
+        let (core, body) = if !shadows.is_empty() && fill.color[3] < 1.0 {
+            if flat[0] >= flat[1] {
+                return None;
+            }
+            (PixelRect::default(), PixelRect::default())
+        } else {
+            (core, inset(false))
+        };
         Some(Spans::RoundedSolidCard {
             core,
-            body: inset(false),
+            body,
             fill,
             flat,
         })
@@ -630,7 +639,7 @@ impl Quad {
     pub(crate) fn card_edge<'a>(
         &'a self,
         style: Option<&QuadStyle>,
-        root: bool,
+        dither: Dither,
     ) -> Option<CardEdge<'a>> {
         let style = style?;
         if self.spans.is_none()
@@ -662,8 +671,8 @@ impl Quad {
             outer: (style.outer.half, radii),
             inner,
             border,
-            fill_solid: Solid::new(scale(self.fill, self.opacity), root),
-            border_solid: Solid::new(scale(border, self.opacity), root),
+            fill_solid: Solid::new(scale(self.fill, self.opacity), dither),
+            border_solid: Solid::new(scale(border, self.opacity), dither),
         })
     }
 }

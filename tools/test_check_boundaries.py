@@ -4052,6 +4052,22 @@ fn test_helper() {}
             ],
         )
 
+    def test_platform_public_os_type_leaks_through_cargo_rename(self):
+        crate = check_boundaries.ROOT / "platform/fret-platform-macos"
+        packages = [{
+            "manifest_path": str(crate / "Cargo.toml"),
+            "dependencies": [{"name": "objc2-io-surface", "rename": "native-surface"}],
+        }]
+        source = "pub fn raw() -> native_surface::IOSurfaceRef { todo!() }"
+        errors = []
+        check_boundaries.check_platform_public_os_types({
+            crate / "src/iosurface.rs": source,
+            crate.parent / "fret-platform-linux/src/lib.rs": source,
+        }, errors, packages)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("fret-platform-macos/src/iosurface.rs:1:", errors[0])
+        self.assertIn("keep raw OS dependency native_surface out", errors[0])
+
     def test_macos_presentation_dependencies_must_stay_private(self):
         path = check_boundaries.ROOT / "platform/fret-platform-macos/src/iosurface.rs"
         for package, native in (

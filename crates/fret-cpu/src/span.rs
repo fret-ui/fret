@@ -7,6 +7,14 @@ use fret_render::{
     glyph::{GammaParams, GlyphCoverage},
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dither {
+    Off,
+    Output,
+    // A later blend can amplify differences hidden by sRGB quantization.
+    Blended,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Solid {
     pub color: Pixel,
@@ -14,9 +22,13 @@ pub(crate) struct Solid {
 }
 
 impl Solid {
-    pub fn new(color: Pixel, root: bool) -> Self {
-        let mut amp = if root { dither_amp(color) } else { [0.0; 3] };
-        if root
+    pub fn new(color: Pixel, mode: Dither) -> Self {
+        let mut amp = if mode != Dither::Off {
+            dither_amp(color)
+        } else {
+            [0.0; 3]
+        };
+        if mode == Dither::Output
             && color[3] == 1.0
             && rgba8(dither(color, amp, -1.0)) == rgba8(dither(color, amp, 1.0))
         {
@@ -138,7 +150,7 @@ fn unrolled_spans_and_tails_match_scalar_ign_and_blending() {
         [1.0, 0.0, 1.0, 1.0],
     ] {
         for root in [true, false] {
-            let paint = Solid::new(color, root);
+            let paint = Solid::new(color, if root { Dither::Output } else { Dither::Off });
             for len in 1..17 {
                 let seed = [0.18, 0.34, 0.08, 1.0];
                 let mut row = [seed; 16];
@@ -164,7 +176,7 @@ fn unrolled_spans_and_tails_match_scalar_ign_and_blending() {
 fn solid_dither_elision_follows_encoded_endpoints_even_on_the_linear_toe() {
     for code in 0..=255 {
         let c = premultiply(Color::from_srgb8(code, code, code, 255));
-        let solid = Solid::new(c, true);
+        let solid = Solid::new(c, Dither::Output);
         let amp = dither_amp(c);
         // Very dark values can land exactly on a half-code threshold.
         let flat = rgba8(dither(c, amp, -1.0)) == rgba8(dither(c, amp, 1.0));
@@ -178,7 +190,7 @@ fn solid_dither_elision_follows_encoded_endpoints_even_on_the_linear_toe() {
     }
     let mid = crate::pixel::srgb_to_linear(40.5 / 255.0);
     let mut row = [[0.0; 4]; 32];
-    Solid::new([mid, mid, mid, 1.0], true).fill(&mut row, 0, 5);
+    Solid::new([mid, mid, mid, 1.0], Dither::Output).fill(&mut row, 0, 5);
     for code in [40, 41] {
         assert!(row.iter().any(|&p| rgba8(p)[0] == code));
     }

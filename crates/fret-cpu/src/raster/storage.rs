@@ -134,7 +134,7 @@ impl Storage for Pixel16 {
         let [r, g, b] = rgb(&LINEAR16_TO_SRGB8, self);
         match format {
             CpuPixelFormat::Rgba8Srgb => [r, g, b, 255],
-            CpuPixelFormat::Bgra8Srgb => [b, g, r, 255],
+            CpuPixelFormat::Bgra8Srgb | CpuPixelFormat::Bgrx8Srgb => [b, g, r, 255],
             CpuPixelFormat::Xrgb8888 => u32::from_be_bytes([0, r, g, b]).to_ne_bytes(),
         }
     }
@@ -159,7 +159,7 @@ impl Storage for Pixel16 {
                             *dst = [r, g, b, 255];
                         }
                     }
-                    CpuPixelFormat::Bgra8Srgb => {
+                    CpuPixelFormat::Bgra8Srgb | CpuPixelFormat::Bgrx8Srgb => {
                         for (dst, &c) in pairs {
                             let [r, g, b] = rgb(table, c);
                             *dst = [b, g, r, 255];
