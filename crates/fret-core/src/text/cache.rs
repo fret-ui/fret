@@ -1476,7 +1476,7 @@ impl TextShaper {
             && let Some((shared, canonical)) =
                 short.and_then(|slot| self.short_layouts.shape(slot, text, style, scale))
         {
-            entry.layout_bytes = layout_bytes(&shared.layout);
+            entry.layout_bytes = shared.layout_bytes;
             entry.layout = Arc::clone(&shared.layout);
             entry.canonical_width = canonical;
             entry.same_lines = shared.range;
@@ -1515,7 +1515,8 @@ impl TextShaper {
                 && admit_shape
                 && (!text_changed || entry.changing_misses < CHANGING_MISS_LIMIT)
             {
-                self.short_layouts.insert(slot, text, style, &entry.layout);
+                self.short_layouts
+                    .insert(slot, text, style, &entry.layout, entry.layout_bytes);
             }
         }
         true
@@ -1722,10 +1723,8 @@ impl TextShaper {
                 .is_some_and(|rich| !rich.spans.is_empty());
         // A displayed paragraph may own its old layout exclusively while the
         // exact final width is already broken in the measurement probe.
-        if !keep_styled
-            && entry.probe.as_ref().is_none_or(|p| p.width != width)
-            && self.reflow_owned(entry, width)
-        {
+        let exact_probe = entry.probe.as_ref().is_some_and(|p| p.width == width);
+        if !keep_styled && !exact_probe && self.reflow_owned(entry, width) {
             return;
         }
         self.reflow_probe(entry, width);
@@ -1734,32 +1733,34 @@ impl TextShaper {
         };
         let cap_trim = probe.cap_trim;
         std::mem::swap(&mut entry.same_lines, &mut probe.same_lines);
-        // An exact probe can trade places with the displayed layout. Keep
-        // exclusive storage for the next measurement without copying LayoutData.
+        // Exchanging exact breaks never mutates either layout. A metrics hit may
+        // leave the previous width shared until we publish the new display below.
         if let Some(previous_width) = entry.line_width
-            && (keep_styled || Arc::get_mut(&mut entry.layout).is_some())
+            && (exact_probe || keep_styled || Arc::get_mut(&mut entry.layout).is_some())
         {
             std::mem::swap(&mut entry.layout, &mut probe.layout);
             probe.width = previous_width;
             probe.cap_trim = entry.cap_trim;
             entry.probe = Some(probe);
         } else {
-            entry.layout_bytes = layout_bytes(&probe.layout);
+            // A reused probe may still own the original high-water buffers.
             entry.layout = probe.layout;
         }
         entry.set_line_width(width, cap_trim);
         // A fixed box can reach paint before any definite-width size probe.
         // Publish its actual breaks too, preserving the intrinsic metrics.
-        if entry.same_lines.is_some() {
-            let style = entry.style();
-            let scale = entry.scale();
-            if let Some(slot) = entry.home.map(usize::from).filter(|_| entry.shareable)
-                && let Some((shared, _)) = self.short_layouts.shape(slot, &entry.text, style, scale)
-            {
-                shared.layout = Arc::clone(&entry.layout);
-                shared.width = width;
-                shared.range = entry.same_lines;
-            }
+        if entry.same_lines.is_some()
+            && entry.shareable
+            && let Some(slot) = entry.home
+        {
+            self.short_layouts.publish_probe(
+                usize::from(slot),
+                entry,
+                &entry.layout,
+                width,
+                entry.same_lines,
+                false,
+            );
         }
     }
 
@@ -2230,6 +2231,7 @@ impl TextLayoutCache {
             self.prune_removed(tree);
         } else {
             if self.trees.values().any(|input| !input.removals.is_live()) {
+                let before = self.resident_count();
                 let live = |(owner, _)| {
                     self.trees
                         .get(&owner)
@@ -2238,7 +2240,7 @@ impl TextLayoutCache {
                 self.entries.retain(live);
                 self.placeholders.retain(live);
                 self.measured.retain(live);
-                self.finish_pruning();
+                self.finish_pruning(before);
                 self.trees.retain(|_, input| input.removals.is_live());
             }
             self.entries.discard_transient();
@@ -2256,6 +2258,7 @@ impl TextLayoutCache {
 
     /// Releases cached layouts and metrics for nodes retired since the previous frame.
     pub fn prune_removed(&mut self, tree: &UiTree) {
+        let before = self.resident_count();
         self.entries.discard_transient();
         self.placeholders.discard_transient();
         let owner = tree.id();
@@ -2287,13 +2290,22 @@ impl TextLayoutCache {
             self.placeholders.retain(live);
             self.measured.retain(live);
         }
-        self.finish_pruning();
+        self.finish_pruning(before);
     }
 
-    fn finish_pruning(&mut self) {
-        self.measured.reclaim_sparse_storage();
-        self.entries.reclaim_sparse_storage();
-        self.placeholders.reclaim_sparse_storage();
+    fn resident_count(&self) -> usize {
+        self.measured.len() + self.entries.len() + self.placeholders.len()
+    }
+
+    fn finish_pruning(&mut self, before: usize) {
+        let removed = before - self.resident_count();
+        if removed == 0 {
+            return;
+        }
+        let bulk = removed >= 64;
+        self.measured.reclaim_sparse_storage(bulk);
+        self.entries.reclaim_sparse_storage(bulk);
+        self.placeholders.reclaim_sparse_storage(bulk);
         if self.measured.len() == 0 {
             self.measure_scratch = None;
         }
@@ -3389,7 +3401,7 @@ impl TextLayoutCache {
             if let Some((layout, width, range)) = wrapped {
                 self.shaper.short_layouts.publish_probe(
                     slot,
-                    input,
+                    entry,
                     layout,
                     width,
                     range,
@@ -3398,12 +3410,9 @@ impl TextLayoutCache {
             }
         }
         if let Some(index) = template {
-            self.shaper
-                .templates
-                .store(index, input, available_width, size, metrics);
+            self.shaper.templates.store(index, input, metrics);
         }
-        // A template retains only one definite width and can be evicted. Keep
-        // wrapped Parley measurements local even for equivalent digits.
+        // Keep multiline measurements local through template eviction.
         let shared_only = template.is_some() && (entry.numeric.is_some() || size.lines <= 1);
         let stored = shared_only
             || MeasuredEntry::store(&mut self.measured, key, input, metrics, changing_misses);

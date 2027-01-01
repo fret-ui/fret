@@ -15,6 +15,8 @@ const MAX_SLOT_BYTES: usize = 96 * 1024;
 
 pub(super) struct SharedShape {
     pub(super) layout: Arc<TextLayout>,
+    // Parley keeps private buffers when rebuilding a shorter display string.
+    pub(super) layout_bytes: usize,
     touched: bool,
     measurement_only: bool,
     pub(super) range: Option<super::measured::SameLines>,
@@ -192,7 +194,7 @@ impl ShortLayouts {
         text: &str,
         style: ResolvedTextStyle<'_>,
         scale: f32,
-    ) -> Option<(&mut SharedShape, Option<f32>)> {
+    ) -> Option<(&SharedShape, Option<f32>)> {
         let line = self.find(home, text, style, scale)?;
         let shape = line.shape.as_mut()?;
         shape.touched = true;
@@ -221,8 +223,9 @@ impl ShortLayouts {
         text: &str,
         style: ResolvedTextStyle<'_>,
         layout: &Arc<TextLayout>,
+        bytes: usize,
     ) {
-        let bytes = layout_bytes(layout);
+        debug_assert!(bytes >= layout_bytes(layout));
         let key = key_bytes(text, style);
         if slot >= self.slot_count || bytes.saturating_add(key) > self.entry_limit() {
             return;
@@ -248,15 +251,17 @@ impl ShortLayouts {
             unreachable!()
         };
         line.canonical = super::canonical_width(layout, style);
-        line.shape = Some(SharedShape {
-            layout: Arc::clone(layout),
-            width: None,
-            range: None,
-            touched: true,
-            measurement_only: false,
-        });
-        self.shape_bytes += bytes;
-        self.used_bytes += bytes;
+        self.set_shape(
+            i,
+            Some(SharedShape {
+                layout: Arc::clone(layout),
+                layout_bytes: bytes,
+                width: None,
+                range: None,
+                touched: true,
+                measurement_only: false,
+            }),
+        );
     }
 
     // Longer paragraphs earn residency on a second distinct width. Only use
@@ -264,37 +269,62 @@ impl ShortLayouts {
     pub(super) fn publish_probe(
         &mut self,
         home: usize,
-        input: super::MeasureInput<'_>,
+        entry: &super::CachedTextLayout,
         layout: &Arc<TextLayout>,
         width: super::WidthKey,
         range: Option<super::measured::SameLines>,
         admit: bool,
     ) {
-        let Some(i) = self.index(home, input.text, input.style, input.scale) else {
+        let Some(i) = self.index(home, &entry.text, entry.style(), entry.scale()) else {
             return;
         };
-        let remaining = self.payload_budget() - self.used_bytes;
-        let limit = self.entry_limit();
-        let Some(line) = self.slots[i].as_mut() else {
+        let Some(line) = self.slots[i].as_ref() else {
             return;
         };
-        if let Some(shape) = &mut line.shape {
-            debug_assert_eq!(layout_bytes(&shape.layout), layout_bytes(layout));
-            shape.layout = Arc::clone(layout);
-            shape.width = width;
-            shape.range = range;
-        } else if admit && layout_bytes(layout) <= remaining.min(limit.saturating_sub(line.bytes)) {
-            let bytes = layout_bytes(layout);
-            line.shape = Some(SharedShape {
+        let (credit, measurement_only) = match &line.shape {
+            Some(old) => (old.layout_bytes, old.measurement_only),
+            None if admit => (0, true),
+            None => return,
+        };
+        let bytes = entry.layout_bytes;
+        debug_assert!(bytes >= layout_bytes(layout));
+        if bytes > self.payload_budget() - self.used_bytes + credit
+            || bytes > self.entry_limit() - line.bytes
+        {
+            return;
+        }
+        self.set_shape(
+            i,
+            Some(SharedShape {
                 layout: Arc::clone(layout),
+                layout_bytes: bytes,
                 width,
                 range,
                 touched: true,
-                measurement_only: true,
-            });
-            self.used_bytes += bytes;
-            self.shape_bytes += bytes;
-            self.measurement_bytes += bytes;
+                measurement_only,
+            }),
+        );
+    }
+
+    fn set_shape(&mut self, i: usize, shape: Option<SharedShape>) {
+        let Some(line) = &mut self.slots[i] else {
+            unreachable!()
+        };
+        if let Some(old) = line.shape.take() {
+            self.used_bytes -= old.layout_bytes;
+            self.shape_bytes -= old.layout_bytes;
+            if old.measurement_only {
+                self.measurement_bytes -= old.layout_bytes;
+            }
+        }
+        if let Some(new) = shape {
+            line.touched = true;
+            self.used_bytes += new.layout_bytes;
+            self.shape_bytes += new.layout_bytes;
+            if new.measurement_only {
+                self.measurement_bytes += new.layout_bytes;
+            }
+            line.shape = Some(new);
         }
     }
 
@@ -307,13 +337,7 @@ impl ShortLayouts {
                 && (self.measurement_bytes == 0 || shape.measurement_only)
                 && !std::mem::take(&mut shape.touched)
             {
-                let bytes = layout_bytes(&shape.layout);
-                if shape.measurement_only {
-                    self.measurement_bytes -= bytes;
-                }
-                self.shape_bytes -= bytes;
-                self.used_bytes -= bytes;
-                line.shape = None;
+                self.set_shape(i, None);
             }
         }
     }
@@ -380,6 +404,7 @@ impl ShortLayouts {
     }
 
     fn remove(&mut self, slot: usize) {
+        self.set_shape(slot, None);
         if let Some(line) = self.slots[slot].take() {
             let head = &mut self.heads[usize::from(line.bucket)];
             if *head == slot as u16 {
@@ -398,14 +423,6 @@ impl ShortLayouts {
                 }
             }
             self.used_bytes -= line.bytes;
-            if let Some(shape) = line.shape {
-                let bytes = layout_bytes(&shape.layout);
-                if shape.measurement_only {
-                    self.measurement_bytes -= bytes;
-                }
-                self.used_bytes -= bytes;
-                self.shape_bytes -= bytes;
-            }
         }
     }
 }
@@ -526,8 +543,8 @@ mod tests {
         }
         let collision = collision.unwrap();
         let (other_slot, other) = other.unwrap();
-        pool.insert(home, "first", resolved, &layout);
-        pool.insert(other_slot, &other, resolved, &layout);
+        pool.insert(home, "first", resolved, &layout, layout_bytes(&layout));
+        pool.insert(other_slot, &other, resolved, &layout, layout_bytes(&layout));
         assert!(Arc::ptr_eq(
             &pool.get(home, "first", resolved, scale).unwrap(),
             &layout
@@ -538,7 +555,7 @@ mod tests {
                 .is_none()
         );
         assert!(pool.get(home, "first", resolved, scale + 1.0).is_none());
-        pool.insert(home, &collision, resolved, &layout);
+        pool.insert(home, &collision, resolved, &layout, layout_bytes(&layout));
         assert!(pool.get(home, "first", resolved, scale).is_some());
         assert!(pool.get(home, &collision, resolved, scale).is_some());
         assert!(pool.get(other_slot, &other, resolved, scale).is_some());
@@ -594,7 +611,7 @@ mod tests {
             let mut layouts = Vec::new();
             for (slot, label) in group {
                 let layout = shaped(&mut cache, label, style);
-                pool.insert(*slot, label, style, &layout);
+                pool.insert(*slot, label, style, &layout, layout_bytes(&layout));
                 layouts.push(layout);
                 assert!(pool.used_bytes <= pool.payload_budget());
             }
@@ -608,6 +625,85 @@ mod tests {
         for (slot, label) in labels {
             assert!(pool.find(slot, &label, style, 1.).is_some());
         }
+    }
+
+    #[test]
+    fn folded_probes_cannot_pin_unbilled_paragraph_buffers_after_unmount() {
+        use crate::{NodeKind, NodeStyle, UiTree, layout::AvailableSpace, text::WhiteSpace};
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(font_test_data::AHEM);
+        let mut tree = UiTree::new();
+        let page = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let rows = (0..192)
+            .map(|i| {
+                let suffix = char::from(b'a' + i % 26);
+                let prefix = char::from(b'a' + i / 26);
+                let paragraph = format!("{}{}{}", "abc def ".repeat(40), prefix, suffix);
+                let folded = format!("{prefix}{}{suffix}", " ".repeat(130));
+                [paragraph, folded].map(|text| {
+                    let node = tree
+                        .spawn_child(
+                            page,
+                            NodeKind::Text(text.as_str().into()),
+                            NodeStyle::default(),
+                        )
+                        .unwrap();
+                    ((tree.id(), node), text)
+                })
+            })
+            .collect::<Vec<_>>();
+        let pre = TextStyle::default().with(|s| s.white_space = WhiteSpace::PreWrap);
+        let normal = TextStyle::default().with(|s| s.white_space = WhiteSpace::Normal);
+        cache.bind_tree(&tree, 1.);
+        let cold = allocation_counter::measure(|| {
+            for [(large, paragraph), (small, folded)] in &rows {
+                cache.measure_intrinsic(
+                    *large,
+                    paragraph.as_str(),
+                    pre.resolved(10.),
+                    AvailableSpace::Definite(120.),
+                    1.,
+                );
+                for width in [5., 15.] {
+                    cache.measure_intrinsic(
+                        *small,
+                        folded.as_str(),
+                        normal.resolved(10.),
+                        AvailableSpace::Definite(width),
+                        1.,
+                    );
+                }
+            }
+        });
+        assert!(tree.remove_subtree(page));
+        let retired = allocation_counter::measure(|| cache.prune_removed(&tree));
+        let pool = &cache.shaper.short_layouts;
+        let retained = cold.bytes_current + retired.bytes_current;
+        assert!(
+            retained <= pool.budget() as i64,
+            "{retained} bytes retained"
+        );
+        let probes = pool
+            .slots
+            .iter()
+            .flatten()
+            .filter_map(|line| line.shape.as_ref());
+        let mut billed = 0;
+        for shape in probes {
+            assert!(shape.layout_bytes > super::super::MEASURE_SCRATCH_BUDGET);
+            assert!(shape.layout_bytes > layout_bytes(&shape.layout));
+            billed += shape.layout_bytes;
+        }
+        assert!(billed > 0);
+        assert_eq!(pool.measurement_bytes, billed);
+        assert!(cache.measure_scratch.is_none());
+        let pool = &mut cache.shaper.short_layouts;
+        let keys = pool.used_bytes - billed;
+        pool.trim_shapes(keys);
+        assert_eq!(
+            (pool.used_bytes, pool.shape_bytes, pool.measurement_bytes),
+            (keys, 0, 0)
+        );
     }
 
     #[test]
@@ -642,7 +738,7 @@ mod tests {
                     .flatten()
                     .filter_map(|line| line.shape.as_ref())
                     .filter(|shape| shape.measurement_only)
-                    .map(|shape| layout_bytes(&shape.layout))
+                    .map(|shape| shape.layout_bytes)
                     .sum::<usize>();
                 assert_eq!(pool.measurement_bytes, probes);
                 let keys: usize = pool.slots.iter().flatten().map(|line| line.bytes).sum();
@@ -651,7 +747,7 @@ mod tests {
                     .iter()
                     .flatten()
                     .filter_map(|line| line.shape.as_ref())
-                    .map(|shape| layout_bytes(&shape.layout))
+                    .map(|shape| shape.layout_bytes)
                     .sum();
                 assert_eq!(pool.used_bytes, keys + shapes);
                 assert_eq!(pool.shape_bytes, shapes);
@@ -690,7 +786,7 @@ mod tests {
         }
         let visible = shaped(&mut cache, "visible", style);
         let slot = pool.slot("visible", style, 1.).unwrap();
-        pool.insert(slot, "visible", style, &visible);
+        pool.insert(slot, "visible", style, &visible, layout_bytes(&visible));
         let candidate = "y".repeat(120);
         let layout = shaped(&mut cache, &candidate, style);
         let home = pool.slot(&candidate, style, 1.).unwrap();
@@ -706,7 +802,7 @@ mod tests {
                 pool.hand,
                 pool.shape_hand,
             );
-            pool.insert(home, &candidate, style, &layout);
+            pool.insert(home, &candidate, style, &layout, layout_bytes(&layout));
             assert_eq!(
                 (
                     pool.used_bytes,
@@ -741,9 +837,21 @@ mod tests {
         let second_slot = pool.slot(&second, style, 1.0).unwrap();
         let first_layout = shaped(&mut cache, first, style);
         let second_layout = shaped(&mut cache, &second, style);
-        pool.insert(first_slot, first, style, &first_layout);
+        pool.insert(
+            first_slot,
+            first,
+            style,
+            &first_layout,
+            layout_bytes(&first_layout),
+        );
         assert!(pool.get(first_slot, first, style, 1.0).is_some());
-        pool.insert(second_slot, &second, style, &second_layout);
+        pool.insert(
+            second_slot,
+            &second,
+            style,
+            &second_layout,
+            layout_bytes(&second_layout),
+        );
         assert!(pool.get(first_slot, first, style, 1.0).is_none());
         assert!(pool.get(second_slot, &second, style, 1.0).is_some());
         assert!(pool.used_bytes <= pool.payload_budget());
@@ -751,7 +859,13 @@ mod tests {
         let oversized = "s".repeat(60);
         let layout = shaped(&mut cache, &oversized, style);
         assert!(pool.slot(&oversized, style, 1.0).is_none());
-        pool.insert(second_slot, &oversized, style, &layout);
+        pool.insert(
+            second_slot,
+            &oversized,
+            style,
+            &layout,
+            layout_bytes(&layout),
+        );
         assert!(pool.get(second_slot, &second, style, 1.0).is_some());
     }
 }

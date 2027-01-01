@@ -401,12 +401,11 @@ impl MeasuredTemplates {
         &mut self,
         index: Option<usize>,
         input: MeasureInput<'_>,
-        width: AvailableSpace,
-        size: MeasuredText,
         metrics: Metrics,
     ) {
         if let Some(i) = index {
             self.0[..=i].rotate_right(1);
+            self.0[0].metrics = metrics;
         } else {
             if self.0.len() == TEMPLATE_COUNT {
                 self.0.pop();
@@ -422,8 +421,6 @@ impl MeasuredTemplates {
                 },
             );
         }
-        self.0[0].metrics = metrics;
-        self.0[0].metrics.record(width, input.scale, size);
     }
 }
 
@@ -487,8 +484,12 @@ impl MeasuredEntry {
         // Reuse spilled text storage when a warmed label changes its value every frame.
         let mut text = previous.map_or_else(SmallVec::new, |entry| entry.text);
         text.clear();
-        // Geometric growth can round one paragraph up to twice its actual size.
-        text.reserve_exact(input.text.len());
+        // Static paragraphs pay for one exact spill. Subsequent appends amortize growth.
+        if text.spilled() {
+            text.reserve(input.text.len());
+        } else {
+            text.reserve_exact(input.text.len());
+        }
         text.extend_from_slice(input.text.as_bytes());
         let payload_bytes = spilled_bytes(&text);
         entries.insert(
@@ -682,6 +683,91 @@ mod tests {
     }
 
     #[test]
+    fn clipped_digit_templates_keep_both_widths_across_frame_binds() {
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(font_test_data::AHEM);
+        let mut tree = UiTree::new();
+        let label = "12345678";
+        let key = (
+            tree.id(),
+            tree.spawn(NodeKind::Text(label.into()), NodeStyle::default()),
+        );
+        let style = TextStyle::default().with(|s| {
+            s.font_family = "Ahem".into();
+            s.word_break = crate::text::WordBreak::BreakAll;
+            s.max_lines = std::num::NonZeroU32::new(1);
+        });
+        let frame = |cache: &mut TextLayoutCache, width| {
+            cache.bind_tree(&tree, 1.);
+            cache.measure_intrinsic(
+                key,
+                label,
+                style.resolved(10.),
+                AvailableSpace::Definite(width),
+                1.,
+            )
+        };
+        let widths = [25., 45.];
+        let sizes = widths.map(|width| frame(&mut cache, width));
+        assert_ne!(sizes[0], sizes[1]);
+        assert_eq!(cache.shaper.templates.0.len(), 1);
+        assert_eq!(cache.measured.len(), 0);
+        let shapes = cache.shape_count();
+        let warm = allocation_counter::measure(|| {
+            for _ in 0..8 {
+                for (width, size) in widths.into_iter().zip(sizes) {
+                    assert_eq!(frame(&mut cache, width), size);
+                    assert!(cache.measure_scratch.is_some());
+                }
+            }
+        });
+        assert_eq!(cache.shape_count(), shapes);
+        assert_eq!((warm.count_total, warm.bytes_total), (0, 0));
+    }
+
+    #[test]
+    fn streaming_text_grows_geometrically_after_the_first_spill() {
+        let mut tree = UiTree::new();
+        let key = (
+            tree.id(),
+            tree.spawn(NodeKind::Text("".into()), NodeStyle::default()),
+        );
+        let mut entries = Entries::new(64 * 1024);
+        let style = TextStyle::default();
+        let mut text = String::with_capacity(4096);
+        let mut append = |entries: &mut Entries<MeasuredEntry>| {
+            text.push('a');
+            let input = MeasureInput {
+                text: &text,
+                style: style.resolved(12.),
+                scale: 1.,
+                font_rev: 0,
+            };
+            assert!(MeasuredEntry::store(
+                entries,
+                key,
+                input,
+                Metrics::default(),
+                0
+            ));
+        };
+        for _ in 0..25 {
+            append(&mut entries);
+        }
+        let base = entries.used_bytes() - 25;
+        let growth = allocation_counter::measure(|| {
+            for _ in 25..4096 {
+                append(&mut entries);
+                assert_eq!(
+                    entries.used_bytes(),
+                    base + entries.get(key).unwrap().text.capacity()
+                );
+            }
+        });
+        assert!(growth.count_total <= 9, "{growth:?}");
+    }
+
+    #[test]
     fn template_hits_and_updates_preserve_recency_and_exclude_rtl() {
         let style = TextStyle::default();
         let input = |text| MeasureInput {
@@ -702,10 +788,12 @@ mod tests {
             first_line: None,
         };
         let width = AvailableSpace::Definite(40.);
+        let mut metrics = Metrics::default();
+        metrics.record(width, 1., size);
         for label in ["A1", "B1", "C1"] {
-            templates.store(None, input(label), width, size, Metrics::default());
+            templates.store(None, input(label), metrics);
         }
-        templates.store(Some(2), input("A2"), width, size, Metrics::default());
+        templates.store(Some(2), input("A2"), metrics);
         assert_eq!(templates.find(input("C2")), Some(1));
         templates.get(2, width, &mut Metrics::default()).unwrap();
         assert_eq!(templates.find(input("B2")), Some(0));
@@ -940,6 +1028,74 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn alternating_measure_and_paint_swap_shared_breaks_without_allocating() {
+        let ahem = || {
+            let mut cache = TextLayoutCache::new();
+            cache.register_font_bytes(font_test_data::AHEM);
+            cache
+        };
+        let mut tree = UiTree::new();
+        let label = "abc def ghi jkl ".repeat(10);
+        let key = (
+            tree.id(),
+            tree.spawn(NodeKind::Text(label.as_str().into()), NodeStyle::default()),
+        );
+        let style = TextStyle::default().with(|s| {
+            s.font_family = "Ahem".into();
+            s.alignment = Alignment::Start;
+            s.white_space = WhiteSpace::Normal;
+        });
+        let style = style.resolved(10.);
+        let widths = [95., 45.];
+        let expected = widths.map(|width| {
+            let mut cold = ahem();
+            let glyphs = cold
+                .shape_glyph_runs(key, &label, style, Some(width), 1.)
+                .to_vec();
+            let size = cold.measure_intrinsic(
+                key,
+                label.as_str(),
+                style,
+                AvailableSpace::Definite(width),
+                1.,
+            );
+            (size, glyphs)
+        });
+        assert_ne!(expected[0].0, expected[1].0);
+        let mut cache = ahem();
+        let frame = |cache: &mut TextLayoutCache, i: usize| {
+            let width = widths[i];
+            assert_eq!(
+                cache.measure_intrinsic(
+                    key,
+                    label.as_str(),
+                    style,
+                    AvailableSpace::Definite(width),
+                    1.
+                ),
+                expected[i].0
+            );
+            assert_eq!(
+                cache.shape_glyph_runs(key, &label, style, Some(width), 1.),
+                expected[i].1
+            );
+            Arc::as_ptr(&cache.entries.get(key).unwrap().layout)
+        };
+        let layouts = [0, 1].map(|i| frame(&mut cache, i));
+        assert_ne!(layouts[0], layouts[1]);
+        let warm = allocation_counter::measure(|| {
+            for _ in 0..8 {
+                for i in [0, 1] {
+                    assert_eq!(frame(&mut cache, i), layouts[i]);
+                    let spare = cache.entries.get(key).unwrap().probe.as_ref().unwrap();
+                    assert_eq!(Arc::as_ptr(&spare.layout), layouts[1 - i]);
+                }
+            }
+        });
+        assert_eq!((warm.count_total, warm.bytes_total), (0, 0));
     }
 
     #[test]
