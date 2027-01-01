@@ -293,7 +293,9 @@ fn commit_surface_roots(
             .retain(|&node, _| !layout.sync_work.includes(node));
     }
     let warm_cap = work.scratch_capacity.max(tree.motion.flips.spec_count());
-    layout.sync_work.recycle(warm_cap);
+    // Release bulk scheduling slots with the admission map after a small edit.
+    // The shared traversal stack also serves direction and FLIP walks.
+    layout.sync_work.recycle(map_capacity);
     layout.stack.shrink_to(warm_cap);
     // Iterating empty hash buckets costs time even on a one-leaf edit. Retain
     // bulk space only while the batch itself is large (e.g. consecutive resizes).

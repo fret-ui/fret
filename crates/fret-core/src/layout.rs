@@ -670,7 +670,7 @@ pub(crate) struct LayoutState {
     measured_text_envelopes: FxHashMap<NodeId, TextEnvelopes>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Copy)]
 struct PendingLayout {
     style: bool,
     external: bool,

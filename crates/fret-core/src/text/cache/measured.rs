@@ -50,24 +50,23 @@ impl<'a> MeasureInput<'a> {
     }
 }
 
-fn style_bytes(style: &TextStyle) -> usize {
-    // Include both Arc counters and owned, out-of-line normalized style data.
-    let font_family = if style.font_family.is_heap_allocated() {
-        style.font_family.len()
+fn smol_str_heap_bytes(s: &SmolStr) -> usize {
+    if s.is_heap_allocated() {
+        (2 * size_of::<usize>() + s.len()).next_multiple_of(align_of::<usize>())
     } else {
         0
-    };
-    let locale = style
-        .locale
-        .as_ref()
-        .filter(|locale| locale.is_heap_allocated())
-        .map_or(0, SmolStr::len);
-    size_of::<TextStyle>()
-        + 2 * size_of::<usize>()
-        + font_family
-        + locale
+    }
+}
+
+pub(super) fn style_heap_bytes(style: &TextStyle) -> usize {
+    smol_str_heap_bytes(&style.font_family)
+        + style.locale.as_ref().map_or(0, smol_str_heap_bytes)
         + spilled_bytes(&style.font_features)
         + spilled_bytes(&style.font_variations)
+}
+
+pub(super) fn style_bytes(style: &TextStyle) -> usize {
+    size_of::<TextStyle>() + 2 * size_of::<usize>() + style_heap_bytes(style)
 }
 
 #[derive(Clone, Copy)]
@@ -556,7 +555,7 @@ mod tests {
                 }
                 assert!(cache.measured.len() <= labels.len());
                 if !with_font {
-                    assert_eq!(cache.shaper.numeric_profiles.1, 1);
+                    assert_eq!(cache.shaper.numeric_profiles.probes, 1);
                 }
                 let id = tree.spawn(NodeKind::Text("private".into()), NodeStyle::default());
                 for presentation in [
