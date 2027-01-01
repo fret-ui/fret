@@ -19,15 +19,29 @@ pub(super) fn sync_gpu_uploads(
 ) -> Result<(), HostError> {
     let _prepare = ProfileGuard::new(profiler, ProfileSpan::Prepare);
     let observer = gpu.submissions.startup_observer().cloned();
-    if let Some(trace) = &observer {
-        trace.prepare_started(fret_wgpu::PrepareStage::Upload);
-    }
-    let result = gpu.sync_uploads(uploads);
-    if let Some(trace) = observer {
-        trace.prepare_finished();
-    }
-    result?;
+    with_upload_span(observer.as_deref(), || gpu.sync_uploads(uploads))?;
     Ok(())
+}
+
+fn with_upload_span<T>(
+    observer: Option<&dyn fret_wgpu::GpuStartupObserver>,
+    upload: impl FnOnce() -> T,
+) -> T {
+    let _span = fret_wgpu::prepare_span(observer, fret_wgpu::PrepareStage::Upload);
+    upload()
+}
+
+#[test]
+fn upload_unwind_balances_startup_trace() {
+    let trace = crate::session::StartupTrace::enabled(true).unwrap();
+    assert!(
+        std::panic::catch_unwind(|| with_upload_span(Some(trace.as_ref()), || {
+            assert_eq!(trace.phases().prepare_stack.len(), 1);
+            panic!("upload failed");
+        }))
+        .is_err()
+    );
+    assert!(trace.phases().prepare_stack.is_empty());
 }
 
 #[cfg(feature = "backend-wgpu")]
@@ -184,8 +198,11 @@ impl WindowEncoder<'_> {
             let staged = {
                 let mut frame_encoder =
                     EncoderDebugGroup::new(&mut encoder, debug_labels::GROUP_HOST_UPLOAD);
+                let mut config = fret_wgpu::PrepareConfig::new()
+                    .with_fonts(fonts)
+                    .with_attachment_extent([texture.width(), texture.height()]);
                 if let Some(trace) = submissions.startup_observer() {
-                    renderer.observe_ring_prepare(trace.clone());
+                    config = config.with_startup_observer(trace.as_ref());
                 }
                 renderer.prepare_ring(
                     pass,
@@ -196,9 +213,7 @@ impl WindowEncoder<'_> {
                         encoder: &mut frame_encoder,
                         ring: staging,
                     },
-                    fret_wgpu::PrepareConfig::new()
-                        .with_fonts(fonts)
-                        .with_attachment_extent([texture.width(), texture.height()]),
+                    config,
                 )?
             };
             #[cfg(feature = "devtools")]
@@ -609,6 +624,7 @@ impl<A: HostApp> Driver<A> {
         }
         window.window.pre_present_notify();
         gpu.queue.present(frame);
+        gpu.submissions.note_presented();
         window.texture_revision = host.rendering.uploads.revision();
         let presented_at = Instant::now();
         host.driver.note_presented(presented_at, id, surface);
@@ -799,6 +815,7 @@ impl<A: HostApp> Driver<A> {
             }
             window.window.pre_present_notify();
             gpu.queue.present(frame);
+            gpu.submissions.note_presented();
             window.texture_revision = host.rendering.uploads.revision();
             let presented_at = Instant::now();
             host.driver.note_presented(

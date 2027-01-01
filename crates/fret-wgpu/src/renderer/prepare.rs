@@ -69,6 +69,7 @@ pub(super) struct FrameStyle {
 /// By default, preparation uses cached glyphs and derives the extent from the surface.
 #[must_use]
 pub struct PrepareConfig<'a> {
+    startup_observer: super::Observer<'a>,
     fonts: Option<&'a dyn FontResolver>,
     on_glyph_miss: GlyphMissHandler,
     glyphs: GlyphOptions,
@@ -82,6 +83,7 @@ pub struct PrepareConfig<'a> {
 impl Default for PrepareConfig<'_> {
     fn default() -> Self {
         Self {
+            startup_observer: None,
             fonts: None,
             on_glyph_miss: GlyphAtlas::missing_font_only,
             glyphs: GlyphOptions::default(),
@@ -95,6 +97,7 @@ impl Default for PrepareConfig<'_> {
 }
 
 struct PrepareInputs<'a> {
+    startup_observer: super::Observer<'a>,
     fonts: Option<&'a dyn FontResolver>,
     on_glyph_miss: GlyphMissHandler,
     glyphs: GlyphOptions,
@@ -107,6 +110,7 @@ struct PrepareInputs<'a> {
 impl std::fmt::Debug for PrepareConfig<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PrepareConfig")
+            .field("startup_observer", &self.startup_observer.is_some())
             .field("fonts", &self.fonts.is_some())
             .field("glyphs", &self.glyphs)
             .field("runs", &self.runs)
@@ -126,6 +130,7 @@ impl<'a> PrepareConfig<'a> {
 
     fn enter_prepare(self) -> (PrepareInputs<'a>, ProfileGuard<'a>) {
         let Self {
+            startup_observer,
             fonts,
             on_glyph_miss,
             glyphs,
@@ -136,6 +141,7 @@ impl<'a> PrepareConfig<'a> {
             profiler,
         } = self;
         let inputs = PrepareInputs {
+            startup_observer,
             fonts,
             on_glyph_miss,
             glyphs,
@@ -153,6 +159,7 @@ impl<'a> PrepareConfig<'a> {
         'a: 'b,
     {
         PrepareConfig {
+            startup_observer: self.startup_observer,
             fonts: self.fonts,
             on_glyph_miss: self.on_glyph_miss,
             glyphs: self.glyphs,
@@ -161,6 +168,20 @@ impl<'a> PrepareConfig<'a> {
             scroll_offsets: self.scroll_offsets,
             attachment_extent: self.attachment_extent,
             profiler: self.profiler.map(|sink| sink as &mut dyn ProfilerSink),
+        }
+    }
+
+    /// Observes only this preparation, including shader creation and upload stages.
+    pub fn with_startup_observer<'b>(
+        self,
+        observer: &'b dyn crate::GpuStartupObserver,
+    ) -> PrepareConfig<'b>
+    where
+        'a: 'b,
+    {
+        PrepareConfig {
+            startup_observer: Some(observer),
+            ..self.shorten()
         }
     }
 
@@ -837,11 +858,6 @@ impl WgpuUiRenderer {
         self.prepare_ring(state, draw_list, target, surface, upload, config)
     }
 
-    /// Observes one ring preparation. The observer is released before recording.
-    pub fn observe_ring_prepare(&mut self, observer: Arc<dyn crate::GpuStartupObserver>) {
-        self.startup = Some(observer);
-    }
-
     /// Stages a configured frame in an open ring. Finish the ring before submission
     /// and acknowledge the token, or use [StagingUploadToken::submit_with_recording].
     pub fn prepare_ring<'state>(
@@ -858,10 +874,10 @@ impl WgpuUiRenderer {
             upload,
             atlas_staged: false,
         };
+        let observer = inputs.startup_observer;
         let prepared = self.prepare_frame(state, draw_list, target, surface, inputs, &mut uploads);
-        let observer = self.startup.take();
         let (_, paint_uploads) = prepared?;
-        let _upload = super::prepare_span(observer.as_deref(), crate::PrepareStage::Upload);
+        let _upload = super::prepare_span(observer, crate::PrepareStage::Upload);
         if let Some(frame) = &mut state.prepared {
             frame.awaiting_staging_submission = true;
         }
@@ -934,6 +950,7 @@ impl WgpuUiRenderer {
         uploads: &mut PrepareUploads<'_>,
     ) -> Result<(FrameStats, PaintUploads), RenderError> {
         let PrepareInputs {
+            startup_observer: observer,
             fonts,
             on_glyph_miss,
             glyphs,
@@ -959,7 +976,6 @@ impl WgpuUiRenderer {
         } else {
             target
         };
-        let observer = self.startup.clone();
         if let Some(trace) = &observer {
             trace.prepare_target(target);
         }
@@ -1295,7 +1311,7 @@ impl WgpuUiRenderer {
                 state,
                 list,
                 &mut pass,
-                (&resolve_local, on_glyph_miss),
+                (&resolve_local, on_glyph_miss, observer),
             )? {
                 Some((stats, pins)) => (Some(stats), Some(pins)),
                 None => (None, None),
@@ -1368,8 +1384,8 @@ impl WgpuUiRenderer {
                 }
             }
         }
-        let geometry_span = super::prepare_span(observer.as_deref(), crate::PrepareStage::Geometry);
-        let fonts_span = super::prepare_span(observer.as_deref(), crate::PrepareStage::Glyph);
+        let geometry_span = super::prepare_span(observer, crate::PrepareStage::Geometry);
+        let fonts_span = super::prepare_span(observer, crate::PrepareStage::Glyph);
         let mut faces = self.faces.take();
         if public
             && let Some(fonts) = fonts
@@ -1443,7 +1459,7 @@ impl WgpuUiRenderer {
                 list,
                 &mut pass,
                 &mut state.revisions,
-                (&resolve, on_glyph_miss),
+                (&resolve, on_glyph_miss, observer),
                 Some((pins, None, &mut state.glyph_ink, shared.as_deref_mut())),
             ),
         };
@@ -1499,7 +1515,7 @@ impl WgpuUiRenderer {
             return Err(RenderError::InstanceBufferFull);
         }
         drop(geometry_span);
-        let upload_span = super::prepare_span(observer.as_deref(), crate::PrepareStage::Upload);
+        let upload_span = super::prepare_span(observer, crate::PrepareStage::Upload);
         let (atlas, private) = if let Some(s) = state.sandbox.as_deref_mut() {
             (Some(&mut s.public), &mut s.private)
         } else {
@@ -1693,7 +1709,7 @@ impl WgpuUiRenderer {
                     let pixels = layer.pixels;
                     let composites_scene = layer.composites_scene();
                     if pixels.is_some() && layer.effect.is_spatial() {
-                        self.ensure_layer_filters(layer_target);
+                        self.ensure_layer_filters(layer_target, observer);
                     }
                     let mode = layer.blend_mode;
                     let parent = layer.parent;
@@ -1712,7 +1728,7 @@ impl WgpuUiRenderer {
                             }
                             stats.draw_calls += 1;
                         } else if mode != BlendMode::SrcOver || filtered {
-                            self.ensure_layer_blend(batch_target, mode, filtered);
+                            self.ensure_layer_blend(batch_target, mode, filtered, observer);
                             let scene_mask = parent_uses_scene && mode.is_destination_mask();
                             if scene_mask {
                                 scene_masks
@@ -1722,9 +1738,19 @@ impl WgpuUiRenderer {
                                 scene_masks
                                     [super::BackdropPipelines::scene_mask_index(mode, filtered)] =
                                     true;
-                                self.ensure_layer_blend(batch_target, BlendMode::DstIn, filtered);
+                                self.ensure_layer_blend(
+                                    batch_target,
+                                    BlendMode::DstIn,
+                                    filtered,
+                                    observer,
+                                );
                             } else if parent_uses_scene && filtered && mode != BlendMode::SrcOver {
-                                self.ensure_layer_blend(batch_target, BlendMode::SrcOver, true);
+                                self.ensure_layer_blend(
+                                    batch_target,
+                                    BlendMode::SrcOver,
+                                    true,
+                                    observer,
+                                );
                             } else if parent_uses_scene && !filtered {
                                 used.mark(UsedPipelines::EXTERNAL);
                             }
@@ -1755,8 +1781,8 @@ impl WgpuUiRenderer {
             None
         } else {
             self.ensure_backdrop_pipelines(
-                target,
-                signature.layer_target,
+                (target, signature.layer_target),
+                observer,
                 captures_in_layer,
                 scene_layers,
                 scene_masks,
@@ -1771,6 +1797,7 @@ impl WgpuUiRenderer {
                     &state.resources,
                     &mut state.revisions,
                     target,
+                    observer,
                 )
                 .inspect_err(|_| {
                     pins.clear();
@@ -1805,7 +1832,7 @@ impl WgpuUiRenderer {
                 state.backdrop.as_deref(),
             );
         }
-        let paint_span = super::prepare_span(observer.as_deref(), crate::PrepareStage::Upload);
+        let paint_span = super::prepare_span(observer, crate::PrepareStage::Upload);
         let paint_uploads = self
             .stage_paint(
                 &mut state.paint_buffers,
@@ -1820,12 +1847,12 @@ impl WgpuUiRenderer {
                 state.revisions.textures.clear();
             })?;
         drop(paint_span);
-        self.ensure_used_pipelines(target, used_root);
+        self.ensure_used_pipelines(target, used_root, observer);
         if let Some(layer_target) = layer_target {
-            self.ensure_used_pipelines(layer_target, used_layer);
+            self.ensure_used_pipelines(layer_target, used_layer, observer);
         }
         if let Some((prefix_key, prefix_used)) = prefix_pipelines {
-            self.ensure_used_pipelines(prefix_key, prefix_used);
+            self.ensure_used_pipelines(prefix_key, prefix_used, observer);
         }
         stats.instance_upload_bytes += paint_uploads.bytes;
         if pass.has_private_text {
@@ -1834,7 +1861,7 @@ impl WgpuUiRenderer {
         }
         stats.peak_vram_estimate_bytes = stats.atlas_residency_bytes();
         if let Some(presentation) = &mut state.sdr_surface {
-            presentation.prepare(self, pixel_extent);
+            presentation.prepare(self, pixel_extent, observer);
             stats.add_pass_pixels(presentation.blit_pass_pixels(pixel_extent));
         }
         state.pipeline_pins = [Some(target), layer_target]
@@ -1857,8 +1884,10 @@ impl WgpuUiRenderer {
         fonts: (
             &dyn Fn(u32) -> Option<fret_render::FontSource<'a>>,
             GlyphMissHandler,
+            super::Observer<'_>,
         ),
     ) -> Result<Option<(FrameStats, Vec<crate::atlas::GlyphPagePin>)>, RenderError> {
+        let observer = fonts.2;
         if pass.signature.sandbox.is_none()
             && !super::admission::needs_compositing_preflight(
                 list,
@@ -1920,8 +1949,7 @@ impl WgpuUiRenderer {
             &mut state.glyph_ink,
             None,
         ));
-        let observer = self.startup.clone();
-        let geometry_span = super::prepare_span(observer.as_deref(), crate::PrepareStage::Geometry);
+        let geometry_span = super::prepare_span(observer, crate::PrepareStage::Geometry);
         let collected =
             self.walk_geometry(&mut geometry, list, pass, &mut revisions, fonts, glyphs);
         drop(geometry_span);
@@ -2729,6 +2757,94 @@ fn test_glyph_and_fonts() -> (fret_render::PositionedGlyph, impl FontResolver) {
         y: 48.,
     };
     (glyph, fonts)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn prepare_observation_is_call_scoped_even_when_callbacks_unwind() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    #[derive(Debug, Default)]
+    struct Trace(AtomicUsize);
+    impl crate::GpuStartupObserver for Trace {
+        fn renderer_started(&self) {}
+        fn submit_started(&self) {}
+        fn submit_finished(&self) {}
+        fn prepare_target(&self, _: PassTargetKey) {
+            if self.0.fetch_add(1, Relaxed) == 0 {
+                panic!("first prepare");
+            }
+        }
+    }
+    let (adapter, device, queue) = super::noop_device();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let trace = Trace::default();
+    let list = DrawList::new();
+    let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+    let surface = UiSurface::Offscreen {
+        width: 16.,
+        height: 16.,
+        scale_factor: 1.,
+    };
+    let mut ring = crate::StagingRing::new(&device);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    ring.begin_frame().unwrap();
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| {
+            let _ = renderer.prepare_ring(
+                &mut state,
+                &list,
+                target,
+                surface,
+                FrameRingUpload {
+                    encoder: &mut encoder,
+                    ring: &mut ring,
+                },
+                PrepareConfig::new().with_startup_observer(&trace),
+            );
+        }))
+        .is_err()
+    );
+    ring.abort_unsubmitted();
+    renderer
+        .prepare_with(
+            &mut state,
+            &queue,
+            &list,
+            target,
+            surface,
+            PrepareConfig::new(),
+        )
+        .unwrap();
+    assert_eq!(trace.0.load(Relaxed), 1);
+    renderer
+        .prepare_with(
+            &mut state,
+            &queue,
+            &list,
+            target,
+            surface,
+            PrepareConfig::new().with_startup_observer(&trace),
+        )
+        .unwrap();
+    ring.begin_frame().unwrap();
+    drop(
+        renderer
+            .prepare_ring(
+                &mut state,
+                &list,
+                target,
+                surface,
+                FrameRingUpload {
+                    encoder: &mut encoder,
+                    ring: &mut ring,
+                },
+                PrepareConfig::new(),
+            )
+            .unwrap(),
+    );
+    assert_eq!(trace.0.load(Relaxed), 2);
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

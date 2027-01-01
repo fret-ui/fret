@@ -40,10 +40,11 @@ pub use renderer::{
     BackdropCapabilities, BackdropSource, ExternalTextureDesc, ExternalTextureHandle, FrameStats,
     GammaParams, GlyphMaterialDesc, GlyphRunPaint, GpuAdmissionLimits, GpuAdmissionResource,
     InstanceUpload, LayerPrepass, LayerPrepassConfig, MaterialDesc, PassTargetKey, PrepareConfig,
-    PrepareFallbackReason, PrepareReuseOutcome, RecordStats, RenderError, RenderSlotCall,
-    RendererCapabilities, RendererPipelineCache, RendererRequirements, SandboxRenderQuota,
-    SdrPresentationAlpha, StagedRecording, StagingUploadToken, TextureLease, TextureSamplerDesc,
-    TextureTransaction, UiPassState, UiRenderPass, WgpuUiRenderer, ortho_projection,
+    PrepareFallbackReason, PrepareReuseOutcome, PrepareSpan, RecordStats, RenderError,
+    RenderSlotCall, RendererCapabilities, RendererPipelineCache, RendererRequirements,
+    SandboxRenderQuota, SdrPresentationAlpha, StagedRecording, StagingUploadToken, TextureLease,
+    TextureSamplerDesc, TextureTransaction, UiPassState, UiRenderPass, WgpuUiRenderer,
+    ortho_projection, prepare_span,
 };
 pub use renderer::{
     GlyphPrewarmBudget, GlyphPrewarmRequest, GlyphWarmupProgress, RenderBudgetPreset,

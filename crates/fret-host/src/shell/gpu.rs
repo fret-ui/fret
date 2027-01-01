@@ -17,23 +17,33 @@ use crate::surface::SurfaceRuntime;
 use std::sync::mpsc;
 use std::time::Instant;
 
-type Surface = wgpu::Surface<'static>;
-type DeviceResult = Result<(Surface, Box<SharedGpuContext>), crate::surface::GpuError>;
+type DeviceResult = Result<(wgpu::Instance, Box<SharedGpuContext>), crate::surface::GpuError>;
 
-/// One worker per owned startup. Closing the request channel before a window
-/// arrives cancels device creation, even when instance creation is still busy.
+// Each receiver is a unique generation token. Dropping it revokes the worker's
+// right to publish, without joining a potentially stuck graphics driver.
 pub(super) struct GpuWarmup {
-    instance: mpsc::Receiver<wgpu::Instance>,
-    request: Option<mpsc::Sender<Surface>>,
     ready: mpsc::Receiver<DeviceResult>,
-    worker: Option<std::thread::JoinHandle<()>>,
+    trace: Option<Arc<StartupTrace>>,
+    pub(super) deadline: Instant,
+    wake: Arc<std::sync::OnceLock<winit::event_loop::EventLoopProxy>>,
 }
 
-impl Drop for GpuWarmup {
-    fn drop(&mut self) {
-        self.request.take();
-        if let Some(worker) = self.worker.take() {
-            crate::worker::join_worker(worker);
+impl GpuWarmup {
+    pub(super) fn subscribe(&self, proxy: &HostEventProxy) {
+        self.wake.get_or_init(|| proxy.wake.clone());
+    }
+
+    fn poll(
+        &self,
+        now: Instant,
+    ) -> Option<Result<(wgpu::Instance, Box<SharedGpuContext>), HostError>> {
+        match self.ready.try_recv() {
+            Ok(result) => Some(result.map_err(Into::into)),
+            Err(mpsc::TryRecvError::Empty) if now < self.deadline => None,
+            Err(mpsc::TryRecvError::Empty) => Some(Err(gpu_error("GPU startup timed out"))),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Some(Err(gpu_error("GPU startup worker stopped")))
+            }
         }
     }
 }
@@ -46,16 +56,40 @@ pub(super) fn start_rendering(
     if config.backend == HostBackend::Cpu {
         return (SurfaceRuntime::default(), None);
     }
-    if let GpuOwnership::Owned(requirements) = &ownership {
-        let requirements = requirements.clone();
-        let prefer_hardware = cfg!(feature = "backend-cpu") && config.backend == HostBackend::Auto;
-        let observer = trace.cloned();
-        let (publish, instance) = mpsc::channel();
-        let (request, surface) = mpsc::channel::<Surface>();
-        let (finish, ready) = mpsc::channel();
-        let worker = std::thread::Builder::new()
-            .name("fret-gpu".into())
-            .spawn(move || {
+    if let Some(warmup) = start_warmup(config, &ownership, trace) {
+        let mut rendering = SurfaceRuntime::default();
+        rendering.gpu_ownership = ownership;
+        return (rendering, Some(warmup));
+    }
+    (SurfaceRuntime::with_gpu(ownership), None)
+}
+
+fn start_warmup(
+    config: &super::HostConfig,
+    ownership: &GpuOwnership,
+    trace: Option<&Arc<StartupTrace>>,
+) -> Option<Box<GpuWarmup>> {
+    let GpuOwnership::Owned(requirements) = ownership else {
+        return None;
+    };
+    let requirements = requirements.clone();
+    let prefer_hardware = cfg!(feature = "backend-cpu") && config.backend == HostBackend::Auto;
+    // A late completion cannot update the active generation's timings.
+    let observer = StartupTrace::enabled(trace.is_some());
+    let (finish, ready) = mpsc::channel();
+    let warmup = Box::new(GpuWarmup {
+        ready,
+        trace: observer.clone(),
+        deadline: Instant::now() + std::time::Duration::from_secs(15),
+        wake: Arc::default(),
+    });
+    let wake = Arc::downgrade(&warmup.wake);
+    // Only window-independent handles cross this boundary. The UI thread
+    // validates presentation support after it receives the candidate.
+    let _worker = std::thread::Builder::new()
+        .name("fret-gpu".into())
+        .spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let start = observer.as_ref().map(|_| Instant::now());
                 let instance = wgpu::Instance::new(
                     wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
@@ -63,17 +97,13 @@ pub(super) fn start_rendering(
                 if let (Some(trace), Some(start)) = (&observer, start) {
                     trace.phases().instance = start.elapsed();
                 }
-                if publish.send(instance.clone()).is_err() {
-                    return;
+                if wake.strong_count() == 0 {
+                    return None;
                 }
-                drop(publish);
-                let Ok(surface) = surface.recv() else {
-                    return;
-                };
                 let start = observer.as_ref().map(|_| Instant::now());
                 let result = SharedGpuContext::request_observed(
                     &instance,
-                    Some(&surface),
+                    None,
                     &requirements,
                     prefer_hardware,
                     observer
@@ -83,29 +113,19 @@ pub(super) fn start_rendering(
                 if let (Some(trace), Some(start)) = (&observer, start) {
                     trace.device_finished(start);
                 }
-                let _ = finish.send(result.map(|gpu| (surface, Box::new(gpu))));
-            });
-        if let Ok(worker) = worker {
-            let mut rendering = SurfaceRuntime::default();
-            rendering.gpu_ownership = ownership;
-            return (
-                rendering,
-                Some(Box::new(GpuWarmup {
-                    instance,
-                    request: Some(request),
-                    ready,
-                    worker: Some(worker),
-                })),
-            );
-        }
-    }
-    // External devices and failed worker spawns retain synchronous initialization.
-    let start = trace.map(|_| Instant::now());
-    let runtime = SurfaceRuntime::with_gpu(ownership);
-    if let (Some(trace), Some(start)) = (trace, start) {
-        trace.phases().instance = start.elapsed();
-    }
-    (runtime, None)
+                Some(result.map(|gpu| (instance, Box::new(gpu))))
+            }));
+            if let Ok(Some(result)) = result {
+                let _ = finish.send(result);
+            }
+            drop(finish);
+            if let Some(wake) = wake.upgrade()
+                && let Some(proxy) = wake.get()
+            {
+                proxy.wake_up();
+            }
+        });
+    Some(warmup)
 }
 
 impl StartupTrace {
@@ -115,16 +135,6 @@ impl StartupTrace {
         let renderer = phases.renderer_start.take().unwrap_or(end);
         phases.adapter_device += renderer.saturating_duration_since(start);
         phases.renderer += end.saturating_duration_since(renderer);
-    }
-}
-
-impl GpuWarmup {
-    pub(super) fn request(&mut self, surface: Surface) -> Result<(), HostError> {
-        self.request
-            .take()
-            .expect("one startup surface")
-            .send(surface)
-            .map_err(|_| gpu_error("GPU startup worker stopped"))
     }
 }
 
@@ -168,35 +178,32 @@ impl HostSession {
         true
     }
 
-    pub(super) fn receive_instance(&mut self) -> Result<(), HostError> {
-        if let Some(warmup) = &self.gpu_warmup
-            && self.rendering.instance.is_none()
-        {
-            self.rendering.instance = Some(
-                warmup
-                    .instance
-                    .recv()
-                    .map_err(|_| gpu_error("GPU instance worker stopped"))?,
-            );
+    pub(super) fn poll_gpu_warmup(
+        &mut self,
+        now: Instant,
+    ) -> Option<Result<Box<SharedGpuContext>, HostError>> {
+        let result = self.gpu_warmup.as_ref()?.poll(now)?;
+        let warmup = self.gpu_warmup.take()?;
+        if let (Some(startup), Some(worker)) = (&self.driver.startup, warmup.trace) {
+            let mut phases = startup.phases();
+            let completed = worker.phases();
+            phases.instance += completed.instance;
+            phases.adapter_device += completed.adapter_device;
+            phases.renderer += completed.renderer;
         }
-        Ok(())
-    }
-
-    pub(super) fn finish_gpu_warmup(&mut self, warmup: &GpuWarmup) -> Result<Surface, HostError> {
-        let (surface, gpu) = warmup
-            .ready
-            .recv()
-            .map_err(|_| gpu_error("GPU device worker stopped"))??;
-        self.install_gpu(*gpu);
-        Ok(surface)
+        Some(result.map(|(instance, gpu)| {
+            self.rendering.instance = Some(instance);
+            gpu
+        }))
     }
 
     pub(super) fn ensure_gpu(
         &mut self,
         surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<(), HostError> {
-        self.receive_instance()?;
-        self.gpu_warmup = None;
+        if self.gpu_warmup.is_some() {
+            return Err(gpu_error("GPU startup still pending"));
+        }
         let prefer_hardware = self.prefers_hardware_gpu();
         if self.rendering.ensure_gpu(surface, prefer_hardware)?
             && let Some(gpu) = &self.rendering.gpu
@@ -210,7 +217,7 @@ impl HostSession {
         self.rendering.lost_gpu()
     }
 
-    fn install_gpu(&mut self, gpu: SharedGpuContext) {
+    pub(super) fn install_gpu(&mut self, gpu: SharedGpuContext) {
         self.gpu_wake = None;
         self.gpu_wake = observe_gpu(self.proxy.as_ref(), &gpu);
         self.rendering.install_gpu(gpu);
@@ -237,13 +244,27 @@ impl HostSession {
         }
         self.drop_gpu_attachments();
         self.gpu_wake = None;
-        self.gpu_warmup = None;
+        self.resume_warmup = self.gpu_warmup.take().is_some();
         self.rendering.suspend_gpu();
         app.purge_gpu_resources();
     }
 
     pub(super) fn resume_graphics(&mut self, app: &mut impl HostApp) -> Result<(), HostError> {
         if !self.rendering.gpu_suspended {
+            return Ok(());
+        }
+        if std::mem::take(&mut self.resume_warmup) {
+            // An interrupted first startup still has no device to recover. A
+            // synchronous rebuild here could re-enter the same stalled driver.
+            self.gpu_warmup = start_warmup(
+                &self.config,
+                &self.rendering.gpu_ownership,
+                self.driver.startup.as_ref(),
+            );
+            if let (Some(warmup), Some(proxy)) = (&self.gpu_warmup, &self.proxy) {
+                warmup.subscribe(proxy);
+            }
+            self.rendering.gpu_suspended = false;
             return Ok(());
         }
         let lost = self.lost_gpu().cloned();
@@ -259,6 +280,7 @@ impl HostSession {
         self.drop_gpu_attachments();
         self.gpu_wake = None;
         self.gpu_warmup = None;
+        self.resume_warmup = false;
         self.rendering.release_gpu(preserve_external_device);
     }
 

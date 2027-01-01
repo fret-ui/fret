@@ -79,6 +79,86 @@ fn schedule_loss(driver: &mut Driver<impl HostApp>) -> Instant {
     retry
 }
 
+fn pending_startup() -> (HostSession, mpsc::Sender<DeviceResult>) {
+    let mut session = HostSession::new(
+        HostConfig {
+            backend: HostBackend::Cpu,
+            ..Default::default()
+        },
+        primary_surface(),
+    );
+    session.config.backend = HostBackend::Auto;
+    let (sender, ready) = mpsc::channel();
+    session.gpu_warmup = Some(Box::new(GpuWarmup {
+        ready,
+        trace: None,
+        deadline: Instant::now() + TIMEOUT,
+        wake: Arc::default(),
+    }));
+    (session, sender)
+}
+
+#[test]
+fn cancelled_and_suspended_startups_reject_late_worker_results() {
+    for suspend in [false, true] {
+        let (mut session, sender) = pending_startup();
+        assert!(session.poll_gpu_warmup(Instant::now()).is_none());
+        if suspend {
+            session.suspend_graphics(&mut ());
+        } else {
+            session.release_gpu(false);
+        }
+        assert!(session.gpu_warmup.is_none());
+        let (replacement, _live) = pending_startup();
+        session.gpu_warmup = replacement.gpu_warmup;
+        assert!(
+            sender
+                .send(Err(crate::surface::GpuError::new("late".into())))
+                .is_err()
+        );
+        assert!(session.poll_gpu_warmup(Instant::now()).is_none());
+        assert!(session.rendering.instance.is_none() && session.windows.is_empty());
+    }
+}
+
+#[test]
+fn resume_during_initial_startup_restarts_windowless_warmup() {
+    let (mut session, late) = pending_startup();
+    session.suspend_graphics(&mut ());
+    session.resume_graphics(&mut ()).unwrap();
+    assert!(!session.rendering.gpu_suspended);
+    assert!(session.gpu_warmup.is_some());
+    assert!(session.rendering.instance.is_none() && session.rendering.gpu.is_none());
+    assert!(
+        late.send(Err(crate::surface::GpuError::new("late".into())))
+            .is_err()
+    );
+    session.release_gpu(false);
+}
+
+#[test]
+fn startup_timeout_disconnect_and_driver_failure_are_terminal() {
+    for failure in ["timed out", "stopped", "driver failed"] {
+        let (mut session, sender) = pending_startup();
+        let mut now = Instant::now();
+        match failure {
+            "timed out" => now = session.gpu_warmup.as_ref().unwrap().deadline,
+            "stopped" => drop(sender),
+            _ => sender
+                .send(Err(crate::surface::GpuError::new(failure.into())))
+                .unwrap(),
+        }
+        let error = session.poll_gpu_warmup(now).unwrap().err().unwrap();
+        assert!(error.to_string().contains(failure));
+        assert!(session.gpu_warmup.is_none());
+        assert!(session.rendering.gpu.is_none());
+        assert_eq!(
+            session.prefers_hardware_gpu(),
+            cfg!(feature = "backend-cpu")
+        );
+    }
+}
+
 #[test]
 fn consecutive_losses_back_off_even_when_every_replacement_succeeds() {
     let mut recovery = GpuRecovery::default();
@@ -595,10 +675,16 @@ fn loss_during_app_rebuild_cools_down_before_retrying_the_engine() {
 #[test]
 fn host_owned_recovery_rebuilds_the_instance_and_device() {
     let mut session = HostSession::new(HostConfig::default(), primary_surface());
-    if let Err(error) = session.ensure_gpu(None) {
-        eprintln!("Host GPU recovery requires a GPU adapter: {error}");
-        return;
-    }
+    let warmup = session.gpu_warmup.take().unwrap();
+    let (instance, gpu) = match warmup.ready.recv_timeout(TIMEOUT).unwrap() {
+        Ok(pair) => pair,
+        Err(error) => {
+            eprintln!("Host GPU recovery requires a GPU adapter: {error}");
+            return;
+        }
+    };
+    session.rendering.instance = Some(instance);
+    session.install_gpu(*gpu);
     let instance = session.rendering.instance.clone();
     let gpu = session.rendering.gpu.as_ref().unwrap();
     let device = gpu.device.clone();
@@ -634,11 +720,53 @@ fn live_windows_recreate_surfaces_and_can_open_during_device_loss() {
 
     use crate::session::HostEventProxy;
 
-    struct Smoke(Option<HostEventProxy>);
+    struct Smoke {
+        proxy: Option<HostEventProxy>,
+        pending: Option<(HostSession, [winit::window::WindowId; 2])>,
+    }
     impl ApplicationHandler for Smoke {
         fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
+            // A blocked worker must not retain a native surface or delay close.
+            let (mut blocked, late) = pending_startup();
+            blocked.proxy = self.proxy.clone();
+            let primary = HostWindowId::PRIMARY;
+            blocked
+                .open(
+                    event_loop,
+                    primary,
+                    window_attributes(&blocked.config),
+                    WindowOptions::from(&blocked.config),
+                )
+                .unwrap();
+            let native = Arc::downgrade(&blocked.windows[&primary].window);
+            assert!(blocked.windows[&primary].gpu.is_none());
+            blocked.retire(event_loop, primary);
+            assert!(blocked.gpu_warmup.is_none());
+            drop(blocked);
+            assert!(native.upgrade().is_none());
+            assert!(
+                late.send(Err(crate::surface::GpuError::new("late".into())))
+                    .is_err()
+            );
+            #[cfg(feature = "backend-cpu")]
+            {
+                let (mut fallback, _hung) = pending_startup();
+                fallback.proxy = self.proxy.clone();
+                fallback
+                    .open(
+                        event_loop,
+                        primary,
+                        window_attributes(&fallback.config),
+                        WindowOptions::from(&fallback.config),
+                    )
+                    .unwrap();
+                let deadline = fallback.gpu_warmup.as_ref().unwrap().deadline;
+                fallback.advance_gpu_startup(event_loop, deadline).unwrap();
+                assert!(fallback.windows[&primary].cpu.is_some());
+                assert!(fallback.rendering.cpu.is_some());
+            }
             let mut session = HostSession::new(HostConfig::default(), primary_surface());
-            session.proxy = self.0.take();
+            session.proxy = self.proxy.take();
             let attributes = window_attributes(&session.config);
             let options = WindowOptions::from(&session.config);
             let ids = [HostWindowId::PRIMARY, HostWindowId(2)];
@@ -648,6 +776,25 @@ fn live_windows_recreate_surfaces_and_can_open_during_device_loss() {
                     .unwrap();
                 session.windows[&id].window.id()
             });
+            self.pending = Some((session, before));
+        }
+
+        fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+            let Some((mut session, before)) = self.pending.take() else {
+                return;
+            };
+            session
+                .advance_gpu_startup(event_loop, Instant::now())
+                .unwrap();
+            if let Some(warmup) = &session.gpu_warmup {
+                event_loop
+                    .set_control_flow(winit::event_loop::ControlFlow::WaitUntil(warmup.deadline));
+                self.pending = Some((session, before));
+                return;
+            }
+            let ids = [HostWindowId::PRIMARY, HostWindowId(2)];
+            let attributes = window_attributes(&session.config);
+            let options = WindowOptions::from(&session.config);
             let old_instance = session.rendering.instance.clone();
             let old_device = session.rendering.gpu.as_ref().unwrap().device.clone();
             session.rendering.gpu.as_ref().unwrap().errors.report_loss(
@@ -741,13 +888,16 @@ fn live_windows_recreate_surfaces_and_can_open_during_device_loss() {
     builder.with_any_thread(true);
     let mut events = builder.build().unwrap();
     let (proxy, _receiver) = HostEventProxy::channel(events.create_proxy());
-    let mut smoke = Smoke(Some(proxy));
+    let mut smoke = Smoke {
+        proxy: Some(proxy),
+        pending: None,
+    };
     events
         .run_on_demand_ext()
         .unwrap()
         .run_app_on_demand(&mut smoke)
         .unwrap();
-    assert!(smoke.0.is_none());
+    assert!(smoke.proxy.is_none() && smoke.pending.is_none());
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]

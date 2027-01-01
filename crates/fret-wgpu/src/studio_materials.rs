@@ -84,13 +84,20 @@ fn register_targets(
     targets: impl IntoIterator<Item = PassTargetKey>,
 ) -> Option<MaterialId> {
     let mut id = renderer.material_id(name);
-    let mut resources = None;
+    let studio = name == SV_MATERIAL && wgsl == COLOR_SHADER;
+    let mut local = None;
     for target in targets {
         if renderer.has_material_for_target(name, target)
             || renderer.validate_target(target).is_err()
         {
             continue;
         }
+        let material_layout = renderer.material_layout().clone();
+        let resources = if studio {
+            &mut renderer.studio_shader
+        } else {
+            &mut local
+        };
         let (shader, layout) = resources.get_or_insert_with(|| {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(crate::debug_labels::SHADER_QUAD_MATERIAL),
@@ -98,7 +105,7 @@ fn register_targets(
             });
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(crate::debug_labels::PIPELINE_LAYOUT_QUAD_MATERIAL),
-                bind_group_layouts: &[Some(renderer.material_layout())],
+                bind_group_layouts: &[Some(&material_layout)],
                 immediate_size: 0,
             });
             (shader, layout)
@@ -167,6 +174,23 @@ pub fn register_studio_materials_for_target(
         return MaterialId(0);
     }
     register_targets(device, renderer, SV_MATERIAL, COLOR_SHADER, [target]).unwrap_or(MaterialId(0))
+}
+
+/// Registers the picker for both the main pass and any isolated opacity layers.
+pub fn register_studio_materials_for_frame(
+    device: &wgpu::Device,
+    renderer: &mut WgpuUiRenderer,
+    target: PassTargetKey,
+) -> MaterialId {
+    let id = register_studio_materials_for_target(device, renderer, target);
+    if id != MaterialId(0)
+        && let Some(layer) = renderer
+            .isolated_layer_target()
+            .filter(|key| *key != target)
+    {
+        register_studio_materials_for_target(device, renderer, layer);
+    }
+    id
 }
 
 const COLOR_SHADER: &str = r"
@@ -302,6 +326,7 @@ fn workbench_color(item: FretMaterialInstance, params: vec4f, uv: vec2f) -> vec3
 @fragment fn fs_main(input: FretVertex) -> @location(0) vec4f {
     let item = fret_instances[input.instance];
     let coverage = fret_clip_coverage(input, item.clip) * fret_material_opacity(item);
+    if coverage <= 0.0 { discard; }
     let params = fret_material_payload_vec4(item, 0u);
     let uv = clamp(input.unit, vec2f(0.0), vec2f(1.0));
     let linear = workbench_color(item, params, uv);
@@ -348,7 +373,13 @@ fn studio_materials_prepare_hdr_draws_and_preserve_checkerboard_edge_parity() {
         SV_MATERIAL,
         PassTargetKey::new(wgpu::TextureFormat::Rgba16Float)
     ));
+    let resources = renderer.studio_shader.clone().unwrap();
+    assert_eq!(
+        register_studio_materials_for_frame(&device, &mut renderer, target),
+        material
+    );
     assert_eq!(register_studio_materials(&device, &mut renderer), material);
+    assert_eq!(renderer.studio_shader.as_ref(), Some(&resources));
     assert_eq!(register_studio_materials(&device, &mut renderer), material);
     let mut state = renderer.create_pass_state();
     let mut list = DrawList::new();

@@ -26,6 +26,30 @@ use crate::session::window::{NativeInputResult, PointerCaptureFallback, live_win
 use crate::session::{HostApp, HostSession, HostedSurface, NativeKey};
 use crate::{HostWindowId, SurfaceId};
 
+impl HostSession {
+    // Only the active pane receives WindowFocus and commits edits. Inactive
+    // panes under the same native window can still own independent wheel tracks.
+    pub(in crate::session) fn blur_window_scroll(&mut self, id: HostWindowId) {
+        if let Some(dock) = self.dock.as_ref().filter(|_| id == HostWindowId::PRIMARY) {
+            for pane in dock
+                .presented
+                .iter()
+                .flat_map(|frame| frame.surface.all_panes())
+            {
+                if let Some((ui, _)) = self.surfaces.get_mut(&dock.surface(pane.item)) {
+                    ui.tree.blur_surface_scroll(ui.root);
+                }
+            }
+        } else if let Some(window) = self.windows.get(&id) {
+            for surface in window.active.into_iter().chain(window.pending) {
+                if let Some((ui, _)) = self.surfaces.get_mut(&surface) {
+                    ui.tree.blur_surface_scroll(ui.root);
+                }
+            }
+        }
+    }
+}
+
 mod admission;
 mod execution;
 mod reconciliation;
@@ -1043,6 +1067,7 @@ impl<A: HostApp> Driver<A> {
             {
                 dock.resize_keys.clear();
             }
+            self.session.blur_window_scroll(id);
             self.popup_outside_presses.cancel_window(id);
             self.cancel_dock_pointer(event_loop, id);
             self.leave_drag_window(event_loop, id);

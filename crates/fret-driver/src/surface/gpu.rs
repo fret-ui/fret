@@ -508,9 +508,14 @@ fn window_submissions_remain_unwind_safe() {
 }
 
 impl WindowSubmissions {
-    /// Borrows the startup observer until the first submission consumes it.
+    /// Borrows the startup observer until the first UI frame is presented.
     pub fn startup_observer(&self) -> Option<&Arc<dyn GpuStartupObserver>> {
         self.startup.as_ref()
+    }
+
+    /// Ends startup observation after a successful UI present. Clear frames do not qualify.
+    pub fn note_presented(&mut self) {
+        self.startup = None;
     }
 
     /// Submits a completed frame to the device's queue and returns its submission index.
@@ -519,7 +524,7 @@ impl WindowSubmissions {
         queue: &wgpu::Queue,
         frame: wgpu::CommandBuffer,
     ) -> wgpu::SubmissionIndex {
-        let observer = self.startup.take();
+        let observer = self.startup.as_ref().filter(|_| self.count == 0);
         if let Some(observer) = &observer {
             observer.submit_started();
         }
@@ -835,7 +840,7 @@ mod error_scope_tests {
     }
 
     #[test]
-    fn startup_observer_survives_failed_install_and_recovery_until_first_submit() {
+    fn startup_observer_survives_clear_and_post_submit_loss_until_ui_present() {
         let Some((instance, adapter)) = adapter() else {
             return;
         };
@@ -872,6 +877,41 @@ mod error_scope_tests {
             gpu.submissions.submit(&gpu.queue, buffer);
             assert_eq!(events.0.load(Ordering::Relaxed), 7);
         }
+        // A clear and a UI submission lost before present must both retain observation.
+        assert!(
+            runtime
+                .gpu
+                .as_ref()
+                .unwrap()
+                .submissions
+                .startup_observer()
+                .is_some()
+        );
+        runtime
+            .gpu
+            .as_ref()
+            .unwrap()
+            .errors
+            .report_loss(wgpu::DeviceLostReason::Unknown, "lost before present");
+        runtime.release_gpu(false);
+        assert!(runtime.startup.is_some());
+        let (instance, adapter) = self::adapter().unwrap();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let replacement =
+            SharedGpuConfig::new(instance.clone(), adapter, device, queue, Arc::default());
+        runtime.instance = Some(instance);
+        runtime.gpu_ownership = GpuOwnership::external(replacement).unwrap();
+        assert!(runtime.ensure_gpu(None, false).unwrap());
+        let gpu = runtime.gpu.as_mut().unwrap();
+        let buffer = gpu
+            .device
+            .create_command_encoder(&Default::default())
+            .finish();
+        gpu.submissions.submit(&gpu.queue, buffer);
+        assert_eq!(events.0.load(Ordering::Relaxed), 14);
+        assert!(gpu.submissions.startup_observer().is_some());
+        gpu.submissions.note_presented();
         runtime.release_gpu(false);
         assert!(runtime.startup.is_none());
     }

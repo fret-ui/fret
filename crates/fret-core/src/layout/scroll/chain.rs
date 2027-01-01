@@ -64,10 +64,85 @@ impl UiTree {
         id: NodeId,
         delta: [f32; 2],
     ) -> (bool, [f32; 2], [bool; 2]) {
-        if self.scroll_motion.wheel_glides.contains_key(id) && !self.reduced_motion() {
-            return self.wheel_glide(id, delta);
+        let clock = &self.motion.wheel_clock;
+        let result = if !self.reduced_motion()
+            && clock
+                .wheel_glides
+                .get(id)
+                .copied()
+                .unwrap_or(clock.dispatch_glide)
+        {
+            self.wheel_glide(id, delta)
+        } else {
+            self.step_scroll_immediate(id, delta)
+        };
+        // Residual axes will visit the next viewport in normal routing. Only
+        // consumed axes need to continue past the early exit to retire reversals.
+        if !self.scroll_motion.tracks.is_empty() && result.0 {
+            let absorbed = std::array::from_fn(|axis| {
+                if result.1[axis].abs() < 0.01 && delta[axis].is_finite() {
+                    delta[axis]
+                } else {
+                    0.
+                }
+            });
+            self.cancel_ancestor_reversals(id, absorbed);
         }
-        self.step_scroll_immediate(id, delta)
+        result
+    }
+
+    fn cancel_ancestor_reversals(&mut self, mut node: NodeId, mut delta: [f32; 2]) {
+        let root = self.interaction_root(node);
+        let owner = AxisOwner::Wheel(root, self.scroll_sample_device());
+        let seat = self.seat_stamp(self.event_seat());
+        while delta != [0.; 2] {
+            let style = self.styles.flags[node];
+            if node == root || self.layers.is_layer_root(node) || style.stops_scroll_bubble() {
+                break;
+            }
+            if style.overscroll_behavior == OverscrollBehavior::Contain {
+                for (step, limit) in delta.iter_mut().zip(self.scroll_limit(node)) {
+                    if limit != 0. {
+                        *step = 0.;
+                    }
+                }
+            }
+            let Some(parent) = self.parent(node) else {
+                break;
+            };
+            node = parent;
+            if self.claims_wheel(node) || self.has_node_event(node, &EventKind::Wheel) {
+                break;
+            }
+            let id = self.wheel_scroll_target(node);
+            if let Some(track) = self.scroll_motion.tracks.get(&id)
+                && self.scroll_target_eligible(root, seat.seat, id)
+            {
+                let offset = self.scroll_offset_f64(id);
+                let cancel = std::array::from_fn(|axis| {
+                    let prior = track.axes[axis];
+                    prior.owner == Some(owner)
+                        && prior.seat == seat
+                        && prior.mode.reverses_wheel(offset[axis], delta[axis])
+                });
+                if cancel.contains(&true) {
+                    self.stop_scroll_axes(id, cancel);
+                }
+            }
+        }
+    }
+
+    fn take_direct_axes(&mut self, id: NodeId, delta: [f32; 2]) {
+        if let Some(track) = self.scroll_motion.tracks.get(&id) {
+            let axes = std::array::from_fn(|i| {
+                delta[i] != 0.
+                    && delta[i].is_finite()
+                    && track.axes[i].mode.wheel_target().is_some()
+            });
+            if axes.contains(&true) {
+                self.stop_scroll_axes(id, axes);
+            }
+        }
     }
 
     fn step_scroll_immediate(
@@ -163,6 +238,8 @@ impl UiTree {
                 else {
                     continue;
                 };
+                let now = self.frame_monotonic_ns();
+                self.motion.wheel_clock.started_ns.entry(id).or_default()[axis] = Some(now);
                 AxisMotion {
                     lease: Some(lease),
                     owner: Some(owner),
@@ -483,6 +560,13 @@ impl UiTree {
                 return true;
             }
         }
+        // A hard-edge viewport may have been skipped when picking the receiver.
+        for &hit in &path[..target.map_or(path.len(), |(index, _)| index)] {
+            let id = self.wheel_scroll_target(hit);
+            if self.valid_smooth_wheel_target(root, self.event_seat(), id) {
+                self.take_direct_axes(id, axis_vector(axis, delta[axis]));
+            }
+        }
         let Some(id) = target.map(|(_, id)| id).or(fallback[axis]) else {
             return false;
         };
@@ -673,6 +757,7 @@ impl UiTree {
         let limit = self.scroll_limit(id);
         let before = self.scroll_offset_f64(id);
         let visual_before = self.visual_scroll_offset(id);
+        self.take_direct_axes(id, delta);
         let Some(seat) = self
             .scroll_motion
             .sessions

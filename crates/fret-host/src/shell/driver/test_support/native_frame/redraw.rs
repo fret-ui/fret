@@ -81,7 +81,6 @@ fn startup_trace_counts_only_cold_modules_and_pipelines_on_the_composition_targe
         let mut ring = StagingRing::new(device);
         ring.begin_frame().unwrap();
         let mut encoder = device.create_command_encoder(&Default::default());
-        renderer.observe_ring_prepare(trace.clone());
         let token = renderer
             .prepare_ring(
                 &mut pass,
@@ -92,7 +91,7 @@ fn startup_trace_counts_only_cold_modules_and_pipelines_on_the_composition_targe
                     ring: &mut ring,
                     encoder: &mut encoder,
                 },
-                PrepareConfig::new(),
+                PrepareConfig::new().with_startup_observer(trace.as_ref()),
             )
             .unwrap();
         let p = trace.phases();

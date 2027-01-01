@@ -1946,7 +1946,7 @@ impl HostApp for Editor {
             self.workspace.panels.route(id),
             Some(Route::Scene | Route::Instance)
         ) {
-            fret_wgpu::studio_materials::register_studio_materials_for_target(
+            fret_wgpu::studio_materials::register_studio_materials_for_frame(
                 &gpu.device,
                 &mut gpu.renderer,
                 target,

@@ -484,6 +484,160 @@ fn nonfinite_rebound_state_settles_without_publishing_overshoot() {
     }
 }
 
+fn native_wheel(tree: &mut UiTree, root: NodeId, delta: f32) {
+    let sample = ScrollSample {
+        source: source(3),
+        phase: ScrollPhase::Moved,
+        delta: [0., delta],
+        point: [20.; 2],
+        time_ns: tree.frame_monotonic_ns(),
+    };
+    assert!(
+        tree.dispatch_discrete_scroll_with_glide(
+            root,
+            sample,
+            Modifiers::default(),
+            DispatchOptions::default(),
+            true,
+            |_, _| None
+        )
+        .consumed
+    );
+}
+
+#[test]
+fn native_wheel_honors_explicit_disable_and_settles_inherited_glide() {
+    let (mut tree, root) = page();
+    layout(&mut tree);
+    native_wheel(&mut tree, root, 48.);
+    assert_eq!(tree.scroll_offset(root)[1], 0.);
+    tree.set_wheel_glide(root, false);
+    assert_eq!(tree.scroll_offset(root)[1], 48.);
+    native_wheel(&mut tree, root, 24.);
+    assert_eq!(tree.scroll_offset(root)[1], 72.);
+    assert!(!tree.scroll_motion.running());
+}
+
+fn nested_ports(count: usize) -> (UiTree, NodeId, NodeId) {
+    let mut tree = UiTree::new();
+    let port = |height| NodeStyle {
+        overflow_y: Overflow::Scroll,
+        ..sized(100., height)
+    };
+    let root = tree.spawn(NodeKind::Box, port(100.));
+    let mut inner = root;
+    for index in 1..count {
+        inner = tree
+            .spawn_child(inner, NodeKind::Box, port(100. + index as f32 * 80.))
+            .unwrap();
+    }
+    tree.spawn_child(
+        inner,
+        NodeKind::Box,
+        sized(100., 320. + (count - 1) as f32 * 80.),
+    )
+    .unwrap();
+    layout(&mut tree);
+    (tree, root, inner)
+}
+
+#[test]
+fn warm_native_wheel_dispatch_in_seven_scrollports_allocates_nothing() {
+    let (mut tree, root, inner) = nested_ports(7);
+    native_wheel(&mut tree, root, 1.);
+    let info = allocation_counter::measure(|| {
+        for _ in 0..32 {
+            native_wheel(&mut tree, root, 1.);
+        }
+    });
+    assert_eq!(tree.wheel_glide_target(inner, 1), Some(33.));
+    assert_eq!(info.bytes_total, 0);
+}
+
+#[test]
+fn nested_reverse_cancels_only_reachable_parent_glides() {
+    for contain in [false, true] {
+        let (mut tree, root, inner) = nested_ports(2);
+        assert!(tree.set_scroll_offset(inner, [0., 220.]));
+        native_wheel(&mut tree, root, 24.);
+        assert_eq!(tree.wheel_glide_target(root, 1), Some(24.));
+        if contain {
+            tree.node_mut(inner)
+                .unwrap()
+                .edit_style(|style| style.overscroll_behavior = OverscrollBehavior::Contain)
+                .unwrap();
+            layout(&mut tree);
+        }
+        native_wheel(&mut tree, root, -24.);
+        assert_eq!(tree.wheel_glide_target(inner, 1), Some(196.));
+        assert_eq!(tree.wheel_glide_target(root, 1), contain.then_some(24.));
+        assert!(tree.tick_scroll_motion(0.007));
+        if !contain {
+            assert!(tree.scroll_offset(root)[1] + tree.scroll_offset(inner)[1] < 220.);
+        }
+    }
+}
+
+#[test]
+fn trackpad_takes_a_stationary_edge_before_parent_handoff() {
+    let (mut tree, root, inner) = nested_ports(2);
+    tree.set_scroll_bounce_config(inner, ScrollBounceConfig::disabled());
+    assert!(tree.set_scroll_offset(root, [0., 40.]));
+    native_wheel(&mut tree, root, 24.);
+    assert_eq!(tree.wheel_glide_target(inner, 1), Some(24.));
+    assert!(
+        scroll(
+            &mut tree,
+            root,
+            source(3),
+            ScrollPhase::Started,
+            [0., -12.],
+            0
+        )
+        .consumed
+    );
+    assert_eq!(tree.wheel_glide_target(inner, 1), None);
+    assert_eq!(tree.scroll_offset(root)[1], 28.);
+    let _ = tree.tick_animations(0.1);
+    assert_eq!(tree.scroll_offset(inner)[1], 0.);
+}
+
+#[test]
+fn wheel_glide_parks_at_large_absolute_offsets() {
+    for hz in [60, 144, 240] {
+        let mut tree = UiTree::new();
+        let start = 2_f32.powi(45);
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle {
+                overflow_y: Overflow::Scroll,
+                flex_direction: FlexDirection::Column,
+                ..sized(100., 100.)
+            },
+        );
+        // Individual solver lengths are capped at 1e12. The total overflow
+        // of a column of independently valid rows can be much larger.
+        for _ in 0..80 {
+            tree.spawn_child(root, NodeKind::Box, sized(100., start / 64.))
+                .unwrap();
+        }
+        layout(&mut tree);
+        assert!(tree.scroll_limit(root)[1] > start);
+        assert!(tree.set_scroll_offset(root, [0., start]));
+        assert_eq!(tree.scroll_offset_f64(root)[1], f64::from(start));
+        tree.set_wheel_glide(root, true);
+        assert!(tree.step_scroll(root, [0., 24.]).0);
+        for _ in 0..hz * 2 {
+            let _ = tree.tick_animations(1. / hz as f32);
+        }
+        assert_eq!(tree.scroll_offset_f64(root)[1], f64::from(start) + 24.);
+        assert_eq!(
+            tree.surface_wake_demand(root, 2_000_000_000).demand,
+            crate::WakeDemand::Parked
+        );
+    }
+}
+
 #[test]
 fn wheel_glide_preserves_forward_velocity_but_reverses_on_the_next_frame() {
     let (mut tree, root) = page();

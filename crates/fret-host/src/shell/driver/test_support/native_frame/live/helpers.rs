@@ -38,6 +38,14 @@ impl<A: HostApp> Driver<A> {
         session.proxy = Some(proxy.clone());
         let mut driver = Self::new(session, app);
         driver.can_create_surfaces(events);
+        #[cfg(feature = "backend-wgpu")]
+        while driver.session.gpu_warmup.is_some() {
+            driver
+                .session
+                .advance_gpu_startup(events, std::time::Instant::now())
+                .unwrap();
+            std::thread::yield_now();
+        }
         assert!(driver.session.fatal.is_none(), "{:?}", driver.session.fatal);
         driver
     }

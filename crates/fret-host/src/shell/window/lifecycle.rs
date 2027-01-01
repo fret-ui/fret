@@ -77,10 +77,7 @@ pub(in crate::session) fn window_attributes(config: &HostConfig) -> WindowAttrib
 }
 
 #[cfg(feature = "backend-wgpu")]
-enum PendingGpu {
-    Worker(Box<super::super::gpu::GpuWarmup>),
-    Synchronous(wgpu::Surface<'static>),
-}
+type PendingGpu = wgpu::Surface<'static>;
 
 impl HostSession {
     #[cfg(feature = "system-fonts")]
@@ -220,7 +217,12 @@ impl HostSession {
         {
             return Ok(None);
         }
-        self.receive_instance()?;
+        if let Some(warmup) = &self.gpu_warmup {
+            if let Some(proxy) = &self.proxy {
+                warmup.subscribe(proxy);
+            }
+            return Ok(None);
+        }
         let Some(instance) = &self.rendering.instance else {
             return Ok(None);
         };
@@ -230,12 +232,82 @@ impl HostSession {
             trace.phases().surface += start.elapsed();
             self.rendering.observe_gpu_startup(trace.clone());
         }
-        Ok(Some(if let Some(mut warmup) = self.gpu_warmup.take() {
-            warmup.request(surface)?;
-            PendingGpu::Worker(warmup)
-        } else {
-            PendingGpu::Synchronous(surface)
-        }))
+        Ok(Some(surface))
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    pub(in crate::session) fn advance_gpu_startup(
+        &mut self,
+        events: &dyn ActiveEventLoop,
+        now: Instant,
+    ) -> Result<(), HostError> {
+        // Restored secondary windows may already exist. Use the primary
+        // window's display when choosing a compatible adapter.
+        let id = HostWindowId::PRIMARY;
+        if self.windows.get(&id).is_none_or(|window| window.retiring) {
+            return Ok(());
+        }
+        let Some(result) = self.poll_gpu_warmup(now) else {
+            return Ok(());
+        };
+        let result = result.and_then(|candidate| {
+            let handle = Arc::clone(&self.windows[&id].window);
+            let surface = self
+                .start_gpu_window(&handle)?
+                .ok_or_else(|| gpu_error("GPU startup surface unavailable"))?;
+            if candidate.adapter.is_surface_supported(&surface) {
+                self.install_gpu(*candidate);
+            } else {
+                drop(candidate);
+                self.request_surface_gpu(&surface)?;
+            }
+            let window = self.windows.get_mut(&id).expect("live startup window");
+            Self::configure_startup_window(
+                &self.rendering,
+                window,
+                surface,
+                self.driver.startup.as_ref(),
+            )?;
+            if self.lost_gpu().is_some() {
+                return Err(gpu_error("device lost during startup"));
+            }
+            Ok(())
+        });
+        #[cfg(feature = "backend-cpu")]
+        if let Err(error) = result {
+            if !self.prefers_hardware_gpu() {
+                return Err(error);
+            }
+            self.release_gpu(false);
+            self.attach_cpu_windows(events)
+                .map_err(|cpu| HostError::BackendStartup {
+                    gpu: error.to_string(),
+                    cpu: Box::new(cpu),
+                })?;
+        }
+        #[cfg(not(feature = "backend-cpu"))]
+        {
+            let _ = events;
+            result?;
+        }
+        for window in self.windows.values().filter(|window| !window.retiring) {
+            window.request_redraw();
+        }
+        Ok(())
+    }
+
+    #[cfg(all(feature = "backend-cpu", feature = "backend-wgpu"))]
+    fn attach_cpu_windows(&mut self, events: &dyn ActiveEventLoop) -> Result<(), HostError> {
+        let display = self.cpu_display.insert(
+            softbuffer::Context::new(events.owned_display_handle())
+                .map_err(crate::CpuPresentError::from)?,
+        );
+        for window in self.windows.values_mut().filter(|window| !window.retiring) {
+            window.window.set_transparent(false);
+            window.cpu = Some(WindowCpu::new(display, Arc::clone(&window.window))?);
+        }
+        self.rendering.cpu = Some(SharedCpuContext::new());
+        Ok(())
     }
 
     #[cfg(feature = "backend-wgpu")]
@@ -244,42 +316,53 @@ impl HostSession {
         window: &mut NativeWindow,
         pending: Option<PendingGpu>,
     ) -> Result<(), HostError> {
-        if let Some(pending) = pending {
-            let trace = self.driver.startup.clone();
-            let surface = match pending {
-                PendingGpu::Worker(warmup) => self.finish_gpu_warmup(&warmup)?,
-                PendingGpu::Synchronous(surface) => {
-                    let start = trace.as_ref().map(|_| Instant::now());
-                    self.ensure_gpu(Some(&surface))?;
-                    if let (Some(trace), Some(start)) = (&trace, start) {
-                        trace.device_finished(start);
-                    }
-                    surface
-                }
-            };
-            let configure_start = trace.as_ref().map(|_| Instant::now());
-            let size = window.inner_size;
-            if let Some(gpu) = &self.rendering.gpu {
-                let result = WindowGpu::new_with_policy(
-                    surface,
-                    gpu,
-                    size.into(),
-                    window.swapchain_policy(),
-                );
-                if let Some(graphics) = window.surface_schedule.finish_configuration(
-                    result,
-                    &mut window.gpu,
-                    Instant::now(),
-                )? {
-                    window.install_gpu(graphics, size);
-                }
-            }
-            if let (Some(trace), Some(start)) = (trace, configure_start) {
-                trace.phases().surface += start.elapsed();
-            }
+        if let Some(surface) = pending {
+            self.request_surface_gpu(&surface)?;
+            Self::configure_startup_window(
+                &self.rendering,
+                window,
+                surface,
+                self.driver.startup.as_ref(),
+            )?;
             if self.windows.is_empty() && self.prefers_hardware_gpu() && self.lost_gpu().is_some() {
                 return Err(gpu_error("device lost during startup"));
             }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    fn request_surface_gpu(&mut self, surface: &PendingGpu) -> Result<(), HostError> {
+        let start = self.driver.startup.as_ref().map(|_| Instant::now());
+        let result = self.ensure_gpu(Some(surface));
+        if let (Some(trace), Some(start)) = (&self.driver.startup, start) {
+            trace.device_finished(start);
+        }
+        result
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    fn configure_startup_window(
+        rendering: &crate::surface::SurfaceRuntime,
+        window: &mut NativeWindow,
+        surface: PendingGpu,
+        trace: Option<&Arc<super::super::StartupTrace>>,
+    ) -> Result<(), HostError> {
+        let configure_start = trace.as_ref().map(|_| Instant::now());
+        let size = window.inner_size;
+        if let Some(gpu) = &rendering.gpu {
+            let result =
+                WindowGpu::new_with_policy(surface, gpu, size.into(), window.swapchain_policy());
+            if let Some(graphics) = window.surface_schedule.finish_configuration(
+                result,
+                &mut window.gpu,
+                Instant::now(),
+            )? {
+                window.install_gpu(graphics, size);
+            }
+        }
+        if let (Some(trace), Some(start)) = (trace, configure_start) {
+            trace.phases().surface += start.elapsed();
         }
         Ok(())
     }
@@ -349,6 +432,11 @@ impl HostSession {
             window.show(None, &mut self.surfaces, (&mut self.pointer_lock, id), Instant::now());
             window.pending = None;
             window.retiring = true;
+            #[cfg(feature = "backend-wgpu")]
+            if id == HostWindowId::PRIMARY {
+                self.gpu_warmup = None;
+                self.resume_warmup = false;
+            }
             #[cfg(target_os = "macos")]
             if let Some(menus) = &self.macos_menus { menus.retire(id); }
             #[cfg(target_os = "windows")]

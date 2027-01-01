@@ -2688,7 +2688,9 @@ impl crate::surface::GpuStartupObserver for StartupTrace {
     fn submit_finished(&self) {
         let mut phases = self.phases();
         if let Some(start) = phases.submit_start.take() {
-            phases.submit = start.elapsed();
+            // Count the first queue submission of each generation until the
+            // first UI present, just like preparation across recovery attempts.
+            phases.submit += start.elapsed();
         }
     }
 }
@@ -2754,6 +2756,8 @@ records! {
         gpu_wake: Option<crate::surface::DeviceWakeSubscription>,
         #[cfg(feature = "backend-wgpu")]
         gpu_warmup: Option<Box<gpu::GpuWarmup>>,
+        #[cfg(feature = "backend-wgpu")]
+        resume_warmup: bool,
         rendering: crate::surface::SurfaceRuntime,
         on_action: Option<crate::app_host::ActionHandler>,
         profiler: Option<Box<dyn fret_render::ProfilerSink>>,
@@ -3152,6 +3156,8 @@ impl HostSession {
                 gpu_wake: None,
                 #[cfg(feature = "backend-wgpu")]
                 gpu_warmup,
+                #[cfg(feature = "backend-wgpu")]
+                resume_warmup: false,
                 proxy: None,
                 events: None,
                 #[cfg(feature = "backend-cpu")]

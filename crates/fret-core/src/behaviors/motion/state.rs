@@ -13,6 +13,9 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[path = "../../layout/scroll/wheel_clock.rs"]
+mod wheel_clock;
+
 pub(super) type Sample = [f32; 4];
 pub(super) type ResumeSamples = Box<[(MotionProperty, Sample)]>;
 
@@ -140,6 +143,7 @@ pub(crate) struct MotionState {
     pub(super) frame_epoch: Option<u64>,
     pub(super) catch_up_epoch: Option<u64>,
     pub(super) frame_ns: Option<u64>,
+    pub(crate) wheel_clock: wheel_clock::WheelClock,
     pub(super) catching_up: bool,
     pub(super) marker_budget: Option<MarkerBudget>,
     pub(super) tick_count: u64,

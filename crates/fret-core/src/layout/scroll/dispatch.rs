@@ -139,6 +139,7 @@ impl UiTree {
     ) -> InputResponse {
         self.start_number_wheel_dispatch();
         let previous = self.scroll_motion.sample.replace(sample);
+        let prior_glide = mem::replace(&mut self.motion.wheel_clock.dispatch_glide, glide);
         let context = self.input_context(root, &event, sample.source.device, options.hit_filter);
         let handled = self.with_pointer_input_origin(
             root,
@@ -151,40 +152,15 @@ impl UiTree {
             response.pointer_device = context.device;
             self.finish_input_dispatch(root, context.seat, response)
         } else {
-            let mut enabled = smallvec::SmallVec::<[NodeId; 4]>::new();
-            if glide && !self.reduced_motion() {
-                let mut hit = context.hit_at(self, sample.point);
-                while let Some(node) = hit {
-                    let id = self.wheel_scroll_target(node);
-                    if self.styles.flags[id].scroll_axes().contains(&true)
-                        && !self.scroll_motion.wheel_glides.contains_key(id)
-                    {
-                        self.set_wheel_glide(id, true);
-                        enabled.push(id);
-                    }
-                    if node == root
-                        || self.layers.is_layer_root(node)
-                        || self.styles.flags[node].stops_scroll_bubble()
-                    {
-                        break;
-                    }
-                    hit = self.parent(node);
-                }
-            }
-            let response = self.dispatch_input_with_context(
+            self.dispatch_input_with_context(
                 context,
                 event.into(),
                 options.drop_allowed,
                 None,
                 None,
-            );
-            for id in enabled {
-                // Removing the temporary policy must leave the spring running.
-                self.scroll_motion.wheel_glides.remove(id);
-            }
-            response
+            )
         };
-        self.scroll_motion.sample = previous;
+        self.restore_scroll_sample((previous, prior_glide));
         response
     }
 
@@ -210,6 +186,7 @@ impl UiTree {
     // Native samples carry a physical sequence and timestamp absent from
     // InputEvent. Retain them only until the controller resumes this dispatch.
     pub(crate) fn defer_controller_sample(&mut self, root: NodeId, child: NodeId) {
+        self.motion.wheel_clock.deferred_glide = self.motion.wheel_clock.dispatch_glide;
         self.scroll_motion.controller_sample = self
             .occupant_id(child)
             .zip(self.scroll_motion.sample)
@@ -232,7 +209,7 @@ impl UiTree {
         child: NodeId,
         device: InputDeviceId,
         pointer: PointerId,
-    ) -> Option<ScrollSample> {
+    ) -> (Option<ScrollSample>, bool) {
         let sample = self
             .scroll_motion
             .controller_sample
@@ -245,10 +222,17 @@ impl UiTree {
                     && s.source.pointer == pointer
             })
             .map(|(_, _, s)| s);
-        mem::replace(&mut self.scroll_motion.sample, sample)
+        let glide = sample.is_some() && self.motion.wheel_clock.deferred_glide;
+        (
+            mem::replace(&mut self.scroll_motion.sample, sample),
+            mem::replace(&mut self.motion.wheel_clock.dispatch_glide, glide),
+        )
     }
-    pub(crate) fn restore_scroll_sample(&mut self, previous: Option<ScrollSample>) {
-        self.scroll_motion.sample = previous;
+    pub(crate) fn restore_scroll_sample(&mut self, previous: (Option<ScrollSample>, bool)) {
+        (
+            self.scroll_motion.sample,
+            self.motion.wheel_clock.dispatch_glide,
+        ) = previous;
     }
     pub(crate) fn routing_scroll_sample(&self) -> bool {
         self.scroll_motion.sample.is_some()
@@ -445,6 +429,8 @@ impl UiTree {
     pub(crate) fn remove_wheel_scroll_target(&mut self, part: NodeId) {
         self.scroll_motion.wheel_targets.remove(part);
         self.scroll_motion.wheel_glides.remove(part);
+        self.motion.wheel_clock.wheel_glides.remove(part);
+        self.motion.wheel_clock.started_ns.remove(&part);
         self.scroll_motion.bounce_configs.remove(part);
     }
 

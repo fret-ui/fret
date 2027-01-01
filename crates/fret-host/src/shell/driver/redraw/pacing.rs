@@ -246,6 +246,13 @@ impl<A: HostApp> Driver<A> {
         blocked_ime.clear();
         self.window_ids = blocked_ime;
         #[cfg(feature = "backend-wgpu")]
+        if self.session.gpu_warmup.is_some()
+            && let Err(error) = self.session.advance_gpu_startup(event_loop, Instant::now())
+        {
+            self.session.fatal = Some(error);
+            self.force_shutdown(event_loop);
+        }
+        #[cfg(feature = "backend-wgpu")]
         if let Some(gpu) = &mut self.session.rendering.gpu {
             gpu.recall_staging();
         }
@@ -278,6 +285,14 @@ impl<A: HostApp> Driver<A> {
         let gpu_retry = self
             .gpu_recovery
             .deadline()
+            .into_iter()
+            .chain(
+                self.session
+                    .gpu_warmup
+                    .as_ref()
+                    .map(|warmup| warmup.deadline),
+            )
+            .min()
             .filter(|_| !self.session.exiting && !self.session.rendering.gpu_suspended);
         #[cfg(not(feature = "backend-wgpu"))]
         let gpu_retry = None;

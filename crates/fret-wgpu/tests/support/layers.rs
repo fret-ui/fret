@@ -904,6 +904,93 @@ fn software_srgb_backdrop_filters_in_linear_light() {
 }
 
 #[test]
+fn studio_picker_fade_prepares_and_records_the_isolated_layer() {
+    use fret_wgpu::studio_materials::{PickerUniforms, register_studio_materials_for_frame};
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8UnormSrgb);
+    assert_eq!(
+        renderer.isolated_layer_target().unwrap().color_format(),
+        wgpu::TextureFormat::Rgba16Float
+    );
+    let id = register_studio_materials_for_frame(&device, &mut renderer, target);
+    let rect = Rect::new(8., 8., 64., 64.);
+    let mut list = DrawList::new();
+    group(&mut list, 0.5, BlendMode::SrcOver, rect);
+    list.push_material(
+        rect,
+        id,
+        bytemuck::bytes_of(&PickerUniforms::Hue { okhsl: false }.payload()),
+        1.,
+        4,
+    );
+    list.push(quad(Rect::new(8., 8., 8., 8.), GREEN));
+    list.push(DrawCmd::PopLayer);
+    renderer
+        .prepare(&mut state, &queue, &list, target, SURFACE)
+        .unwrap();
+    assert!(state.layer_count() > 0);
+    let pixels = read_layers(&device, &queue, &renderer, &mut state, target);
+    crate::gpu_harness::capture_artifact("studio-fade.png", [SIDE; 2], &pixels);
+    assert!(at(&pixels, 32, 32)[3].abs_diff(128) <= 1);
+}
+
+#[test]
+fn studio_picker_rounded_clip_does_not_occlude_background_depth() {
+    use fret_wgpu::studio_materials::{PickerUniforms, register_studio_materials_for_target};
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut front = renderer.create_pass_state();
+    let mut behind = renderer.create_pass_state();
+    let target = super::WORLD_TARGET
+        .with_depth_compare(wgpu::CompareFunction::Greater)
+        .with_depth_write(true);
+    let id = register_studio_materials_for_target(&device, &mut renderer, target);
+    let rect = Rect::new(8., 8., 64., 64.);
+    let mut list = DrawList::new();
+    list.push(DrawCmd::PushClip(ClipShape::new(rect, Corners::all(32.))));
+    list.push_material(
+        rect,
+        id,
+        bytemuck::bytes_of(
+            &PickerUniforms::Checkerboard {
+                columns: 4,
+                rows: 4,
+            }
+            .payload(),
+        ),
+        1.,
+        4,
+    );
+    list.push(DrawCmd::PopClip);
+    renderer
+        .prepare(&mut front, &queue, &list, target, SURFACE)
+        .unwrap();
+    let mut background = DrawList::new();
+    background.push(quad(rect, RED));
+    renderer
+        .prepare(&mut behind, &queue, &background, target, SURFACE)
+        .unwrap();
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let readback = record_pixels(&device, &mut encoder, target, Some(0.25), |pass| {
+        let mut ui = fret_wgpu::UiRenderPass::new(pass, [SIDE; 2]);
+        for (state, z) in [(&front, 0.75), (&behind, 0.5)] {
+            let mut matrix = projection();
+            matrix[3][2] = z;
+            renderer
+                .render_with_projection(state, &mut ui, matrix)
+                .unwrap();
+        }
+    });
+    let pixels = read_pixels(&device, queue.submit([encoder.finish()]), &readback);
+    crate::gpu_harness::capture_artifact("studio-depth.png", [SIDE; 2], &pixels);
+    assert_eq!(at(&pixels, 10, 10), [255, 0, 0, 255]);
+    let center = at(&pixels, 40, 40);
+    assert!(center[1] > 0 && center[3] == 255);
+}
+
+#[test]
 fn layer_material_uses_the_offscreen_target_and_cropped_scissor() {
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();

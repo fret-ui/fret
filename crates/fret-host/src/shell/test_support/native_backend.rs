@@ -46,8 +46,7 @@ fn owned_startup_can_be_cancelled_before_surface_creation() {
     );
     assert!(session.gpu_warmup.is_some());
     assert!(session.rendering.instance.is_none());
-    session.receive_instance().unwrap();
-    assert!(session.rendering.instance.is_some());
+    assert!(session.windows.is_empty());
     assert!(session.rendering.gpu.is_none());
     session.release_gpu(false);
     assert!(session.gpu_warmup.is_none());
