@@ -5,8 +5,9 @@ use std::time::Instant;
 use fret_core::text::{ParagraphShapeRequest, ShapedParagraph, TextLayoutCache, TextStyle};
 use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
 use fret_render::{
-    BlendMode, BorderWidths, ClipShape, Color, Corners, DamageRegion, DrawCmd, DrawList,
-    DropShadow, FontResolver, LayerEffect, QuadPaint, Rect, UiSurface, font_resolver,
+    BlendMode, BorderWidths, BoxShadow, ClipShape, Color, Corners, DamageRegion, DrawCmd, DrawList,
+    DropShadow, FontResolver, LayerEffect, QuadDecoration, QuadPaint, Rect, UiSurface,
+    font_resolver,
 };
 use serde::Serialize;
 
@@ -318,6 +319,298 @@ fn build_world_panel() -> (DrawList, UiSurface, [[f32; 4]; 4]) {
     (list, surface, view_projection)
 }
 
+fn build_cpui_hello_800x600(scale: f32) -> (DrawList, TextLayoutCache) {
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(ttf_noto_sans::REGULAR);
+    let mut list = DrawList::new();
+    list.set_font_scope(cache.font_scope());
+    let width = 800.0;
+    let height = 600.0;
+    list.push(DrawCmd::SdfQuad {
+        bounds: Rect::new(0.0, 0.0, width, height),
+        fill: color_srgb(255, 255, 255, 1.0),
+        border_width: BorderWidths::default(),
+        paint: None,
+        opacity: 1.0,
+    });
+    let mut paragraph = ShapedParagraph::default();
+    let emit = |cache: &mut TextLayoutCache,
+                paragraph: &mut ShapedParagraph,
+                list: &mut DrawList,
+                text: &str,
+                size: f32,
+                pos: [f32; 2],
+                color: Color| {
+        let style = TextStyle::default().with(|s| {
+            s.font_size = fret_core::layout::Length::Px(size);
+        });
+        cache.shape_paragraph(
+            &ParagraphShapeRequest::new(text, style).with_scale_factor(scale),
+            paragraph,
+        );
+        paragraph
+            .emit_draw_list(pos, color, list)
+            .expect("emit hello text");
+    };
+    let ink = color_srgb(24, 24, 27, 1.0);
+    let muted = color_srgb(113, 113, 122, 1.0);
+    emit(
+        &mut cache,
+        &mut paragraph,
+        &mut list,
+        "Hello, Fret CPU",
+        22.0,
+        [24.0, 24.0],
+        ink,
+    );
+    emit(
+        &mut cache,
+        &mut paragraph,
+        &mut list,
+        "Pure CPU software UI rendering without creating a GPU context.",
+        14.0,
+        [24.0, 62.0],
+        muted,
+    );
+    push_card(
+        &mut list,
+        Rect::new(24.0, 96.0, 112.0, 34.0),
+        color_srgb(37, 99, 235, 1.0),
+        Corners::all(6.0),
+        0.0,
+        Color::TRANSPARENT,
+    );
+    emit(
+        &mut cache,
+        &mut paragraph,
+        &mut list,
+        "Click 42",
+        14.0,
+        [48.0, 104.0],
+        color_srgb(255, 255, 255, 1.0),
+    );
+    push_card(
+        &mut list,
+        Rect::new(144.0, 96.0, 132.0, 34.0),
+        color_srgb(244, 244, 245, 1.0),
+        Corners::all(6.0),
+        1.0,
+        color_srgb(228, 228, 231, 1.0),
+    );
+    emit(
+        &mut cache,
+        &mut paragraph,
+        &mut list,
+        "Secondary",
+        14.0,
+        [170.0, 104.0],
+        ink,
+    );
+    push_card(
+        &mut list,
+        Rect::new(288.0, 104.0, 18.0, 18.0),
+        color_srgb(255, 255, 255, 1.0),
+        Corners::all(4.0),
+        1.0,
+        color_srgb(161, 161, 170, 1.0),
+    );
+    emit(
+        &mut cache,
+        &mut paragraph,
+        &mut list,
+        "I understand",
+        14.0,
+        [314.0, 104.0],
+        ink,
+    );
+    push_card(
+        &mut list,
+        Rect::new(24.0, 144.0, 336.0, 34.0),
+        color_srgb(255, 255, 255, 1.0),
+        Corners::all(6.0),
+        1.0,
+        color_srgb(212, 212, 216, 1.0),
+    );
+    emit(
+        &mut cache,
+        &mut paragraph,
+        &mut list,
+        "Type text here...",
+        14.0,
+        [34.0, 152.0],
+        muted,
+    );
+    push_card(
+        &mut list,
+        Rect::new(368.0, 144.0, 76.0, 34.0),
+        color_srgb(244, 244, 245, 1.0),
+        Corners::all(6.0),
+        1.0,
+        color_srgb(228, 228, 231, 1.0),
+    );
+    emit(
+        &mut cache,
+        &mut paragraph,
+        &mut list,
+        "Send",
+        14.0,
+        [388.0, 152.0],
+        ink,
+    );
+    emit(
+        &mut cache,
+        &mut paragraph,
+        &mut list,
+        "Content: deterministic CPU layout & linear rasterization",
+        14.0,
+        [24.0, 194.0],
+        muted,
+    );
+    (list, cache)
+}
+
+fn build_cpui_list_6k(scale: f32) -> (DrawList, TextLayoutCache) {
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(ttf_noto_sans::REGULAR);
+    let mut list = DrawList::new();
+    list.set_font_scope(cache.font_scope());
+    let width = 2764.0;
+    let height = 1660.0;
+    list.push(DrawCmd::SdfQuad {
+        bounds: Rect::new(0.0, 0.0, width, height),
+        fill: color_srgb(255, 255, 255, 1.0),
+        border_width: BorderWidths::default(),
+        paint: None,
+        opacity: 1.0,
+    });
+    let mut paragraph = ShapedParagraph::default();
+    let heading_style = TextStyle::default().with(|s| {
+        s.font_size = fret_core::layout::Length::Px(20.0);
+    });
+    cache.shape_paragraph(
+        &ParagraphShapeRequest::new("100000 rows", heading_style).with_scale_factor(scale),
+        &mut paragraph,
+    );
+    paragraph
+        .emit_draw_list([16.0, 12.0], color_srgb(24, 24, 27, 1.0), &mut list)
+        .expect("emit list header");
+    let row_style = TextStyle::default().with(|s| {
+        s.font_size = fret_core::layout::Length::Px(13.0);
+    });
+    let row_h = 28.0;
+    let top = 48.0;
+    let visible_rows = ((height - top) / row_h).ceil() as usize;
+    list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+        0.0,
+        top,
+        width,
+        height - top,
+    ))));
+    for i in 0..visible_rows {
+        let y = top + i as f32 * row_h;
+        if i % 2 == 1 {
+            list.push(DrawCmd::SdfQuad {
+                bounds: Rect::new(0.0, y, width, row_h),
+                fill: color_srgb(246, 248, 250, 1.0),
+                border_width: BorderWidths::default(),
+                paint: None,
+                opacity: 1.0,
+            });
+        }
+        let line = format!(
+            "{:>6}  Row {}: CPU compositing, rasterize only visible rows",
+            i + 1,
+            i + 1
+        );
+        cache.shape_paragraph(
+            &ParagraphShapeRequest::new(&line, row_style.clone()).with_scale_factor(scale),
+            &mut paragraph,
+        );
+        paragraph
+            .emit_draw_list([16.0, y + 6.0], color_srgb(36, 41, 47, 1.0), &mut list)
+            .expect("emit list row");
+        push_card(
+            &mut list,
+            Rect::new(width - 76.0, y + 9.0, 60.0, 10.0),
+            color_srgb(53, 116, 240, 1.0),
+            Corners::all(3.0),
+            0.0,
+            Color::TRANSPARENT,
+        );
+    }
+    list.push(DrawCmd::PopClip);
+    (list, cache)
+}
+
+fn build_cpui_shadowed_cards_6k(scale: f32) -> (DrawList, TextLayoutCache) {
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(ttf_noto_sans::REGULAR);
+    let mut list = DrawList::new();
+    list.set_font_scope(cache.font_scope());
+    let width = 2764.0;
+    let height = 1660.0;
+    list.push(DrawCmd::SdfQuad {
+        bounds: Rect::new(0.0, 0.0, width, height),
+        fill: color_srgb(244, 244, 245, 1.0),
+        border_width: BorderWidths::default(),
+        paint: None,
+        opacity: 1.0,
+    });
+    let mut paragraph = ShapedParagraph::default();
+    let title_style = TextStyle::default().with(|s| {
+        s.font_size = fret_core::layout::Length::Px(16.0);
+    });
+    let body_style = TextStyle::default().with(|s| {
+        s.font_size = fret_core::layout::Length::Px(13.0);
+    });
+    let card_h = 84.0;
+    let gap = 12.0;
+    let visible = ((height - 32.0) / (card_h + gap)).ceil() as usize;
+    let mut deco = QuadDecoration::default();
+    deco.shadows.push(BoxShadow::new(
+        [0.0, 3.0],
+        8.0,
+        0.0,
+        color_srgb(0, 0, 0, 0.10),
+        false,
+    ));
+    let deco_id = list.push_decoration(&deco);
+    let mut paint = QuadPaint::default();
+    paint.corners = Corners::all(8.0);
+    paint.border_color = color_srgb(228, 228, 231, 1.0);
+    paint.decoration = Some(deco_id);
+    for i in 0..visible {
+        let y = 16.0 + i as f32 * (card_h + gap);
+        list.push_quad(
+            Rect::new(16.0, y, width - 32.0, card_h),
+            color_srgb(255, 255, 255, 1.0),
+            BorderWidths::all(1.0),
+            1.0,
+            paint,
+        );
+        let title = format!("Card {}", i + 1);
+        cache.shape_paragraph(
+            &ParagraphShapeRequest::new(&title, title_style.clone()).with_scale_factor(scale),
+            &mut paragraph,
+        );
+        paragraph
+            .emit_draw_list([28.0, y + 12.0], color_srgb(24, 24, 27, 1.0), &mut list)
+            .expect("emit card title");
+        cache.shape_paragraph(
+            &ParagraphShapeRequest::new(
+                "CPU compositing with rounded cards, borders and soft elevation shadows",
+                body_style.clone(),
+            )
+            .with_scale_factor(scale),
+            &mut paragraph,
+        );
+        paragraph
+            .emit_draw_list([28.0, y + 42.0], color_srgb(113, 113, 122, 1.0), &mut list)
+            .expect("emit card body");
+    }
+    (list, cache)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn bench_2d(
     workload: &'static str,
@@ -518,6 +811,9 @@ fn main() {
     let backdrop_list = build_backdrop_blur_cards(1920.0, 1080.0);
     let gaussian_list = build_layer_gaussian_drop_shadow(1920.0, 1080.0);
     let (world_list, world_surface, world_vp) = build_world_panel();
+    let (cpui_hello, cpui_hello_cache) = build_cpui_hello_800x600(2.0);
+    let (cpui_list_6k, cpui_list_6k_cache) = build_cpui_list_6k(2.0);
+    let (cpui_cards_6k, cpui_cards_6k_cache) = build_cpui_shadowed_cards_6k(2.0);
 
     let rows = vec![
         bench_2d(
@@ -608,6 +904,46 @@ fn main() {
             1280,
             720,
             &empty_fonts,
+        ),
+        bench_2d(
+            "CpuiHello800x600_2x",
+            &cpui_hello,
+            1600,
+            1200,
+            2.0,
+            1,
+            None,
+            &cpui_hello_cache,
+        ),
+        bench_2d(
+            "CpuiList6K_2x",
+            &cpui_list_6k,
+            5528,
+            3320,
+            2.0,
+            1,
+            None,
+            &cpui_list_6k_cache,
+        ),
+        bench_2d(
+            "CpuiList6K_2x_MT4",
+            &cpui_list_6k,
+            5528,
+            3320,
+            2.0,
+            4,
+            None,
+            &cpui_list_6k_cache,
+        ),
+        bench_2d(
+            "CpuiShadowedCards6K_2x_MT4",
+            &cpui_cards_6k,
+            5528,
+            3320,
+            2.0,
+            4,
+            None,
+            &cpui_cards_6k_cache,
         ),
     ];
 
