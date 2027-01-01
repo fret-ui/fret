@@ -27,6 +27,15 @@ fn zoom_keeps_the_cursor_over_the_same_data() {
 }
 
 #[test]
+fn transaction_keeps_ownership_of_non_clone_snapshots() {
+    struct Snapshot(u64);
+    let edit = fret_canvas::EditTransaction::new(Snapshot(7), Snapshot(9));
+    assert_eq!((edit.before().0, edit.after().0), (7, 9));
+    let (baseline, proposal) = edit.into_parts();
+    assert_eq!((baseline.0, proposal.0), (7, 9));
+}
+
+#[test]
 fn undo_records_all_curve_previews_as_one_edit() {
     let mut curve = BezierCurve::new(0.0..=1.0, 0.0..=1.0).unwrap();
     let key = curve.add_key([0.5, 0.5]).unwrap();
@@ -35,9 +44,9 @@ fn undo_records_all_curve_previews_as_one_edit() {
     assert!(curve.drag_key(key, [0.7, 0.8]));
     let edit = curve.commit_gesture().unwrap();
     assert!(curve.commit_gesture().is_none());
-    curve.restore(&edit.before);
+    curve.restore(edit.before());
     assert_eq!(curve.keys()[0].position, [0.5, 0.5]);
-    curve.restore(&edit.after);
+    curve.restore(edit.after());
     assert_eq!(curve.keys()[0].position, [0.7, 0.8]);
 }
 

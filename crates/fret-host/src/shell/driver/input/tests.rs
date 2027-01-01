@@ -2114,7 +2114,7 @@ fn native_dock_gesture_replacement_and_modal_fence_cancel_old_pane(
             .surface
             .placement(item)
             .unwrap()
-            .clip;
+            .clip();
         [p.x + p.width * 0.5, p.y + p.height * 0.5]
     };
     let pane_a_center = pane_center(&driver, item_a);

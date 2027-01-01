@@ -21,9 +21,13 @@ fn an_overflowing_major_step_keeps_finite_minor_ticks() {
     let mut view = ViewPanner::new(Rect::new(0.0, 0.0, 120.0, 120.0), 1e-306, 1.0).unwrap();
     assert!(view.set_view([0.0; 2], 1e-306));
     let grid = view.grid();
-    assert!(grid.minor_step.is_finite() && grid.major_step.is_infinite());
+    assert!(grid.minor_step().is_finite() && grid.major_step().is_infinite());
     for axis in [GridAxis::X, GridAxis::Y] {
-        let ticks: Vec<_> = grid.ticks.iter().filter(|tick| tick.axis == axis).collect();
+        let ticks: Vec<_> = grid
+            .ticks()
+            .iter()
+            .filter(|tick| tick.axis == axis)
+            .collect();
         assert_eq!(ticks.len(), 3);
         assert!(
             ticks
@@ -115,15 +119,15 @@ fn grid_is_nice_bounded_and_snaps_across_ten_orders_of_magnitude() {
     for exponent in -5..=5 {
         assert!(view.set_view([0.0; 2], 10.0_f64.powi(exponent)));
         let grid = view.grid();
-        let nice = grid.minor_step / 10.0_f64.powf(grid.minor_step.log10().floor());
+        let nice = grid.minor_step() / 10.0_f64.powf(grid.minor_step().log10().floor());
         assert!(
             [1.0, 2.0, 5.0, 10.0]
                 .iter()
                 .any(|factor| (nice - factor).abs() < 1e-9)
         );
-        assert_eq!(grid.major_step, 5.0 * grid.minor_step);
-        assert!(grid.ticks.len() > 50 && grid.ticks.len() <= MAX_GRID_LINES);
-        for tick in &grid.ticks {
+        assert_eq!(grid.major_step(), 5.0 * grid.minor_step());
+        assert!(grid.ticks().len() > 50 && grid.ticks().len() <= MAX_GRID_LINES);
+        for tick in grid.ticks() {
             let (min, max) = if tick.axis == GridAxis::X {
                 (10.0, 80_010.0)
             } else {
@@ -132,19 +136,19 @@ fn grid_is_nice_bounded_and_snaps_across_ten_orders_of_magnitude() {
             assert!((min..=max).contains(&tick.screen));
             if tick.major {
                 let parsed = tick.label.parse::<f64>().unwrap();
-                assert!((parsed - tick.data).abs() < grid.minor_step * 1e-4);
+                assert!((parsed - tick.data).abs() < grid.minor_step() * 1e-4);
             } else {
                 assert!(tick.label.is_empty());
             }
         }
-        let step = grid.minor_step;
+        let step = grid.minor_step();
         assert_eq!(
             view.snap_to_grid([1.1 * step, -2.2 * step], false),
             [step, -2.0 * step]
         );
         assert_eq!(
-            view.snap_to_grid([0.7 * grid.major_step, -0.49 * grid.major_step], true),
-            [grid.major_step, 0.0]
+            view.snap_to_grid([0.7 * grid.major_step(), -0.49 * grid.major_step()], true),
+            [grid.major_step(), 0.0]
         );
     }
 }
@@ -155,7 +159,7 @@ fn major_labels_remain_distinct_far_from_the_grid_origin() {
     assert!(view.set_view([1e12, 1e12], 100.0));
     let grid = view.grid();
     let major: Vec<_> = grid
-        .ticks
+        .ticks()
         .iter()
         .filter(|tick| tick.major && tick.axis == GridAxis::X)
         .collect();

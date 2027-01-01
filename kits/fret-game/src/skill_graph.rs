@@ -18,19 +18,49 @@ pub struct SkillNodeId(
 /// Skill location in the graph's data coordinate system.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SkillNode {
+    id: SkillNodeId,
+    position: [f32; 2],
+}
+
+impl SkillNode {
+    /// Creates a skill at the given data coordinates.
+    pub const fn new(id: SkillNodeId, position: [f32; 2]) -> Self {
+        Self { id, position }
+    }
+
     /// Unique key referenced by graph edges and focus requests.
-    pub id: SkillNodeId,
+    pub const fn id(&self) -> SkillNodeId {
+        self.id
+    }
+
     /// Data coordinates, with positive Y down as in [`ViewPanner`].
-    pub position: [f32; 2],
+    pub const fn position(&self) -> [f32; 2] {
+        self.position
+    }
 }
 
 /// A traversable connection. `from` to `to` sets the stroke direction for paint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SkillEdge {
+    from: SkillNodeId,
+    to: SkillNodeId,
+}
+
+impl SkillEdge {
+    /// Creates a directed skill connection.
+    pub const fn new(from: SkillNodeId, to: SkillNodeId) -> Self {
+        Self { from, to }
+    }
+
     /// Node where the painted stroke starts.
-    pub from: SkillNodeId,
+    pub const fn from(&self) -> SkillNodeId {
+        self.from
+    }
+
     /// Node where the painted stroke ends.
-    pub to: SkillNodeId,
+    pub const fn to(&self) -> SkillNodeId {
+        self.to
+    }
 }
 
 #[derive(Debug)]

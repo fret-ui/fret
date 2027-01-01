@@ -8,12 +8,35 @@ use crate::{ColumnKey, ColumnPin, RowKey, Table, TableError, viewport::local_px}
 /// visibility, and pinning remain properties of the leaf columns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnGroup {
+    pub(crate) key: RowKey,
+    pub(crate) label: RowKey,
+    pub(crate) children: Vec<ColumnGroupChild>,
+}
+
+impl ColumnGroup {
+    /// Creates a group of nested headers and leaf columns.
+    pub const fn new(key: RowKey, label: RowKey, children: Vec<ColumnGroupChild>) -> Self {
+        Self {
+            key,
+            label,
+            children,
+        }
+    }
+
     /// Identifier shared by all visible spans of this group.
-    pub key: RowKey,
+    pub const fn key(&self) -> &RowKey {
+        &self.key
+    }
+
     /// Display text for each span.
-    pub label: RowKey,
+    pub const fn label(&self) -> &RowKey {
+        &self.label
+    }
+
     /// Nested groups and keyed leaves under this label.
-    pub children: Vec<ColumnGroupChild>,
+    pub fn children(&self) -> &[ColumnGroupChild] {
+        &self.children
+    }
 }
 
 /// One entry in a column group's header tree.
@@ -45,31 +68,102 @@ pub enum HeaderKind {
 /// its geometry is expressed in viewport-local logical pixels. Clip to the pin region.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeaderCell {
+    pub(crate) kind: HeaderKind,
+    pub(crate) pin: ColumnPin,
+    pub(crate) first_column: usize,
+    pub(crate) col_span: usize,
+    pub(crate) row_span: usize,
+    pub(crate) x: f64,
+    pub(crate) width: f64,
+    pub(crate) visible: bool,
+}
+
+impl HeaderCell {
+    /// Creates a header span with horizontal geometry in logical pixels.
+    pub const fn new(
+        kind: HeaderKind,
+        pin: ColumnPin,
+        first_column: usize,
+        col_span: usize,
+        row_span: usize,
+        [x, width]: [f64; 2],
+        visible: bool,
+    ) -> Self {
+        Self {
+            kind,
+            pin,
+            first_column,
+            col_span,
+            row_span,
+            x,
+            width,
+            visible,
+        }
+    }
+
     /// Label, leaf, or covered slot represented by this span.
-    pub kind: HeaderKind,
+    pub const fn kind(&self) -> &HeaderKind {
+        &self.kind
+    }
+
     /// Pane to which this span must be clipped.
-    pub pin: ColumnPin,
+    pub const fn pin(&self) -> ColumnPin {
+        self.pin
+    }
+
     /// Zero-based index of the first covered visible column.
-    pub first_column: usize,
+    pub const fn first_column(&self) -> usize {
+        self.first_column
+    }
+
     /// Number of logical columns covered, including offscreen leaves.
-    pub col_span: usize,
+    pub const fn col_span(&self) -> usize {
+        self.col_span
+    }
+
     /// Number of header levels covered.
-    pub row_span: usize,
+    pub const fn row_span(&self) -> usize {
+        self.row_span
+    }
+
     /// Left edge relative to the body viewport.
-    pub x: f64,
+    pub const fn x(&self) -> f64 {
+        self.x
+    }
+
     /// Unclipped horizontal extent in logical pixels.
-    pub width: f64,
+    pub const fn width(&self) -> f64 {
+        self.width
+    }
+
     /// Whether the span intersects its visible pane.
-    pub visible: bool,
+    pub const fn visible(&self) -> bool {
+        self.visible
+    }
 }
 
 /// One level of the projected column header tree.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeaderRow {
+    pub(crate) depth: usize,
+    pub(crate) cells: Vec<HeaderCell>,
+}
+
+impl HeaderRow {
+    /// Creates a level of the header tree.
+    pub const fn new(depth: usize, cells: Vec<HeaderCell>) -> Self {
+        Self { depth, cells }
+    }
+
     /// Zero-based level measured from the top.
-    pub depth: usize,
+    pub const fn depth(&self) -> usize {
+        self.depth
+    }
+
     /// Resident spans in logical pane order.
-    pub cells: Vec<HeaderCell>,
+    pub fn cells(&self) -> &[HeaderCell] {
+        &self.cells
+    }
 }
 
 impl Table {

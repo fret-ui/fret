@@ -66,13 +66,21 @@ pub enum GridError {
 /// Zero-based grid coordinates ordered by row, then column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Cell {
-    /// Vertical band index, including any responsive header rows.
-    pub row: usize,
-    /// Horizontal band index.
-    pub column: usize,
+    row: usize,
+    column: usize,
 }
 
 impl Cell {
+    /// Vertical band index, including any responsive header rows.
+    pub const fn row(&self) -> usize {
+        self.row
+    }
+
+    /// Horizontal band index.
+    pub const fn column(&self) -> usize {
+        self.column
+    }
+
     /// Creates a cell from its row and column indices.
     pub const fn new(row: usize, column: usize) -> Self {
         Self { row, column }
@@ -82,28 +90,81 @@ impl Cell {
 /// A selectable item whose identity survives reflow and reordering.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GridItem {
+    key: RowKey,
+    value: UiValue,
+}
+
+impl GridItem {
+    /// Creates a keyed grid item.
+    pub const fn new(key: RowKey, value: UiValue) -> Self {
+        Self { key, value }
+    }
+
     /// Unique item identity within the grid.
-    pub key: RowKey,
+    pub const fn key(&self) -> &RowKey {
+        &self.key
+    }
+
+    /// Replaces the payload while retaining the item identity.
+    pub fn set_value(&mut self, value: UiValue) {
+        self.value = value;
+    }
+
     /// Host data available to the skin and drag payload mapper.
-    pub value: UiValue,
+    pub const fn value(&self) -> &UiValue {
+        &self.value
+    }
 }
 
 /// Header metadata for a responsive section.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GridCategory {
+    key: RowKey,
+    label: String,
+}
+
+impl GridCategory {
+    /// Creates a section heading.
+    pub const fn new(key: RowKey, label: String) -> Self {
+        Self { key, label }
+    }
+
     /// Unique header identity within the grid, separate from item identities.
-    pub key: RowKey,
+    pub const fn key(&self) -> &RowKey {
+        &self.key
+    }
+
     /// Display text for the header.
-    pub label: String,
+    pub const fn label(&self) -> &str {
+        self.label.as_str()
+    }
 }
 
 /// A row-major run of responsive tiles, optionally preceded by a full-width header.
 #[derive(Debug, Default, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct GridSection {
     /// Optional header for this section.
     pub category: Option<GridCategory>,
     /// Tiles in presentation order.
     pub items: Vec<GridItem>,
+}
+
+impl GridSection {
+    /// Groups items in row-major order without a header.
+    pub const fn new(items: Vec<GridItem>) -> Self {
+        Self {
+            category: None,
+            items,
+        }
+    }
+
+    /// Adds a full-width header or removes it with `None`.
+    #[must_use]
+    pub fn with_category(mut self, category: Option<GridCategory>) -> Self {
+        self.category = category;
+        self
+    }
 }
 
 /// Band sizing and placement rules in logical pixels.
@@ -199,33 +260,87 @@ pub struct GridRect {
 /// A planned slot and its current placement.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GridTile {
-    /// Logical identity used to reuse the retained node.
-    pub slot: GridSlot,
-    /// Location in the current layout.
-    pub cell: Cell,
-    /// Viewport-relative bounds after scrolling and sticky positioning.
-    pub rect: GridRect,
+    slot: GridSlot,
+    cell: Cell,
+    rect: GridRect,
 }
 
-/// The visible and overscanned bands and the slots to realize for one viewport.
+impl GridTile {
+    /// Creates a tile at a planned location.
+    pub const fn new(slot: GridSlot, cell: Cell, rect: GridRect) -> Self {
+        Self { slot, cell, rect }
+    }
+
+    /// Logical identity used to reuse the retained node.
+    pub const fn slot(&self) -> &GridSlot {
+        &self.slot
+    }
+
+    /// Location in the current layout.
+    pub const fn cell(&self) -> Cell {
+        self.cell
+    }
+
+    /// Viewport-relative bounds after scrolling and sticky positioning.
+    pub const fn rect(&self) -> GridRect {
+        self.rect
+    }
+}
+
+/// The visible and overscanned bands and slots returned by [`Grid::plan`].
+/// The default is an empty plan for use before the first viewport update.
 #[derive(Debug, Default, PartialEq)]
 pub struct GridPlan {
+    visible_rows: Range<usize>,
+    visible_columns: Range<usize>,
+    rows: Range<usize>,
+    columns: Range<usize>,
+    content_size: [f64; 2],
+    scroll_offset: [f64; 2],
+    sticky: Option<RowKey>,
+    tiles: Vec<GridTile>,
+}
+
+impl GridPlan {
     /// Rows intersecting the viewport before overscan.
-    pub visible_rows: Range<usize>,
+    pub fn visible_rows(&self) -> Range<usize> {
+        self.visible_rows.clone()
+    }
+
     /// Columns intersecting the viewport before overscan.
-    pub visible_columns: Range<usize>,
+    pub fn visible_columns(&self) -> Range<usize> {
+        self.visible_columns.clone()
+    }
+
     /// Row window including overscan, excluding separate pins.
-    pub rows: Range<usize>,
+    pub fn rows(&self) -> Range<usize> {
+        self.rows.clone()
+    }
+
     /// Column window including overscan, excluding separate pins.
-    pub columns: Range<usize>,
+    pub fn columns(&self) -> Range<usize> {
+        self.columns.clone()
+    }
+
     /// Full content width and height in logical pixels.
-    pub content_size: [f64; 2],
+    pub const fn content_size(&self) -> [f64; 2] {
+        self.content_size
+    }
+
     /// Horizontal and vertical offsets used to compute this plan.
-    pub scroll_offset: [f64; 2],
+    pub const fn scroll_offset(&self) -> [f64; 2] {
+        self.scroll_offset
+    }
+
     /// The sticky header is the last tile, above grid cells but below skin overlays.
-    pub sticky: Option<RowKey>,
+    pub const fn sticky(&self) -> Option<&RowKey> {
+        self.sticky.as_ref()
+    }
+
     /// Slots to present, including pinned cells and any sticky header.
-    pub tiles: Vec<GridTile>,
+    pub fn tiles(&self) -> &[GridTile] {
+        &self.tiles
+    }
 }
 
 /// A virtual grid with keyed data, selection, scrolling and a reusable node pool.

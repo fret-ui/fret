@@ -3737,7 +3737,7 @@ mod tests {
         let (mut editor, mut scene) = mounted_asset_grid()?;
         let assets = &editor.app.workspace.assets;
         let view = assets.view;
-        let row_height = assets.grid.plan(&[]).tiles[0].rect.height as f32;
+        let row_height = assets.grid.plan(&[]).tiles()[0].rect().height as f32;
         let lanes = assets.grid.lanes();
         let area = asset_viewport(&scene, view);
         let start = [area.x + area.width - 24.0, area.y + 18.0];

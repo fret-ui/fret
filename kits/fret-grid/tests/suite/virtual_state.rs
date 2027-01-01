@@ -11,10 +11,7 @@ use fret_grid::{
 };
 
 fn item(key: &str) -> GridItem {
-    GridItem {
-        key: key.into(),
-        value: UiValue::Str(key.into()),
-    }
+    GridItem::new(key.into(), UiValue::Str(key.into()))
 }
 
 fn fixture() -> (Grid, UiTree, NodeId, NodeId) {
@@ -402,10 +399,9 @@ fn keyboard_reorder_checks_edit_eligibility_of_matrix_endpoints_and_group_member
     })
     .unwrap();
     grid.set_viewport([20.0, 80.0]).unwrap();
-    grid.set_sections(vec![GridSection {
-        category: None,
-        items: ["first", "middle", "target"].map(item).into(),
-    }])
+    grid.set_sections(vec![GridSection::new(
+        ["first", "middle", "target"].map(item).into(),
+    )])
     .unwrap();
     sync(&mut grid, &mut tree, owner);
     assert!(grid.select_item(&first, Modifiers::default()));
@@ -443,12 +439,9 @@ fn responsive_edges_and_pages_skip_headers_and_keep_the_desired_column() {
             ("two", &["d"][..]),
             ("three", &["e", "f", "g"][..]),
         ]
-        .map(|(key, keys)| GridSection {
-            category: Some(GridCategory {
-                key: key.into(),
-                label: key.into(),
-            }),
-            items: keys.iter().map(|key| item(key)).collect(),
+        .map(|(key, keys)| {
+            GridSection::new(keys.iter().map(|key| item(key)).collect())
+                .with_category(Some(GridCategory::new(key.into(), key.into())))
         })
         .into(),
     )
@@ -632,20 +625,17 @@ fn focus_reveal_clears_the_sticky_header_in_one_scroll() {
     .unwrap();
     grid.set_viewport([20.0, 60.0]).unwrap();
     grid.set_options(GridOptions::default().with_overscan(0));
-    grid.set_sections(vec![GridSection {
-        category: Some(GridCategory {
-            key: "header".into(),
-            label: "Header".into(),
-        }),
-        items: ["a", "b", "c", "d", "e", "f", "g", "h"].map(item).into(),
-    }])
+    grid.set_sections(vec![
+        GridSection::new(["a", "b", "c", "d", "e", "f", "g", "h"].map(item).into())
+            .with_category(Some(GridCategory::new("header".into(), "Header".into()))),
+    ])
     .unwrap();
     grid.scroll_to([0.0, 80.0]);
     sync(&mut grid, &mut tree, owner);
     assert!(grid.focus_item(&mut tree, surface, SeatId::PRIMARY, &"d".into()));
     assert_eq!(grid.scroll_offset(), [0.0, 60.0]);
     let plan = grid.sync_nodes(&mut tree, owner, &[], |_, _| {}).unwrap();
-    assert_eq!(plan.scroll_offset, [0.0, 60.0]);
+    assert_eq!(plan.scroll_offset(), [0.0, 60.0]);
     let d = grid.node(&GridSlot::Item("d".into())).unwrap();
     assert_eq!(active(&tree, owner), None);
     tree.layout(LayoutPass::new(ViewportMetrics::new([20.0, 60.0])));
@@ -982,11 +972,8 @@ fn populated_grid(flow: bool) -> Grid {
     grid.set_viewport([80., 60.]).unwrap();
     let items = (0..80).map(|i| item(&format!("k{i:02}")));
     if flow {
-        grid.set_sections(vec![GridSection {
-            items: items.collect(),
-            ..Default::default()
-        }])
-        .unwrap();
+        grid.set_sections(vec![GridSection::new(items.collect())])
+            .unwrap();
     } else {
         for (i, item) in items.enumerate() {
             grid.insert_cell(Cell::new(i / 4, i % 4), item).unwrap();
@@ -1140,7 +1127,7 @@ fn scrolling_marquee_recycles_origin_and_rejects_reassigned_device_in_flow_and_m
             assert_eq!(grid.selection_cursor_for_seat(other), Some(&"k03".into()));
             for seat in [SeatId::PRIMARY, other] {
                 let key = grid.selection_cursor_for_seat(seat).unwrap();
-                assert_eq!(&grid.item_at(grid.cell_of(key).unwrap()).unwrap().key, key);
+                assert_eq!(grid.item_at(grid.cell_of(key).unwrap()).unwrap().key(), key);
             }
             grid.scroll_to([0.; 2]);
             show(&mut grid, &mut tree);

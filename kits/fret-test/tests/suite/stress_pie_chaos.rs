@@ -583,10 +583,7 @@ export component Main() {
         assert!(store.set(atlas_path, glyph_flood[3 * (frame as usize % 16)..].into()));
         mounts[3].flush(&mut tree, &mut store).unwrap();
         mounts[4].flush(&mut tree, &mut store).unwrap();
-        let marker = WorldMarker {
-            id: 1,
-            position: [(frame as f32 * 0.05).sin() * 0.5, 0.1, 0.5],
-        };
+        let marker = WorldMarker::new(1, [(frame as f32 * 0.05).sin() * 0.5, 0.1, 0.5]);
         let view_projection = [
             [1.0, 0.0, 0.0, 0.0],
             [0.0, 1.0, 0.0, 0.0],
@@ -598,15 +595,8 @@ export component Main() {
             .unwrap();
         pool.tick(DT);
         pool.spawn_at_evicting(
-            DamageNumberEvent {
-                amount: 42.0,
-                critical: true,
-            },
-            DamageNumberMotion {
-                duration: 1.0,
-                drift: [0.0, -8.0],
-                arc_height: 0.0,
-            },
+            DamageNumberEvent::new(42.0, true),
+            DamageNumberMotion::new(1.0, [0.0, -8.0], 0.0),
             [
                 projected.position()[0] - hud_rect.x,
                 projected.position()[1] - hud_rect.y,

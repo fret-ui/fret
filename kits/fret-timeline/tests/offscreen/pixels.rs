@@ -18,14 +18,14 @@ fn split_pane_paints_the_shared_playhead_and_selected_keys_offscreen() {
         let stats = renderer
             .render(
                 &list,
-                CpuTarget {
-                    pixels: &mut bytes,
+                CpuTarget::new(
+                    &mut bytes,
                     width,
-                    height: HEIGHT,
-                    stride: width as usize * 4,
-                    format: CpuPixelFormat::Rgba8Srgb,
-                    scale_factor: 1.0,
-                },
+                    HEIGHT,
+                    width as usize * 4,
+                    CpuPixelFormat::Rgba8Srgb,
+                    1.0,
+                ),
                 DamageRegion::FULL,
                 scene.tester_mut().text_cache(),
             )

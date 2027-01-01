@@ -182,13 +182,10 @@ fn main() {
     controller.set_rows(vec![Row::new("settings")]).unwrap();
     let tiles = grids.get_mut(grid).unwrap();
     tiles
-        .set_sections(vec![GridSection {
-            category: None,
-            items: vec![GridItem {
-                key: RowKey::from("gear"),
-                value: "Settings".into(),
-            }],
-        }])
+        .set_sections(vec![GridSection::new(vec![GridItem::new(
+            RowKey::from("gear"),
+            "Settings".into(),
+        )])])
         .unwrap();
     assert!(tiles.item_at(Cell::new(0, 0)).is_some());
     tiles.set_viewport([288., 108.]).unwrap();

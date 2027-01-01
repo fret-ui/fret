@@ -88,16 +88,13 @@ export component Main() {
     grid.set_viewport([120.0, 40.0]).unwrap();
     grid.insert_cell(
         Cell::new(1, 2),
-        GridItem {
-            key: "preview".into(),
-            value: text("Preview"),
-        },
+        GridItem::new("preview".into(), text("Preview")),
     )
     .unwrap();
     let plan = grid
         .sync_nodes(&mut tester.tree, viewport, &[], |_, _| {})
         .unwrap();
-    assert_eq!(plan.tiles.len(), 6);
+    assert_eq!(plan.tiles().len(), 6);
     let cell = grid.node(&GridSlot::Item("preview".into())).unwrap();
     let row = tester.tree.parent(cell).unwrap();
     assert_eq!(

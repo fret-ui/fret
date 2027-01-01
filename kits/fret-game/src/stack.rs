@@ -76,8 +76,10 @@ bitflags! {
     }
 }
 
-/// Input intent for the active game UI layer. The host applies cursor and camera requests.
+/// Input intent for the active game UI layer. Defaults to [`InputRoutePolicy::GAME_ONLY`].
+/// The host applies cursor and camera requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct InputRoutePolicy {
     /// Destination and priority for incoming events.
     pub mode: InputMode,
@@ -87,7 +89,27 @@ pub struct InputRoutePolicy {
     pub camera_look: CameraLookMask,
 }
 
+impl Default for InputRoutePolicy {
+    fn default() -> Self {
+        Self::GAME_ONLY
+    }
+}
+
 impl InputRoutePolicy {
+    /// Requests a cursor capture mode from the host.
+    #[must_use]
+    pub const fn with_cursor_lock(mut self, cursor_lock: Option<CursorLock>) -> Self {
+        self.cursor_lock = cursor_lock;
+        self
+    }
+
+    /// Selects the axes that remain available for camera movement.
+    #[must_use]
+    pub const fn with_camera_look(mut self, camera_look: CameraLookMask) -> Self {
+        self.camera_look = camera_look;
+        self
+    }
+
     /// Route to gameplay with both camera axes enabled.
     pub const GAME_ONLY: Self = Self {
         mode: InputMode::GameOnly,
@@ -857,10 +879,28 @@ impl PromptDevice {
 /// Host-provided visual asset and accessible text IDs for an action binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InputPrompt {
+    visual_id: SmolStr,
+    accessible_id: SmolStr,
+}
+
+impl InputPrompt {
+    /// Creates a pair of visual and accessible prompt identifiers.
+    pub const fn new(visual_id: SmolStr, accessible_id: SmolStr) -> Self {
+        Self {
+            visual_id,
+            accessible_id,
+        }
+    }
+
     /// Asset identifier for the visible key or button hint.
-    pub visual_id: SmolStr,
+    pub const fn visual_id(&self) -> &SmolStr {
+        &self.visual_id
+    }
+
     /// Text identifier for announcing the same action to assistive technology.
-    pub accessible_id: SmolStr,
+    pub const fn accessible_id(&self) -> &SmolStr {
+        &self.accessible_id
+    }
 }
 
 type Prompts = FxHashMap<(ActionId, PromptDevice), InputPrompt>;

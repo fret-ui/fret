@@ -21,16 +21,55 @@ use super::{
 /// Keyboard command context for one seat and one timeline pane.
 #[derive(Debug, Clone, Copy)]
 pub struct TimelineKeyInput<'a> {
+    pub(crate) key: &'a KeyCode,
+    pub(crate) modifiers: Modifiers,
+    pub(crate) seat: SeatId,
+    pub(crate) pane: TimelinePane,
+    pub(crate) bounds: Rect,
+}
+
+impl<'a> TimelineKeyInput<'a> {
+    /// Creates a keyboard command for the receiving timeline pane.
+    pub const fn new(
+        key: &'a KeyCode,
+        modifiers: Modifiers,
+        seat: SeatId,
+        pane: TimelinePane,
+        bounds: Rect,
+    ) -> Self {
+        Self {
+            key,
+            modifiers,
+            seat,
+            pane,
+            bounds,
+        }
+    }
+
     /// Logical key to interpret as an editing command.
-    pub key: &'a KeyCode,
+    pub const fn key(&self) -> &'a KeyCode {
+        self.key
+    }
+
     /// Modifier state used to distinguish shortcuts.
-    pub modifiers: Modifiers,
+    pub const fn modifiers(&self) -> Modifiers {
+        self.modifiers
+    }
+
     /// Input seat to attribute the command to.
-    pub seat: SeatId,
+    pub const fn seat(&self) -> SeatId {
+        self.seat
+    }
+
     /// View whose selection and navigation rules apply.
-    pub pane: TimelinePane,
+    pub const fn pane(&self) -> TimelinePane {
+        self.pane
+    }
+
     /// Receiving pane's rectangle in surface coordinates.
-    pub bounds: Rect,
+    pub const fn bounds(&self) -> Rect {
+        self.bounds
+    }
 }
 
 /// Result of routing a keyboard command, including any host receipt.

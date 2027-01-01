@@ -233,33 +233,23 @@ const VIEW_PROJECTION: [[f32; 4]; 4] = [
     [0.0, 0.0, 0.0, -1.0],
     [0.0, 0.0, 1.0, 0.0],
 ];
-const DAMAGE_MOTION: DamageNumberMotion = DamageNumberMotion {
-    duration: 2.0,
-    drift: [8.0, -24.0],
-    arc_height: 10.0,
-};
+const DAMAGE_MOTION: DamageNumberMotion = DamageNumberMotion::new(2.0, [8.0, -24.0], 10.0);
 const DAMAGE_EVENTS: [DamageNumberEvent; 2] = [
-    DamageNumberEvent {
-        amount: 42.0,
-        critical: false,
-    },
-    DamageNumberEvent {
-        amount: 99.0,
-        critical: true,
-    },
+    DamageNumberEvent::new(42.0, false),
+    DamageNumberEvent::new(99.0, true),
 ];
 
 fn project_targets(frame: u64) -> [Option<WorldMarkerProjection>; TARGETS] {
     std::array::from_fn(|index| {
         let sweep = ((frame + index as u64 * 7) % HZ) as f32 * 0.004 - 0.24;
-        WorldMarker {
-            id: index as u64,
-            position: [
+        WorldMarker::new(
+            index as u64,
+            [
                 (index % 8) as f32 * 0.65 - 2.3 + sweep,
                 (index / 8) as f32 * 0.48 - 1.7 - sweep,
                 -5.0 - (index % 5) as f32 * 0.2,
             ],
-        }
+        )
         .project(&VIEW_PROJECTION, VIEWPORT, VIEWPORT, None)
     })
 }
@@ -461,7 +451,7 @@ fn moving_targets_and_damage_slots_at_120hz_keep_layout_and_work_bounded() {
         for (last, current) in previous.iter().zip(&targets) {
             let current = current.expect("project moving target");
             assert!(matches!(
-                current.placement,
+                current.placement(),
                 WorldMarkerPlacement::Onscreen(_)
             ));
             assert_ne!(
@@ -485,7 +475,7 @@ fn moving_targets_and_damage_slots_at_120hz_keep_layout_and_work_bounded() {
             ),
             (
                 [damage.x, damage.y],
-                pool.project(1).expect("active damage slot").offset,
+                pool.project(1).expect("active damage slot").offset(),
             ),
         ] {
             assert!(

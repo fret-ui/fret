@@ -20,16 +20,55 @@ pub struct BossPhaseNotch {
 /// Current boss bar values and the thresholds on the visible layer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BossPhaseBarProjection<'a> {
+    stack_count: u64,
+    fill: f32,
+    phase_notches: &'a [BossPhaseNotch],
+    stagger: f32,
+    combo_damage: u64,
+}
+
+impl<'a> BossPhaseBarProjection<'a> {
+    /// Creates a projection of the visible health layer.
+    pub const fn new(
+        stack_count: u64,
+        fill: f32,
+        phase_notches: &'a [BossPhaseNotch],
+        stagger: f32,
+        combo_damage: u64,
+    ) -> Self {
+        Self {
+            stack_count,
+            fill,
+            phase_notches,
+            stagger,
+            combo_damage,
+        }
+    }
+
     /// Includes the currently visible layer. Zero denotes an empty bar.
-    pub stack_count: u64,
+    pub const fn stack_count(&self) -> u64 {
+        self.stack_count
+    }
+
     /// Fraction of the current health layer still filled.
-    pub fill: f32,
+    pub const fn fill(&self) -> f32 {
+        self.fill
+    }
+
     /// Thresholds for the visible layer, in increasing position order.
-    pub phase_notches: &'a [BossPhaseNotch],
+    pub const fn phase_notches(&self) -> &'a [BossPhaseNotch] {
+        self.phase_notches
+    }
+
     /// Normalized progress toward staggering the boss.
-    pub stagger: f32,
+    pub const fn stagger(&self) -> f32 {
+        self.stagger
+    }
+
     /// Accumulated hit damage since the last combo timeout.
-    pub combo_damage: u64,
+    pub const fn combo_damage(&self) -> u64 {
+        self.combo_damage
+    }
 }
 
 /// An HP bar with a host-defined amount of HP per layer and an inactivity timer for combos.
@@ -134,21 +173,62 @@ fn stacked_hp(hp: u64, hp_per_layer: NonZeroU64) -> (u64, f32) {
 /// Keyed combat effect with priority and optional expiration.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Aura<K> {
+    key: K,
+    priority: i32,
+    remaining: Option<f32>,
+}
+
+impl<K> Aura<K> {
+    /// Creates a keyed effect with an optional lifetime in seconds.
+    pub const fn new(key: K, priority: i32, remaining: Option<f32>) -> Self {
+        Self {
+            key,
+            priority,
+            remaining,
+        }
+    }
+
     /// Host identity used to update or remove the effect.
-    pub key: K,
+    pub const fn key(&self) -> &K {
+        &self.key
+    }
+
     /// Higher priorities come first. Equal priorities are ordered by key.
-    pub priority: i32,
+    pub const fn priority(&self) -> i32 {
+        self.priority
+    }
+
     /// Seconds until expiry, or `None` for a persistent aura.
-    pub remaining: Option<f32>,
+    pub const fn remaining(&self) -> Option<f32> {
+        self.remaining
+    }
 }
 
 /// Visible combat effect and its expiration hint for the skin.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AuraProjection<'a, K> {
+    aura: &'a Aura<K>,
+    data_expiring: bool,
+}
+
+impl<'a, K> AuraProjection<'a, K> {
+    /// Creates a view of an active effect.
+    pub const fn new(aura: &'a Aura<K>, data_expiring: bool) -> Self {
+        Self {
+            aura,
+            data_expiring,
+        }
+    }
+
     /// Borrows the active effect including its remaining lifetime.
-    pub aura: &'a Aura<K>,
+    pub const fn aura(&self) -> &'a Aura<K> {
+        self.aura
+    }
+
     /// Whether the skin should publish `[data-expiring]` for this aura.
-    pub data_expiring: bool,
+    pub const fn data_expiring(&self) -> bool {
+        self.data_expiring
+    }
 }
 
 /// Display tiers precede host priority, even at the extremes of the priority range.
@@ -314,10 +394,25 @@ impl<K: Ord> AuraStrip<K> {
 /// Nearby world object considered for an interaction prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorldInteractCandidate<K> {
+    key: K,
+    in_range: bool,
+}
+
+impl<K> WorldInteractCandidate<K> {
+    /// Creates a candidate for an interaction prompt.
+    pub const fn new(key: K, in_range: bool) -> Self {
+        Self { key, in_range }
+    }
+
     /// Host identity of the possible interaction target.
-    pub key: K,
+    pub const fn key(&self) -> &K {
+        &self.key
+    }
+
     /// Whether the player can interact with the object now.
-    pub in_range: bool,
+    pub const fn in_range(&self) -> bool {
+        self.in_range
+    }
 }
 
 /// Prompt presentation chosen from the number of available targets.
@@ -456,14 +551,42 @@ pub enum FeedLane {
 /// Coalesced notification with a quantity and remaining display lifetime.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FeedEntry<K, T> {
+    key: K,
+    payload: T,
+    count: u32,
+    remaining: f32,
+}
+
+impl<K, T> FeedEntry<K, T> {
+    /// Creates a coalesced notification.
+    pub const fn new(key: K, payload: T, count: u32, remaining: f32) -> Self {
+        Self {
+            key,
+            payload,
+            count,
+            remaining,
+        }
+    }
+
     /// Identity used to merge repeated notifications in this lane.
-    pub key: K,
+    pub const fn key(&self) -> &K {
+        &self.key
+    }
+
     /// Most recent host data supplied for this key.
-    pub payload: T,
+    pub const fn payload(&self) -> &T {
+        &self.payload
+    }
+
     /// Saturating sum of quantities merged into this entry.
-    pub count: u32,
+    pub const fn count(&self) -> u32 {
+        self.count
+    }
+
     /// Seconds until expiry.
-    pub remaining: f32,
+    pub const fn remaining(&self) -> f32 {
+        self.remaining
+    }
 }
 
 #[derive(Debug)]
@@ -565,32 +688,100 @@ impl<K: Eq, T> CombatFeed<K, T> {
 /// Combat result to display as a floating number.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DamageNumberEvent {
+    amount: f32,
+    critical: bool,
+}
+
+impl DamageNumberEvent {
+    /// Creates a damage event with a signed amount.
+    pub const fn new(amount: f32, critical: bool) -> Self {
+        Self { amount, critical }
+    }
+
     /// Signed quantity supplied for numeric formatting.
-    pub amount: f32,
+    pub const fn amount(&self) -> f32 {
+        self.amount
+    }
+
     /// Whether the hit should receive critical-hit emphasis.
-    pub critical: bool,
+    pub const fn critical(&self) -> bool {
+        self.critical
+    }
 }
 
 /// Trajectory and lifetime for a floating combat number.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DamageNumberMotion {
+    duration: f32,
+    drift: [f32; 2],
+    arc_height: f32,
+}
+
+impl DamageNumberMotion {
+    /// Creates a trajectory with a lifetime in seconds and displacement in pixels.
+    pub const fn new(duration: f32, drift: [f32; 2], arc_height: f32) -> Self {
+        Self {
+            duration,
+            drift,
+            arc_height,
+        }
+    }
+
     /// Lifetime in seconds.
-    pub duration: f32,
+    pub const fn duration(&self) -> f32 {
+        self.duration
+    }
+
+    /// Sets the flight duration in seconds.
+    #[must_use]
+    pub const fn with_duration(mut self, duration: f32) -> Self {
+        self.duration = duration;
+        self
+    }
+
     /// Final displacement in logical pixels with positive Y down.
-    pub drift: [f32; 2],
+    pub const fn drift(&self) -> [f32; 2] {
+        self.drift
+    }
+
     /// Peak upward displacement in logical pixels relative to the straight path.
-    pub arc_height: f32,
+    pub const fn arc_height(&self) -> f32 {
+        self.arc_height
+    }
 }
 
 /// One active damage number with its current displacement and fade.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DamageNumberProjection {
+    event: DamageNumberEvent,
+    offset: [f32; 2],
+    alpha: f32,
+}
+
+impl DamageNumberProjection {
+    /// Creates a view of a floating damage number.
+    pub const fn new(event: DamageNumberEvent, offset: [f32; 2], alpha: f32) -> Self {
+        Self {
+            event,
+            offset,
+            alpha,
+        }
+    }
+
     /// Original combat result to format at this position.
-    pub event: DamageNumberEvent,
+    pub const fn event(&self) -> DamageNumberEvent {
+        self.event
+    }
+
     /// Paint offset from the skin's anchor in logical pixels with positive Y down.
-    pub offset: [f32; 2],
+    pub const fn offset(&self) -> [f32; 2] {
+        self.offset
+    }
+
     /// Opacity fades linearly over the event's lifetime.
-    pub alpha: f32,
+    pub const fn alpha(&self) -> f32 {
+        self.alpha
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

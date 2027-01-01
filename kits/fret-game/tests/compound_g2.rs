@@ -41,13 +41,13 @@ entry = "src/main.fret"
     let mut provider = fret_ui_assets::BuiltinAssetProvider::new();
     let game = provider
         .manifest()
-        .packages
+        .packages()
         .iter()
-        .find(|pkg| pkg.package_id == "@fret_ui/game")
+        .find(|pkg| pkg.package_id() == "@fret_ui/game")
         .unwrap();
-    for asset in &game.assets {
-        let path = asset.uri.strip_prefix("@fret_ui/game/").unwrap();
-        let AssetStatus::Ready { bytes, .. } = provider.fetch(&asset.uri) else {
+    for asset in game.assets() {
+        let path = asset.uri().strip_prefix("@fret_ui/game/").unwrap();
+        let AssetStatus::Ready { bytes, .. } = provider.fetch(asset.uri()) else {
             panic!("missing {path}")
         };
         files.push((format!("game/{path}"), bytes.as_ref().to_vec()));
@@ -505,38 +505,32 @@ export component Scene() {
                     [0., 0., 1., 0.],
                     [2. * cos, -2. * sin, 0., 1.],
                 ];
-                let marker = WorldMarker {
-                    id: 7,
-                    position: [0., 0., 0.5],
-                };
+                let marker = WorldMarker::new(7, [0., 0., 0.5]);
                 let projection = marker
                     .project(
                         &matrix,
                         viewport,
                         safe,
-                        Some(MarkerRayDepth {
-                            marker_t: 5.,
-                            scene_t: (i % 2 == 0).then_some(2.),
-                        }),
+                        Some(MarkerRayDepth::new(5., (i % 2 == 0).then_some(2.))),
                     )
                     .unwrap();
-                let WorldMarkerPlacement::Offscreen(edge) = projection.placement else {
+                let WorldMarkerPlacement::Offscreen(edge) = projection.placement() else {
                     panic!()
                 };
-                let _ = ui.store.set(angle, UiValue::F64(edge.angle_rad.into()));
-                let _ = ui.store.set(hidden, projection.occluded.into());
-                let _ = ui.store.set(x, UiValue::F64(edge.position[0].into()));
-                let _ = ui.store.set(y, UiValue::F64(edge.position[1].into()));
+                let _ = ui.store.set(angle, UiValue::F64(edge.angle_rad().into()));
+                let _ = ui.store.set(hidden, projection.occluded().into());
+                let _ = ui.store.set(x, UiValue::F64(edge.position()[0].into()));
+                let _ = ui.store.set(y, UiValue::F64(edge.position()[1].into()));
                 let _ = ui.store.set(progress, UiValue::F64(f64::from(i) / 120.));
                 let frame = frames.step(ui);
                 assert!(frame.repainted);
                 assert!(!frames.input.needs_layout(&ui.tree, &mut frames.text));
                 assert_eq!(ui.tree.bounds(pin), Some(layout));
                 let paint = ui.tree.paint_bounds(pin).unwrap();
-                assert!((paint.x - layout.x - edge.position[0]).abs() < 0.01);
-                assert!((paint.y - layout.y - edge.position[1]).abs() < 0.01);
+                assert!((paint.x - layout.x - edge.position()[0]).abs() < 0.01);
+                assert!((paint.y - layout.y - edge.position()[1]).abs() < 0.01);
                 assert!(
-                    (ui.tree.transform(arrow).unwrap().rotation - edge.angle_rad).abs() < 0.0001
+                    (ui.tree.transform(arrow).unwrap().rotation - edge.angle_rad()).abs() < 0.0001
                 );
                 assert_eq!(
                     ui.tree
@@ -544,7 +538,7 @@ export component Scene() {
                         .unwrap()
                         .decoration
                         .is_some_and(|d| d.border_style == fret_render::BorderStyle::Dashed),
-                    projection.occluded
+                    projection.occluded()
                 );
             };
             for i in 1..=120 {

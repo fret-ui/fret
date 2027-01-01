@@ -131,7 +131,7 @@ impl Fixture {
             .table
             .column(key)
             .unwrap()
-            .size
+            .size()
     }
 
     pub(super) fn into_tester(self, size: (f32, f32)) -> (FretTester, Tables, NodeId) {
@@ -176,10 +176,7 @@ pub(super) fn layout(tree: &mut UiTree, size: [f32; 2]) {
 }
 
 pub(super) fn window_request(viewport: [f64; 2]) -> WindowRequest<'static> {
-    WindowRequest {
-        viewport,
-        ..Default::default()
-    }
+    WindowRequest::new(viewport)
 }
 
 #[track_caller]

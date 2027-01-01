@@ -1984,14 +1984,14 @@ fn dock_composition_uses_the_content_origin_and_clip_at_native_scale() {
                 #[cfg(feature = "backend-cpu")]
                 chrome: None,
                 pane: |pane: PanePlacement, list: &mut DrawList, _: &mut TextLayoutCache| {
-                    let [red, green, blue] = pane_ink(pane.item);
+                    let [red, green, blue] = pane_ink(pane.item());
                     let mut source = DrawList::new();
                     source.push_quad(
                         Rect::new(
                             0.0,
                             0.0,
-                            pane.layout_bounds.width,
-                            pane.layout_bounds.height,
+                            pane.layout_bounds().width,
+                            pane.layout_bounds().height,
                         ),
                         Color::from_srgb8(red, green, blue, 255),
                         Default::default(),
@@ -2036,9 +2036,9 @@ fn dock_composition_uses_the_content_origin_and_clip_at_native_scale() {
     );
     assert_ne!(pixel(10, content.y as u32), [12, 16, 20, 255]);
     for &pane in solved.panes() {
-        let point = [pane.layout_bounds.x + 20.0, pane.layout_bounds.y + 20.0];
+        let point = [pane.layout_bounds().x + 20.0, pane.layout_bounds().y + 20.0];
         let [x, y] = mapping.physical_point(point);
-        let [red, green, blue] = pane_ink(pane.item);
+        let [red, green, blue] = pane_ink(pane.item());
         assert_eq!(pixel(x as u32, y as u32), [red, green, blue, 255]);
     }
     if let Some(path) = std::env::var_os("FRET_DOCK_CAPTURE_RGBA") {

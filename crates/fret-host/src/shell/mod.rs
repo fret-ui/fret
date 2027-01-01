@@ -2937,8 +2937,8 @@ impl HostSession {
                     self.capture_mismatched_layouts.get(&surface)
                     && ui.tree.id() == tree_id
                     && ui.tree.settled_layout_revision() == revision
-                    && ((captured_size[0] - pane.layout_bounds.width).abs() > 0.5
-                        || (captured_size[1] - pane.layout_bounds.height).abs() > 0.5)
+                    && ((captured_size[0] - pane.layout_bounds().width).abs() > 0.5
+                        || (captured_size[1] - pane.layout_bounds().height).abs() > 0.5)
                 {
                     return None;
                 }

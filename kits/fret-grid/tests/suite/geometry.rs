@@ -11,10 +11,7 @@ use fret_grid::{
 };
 
 fn item(key: u32) -> GridItem {
-    GridItem {
-        key: key.to_string().into(),
-        value: UiValue::I64(i64::from(key)),
-    }
+    GridItem::new(key.to_string().into(), UiValue::I64(i64::from(key)))
 }
 
 fn responsive() -> Grid {
@@ -29,33 +26,27 @@ fn responsive() -> Grid {
 }
 
 fn section(key: u32, items: impl IntoIterator<Item = u32>) -> GridSection {
-    GridSection {
-        category: Some(GridCategory {
-            key: key.to_string().into(),
-            label: format!("Category {key}"),
-        }),
-        items: items.into_iter().map(item).collect(),
-    }
+    GridSection::new(items.into_iter().map(item).collect()).with_category(Some(GridCategory::new(
+        key.to_string().into(),
+        format!("Category {key}"),
+    )))
 }
 
 #[test]
 fn responsive_lanes_reflow_without_changing_item_keys() {
     let mut grid = responsive();
-    grid.set_sections(vec![GridSection {
-        items: (0..13).map(item).collect(),
-        ..Default::default()
-    }])
-    .unwrap();
+    grid.set_sections(vec![GridSection::new((0..13).map(item).collect())])
+        .unwrap();
     grid.set_viewport([125.0, 40.0]).unwrap();
     grid.scroll_to([30.0, 20.0]);
     let plan = grid.plan(&[]);
     assert_eq!((grid.lanes(), grid.row_count()), (3, 5));
-    assert_eq!((plan.visible_rows, plan.visible_columns), (1..3, 0..3));
-    assert_eq!(plan.scroll_offset, [0.0, 20.0]);
+    assert_eq!((plan.visible_rows(), plan.visible_columns()), (1..3, 0..3));
+    assert_eq!(plan.scroll_offset(), [0.0, 20.0]);
     assert_eq!(
-        plan.tiles
+        plan.tiles()
             .iter()
-            .map(|tile| tile.slot.clone())
+            .map(|tile| tile.slot().clone())
             .collect::<Vec<_>>(),
         (3..9)
             .map(|key| GridSlot::Item(key.to_string().into()))
@@ -86,23 +77,20 @@ fn responsive_lanes_reflow_without_changing_item_keys() {
 
     grid.set_viewport([10.0, 40.0]).unwrap();
     assert_eq!(grid.lanes(), 1);
-    assert_eq!(grid.plan(&[]).content_size[0], 40.0);
+    assert_eq!(grid.plan(&[]).content_size()[0], 40.0);
 }
 
 #[test]
 fn extreme_responsive_viewport_keeps_finite_column_geometry() {
     let mut grid = responsive();
-    grid.set_sections(vec![GridSection {
-        items: vec![item(7)],
-        ..Default::default()
-    }])
-    .unwrap();
+    grid.set_sections(vec![GridSection::new(vec![item(7)])])
+        .unwrap();
     grid.set_viewport([f64::MAX, 20.0]).unwrap();
     assert!(grid.lanes() < usize::MAX);
     assert_eq!(grid.cell_of(&"7".into()), Some(Cell::new(0, 0)));
     let plan = grid.plan(&[]);
-    assert_eq!(plan.tiles.len(), 1);
-    assert!(plan.content_size[0].is_finite());
+    assert_eq!(plan.tiles().len(), 1);
+    assert!(plan.content_size()[0].is_finite());
 }
 
 #[test]
@@ -146,27 +134,30 @@ fn sparse_matrix_virtualizes_both_axes_and_keeps_only_the_pinned_cell() {
 
     let plan = grid.plan(&[]);
     assert_eq!(
-        (plan.visible_rows, plan.visible_columns),
+        (plan.visible_rows(), plan.visible_columns()),
         (50_000..50_002, 100..102)
     );
-    assert_eq!(plan.tiles.len(), 4);
-    assert_eq!(plan.tiles[0].rect.width, 9.0);
-    assert_eq!(plan.tiles[0].rect.height, 15.0);
+    assert_eq!(plan.tiles().len(), 4);
+    assert_eq!(plan.tiles()[0].rect().width, 9.0);
+    assert_eq!(plan.tiles()[0].rect().height, 15.0);
 
     assert_eq!(grid.resize_row(0, 25.0).unwrap(), 15.0);
     assert_eq!(grid.resize_column(0, 12.0).unwrap(), 4.0);
     assert_eq!(grid.scroll_offset(), [804.0, 500_015.0]);
     let plan = grid.plan(&[pin, pin, Cell::new(ROWS, 0)]);
     assert_eq!(
-        (plan.visible_rows, plan.visible_columns),
+        (plan.visible_rows(), plan.visible_columns()),
         (50_000..50_002, 100..102)
     );
-    assert_eq!(plan.tiles.len(), 5);
+    assert_eq!(plan.tiles().len(), 5);
     assert_eq!(
-        (plan.tiles[4].cell, &plan.tiles[4].slot),
+        (plan.tiles()[4].cell(), plan.tiles()[4].slot()),
         (pin, &GridSlot::Item("1".into()))
     );
-    assert_eq!((plan.tiles[0].rect.x, plan.tiles[0].rect.y), (0.0, 0.0));
+    assert_eq!(
+        (plan.tiles()[0].rect().x, plan.tiles()[0].rect().y),
+        (0.0, 0.0)
+    );
 
     let mut tree = UiTree::new();
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());
@@ -185,7 +176,7 @@ fn sparse_matrix_virtualizes_both_axes_and_keeps_only_the_pinned_cell() {
         let semantic_row = tree.semantic_node(row).unwrap();
         assert_eq!(semantic_row.role, SemanticsRole::Row);
         assert_eq!(semantic_row.position_in_set, Some(ROWS));
-        let first = grid.node(&plan.tiles[0].slot).unwrap();
+        let first = grid.node(plan.tiles()[0].slot()).unwrap();
         let sem = tree.semantic_node(first).unwrap();
         assert_eq!(sem.role, SemanticsRole::GridCell);
         if scroll == [804.0, 500_015.0] {
@@ -229,9 +220,9 @@ fn fractional_bands_and_tail_anchor_survive_repeated_large_resizes() {
     assert_eq!(grid.resize_row(3, 10.75).unwrap(), 3.25);
     assert_eq!(grid.scroll_offset()[1], 14.25);
     let plan = grid.plan(&[]);
-    assert_eq!(plan.visible_rows, 3..5);
-    assert_eq!(plan.tiles[0].rect.y, -7.5);
-    assert_eq!(plan.tiles[0].rect.height, 10.75);
+    assert_eq!(plan.visible_rows(), 3..5);
+    assert_eq!(plan.tiles()[0].rect().y, -7.5);
+    assert_eq!(plan.tiles()[0].rect().height, 10.75);
 }
 
 #[test]
@@ -250,11 +241,11 @@ fn sticky_header_pushes_off_above_slots_but_below_skin_overlays() {
         .spawn_child(root, NodeKind::Box, NodeStyle::default())
         .unwrap();
     let plan = grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
-    assert_eq!(plan.sticky.as_ref().and_then(RowKey::as_str), Some("100"));
-    assert_eq!(plan.visible_rows, 2..5);
-    let tile = plan.tiles.last().unwrap();
+    assert_eq!(plan.sticky().and_then(RowKey::as_str), Some("100"));
+    assert_eq!(plan.visible_rows(), 2..5);
+    let tile = plan.tiles().last().unwrap();
     assert_eq!(
-        (&tile.slot, tile.rect.y, tile.rect.width),
+        (tile.slot(), tile.rect().y, tile.rect().width),
         (&GridSlot::Header("100".into()), -4.0, 80.0)
     );
     let sticky = grid.node(&GridSlot::Header("100".into())).unwrap();
@@ -263,8 +254,8 @@ fn sticky_header_pushes_off_above_slots_but_below_skin_overlays() {
 
     grid.scroll_to([0.0, 48.0]);
     let plan = grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
-    assert_eq!(plan.sticky.as_ref().and_then(RowKey::as_str), Some("200"));
-    assert_eq!(plan.tiles.last().unwrap().rect.y, 0.0);
+    assert_eq!(plan.sticky().and_then(RowKey::as_str), Some("200"));
+    assert_eq!(plan.tiles().last().unwrap().rect().y, 0.0);
     assert_eq!(grid.node(&GridSlot::Header("200".into())), Some(next));
     assert!(tree.children(root).ends_with(&[next, marquee, scrollbar]));
     let sem = tree.semantic_node(next).unwrap();
@@ -289,7 +280,7 @@ fn sticky_header_pushes_off_above_slots_but_below_skin_overlays() {
     assert_eq!(tree.semantic_node(root).unwrap().size_of_set, Some(6));
 
     grid.set_options(grid.options().with_sticky_headers(false));
-    assert_eq!(grid.plan(&[]).sticky, None);
+    assert_eq!(grid.plan(&[]).sticky(), None);
 }
 
 #[test]
@@ -409,11 +400,11 @@ fn modifier_selection_survives_reflow_and_extends_through_offscreen_sections() {
     assert_selected(&grid, &["3", "4"]);
     let plan = grid.plan(&[]);
     let tile = plan
-        .tiles
+        .tiles()
         .iter()
-        .find(|tile| tile.slot == GridSlot::Item("3".into()))
+        .find(|tile| *tile.slot() == GridSlot::Item("3".into()))
         .unwrap();
-    assert_eq!(tile.rect.y, 8.0);
+    assert_eq!(tile.rect().y, 8.0);
 
     grid.set_sections(vec![section(10, [1, 2]), section(30, [5, 6])])
         .unwrap();
@@ -477,11 +468,8 @@ fn arrows_skip_sparse_matrix_gaps_and_reveal_on_both_axes() {
 #[test]
 fn selection_uses_dispatched_clicks_and_arrows_without_realizing_the_range() {
     let mut grid = responsive();
-    grid.set_sections(vec![GridSection {
-        items: (1..=8).map(item).collect(),
-        ..Default::default()
-    }])
-    .unwrap();
+    grid.set_sections(vec![GridSection::new((1..=8).map(item).collect())])
+        .unwrap();
     let mut tree = UiTree::new();
     let root = tree.spawn(
         NodeKind::Box,

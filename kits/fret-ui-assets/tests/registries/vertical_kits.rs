@@ -392,10 +392,7 @@ export component Main() {
         }
         _ => {}
     };
-    let request = WindowRequest {
-        viewport: [f64::from(bounds.width), f64::from(bounds.height)],
-        ..Default::default()
-    };
+    let request = WindowRequest::new([f64::from(bounds.width), f64::from(bounds.height)]);
     let window = table.table.window(request);
     table.reconcile_nodes(&mut ui.tree, &window, bind).unwrap();
     present(&mut ui);
@@ -454,10 +451,7 @@ export component Main() {
     ));
     let offset = table.take_scroll_request_in(&ui.tree).unwrap();
     assert!(offset > 0.0);
-    let tail = table.table.window(WindowRequest {
-        scroll: [0.0, offset],
-        ..request
-    });
+    let tail = table.table.window(request.with_scroll([0.0, offset]));
     table.reconcile_nodes(&mut ui.tree, &tail, bind).unwrap();
     present(&mut ui);
     table.settle_focus(&mut ui.tree);
@@ -531,15 +525,11 @@ export component Main() {
     let grid = grids.get_mut(viewport).unwrap();
     grid.set_viewport([f64::from(bounds.width), f64::from(bounds.height)])
         .unwrap();
-    grid.set_sections(vec![GridSection {
-        category: None,
-        items: (0..80)
-            .map(|index| GridItem {
-                key: fret_base::RowKey::Uint(index),
-                value: UiValue::U64(index),
-            })
+    grid.set_sections(vec![GridSection::new(
+        (0..80)
+            .map(|index| GridItem::new(fret_base::RowKey::Uint(index), UiValue::U64(index)))
             .collect(),
-    }])
+    )])
     .unwrap();
     sync_grid(&mut ui, &mut grids, viewport);
     let tile = |grids: &GridMounts, index| {

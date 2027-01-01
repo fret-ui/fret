@@ -67,7 +67,7 @@ impl DockDamage {
     ) {
         let order = self.current.panes.len();
         let revision = list.revision();
-        let old = self.previous.panes.get(&pane.item);
+        let old = self.previous.panes.get(&pane.item());
         let has_focus_ring = old
             .filter(|old| old.identity == identity && old.revision == revision)
             .map_or_else(|| has_focus_ring(list), |old| old.has_focus_ring);
@@ -84,20 +84,20 @@ impl DockDamage {
             self.damage = DamageRegion::FULL;
         } else if complete || local_damage.is_full() {
             if complete && let Some(old) = old {
-                self.damage.add(old.pane.clip);
+                self.damage.add(old.pane.clip());
             }
-            self.damage.add(pane.clip);
+            self.damage.add(pane.clip());
         } else {
             for mut rect in local_damage.iter() {
-                rect.x += pane.layout_bounds.x;
-                rect.y += pane.layout_bounds.y;
-                if let Some(rect) = rect.intersection(pane.clip) {
+                rect.x += pane.layout_bounds().x;
+                rect.y += pane.layout_bounds().y;
+                if let Some(rect) = rect.intersection(pane.clip()) {
                     self.damage.add(rect);
                 }
             }
         }
         self.current.panes.insert(
-            pane.item,
+            pane.item(),
             PaneFrame {
                 pane,
                 order,
@@ -118,7 +118,7 @@ impl DockDamage {
                 if old.has_focus_ring {
                     return DamageRegion::FULL;
                 }
-                damage.add(old.pane.clip);
+                damage.add(old.pane.clip());
             }
         }
         self.previous
@@ -424,16 +424,16 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
             _ => assert!(region.is_empty()),
         }
         if matches!(frame, 4..=8) {
-            let [out_x, out_y] =
-                mapping.physical_point([pane.layout_bounds.x - 4.0, pane.layout_bounds.y + 6.0]);
+            let [out_x, out_y] = mapping
+                .physical_point([pane.layout_bounds().x - 4.0, pane.layout_bounds().y + 6.0]);
             let out_start = 4 * (out_y as usize * width as usize + out_x as usize);
             assert_eq!(
                 actual[out_start + 3],
                 0,
                 "host pane clip must keep focus rings from bleeding outside pane.clip"
             );
-            let [in_x, in_y] =
-                mapping.physical_point([pane.layout_bounds.x + 13.0, pane.layout_bounds.y + 6.0]);
+            let [in_x, in_y] = mapping
+                .physical_point([pane.layout_bounds().x + 13.0, pane.layout_bounds().y + 6.0]);
             let in_start = 4 * (in_y as usize * width as usize + in_x as usize);
             let expected_in = if matches!(frame, 4 | 6..=8) {
                 [255, 255, 255, 255]
@@ -445,7 +445,7 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
                 &expected_in,
                 "in-pane ring frame {frame}"
             );
-            let [old_x, old_y] = mapping.physical_point([pane.layout_bounds.x + 13.0, 21.7]);
+            let [old_x, old_y] = mapping.physical_point([pane.layout_bounds().x + 13.0, 21.7]);
             let old_start = 4 * (old_y as usize * width as usize + old_x as usize);
             let expected_old = match frame {
                 4 | 6 => [255, 255, 255, 255],

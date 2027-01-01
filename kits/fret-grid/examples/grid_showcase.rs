@@ -13,10 +13,7 @@ use fret_grid::{
 };
 
 fn item(key: &str, label: &str) -> GridItem {
-    GridItem {
-        key: key.into(),
-        value: UiValue::Str(label.into()),
-    }
+    GridItem::new(key.into(), UiValue::Str(label.into()))
 }
 
 fn run_responsive_showcase() {
@@ -35,24 +32,21 @@ fn run_responsive_showcase() {
     );
 
     let sections = vec![
-        GridSection {
-            category: Some(GridCategory {
-                key: "meshes".into(),
-                label: "Meshes".into(),
-            }),
-            items: (0..6)
+        GridSection::new(
+            (0..6)
                 .map(|i| item(&format!("mesh_{i}"), &format!("Mesh #{i}")))
                 .collect(),
-        },
-        GridSection {
-            category: Some(GridCategory {
-                key: "materials".into(),
-                label: "Materials".into(),
-            }),
-            items: (0..5)
+        )
+        .with_category(Some(GridCategory::new("meshes".into(), "Meshes".into()))),
+        GridSection::new(
+            (0..5)
                 .map(|i| item(&format!("mat_{i}"), &format!("Material #{i}")))
                 .collect(),
-        },
+        )
+        .with_category(Some(GridCategory::new(
+            "materials".into(),
+            "Materials".into(),
+        ))),
     ];
     grid.set_sections(sections).expect("unique keys");
 
@@ -66,27 +60,27 @@ fn run_responsive_showcase() {
     let plan = grid.plan(&[]);
     println!(
         "  320x140 @ scroll={:?}: lanes={}, rows={}, visible_rows={:?}, sticky={:?}",
-        plan.scroll_offset,
+        plan.scroll_offset(),
         grid.lanes(),
         grid.row_count(),
-        plan.visible_rows,
-        plan.sticky
+        plan.visible_rows(),
+        plan.sticky()
     );
-    for tile in &plan.tiles {
+    for tile in plan.tiles() {
         println!(
             "    slot={:?} cell=({}, {}) rect=({:.1}, {:.1}, {:.1}x{:.1})",
-            tile.slot,
-            tile.cell.row,
-            tile.cell.column,
-            tile.rect.x,
-            tile.rect.y,
-            tile.rect.width,
-            tile.rect.height
+            *tile.slot(),
+            tile.cell().row(),
+            tile.cell().column(),
+            tile.rect().x,
+            tile.rect().y,
+            tile.rect().width,
+            tile.rect().height
         );
     }
-    assert_eq!(plan.sticky, Some("meshes".into()));
+    assert_eq!(plan.sticky(), Some(&"meshes".into()));
     assert_eq!(
-        plan.tiles.last().map(|tile| &tile.slot),
+        plan.tiles().last().map(|tile| tile.slot()),
         Some(&GridSlot::Header("meshes".into()))
     );
 
@@ -110,15 +104,14 @@ fn run_responsive_showcase() {
     assert!(grid.selected().contains(&"mesh_5".into()));
 
     // Replacing sections retains selection for surviving keys and drops removed ones.
-    grid.set_sections(vec![GridSection {
-        category: Some(GridCategory {
-            key: "meshes".into(),
-            label: "Meshes".into(),
-        }),
-        items: (1..6)
-            .map(|i| item(&format!("mesh_{i}"), &format!("Mesh #{i}")))
-            .collect(),
-    }])
+    grid.set_sections(vec![
+        GridSection::new(
+            (1..6)
+                .map(|i| item(&format!("mesh_{i}"), &format!("Mesh #{i}")))
+                .collect(),
+        )
+        .with_category(Some(GridCategory::new("meshes".into(), "Meshes".into()))),
+    ])
     .expect("valid section replacement");
     assert!(!grid.selected().contains(&"mesh_0".into()));
     assert!(grid.selected().contains(&"mesh_5".into()));
@@ -168,40 +161,40 @@ fn run_matrix_showcase() {
     let plan = grid.plan(&[sword_cell]);
     println!(
         "  Matrix window: visible_rows={:?}, visible_cols={:?}, content_size={:?}, tiles={}",
-        plan.visible_rows,
-        plan.visible_columns,
-        plan.content_size,
-        plan.tiles.len()
+        plan.visible_rows(),
+        plan.visible_columns(),
+        plan.content_size(),
+        plan.tiles().len()
     );
-    for tile in &plan.tiles {
-        if !matches!(tile.slot, GridSlot::Empty(_)) {
+    for tile in plan.tiles() {
+        if !matches!(*tile.slot(), GridSlot::Empty(_)) {
             println!(
                 "    occupied/pinned slot={:?} cell=({}, {}) rect=({:.1}, {:.1}, {:.1}x{:.1})",
-                tile.slot,
-                tile.cell.row,
-                tile.cell.column,
-                tile.rect.x,
-                tile.rect.y,
-                tile.rect.width,
-                tile.rect.height
+                *tile.slot(),
+                tile.cell().row(),
+                tile.cell().column(),
+                tile.rect().x,
+                tile.rect().y,
+                tile.rect().width,
+                tile.rect().height
             );
         }
     }
     assert!(
-        plan.tiles
+        plan.tiles()
             .iter()
-            .any(|tile| tile.slot == GridSlot::Item("sword".into())),
+            .any(|tile| *tile.slot() == GridSlot::Item("sword".into())),
         "pinned offscreen cell must stay in the plan"
     );
     assert!(
-        plan.tiles
+        plan.tiles()
             .iter()
-            .any(|tile| tile.slot == GridSlot::Item("potion".into()))
+            .any(|tile| *tile.slot() == GridSlot::Item("potion".into()))
     );
     assert!(
-        plan.tiles
+        plan.tiles()
             .iter()
-            .any(|tile| matches!(tile.slot, GridSlot::Empty(_)))
+            .any(|tile| matches!(*tile.slot(), GridSlot::Empty(_)))
     );
 
     // Removing a selected cell clears both occupancy and selection.
@@ -210,12 +203,12 @@ fn run_matrix_showcase() {
     let removed = grid
         .remove_cell(Cell::new(1, 2))
         .expect("potion cell was occupied");
-    assert_eq!(removed.key, "potion".into());
+    assert_eq!(removed.key().as_str(), Some("potion"));
     assert!(grid.item_at(Cell::new(1, 2)).is_none());
     assert!(!grid.selected().contains(&"potion".into()));
     println!(
         "  Removed {:?} at (1, 2); occupancy and selection cleared.",
-        removed.key
+        removed.key()
     );
 }
 

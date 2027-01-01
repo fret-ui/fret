@@ -142,13 +142,13 @@ fn tree_groups_multi_sort_resize_rows_and_status_facets() {
     assert_eq!(sheet(&web).window().row_count(), full);
     click(&mut web, [166., 18.], 0);
     assert_eq!(
-        sheet(&web).table.sort_spec()[0].direction,
+        sheet(&web).table.sort_spec()[0].direction(),
         fret_table::SortDirection::Descending
     );
     click(&mut web, [440., 18.], 1);
     assert_eq!(sheet(&web).table.sort_spec().len(), 2);
     drag(&mut web, [374., 20.], [414., 20.]);
-    assert_eq!(sheet(&web).window().columns[1].width, 308.);
+    assert_eq!(sheet(&web).window().columns[1].width(), 308.);
     drag(&mut web, [44., 53.], [42., 147.]);
     assert_eq!(web.scene.selected(), (3, "rows"));
     let top = web.scene.bounds.y;
@@ -167,10 +167,10 @@ fn large_table_virtualizes_both_axes_and_counts_one_hundred_million_cells() {
     assert_eq!((window.row_count(), window.column_count()), (100_000, 1000));
     assert!(window.rows.len() < 30 && window.columns.len() < 15);
     click(&mut web, [820., 21.], 0);
-    assert_eq!(sheet(&web).table.sort_spec()[0].column, "Size");
+    assert_eq!(sheet(&web).table.sort_spec()[0].column(), "Size");
     assert!(web.wheel(500., 360., 0., 2_000_000., 0));
     settle(&mut web);
-    assert!(sheet(&web).window().rows[0].index > 50_000);
+    assert!(sheet(&web).window().rows[0].index() > 50_000);
     pointer(&mut web, "pointerdown", [198., 72.], 0);
     pointer(&mut web, "pointermove", [580., 184.], 0);
     settle(&mut web);
@@ -182,9 +182,9 @@ fn large_table_virtualizes_both_axes_and_counts_one_hundred_million_cells() {
     assert!(web.trackpad_scroll(120., 200., 50000., 0., 0, "move"));
     settle(&mut web);
     let window = sheet(&web).window();
-    assert_eq!(window.columns[0].key, "ID");
-    assert_eq!(window.columns.last().unwrap().key, "Status");
-    assert!(window.columns[1].index > 300);
+    assert_eq!(window.columns[0].key(), "ID");
+    assert_eq!(window.columns.last().unwrap().key(), "Status");
+    assert!(window.columns[1].index() > 300);
     assert!(web.key_down("a", "KeyA", 8, false).unwrap());
     settle(&mut web);
     assert_eq!(web.scene.selected(), (100_000_000, "cells"));
@@ -192,7 +192,7 @@ fn large_table_virtualizes_both_axes_and_counts_one_hundred_million_cells() {
     settle(&mut web);
     assert_eq!(web.snapshot().selected, 0);
     drag(&mut web, [1434., 450.], [1434., 770.]);
-    assert!(sheet(&web).window().rows.last().unwrap().index >= 99_999);
+    assert!(sheet(&web).window().rows.last().unwrap().index() >= 99_999);
 }
 #[test]
 fn catalog_reflows_sticks_and_toggles_one_exception() {
@@ -214,8 +214,8 @@ fn catalog_reflows_sticks_and_toggles_one_exception() {
     assert_eq!(web.snapshot().selected, 4);
     assert!(web.wheel(90., 200., 0., 320., 0));
     settle(&mut web);
-    assert!(catalog(&web).plan.sticky.is_some());
-    assert!(catalog(&web).plan.visible_rows.start > 0);
+    assert!(catalog(&web).plan.sticky().is_some());
+    assert!(catalog(&web).plan.visible_rows().start > 0);
 }
 #[test]
 fn matrix_drag_moves_a_stable_item_to_an_empty_slot() {
@@ -224,7 +224,7 @@ fn matrix_drag_moves_a_stable_item_to_an_empty_slot() {
     switch(&mut web, "grid-matrix");
     let src = Cell::new(0, 0);
     let dst = Cell::new(0, 1);
-    let key = catalog(&web).grid.item_at(src).unwrap().key.clone();
+    let key = catalog(&web).grid.item_at(src).unwrap().key().clone();
     assert!(catalog(&web).grid.item_at(dst).is_none());
     pointer(&mut web, "pointerdown", [44., 36.], 0);
     pointer(&mut web, "pointermove", [58., 36.], 0);
@@ -449,11 +449,11 @@ fn catalog_reflow_preserves_the_reading_anchor_and_exceptions() {
         let g = catalog(web);
         let tile = g
             .plan
-            .tiles
+            .tiles()
             .iter()
-            .find(|t| matches!(t.slot, fret_grid::GridSlot::Item(_)))
+            .find(|t| matches!(t.slot(), fret_grid::GridSlot::Item(_)))
             .unwrap();
-        (tile.slot.clone(), tile.rect.y)
+        (tile.slot().clone(), tile.rect().y)
     };
     let before = anchor(&web);
     let old = web.scene.scroll;
@@ -474,7 +474,10 @@ fn sticky_occlusion_clips_hits_marquee_and_keyboard_defaults() {
     assert_eq!(g.inset(), 36.);
     assert!(g.hit([40., 10.]).is_none());
     let hidden = fret_grid::RowKey::Uint(0);
-    assert_eq!(g.plan.tiles[0].rect.y + g.plan.tiles[0].rect.height, 20.);
+    assert_eq!(
+        g.plan.tiles()[0].rect().y + g.plan.tiles()[0].rect().height,
+        20.
+    );
     drag(&mut web, [40., 70.], [40., 5.]);
     assert_eq!(web.scene.selected().0, 1);
     assert!(!catalog(&web).grid.selected_view().contains(&hidden));
@@ -539,15 +542,15 @@ fn pinned_handles_win_at_the_seam_and_leave_a_center_pane() {
             let w = sheet(&web).window();
             let clip = w.column_clip(ColumnPin::None);
             let seam = clip.end as f32;
-            assert_eq!(sheet(&web).divider(seam).unwrap().key, "Status");
-            assert_eq!(sheet(&web).divider(seam - 1.).unwrap().key, "Collection");
-            let old = w.columns.last().unwrap().width;
+            assert_eq!(sheet(&web).divider(seam).unwrap().key(), "Status");
+            assert_eq!(sheet(&web).divider(seam - 1.).unwrap().key(), "Collection");
+            let old = w.columns.last().unwrap().width();
             drag(&mut web, [physical(seam), 20.], [physical(seam + 16.), 20.]);
-            assert!(sheet(&web).table.column("Status").unwrap().size < old as f32);
-            assert_eq!(sheet(&web).table.column("Collection").unwrap().size, 186.);
+            assert!(sheet(&web).table.column("Status").unwrap().size() < old as f32);
+            assert_eq!(sheet(&web).table.column("Collection").unwrap().size(), 186.);
             for pin in [ColumnPin::Left, ColumnPin::Right] {
                 let w = sheet(&web).window();
-                let col = w.columns.iter().find(|c| c.pin == pin).unwrap();
+                let col = w.columns.iter().find(|c| c.pin() == pin).unwrap();
                 let start = scene::Sheet::handle(col) + 1.;
                 let end = if pin == ColumnPin::Left {
                     start + 250.
@@ -561,12 +564,12 @@ fn pinned_handles_win_at_the_seam_and_leave_a_center_pane() {
             press(&mut web, "ArrowDown");
             let s = sheet(&web);
             let cell = s.focus.unwrap();
-            assert_eq!(s.table.columns()[cell.column].pin, ColumnPin::None);
+            assert_eq!(s.table.columns()[cell.column()].pin(), ColumnPin::None);
             assert!(
                 s.window()
                     .columns
                     .iter()
-                    .any(|c| c.visible && c.index == cell.column)
+                    .any(|c| c.visible() && c.index() == cell.column())
             );
         }
     }
@@ -578,34 +581,38 @@ fn deep_keyboard_navigation_starts_in_view_and_activation_reveals_the_cursor() {
     switch(&mut web, "grid-50k");
     assert!(web.wheel(120., 200., 0., 400_000., 0));
     settle(&mut web);
-    let visible = catalog(&web).plan.visible_rows.clone();
+    let visible = catalog(&web).plan.visible_rows().clone();
     press(&mut web, "ArrowDown");
     let grid = &catalog(&web).grid;
     let key = grid.selection_cursor().unwrap().clone();
-    assert!(visible.contains(&grid.cell_of(&key).unwrap().row));
+    assert!(visible.contains(&grid.cell_of(&key).unwrap().row()));
     assert!(web.wheel(120., 200., 0., -400_000., 0));
     settle(&mut web);
     press(&mut web, " ");
     assert!(
         catalog(&web)
             .plan
-            .tiles
+            .tiles()
             .iter()
-            .any(|t| t.slot == fret_grid::GridSlot::Item(key.clone()))
+            .any(|t| *t.slot() == fret_grid::GridSlot::Item(key.clone()))
     );
     switch(&mut web, "table-100k");
     press(&mut web, "ArrowDown");
     let focus = sheet(&web).focus.unwrap();
     assert!(web.wheel(120., 200., 30_000., 2_000_000., 0));
     settle(&mut web);
-    assert!(sheet(&web).window().rows[0].index > 50_000);
+    assert!(sheet(&web).window().rows[0].index() > 50_000);
     press(&mut web, " ");
     let w = sheet(&web).window();
-    assert!(w.rows.iter().any(|r| r.visible && r.index == focus.row));
+    assert!(
+        w.rows
+            .iter()
+            .any(|r| r.visible() && r.index() == focus.row())
+    );
     assert!(
         w.columns
             .iter()
-            .any(|c| c.visible && c.index == focus.column)
+            .any(|c| c.visible() && c.index() == focus.column())
     );
 }
 
@@ -626,7 +633,7 @@ fn resets_reuse_backing_data_and_restore_defaults() {
     assert_eq!(row(&web), backing);
     assert_eq!(sheet(&web).filter, "All");
     assert!(sheet(&web).table.sort_spec().is_empty());
-    assert_eq!(sheet(&web).table.column("Asset").unwrap().size, 268.);
+    assert_eq!(sheet(&web).table.column("Asset").unwrap().size(), 268.);
     assert_eq!(web.scene.scroll, [0.; 2]);
     assert_eq!(web.scene.selected().0, 0);
     switch(&mut web, "grid-50k");

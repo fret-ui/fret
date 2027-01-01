@@ -153,7 +153,7 @@ impl Document {
         if self.curve.active_gesture().is_some() {
             return false;
         }
-        if self.curve.matches_snapshot(&edit.after) {
+        if self.curve.matches_snapshot(edit.after()) {
             return true;
         }
         if !self.curve.replay_transaction(&edit) {
@@ -165,10 +165,10 @@ impl Document {
     }
 
     pub fn commit_gradient(&mut self, edit: EditTransaction<GradientSnapshot>) -> bool {
-        if self.gradient.snapshot() != edit.before {
+        if self.gradient.snapshot() != *edit.before() {
             return false;
         }
-        self.gradient.restore(&edit.after);
+        self.gradient.restore(edit.after());
         self.record("Edit gradient", DocumentEdit::Gradient(edit));
         self.gradient_revision = self.revision;
         true
@@ -248,9 +248,9 @@ impl Document {
                 }
                 [DocumentEdit::Gradient(edit)] => {
                     let (from, to) = if redo {
-                        (&edit.before, &edit.after)
+                        (edit.before(), edit.after())
                     } else {
-                        (&edit.after, &edit.before)
+                        (edit.after(), edit.before())
                     };
                     if gradient.snapshot() != *from {
                         return Err("Stale gradient edit".into());
@@ -261,9 +261,9 @@ impl Document {
                 }
                 [DocumentEdit::Curve(edit)] => {
                     let (from, to) = if redo {
-                        (&edit.before, &edit.after)
+                        (edit.before(), edit.after())
                     } else {
-                        (&edit.after, &edit.before)
+                        (edit.after(), edit.before())
                     };
                     if !curve.matches_snapshot(from) {
                         return Err("Stale curve edit".into());

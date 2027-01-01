@@ -193,7 +193,7 @@ fn drag_number_table_and_builtin_toggle_share_one_dispatch_and_focus_chain() {
         .target,
         Some(field)
     );
-    assert_eq!(table.table.column("name").unwrap().size, 64.0);
+    assert_eq!(table.table.column("name").unwrap().size(), 64.0);
     let resize_point = [divider_point[0] + 24.0, field_point[1]];
     let move_table = PointerPhase::Move([24.0, 0.0]).at(touch, resize_point);
     assert_eq!(
@@ -208,7 +208,7 @@ fn drag_number_table_and_builtin_toggle_share_one_dispatch_and_focus_chain() {
         .target,
         Some(divider)
     );
-    assert_eq!(table.table.column("name").unwrap().size, 88.0);
+    assert_eq!(table.table.column("name").unwrap().size(), 88.0);
     assert_eq!(
         ui.tree.semantic_node(field).unwrap().numeric.unwrap().value,
         14.0
@@ -238,7 +238,7 @@ fn drag_number_table_and_builtin_toggle_share_one_dispatch_and_focus_chain() {
     );
     assert_eq!(release.target, Some(divider));
     assert_eq!(ui.tree.pointer_capture(touch), None);
-    assert_eq!(table.table.column("name").unwrap().size, 88.0);
+    assert_eq!(table.table.column("name").unwrap().size(), 88.0);
     assert_eq!(ui.tree.focused(), Some(divider));
     assert!(!ui.tree.pseudo_state(toggle).contains(PseudoState::CHECKED));
     assert_eq!(

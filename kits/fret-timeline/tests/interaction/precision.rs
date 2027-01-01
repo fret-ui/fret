@@ -59,7 +59,7 @@ fn warmed(mut timeline: TimelineController, tracks: usize, handles: usize) {
     let scrub = timeline.begin_scrub(50.0).unwrap();
     let (_, allocations) = fret_test::measure_allocations(|| {
         for i in 0..8 {
-            timeline.scrub_to(scrub.id, 100.0 + f64::from(i)).unwrap();
+            timeline.scrub_to(scrub.id(), 100.0 + f64::from(i)).unwrap();
             assert_eq!(
                 timeline.curve_editor(CURVES, height).tracks().count(),
                 tracks
@@ -163,11 +163,7 @@ fn b14_offscreen_projection_follows_selection_and_rollback() {
 fn b15_pixel_magnets_and_b16_multi_key_translation() {
     for zoom in [25.0, 100.0, 1600.0] {
         let (snapshot, [a, b, _]) = snapshot();
-        let marker = TimelineMarker {
-            id: MarkerId(1),
-            label: "Beat".into(),
-            time: 1.5,
-        };
+        let marker = TimelineMarker::new(MarkerId(1), 1.5, "Beat".into());
         let mut timeline = TimelineController::new(snapshot.with_markers([marker]).unwrap());
         *timeline.time_axis_mut() = TimeAxisTransform::new(0.0, zoom);
         let mut targets = TimelineSnapTargets::default();
@@ -189,9 +185,9 @@ fn b15_pixel_magnets_and_b16_multi_key_translation() {
         }
         assert!(timeline.cancel(id).is_some());
         let tx = timeline.begin_marker_drag(MarkerId(1), 1.5 * zoom).unwrap();
-        timeline.drag_transport(tx.id, 1.5 * zoom + 3.0).unwrap();
-        assert_ne!(timeline.snapshot().marker(MarkerId(1)).unwrap().time, 1.5);
-        assert!(timeline.cancel(tx.id).is_some());
+        timeline.drag_transport(tx.id(), 1.5 * zoom + 3.0).unwrap();
+        assert_ne!(timeline.snapshot().marker(MarkerId(1)).unwrap().time(), 1.5);
+        assert!(timeline.cancel(tx.id()).is_some());
     }
 }
 
@@ -283,11 +279,10 @@ fn b18_time_extend_preview_cancel_veto_undo_redo_and_bounds() {
 }
 
 fn markers(times: &[f64]) -> impl Iterator<Item = TimelineMarker> + '_ {
-    times.iter().enumerate().map(|(i, &time)| TimelineMarker {
-        id: MarkerId(i as u64 + 1),
-        label: "Beat".into(),
-        time,
-    })
+    times
+        .iter()
+        .enumerate()
+        .map(|(i, &time)| TimelineMarker::new(MarkerId(i as u64 + 1), time, "Beat".into()))
 }
 
 #[test]
@@ -449,7 +444,7 @@ fn live_curve_geometry_moves_without_allocating_on_either_output() {
         let (mesh, batches) = renderer.curve_strokes(t, CURVES, 1600.0, 1.0);
         let mut uploaded = DefaultHasher::new();
         assert_eq!(batches.len(), 2);
-        for i in batches[1].indices.clone() {
+        for i in batches[1].indices().clone() {
             mesh.vertices[mesh.indices[i as usize] as usize]
                 .position
                 .map(f32::to_bits)

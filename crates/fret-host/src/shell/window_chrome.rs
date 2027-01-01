@@ -1414,8 +1414,8 @@ mod tests {
             .unwrap();
         for id in [LEFT, RIGHT] {
             let pane = frame.placement(dock.bound_item(id).unwrap()).unwrap();
-            let x = pane.layout_bounds.x as usize + 4;
-            let y = pane.layout_bounds.y as usize;
+            let x = pane.layout_bounds().x as usize + 4;
+            let y = pane.layout_bounds().y as usize;
             let [r, g, b] = COLORS[id.0 as usize - 1];
             assert_eq!(pixel(x, 48), [96, 165, 250, 255]);
             assert_eq!(pixel(x, 50), [54, 77, 104, 255]);

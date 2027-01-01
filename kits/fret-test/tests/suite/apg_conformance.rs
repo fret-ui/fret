@@ -749,16 +749,13 @@ export component Main() {
                 .into_iter()
                 .map(|(key, rank)| {
                     let mut row = Row::new(key);
-                    row.cells.insert(rank_column.clone(), UiValue::I64(rank));
+                    row.set_cell(rank_column.clone(), UiValue::I64(rank));
                     row
                 })
                 .collect(),
         )
         .unwrap();
-    let request = WindowRequest {
-        viewport: [280.0, 96.0],
-        ..Default::default()
-    };
+    let request = WindowRequest::new([280.0, 96.0]);
     let reconcile = |apg: &mut ApgSurface, table: &mut fret_table::MountedTable| {
         let window = table.table.window(request);
         table

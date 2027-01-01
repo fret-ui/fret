@@ -18,7 +18,7 @@ fn model(grouped: bool) -> Table {
 
 fn scaled_model(grouped: bool, count: usize, hierarchy: bool) -> Table {
     let mut left = ColumnDef::new("name", 40.);
-    left.pin = ColumnPin::Left;
+    left.set_pin(ColumnPin::Left);
     let mut table = Table::new(vec![
         left,
         ColumnDef::new("price", 80.),
@@ -26,13 +26,13 @@ fn scaled_model(grouped: bool, count: usize, hierarchy: bool) -> Table {
     ])
     .unwrap();
     table
-        .set_column_groups(vec![ColumnGroup {
-            key: "metrics".into(),
-            label: "Metrics".into(),
-            children: ["price", "qty"]
+        .set_column_groups(vec![ColumnGroup::new(
+            "metrics".into(),
+            "Metrics".into(),
+            ["price", "qty"]
                 .map(|key| ColumnGroupChild::Leaf(key.into()))
                 .into(),
-        }])
+        )])
         .unwrap();
     if grouped {
         table.set_group_by(Some("group".into()));
@@ -43,10 +43,9 @@ fn scaled_model(grouped: bool, count: usize, hierarchy: bool) -> Table {
                 .map(|i| {
                     let mut row = Row::new(format!("record-{i}"));
                     if hierarchy && i % 10 == 1 {
-                        row.parent = Some(format!("record-{}", i - 1).into());
+                        row.set_parent(Some(format!("record-{}", i - 1).into()));
                     }
-                    row.cells
-                        .insert("group".into(), UiValue::I64((i / 100) as i64));
+                    row.set_cell("group".into(), UiValue::I64((i / 100) as i64));
                     row
                 })
                 .collect(),
@@ -56,13 +55,10 @@ fn scaled_model(grouped: bool, count: usize, hierarchy: bool) -> Table {
 }
 
 fn request(y: f64) -> WindowRequest<'static> {
-    WindowRequest {
-        viewport: [160., 120.],
-        scroll: [10., y],
-        overscan: [1, 1],
-        sticky_groups: true,
-        ..Default::default()
-    }
+    WindowRequest::new([160., 120.])
+        .with_scroll([10., y])
+        .with_overscan([1, 1])
+        .with_sticky_groups(true)
 }
 
 #[test]
@@ -73,17 +69,15 @@ fn reusable_windows_match_snapshots_and_allow_source_lookup() {
         let mut reference = model(grouped);
         let pins = ["record-220".into()];
         for i in [0, 1, 4, 5, 85, 99, 100, 101, 102, 104, 201, 498, 500, 0] {
-            let req = WindowRequest {
-                pinned_rows: &pins,
-                scroll: [i as f64, 24. * i as f64],
-                ..request(0.)
-            };
+            let req = request(0.)
+                .with_pinned_rows(&pins)
+                .with_scroll([i as f64, 24. * i as f64]);
             let expected = reference.window_at(req);
             let window = table.window_at_into(req, &mut scratch);
             assert_eq!(window, &expected);
             for band in &window.rows {
-                if let TableRowKey::Data(key) = &band.row.key {
-                    assert_eq!(&table.row(key).unwrap().key, key);
+                if let TableRowKey::Data(key) = band.row().key() {
+                    assert_eq!(table.row(key).unwrap().key(), key);
                 }
             }
         }
@@ -103,9 +97,15 @@ fn reusable_windows_match_snapshots_and_allow_source_lookup() {
                         band.sticky(),
                         band.visible()
                     ),
-                    (slot.index, slot.y, slot.height, slot.sticky, slot.visible)
+                    (
+                        slot.index(),
+                        slot.y(),
+                        slot.height(),
+                        slot.sticky(),
+                        slot.visible()
+                    )
                 );
-                assert_eq!(band.row(), &slot.row);
+                assert_eq!(band.row(), slot.row());
             }
         });
         assert_eq!(stats.count_total, 0);
@@ -139,7 +139,7 @@ fn sticky_replacement_projects_once_without_allocating() {
             assert!(sticky.sticky() && sticky.visible());
             assert!(rows.all(|row| row.index() > 0));
             let window = projection.window_into(&mut window);
-            assert_eq!(window.rows.iter().filter(|row| row.index == 0).count(), 1);
+            assert_eq!(window.rows.iter().filter(|row| row.index() == 0).count(), 1);
         }
     });
     assert_eq!((stats.count_total, stats.bytes_total), (0, 0), "{stats:?}");
@@ -308,10 +308,7 @@ fn mounted_pixel_step_including_binding_and_surface_layout_allocates_nothing() {
         let mut buffers = TableWindowBuffers::default();
         tree.track_layout_solves(true);
         let mut frame = |tree: &mut UiTree, y| {
-            let request = WindowRequest {
-                viewport: [160., 960.],
-                ..request(y)
-            };
+            let request = request(y).with_viewport([160., 960.]);
             let window = table
                 .sync_window_into(tree, request, &mut buffers, |_, _| {})
                 .unwrap();
@@ -435,10 +432,10 @@ fn sorted_keyed_headers_reuse_semantic_properties() {
     with_mount(false, |tree, table, header| {
         let price = tree.children(header)[1];
         tree.node_mut(price).unwrap().set_key("price").unwrap();
-        table.table.set_sort(vec![SortColumn {
-            column: "price".into(),
-            direction: SortDirection::Descending,
-        }]);
+        table.table.set_sort(vec![SortColumn::new(
+            "price".into(),
+            SortDirection::Descending,
+        )]);
         table.table.set_query_mode(TableQueryMode::Remote);
         let mut buffers = TableWindowBuffers::default();
         assert_idle(|| {
@@ -462,12 +459,10 @@ fn sorted_keyed_headers_reuse_semantic_properties() {
 fn idle_offscreen_editor_reuses_resident_rows_and_columns() {
     with_mount(false, |tree, table, _| {
         let mut buffers = TableWindowBuffers::default();
-        let mut req = WindowRequest {
-            viewport: [120., 120.],
-            overscan: [0, 0],
-            scroll: [0., 0.],
-            ..request(0.)
-        };
+        let mut req = request(0.)
+            .with_viewport([120., 120.])
+            .with_overscan([0, 0])
+            .with_scroll([0., 0.]);
         table
             .sync_window_into(tree, req, &mut buffers, |_, _| {})
             .unwrap();
@@ -483,13 +478,18 @@ fn idle_offscreen_editor_reuses_resident_rows_and_columns() {
             .unwrap();
         tree.set_text_input(editor, Some(Default::default()));
         tree.set_focus(Some(editor));
-        req.scroll = [80., 480.];
+        req = req.with_scroll([80., 480.]);
         assert_idle(|| {
             let window = table
                 .sync_window_into(tree, req, &mut buffers, |_, _| {})
                 .unwrap();
-            assert!(window.rows.iter().all(|row| row.index > 0));
-            assert!(window.columns.iter().all(|column| column.key != key.column));
+            assert!(window.rows.iter().all(|row| row.index() > 0));
+            assert!(
+                window
+                    .columns
+                    .iter()
+                    .all(|column| column.key() != &key.column)
+            );
             assert_eq!(table.cell_node(&key), Some(editor));
             assert!(tree.is_text_editing(editor));
         });
@@ -521,10 +521,10 @@ fn unkeyed_headers_release_only_adapter_sort_directions() {
         };
         author(tree, name, Direction::Ascending);
         tree.node_mut(price).unwrap().set_key("price").unwrap();
-        table.table.set_sort(vec![SortColumn {
-            column: "price".into(),
-            direction: SortDirection::Descending,
-        }]);
+        table.table.set_sort(vec![SortColumn::new(
+            "price".into(),
+            SortDirection::Descending,
+        )]);
         let window = table.table.window(request(0.));
         table.reconcile_nodes(tree, &window, |_, _| {}).unwrap();
         assert_eq!(sort(tree, price), Some(Direction::Descending));
@@ -581,18 +581,18 @@ fn grouped_headers_and_row_parents_follow_recycled_slots() {
             assert!(tree.semantic_node(table).unwrap().tree_grid);
             let mut checked = 0;
             for row in &window.rows {
-                let Some(node) = mounted.row_node(&row.row.key) else {
+                let Some(node) = mounted.row_node(row.row().key()) else {
                     continue;
                 };
                 let sem = tree.authored_semantics(node).unwrap();
-                assert_eq!(sem.level, Some(row.row.depth));
-                assert_eq!(sem.position_in_set, Some(row.index + 3));
-                assert_eq!(sem.flags.contains(F::EXPANDED), row.row.expanded);
-                if row.row.depth == 1 && y == 0. {
-                    assert_eq!(sem.row_parent, mounted.row_node(&window.rows[0].row.key));
+                assert_eq!(sem.level, Some(row.row().depth()));
+                assert_eq!(sem.position_in_set, Some(row.index() + 3));
+                assert_eq!(sem.flags.contains(F::EXPANDED), row.row().expanded());
+                if row.row().depth() == 1 && y == 0. {
+                    assert_eq!(sem.row_parent, mounted.row_node(window.rows[0].row().key()));
                     assert!(sem.row_parent.is_some());
                 }
-                let TableRowKey::Data(key) = &row.row.key else {
+                let TableRowKey::Data(key) = row.row().key() else {
                     continue;
                 };
                 let cell = mounted
@@ -682,11 +682,11 @@ fn three_and_four_level_header_bind_and_layout_remain_allocation_free() {
                 let (row, node) = header_row(tree, table, key);
                 order.push(row);
                 headers.push(node);
-                children = vec![ColumnGroupChild::Group(ColumnGroup {
-                    key: key.into(),
-                    label: key.into(),
+                children = vec![ColumnGroupChild::Group(ColumnGroup::new(
+                    key.into(),
+                    key.into(),
                     children,
-                })];
+                ))];
             }
             let ColumnGroupChild::Group(group) = children.remove(0) else {
                 unreachable!()
@@ -820,17 +820,14 @@ fn offscreen_parent_retains_identity_until_reentry() {
             let window = mounted
                 .sync_window_into(
                     &mut ui.tree,
-                    WindowRequest {
-                        sticky_groups: false,
-                        ..request(y)
-                    },
+                    request(y).with_sticky_groups(false),
                     &mut buffers,
                     |_, _| {},
                 )
                 .unwrap();
-            assert_eq!(window.rows.iter().any(|r| r.index == 0), y == 0.);
-            let child = window.rows.iter().find(|r| r.row.depth == 1).unwrap();
-            let node = mounted.row_node(&child.row.key).unwrap();
+            assert_eq!(window.rows.iter().any(|r| r.index() == 0), y == 0.);
+            let child = window.rows.iter().find(|r| r.row().depth() == 1).unwrap();
+            let node = mounted.row_node(child.row().key()).unwrap();
             let tree = &ui.tree;
             let current = tree.semantic_node(node).unwrap().row_parent.unwrap();
             let live = consumer
@@ -840,7 +837,7 @@ fn offscreen_parent_retains_identity_until_reentry() {
             assert_eq!(*parent.get_or_insert(current), current);
             assert_eq!(tree.semantic_node(current).unwrap().level, Some(0));
             if y == 0. {
-                assert_eq!(mounted.row_node(&window.rows[0].row.key), Some(current));
+                assert_eq!(mounted.row_node(window.rows[0].row().key()), Some(current));
             }
         }
     });
@@ -857,13 +854,13 @@ fn pinned_header_segments_publish_their_own_contiguous_spans() {
         let viewport = tree.children(table)[0];
         mounted
             .table
-            .set_column_groups(vec![ColumnGroup {
-                key: "tools".into(),
-                label: "Tools".into(),
-                children: ["name", "price", "qty"]
+            .set_column_groups(vec![ColumnGroup::new(
+                "tools".into(),
+                "Tools".into(),
+                ["name", "price", "qty"]
                     .map(|key| ColumnGroupChild::Leaf(key.into()))
                     .into(),
-            }])
+            )])
             .unwrap();
         let (row, left) = header_row(tree, table, "tools");
         tree.node_mut(left).unwrap().clear_key().unwrap();
@@ -908,10 +905,12 @@ fn hundred_million_cell_drag_stores_only_the_axes() {
         .unwrap();
     table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
     let seat = SeatId::PRIMARY;
-    let drag = |rows: usize, columns: usize| TableMarquee {
-        target: MarqueeTarget::Cells,
-        start: [0.; 2],
-        end: [columns as f64 * 40., rows as f64 * 24.],
+    let drag = |rows: usize, columns: usize| {
+        TableMarquee::new(
+            MarqueeTarget::Cells,
+            [0.; 2],
+            [columns as f64 * 40., rows as f64 * 24.],
+        )
     };
     let start = std::time::Instant::now();
     let stats = measure(|| {
@@ -957,10 +956,7 @@ fn rtl_horizontal_scroll_with_pins_disabled_rows_and_marquee_reuses_storage() {
             .table
             .set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
         let mut buffers = TableWindowBuffers::default();
-        let req = |x, y| WindowRequest {
-            scroll: [x, y],
-            ..request(y)
-        };
+        let req = |x, y| request(y).with_scroll([x, y]);
         for i in 0..100 {
             mounted
                 .sync_window_into(
@@ -990,15 +986,11 @@ fn rtl_horizontal_scroll_with_pins_disabled_rows_and_marquee_reuses_storage() {
                 .sync_window_into(tree, req(x, 11_880.), &mut buffers, |_, _| {})
                 .unwrap();
             assert_eq!(window.scroll[0], x);
-            assert_eq!(window.columns[0].pin, ColumnPin::Left);
+            assert_eq!(window.columns[0].pin(), ColumnPin::Left);
             assert_eq!(mounted.table.selected_row_count(), 49);
             mounted.table.preview_marquee(
                 SeatId::PRIMARY,
-                TableMarquee {
-                    target: MarqueeTarget::Cells,
-                    start: [0., 0.],
-                    end: [110. + x, 12_000.],
-                },
+                TableMarquee::new(MarqueeTarget::Cells, [0., 0.], [110. + x, 12_000.]),
             );
             assert_eq!(
                 mounted.table.selected_cell_count(),
@@ -1014,11 +1006,7 @@ fn repeated_freezes_coalesce_matching_axes_and_keep_counts_allocation_free() {
     let mut table = model(false);
     table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
     for i in 0..24 {
-        let drag = TableMarquee {
-            target: MarqueeTarget::Cells,
-            start: [0., 0.],
-            end: [200., 12_000.],
-        };
+        let drag = TableMarquee::new(MarqueeTarget::Cells, [0., 0.], [200., 12_000.]);
         table.select_marquee(drag, true);
         assert!(table.move_column("price", if i % 2 == 0 { 2 } else { 1 }));
         let stats = measure(|| {
@@ -1042,10 +1030,12 @@ fn sparse_holes_do_not_split_or_duplicate_wide_axes_on_freeze() {
         .set_rows((0..1_000).map(|i| Row::new(i.to_string())).collect())
         .unwrap();
     table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
-    let strip = |y, height| TableMarquee {
-        target: MarqueeTarget::Cells,
-        start: [0., y * 24.],
-        end: [400_000., (y + height) * 24.],
+    let strip = |y, height| {
+        TableMarquee::new(
+            MarqueeTarget::Cells,
+            [0., y * 24.],
+            [400_000., (y + height) * 24.],
+        )
     };
     assert!(table.select_marquee(strip(0., 1_000.), false));
     for i in 0..1_000 {
@@ -1059,10 +1049,7 @@ fn sparse_holes_do_not_split_or_duplicate_wide_axes_on_freeze() {
         for i in 0..16 {
             assert!(table.select_marquee(strip(f64::from(i * 2), 1.), true));
         }
-        table.set_sort(vec![SortColumn {
-            column: "0".into(),
-            direction: SortDirection::Descending,
-        }]);
+        table.set_sort(vec![SortColumn::new("0".into(), SortDirection::Descending)]);
         table.row_order();
         assert_eq!(table.selected_cell_count(), 9_999_016);
     });
@@ -1088,30 +1075,26 @@ fn moving_preview_over_sorted_frozen_cells_reuses_rank_index() {
             (0..100_000)
                 .map(|i| {
                     let mut row = Row::new(i.to_string());
-                    row.cells.insert("0".into(), UiValue::I64(i));
+                    row.set_cell("0".into(), UiValue::I64(i));
                     row
                 })
                 .collect(),
         )
         .unwrap();
     table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
-    let mut drag = TableMarquee {
-        target: MarqueeTarget::Cells,
-        start: [0., 0.],
-        end: [70. * 40., 60_000. * 24.],
-    };
+    let drag = TableMarquee::new(MarqueeTarget::Cells, [0., 0.], [70. * 40., 60_000. * 24.]);
     assert!(table.select_marquee(drag, false));
-    table.set_sort(vec![SortColumn {
-        column: "0".into(),
-        direction: SortDirection::Descending,
-    }]);
+    table.set_sort(vec![SortColumn::new("0".into(), SortDirection::Descending)]);
     let mut frame = 0_usize;
     assert_idle(|| {
         frame += 1;
         let rows = 30_000 + frame * 1_500;
         let left = frame;
-        drag.start[0] = left as f64 * 40.;
-        drag.end = [100. * 40., rows as f64 * 24.];
+        let drag = TableMarquee::new(
+            drag.target(),
+            [left as f64 * 40., 0.],
+            [100. * 40., rows as f64 * 24.],
+        );
         assert!(table.preview_marquee(SeatId(2), drag));
         let overlap = rows.saturating_sub(40_000) * (70 - left);
         assert_eq!(
@@ -1134,11 +1117,11 @@ fn full_grid_above_wasm32_capacity_counts_holes_before_saturating() {
         .set_rows((0..65_536).map(|i| Row::new(i.to_string())).collect())
         .unwrap();
     table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
-    let drag = TableMarquee {
-        target: MarqueeTarget::Cells,
-        start: [0.; 2],
-        end: [65_536. * 40., 65_536. * 24.],
-    };
+    let drag = TableMarquee::new(
+        MarqueeTarget::Cells,
+        [0.; 2],
+        [65_536. * 40., 65_536. * 24.],
+    );
     assert!(table.select_marquee(drag, false));
     let full = 65_536_u64 * 65_536;
     assert_eq!(

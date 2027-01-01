@@ -21,6 +21,7 @@ const TOLERANCE: f32 = 0.25;
 
 /// Palette for painting timeline panes and their interaction feedback.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct TimelineStyle {
     /// Base fill behind tracks and curves.
     pub background: Color,
@@ -328,7 +329,7 @@ impl TimelineRenderer {
                         editor.data_to_screen(key).map(|coord| coord as f32),
                         position,
                     ]],
-                    Stroke { width: 1.0, color },
+                    Stroke::new(1.0, color),
                 );
                 painter.push(CanvasCmd::Circle {
                     center: position,
@@ -353,10 +354,7 @@ impl TimelineRenderer {
                         center,
                         radius,
                         fill_color: faded(color, opacity),
-                        stroke: Some(Stroke {
-                            width: 1.0,
-                            color: faded(style.background, opacity),
-                        }),
+                        stroke: Some(Stroke::new(1.0, faded(style.background, opacity))),
                     });
                 }
             }
@@ -386,11 +384,9 @@ impl TimelineRenderer {
             let append = |mesh: &mut StrokeMesh, path: &VectorPath, stroke: Stroke| {
                 mesh.append_path(
                     path,
-                    StrokeOptions {
-                        width: stroke.width,
-                        paint: StrokePaint::Solid(stroke.color),
-                        ..Default::default()
-                    },
+                    StrokeOptions::default()
+                        .with_width(stroke.width)
+                        .with_paint(StrokePaint::Solid(stroke.color)),
                     scale_factor,
                     TOLERANCE / scale_factor,
                     Some(pane),
@@ -511,7 +507,7 @@ fn grid_paths(
             let y = tick.screen as f32;
             path.move_to([pane.x, y]).line_to([right as f32, y]);
         }
-        visit(path.as_path(), Stroke { width: 1.0, color });
+        visit(path.as_path(), Stroke::new(1.0, color));
     }
 }
 
@@ -547,10 +543,7 @@ fn curve_paths(
         }
         visit(
             path.as_path(),
-            Stroke {
-                width: 2.0,
-                color: curve_color(style, track.id, track.muted),
-            },
+            Stroke::new(2.0, curve_color(style, track.id, track.muted)),
         );
     }
 }

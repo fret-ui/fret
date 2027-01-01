@@ -355,13 +355,13 @@ entry = "src/main.fret"
     let mut provider = fret_ui_assets::BuiltinAssetProvider::new();
     let game = provider
         .manifest()
-        .packages
+        .packages()
         .iter()
-        .find(|pkg| pkg.package_id == "@fret_ui/game")
+        .find(|pkg| pkg.package_id() == "@fret_ui/game")
         .unwrap();
-    for asset in &game.assets {
-        let path = asset.uri.strip_prefix("@fret_ui/game/").unwrap();
-        let AssetStatus::Ready { bytes, .. } = provider.fetch(&asset.uri) else {
+    for asset in game.assets() {
+        let path = asset.uri().strip_prefix("@fret_ui/game/").unwrap();
+        let AssetStatus::Ready { bytes, .. } = provider.fetch(asset.uri()) else {
             panic!("missing {path}")
         };
         files.push((format!("game/{path}"), bytes.as_ref().to_vec()));

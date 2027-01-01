@@ -72,19 +72,14 @@ fn rng_samples_stay_in_their_ranges() {
 fn overflow_policies_keep_a_stable_birth_order_after_expiry() {
     let mut pool = UiParticlePool::with_capacity(3, 2);
     assert_eq!(
-        pool.spawn_with(3, |_, i| ParticleInit {
-            lifetime: if i == 1 { 0.125 } else { 1.0 },
-            user_data: i as u32,
-            ..Default::default()
-        }),
+        pool.spawn_with(3, |_, i| ParticleInit::default()
+            .with_lifetime(if i == 1 { 0.125 } else { 1.0 })
+            .with_user_data(i as u32)),
         3
     );
     pool.step(0.25, &[]);
     assert_eq!(tags(&pool), [0, 2]);
-    let spawn = |user_data| ParticleInit {
-        user_data,
-        ..Default::default()
-    };
+    let spawn = |user_data| ParticleInit::default().with_user_data(user_data);
     pool.set_overflow_policy(OverflowPolicy::DropNew);
     assert_eq!(
         pool.spawn_with(4, |_, i| {
@@ -96,10 +91,7 @@ fn overflow_policies_keep_a_stable_birth_order_after_expiry() {
     assert_eq!(tags(&pool), [0, 2, 3]);
     pool.set_overflow_policy(OverflowPolicy::EvictOldest);
     assert_eq!(
-        pool.spawn_with(1, |_, _| ParticleInit {
-            lifetime: f32::NAN,
-            ..spawn(9)
-        }),
+        pool.spawn_with(1, |_, _| spawn(9).with_lifetime(f32::NAN)),
         0
     );
     assert_eq!(pool.spawn_with(2, |_, i| spawn(4 + i as u32)), 2);
@@ -169,13 +161,11 @@ fn declarative_emitter_shapes_sample_their_geometry() {
 fn custom_spawn_and_step_integrate_after_gravity_and_drag() {
     let mut pool = UiParticlePool::with_capacity(2, 49);
     assert_eq!(
-        pool.spawn_with(2, |rng, i| ParticleInit {
-            position: [4.0 * i as f32, rng.range_f32(7.0, 7.0)],
-            velocity: [4.0, 0.0],
-            angular_velocity_rad: 2.0,
-            lifetime: 2.0,
-            ..Default::default()
-        }),
+        pool.spawn_with(2, |rng, i| ParticleInit::default()
+            .with_position([4.0 * i as f32, rng.range_f32(7.0, 7.0)])
+            .with_velocity([4.0, 0.0])
+            .with_angular_velocity_rad(2.0)
+            .with_lifetime(2.0)),
         2
     );
     let fields = [
@@ -203,10 +193,10 @@ fn custom_spawn_and_step_integrate_after_gravity_and_drag() {
 #[test]
 fn vortex_pulls_and_rotates_particles_within_its_radius() {
     let mut pool = UiParticlePool::with_capacity(2, 3);
-    pool.spawn_with(2, |_, i| ParticleInit {
-        position: [2.0 + 6.0 * i as f32, 0.0],
-        lifetime: 1.0,
-        ..Default::default()
+    pool.spawn_with(2, |_, i| {
+        ParticleInit::default()
+            .with_position([2.0 + 6.0 * i as f32, 0.0])
+            .with_lifetime(1.0)
     });
     pool.step(
         0.5,
@@ -226,9 +216,8 @@ fn vortex_pulls_and_rotates_particles_within_its_radius() {
 fn turbulence_is_seeded_and_changes_velocity() {
     fn turbulent(seed: u32, frequency: f32) -> [f32; 2] {
         let mut pool = UiParticlePool::with_capacity(1, 0);
-        pool.spawn_with(1, |_, _| ParticleInit {
-            position: [0.25, -0.375],
-            ..Default::default()
+        pool.spawn_with(1, |_, _| {
+            ParticleInit::default().with_position([0.25, -0.375])
         });
         pool.step(
             0.125,
@@ -250,10 +239,10 @@ fn turbulence_is_seeded_and_changes_velocity() {
 #[test]
 fn point_attractor_emits_the_swept_hit_and_kills_the_particle() {
     let mut pool = UiParticlePool::with_capacity(1, 0);
-    pool.spawn_with(1, |_, _| ParticleInit {
-        lifetime: 2.0,
-        user_data: 91,
-        ..Default::default()
+    pool.spawn_with(1, |_, _| {
+        ParticleInit::default()
+            .with_lifetime(2.0)
+            .with_user_data(91)
     });
     pool.step(
         1.0,
@@ -268,10 +257,7 @@ fn point_attractor_emits_the_swept_hit_and_kills_the_particle() {
     assert!(!pool.needs_frame());
     assert_eq!(
         pool.drain_arrivals().collect::<Vec<_>>(),
-        [ParticleArrival {
-            position: [9.0, 0.0],
-            user_data: 91
-        }]
+        [ParticleArrival::new([9.0, 0.0], 91)]
     );
     assert_eq!(pool.drain_arrivals().len(), 0);
 }
@@ -280,12 +266,12 @@ fn point_attractor_emits_the_swept_hit_and_kills_the_particle() {
 fn rect_attractor_reports_edges_and_rounded_radius_once_per_particle() {
     let mut pool = UiParticlePool::with_capacity(4, 0);
     let starts = [[0.0, 12.0], [10.0, 12.0], [0.0, 9.4], [0.0, 8.5]];
-    pool.spawn_with(4, |_, i| ParticleInit {
-        position: starts[i],
-        velocity: if i == 1 { [0.0; 2] } else { [20.0, 0.0] },
-        lifetime: 2.0,
-        user_data: 100 + i as u32,
-        ..Default::default()
+    pool.spawn_with(4, |_, i| {
+        ParticleInit::default()
+            .with_position(starts[i])
+            .with_velocity(if i == 1 { [0.0; 2] } else { [20.0, 0.0] })
+            .with_lifetime(2.0)
+            .with_user_data(100 + i as u32)
     });
     let rect = Rect::new(8.0, 10.0, 4.0, 5.0);
     let fields = [ForceField::AttractToRect {
@@ -299,23 +285,11 @@ fn rect_attractor_reports_edges_and_rounded_radius_once_per_particle() {
     pool.step(0.125, &fields);
     let events = pool.drain_arrivals().collect::<Vec<_>>();
     assert_eq!(events.len(), 3);
-    assert_eq!(
-        events[0],
-        ParticleArrival {
-            position: [7.0, 12.0],
-            user_data: 100
-        }
-    );
-    assert_eq!(
-        events[1],
-        ParticleArrival {
-            position: [10.0, 12.0],
-            user_data: 101
-        }
-    );
-    assert_eq!(events[2].user_data, 102);
-    close(events[2].position[0], 7.2);
-    assert_eq!(events[2].position[1], 9.4);
+    assert_eq!(events[0], ParticleArrival::new([7.0, 12.0], 100));
+    assert_eq!(events[1], ParticleArrival::new([10.0, 12.0], 101));
+    assert_eq!(events[2].user_data(), 102);
+    close(events[2].position()[0], 7.2);
+    assert_eq!(events[2].position()[1], 9.4);
 
     pool.step(
         0.125,
@@ -345,26 +319,17 @@ fn arrival_queue_is_bounded_and_reused() {
         kill_on_arrive: true,
     };
     for user_data in 1..=2 {
-        pool.spawn_with(1, |_, _| ParticleInit {
-            user_data,
-            ..Default::default()
-        });
+        pool.spawn_with(1, |_, _| ParticleInit::default().with_user_data(user_data));
         pool.step(0.125, &[at_target]);
         assert!(!pool.is_active());
     }
     assert_eq!(
         pool.drain_arrivals().collect::<Vec<_>>(),
-        [ParticleArrival {
-            position: [0.0; 2],
-            user_data: 1
-        }]
+        [ParticleArrival::new([0.0; 2], 1)]
     );
-    pool.spawn_with(1, |_, _| ParticleInit {
-        user_data: 3,
-        ..Default::default()
-    });
+    pool.spawn_with(1, |_, _| ParticleInit::default().with_user_data(3));
     pool.step(0.125, &[at_target]);
-    assert_eq!(pool.drain_arrivals().next().unwrap().user_data, 3);
+    assert_eq!(pool.drain_arrivals().next().unwrap().user_data(), 3);
 }
 
 #[test]
@@ -393,20 +358,23 @@ fn inline_curves_sort_replace_and_ease_between_stops() {
 #[test]
 fn projection_samples_lifetime_curves_and_aligns_to_velocity() {
     let mut pool = UiParticlePool::with_capacity(1, 0);
-    pool.spawn_with(1, |_, _| ParticleInit {
-        size: 20.0,
-        aspect_ratio: 2.0,
-        lifetime: 1.0,
-        velocity: [0.0, 20.0],
-        align_to_velocity: true,
-        blend: ParticleBlend::Additive,
-        particle_shape: ParticleShape::Star { points: 5 },
-        size_curve: ScalarCurve::new(&[(0.0, 1.0), (1.0, 0.0)], CurveEase::Linear),
-        color_curve: ColorCurve::new(
-            &[(0.0, [1.0, 0.0, 0.0, 1.0]), (1.0, [0.0, 1.0, 0.0, 0.0])],
-            CurveEase::Linear,
-        ),
-        ..Default::default()
+    pool.spawn_with(1, |_, _| {
+        ParticleInit::default()
+            .with_size(20.0)
+            .with_aspect_ratio(2.0)
+            .with_lifetime(1.0)
+            .with_velocity([0.0, 20.0])
+            .with_align_to_velocity(true)
+            .with_blend(ParticleBlend::Additive)
+            .with_particle_shape(ParticleShape::Star { points: 5 })
+            .with_size_curve(ScalarCurve::new(
+                &[(0.0, 1.0), (1.0, 0.0)],
+                CurveEase::Linear,
+            ))
+            .with_color_curve(ColorCurve::new(
+                &[(0.0, [1.0, 0.0, 0.0, 1.0]), (1.0, [0.0, 1.0, 0.0, 0.0])],
+                CurveEase::Linear,
+            ))
     });
     pool.step(0.5, &[]);
     let instance = record(&pool);
@@ -423,16 +391,16 @@ fn projection_samples_lifetime_curves_and_aligns_to_velocity() {
 fn flipbook_advances_in_a_subrect_and_can_hold_its_last_frame() {
     for looping in [false, true] {
         let mut pool = UiParticlePool::with_capacity(1, 2);
-        pool.spawn_with(1, |_, _| ParticleInit {
-            lifetime: 2.0,
-            particle_shape: ParticleShape::Flipbook {
-                uv_rect: [0.25, 0.0, 0.75, 0.5],
-                cols: 2,
-                rows: 2,
-                fps: 8.0,
-                looping,
-            },
-            ..Default::default()
+        pool.spawn_with(1, |_, _| {
+            ParticleInit::default()
+                .with_lifetime(2.0)
+                .with_particle_shape(ParticleShape::Flipbook {
+                    uv_rect: [0.25, 0.0, 0.75, 0.5],
+                    cols: 2,
+                    rows: 2,
+                    fps: 8.0,
+                    looping,
+                })
         });
         assert_eq!(record(&pool)[12..], [0.25, 0.0, 0.5, 0.25]);
         pool.step(0.25, &[]);
@@ -575,13 +543,7 @@ fn material_payload_is_little_endian_and_draw_has_one_command() {
         [0x67, 0x45, 0x21, 0xf3, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     );
 
-    let params = UiParticlesParams {
-        base_particle: 3,
-        particle_count: 25,
-        softness: 0.5,
-        time: 2.0,
-    }
-    .to_payload();
+    let params = UiParticlesParams::new(3, 25, 0.5, 2.0).to_payload();
     assert_eq!(
         params.as_bytes(),
         [3, 0, 0, 0, 25, 0, 0, 0, 0, 0, 0, 63, 0, 0, 0, 64]
@@ -602,12 +564,12 @@ fn draw_list_projects_discs_rings_and_atlas_sprites() {
             looping: false,
         },
     ];
-    pool.spawn_with(3, |_, i| ParticleInit {
-        position: [20.0 + 20.0 * i as f32, 50.0],
-        size: 12.0,
-        particle_shape: shapes[i],
-        color_curve: ColorCurve::constant([0.5, 0.25, 1.0, 1.0]),
-        ..Default::default()
+    pool.spawn_with(3, |_, i| {
+        ParticleInit::default()
+            .with_position([20.0 + 20.0 * i as f32, 50.0])
+            .with_size(12.0)
+            .with_particle_shape(shapes[i])
+            .with_color_curve(ColorCurve::constant([0.5, 0.25, 1.0, 1.0]))
     });
     pool.step(0.25, &[]);
     let mut draw_list = DrawList::new();
@@ -722,13 +684,13 @@ fn warmed_pool_spawn_step_upload_and_material_draw_allocate_nothing() {
 #[test]
 fn particle_material_declares_frets_vertex_pulling_and_clip_contract() {
     assert!(GAME_MATERIAL_RECIPES.contains(&UI_PARTICLES));
-    assert_eq!(UI_PARTICLES.payload_bytes, 16);
-    assert_eq!(UI_PARTICLES.uniforms, UI_PARTICLES_PARAMS);
+    assert_eq!(UI_PARTICLES.payload_bytes(), 16);
+    assert_eq!(UI_PARTICLES.uniforms(), UI_PARTICLES_PARAMS);
     assert_eq!(
         UI_PARTICLES
-            .uniforms
+            .uniforms()
             .iter()
-            .map(|slot| (slot.byte_offset, slot.byte_len))
+            .map(|slot| (slot.byte_offset(), slot.byte_len()))
             .collect::<Vec<_>>(),
         [(0, 4), (4, 4), (8, 4), (12, 4)]
     );
@@ -746,7 +708,7 @@ fn particle_material_declares_frets_vertex_pulling_and_clip_contract() {
         "@location(7) @interpolate(flat) atlas_rect: vec4<f32>",
         "textureDimensions(particle_atlas, 0)",
     ] {
-        assert!(UI_PARTICLES.wgsl.contains(required), "missing {required}");
+        assert!(UI_PARTICLES.wgsl().contains(required), "missing {required}");
     }
 }
 
@@ -755,12 +717,12 @@ fn extreme_swept_arrival_keeps_receipt_inside_euclidean_target_region() {
     let mut pool = UiParticlePool::with_capacity(1, 0);
     let far = (1u64 << 60) as f32;
     let speed = (1u64 << 61) as f32;
-    pool.spawn_with(1, |_, _| ParticleInit {
-        position: [-far, 0.0],
-        velocity: [speed, 0.0],
-        lifetime: 2.0,
-        user_data: 77,
-        ..Default::default()
+    pool.spawn_with(1, |_, _| {
+        ParticleInit::default()
+            .with_position([-far, 0.0])
+            .with_velocity([speed, 0.0])
+            .with_lifetime(2.0)
+            .with_user_data(77)
     });
     let target = Rect::new(32.0, 0.0, 0.0, 0.0);
     let radius = 1.0_f32;
@@ -776,7 +738,7 @@ fn extreme_swept_arrival_keeps_receipt_inside_euclidean_target_region() {
     );
     let arrivals: Vec<ParticleArrival> = pool.drain_arrivals().collect();
     assert_eq!(arrivals.len(), 1);
-    let [ax, ay] = arrivals[0].position;
+    let [ax, ay] = arrivals[0].position();
     assert!(ax.is_finite() && ay.is_finite());
     let dist = (f64::from(ax) - 32.0).hypot(f64::from(ay));
     assert!(
@@ -799,12 +761,12 @@ fn fallback_draw_list_draws_quad_solid_even_when_atlas_is_present() {
             looping: false,
         },
     ];
-    pool.spawn_with(2, |_, i| ParticleInit {
-        position: [20.0 + 30.0 * i as f32, 20.0],
-        size: 10.0,
-        particle_shape: shapes[i],
-        color_curve: ColorCurve::constant([1.0, 0.5, 0.25, 1.0]),
-        ..Default::default()
+    pool.spawn_with(2, |_, i| {
+        ParticleInit::default()
+            .with_position([20.0 + 30.0 * i as f32, 20.0])
+            .with_size(10.0)
+            .with_particle_shape(shapes[i])
+            .with_color_curve(ColorCurve::constant([1.0, 0.5, 0.25, 1.0]))
     });
     let mut list = DrawList::new();
     assert_eq!(pool.emit_draw_list(&mut list, Some(TextureId(9)), 1.0), 2);

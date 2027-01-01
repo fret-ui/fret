@@ -45,12 +45,35 @@ impl SnapGrid {
 /// Visible grid and its spacing at the current zoom.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewGrid {
+    minor_step: f64,
+    major_step: f64,
+    ticks: Vec<GridTick>,
+}
+
+impl ViewGrid {
+    /// Creates a grid from the visible ticks and their spacing.
+    pub const fn new(minor_step: f64, major_step: f64, ticks: Vec<GridTick>) -> Self {
+        Self {
+            minor_step,
+            major_step,
+            ticks,
+        }
+    }
+
     /// Spacing of adjacent lines in data units.
-    pub minor_step: f64,
+    pub const fn minor_step(&self) -> f64 {
+        self.minor_step
+    }
+
     /// Infinite when the major spacing exceeds the representable data range.
-    pub major_step: f64,
+    pub const fn major_step(&self) -> f64 {
+        self.major_step
+    }
+
     /// Lines intersecting the pane, with formatted major values.
-    pub ticks: Vec<GridTick>,
+    pub fn ticks(&self) -> &[GridTick] {
+        &self.ticks
+    }
 }
 
 impl ViewPanner {

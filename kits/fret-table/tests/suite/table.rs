@@ -37,20 +37,16 @@ fn a_resized_row_above_the_view_preserves_its_start_anchor() {
         .set_rows(["a", "b", "c", "d"].map(Row::new).into())
         .unwrap();
     assert!(table.set_row_height(20.0));
-    let request = WindowRequest {
-        viewport: [100.0, 20.0],
-        scroll: [0.0, 22.0],
-        ..Default::default()
-    };
+    let request = WindowRequest::new([100.0, 20.0]).with_scroll([0.0, 22.0]);
     assert_eq!(
-        table.window(request).rows[0].row.key,
+        *table.window(request).rows[0].row().key(),
         TableRowKey::Data("b".into())
     );
     assert!(table.resize_row("a", Some(35.5)));
     let window = table.window(request);
     assert_eq!(window.scroll[1], 37.5);
-    assert_eq!(window.rows[0].row.key, TableRowKey::Data("b".into()));
-    assert_eq!(window.rows[0].y, -2.0);
+    assert_eq!(*window.rows[0].row().key(), TableRowKey::Data("b".into()));
+    assert_eq!(window.rows[0].y(), -2.0);
     assert_eq!(window.content_size[1], 95.5);
 }
 
@@ -61,26 +57,19 @@ fn a_same_frame_scroll_uses_new_sizes_and_a_shrunk_anchor_stays_in_its_row() {
     table
         .set_rows(["a", "b", "c", "d", "e"].map(Row::new).into())
         .unwrap();
-    let request = WindowRequest {
-        viewport: [100.0, 20.0],
-        scroll: [0.0, 35.0],
-        ..Default::default()
-    };
+    let request = WindowRequest::new([100.0, 20.0]).with_scroll([0.0, 35.0]);
     let first = table.window(request);
-    assert_eq!(first.rows[0].row.key, TableRowKey::Data("b".into()));
+    assert_eq!(*first.rows[0].row().key(), TableRowKey::Data("b".into()));
     assert!(table.resize_row("b", Some(10.0)));
     let shrunk = table.window(request);
     assert_eq!(shrunk.scroll[1], 30.0 - 1.0 / 64.0);
-    assert_eq!(shrunk.rows[0].row.key, first.rows[0].row.key);
+    assert_eq!(*shrunk.rows[0].row().key(), *first.rows[0].row().key());
 
     assert!(table.resize_row("a", Some(40.0)));
-    let scrolled = table.window(WindowRequest {
-        scroll: [0.0, 46.0],
-        ..request
-    });
+    let scrolled = table.window(request.with_scroll([0.0, 46.0]));
     assert_eq!(scrolled.scroll[1], 46.0);
-    assert_eq!(scrolled.rows[0].row.key, first.rows[0].row.key);
-    assert_eq!(scrolled.rows[0].y, -6.0);
+    assert_eq!(*scrolled.rows[0].row().key(), *first.rows[0].row().key());
+    assert_eq!(scrolled.rows[0].y(), -6.0);
 }
 
 #[test]
@@ -94,42 +83,29 @@ fn reading_anchor_survives_prepend_sort_and_filtering_a_variable_row() {
     };
     table.set_rows(dataset(&["b", "d", "e", "f", "g"])).unwrap();
     assert!(table.resize_row("d", Some(32.0)));
-    let request = WindowRequest {
-        viewport: [100.0, 15.0],
-        scroll: [0.0, 26.0],
-        ..Default::default()
-    };
+    let request = WindowRequest::new([100.0, 15.0]).with_scroll([0.0, 26.0]);
     let initial = table.window(request);
-    assert_eq!(initial.rows[0].row.key, TableRowKey::Data("d".into()));
-    assert_eq!(initial.rows[0].y, -6.0);
+    assert_eq!(*initial.rows[0].row().key(), TableRowKey::Data("d".into()));
+    assert_eq!(initial.rows[0].y(), -6.0);
     table
         .set_rows(dataset(&["c", "b", "d", "e", "f", "g"]))
         .unwrap();
-    let prepended = table.window(WindowRequest {
-        scroll: initial.scroll,
-        ..request
-    });
+    let prepended = table.window(request.with_scroll(initial.scroll));
     assert_eq!(prepended.scroll[1], 46.0);
-    table.set_sort(vec![SortColumn {
-        column: "name".into(),
-        direction: SortDirection::Descending,
-    }]);
+    table.set_sort(vec![SortColumn::new(
+        "name".into(),
+        SortDirection::Descending,
+    )]);
     let _ = table.row_order();
-    let sorted = table.window(WindowRequest {
-        scroll: prepended.scroll,
-        ..request
-    });
+    let sorted = table.window(request.with_scroll(prepended.scroll));
     assert_eq!(sorted.scroll[1], 66.0);
-    assert_eq!(sorted.rows[0].row.key, TableRowKey::Data("d".into()));
+    assert_eq!(*sorted.rows[0].row().key(), TableRowKey::Data("d".into()));
     table.set_filters(vec![Filter::Contains {
         column: "name".into(),
         text: "c".into(),
     }]);
-    let filtered = table.window(WindowRequest {
-        scroll: sorted.scroll,
-        ..request
-    });
-    assert_eq!(filtered.rows[0].row.key, TableRowKey::Data("c".into()));
+    let filtered = table.window(request.with_scroll(sorted.scroll));
+    assert_eq!(*filtered.rows[0].row().key(), TableRowKey::Data("c".into()));
     assert_eq!(filtered.scroll[1], 5.0);
 }
 
@@ -147,18 +123,15 @@ fn keyed_window_preserves_subpixels_across_sorted_prepend_and_group_changes() {
     table.set_rows(dataset(&["d", "b", "c", "e"])).unwrap();
     table.resize_row("b", Some(32.5));
     let key = TableRowKey::Data("c".into());
-    let mut request = WindowRequest {
-        viewport: [100.0, 8.0],
-        ..Default::default()
-    };
+    let mut request = WindowRequest::new([100.0, 8.0]);
     let first = table.window_at_row(request, &key, SubPx(401)).unwrap();
     let intra = 401.0 / 64.0;
     assert_eq!(first.scroll[1], 52.5 + intra);
-    request.scroll = first.scroll;
-    table.set_sort(vec![SortColumn {
-        column: "name".into(),
-        direction: SortDirection::Ascending,
-    }]);
+    request = request.with_scroll(first.scroll);
+    table.set_sort(vec![SortColumn::new(
+        "name".into(),
+        SortDirection::Ascending,
+    )]);
     for (step, start) in [32.5, 52.5, 72.5, 52.5].into_iter().enumerate() {
         match step {
             1 => table.set_rows(dataset(&["a", "d", "b", "c", "e"])).unwrap(),
@@ -168,15 +141,15 @@ fn keyed_window_preserves_subpixels_across_sorted_prepend_and_group_changes() {
         }
         let _ = table.row_order();
         let window = table.window(request);
-        assert_eq!(window.rows[0].row.key, key);
+        assert_eq!(*window.rows[0].row().key(), key);
         assert_eq!(window.scroll[1], start + intra);
-        assert_eq!(window.rows[0].y, -intra);
-        request.scroll = window.scroll;
+        assert_eq!(window.rows[0].y(), -intra);
+        request = request.with_scroll(window.scroll);
     }
     table.set_group_by(Some("team".into()));
     let jump = table.window_at(request);
-    assert_eq!(jump.scroll, request.scroll);
-    assert_eq!(jump.rows[0].row.key, TableRowKey::Data("b".into()));
+    assert_eq!(jump.scroll, request.scroll());
+    assert_eq!(*jump.rows[0].row().key(), TableRowKey::Data("b".into()));
 }
 
 #[test]
@@ -189,34 +162,30 @@ fn projected_anchor_uses_previous_neighbors_and_clamps_to_their_height() {
             .collect()
     };
     table.set_rows(dataset(&["a", "c", "d", "b", "e"])).unwrap();
-    table.set_sort(vec![SortColumn {
-        column: "name".into(),
-        direction: SortDirection::Descending,
-    }]);
+    table.set_sort(vec![SortColumn::new(
+        "name".into(),
+        SortDirection::Descending,
+    )]);
     table.set_group_by(Some("team".into()));
     table.resize_row("b", Some(6.0));
-    let mut request = WindowRequest {
-        viewport: [100.0, 4.0],
-        scroll: [0.0, 72.5],
-        ..Default::default()
-    };
+    let mut request = WindowRequest::new([100.0, 4.0]).with_scroll([0.0, 72.5]);
     assert_eq!(
-        table.window(request).rows[0].row.key,
+        *table.window(request).rows[0].row().key(),
         TableRowKey::Data("c".into())
     );
     table.set_rows(dataset(&["d", "b", "a", "e"])).unwrap();
     let next = table.window(request);
-    assert_eq!(next.rows[0].row.key, TableRowKey::Data("b".into()));
+    assert_eq!(*next.rows[0].row().key(), TableRowKey::Data("b".into()));
     assert_eq!(next.scroll[1], 66.0 - 1.0 / 64.0);
-    request.scroll = next.scroll;
+    request = request.with_scroll(next.scroll);
     table.set_filters(vec![Filter::Contains {
         column: "name".into(),
         text: "d".into(),
     }]);
     let filtered = table.window(request);
-    assert_eq!(filtered.rows[0].row.key, TableRowKey::Data("d".into()));
+    assert_eq!(*filtered.rows[0].row().key(), TableRowKey::Data("d".into()));
     assert_eq!(filtered.scroll[1], 26.0 - 1.0 / 64.0);
-    request.scroll = filtered.scroll;
+    request = request.with_scroll(filtered.scroll);
     table.set_rows(Vec::new()).unwrap();
     let empty = table.window(request);
     assert!(empty.rows.is_empty());
@@ -229,7 +198,7 @@ fn expansion_overrides_survive_filtering_but_not_removal_and_reinsertion() {
     let records = || {
         let parent = record("parent", &[("group", text("set"))]);
         let mut child = Row::new("child");
-        child.parent = Some("parent".into());
+        child.set_parent(Some("parent".into()));
         vec![parent, child]
     };
     table.set_rows(records()).unwrap();
@@ -243,14 +212,14 @@ fn expansion_overrides_survive_filtering_but_not_removal_and_reinsertion() {
     table.set_rows(records()).unwrap();
     assert!(table.row_order().is_empty());
     table.set_filters(Vec::new());
-    assert!(!table.row_order()[0].expanded);
+    assert!(!table.row_order()[0].expanded());
     assert!(table.set_expanded(group("set"), true));
-    assert!(table.row_order()[1].expanded);
+    assert!(table.row_order()[1].expanded());
     assert!(table.set_expanded(group("set"), false));
     table.set_rows(Vec::new()).unwrap();
     table.set_rows(records()).unwrap();
-    assert!(table.row_order()[0].expanded);
-    assert!(!table.row_order()[1].expanded);
+    assert!(table.row_order()[0].expanded());
+    assert!(!table.row_order()[1].expanded());
 }
 
 #[test]
@@ -263,7 +232,7 @@ fn column_state_round_trips_without_replacing_application_bounds() {
     assert!(table.set_column_visible("a", false));
     let saved = serde_json::to_string(&table.column_state()).unwrap();
     let mut bounded = ColumnDef::new("b", 20.0);
-    bounded.max_size = 50.0;
+    bounded.set_max_size(50.0);
     let mut restored = Table::new(vec![
         ColumnDef::new("a", 40.0),
         bounded,
@@ -274,35 +243,39 @@ fn column_state_round_trips_without_replacing_application_bounds() {
     let mut saved = serde_json::from_str::<Vec<fret_table::ColumnState>>(&saved).unwrap();
     let before = restored.column_state();
     let epoch = restored.engine().current_token().layout_epoch;
-    let width = std::mem::replace(&mut saved[2].size, f32::NAN);
+    let valid = saved[2].clone();
+    saved[2] =
+        fret_table::ColumnState::new(valid.key().into(), f32::NAN, valid.visible(), valid.pin());
     assert_eq!(
         restored.restore_column_state(&saved),
         Err(TableError::InvalidColumnSize("b".into())),
     );
     assert_eq!(restored.column_state(), before);
     assert_eq!(restored.engine().current_token().layout_epoch, epoch);
-    saved[2].size = width;
+    saved[2] = valid;
     restored.restore_column_state(&saved).unwrap();
     assert_eq!(restored.engine().current_token().layout_epoch, epoch + 1);
     assert_eq!(
         restored
             .columns()
             .iter()
-            .map(|column| column.key.as_str())
+            .map(|column| column.key().as_str())
             .collect::<Vec<_>>(),
         ["c", "a", "b", "added"]
     );
-    assert_eq!(restored.column("c").unwrap().pin, ColumnPin::Right);
-    assert_eq!(restored.column("b").unwrap().size, 50.0);
-    assert!(!restored.column("a").unwrap().visible);
+    assert_eq!(restored.column("c").unwrap().pin(), ColumnPin::Right);
+    assert_eq!(restored.column("b").unwrap().size(), 50.0);
+    assert!(!restored.column("a").unwrap().visible());
 }
 
 fn record(key: &str, cells: &[(&str, UiValue)]) -> Row {
     let mut row = Row::new(key);
-    row.cells = cells
-        .iter()
-        .map(|(col, value)| ((*col).into(), value.clone()))
-        .collect();
+    row.set_cells(
+        cells
+            .iter()
+            .map(|(col, value)| ((*col).into(), value.clone()))
+            .collect(),
+    );
     row
 }
 
@@ -314,7 +287,7 @@ fn data_keys(table: &mut Table) -> Vec<&str> {
     table
         .row_order()
         .iter()
-        .filter_map(|row| match &row.key {
+        .filter_map(|row| match row.key() {
             TableRowKey::Data(key) => Some(key.as_str()),
             TableRowKey::Group { .. } => None,
         })
@@ -345,10 +318,10 @@ fn remote_queries_coalesce_and_restore_local_execution() {
     table.set_query_mode(TableQueryMode::Remote);
     let opened = table.take_query_request().unwrap();
     assert!(opened.generation > initial);
-    table.set_sort(vec![SortColumn {
-        column: "name".into(),
-        direction: SortDirection::Descending,
-    }]);
+    table.set_sort(vec![SortColumn::new(
+        "name".into(),
+        SortDirection::Descending,
+    )]);
     let sorted = table.take_query_request().unwrap();
     assert!(sorted.generation > opened.generation);
     assert_eq!(sorted.sort, table.sort_spec());
@@ -365,7 +338,7 @@ fn remote_queries_coalesce_and_restore_local_execution() {
     table.set_group_by(Some("group".into()));
     let request = table.pending_query_request().unwrap().clone();
     assert!(request.generation > filtered);
-    assert_eq!(request.sort[0].direction, SortDirection::Ascending);
+    assert_eq!(request.sort[0].direction(), SortDirection::Ascending);
     assert_eq!(request.filters, filters);
     assert_eq!(request.group_by.as_deref(), Some("group"));
     assert_eq!(data_keys(&mut table), ["beta", "alpha", "other"]);
@@ -398,7 +371,7 @@ fn remote_queries_coalesce_and_restore_local_execution() {
             .unwrap()
     );
     assert_eq!(data_keys(&mut table), ["alpha", "beta"]);
-    assert_eq!(table.row_order()[0].key, group("team"));
+    assert_eq!(*table.row_order()[0].key(), group("team"));
     table.set_query_mode(TableQueryMode::Remote);
     assert!(table.query_generation() > request.generation);
     assert_eq!(data_keys(&mut table), ["beta", "alpha", "other"]);
@@ -421,11 +394,7 @@ fn remote_results_preserve_keyed_reading_position_and_lazy_selection() {
     assert!(table.select_all());
     assert!(table.select_row("d", false, true));
     assert!(table.select_row("c", false, true));
-    let window = WindowRequest {
-        viewport: [120.0, 20.0],
-        scroll: [0.0, 23.0],
-        ..Default::default()
-    };
+    let window = WindowRequest::new([120.0, 20.0]).with_scroll([0.0, 23.0]);
     let before = table.window(window);
     assert!(
         !table
@@ -445,8 +414,8 @@ fn remote_results_preserve_keyed_reading_position_and_lazy_selection() {
     assert!(!table.apply_remote_rows(old.generation, Vec::new()).unwrap());
     let after = table.window(window);
     assert_eq!(after.scroll[1], 43.0);
-    assert_eq!(after.rows[0].row.key, before.rows[0].row.key);
-    assert_eq!(after.rows[0].y, -3.0);
+    assert_eq!(*after.rows[0].row().key(), *before.rows[0].row().key());
+    assert_eq!(after.rows[0].y(), -3.0);
     assert!(table.is_all_rows_selected_except());
     assert_eq!(table.row_selection().exceptions().unwrap().len(), 1);
     assert_eq!(
@@ -481,7 +450,7 @@ fn filters_stable_multi_sort_and_grouping_compose_with_tree_expansion() {
         )
     };
     let mut child = make("leaf", "other", 1, 20, "keep", true);
-    child.parent = Some("east".into());
+    child.set_parent(Some("east".into()));
     let mut table = Table::default();
     table
         .set_rows(vec![
@@ -504,14 +473,8 @@ fn filters_stable_multi_sort_and_grouping_compose_with_tree_expansion() {
         },
     ]);
     table.set_sort(vec![
-        SortColumn {
-            column: "rank".into(),
-            direction: SortDirection::Descending,
-        },
-        SortColumn {
-            column: "score".into(),
-            direction: SortDirection::Descending,
-        },
+        SortColumn::new("rank".into(), SortDirection::Descending),
+        SortColumn::new("score".into(), SortDirection::Descending),
     ]);
     table.set_group_by(Some("group".into()));
 
@@ -519,19 +482,22 @@ fn filters_stable_multi_sort_and_grouping_compose_with_tree_expansion() {
         data_keys(&mut table),
         ["east", "west-high", "west-b", "west-a"]
     );
-    assert_eq!(table.row_order()[0].key, group("east"));
+    assert_eq!(*table.row_order()[0].key(), group("east"));
     let east = &table.row_order()[1];
-    assert!(east.has_children && !east.expanded);
+    assert!(east.has_children() && !east.expanded());
     assert!(table.set_expanded(TableRowKey::Data("east".into()), true));
     assert_eq!(
         data_keys(&mut table),
         ["east", "leaf", "west-high", "west-b", "west-a"]
     );
-    assert_eq!(table.row_order()[2].depth, 2);
+    assert_eq!(table.row_order()[2].depth(), 2);
     assert!(table.set_expanded(group("east"), false));
     assert_eq!(data_keys(&mut table), ["west-high", "west-b", "west-a"]);
     assert!(table.set_expanded(group("east"), true));
-    assert_eq!(table.row_order()[2].key, TableRowKey::Data("leaf".into()));
+    assert_eq!(
+        *table.row_order()[2].key(),
+        TableRowKey::Data("leaf".into())
+    );
 }
 
 #[test]
@@ -546,12 +512,7 @@ fn sorting_mixed_numbers_does_not_round_large_integer_keys_to_ties() {
             record("lowest", &[("n", UiValue::F64(0.25))]),
         ])
         .unwrap();
-    let sort = |direction| {
-        vec![SortColumn {
-            column: "n".into(),
-            direction,
-        }]
-    };
+    let sort = |direction| vec![SortColumn::new("n".into(), direction)];
     table.set_sort(sort(SortDirection::Ascending));
     assert_eq!(
         data_keys(&mut table),
@@ -567,7 +528,7 @@ fn sorting_mixed_numbers_does_not_round_large_integer_keys_to_ties() {
         table
             .row_order()
             .iter()
-            .filter(|row| matches!(row.key, TableRowKey::Group { .. }))
+            .filter(|row| matches!(*row.key(), TableRowKey::Group { .. }))
             .count(),
         4
     );
@@ -582,7 +543,7 @@ fn invalid_replacements_preserve_the_active_dataset_and_columns() {
         Err(TableError::DuplicateRow("duplicate".into()))
     );
     let mut a = Row::new("a");
-    a.parent = Some("b".into());
+    a.set_parent(Some("b".into()));
     assert_eq!(
         table.set_rows(vec![a.clone()]),
         Err(TableError::MissingParent {
@@ -591,11 +552,11 @@ fn invalid_replacements_preserve_the_active_dataset_and_columns() {
         })
     );
     let mut b = Row::new("b");
-    b.parent = Some("a".into());
+    b.set_parent(Some("a".into()));
     assert_eq!(table.set_rows(vec![a, b]), Err(TableError::ParentCycle));
     assert_eq!(data_keys(&mut table), ["good"]);
     let mut invalid = ColumnDef::new("bad", 1.0);
-    invalid.min_size = 0.0;
+    invalid.set_min_size(0.0);
     assert_eq!(
         table.set_columns(vec![invalid]),
         Err(TableError::InvalidColumnSize("bad".into()))
@@ -604,19 +565,23 @@ fn invalid_replacements_preserve_the_active_dataset_and_columns() {
         table.set_columns(vec![ColumnDef::new("x", 10.0), ColumnDef::new("x", 20.0)]),
         Err(TableError::DuplicateColumn("x".into()))
     );
-    assert_eq!(table.column("value").unwrap().size, 50.0);
+    assert_eq!(table.column("value").unwrap().size(), 50.0);
 }
 
 fn column_keys(window: &TableWindow) -> Vec<&str> {
-    window.columns.iter().map(|col| col.key.as_str()).collect()
+    window
+        .columns
+        .iter()
+        .map(|col| col.key().as_str())
+        .collect()
 }
 
 #[test]
 fn both_axes_virtualize_large_data_with_pins_fractional_scroll_and_visibility() {
     let mut left = ColumnDef::new("left", 20.0);
-    left.pin = ColumnPin::Left;
+    left.set_pin(ColumnPin::Left);
     let mut right = ColumnDef::new("right", 15.0);
-    right.pin = ColumnPin::Right;
+    right.set_pin(ColumnPin::Right);
     let mut columns = vec![right, left];
     columns.extend((0..1_000).map(|i| ColumnDef::new(format!("c{i}"), 40.0)));
     let mut table = Table::new(columns).unwrap();
@@ -624,12 +589,9 @@ fn both_axes_virtualize_large_data_with_pins_fractional_scroll_and_visibility() 
         .set_rows((0..100_000).map(|i| Row::new(i.to_string())).collect())
         .unwrap();
     assert!(table.set_row_height(10.5));
-    let request = WindowRequest {
-        viewport: [115.0, 30.0],
-        scroll: [60.5, 2100.0],
-        overscan: [1, 1],
-        ..WindowRequest::default()
-    };
+    let request = WindowRequest::new([115.0, 30.0])
+        .with_scroll([60.5, 2100.0])
+        .with_overscan([1, 1]);
     let window = table.window(request);
     assert_eq!(window.content_size, [40_035.0, 1_050_000.0]);
     assert_eq!(window.column_clip(ColumnPin::None), 20.0..100.0);
@@ -637,13 +599,13 @@ fn both_axes_virtualize_large_data_with_pins_fractional_scroll_and_visibility() 
         column_keys(&window),
         ["left", "c0", "c1", "c2", "c3", "c4", "right"]
     );
-    assert_eq!(window.columns[2].x, -0.5);
-    assert_eq!(window.columns[6].x, 100.0);
-    assert!(!window.columns[1].visible && window.columns[2].visible);
+    assert_eq!(window.columns[2].x(), -0.5);
+    assert_eq!(window.columns[6].x(), 100.0);
+    assert!(!window.columns[1].visible() && window.columns[2].visible());
     assert_eq!(window.rows.len(), 5);
-    assert_eq!(window.rows[1].row.key, TableRowKey::Data("200".into()));
-    assert_eq!(window.rows[1].y, 0.0);
-    assert!(window.rows[1].visible && !window.rows[0].visible);
+    assert_eq!(*window.rows[1].row().key(), TableRowKey::Data("200".into()));
+    assert_eq!(window.rows[1].y(), 0.0);
+    assert!(window.rows[1].visible() && !window.rows[0].visible());
 
     assert!(table.set_column_size("c0", 40.25));
     assert!(table.set_column_visible("c2", false));
@@ -654,27 +616,24 @@ fn both_axes_virtualize_large_data_with_pins_fractional_scroll_and_visibility() 
         column_keys(&window),
         ["left", "c0", "c1", "c4", "c5", "right", "c3"]
     );
-    assert_eq!(window.columns[2].x, -0.25);
-    assert_eq!(window.columns[6].x, 75.0);
+    assert_eq!(window.columns[2].x(), -0.25);
+    assert_eq!(window.columns[6].x(), 75.0);
     assert_eq!(window.content_size[0], 39_995.25);
 
-    let window = table.window(WindowRequest {
-        viewport: [10.0, 10.0],
-        ..request
-    });
+    let window = table.window(request.with_viewport([10.0, 10.0]));
     assert_eq!(window.column_clip(ColumnPin::None), 10.0..10.0);
     assert_eq!(column_keys(&window), ["left", "right", "c3"]);
-    assert!(window.columns[0].visible);
-    assert!(!window.columns[1].visible && !window.columns[2].visible);
+    assert!(window.columns[0].visible());
+    assert!(!window.columns[1].visible() && !window.columns[2].visible());
 }
 
 #[test]
 fn point_resize_preserves_prefixes_and_clamps_to_the_column_bounds() {
     let mut first = ColumnDef::new("a", 4.0);
-    first.min_size = 5.0;
-    first.max_size = 90.0;
+    first.set_min_size(5.0);
+    first.set_max_size(90.0);
     let mut second = ColumnDef::new("b", 15.5);
-    second.min_size = 1.0;
+    second.set_min_size(1.0);
     let mut table = Table::new(vec![first, second, ColumnDef::new("c", 10.0)]).unwrap();
     for i in 0..80 {
         let (request, expected) = match i % 3 {
@@ -683,26 +642,19 @@ fn point_resize_preserves_prefixes_and_clamps_to_the_column_bounds() {
             _ => (100.0, 90.0),
         };
         table.set_column_size("a", request);
-        assert_eq!(table.column("a").unwrap().size, expected);
-        let window = table.window(WindowRequest {
-            viewport: [10.0, 0.0],
-            scroll: [f64::from(expected) + 15.5, 0.0],
-            ..WindowRequest::default()
-        });
+        assert_eq!(table.column("a").unwrap().size(), expected);
+        let window = table
+            .window(WindowRequest::new([10.0, 0.0]).with_scroll([f64::from(expected) + 15.5, 0.0]));
         assert_eq!(column_keys(&window), ["c"]);
-        assert_eq!(window.columns[0].x, 0.0);
+        assert_eq!(window.columns[0].x(), 0.0);
     }
     assert!(!table.set_column_size("a", f64::NAN));
     assert!(table.set_column_size("b", 15.0));
     assert!(table.set_column_size("a", 50.0));
     assert!(table.set_column_size("a", 80.0));
-    let window = table.window(WindowRequest {
-        viewport: [10.0, 0.0],
-        scroll: [95.0, 0.0],
-        ..WindowRequest::default()
-    });
+    let window = table.window(WindowRequest::new([10.0, 0.0]).with_scroll([95.0, 0.0]));
     assert_eq!(column_keys(&window), ["c"]);
-    assert_eq!(window.columns[0].x, 0.0);
+    assert_eq!(window.columns[0].x(), 0.0);
 }
 
 #[test]
@@ -712,12 +664,12 @@ fn default_resize_floor_keeps_regular_and_intentionally_narrow_columns_operable(
         ColumnDef::new("narrow", 12.5),
     ])
     .unwrap();
-    assert_eq!(table.column("narrow").unwrap().size, 12.5);
+    assert_eq!(table.column("narrow").unwrap().size(), 12.5);
     assert!(table.set_column_size("regular", 1.0));
     assert!(table.set_column_size("narrow", 48.0));
     assert!(table.set_column_size("narrow", 0.5));
-    assert_eq!(table.column("regular").unwrap().size, 32.0);
-    assert_eq!(table.column("narrow").unwrap().size, 12.5);
+    assert_eq!(table.column("regular").unwrap().size(), 32.0);
+    assert_eq!(table.column("narrow").unwrap().size(), 12.5);
 }
 
 #[test]
@@ -737,36 +689,28 @@ fn sticky_groups_push_off_and_scroll_end_follows_growth_and_resize() {
     table.set_rows(dataset(false)).unwrap();
     table.set_group_by(Some("group".into()));
     let pins: [RowKey; 3] = ["a0".into(), "a0".into(), "missing".into()];
-    let request = WindowRequest {
-        viewport: [100.0, 20.5],
-        scroll: [0.0, 35.875],
-        sticky_groups: true,
-        pinned_rows: &pins,
-        ..WindowRequest::default()
-    };
+    let request = WindowRequest::new([100.0, 20.5])
+        .with_scroll([0.0, 35.875])
+        .with_sticky_groups(true)
+        .with_pinned_rows(&pins);
     let window = table.window(request);
-    let sticky = window.rows.iter().find(|row| row.sticky).unwrap();
-    assert_eq!(sticky.row.key, group("a"));
-    assert_eq!(sticky.y, -5.125);
-    assert!(sticky.visible);
-    let offscreen: Vec<_> = window.rows.iter().filter(|row| !row.visible).collect();
+    let sticky = window.rows.iter().find(|row| row.sticky()).unwrap();
+    assert_eq!(*sticky.row().key(), group("a"));
+    assert_eq!(sticky.y(), -5.125);
+    assert!(sticky.visible());
+    let offscreen: Vec<_> = window.rows.iter().filter(|row| !row.visible()).collect();
     assert_eq!(offscreen.len(), 1);
-    assert_eq!(offscreen[0].row.key, TableRowKey::Data("a0".into()));
+    assert_eq!(*offscreen[0].row().key(), TableRowKey::Data("a0".into()));
 
-    let at_end = WindowRequest {
-        scroll: [0.0, 51.25],
-        row_anchor: ScrollAnchor::End,
-        ..request
-    };
+    let at_end = request
+        .with_scroll([0.0, 51.25])
+        .with_row_anchor(ScrollAnchor::End);
     assert_eq!(table.window(at_end).scroll[1], 51.25);
     table.set_rows(dataset(true)).unwrap();
     let grown = table.window(at_end);
     assert_eq!((grown.scroll[1], grown.scroll_delta[1]), (61.5, 10.25));
     table.set_row_height(24.5);
-    let resized = table.window(WindowRequest {
-        scroll: grown.scroll,
-        ..at_end
-    });
+    let resized = table.window(at_end.with_scroll(grown.scroll));
     assert_eq!((resized.scroll[1], resized.scroll_delta[1]), (175.5, 114.0));
 }
 
@@ -793,15 +737,15 @@ fn assert_naive_window(
         window
             .rows
             .iter()
-            .find(|row| row.sticky)
-            .map(|row| (row.index, row.y)),
+            .find(|row| row.sticky())
+            .map(|row| (row.index(), row.y())),
         sticky,
     );
     for row in &window.rows {
-        let (key, height) = &rows[row.index];
-        assert_eq!((&row.row.key, row.height), (key, *height));
-        if !row.sticky {
-            assert_eq!(row.y, prefix(rows, row.index) - offset);
+        let (key, height) = &rows[row.index()];
+        assert_eq!((row.row().key(), row.height()), (key, *height));
+        if !row.sticky() {
+            assert_eq!(row.y(), prefix(rows, row.index()) - offset);
         }
     }
     let inset = sticky.map_or(0.0, |(index, y)| (y + rows[index].1).max(0.0));
@@ -821,8 +765,10 @@ fn assert_naive_window(
         window
             .rows
             .iter()
-            .find(|row| !row.sticky && row.y + row.height > inset && row.y < window.viewport[1])
-            .map(|row| row.index),
+            .find(|row| !row.sticky()
+                && row.y() + row.height() > inset
+                && row.y() < window.viewport[1])
+            .map(|row| row.index()),
         first.map(|(index, _)| index),
     );
 }
@@ -835,7 +781,7 @@ fn keyed_row_updates_match_a_naive_prefix_sum_at_10k_and_100k() {
         let make_row = |index: usize| {
             let mut row = record(&index.to_string(), &[("rank", UiValue::U64(index as u64))]);
             if index == count {
-                row.parent = Some("2".into());
+                row.set_parent(Some("2".into()));
             }
             row
         };
@@ -860,12 +806,9 @@ fn keyed_row_updates_match_a_naive_prefix_sum_at_10k_and_100k() {
         let mut naive: Vec<_> = (0..count).map(band).collect();
         let u = 15.25;
         let initial = prefix(&naive, anchor) + u;
-        let mut request = WindowRequest {
-            viewport: [100.0, 49.0],
-            scroll: [0.0, initial],
-            overscan: [0, 2],
-            ..Default::default()
-        };
+        let mut request = WindowRequest::new([100.0, 49.0])
+            .with_scroll([0.0, initial])
+            .with_overscan([0, 2]);
         assert_naive_window(&table.window(request), &naive, initial, None);
 
         table
@@ -881,19 +824,19 @@ fn keyed_row_updates_match_a_naive_prefix_sum_at_10k_and_100k() {
         let prepended_offset = prefix(&naive, anchor + 1) + u;
         let window = table.window(request);
         assert_naive_window(&window, &naive, prepended_offset, None);
-        request.scroll = window.scroll;
+        request = request.with_scroll(window.scroll);
 
         assert!(table.set_expanded(numbered_row(2), true));
         naive.insert(4, band(count));
         let expanded = prefix(&naive, anchor + 2) + u;
         let window = table.window(request);
         assert_naive_window(&window, &naive, expanded, None);
-        request.scroll = window.scroll;
+        request = request.with_scroll(window.scroll);
 
-        table.set_sort(vec![SortColumn {
-            column: "rank".into(),
-            direction: SortDirection::Descending,
-        }]);
+        table.set_sort(vec![SortColumn::new(
+            "rank".into(),
+            SortDirection::Descending,
+        )]);
         let _ = table.row_order();
         naive = std::iter::once(prepended)
             .chain((2..count).rev())
@@ -904,7 +847,7 @@ fn keyed_row_updates_match_a_naive_prefix_sum_at_10k_and_100k() {
         let sorted = prefix(&naive, anchor_index) + u;
         let window = table.window(request);
         assert_naive_window(&window, &naive, sorted, None);
-        request.scroll = window.scroll;
+        request = request.with_scroll(window.scroll);
 
         table.set_filters(vec![Filter::Custom {
             column: None,
@@ -917,7 +860,7 @@ fn keyed_row_updates_match_a_naive_prefix_sum_at_10k_and_100k() {
         let window = table.window(request);
         assert_naive_window(&window, &naive, filtered, None);
         assert_eq!(naive[anchor_index].0, numbered_row(anchor - 1));
-        request.scroll = window.scroll;
+        request = request.with_scroll(window.scroll);
 
         assert!(table.resize_row(&(anchor - 1).to_string(), Some(9.0)));
         naive[anchor_index].1 = 9.0;
@@ -925,15 +868,21 @@ fn keyed_row_updates_match_a_naive_prefix_sum_at_10k_and_100k() {
         let window = table.window(request);
         assert_naive_window(&window, &naive, shrunk, None);
         assert_eq!(
-            window.rows.iter().find(|row| row.visible).unwrap().row.key,
-            numbered_row(anchor - 1)
+            window
+                .rows
+                .iter()
+                .find(|row| row.visible())
+                .unwrap()
+                .row()
+                .key(),
+            &numbered_row(anchor - 1)
         );
-        request.scroll = window.scroll;
+        request = request.with_scroll(window.scroll);
 
         assert!(table.resize_row(&prepended.to_string(), Some(88.75)));
         naive[0].1 = 88.75;
-        let user_offset = request.scroll[1] + 0.03125;
-        request.scroll[1] = user_offset;
+        let user_offset = request.scroll()[1] + 0.03125;
+        request = request.with_scroll([request.scroll()[0], user_offset]);
         assert_naive_window(&table.window(request), &naive, user_offset, None);
         assert!(table.resize_row(&prepended.to_string(), Some(57.25)));
         naive[0].1 = 57.25;
@@ -968,12 +917,9 @@ fn sticky_push_off_preserves_the_first_scrollable_band_at_10k_and_100k() {
         naive.insert(next_header, (group("b"), 20.0));
         let inset = 7.25;
         let initial = prefix(&naive, next_header) - inset;
-        let request = WindowRequest {
-            viewport: [100.0, 64.0],
-            scroll: [0.0, initial],
-            sticky_groups: true,
-            ..Default::default()
-        };
+        let request = WindowRequest::new([100.0, 64.0])
+            .with_scroll([0.0, initial])
+            .with_sticky_groups(true);
         assert_naive_window(
             &table.window(request),
             &naive,
@@ -991,10 +937,7 @@ fn sticky_push_off_preserves_the_first_scrollable_band_at_10k_and_100k() {
         );
 
         let body_offset = prefix(&naive, next_header + 1) + 2.5;
-        let request = WindowRequest {
-            scroll: [0.0, body_offset],
-            ..request
-        };
+        let request = request.with_scroll([0.0, body_offset]);
         assert_naive_window(
             &table.window_at(request),
             &naive,
@@ -1016,7 +959,7 @@ fn sticky_push_off_preserves_the_first_scrollable_band_at_10k_and_100k() {
 #[test]
 fn row_and_cell_selection_follow_keys_in_current_display_order() {
     let mut left = ColumnDef::new("b:c", 40.0);
-    left.pin = ColumnPin::Left;
+    left.set_pin(ColumnPin::Left);
     let mut table = Table::new(vec![ColumnDef::new("c", 40.0), left]).unwrap();
     table
         .set_rows(vec![Row::new("a:b"), Row::new("a"), Row::new("末尾")])
@@ -1081,12 +1024,9 @@ fn replacing_data_prunes_deleted_keys_from_selection() {
         HashSet::from([("stay", "kept"), ("stay", "removed")])
     );
 
-    table
-        .set_columns(vec![ColumnDef {
-            visible: false,
-            ..kept.clone()
-        }])
-        .unwrap();
+    let mut hidden = kept.clone();
+    hidden.set_visible(false);
+    table.set_columns(vec![hidden]).unwrap();
     assert_eq!(
         table.selected_cells().collect::<Vec<_>>(),
         [("stay", "kept")]
@@ -1136,41 +1076,37 @@ fn header_groups_span_logical_leaves_across_virtual_windows_and_pin_regions() {
     assert!(table.set_column_pin("left", ColumnPin::Left));
     assert!(table.set_column_pin("right", ColumnPin::Right));
     let leaf = |key: &str| ColumnGroupChild::Leaf(key.into());
-    let tools = ColumnGroup {
-        key: "tools".into(),
-        label: "Tools".into(),
-        children: vec![
+    let tools = ColumnGroup::new(
+        "tools".into(),
+        "Tools".into(),
+        vec![
             leaf("left"),
-            ColumnGroupChild::Group(ColumnGroup {
-                key: "metrics".into(),
-                label: "Metrics".into(),
-                children: vec![leaf("first"), leaf("second")],
-            }),
+            ColumnGroupChild::Group(ColumnGroup::new(
+                "metrics".into(),
+                "Metrics".into(),
+                vec![leaf("first"), leaf("second")],
+            )),
             leaf("third"),
             leaf("right"),
         ],
-    };
+    );
     table.set_column_groups(vec![tools.clone()]).unwrap();
-    let request = WindowRequest {
-        viewport: [62.0, 10.0],
-        scroll: [32.0, 0.0],
-        ..Default::default()
-    };
+    let request = WindowRequest::new([62.0, 10.0]).with_scroll([32.0, 0.0]);
     let narrow = table.window(request);
     assert_eq!(column_keys(&narrow), ["left", "second", "third", "right"]);
     assert_eq!(narrow.header_groups.len(), 3);
     let coverage = |depth: usize| {
         narrow.header_groups[depth]
-            .cells
+            .cells()
             .iter()
             .map(|cell: &fret_table::HeaderCell| {
                 (
-                    cell.pin,
-                    cell.first_column,
-                    cell.col_span,
-                    cell.row_span,
-                    cell.x,
-                    cell.width,
+                    cell.pin(),
+                    cell.first_column(),
+                    cell.col_span(),
+                    cell.row_span(),
+                    cell.x(),
+                    cell.width(),
                 )
             })
             .collect::<Vec<_>>()
@@ -1183,14 +1119,14 @@ fn header_groups_span_logical_leaves_across_virtual_windows_and_pin_regions() {
             (ColumnPin::Right, 5, 1, 1, 42.0, 20.0),
         ]
     );
-    let metrics = &narrow.header_groups[1].cells[1];
-    assert!(matches!(&metrics.kind, HeaderKind::Group { key, .. } if key == "metrics"));
-    assert_eq!((metrics.first_column, metrics.col_span), (1, 2));
+    let metrics = &narrow.header_groups[1].cells()[1];
+    assert!(matches!(metrics.kind(), HeaderKind::Group { key, .. } if key == "metrics"));
+    assert_eq!((metrics.first_column(), metrics.col_span()), (1, 2));
     assert_eq!(
         narrow.header_groups[2]
-            .cells
+            .cells()
             .iter()
-            .map(|cell| &cell.kind)
+            .map(|cell| cell.kind())
             .collect::<Vec<_>>(),
         [
             &HeaderKind::Placeholder("left".into()),
@@ -1199,16 +1135,13 @@ fn header_groups_span_logical_leaves_across_virtual_windows_and_pin_regions() {
             &HeaderKind::Placeholder("right".into()),
         ]
     );
-    let wide = table.window(WindowRequest {
-        viewport: [140.0, 10.0],
-        ..Default::default()
-    });
+    let wide = table.window(WindowRequest::new([140.0, 10.0]));
     let loose = wide.header_groups[0]
-        .cells
+        .cells()
         .iter()
-        .find(|cell| cell.kind == HeaderKind::Leaf("loose".into()))
+        .find(|cell| *cell.kind() == HeaderKind::Leaf("loose".into()))
         .unwrap();
-    assert_eq!((loose.col_span, loose.row_span), (1, 3));
+    assert_eq!((loose.col_span(), loose.row_span()), (1, 3));
     assert_eq!(
         table.set_column_groups(vec![tools.clone(), tools]),
         Err(TableError::DuplicateColumnGroup("tools".into()))
@@ -1217,33 +1150,26 @@ fn header_groups_span_logical_leaves_across_virtual_windows_and_pin_regions() {
     assert!(table.move_column("loose", 2));
     let order = table.column_state();
     table.restore_column_state(&order).unwrap();
-    let split = table.window(WindowRequest {
-        viewport: [140.0, 10.0],
-        ..Default::default()
-    });
+    let split = table.window(WindowRequest::new([140.0, 10.0]));
     assert_eq!(
         split.header_groups[0]
-            .cells
+            .cells()
             .iter()
-            .filter(
-                |cell| cell.pin == ColumnPin::None && matches!(cell.kind, HeaderKind::Group { .. })
-            )
-            .map(|cell| (cell.first_column, cell.col_span))
+            .filter(|cell| cell.pin() == ColumnPin::None
+                && matches!(*cell.kind(), HeaderKind::Group { .. }))
+            .map(|cell| (cell.first_column(), cell.col_span()))
             .collect::<Vec<_>>(),
         [(1, 1), (3, 2)]
     );
     assert!(table.set_column_visible("first", false));
     assert!(table.set_column_pin("second", ColumnPin::Right));
-    let pinned = table.window(WindowRequest {
-        viewport: [140.0, 10.0],
-        ..Default::default()
-    });
+    let pinned = table.window(WindowRequest::new([140.0, 10.0]));
     let metrics = pinned.header_groups[1]
-        .cells
+        .cells()
         .iter()
-        .find(|cell| matches!(&cell.kind, HeaderKind::Group { key, .. } if key == "metrics"))
+        .find(|cell| matches!(cell.kind(), HeaderKind::Group { key, .. } if key == "metrics"))
         .unwrap();
-    assert_eq!((metrics.pin, metrics.col_span), (ColumnPin::Right, 1));
+    assert_eq!((metrics.pin(), metrics.col_span()), (ColumnPin::Right, 1));
 }
 
 #[test]
@@ -1269,7 +1195,7 @@ fn composable_filters_feed_facets_and_collapsed_group_and_footer_aggregates() {
         )
     };
     let mut child = make("child", "west", "Éclair", UiValue::I64(3), "blue", 2, 2.0);
-    child.parent = Some("parent".into());
+    child.set_parent(Some("parent".into()));
     table
         .set_rows(vec![
             make(
@@ -1338,7 +1264,7 @@ fn composable_filters_feed_facets_and_collapsed_group_and_footer_aggregates() {
         },
         Filter::Custom {
             column: None,
-            predicate: RowPredicate::new(|row| row.key != "blocked"),
+            predicate: RowPredicate::new(|row| row.key() != "blocked"),
         },
     ]);
     table.set_group_by(Some("group".into()));
@@ -1346,7 +1272,7 @@ fn composable_filters_feed_facets_and_collapsed_group_and_footer_aggregates() {
     assert_eq!(data_keys(&mut table), ["west"]);
     let facet = table.column_facets("score").unwrap();
     assert_eq!(
-        facet.unique_counts,
+        facet.unique_counts(),
         [
             (UiValue::I64(3), 2),
             (UiValue::F64(7.0), 1),
@@ -1355,8 +1281,8 @@ fn composable_filters_feed_facets_and_collapsed_group_and_footer_aggregates() {
         ]
     );
     assert_eq!(
-        facet.min_max,
-        Some([UiValue::I64(3), UiValue::U64(9_007_199_254_740_993)])
+        facet.min_max(),
+        Some(&[UiValue::I64(3), UiValue::U64(9_007_199_254_740_993)])
     );
     let specs = [
         ("amount".into(), Aggregation::Sum),
@@ -1410,7 +1336,7 @@ fn facets_keep_first_occurrence_without_preparing_the_pending_query() {
         },
     ]);
     let facets = table.column_facets("value").unwrap();
-    assert_eq!(facets.unique_counts, [(text("z"), 2), (text("a"), 1)]);
+    assert_eq!(facets.unique_counts(), [(text("z"), 2), (text("a"), 1)]);
     assert_eq!(table.engine().current_token(), token);
     assert_eq!(table.row_order().len(), 1);
     assert_eq!(table.engine().prepared().unwrap().row_count(), 1);
@@ -1435,10 +1361,10 @@ fn clipboard_exports_prepare_and_use_the_current_row_and_pane_order() {
         ])
         .unwrap();
     assert!(table.set_column_pin("rank", ColumnPin::Left));
-    table.set_sort(vec![SortColumn {
-        column: "rank".into(),
-        direction: SortDirection::Ascending,
-    }]);
+    table.set_sort(vec![SortColumn::new(
+        "rank".into(),
+        SortDirection::Ascending,
+    )]);
     let range = CellRange::from_corners(0, 0, 1, 1);
     let mut tsv = BoundedStringSink::new(64);
     table
@@ -1466,21 +1392,14 @@ fn marquee_respects_the_pinned_gutter_and_retracts_only_its_own_contribution() {
         .set_rows((0..16).map(|index| Row::new(index.to_string())).collect())
         .unwrap();
     assert!(table.resize_row("1", Some(15.0)));
-    let window = table.window(WindowRequest {
-        viewport: [140.0, 30.0],
-        ..Default::default()
-    });
+    let window = table.window(WindowRequest::new([140.0, 30.0]));
     assert_eq!(window.content_point([105.0, 20.0]), [60.0, 20.0]);
     assert_eq!(window.content_point([125.0, 20.0]), [65.0, 20.0]);
     assert_eq!(
         window.marquee_scroll_direction([105.0, 30.0], 10.0),
         [0.0, 1.0]
     );
-    let rect = |start, end| TableMarquee {
-        target: MarqueeTarget::Cells,
-        start,
-        end,
-    };
+    let rect = |start, end| TableMarquee::new(MarqueeTarget::Cells, start, end);
     assert!(table.select_cell("0", "left", false, false));
     let primary = SeatId::PRIMARY;
     let other = SeatId(9);
@@ -1489,7 +1408,7 @@ fn marquee_respects_the_pinned_gutter_and_retracts_only_its_own_contribution() {
         !window
             .rows
             .iter()
-            .any(|row| row.row.key == TableRowKey::Data("9".into()))
+            .any(|row| *row.row().key() == TableRowKey::Data("9".into()))
     );
     assert!(table.cell_selected("9", "b"));
     assert!(!table.cell_selected("9", "right"));
@@ -1524,54 +1443,49 @@ fn audit_regressions_anchor_tail_horizontal_bounds_filtered_leaves_and_ties() {
     table
         .set_rows((0..10).map(|i| Row::new(i.to_string())).collect())
         .unwrap();
-    let start_req = WindowRequest {
-        viewport: [100.0, 20.0],
-        scroll: [0.0, 80.0],
-        overscan: [0, 0],
-        row_anchor: ScrollAnchor::Start,
-        sticky_groups: false,
-        pinned_rows: &[],
-    };
+    let start_req = WindowRequest::new([100.0, 20.0])
+        .with_scroll([0.0, 80.0])
+        .with_overscan([0, 0])
+        .with_row_anchor(ScrollAnchor::Start)
+        .with_sticky_groups(false)
+        .with_pinned_rows(&[]);
     let w1 = table.window(start_req);
     assert_eq!(w1.scroll[1], 80.0);
     table
         .set_rows((0..11).map(|i| Row::new(i.to_string())).collect())
         .unwrap();
-    let w2 = table.window(WindowRequest {
-        row_anchor: ScrollAnchor::End,
-        ..start_req
-    });
+    let w2 = table.window(start_req.with_row_anchor(ScrollAnchor::End));
     assert_eq!(w2.scroll[1], 90.0);
     table
         .set_rows((0..12).map(|i| Row::new(i.to_string())).collect())
         .unwrap();
-    let w3 = table.window(WindowRequest {
-        scroll: w2.scroll,
-        row_anchor: ScrollAnchor::Start,
-        ..start_req
-    });
+    let w3 = table.window(
+        start_req
+            .with_scroll(w2.scroll)
+            .with_row_anchor(ScrollAnchor::Start),
+    );
     assert_eq!(w3.scroll[1], 90.0);
 
     // P2-2: Resizing a center column left of viewport preserves horizontal reading anchor.
     let mut cols = Table::new(["a", "b", "c"].map(|k| ColumnDef::new(k, 50.0)).into()).unwrap();
-    let w = cols.window(WindowRequest {
-        viewport: [50.0, 40.0],
-        scroll: [50.0, 0.0],
-        overscan: [0, 0],
-        row_anchor: ScrollAnchor::Start,
-        sticky_groups: false,
-        pinned_rows: &[],
-    });
+    let w = cols.window(
+        WindowRequest::new([50.0, 40.0])
+            .with_scroll([50.0, 0.0])
+            .with_overscan([0, 0])
+            .with_row_anchor(ScrollAnchor::Start)
+            .with_sticky_groups(false)
+            .with_pinned_rows(&[]),
+    );
     assert_eq!(w.scroll[0], 50.0);
     assert!(cols.set_column_size("a", 80.0));
-    let w_after = cols.window(WindowRequest {
-        viewport: [50.0, 40.0],
-        scroll: [50.0, 0.0],
-        overscan: [0, 0],
-        row_anchor: ScrollAnchor::Start,
-        sticky_groups: false,
-        pinned_rows: &[],
-    });
+    let w_after = cols.window(
+        WindowRequest::new([50.0, 40.0])
+            .with_scroll([50.0, 0.0])
+            .with_overscan([0, 0])
+            .with_row_anchor(ScrollAnchor::Start)
+            .with_sticky_groups(false)
+            .with_pinned_rows(&[]),
+    );
     assert_eq!(w_after.scroll[0], 80.0);
 
     // P2-3: Deleting an anchored row on IdentityFlat reanchors to nearest surviving neighbor (d).
@@ -1579,19 +1493,17 @@ fn audit_regressions_anchor_tail_horizontal_bounds_filtered_leaves_and_ties() {
     assert!(flat.set_row_height(10.0));
     flat.set_rows(["a", "b", "c", "d", "e"].map(Row::new).into())
         .unwrap();
-    let flat_req = WindowRequest {
-        viewport: [100.0, 10.0],
-        scroll: [0.0, 20.0],
-        overscan: [0, 0],
-        row_anchor: ScrollAnchor::Start,
-        sticky_groups: false,
-        pinned_rows: &[],
-    };
+    let flat_req = WindowRequest::new([100.0, 10.0])
+        .with_scroll([0.0, 20.0])
+        .with_overscan([0, 0])
+        .with_row_anchor(ScrollAnchor::Start)
+        .with_sticky_groups(false)
+        .with_pinned_rows(&[]);
     let before = flat.window(flat_req);
-    assert_eq!(before.rows[0].row.key, TableRowKey::Data("c".into()));
+    assert_eq!(*before.rows[0].row().key(), TableRowKey::Data("c".into()));
     flat.set_rows(["a", "d", "e"].map(Row::new).into()).unwrap();
     let after = flat.window(flat_req);
-    assert_eq!(after.rows[0].row.key, TableRowKey::Data("d".into()));
+    assert_eq!(*after.rows[0].row().key(), TableRowKey::Data("d".into()));
     assert_eq!(after.scroll[1], 10.0);
 
     // P2-4: Filtered parent with zero matching children reports has_children=false, expanded=false,
@@ -1599,7 +1511,7 @@ fn audit_regressions_anchor_tail_horizontal_bounds_filtered_leaves_and_ties() {
     let mut tree = Table::default();
     let parent = record("p", &[("tag", text("match"))]);
     let mut child = record("c", &[("tag", text("miss"))]);
-    child.parent = Some("p".into());
+    child.set_parent(Some("p".into()));
     tree.set_rows(vec![parent, child]).unwrap();
     assert!(tree.set_expanded(TableRowKey::Data("p".into()), true));
     tree.set_filters(vec![Filter::Equals {
@@ -1607,22 +1519,22 @@ fn audit_regressions_anchor_tail_horizontal_bounds_filtered_leaves_and_ties() {
         value: text("match"),
     }]);
     assert_eq!(tree.row_order().len(), 1);
-    assert!(!tree.row_order()[0].has_children);
-    assert!(!tree.row_order()[0].expanded);
+    assert!(!tree.row_order()[0].has_children());
+    assert!(!tree.row_order()[0].expanded());
     tree.set_filters(Vec::new());
     assert_eq!(tree.row_order().len(), 2);
-    assert!(tree.row_order()[0].has_children && tree.row_order()[0].expanded);
+    assert!(tree.row_order()[0].has_children() && tree.row_order()[0].expanded());
 
     // P2-5: Inward SubPx quantization guarantees min_size <= size <= max_size and rejects empty ranges.
     let mut tight = ColumnDef::new("tight", 32.005);
-    tight.min_size = 32.005;
-    tight.max_size = 100.0;
+    tight.set_min_size(32.005);
+    tight.set_max_size(100.0);
     let bounded = Table::new(vec![tight]).unwrap();
-    let actual = bounded.column("tight").unwrap().size;
+    let actual = bounded.column("tight").unwrap().size();
     assert!((32.005..=100.0).contains(&actual));
     let mut impossible = ColumnDef::new("impossible", 32.008);
-    impossible.min_size = 32.005;
-    impossible.max_size = 32.01;
+    impossible.set_min_size(32.005);
+    impossible.set_max_size(32.01);
     assert_eq!(
         Table::new(vec![impossible]).unwrap_err(),
         TableError::InvalidColumnSize("impossible".into())
@@ -1649,7 +1561,7 @@ fn audit_regressions_anchor_tail_horizontal_bounds_filtered_leaves_and_ties() {
     let footer = ties.footer_aggregates(&specs);
     let facets = ties.column_facets("n").unwrap();
     assert_eq!(footer["n"], UiValue::U64(1));
-    assert_eq!(facets.min_max, Some([UiValue::U64(1), UiValue::U64(1)]));
+    assert_eq!(facets.min_max(), Some(&[UiValue::U64(1), UiValue::U64(1)]));
 }
 
 #[test]
@@ -1674,13 +1586,10 @@ fn sticky_group_anchoring_and_viewport_growth_preserve_unobscured_reading_row() 
             record("a5", &[("group", text("Alpha")), ("rank", UiValue::I64(5))]),
         ])
         .unwrap();
-    let req = WindowRequest {
-        viewport: [160.0, 60.0],
-        scroll: [0.0, 0.0],
-        overscan: [0, 0],
-        sticky_groups: true,
-        ..Default::default()
-    };
+    let req = WindowRequest::new([160.0, 60.0])
+        .with_scroll([0.0, 0.0])
+        .with_overscan([0, 0])
+        .with_sticky_groups(true);
     let jumped = grouped
         .window_at_row(req, &TableRowKey::Data("a4".into()), SubPx(0))
         .unwrap();
@@ -1690,27 +1599,24 @@ fn sticky_group_anchoring_and_viewport_growth_preserve_unobscured_reading_row() 
     let a4_row = jumped
         .rows
         .iter()
-        .find(|row| row.row.key == TableRowKey::Data("a4".into()))
+        .find(|row| *row.row().key() == TableRowKey::Data("a4".into()))
         .unwrap();
-    assert_eq!(a4_row.y, 20.0);
+    assert_eq!(a4_row.y(), 20.0);
 
     // Reverse rank sort while sticky_groups is active: a4 stays the first unobscured row at y=20.
-    grouped.set_sort(vec![SortColumn {
-        column: "rank".into(),
-        direction: SortDirection::Descending,
-    }]);
-    let after_sort = grouped.window(WindowRequest {
-        scroll: jumped.scroll,
-        ..req
-    });
+    grouped.set_sort(vec![SortColumn::new(
+        "rank".into(),
+        SortDirection::Descending,
+    )]);
+    let after_sort = grouped.window(req.with_scroll(jumped.scroll));
     // Descending order: header (0..20), a5 (20..40), a4 (40..60), ... -> scroll_y = 20 puts a4 at y=20.
     assert_eq!(after_sort.scroll[1], 20.0);
     let a4_after = after_sort
         .rows
         .iter()
-        .find(|row| row.row.key == TableRowKey::Data("a4".into()))
+        .find(|row| *row.row().key() == TableRowKey::Data("a4".into()))
         .unwrap();
-    assert_eq!(a4_after.y, 20.0);
+    assert_eq!(a4_after.y(), 20.0);
 
     // Viewport growth simultaneous with sort must capture the pre-resize reading position (D at scroll=60)
     // before clamping scroll_y to the taller viewport's smaller maximum.
@@ -1725,24 +1631,22 @@ fn sticky_group_anchoring_and_viewport_growth_preserve_unobscured_reading_row() 
             record("e", &[("order", UiValue::I64(5))]),
         ])
         .unwrap();
-    let initial = table.window(WindowRequest {
-        viewport: [100.0, 20.0],
-        scroll: [0.0, 60.0],
-        overscan: [0, 0],
-        ..Default::default()
-    });
-    assert_eq!(initial.rows[0].row.key, TableRowKey::Data("d".into()));
-    table.set_sort(vec![SortColumn {
-        column: "order".into(),
-        direction: SortDirection::Descending,
-    }]);
-    let grown = table.window(WindowRequest {
-        viewport: [100.0, 60.0],
-        scroll: initial.scroll,
-        overscan: [0, 0],
-        ..Default::default()
-    });
-    assert_eq!(grown.rows[0].row.key, TableRowKey::Data("d".into()));
+    let initial = table.window(
+        WindowRequest::new([100.0, 20.0])
+            .with_scroll([0.0, 60.0])
+            .with_overscan([0, 0]),
+    );
+    assert_eq!(*initial.rows[0].row().key(), TableRowKey::Data("d".into()));
+    table.set_sort(vec![SortColumn::new(
+        "order".into(),
+        SortDirection::Descending,
+    )]);
+    let grown = table.window(
+        WindowRequest::new([100.0, 60.0])
+            .with_scroll(initial.scroll)
+            .with_overscan([0, 0]),
+    );
+    assert_eq!(*grown.rows[0].row().key(), TableRowKey::Data("d".into()));
     assert_eq!(grown.scroll[1], 20.0);
 }
 
@@ -1770,13 +1674,13 @@ fn lazy_selection_count_matches_iteration_before_projection_refresh() {
             .iter()
             .find(|row| {
                 matches!(
-                    &row.key,
+                    row.key(),
                     TableRowKey::Group { value, .. }
                         if *value == GroupValue::Key(ValueKey::Str("red".into()))
                 )
             })
             .expect("red group header")
-            .key
+            .key()
             .clone();
         assert!(table.set_expanded(red_group, false));
         assert!(table.select_all());
@@ -1827,11 +1731,7 @@ fn overlapping_cell_previews_and_commits_keep_unique_keys_across_axis_changes() 
         .set_rows(["a", "b", "c"].map(Row::new).into())
         .unwrap();
     table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
-    let rect = |start, end| TableMarquee {
-        target: MarqueeTarget::Cells,
-        start,
-        end,
-    };
+    let rect = |start, end| TableMarquee::new(MarqueeTarget::Cells, start, end);
     let check = |table: &Table, expected: &[(&str, &str)]| {
         let mut actual = table.selected_cells().collect::<Vec<_>>();
         actual.sort_unstable();
@@ -1866,7 +1766,7 @@ fn overlapping_cell_previews_and_commits_keep_unique_keys_across_axis_changes() 
             ("c", "z"),
         ],
     );
-    table.finish_marquee(SeatId(1), first.target);
+    table.finish_marquee(SeatId(1), first.target());
     assert!(table.select_cell("b", "y", false, true));
     check(
         &table,
@@ -1881,7 +1781,7 @@ fn overlapping_cell_previews_and_commits_keep_unique_keys_across_axis_changes() 
     );
     table.set_filters(vec![Filter::Custom {
         column: None,
-        predicate: RowPredicate::new(|r| r.key != "a"),
+        predicate: RowPredicate::new(|r| r.key() != "a"),
     }]);
     table.row_order();
     table.set_column_visible("z", false);
@@ -1896,7 +1796,7 @@ fn overlapping_cell_previews_and_commits_keep_unique_keys_across_axis_changes() 
             ("c", "z"),
         ],
     );
-    table.cancel_marquee(SeatId(2), second.target);
+    table.cancel_marquee(SeatId(2), second.target());
     check(&table, &[("a", "x"), ("a", "y"), ("b", "x")]);
     table.select_marquee(first, true);
     check(
@@ -1938,10 +1838,10 @@ fn fragmented_additive_marquees_match_an_eager_oracle_through_compaction_and_sor
     let mut expected = HashSet::new();
     for i in 0..70 {
         if i == 36 {
-            table.set_sort(vec![SortColumn {
-                column: "rank".into(),
-                direction: SortDirection::Descending,
-            }]);
+            table.set_sort(vec![SortColumn::new(
+                "rank".into(),
+                SortDirection::Descending,
+            )]);
             table.row_order();
         }
         let row_key = |y: usize| keys[if i < 36 { y } else { 31 - y }].as_str();
@@ -1950,11 +1850,11 @@ fn fragmented_additive_marquees_match_an_eager_oracle_through_compaction_and_sor
         let width = i % 3 + 1;
         let height = i % 4 + 1;
         table.select_marquee(
-            TableMarquee {
-                target: MarqueeTarget::Cells,
-                start: [x as f64 * 40., y as f64 * 24.],
-                end: [(x + width) as f64 * 40., (y + height) as f64 * 24.],
-            },
+            TableMarquee::new(
+                MarqueeTarget::Cells,
+                [x as f64 * 40., y as f64 * 24.],
+                [(x + width) as f64 * 40., (y + height) as f64 * 24.],
+            ),
             true,
         );
         for row in y..y + height {
@@ -1990,19 +1890,15 @@ fn grouped_drag_skips_headers_and_keeps_the_frozen_preview_when_collapsed() {
         .unwrap();
     table.set_group_by(Some("category".into()));
     table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
-    let group = table.row_order()[0].key.clone();
-    let drag = TableMarquee {
-        target: MarqueeTarget::Cells,
-        start: [0., 0.],
-        end: [40., 120.],
-    };
+    let group = table.row_order()[0].key().clone();
+    let drag = TableMarquee::new(MarqueeTarget::Cells, [0., 0.], [40., 120.]);
     table.preview_marquee(SeatId(1), drag);
     assert_eq!(table.selected_cell_count(), 3);
     assert!(table.set_expanded(group, false));
     table.preview_marquee(SeatId(2), drag);
     assert_eq!(table.selected_cell_count(), 3);
     assert!(table.cell_selected("a", "category"));
-    table.cancel_marquee(SeatId(1), drag.target);
+    table.cancel_marquee(SeatId(1), drag.target());
     assert_eq!(table.selected_cell_count(), 2);
     assert!(!table.cell_selected("a", "category"));
 }
@@ -2016,11 +1912,7 @@ fn disabled_cells_mask_both_explicit_and_virtual_selections() {
         row: "a".into(),
         column: "x".into(),
     };
-    let drag = TableMarquee {
-        target: MarqueeTarget::Cells,
-        start: [0., 0.],
-        end: [80., 48.],
-    };
+    let drag = TableMarquee::new(MarqueeTarget::Cells, [0., 0.], [80., 48.]);
     table.set_disabled_cells([key.clone()]);
     assert!(!table.select_cell("a", "x", false, false));
     assert!(table.select_marquee(drag, false));
@@ -2040,7 +1932,7 @@ fn disabled_cells_mask_both_explicit_and_virtual_selections() {
     table.set_disabled_cells([]);
     assert!(table.is_cell_selected(&key));
     assert_eq!(table.selected_cell_count(), 4);
-    table.cancel_marquee(SeatId(2), drag.target);
+    table.cancel_marquee(SeatId(2), drag.target());
     assert_eq!(table.selected_cell_count(), 4);
 }
 
@@ -2051,11 +1943,7 @@ fn replacing_a_marquee_discards_every_seats_preview() {
         .set_rows(["a", "b", "c"].map(Row::new).into())
         .unwrap();
     table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
-    let drag = |y| TableMarquee {
-        target: MarqueeTarget::Cells,
-        start: [0., y],
-        end: [40., y + 24.],
-    };
+    let drag = |y| TableMarquee::new(MarqueeTarget::Cells, [0., y], [40., y + 24.]);
     table.preview_marquee(SeatId(1), drag(0.));
     table.preview_marquee(SeatId(2), drag(24.));
     assert_eq!(table.selected_cell_count(), 2);
@@ -2078,11 +1966,7 @@ fn deleting_an_explicit_cell_anchor_reanchors_into_the_surviving_region() {
         table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
         // The cursor belongs to an explicit addition just before the region.
         assert!(table.select_marquee(
-            TableMarquee {
-                target: MarqueeTarget::Cells,
-                start: [40., 24.],
-                end: [120., 72.],
-            },
+            TableMarquee::new(MarqueeTarget::Cells, [40., 24.], [120., 72.]),
             false
         ));
         if delete_row {

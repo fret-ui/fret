@@ -25,14 +25,47 @@ pub enum Elevation {
 /// Horizontal marker placement and vertical direction for a compass skin.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompassProjection {
+    x: f32,
+    delta_deg: f32,
+    edge: Option<CompassEdge>,
+    elevation: Elevation,
+}
+
+impl CompassProjection {
+    /// Creates a compass marker.
+    pub const fn new(
+        x: f32,
+        delta_deg: f32,
+        edge: Option<CompassEdge>,
+        elevation: Elevation,
+    ) -> Self {
+        Self {
+            x,
+            delta_deg,
+            edge,
+            elevation,
+        }
+    }
+
     /// A fraction of the tape width measured from its left edge.
-    pub x: f32,
+    pub const fn x(&self) -> f32 {
+        self.x
+    }
+
     /// Shortest signed clockwise heading difference in degrees, with the antipode at −180.
-    pub delta_deg: f32,
+    pub const fn delta_deg(&self) -> f32 {
+        self.delta_deg
+    }
+
     /// Boundary used for clipping, or `None` for a bearing within view.
-    pub edge: Option<CompassEdge>,
+    pub const fn edge(&self) -> Option<CompassEdge> {
+        self.edge
+    }
+
     /// Vertical indicator relative to the camera's sightline.
-    pub elevation: Elevation,
+    pub const fn elevation(&self) -> Elevation {
+        self.elevation
+    }
 }
 
 /// Maps world bearings into a horizontal field of view and a vertical tolerance band.

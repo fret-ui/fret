@@ -68,14 +68,42 @@ pub enum CurveSegment {
 /// Editable Bézier control point identified by its owning key and side.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TangentHandle {
+    pub(crate) track: TrackId,
+    pub(crate) key: CurveKeyId,
+    pub(crate) side: TangentSide,
+    pub(crate) point: [f64; 2],
+}
+
+impl TangentHandle {
+    /// Creates a tangent handle in time and value coordinates.
+    pub const fn new(track: TrackId, key: CurveKeyId, side: TangentSide, point: [f64; 2]) -> Self {
+        Self {
+            track,
+            key,
+            side,
+            point,
+        }
+    }
+
     /// Numeric track containing the curve.
-    pub track: TrackId,
+    pub const fn track(&self) -> TrackId {
+        self.track
+    }
+
     /// Key to which the handle is attached.
-    pub key: CurveKeyId,
+    pub const fn key(&self) -> CurveKeyId {
+        self.key
+    }
+
     /// Whether the handle controls the incoming or outgoing segment.
-    pub side: TangentSide,
+    pub const fn side(&self) -> TangentSide {
+        self.side
+    }
+
     /// Absolute control point in seconds and value units.
-    pub point: [f64; 2],
+    pub const fn point(&self) -> [f64; 2] {
+        self.point
+    }
 }
 
 /// Quantization applied along the curve editor's value axis.
@@ -173,10 +201,10 @@ impl ValueAxisTransform {
     pub fn grid(self, pane: Rect) -> Option<ViewGrid> {
         let ticks = self.ticks(pane)?;
         let minor_step = ticks.minor_step();
-        Some(ViewGrid {
+        Some(ViewGrid::new(
             minor_step,
-            major_step: ticks.major_step(),
-            ticks: ticks
+            ticks.major_step(),
+            ticks
                 .map(|tick| GridTick {
                     axis: GridAxis::Y,
                     data: tick.domain,
@@ -185,7 +213,7 @@ impl ValueAxisTransform {
                     major: tick.major,
                 })
                 .collect(),
-        })
+        ))
     }
 
     pub(crate) fn ticks(self, pane: Rect) -> Option<AxisTicks> {

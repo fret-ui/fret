@@ -46,14 +46,17 @@ fn same_width_manual_override_invalidates_queued_auto_fit() {
     let point = [bounds.x + 2.0, bounds.y + 2.0];
     for _ in 0..2 {
         let primary = PointerButton::Primary;
-        ui.resize_input(PointerPhase::Down(primary).at(PointerId::Mouse, point), true);
+        ui.resize_input(
+            PointerPhase::Down(primary).at(PointerId::Mouse, point),
+            true,
+        );
         ui.resize_input(PointerPhase::Up(primary).at(PointerId::Mouse, point), false);
     }
     let mounted = ui.tables.get_mut(ui.id).unwrap();
     let fit = mounted.take_auto_fit_request().unwrap();
     let table = &mut mounted.table;
     let col = table.engine().columns()[0].id;
-    let width = table.column("name").unwrap().size;
+    let width = table.column("name").unwrap().size();
     assert!(!table.set_column_size("name", f64::from(width)));
     let manual = table.engine().manual_width(col).unwrap();
     let mut text = fret_core::text::TextLayoutCache::new();
@@ -74,7 +77,7 @@ fn divider_auto_fit_keeps_a_measurement_separate_from_manual_widths() {
         .unwrap();
     assert!(table.set_column_size("name", 200.0));
     let mut sample = Row::new("a");
-    sample.cells.insert("name".into(), "A measured cell".into());
+    sample.set_cell("name".into(), "A measured cell".into());
     table.set_rows(vec![sample]).unwrap();
     let col = table.engine().columns()[0].id;
     layout(&mut ui.tree, [240.0, 120.0]);
@@ -113,7 +116,7 @@ fn divider_auto_fit_keeps_a_measurement_separate_from_manual_widths() {
     assert!(table.clear_measured_column_width("name"));
     assert_eq!(table.engine().measured_column_width(col), None);
     assert!(table.engine().manual_width(col).is_some());
-    assert_eq!(table.column("name").unwrap().size, 200.0);
+    assert_eq!(table.column("name").unwrap().size(), 200.0);
 }
 
 #[test]
@@ -374,8 +377,8 @@ fn resetting_a_mounted_table_cancels_its_rust_divider_resize() {
 fn divider_captures_outside_the_hit_area_clamps_and_cancels() {
     let mut ui = Fixture::new();
     let mut column = ColumnDef::new("name", 40.0);
-    column.min_size = 20.0;
-    column.max_size = 80.0;
+    column.set_min_size(20.0);
+    column.set_max_size(80.0);
     ui.tables
         .get_mut(ui.id)
         .unwrap()
@@ -524,6 +527,6 @@ fn resizing_uses_layout_pixels_under_a_transformed_table() {
         .table
         .column("name")
         .unwrap()
-        .size;
+        .size();
     assert!((size - 50.0).abs() < 1e-4);
 }

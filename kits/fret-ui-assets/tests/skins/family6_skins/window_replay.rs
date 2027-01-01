@@ -222,10 +222,7 @@ fn replay_table_window(
         .table
         .set_rows((0..BANDS).map(|index| Row::new(band_key(index))).collect())
         .unwrap();
-    let mut request = WindowRequest {
-        viewport: [300.0, 90.0],
-        ..Default::default()
-    };
+    let mut request = WindowRequest::new([300.0, 90.0]);
     let mut window = table.table.window(request);
     table
         .reconcile_nodes(&mut ui.tree, &window, bind_table_cell)
@@ -235,8 +232,8 @@ fn replay_table_window(
     let mut previous = HashMap::new();
     let mut offset = 0.0;
     for &op in ops {
-        offset = offset_for(op, offset, request.viewport[1]);
-        request.scroll[1] = if let WindowOp::Reveal(index) = op {
+        offset = offset_for(op, offset, request.viewport()[1]);
+        let scroll_y = if let WindowOp::Reveal(index) = op {
             if !table.focus_item(
                 &mut ui.tree,
                 root,
@@ -253,6 +250,7 @@ fn replay_table_window(
         } else {
             offset
         };
+        request = request.with_scroll([0.0, scroll_y]);
         window = table.table.window(request);
         table
             .reconcile_nodes(&mut ui.tree, &window, bind_table_cell)
@@ -265,7 +263,7 @@ fn replay_table_window(
                 &ui,
                 &mut consumer,
                 &mut previous,
-                visible_bands(offset, request.viewport[1]),
+                visible_bands(offset, request.viewport()[1]),
                 owner,
                 Role::Row,
                 node,
@@ -291,18 +289,14 @@ fn replay_grid_window(source: &'static str, viewport_key: &str, ops: &[WindowOp]
         header_height: 20.0,
     })
     .unwrap();
-    grid.set_sections(vec![GridSection {
-        items: (0..BANDS)
+    grid.set_sections(vec![GridSection::new(
+        (0..BANDS)
             .map(|index| {
                 let key = band_key(index);
-                GridItem {
-                    key: key.as_str().into(),
-                    value: key.as_str().into(),
-                }
+                GridItem::new(key.as_str().into(), key.as_str().into())
             })
             .collect(),
-        ..Default::default()
-    }])
+    )])
     .unwrap();
     sync_grid(&mut ui, grid, viewport);
     let mut consumer = Consumer::new(&ui);

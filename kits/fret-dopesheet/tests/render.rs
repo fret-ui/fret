@@ -246,10 +246,7 @@ impl DopesheetClipPainter for Peaks {
         r: Rect,
     ) {
         let y = r.y + r.height * 0.5;
-        let stroke = fret_canvas::Stroke {
-            width: 2.0,
-            color: self.0,
-        };
+        let stroke = fret_canvas::Stroke::new(2.0, self.0);
         for i in 0..72 {
             let x = r.x + 6.0 + i as f32 * (r.width - 12.0) / 71.0;
             let t = (x - clip.x0) * 0.09;

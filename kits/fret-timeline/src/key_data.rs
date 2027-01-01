@@ -79,12 +79,35 @@ impl TimelineKeyValue {
 /// Copied key retaining its source track and relative timing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClipboardKey {
+    pub(crate) track: TrackId,
+    pub(crate) time_offset: f64,
+    pub(crate) value: TimelineKeyValue,
+}
+
+impl ClipboardKey {
+    /// Creates a clipboard entry relative to the earliest copied key.
+    pub const fn new(track: TrackId, time_offset: f64, value: TimelineKeyValue) -> Self {
+        Self {
+            track,
+            time_offset,
+            value,
+        }
+    }
+
     /// Source track used to match the paste destination.
-    pub track: TrackId,
+    pub const fn track(&self) -> TrackId {
+        self.track
+    }
+
     /// Seconds from the earliest copied key, in the shared timeline time space.
-    pub time_offset: f64,
+    pub const fn time_offset(&self) -> f64 {
+        self.time_offset
+    }
+
     /// Payload to insert under a newly allocated identity.
-    pub value: TimelineKeyValue,
+    pub const fn value(&self) -> &TimelineKeyValue {
+        &self.value
+    }
 }
 
 /// A portable value payload. Destination keys receive fresh IDs in their target tracks.

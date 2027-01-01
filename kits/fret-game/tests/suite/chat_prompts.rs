@@ -111,17 +111,8 @@ fn chat_scroll_state_auto_follows_and_preserves_row_key_anchor_across_eviction()
     let initial: Vec<u64> = (1..=10).collect();
     let (mut tree, hud, chat_root, log) = spawn_chat_log_tree(&initial, 20.0, 60.0);
     let mut stack = ActivatableStack::new(&mut tree, hud, InputRoutePolicy::GAME_ONLY).unwrap();
-    let mut chat = ChatOverlay::new(
-        &mut tree,
-        &stack,
-        chat_root,
-        ChatTiming {
-            hold_seconds: 2.0,
-            fade_in_seconds: 0.0,
-            fade_out_seconds: 0.5,
-        },
-    )
-    .unwrap();
+    let mut chat =
+        ChatOverlay::new(&mut tree, &stack, chat_root, ChatTiming::new(2.0, 0.0, 0.5)).unwrap();
 
     // Passive arrival auto-follows to the bottom.
     chat.notify_incoming_message(&tree, &stack, RowKey::Uint(10));

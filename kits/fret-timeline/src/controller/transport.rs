@@ -412,19 +412,14 @@ impl TimelineController {
         let edit = match &drag {
             TransportDrag::Loop { before, .. } => {
                 let after = self.snapshot.loop_region;
-                (*before != after).then_some(TimelineEdit::EditLoop(EditTransaction {
-                    before: *before,
-                    after,
-                }))
+                (*before != after)
+                    .then_some(TimelineEdit::EditLoop(EditTransaction::new(*before, after)))
             }
             TransportDrag::Marker { id, before, .. } => {
                 let after = self.snapshot.marker(*id);
                 (before.as_ref() != after).then(|| TimelineEdit::EditMarker {
                     id: *id,
-                    change: EditTransaction {
-                        before: before.clone(),
-                        after: after.cloned(),
-                    },
+                    change: EditTransaction::new(before.clone(), after.cloned()),
                 })
             }
             TransportDrag::RangeBar { .. } => None,
