@@ -119,6 +119,15 @@ impl LayoutState {
         };
     }
 
+    pub(crate) fn stable_band_insets(&self, id: NodeId) -> bool {
+        self.styles
+            .style(self.nodes[id].style)
+            .proofs
+            .stable_band_insets
+            && !self.styles.has_reveal(id)
+            && !self.queries.has_self_padding(id)
+    }
+
     pub(crate) fn text_baseline_dependency(&self, id: NodeId) -> bool {
         self.nodes.baseline_dependency(id)
     }

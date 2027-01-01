@@ -1128,7 +1128,7 @@ impl HitBands {
         let rect = tree.spatial.bounds[id];
         let local =
             !indexed && !children.is_empty() && self.stack.last().is_some_and(|p| p.indexed);
-        let key = local.then_some([rect.width, rect.height]);
+        let key = local.then(|| tree.local_band_size(id, rect));
         let (band, cached) = BandFrame::begin(&self.local, id, indexed, key, rect, |rect| {
             #[cfg(test)]
             {
@@ -1227,6 +1227,28 @@ impl UiTree {
             self.spatial.hit.local.remove(&node);
             cursor = self.parent(node);
         }
+    }
+
+    // A row key covers its own size. Descendant changes are checked separately
+    // at publication, including fixed-width text moving along the inline axis.
+    pub(crate) fn local_band_size(&self, id: NodeId, rect: Rect) -> [f32; 2] {
+        let width = if self.stable_horizontal_band(id, true) {
+            0.
+        } else {
+            rect.width
+        };
+        [width, rect.height]
+    }
+
+    pub(crate) fn stable_horizontal_band(&self, id: NodeId, resized: bool) -> bool {
+        self.layout.stable_band_insets(id)
+            && !self.dynamic_band_node(id)
+            && !self.styles.hit_slops.contains_key(id)
+            && !self.styles.clip_axes(id).contains(&true)
+            && self.band_ink_key(id) == (false, 0.)
+            && (!resized
+                || matches!(self.kinds[id], crate::NodeKind::Box)
+                    && self.text_content(id).is_none())
     }
 
     pub(crate) fn dynamic_band_node(&self, id: NodeId) -> bool {
@@ -1785,7 +1807,7 @@ impl UiTree {
         let changed = self.spatial.write(id, local);
         if changed {
             self.dirty_hit_branch(id);
-            self.mark_layout_paint(id);
+            self.mark_layout_paint(id, old, local);
         }
         self.note_shared_element_layout(id, old, local);
         if !changed {

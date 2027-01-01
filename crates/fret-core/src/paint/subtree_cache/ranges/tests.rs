@@ -1764,3 +1764,328 @@ fn large_coordinate_cancellation_does_not_cull_visible_shadow() {
         .unwrap();
     assert!(frame.draw(&tree, root) < with_shadow);
 }
+
+#[test]
+fn dashboard_resize_reuses_vertical_bands_without_allocating() {
+    use crate::layout::{AlignItems, AxisSizing};
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.flex_direction = FlexDirection::Column;
+            s.width = Length::Percent(100.);
+            s.height = Length::Percent(100.);
+            s.overflow_y = Overflow::Scroll;
+        }),
+    );
+    let mut last = root;
+    for _ in 0..3000 {
+        let row = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.flex_direction = FlexDirection::Row;
+                    s.width = Length::Percent(100.);
+                    s.height = Length::Px(52.);
+                    s.align_items = AlignItems::CENTER;
+                    s.flex_shrink = 0.;
+                    s.background = Color::WHITE;
+                }),
+            )
+            .unwrap();
+        let mut cell = |parent, width, height, label: &str| {
+            let kind = if label.is_empty() {
+                NodeKind::Box
+            } else {
+                NodeKind::Text(label.into())
+            };
+            tree.spawn_child(
+                parent,
+                kind,
+                NodeStyle::default().with(|s| {
+                    s.w = Some(if width == 0. {
+                        AxisSizing::Fr(1.)
+                    } else {
+                        AxisSizing::Length(Length::Px(width))
+                    });
+                    s.height = Length::Px(height);
+                    s.flex_direction = FlexDirection::Row;
+                    s.align_items = AlignItems::CENTER;
+                }),
+            )
+            .unwrap()
+        };
+        cell(row, 116., 24., "Order 42");
+        let account = cell(row, 300., 28., "");
+        let avatar = cell(account, 28., 28., "");
+        cell(avatar, 28., 20., "AB");
+        cell(account, 200., 24., "Account");
+        let status = cell(row, 160., 24., "");
+        let pill = cell(status, 100., 24., "");
+        cell(pill, 90., 20., "Pending");
+        let progress = cell(row, 0., 6., "");
+        let bar = cell(progress, 120., 6., "");
+        cell(bar, 60., 6., "");
+        last = cell(row, 120., 24., "$123.00");
+    }
+    assert_eq!(tree.len(), 39_001);
+    let mut frame = CheckedFrame::default();
+    frame.text.register_font_bytes(ttf_noto_sans::REGULAR);
+    let mut resize = |width, verify, cold| {
+        tree.layout(
+            LayoutPass::new(ViewportMetrics::new([width, 720.])).with_text(&mut frame.text, 1.),
+        );
+        frame.cache.set_verify_cache(verify);
+        paint::extract_draw_list(
+            &tree,
+            root,
+            &mut frame.text,
+            &mut frame.cache,
+            1.,
+            &mut frame.out,
+        );
+        let stats = frame.cache.last_stats();
+        assert_eq!(tree.local_bounds(last).unwrap().x, width - 120.);
+        if cold {
+            assert_eq!(stats.indexed_nodes(), tree.len());
+        } else {
+            assert!(stats.indexed_nodes() <= 4000, "{stats:?}");
+            assert!(
+                tree.hit_band_evaluations() <= 4000,
+                "{}",
+                tree.hit_band_evaluations()
+            );
+        }
+        assert!(stats.culled_subtrees() >= 2950);
+        assert_eq!(
+            tree.hit_test(root, [width - 60., 26.]),
+            Some(tree.children(tree.children(root)[0])[4])
+        );
+    };
+    resize(1280., true, true);
+    resize(1200., true, false);
+    resize(1240., true, false);
+    let mut cycle = || {
+        resize(1280., false, false);
+        resize(1200., false, false);
+    };
+    cycle();
+    let allocations = allocation_counter::measure(cycle);
+    assert_eq!((allocations.count_total, allocations.bytes_total), (0, 0));
+}
+
+#[test]
+fn horizontal_resize_hazards_match_cold_ink_and_linear_hits() {
+    use crate::{
+        FlipMode,
+        layout::Position,
+        text::{TextBoxTrim, TextOverflow, TextStyle},
+    };
+    use fret_render::{Icon, IconPath, IconStyle};
+    for case in [
+        "wrap",
+        "trim",
+        "ellipsis",
+        "font",
+        "scale",
+        "padding",
+        "margin",
+        "aspect",
+        "icon",
+        "stroke",
+        "shadow",
+        "ring",
+        "backdrop",
+        "filter",
+        "transform",
+        "sticky",
+        "flip",
+        "reveal",
+        "clip",
+        "group",
+        "unknown ink",
+        "animated shadow",
+    ] {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Percent(100.);
+                s.height = Length::Px(60.);
+                s.flex_direction = FlexDirection::Column;
+                s.overflow_y = Overflow::Scroll;
+            }),
+        );
+        for _ in 0..BAND_THRESHOLD + 2 {
+            tree.spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Percent(100.);
+                    s.height = Length::Px(20.);
+                    s.flex_shrink = 0.;
+                }),
+            )
+            .unwrap();
+        }
+        let row = tree.children(root)[5];
+        let kind = match case {
+            "wrap" | "trim" | "ellipsis" | "font" | "scale" | "unknown ink" => {
+                NodeKind::Text("Ég Check delivery address".into())
+            }
+            "icon" | "stroke" => NodeKind::Icon(
+                Icon::new([IconPath::new(
+                    "M0 0H10V10Z",
+                    IconStyle::Stroke {
+                        width: if case == "stroke" { 4. } else { 0. },
+                    },
+                )])
+                .with_view_box(Rect::new(0., 0., 10., 2.)),
+            ),
+            _ => NodeKind::Box,
+        };
+        let leaf = tree
+            .spawn_child(
+                row,
+                kind,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Percent(100.);
+                    s.height = Length::Px(20.);
+                    s.background = Color::WHITE;
+                    match case {
+                        "padding" => s.padding.top = Length::Percent(20.),
+                        "margin" => s.margin.top = Length::Percent(20.),
+                        "aspect" => {
+                            s.height = Length::Auto;
+                            s.aspect_ratio = Some(2.);
+                        }
+                        "shadow" | "animated shadow" => {
+                            s.decoration = Some(outer_shadow(-25., 6., 2.))
+                        }
+                        "ring" => {
+                            s.decoration = Some(QuadDecoration::default().with(|d| {
+                                d.ring_width = 12.;
+                                d.ring_color = Color::BLACK;
+                            }))
+                        }
+                        "backdrop" => s.backdrop_blur = 6.,
+                        "filter" => s.filter_blur = 6.,
+                        "sticky" => {
+                            s.position = Position::Sticky;
+                            s.inset.top = Length::Px(0.);
+                        }
+                        "reveal" => s.reveal_height = Some(0.5),
+                        "clip" => s.clip_children = true,
+                        "group" => s.isolation = Isolation::Isolate,
+                        _ => {}
+                    }
+                }),
+            )
+            .unwrap();
+        if case == "clip" {
+            for _ in 0..BAND_THRESHOLD {
+                tree.spawn_child(leaf, NodeKind::Box, NodeStyle::default())
+                    .unwrap();
+            }
+        }
+        if tree.text_content(leaf).is_some() {
+            tree.set_text_style(
+                leaf,
+                Some(TextStyle::default().with(|s| {
+                    s.wrap = case != "ellipsis";
+                    if case == "trim" {
+                        s.text_box_trim = TextBoxTrim::CapAlphabetic;
+                    }
+                    if case == "ellipsis" {
+                        s.text_overflow = TextOverflow::Ellipsis;
+                    }
+                })),
+            )
+            .unwrap();
+        }
+        if case == "transform" {
+            tree.set_paint_transform(leaf, Some(Affine2d::translation([0., -45.])));
+        }
+        let mut frame = CheckedFrame::default();
+        frame.text.register_font_bytes(ttf_noto_sans::REGULAR);
+        frame.cache.set_verify_cache(true);
+        for (pass, width) in [180., 48., 112., 180.].into_iter().enumerate() {
+            if pass == 1 {
+                match case {
+                    "font" => {
+                        frame.text.register_font_bytes(font_test_data::AHEM);
+                    }
+                    "flip" => {
+                        tree.set_layout_transition_with_mode(leaf, Some(LINEAR), FlipMode::Redraw)
+                    }
+                    "animated shadow" => {
+                        tree.set_transitions(
+                            leaf,
+                            &[(crate::behaviors::MotionProperty::ShadowOffsetY, LINEAR)],
+                        );
+                        assert!(
+                            tree.node_mut(leaf)
+                                .unwrap()
+                                .apply_property("shadow-offset-y", &crate::UiValue::F64(-80.))
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            let scale = if case == "scale" && pass == 1 { 2. } else { 1. };
+            let layout = LayoutPass::new(ViewportMetrics::new([width, 60.])).for_surface(
+                UiSurface::Offscreen {
+                    width,
+                    height: 60.,
+                    scale_factor: scale,
+                },
+            );
+            if case == "unknown ink" {
+                tree.layout(layout);
+            } else {
+                tree.layout(layout.with_text(&mut frame.text, scale));
+            }
+            let _ = tree.tick_animations(0.2);
+            for scroll in [30., 80., 122.] {
+                assert!(tree.set_scroll_offset(root, [0., scroll]));
+                tree.refresh_hit_bands();
+                paint::extract_draw_list(
+                    &tree,
+                    root,
+                    &mut frame.text,
+                    &mut frame.cache,
+                    scale,
+                    &mut frame.out,
+                );
+                let order = &frame.cache.orders[&(tree.id(), root)];
+                let mut cold = ClipChildBands::default();
+                cold.refresh(&tree, root, &order.nodes, scale, frame.text.font_scope());
+                assert_eq!(cold.groups.len(), order.bands.groups.len(), "{case}");
+                for (id, group) in cold.groups {
+                    assert_eq!(
+                        group.intervals, order.bands.groups[&id].intervals,
+                        "{case} {width}"
+                    );
+                }
+                assert!(tree.hit_bands(root).is_some());
+                let points = [
+                    [1., 0.5],
+                    [12., 19.5],
+                    [width - 1., 20.5],
+                    [4., 39.],
+                    [40., 59.],
+                    [width + 1., 25.],
+                ];
+                let indexed = points.map(|point| tree.hit_test(root, point));
+                tree.dirty_hit_bands();
+                assert_eq!(
+                    indexed,
+                    points.map(|point| tree.hit_test(root, point)),
+                    "{case} {width} {scroll}"
+                );
+                tree.refresh_hit_bands();
+            }
+        }
+    }
+}

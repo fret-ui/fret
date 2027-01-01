@@ -4,8 +4,8 @@ use super::solve::style::SolverStyle;
 use super::solve::{gutters, has_enclosing_solve};
 use super::{
     AxisSizing, ContainerTopology, Direction, Display, LayoutDirection, LayoutFlags, LayoutNodes,
-    LayoutScope, LayoutState, LayoutSyncArgs, ParentPlacement, UnitFlags, WARM_SCRATCH_CAPACITY,
-    cache, calc, children_of, flattened_children, solve,
+    LayoutScope, LayoutState, LayoutSyncArgs, ParentPlacement, PendingLayout, UnitFlags,
+    WARM_SCRATCH_CAPACITY, cache, calc, children_of, flattened_children, solve,
 };
 use crate::behaviors::LayerStack;
 use crate::tree::style::StyleColumns;
@@ -42,6 +42,7 @@ struct Facts {
     path: Option<Path>,
     direction: Option<Direction>,
     queued: Option<NodeId>,
+    pending: Option<PendingLayout>,
 }
 
 // Slots cannot change generations during sync. Dense batches can address them
@@ -85,6 +86,27 @@ impl SyncWork {
         self.dense
             .get_mut(calc::node_index(node) as usize)
             .unwrap_or_else(|| self.sparse.entry(node).or_default())
+    }
+
+    fn needs_style(&self, node: NodeId) -> bool {
+        self.facts(node).pending.is_some_and(|work| work.style)
+    }
+
+    fn invalidates(&self, node: NodeId) -> bool {
+        self.facts(node)
+            .pending
+            .is_some_and(|work| work.style || !work.stable_measure)
+    }
+
+    // Keep the durable queue intact until the surface commits. Only newly
+    // discovered style work needs a write through during propagation.
+    fn require_style(&mut self, node: NodeId, pending: &mut FxHashMap<NodeId, PendingLayout>) {
+        let slot = &mut self.facts_mut(node).pending;
+        if !slot.is_some_and(|work| work.style) {
+            let work = pending.entry(node).or_default();
+            work.style = true;
+            *slot = Some(*work);
+        }
     }
 
     pub(super) fn includes(&self, node: NodeId) -> bool {
@@ -247,8 +269,15 @@ impl LayoutState {
         refresh.clear();
         // Bucket a bulk remount by arena index to visit adjacent rows together.
         // The sparse tail still scales with the edit, even after a large removal.
-        for &id in self.pending.keys() {
-            if dense && let Some(slot) = batch.dense.get_mut(calc::node_index(id) as usize) {
+        if dense {
+            stack.reserve(self.pending.len());
+            self.changed.reserve(self.pending.len());
+        }
+        for (&id, &work) in &self.pending {
+            let index = calc::node_index(id) as usize;
+            let slot = batch.facts_mut(id);
+            slot.pending = Some(work);
+            if dense && index < slots {
                 slot.queued = Some(id);
             } else if !batch.schedule(id, &self.nodes, styles, layers, scope) {
                 batch.all_in_scope = false;
@@ -265,7 +294,7 @@ impl LayoutState {
         }
         // Display changes must settle before a parent propagates cell placement.
         for &id in &batch.order {
-            let Some(work) = self.pending.get(&id) else {
+            let Some(work) = batch.facts(id).pending else {
                 continue;
             };
             if self.nodes[id].flags.contains(LayoutFlags::EXITING) {
@@ -321,7 +350,7 @@ impl LayoutState {
                 self.roots
                     .iter()
                     .copied()
-                    .filter(|&id| !self.pending.get(&id).is_some_and(|work| work.style)),
+                    .filter(|&id| !batch.needs_style(id)),
             );
         }
         while let Some(id) = stack.pop() {
@@ -333,10 +362,10 @@ impl LayoutState {
             let direction = batch.direction(id, lexical.0, styles, root_direction);
             if self.nodes[id].direction != Some(direction) {
                 self.nodes[id].direction = Some(direction);
-                self.pending.entry(id).or_default().style = true;
+                batch.require_style(id, &mut self.pending);
                 stack.extend(children_of(lexical.1, id).iter().copied().filter(|&child| {
                     styles.layout[child].direction == LayoutDirection::Inherit
-                        && !self.pending.get(&child).is_some_and(|work| work.style)
+                        && !batch.needs_style(child)
                 }));
             }
         }
@@ -374,7 +403,7 @@ impl LayoutState {
         let mut cursor = 0;
         while let Some(&node) = batch.order.get(cursor) {
             cursor += 1;
-            let Some(work) = pending.get(&node) else {
+            let Some(work) = batch.facts(node).pending else {
                 continue;
             };
             let style = work.style;
@@ -403,14 +432,14 @@ impl LayoutState {
                     if self.parent_placements.get(node) != Some(&placement) {
                         let old = self.parent_placements.insert(node, placement);
                         for &child in effective {
-                            if !pending.get(&child).is_some_and(|work| work.style)
+                            if !batch.needs_style(child)
                                 && styles.flags[child].display() != Display::None
                                 && (placement.is_cell()
                                     || old.is_some_and(ParentPlacement::is_cell)
                                     || styles.axis_sizing(child, self.queries.value(child))
                                         != [None; 2])
                             {
-                                pending.entry(child).or_default().style = true;
+                                batch.require_style(child, pending);
                                 batch.schedule(child, nodes, styles, layers, scope);
                             }
                         }
@@ -540,13 +569,7 @@ impl LayoutState {
             }
             // An unsolved child has no previous geometry or measurement. Its
             // pending parent already owns the invalidation path to the root.
-            if fresh
-                && nodes[node].parent.is_some_and(|id| {
-                    pending
-                        .get(&id)
-                        .is_some_and(|work| work.style || !work.stable_measure)
-                })
-            {
+            if fresh && nodes[node].parent.is_some_and(|id| batch.invalidates(id)) {
                 continue;
             }
             let mut next = Some(node);
@@ -573,7 +596,7 @@ impl LayoutState {
                             && self.caches.contained.contains_key(node)
                             && !self.split.contains(node)
                             && (!depends || resolved.style(entry.style).contain == Contain::LAYOUT)
-                            && !pending.get(&node).is_some_and(|work| work.style)
+                            && !batch.needs_style(node)
                             && entry.measured.size != SolverSize::ZERO)
                 {
                     solve_roots.insert(node);
@@ -582,11 +605,7 @@ impl LayoutState {
                 // A pending parent belongs to the same layout surface and
                 // will clear its own path, independent of iteration order.
                 // Stable probes, however, do not propagate invalidation.
-                if next.is_some_and(|parent| {
-                    pending
-                        .get(&parent)
-                        .is_some_and(|work| work.style || !work.stable_measure)
-                }) {
+                if next.is_some_and(|parent| batch.invalidates(parent)) {
                     break;
                 }
             }
@@ -839,6 +858,8 @@ mod tests {
         tree.layout(LayoutPass::new(ViewportMetrics::new([800., 600.])));
         check_warm_edits(&mut tree, &[leaf]);
         assert!(tree.layout.pending.capacity() <= 512);
+        assert!(tree.layout.sync_work.dense.capacity() <= 512);
+        assert!(tree.layout.sync_work.order.capacity() <= 512);
         assert!(tree.layout.contents_refresh.capacity() <= 512);
     }
 

@@ -589,8 +589,13 @@ mod tests {
                         + pool.used_bytes
                         <= pool.budget()
                 );
+                let numeric = &cache.shaper.numeric_profiles;
+                assert!(numeric.used_bytes() <= numeric.budget());
                 assert_eq!(
-                    cache.shared_budget + pool.budget() + cache.placeholders.budget(),
+                    cache.shared_budget
+                        + pool.budget()
+                        + numeric.budget()
+                        + cache.placeholders.budget(),
                     budget
                 );
                 assert!(cache.entries.used_bytes() <= cache.entry_budget());

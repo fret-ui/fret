@@ -993,7 +993,11 @@ fn canonical_float_bits(value: f32) -> u32 {
 }
 
 impl TextShaper {
-    fn new(fonts: FontContext, short_layouts: ShortLayouts) -> Self {
+    fn new(
+        fonts: FontContext,
+        short_layouts: ShortLayouts,
+        numeric_profiles: NumericProfiles,
+    ) -> Self {
         Self {
             fonts,
             scratch: LayoutContext::new(),
@@ -1008,7 +1012,7 @@ impl TextShaper {
             reshapes: None,
             by_face: FxHashMap::default(),
             instances: super::font_db::FontInstancePages::default(),
-            numeric_profiles: NumericProfiles::default(),
+            numeric_profiles,
             short_layouts,
             templates: Default::default(),
             ellipses: FxHashMap::default(),
@@ -2040,11 +2044,13 @@ impl TextLayoutCache {
         } else {
             bytes / 16
         });
-        let shared_budget = bytes - placeholder_bytes - short_layouts.budget();
+        let numeric_profiles = NumericProfiles::new((bytes / 16).min(64 * 1024));
+        let shared_budget =
+            bytes - placeholder_bytes - short_layouts.budget() - numeric_profiles.budget();
         // Small caches prioritize keeping their few usable shaped layouts resident.
         let measure_cap = if bytes >= 256 * 1024 { bytes / 4 } else { 0 };
         Self {
-            shaper: TextShaper::new(db.context(), short_layouts),
+            shaper: TextShaper::new(db.context(), short_layouts, numeric_profiles),
             database: db,
             entries: Entries::new(shared_budget),
             placeholders: Entries::new(placeholder_bytes),

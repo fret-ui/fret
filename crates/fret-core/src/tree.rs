@@ -2975,10 +2975,20 @@ impl UiTree {
         self.advance_paint_revision(id);
     }
 
-    pub(crate) fn mark_layout_paint(&mut self, id: NodeId) {
-        if let Some(parent) = self.parent(id) {
+    pub(crate) fn mark_layout_paint(&mut self, id: NodeId, old: Rect, new: Rect) {
+        if let Some(parent) = self.parent(id)
+            && (old.y != new.y
+                || old.height != new.height
+                || !self.stable_horizontal_band(id, old.width != new.width))
+        {
             self.invalidate_hit_band_path(parent);
-            self.invalidate_paint_band_path(parent);
+            // A percentage inset can change ink on a translated row even
+            // when both dimensions still match its local key.
+            self.invalidate_paint_band_path(if self.layout.stable_band_insets(id) {
+                parent
+            } else {
+                id
+            });
         }
         self.advance_paint_revision(id);
     }
@@ -3897,4 +3907,54 @@ fn retirement_capabilities_cover_dynamic_relations_and_reset_on_slot_reuse() {
             .unwrap();
         assert!(tree.links[fresh].capabilities().is_empty());
     }
+}
+
+#[test]
+fn mixed_static_and_virtual_keys_recycle_in_lexical_order_without_allocations() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let window = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let slots: [_; 64] = std::array::from_fn(|i| {
+        let id = tree
+            .spawn_child(window, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        tree.set_key(id, format_smolstr!("row-{i}")).unwrap();
+        id
+    });
+    for i in 0..2048 {
+        let id = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        tree.set_key(id, format_smolstr!("static-{i}")).unwrap();
+    }
+    let named = tree.find_unique_by_key(root, "static-0").unwrap();
+    tree.reserve_virtual_recycling(slots.len(), slots.len(), true);
+    let capacity = tree.keyed_nodes.capacity();
+    let mut recycle = |page: usize| {
+        for (i, &id) in slots.iter().enumerate() {
+            let prior = format_smolstr!("row-{}", (page - 1) * slots.len() + i);
+            let key = format_smolstr!("row-{}", page * slots.len() + i);
+            tree.set_key(id, key.clone()).unwrap();
+            assert_eq!(tree.find_unique_by_key(root, &key), Some(id));
+            assert_eq!(tree.find_by_key(root, &prior), None);
+        }
+        let first = slots[0];
+        tree.set_key(first, "static-0").unwrap();
+        assert_eq!(tree.find_unique_by_key(root, "static-0"), None);
+        assert_eq!(tree.find_unique_by_key(window, "static-0"), Some(first));
+        assert_eq!(tree.find_by_key(root, "static-0"), Some(first));
+        tree.set_key(first, format_smolstr!("row-{}", page * slots.len()))
+            .unwrap();
+        assert_eq!(tree.find_unique_by_key(root, "static-0"), Some(named));
+        assert!(tree.keyed_nodes.capacity() <= capacity);
+    };
+    recycle(1);
+    let counts = allocation_counter::measure(|| {
+        for page in 2..=512 {
+            recycle(page);
+        }
+    });
+    assert_eq!((counts.count_total, counts.bytes_total), (0, 0));
 }

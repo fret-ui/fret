@@ -50,7 +50,7 @@ impl<'a> MeasureInput<'a> {
     }
 }
 
-fn style_bytes(style: &TextStyle) -> usize {
+pub(super) fn style_bytes(style: &TextStyle) -> usize {
     // Include both Arc counters and owned, out-of-line normalized style data.
     let font_family = if style.font_family.is_heap_allocated() {
         style.font_family.len()
@@ -556,7 +556,7 @@ mod tests {
                 }
                 assert!(cache.measured.len() <= labels.len());
                 if !with_font {
-                    assert_eq!(cache.shaper.numeric_profiles.1, 1);
+                    assert_eq!(cache.shaper.numeric_profiles.probes, 1);
                 }
                 let id = tree.spawn(NodeKind::Text("private".into()), NodeStyle::default());
                 for presentation in [
