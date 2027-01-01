@@ -1,6 +1,7 @@
 //! A fresh loop has no survivors to reconcile. Keep its first row in the
 //! candidate and admit the remaining identities before touching the live tree.
 use super::*;
+use crate::runtime::mount::reload::commit::{DeferredOrder, DeferredOrders};
 use crate::runtime::mount::{build::StructureScope, controls::StructureChanges, ports::ValueStep};
 
 #[derive(Clone)]
@@ -25,6 +26,24 @@ impl StructureScope {
     }
 }
 
+impl PriorState<'_> {
+    fn has_keyed_loop(&self, identity: u64) -> bool {
+        self.indices
+            .keyed_loops
+            .get_or_init(|| {
+                #[cfg(test)]
+                LOOP_INDEX_BUILDS.set(LOOP_INDEX_BUILDS.get() + 1);
+                self.mount()
+                    .bundle
+                    .scopes
+                    .iter()
+                    .filter_map(|s| s.keyed.as_ref().map(|k| k.identity.reload))
+                    .collect()
+            })
+            .contains(&identity)
+    }
+}
+
 impl MountedBundle {
     pub(in crate::runtime::mount::reload) fn expanded_counts(&self) -> (usize, usize) {
         self.bundle
@@ -43,7 +62,8 @@ impl MountedBundle {
     pub(in crate::runtime::mount::reload) fn check_deferred_rows(
         &self,
         plan: &ReloadPlan,
-    ) -> Result<(), BundleError> {
+    ) -> Result<DeferredOrders, BundleError> {
+        let mut orders = DeferredOrders::default();
         let mut nodes = self.bundle.nodes.len();
         let mut frames = self.bundle.instances.len();
         for (scope, anchor) in self.bundle.scopes.indexed() {
@@ -60,14 +80,12 @@ impl MountedBundle {
                     .nodes
                     .iter()
                     .any(|&i| plan.previous[i].is_some() || plan.reopening.contains_key(&i))
-                || !self
-                    .bundle
-                    .boundaries
-                    .get(&anchor.parent)
-                    .is_some_and(|marks| marks.iter().any(|m| m.scope == scope && !m.open))
             {
                 return Err(rom::INVALID.into());
             }
+            let order = orders.entry(anchor.parent).or_default();
+            order.scopes.insert(scope);
+            order.added += (rows.items.len() - 1) * live.rows[0].roots.len();
             nodes += n;
             frames += f;
         }
@@ -75,6 +93,61 @@ impl MountedBundle {
             self.check_mount_nodes(nodes)?;
             self.check_mount_frames(frames)?;
         }
+        // Validate each sibling list once, even when many loops enter together.
+        for (parent, order) in &orders {
+            let marks = self.bundle.boundaries.get(parent).ok_or(rom::INVALID)?;
+            let closed = marks
+                .iter()
+                .filter(|m| !m.open && order.scopes.contains(&m.scope));
+            if closed.count() != order.scopes.len() {
+                return Err(rom::INVALID.into());
+            }
+        }
+        Ok(orders)
+    }
+
+    // Closing boundaries follow authored order, independent of slot allocation
+    // and the order in which scoped edits appended their tail records.
+    pub(in crate::runtime::mount::reload) fn merge_display_order(
+        &mut self,
+        parent: Option<usize>,
+        order: &DeferredOrder,
+        siblings: &mut Vec<NodeId>,
+    ) -> Result<(), BundleError> {
+        let marks = self
+            .bundle
+            .boundaries
+            .get_mut(&parent)
+            .ok_or(rom::INVALID)?;
+        #[cfg(test)]
+        DISPLAY_ORDER_MERGES.set(DISPLAY_ORDER_MERGES.get() + 1);
+        let mut merged = Vec::with_capacity(siblings.len() + order.added);
+        let mut cursor = 0;
+        for mark in marks {
+            let at = mark.offset;
+            if mark.open {
+                if let Some(keyed) = &mut self.bundle.scopes[mark.scope].keyed {
+                    keyed.first = at + (merged.len() - cursor);
+                }
+            } else if order.scopes.contains(&mark.scope) {
+                merged.extend_from_slice(siblings.get(cursor..at).ok_or(rom::INVALID)?);
+                cursor = at;
+                let live = self.bundle.scopes[mark.scope]
+                    .keyed
+                    .as_ref()
+                    .ok_or(rom::INVALID)?;
+                merged.extend(
+                    live.rows[1..]
+                        .iter()
+                        .flat_map(|row| &row.roots)
+                        .map(|&i| self.bundle.nodes[i].node),
+                );
+            }
+            mark.offset += merged.len() - cursor;
+        }
+        merged.extend_from_slice(&siblings[cursor..]);
+        debug_assert_eq!(merged.len(), siblings.len() + order.added);
+        *siblings = merged;
         Ok(())
     }
 
@@ -139,17 +212,16 @@ impl MountedBundle {
         if !anchor.local
             || !live.flat
             || live.node_keys
+            // A dormant tail can omit descendants and their call frames.
+            // Only full expansion knows the actual cost of that candidate.
+            || !self.bundle.dormant_children.is_empty()
             || self.bundle.sandbox.is_some()
             || !old.host.mods.is_empty()
             || !old.scratch.row_exits.is_empty()
             || !old.bundle.virtual_windows.is_empty()
             || self.bundle.program.reads_containers()
             || self.keyed_template(live).is_none()
-            || old.bundle.scopes.iter().any(|s| {
-                s.keyed
-                    .as_ref()
-                    .is_some_and(|k| k.identity.reload == live.identity.reload)
-            })
+            || prior.has_keyed_loop(live.identity.reload)
             || self.bundle.rom.reads_keyed_table(&self.bundle.program, key)
             || self
                 .bundle
@@ -164,17 +236,7 @@ impl MountedBundle {
         }
         let row = &live.rows[0];
         let count = items.len() - 1;
-        // Staged event positions have not been indexed yet. Include events
-        // forwarded from component calls as well as primitive handlers.
-        if self
-            .bundle
-            .lifecycle
-            .events
-            .event_sites
-            .iter()
-            .any(|site| row.nodes.contains(&site.node))
-            || row.nodes.iter().any(|&i| !self.inert_display_node(tree, i))
-        {
+        if row.nodes.iter().any(|&i| !self.inert_display_node(tree, i)) {
             return Ok(false);
         }
         let Some(template) = self.row_shape(tree, anchor, row) else {
@@ -200,10 +262,9 @@ impl MountedBundle {
             if frames
                 .iter()
                 .any(|id| prior.indices.instances.contains_key(&id.reload))
-                || nodes.iter().any(|id| {
-                    prior.indices.nodes.contains_key(&id.reload)
-                        || self.bundle.dormant_children.contains(&id.reload)
-                })
+                || nodes
+                    .iter()
+                    .any(|id| prior.indices.nodes.contains_key(&id.reload))
             {
                 return Ok(false);
             }
@@ -228,7 +289,6 @@ impl MountedBundle {
         scope: usize,
         tree: &mut UiTree,
         store: &mut DataStore,
-        siblings: &mut Vec<NodeId>,
         structure: &mut StructureChanges,
     ) -> Result<(), BundleError> {
         let anchor = &mut self.bundle.scopes[scope];
@@ -245,11 +305,6 @@ impl MountedBundle {
         let prototype = &live.rows[0];
         let last = self.bundle.nodes[*prototype.roots.last().ok_or(rom::INVALID)?].node;
         live.parent = tree.parent(last).ok_or(rom::INVALID)?;
-        let at = siblings
-            .iter()
-            .position(|&id| id == last)
-            .ok_or(rom::INVALID)?
-            + 1;
         let first_node = self.bundle.nodes.len();
         let first_frame = self.bundle.instances.len();
         let mut scratch = KeyedLoopScratch {
@@ -267,24 +322,6 @@ impl MountedBundle {
         };
         let rows =
             self.insert_display_rows(display, &mut live, tree, store, &mut scratch, &items)?;
-        let roots = rows
-            .iter()
-            .flat_map(|r| &r.roots)
-            .map(|&i| self.bundle.nodes[i].node);
-        let added = rows.len() * live.rows[0].roots.len();
-        siblings.splice(at..at, roots);
-        let marks = self
-            .bundle
-            .boundaries
-            .get_mut(&parent)
-            .ok_or(rom::INVALID)?;
-        let end = marks
-            .iter()
-            .position(|m| m.scope == scope && !m.open)
-            .ok_or(rom::INVALID)?;
-        for mark in &mut marks[end..] {
-            mark.offset += added;
-        }
         for i in first_node..first_node + nodes {
             let id = self.bundle.nodes[i].node;
             structure.record_parent(id, None, tree.parent(id));

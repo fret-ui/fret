@@ -59,8 +59,6 @@ struct Staged {
 
 #[derive(Default)]
 pub(super) struct Pending {
-    // An attachment survives public delta drains, which change the baseline.
-    controllers_attached: bool,
     baseline: Baseline,
     staged: Option<Box<Staged>>,
     // Base can observe an entering node before its external delivery. If it
@@ -324,7 +322,6 @@ impl ControlChanges {
         let mut guard = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         guard.restore();
         let Pending {
-            controllers_attached: _,
             staged,
             controller_removals: _,
             baseline,
@@ -404,16 +401,6 @@ impl ControlChanges {
 }
 
 impl MountedBundle {
-    pub(super) fn controllers_attached(&self) -> bool {
-        self.bundle
-            .lifecycle
-            .control_changes
-            .pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .controllers_attached
-    }
-
     /// Establishes the live attachment baseline without draining the public snapshot.
     #[doc(hidden)]
     pub fn checkpoint_controls(&self) {
@@ -424,7 +411,6 @@ impl MountedBundle {
             .pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        pending.controllers_attached = true;
         pending.restore();
         if pending.baseline == Baseline::Cold {
             pending.baseline = Baseline::Attached;

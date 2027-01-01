@@ -108,6 +108,14 @@ impl<T> Slots<T> {
             }
         }
     }
+    #[cfg(all(test, feature = "source"))]
+    pub(super) fn idle_page_capacities(&self) -> impl Iterator<Item = usize> + '_ {
+        self.pages
+            .iter()
+            .take(self.high / PAGE)
+            .filter(|page| page.iter().all(Option::is_none))
+            .map(Vec::capacity)
+    }
     pub(super) fn remove(&mut self, free: &mut Vec<usize>, i: usize) {
         assert!(
             self.pages[i / PAGE][i % PAGE].take().is_some(),

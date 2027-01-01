@@ -10,6 +10,16 @@ use super::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) type DeferredOrders = FxHashMap<Option<usize>, DeferredOrder>;
+
+#[derive(Default)]
+pub(super) struct DeferredOrder {
+    pub(super) scopes: FxHashSet<usize>,
+    pub(super) added: usize,
+    before: Vec<NodeId>,
+    siblings: Vec<NodeId>,
+}
+
 #[derive(Debug)]
 pub(in crate::runtime::mount) struct RowExit {
     pub(super) root: NodeId,
@@ -245,16 +255,18 @@ impl MountedBundle {
                 MountCommitEnvelope::KeyedLoops(plan),
             );
         }
-        if let Some(candidate) = prepared.candidate() {
-            candidate.check_deferred_rows(&prepared.plan)?;
-        }
+        let orders = prepared
+            .candidate()
+            .map(|candidate| candidate.check_deferred_rows(&prepared.plan))
+            .transpose()?
+            .unwrap_or_default();
         let result = if prepared.plan.scoped.is_some() {
             if let Some(dirty) = &mut self.bundle.lifecycle.invalidation {
                 dirty.scoped_handles_changed();
             }
-            self.commit_scoped(prepared, tree, store)
+            self.commit_scoped(prepared, tree, store, orders)
         } else {
-            self.commit_reload(prepared, tree, store)
+            self.commit_reload(prepared, tree, store, orders)
         };
         // The previous graph stays live until pending deliveries are transferred.
         store.bundle_changes.reap();
@@ -269,6 +281,7 @@ impl MountedBundle {
         prepared: PreparedReload,
         tree: &mut UiTree,
         store: &mut DataStore,
+        mut deferred: DeferredOrders,
     ) -> Result<(), BundleError> {
         let PreparedReload {
             payload:
@@ -370,6 +383,17 @@ impl MountedBundle {
             order.entry(parent).or_default();
         }
         order.retain(|parent, _| *parent == self.bundle.root || managed.contains(parent));
+        // Keep the original order until all tails for this parent are available.
+        for (&index, batch) in &mut deferred {
+            let parent = index.map_or(candidate.bundle.root, |i| candidate.bundle.nodes[i].node);
+            batch.siblings = order.remove(&parent).ok_or(rom::INVALID)?;
+            batch.before.extend(
+                tree.children(parent)
+                    .iter()
+                    .copied()
+                    .filter(|&child| self.node_index(child).is_some()),
+            );
+        }
         for (&parent, children) in &order {
             structure.record_order(
                 parent,
@@ -450,13 +474,15 @@ impl MountedBundle {
             if anchor.deferred_counts().0 == 0 {
                 continue;
             }
-            let parent = anchor
-                .parent
-                .map_or(candidate.bundle.root, |i| candidate.bundle.nodes[i].node);
-            let siblings = order.get_mut(&parent).ok_or(rom::INVALID)?;
-            candidate.realize_display_rows(scope, tree, store, siblings, &mut structure)?;
+            candidate.realize_display_rows(scope, tree, store, &mut structure)?;
+        }
+        for (index, mut batch) in deferred {
+            let parent = index.map_or(candidate.bundle.root, |i| candidate.bundle.nodes[i].node);
+            let mut siblings = std::mem::take(&mut batch.siblings);
+            candidate.merge_display_order(index, &batch, &mut siblings)?;
             managed.extend(siblings.iter().copied());
-            structure.record_order(parent, std::iter::empty(), siblings.iter().copied());
+            structure.record_order(parent, batch.before.into_iter(), siblings.iter().copied());
+            order.insert(parent, siblings);
         }
         plan.previous.resize(candidate.bundle.nodes.len(), None);
         let containers: FxHashSet<_> = candidate
@@ -595,13 +621,9 @@ impl MountedBundle {
                 let parent = scope
                     .parent
                     .map_or(candidate.bundle.root, |i| candidate.bundle.nodes[i].node);
-                keyed.reanchor(
-                    parent,
-                    tree.children(parent),
-                    &candidate.bundle.nodes,
-                    scope.first_node,
-                    scope.parent,
-                );
+                // The authored offset is a hint. Keyed edits verify it against
+                // the live children, which may also include host attachments.
+                keyed.set_parent(parent);
             }
         }
         MountCommitPipeline::publish(

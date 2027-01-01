@@ -304,6 +304,7 @@ impl MountedBundle {
             dormant_children: _,
             defer_children: _,
             retained_output: _,
+            allows_deferred_display_staging: _,
             controller_outputs: _,
             input_seats: _,
             admission: _,

@@ -16,6 +16,12 @@ use super::{
 };
 use crate::liveops::{LiveOpsReceipt, LiveOpsReloadPlan};
 
+#[cfg(test)]
+thread_local! {
+    static LOOP_INDEX_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static DISPLAY_ORDER_MERGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 mod commit;
 mod keyed_loop;
 pub(super) use keyed_loop::{KeyedLoopScratch, RetainedKeyedLoop};
@@ -125,6 +131,7 @@ pub(crate) struct BundleReconcile<'a> {
     pub(crate) dormant_children: Option<&'a FxHashSet<u64>>,
     pub(crate) defer_children: Option<&'a DeferChildren<'a>>,
     pub(crate) retained_output: Option<&'a RetainedOutput<'a>>,
+    pub(crate) allows_deferred_display_staging: bool,
     pub(crate) controller_outputs: Option<&'a super::ControllerOutputs>,
     pub(crate) input_seats: Option<ReloadInputSeats<'a>>,
     pub(crate) admission: ReconcileAdmission,

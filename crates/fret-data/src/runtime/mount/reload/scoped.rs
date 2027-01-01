@@ -140,15 +140,17 @@ fn replace<T>(
     old: &[usize],
     next: &[usize],
     staged: impl Iterator<Item = T>,
-) {
+) -> usize {
     let high = live.len();
     for &i in old {
         live.remove(free, i);
     }
-    free.truncate(free.len() - next.iter().filter(|&&i| i < high).count());
+    let reused = next.iter().filter(|&&i| i < high).count();
+    free.truncate(free.len() - reused);
     for (&i, value) in next.iter().zip(staged) {
         live.put(i, value);
     }
+    old.len().saturating_sub(reused)
 }
 
 impl ScopedPlan {
@@ -568,6 +570,7 @@ impl MountedBundle {
         prepared: PreparedReload,
         tree: &mut UiTree,
         store: &mut DataStore,
+        deferred: super::commit::DeferredOrders,
     ) -> Result<(), BundleError> {
         let PreparedReload {
             payload:
@@ -736,30 +739,29 @@ impl MountedBundle {
             }
         }
 
-        for edit in &scoped.edits {
-            for &scope in &edit.next.scopes {
+        if !deferred.is_empty() {
+            let pending = self.bundle.lifecycle.control_changes.pending();
+            for &scope in scoped.edits.iter().flat_map(|edit| &edit.next.scopes) {
                 let anchor = &candidate.bundle.scopes[scope];
                 let (count, _) = anchor.deferred_counts();
                 if count == 0 {
                     continue;
                 }
-                let siblings = if let Some(parent) = anchor.parent {
-                    &mut orders
-                        .get_mut(&candidate.bundle.nodes[parent].node)
-                        .ok_or(rom::INVALID)?
-                        .1
-                } else {
-                    &mut roots
-                };
-                candidate.realize_display_rows(
-                    scope,
-                    tree,
-                    store,
-                    siblings,
-                    &mut self.bundle.lifecycle.control_changes.pending().structure,
-                )?;
+                candidate.realize_display_rows(scope, tree, store, &mut pending.structure)?;
                 modes.extend(std::iter::repeat_n(AttachMode::Fresh, count));
             }
+        }
+
+        for (index, batch) in deferred {
+            let siblings = if let Some(parent) = index {
+                &mut orders
+                    .get_mut(&candidate.bundle.nodes[parent].node)
+                    .ok_or(rom::INVALID)?
+                    .1
+            } else {
+                &mut roots
+            };
+            candidate.merge_display_order(index, &batch, siblings)?;
         }
 
         let staged_schemas = candidate.bundle.structural_theme_schemas;
@@ -874,14 +876,14 @@ impl MountedBundle {
             live.cold_secrets.insert(target, secret);
         }
         let free = &mut live.free;
-        replace(
+        let released_nodes = replace(
             &mut live.nodes,
             &mut free.nodes,
             &old.nodes,
             &next.nodes,
             std::mem::take(&mut staged.nodes).into_iter(),
         );
-        replace(
+        let released_frames = replace(
             &mut live.instances,
             &mut free.frames,
             &old.frames,
@@ -904,6 +906,8 @@ impl MountedBundle {
             &next.loops,
             std::mem::take(&mut staged.loop_dags).into_iter(),
         );
+        let shared_nodes = free.nodes.len();
+        let shared_frames = free.frames.len();
         for &index in old
             .scopes
             .iter()
@@ -913,12 +917,12 @@ impl MountedBundle {
                 keyed.release_slots(free);
             }
         }
-        // Leave keyed filter/sort vacancies warm. Only reclaim large batches
-        // returned to the shared lists by a structural replacement.
-        if old.nodes.len() >= MAX_POOLED_NODES && free.nodes.len() >= MAX_POOLED_NODES {
+        // A filtered loop may have no live rows left. Count its private slots
+        // only when the owning scope actually returns them to the shared pool.
+        if released_nodes + (free.nodes.len() - shared_nodes) >= MAX_POOLED_NODES {
             live.nodes.release_empty_pages(&free.nodes);
         }
-        if old.frames.len() >= MAX_POOLED_NODES && free.frames.len() >= MAX_POOLED_NODES {
+        if released_frames + (free.frames.len() - shared_frames) >= MAX_POOLED_NODES {
             live.instances.release_empty_pages(&free.frames);
         }
         let high = live.scopes.len();

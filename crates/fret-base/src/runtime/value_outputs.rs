@@ -967,6 +967,9 @@ impl Drop for BasePublication<'_> {
 }
 
 impl MountPublication for BasePublication<'_> {
+    fn allows_deferred_display_staging(&self) -> bool {
+        self.admission.is_none()
+    }
     fn defer_reload_children(&self, controller: u8, role: &str) -> bool {
         controller == crate::controls::tabs::SPEC.wire_id() && role == crate::registry::PANEL.0
     }

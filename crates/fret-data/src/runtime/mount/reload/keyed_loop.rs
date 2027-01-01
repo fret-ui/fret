@@ -101,39 +101,6 @@ impl RetainedKeyedLoop {
         self.rows.iter().flat_map(|row| row.roots.iter().copied())
     }
 
-    pub(super) fn reanchor(
-        &mut self,
-        parent: NodeId,
-        children: &[NodeId],
-        nodes: &super::super::Slots<super::super::Retained>,
-        anchor: usize,
-        owner: Option<usize>,
-    ) {
-        self.set_parent(parent);
-        if let Some(&first) = self.rows.iter().flat_map(|r| &r.roots).next() {
-            self.first = children
-                .iter()
-                .position(|&node| node == nodes[first].node)
-                .unwrap_or(children.len());
-        } else if self.rows.is_empty() {
-            // A staged empty loop has no live row to locate. Anchor it to the
-            // following authored sibling, including any preceding host children.
-            self.first = Self::empty_loop_position(children, nodes, anchor, owner);
-        }
-    }
-
-    fn empty_loop_position(
-        children: &[NodeId],
-        nodes: &super::super::Slots<super::super::Retained>,
-        anchor: usize,
-        owner: Option<usize>,
-    ) -> usize {
-        nodes
-            .get(anchor)
-            .filter(|node| node.parent == owner)
-            .and_then(|next| children.iter().position(|&child| child == next.node))
-            .unwrap_or(children.len())
-    }
     pub(in crate::runtime::mount) fn begin_row(&mut self, hash: u64, duplicate: u32) {
         self.rows.push(Row {
             key: (hash, duplicate),

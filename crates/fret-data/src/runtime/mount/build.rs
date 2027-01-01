@@ -686,6 +686,7 @@ struct FinishComponent {
 }
 
 struct LoopFrame {
+    event_start: usize,
     site: Site,
     source: u32,
     key: u32,
@@ -1029,6 +1030,7 @@ impl<'a> Build<'a> {
             dormant_children: _,
             defer_children,
             retained_output,
+            allows_deferred_display_staging,
             controller_outputs: _,
             input_seats: _,
             admission,
@@ -1065,13 +1067,11 @@ impl<'a> Build<'a> {
             deferred_admission: admission == super::ReconcileAdmission::Deferred,
             deferred_nodes: 0,
             deferred_frames: 0,
-            // Unattached observers can inspect every display candidate, even
-            // when no controls are present. Only attached controller settlement
-            // and updates without an observer can omit inert rows.
+            // Direct controller callbacks supply a retained output reader but
+            // have no publication capability. They need every candidate.
             defer_display: !window_only
                 && !mode.replaces_image()
-                && (retained_output.is_none()
-                    || prior.is_some_and(|p| p.mount().controllers_attached())),
+                && (retained_output.is_none() || allows_deferred_display_staging),
             scoped: scopes.is_some(),
             non_isolated: false,
             seeded_entry: scopes.is_some(),
@@ -3604,6 +3604,7 @@ impl<'a> Build<'a> {
             )));
         }
         Ok(Some(Box::new(LoopFrame {
+            event_start: self.mount.bundle.lifecycle.events.event_sites.len(),
             site,
             source,
             key,
@@ -3641,6 +3642,9 @@ impl<'a> Build<'a> {
             && frame.count >= 2
             && !frame.site.keyed_row
             && self.defer_display
+            // Only the prototype has run since loop entry, including any
+            // forwarded component handlers. Earlier siblings are irrelevant.
+            && self.mount.bundle.lifecycle.events.event_sites.len() == frame.event_start
             && self.entering.is_none()
             && let Some(prior) = self.prior_state
             && let Some(items) = &frame.items
