@@ -151,6 +151,8 @@ gpu_labels! {
     // Built-in draws
     /// Rounded quads with box shadows.
     SHADER_SHADOW_QUAD = "fret.wgpu.quad.shadow_shader";
+    /// Shader for inline linear fills and padding-box clips.
+    SHADER_DECORATED_QUAD = "fret.wgpu.quad.decorated_shader";
     /// Built-in quad shader module.
     SHADER_ROUNDED_QUAD = "fret.wgpu.quad.rounded_shader";
     /// Solid raster glyph shader.
@@ -187,6 +189,8 @@ gpu_labels! {
     PIPELINE_QUAD_MATERIAL = "fret.wgpu.quad_material.pipeline";
     /// Fast path for rounded quads with box shadows.
     PIPELINE_SHADOW_QUAD = "fret.wgpu.quad.shadow_pipeline";
+    /// Pipeline for inline linear fills and padding-box clips.
+    PIPELINE_DECORATED_QUAD = "fret.wgpu.quad.decorated_pipeline";
     /// Fast path for rounded quads.
     PIPELINE_ROUNDED_QUAD = "fret.wgpu.quad.rounded_pipeline";
     /// Solid raster glyph pipeline.

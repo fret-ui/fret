@@ -573,15 +573,15 @@ impl Instances {
             let words = self.record(entry, 4);
             let [_, _, decoration, scroll_or_ring] = words[3];
             let flags = words[2][1];
-            if scroll_or_ring != 0 || super::quad_style::has_pattern(flags) {
+            if super::quad_style::requires_full_quad(flags, scroll_or_ring) {
                 return UsedPipelines::QUAD;
             }
             if decoration != 0 {
                 // The one-based handle indexes the second word of the record directly.
-                if !super::quad_style::shadow_only(flags, self.extra[decoration as usize]) {
+                kind |= super::quad_style::decoration_kind(flags, self.extra[decoration as usize]);
+                if kind & UsedPipelines::QUAD != 0 {
                     return UsedPipelines::QUAD;
                 }
-                kind = UsedPipelines::SHADOW_QUAD;
             }
         }
         kind

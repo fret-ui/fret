@@ -12,6 +12,155 @@ use super::{
 };
 
 #[test]
+fn decorated_quad_tiers_match_cpu_pixels() {
+    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+    use fret_render::{DamageRegion, font_resolver};
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut cpu = CpuUiRenderer::new();
+    let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
+    // Prepare separate targets so the stacked shadow cannot promote the lean cases.
+    for case in [
+        "outer", "stacked", "padding", "oklab", "combined", "outline",
+    ] {
+        let mut list = DrawList::new();
+        list.push(quad(Rect::new(0., 0., 128., 128.), Color::BLACK));
+        if case == "outline" {
+            list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+                46., 46., 32., 32.,
+            ))));
+            list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+                52., 52., 24., 24.,
+            ))));
+        }
+        let id = list.push_decoration(&QuadDecoration::default().with(|d| {
+            if case == "outline" {
+                d.ring_width = 2.;
+                d.ring_offset = -2.;
+                d.ring_color = BLUE;
+            }
+            if matches!(case, "outer" | "stacked" | "combined") {
+                d.shadows
+                    .push(BoxShadow::default().with_offset([8., 8.]).with_color(BLUE));
+            }
+            if case == "stacked" {
+                d.shadows.push(
+                    BoxShadow::default()
+                        .with_offset([-8., 4.])
+                        .with_color(GREEN),
+                );
+            }
+            if matches!(case, "padding" | "combined") {
+                d.background_clip = BackgroundClip::PaddingBox;
+            }
+            if matches!(case, "oklab" | "combined") {
+                d.gradient = Some(Gradient::Linear {
+                    angle: 0.,
+                    color_space: GradientColorSpace::Oklab,
+                    stops: [
+                        GradientStop {
+                            offset: 0.,
+                            color: RED,
+                        },
+                        GradientStop {
+                            offset: 1.,
+                            color: GREEN,
+                        },
+                    ]
+                    .into_iter()
+                    .collect(),
+                });
+            }
+        }));
+        list.push_quad(
+            Rect::new(48., 48., 32., 32.),
+            RED,
+            BorderWidths::all(2.),
+            1.,
+            QuadPaint::default().with(|q| {
+                q.border_color = Color::TRANSPARENT;
+                q.decoration = Some(id);
+            }),
+        );
+        if case == "outline" {
+            list.push(DrawCmd::PopClip);
+            list.push(DrawCmd::PopClip);
+        }
+        renderer
+            .prepare(&mut state, &queue, &list, target, SURFACE)
+            .unwrap();
+        let gpu = render_pixels(
+            &device,
+            &queue,
+            &renderer,
+            &state,
+            [projection()],
+            (target, None),
+        );
+        let mut software = vec![[0_u8; 4]; gpu.len()];
+        cpu.render(
+            &list,
+            CpuTarget::new(
+                software.as_flattened_mut(),
+                SIDE,
+                SIDE,
+                SIDE as usize * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                1.,
+            ),
+            DamageRegion::FULL,
+            &font_resolver(|_| None),
+        )
+        .unwrap();
+        let diff: Vec<_> = gpu
+            .iter()
+            .zip(&software)
+            .map(|(a, b)| channel_deltas(*a, *b))
+            .collect();
+        capture_parity_artifacts([SIDE; 2], &format!("quad-{case}"), &gpu, &software, &diff);
+        // A second, transparent inset forces full shading without changing the painted result.
+        let complex = list.push_decoration(&QuadDecoration::default().with(|d| {
+            d.shadows.push(
+                BoxShadow::default()
+                    .with_inset(true)
+                    .with_color(Color::TRANSPARENT),
+            );
+        }));
+        list.push_quad(
+            Rect::new(0., 0., 4., 4.),
+            Color::BLACK,
+            Default::default(),
+            1.,
+            QuadPaint::default().with(|q| q.decoration = Some(complex)),
+        );
+        renderer
+            .prepare(&mut state, &queue, &list, target, SURFACE)
+            .unwrap();
+        let full = render_pixels(
+            &device,
+            &queue,
+            &renderer,
+            &state,
+            [projection()],
+            (target, None),
+        );
+        assert_eq!(
+            gpu.iter().zip(&full).filter(|(a, b)| a != b).count(),
+            0,
+            "{case} vs full"
+        );
+        assert_eq!(
+            diff.iter().filter(|d| **d != [0; 4]).count(),
+            0,
+            "{case} on {:?}",
+            adapter.get_info()
+        );
+    }
+}
+
+#[test]
 fn zero_width_border_colors_preserve_quarter_pixel_viewport_coverage() {
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
@@ -316,6 +465,101 @@ fn preserved_pure_translation_plain_quads_keep_smooth_subpixel_aa_and_batch() {
             aligned_stats.draw_calls, 1,
             "integer aligned stays SimpleQuad at {dpi}×"
         );
+    }
+}
+
+#[test]
+fn opaque_gradient_half_codes_match_cpu_across_dither_phases() {
+    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+    use fret_render::{
+        DamageRegion, GradientRomTemplate, PaintInkRef, PaintTemplateId, PaintThemeContextId,
+        font_resolver,
+    };
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut cpu = CpuUiRenderer::new();
+    let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
+    let bounds = Rect::new(0., 0., SIDE as f32, SIDE as f32);
+    // At (0, 0) IGN subtracts half a code in the linear toe. Sample both
+    // sides of the sRGB knee and the nonlinear range at other phases too.
+    for code in [1, 3, 10, 11, 127] {
+        let color = Color::from_srgb8(code, code, code, 255);
+        for indexed in [false, true] {
+            let mut list = DrawList::new();
+            if indexed {
+                let row = list
+                    .paint_payloads_mut()
+                    .resolve_gradient(
+                        PaintTemplateId(0),
+                        PaintThemeContextId(0),
+                        &GradientRomTemplate::new(
+                            0,
+                            2,
+                            0,
+                            0.,
+                            [0.5; 2],
+                            std::array::from_fn(|i| PaintInkRef::new(i as u32)),
+                            [0., 1., 0., 0., 0., 0., 0., 0.],
+                        ),
+                        |_, _| color.to_array(),
+                    )
+                    .unwrap();
+                list.push_gradient_quad(bounds, row, Default::default(), 1., Default::default());
+            } else {
+                let decoration = list.push_decoration(&QuadDecoration::default().with(|d| {
+                    d.gradient = Some(Gradient::Linear {
+                        angle: 0.,
+                        color_space: GradientColorSpace::Linear,
+                        stops: [0., 1.]
+                            .map(|offset| GradientStop { offset, color })
+                            .into_iter()
+                            .collect(),
+                    });
+                }));
+                list.push_quad(
+                    bounds,
+                    Color::TRANSPARENT,
+                    Default::default(),
+                    1.,
+                    QuadPaint::default().with(|p| p.decoration = Some(decoration)),
+                );
+            }
+            renderer
+                .prepare(&mut state, &queue, &list, target, SURFACE)
+                .unwrap();
+            let gpu = render_pixels(
+                &device,
+                &queue,
+                &renderer,
+                &state,
+                [projection()],
+                (target, None),
+            );
+            let mut software = vec![[0_u8; 4]; gpu.len()];
+            cpu.render(
+                &list,
+                CpuTarget::new(
+                    software.as_flattened_mut(),
+                    SIDE,
+                    SIDE,
+                    SIDE as usize * 4,
+                    CpuPixelFormat::Rgba8Srgb,
+                    1.,
+                ),
+                DamageRegion::FULL,
+                &font_resolver(|_| None),
+            )
+            .unwrap();
+            for (x, y) in [(0, 0), (1, 0), (0, 1), (11, 17), (73, 51)] {
+                assert_eq!(
+                    at(&gpu, x, y),
+                    at(&software, x, y),
+                    "code {code}, indexed {indexed}, ({x}, {y})"
+                );
+            }
+        }
     }
 }
 

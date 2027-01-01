@@ -1370,22 +1370,29 @@ impl WgpuUiRenderer {
             self.validate_attachment_size(pixel_extent)?;
             super::admission::attachment_budget(&pass)?;
         }
-        let previous = state.prepared.as_ref().is_some_and(|frame| {
-            !frame.awaiting_staging_submission
-                && !frame.unresolved_font
-                && frame.queue.as_ref() == uploads.queue()
-                && frame.signature.draw_list.id() == signature.draw_list.id()
-                && frame.signature.draw_list.font_scope() == signature.draw_list.font_scope()
-                && frame.signature.logical_size == signature.logical_size
-                && frame.signature.scale == signature.scale
-                && frame.pixel_extent == pixel_extent
-                && frame.signature.world_space == signature.world_space
-                && frame.signature.admission == signature.admission
-                && frame.signature.target == signature.target
-                && (!frame.consulted_atlas || frame.public_atlas.content == public_atlas.content)
-                && (!frame.has_private_text || frame.private_atlas.content == private_atlas.content)
-                && self.resources_current(&state.revisions)
+        // The pass belongs to this renderer (checked above). Only a published, confirmed
+        // frame on the same upload path can describe the contents of its GPU buffers.
+        // grow() below invalidates each replaced allocation independently.
+        let upload_buffer_reusable = state.prepared.as_ref().is_some_and(|frame| {
+            !frame.awaiting_staging_submission && frame.queue.as_ref() == uploads.queue()
         });
+        let geometry_reusable = upload_buffer_reusable
+            && state.prepared.as_ref().is_some_and(|frame| {
+                !frame.unresolved_font
+                    && frame.signature.draw_list.id() == signature.draw_list.id()
+                    && frame.signature.draw_list.font_scope() == signature.draw_list.font_scope()
+                    && frame.signature.logical_size == signature.logical_size
+                    && frame.signature.scale == signature.scale
+                    && frame.pixel_extent == pixel_extent
+                    && frame.signature.world_space == signature.world_space
+                    && frame.signature.admission == signature.admission
+                    && frame.signature.target == signature.target
+                    && (!frame.consulted_atlas
+                        || frame.public_atlas.content == public_atlas.content)
+                    && (!frame.has_private_text
+                        || frame.private_atlas.content == private_atlas.content)
+                    && self.resources_current(&state.revisions)
+            });
         let unresolved_font = Cell::new(false);
         let track = |source: Option<_>| {
             if source.is_none() {
@@ -1602,7 +1609,7 @@ impl WgpuUiRenderer {
         let buffers = &mut state.frame_buffers;
         let size = geometry.instances.pack_for_upload(
             &geometry.batcher,
-            previous.then_some(&buffers.uploads),
+            geometry_reusable.then_some(&buffers.uploads),
             limit,
         );
         let clips = bytemuck::cast_slice(&geometry.gpu_clips);
@@ -1669,8 +1676,8 @@ impl WgpuUiRenderer {
             .unwrap_or_else(PoisonError::into_inner)
             .update_geometry(&geometry.transforms, instances_resized || clips_resized);
         // An indexed paint revision can change while its instance words stay identical.
-        let incremental =
-            previous && (signature.paint_payloads.is_some() || incremental_upload(size));
+        let incremental = upload_buffer_reusable
+            && (signature.paint_payloads.is_some() || incremental_upload(size.max(clip_bytes)));
         geometry.instances.stage(
             &geometry.batcher,
             &mut buffers.uploads,
@@ -2774,6 +2781,86 @@ fn moving_hud_rebuilds_exact_batches_without_allocating_after_warmup() {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
+fn resize_diffs_confirmed_words_but_rewrites_abandoned_or_replaced_buffers() {
+    use fret_render::{ClipShape, Color, Rect};
+    let (adapter, device, queue) = super::noop_device();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+    let mut list = DrawList::new();
+    list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+        0., 0., 100., 100.,
+    ))));
+    let append = |list: &mut DrawList| {
+        for index in 0..4096 {
+            list.push_quad(
+                Rect::new((index % 64) as f32, (index / 64) as f32, 1., 1.),
+                Color::WHITE,
+                Default::default(),
+                1.,
+                Default::default(),
+            );
+        }
+    };
+    append(&mut list);
+    list.push(DrawCmd::PopClip);
+    let surface = |width| UiSurface::Offscreen {
+        width,
+        height: 128.,
+        scale_factor: 1.,
+    };
+    let first = renderer
+        .prepare(&mut state, &queue, &list, target, surface(128.))
+        .unwrap();
+    assert!(first.instance_upload_bytes > 128 * 1024);
+    let resized = renderer
+        .prepare(&mut state, &queue, &list, target, surface(129.))
+        .unwrap();
+    assert_eq!(
+        state.prepare_reuse_outcome(),
+        Some(PrepareReuseOutcome::Miss(
+            PrepareFallbackReason::SurfaceChanged
+        ))
+    );
+    assert_eq!(resized.instance_upload_bytes, 0);
+    let DrawCmd::SdfQuad { fill, .. } = &mut list.commands_mut()[4096] else {
+        unreachable!()
+    };
+    *fill = Color::BLACK;
+    let mut belt = wgpu::util::StagingBelt::new(device.clone(), 1024);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let token = renderer
+        .prepare_staged(
+            &mut state,
+            &list,
+            target,
+            surface(130.),
+            InstanceUpload::new(&queue, &mut encoder, &mut belt),
+            PrepareConfig::new(),
+        )
+        .unwrap();
+    assert_eq!(token.stats().instance_upload_bytes, 16);
+    token.abort();
+    drop(encoder);
+    let retry = renderer
+        .prepare(&mut state, &queue, &list, target, surface(131.))
+        .unwrap();
+    assert_eq!(retry.instance_upload_bytes, first.instance_upload_bytes);
+    assert_eq!(
+        state.prepare_reuse_outcome(),
+        Some(PrepareReuseOutcome::Miss(
+            PrepareFallbackReason::StagingNotSubmitted
+        ))
+    );
+    append(&mut list);
+    let grown = renderer
+        .prepare(&mut state, &queue, &list, target, surface(132.))
+        .unwrap();
+    assert_eq!(grown.instance_upload_bytes, 8192 * 64);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
 fn warmed_hud_fill_update_reuses_batch_and_upload_storage() {
     use crate::{StagingRing, staging::tests::RawCopyBaseline};
     use fret_render::{Color, Rect};
@@ -3046,7 +3133,7 @@ fn first_rect_and_text_prepare_builds_only_the_requested_pipelines() {
             .each_ref()
             .map(|module| module.get().is_some())
     };
-    assert_eq!(modules(&renderer), [false; 9]);
+    assert_eq!(modules(&renderer), [false; 10]);
     assert!(renderer.pipelines.is_empty());
     assert!(renderer.layer_pipelines.is_empty());
     assert!(renderer.backdrop_pipelines.is_none());
@@ -3080,7 +3167,9 @@ fn first_rect_and_text_prepare_builds_only_the_requested_pipelines() {
 
     assert_eq!(
         modules(&renderer),
-        [true, false, false, false, false, false, false, true, false]
+        [
+            true, false, false, false, false, false, false, true, false, false
+        ]
     );
     assert_eq!(renderer.pipelines.len(), 1);
     let pipelines = &renderer.pipelines[&target];
@@ -3174,6 +3263,84 @@ fn reuse_reclaims_over_budget_private_pages_after_inflight_pins_release() {
             ),
             (0, 0, 0)
         );
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn common_decorations_promote_the_whole_target_once_in_either_order() {
+    use fret_render::{
+        BackgroundClip, BoxShadow, Color, Corners, Gradient, GradientColorSpace, GradientStop,
+        QuadDecoration, QuadPaint,
+    };
+    let (adapter, device, queue) = super::noop_device();
+    let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+    let surface = UiSurface::Offscreen {
+        width: 96.,
+        height: 64.,
+        scale_factor: 1.,
+    };
+    let shadow = BoxShadow::default().with_blur(3.).with_color(Color::BLACK);
+    let outer = QuadDecoration::default().with(|d| d.shadows.push(shadow));
+    let padding =
+        QuadDecoration::default().with(|d| d.background_clip = BackgroundClip::PaddingBox);
+    let gradient = QuadDecoration::default().with(|d| {
+        d.gradient = Some(Gradient::Linear {
+            angle: 0.,
+            color_space: GradientColorSpace::Oklab,
+            stops: [
+                GradientStop {
+                    offset: 0.,
+                    color: Color::WHITE,
+                },
+                GradientStop {
+                    offset: 1.,
+                    color: Color::BLACK,
+                },
+            ]
+            .into_iter()
+            .collect(),
+        });
+    });
+    let inset = QuadDecoration::default().with(|d| d.shadows.push(shadow.with_inset(true)));
+    let stacked = QuadDecoration::default().with(|d| d.shadows.extend([shadow, shadow]));
+    let outline = QuadDecoration::default().with(|d| {
+        d.ring_width = 2.;
+        d.ring_offset = -2.;
+        d.ring_color = Color::WHITE;
+    });
+    let offset = outline.clone().with(|d| d.ring_offset = -1.);
+    for (styles, full) in [
+        ([&gradient, &outline, &padding], false),
+        ([&outline, &gradient, &offset], true),
+        ([&outer, &padding, &gradient], false),
+        ([&gradient, &padding, &outer], false),
+        ([&inset, &padding, &outer], true),
+        ([&outer, &gradient, &stacked], true),
+    ] {
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let mut state = renderer.create_pass_state();
+        let mut list = DrawList::new();
+        for style in styles {
+            let id = list.push_decoration(style);
+            list.push_quad(
+                Rect::new(4., 4., 32., 32.),
+                Color::BLACK,
+                Default::default(),
+                1.,
+                QuadPaint::default().with(|q| {
+                    q.corners = Corners::all(3.);
+                    q.decoration = Some(id);
+                }),
+            );
+        }
+        renderer
+            .prepare(&mut state, &queue, &list, target, surface)
+            .unwrap();
+        let set = &renderer.pipelines[&target];
+        assert!(set.rounded_quad.get().is_none() && set.shadow_quad.get().is_none());
+        assert_eq!(set.decorated_quad.get().is_some(), !full);
+        assert_eq!(set.quad.get().is_some(), full);
     }
 }
 

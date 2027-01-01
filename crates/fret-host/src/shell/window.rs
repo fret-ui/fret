@@ -671,6 +671,15 @@ impl NativeWindow {
                 self.window.redraw();
                 return;
             }
+            if self.surface_dirty
+                && matches!(
+                    self.options.display_color,
+                    crate::surface::DisplayColor::Hdr { .. }
+                )
+            {
+                self.request_redraw();
+                return;
+            }
         }
         #[cfg(feature = "backend-cpu")]
         let timer_due = self.sim_frame_at.take_if(|at| *at <= now).is_some() || timer_due;
@@ -687,6 +696,15 @@ impl NativeWindow {
     }
 
     pub(super) fn invalidate_display_refresh(&mut self) {
+        #[cfg(feature = "backend-wgpu")]
+        if matches!(
+            self.options.display_color,
+            crate::surface::DisplayColor::Hdr { .. }
+        ) && let Some(graphics) = &mut self.gpu
+        {
+            graphics.invalidate_display();
+            self.surface_dirty = true;
+        }
         #[cfg(any(
             feature = "backend-wgpu",
             all(feature = "backend-cpu", feature = "devtools")

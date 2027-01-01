@@ -18,16 +18,36 @@ const PADDING_BOX_CLIP_FLAG: u32 = 2;
 const PER_SIDE_BORDER_COLOR_FLAG: u32 = 1 << 14;
 const BORDER_GRADIENT_FLAG: u32 = 1 << 15;
 
-pub(super) fn has_pattern(flags: u32) -> bool {
-    (flags >> PATTERN_SHIFT) & 3 != 0
+pub(super) fn requires_full_quad(flags: u32, scroll_or_ring: u32) -> bool {
+    (flags >> PATTERN_SHIFT) & 3 != 0 || (scroll_or_ring != 0 && flags & RING_FLAG == 0)
 }
 
-pub(super) fn shadow_only(flags: u32, header: Word) -> bool {
-    // Bits 2..6 are the shadow count. Higher bytes hold inset and spread masks.
-    const SHADOW_COUNT: u32 = 0xf << 2;
-    flags & RING_FLAG == 0
-        && header[2] & 0xffff & !SHADOW_COUNT == 0
-        && header[2] & SHADOW_COUNT != 0
+pub(super) fn decoration_kind(flags: u32, header: Word) -> u16 {
+    use super::UsedPipelines as P;
+    const SINGLE_OUTER: u32 = 1 << 2;
+    const LINEAR: u32 = 1 << 6;
+    const STOP_COUNT: u32 = 0xf << 8;
+    const COLOR_SPACE: u32 = 3 << 12;
+    // Whitelist only the low shadow-count bit. Inset and XY spread masks,
+    // additional shadows, radial/conic fills and border paint require the full entry.
+    const BASIC: u32 = PADDING_BOX_CLIP_FLAG | SINGLE_OUTER | LINEAR | STOP_COUNT | COLOR_SPACE;
+    let packed = header[2];
+    if flags & RING_FLAG != 0 {
+        // Only a standalone inner outline shares its outer edge with the box.
+        let width = f32::from_bits(header[0]);
+        return if packed == 0 && width > 0.0 && f32::from_bits(header[1]) == -width {
+            P::DECORATED_QUAD
+        } else {
+            P::QUAD
+        };
+    }
+    if packed & !BASIC != 0 || packed & COLOR_SPACE == COLOR_SPACE {
+        P::QUAD
+    } else if packed == SINGLE_OUTER {
+        P::SHADOW_QUAD
+    } else {
+        P::DECORATED_QUAD
+    }
 }
 
 pub(super) struct PackedQuadStyle<'a> {
@@ -515,18 +535,34 @@ mod tests {
     }
 
     #[test]
-    fn shadow_slice_accepts_inset_masks_but_rejects_other_paint() {
-        let header = |features| [0, 0, (1 << 2) | (1 << 16) | (1 << 24) | features, 0];
-        assert!(shadow_only(0, header(0)));
-        assert!(!shadow_only(RING_FLAG, header(0)));
+    fn decoration_tiers_reject_complex_paint_and_non_outer_shadows() {
+        use super::super::UsedPipelines as P;
+        let kind = |packed| decoration_kind(0, [0, 0, packed, 0]);
+        assert_eq!(kind(4), P::SHADOW_QUAD);
+        let outline = |offset: f32, packed| {
+            decoration_kind(RING_FLAG, [2f32.to_bits(), offset.to_bits(), packed, 0])
+        };
+        assert_eq!(outline(-2., 0), P::DECORATED_QUAD);
+        assert_eq!(outline(-1., 0), P::QUAD);
+        assert_eq!(outline(-2., 4), P::QUAD);
+        assert!(!requires_full_quad(RING_FLAG, 6));
+        assert!(requires_full_quad(0, 6));
+        for packed in [2, 6, 0x240, 0x1240, 0x2240, 0x2246] {
+            assert_eq!(kind(packed), P::DECORATED_QUAD);
+        }
         for feature in [
             DASHED_FLAG,
-            PADDING_BOX_CLIP_FLAG,
-            1 << 6,
+            8,
+            1 << 16,
+            1 << 24,
+            0x280,
+            0x2c0,
+            0x3240,
             PER_SIDE_BORDER_COLOR_FLAG,
             BORDER_GRADIENT_FLAG,
         ] {
-            assert!(!shadow_only(0, header(feature)));
+            assert_eq!(kind(feature | 4), P::QUAD);
+            assert_eq!(kind(feature | 0x2246), P::QUAD);
         }
     }
 

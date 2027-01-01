@@ -438,7 +438,7 @@ fn vram_rebuild_renders_retained_content_in_one_frame_and_parks_between_frames()
     assert_eq!(runtime.gpu.as_ref().unwrap().window_submissions(), 1);
 }
 
-fn render_and_readback(
+pub(super) fn render_and_readback(
     gpu: &mut SharedGpuContext,
     state: &mut UiPassState,
     list: &DrawList,

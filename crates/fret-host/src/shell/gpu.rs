@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::surface::DeviceWakeSubscription;
 #[cfg(feature = "vello")]
 use fret_render::TextureId;
+use fret_wgpu::{RendererPipelineCache, WgpuUiRenderer};
 
 #[cfg(feature = "vello")]
 pub use crate::surface::VectorFrame;
@@ -160,7 +161,29 @@ fn observe_gpu(
     })))
 }
 
+pub(super) type PipelineCacheFactory =
+    dyn Fn(&wgpu::Adapter, &WgpuUiRenderer) -> Option<RendererPipelineCache>;
+
 impl HostSession {
+    /// Opts into a device-local pipeline cache at startup and on every GPU rebuild.
+    /// The factory runs on the host thread only for devices with PIPELINE_CACHE enabled.
+    /// Call [WgpuUiRenderer::create_pipeline_cache] on the supplied renderer, creating
+    /// a fresh handle on its device, or return None. Never rewrap a previous device's
+    /// handle. Allow creation errors to reach the driver's validation scopes.
+    /// Failed or foreign candidates leave the active cache unchanged. Persist only
+    /// compatible bytes from [SharedGpuContext::pipeline_cache_data] across rebuilds.
+    #[must_use]
+    pub fn with_pipeline_cache(
+        mut self,
+        create: impl Fn(&wgpu::Adapter, &WgpuUiRenderer) -> Option<RendererPipelineCache> + 'static,
+    ) -> Self {
+        if let Some(gpu) = &mut self.rendering.gpu {
+            gpu.install_pipeline_cache(&create);
+        }
+        self.pipeline_cache_factory = Some(Box::new(create));
+        self
+    }
+
     pub(super) fn prefers_hardware_gpu(&self) -> bool {
         cfg!(feature = "backend-cpu")
             && self.config.backend == HostBackend::Auto
@@ -214,8 +237,11 @@ impl HostSession {
         }
         let prefer_hardware = self.prefers_hardware_gpu();
         if self.rendering.ensure_gpu(surface, prefer_hardware)?
-            && let Some(gpu) = &self.rendering.gpu
+            && let Some(gpu) = &mut self.rendering.gpu
         {
+            if let Some(create) = &self.pipeline_cache_factory {
+                gpu.install_pipeline_cache(create);
+            }
             if let Some(trace) = &self.driver.startup {
                 trace.identify_gpu(&gpu.adapter);
             }
@@ -375,6 +401,9 @@ impl HostSession {
             return Err(gpu_error("replacement GPU ownership is unavailable"));
         };
         self.rendering.recovery_observer = Some(Arc::clone(&gpu.errors));
+        if let Some(create) = &self.pipeline_cache_factory {
+            gpu.install_pipeline_cache(create);
+        }
         let windows = surfaces
             .into_iter()
             .map(|(id, size, surface, policy)| {

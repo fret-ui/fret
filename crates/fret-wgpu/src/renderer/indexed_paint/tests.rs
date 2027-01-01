@@ -131,8 +131,10 @@ fn alternating_draw_lists_keep_distinct_static_paint_rows_resident() {
         queue.submit([]);
         stats.instance_upload_bytes
     };
-    let first = [&front, &back].map(|list| {
-        assert_eq!(prepare(&mut state, list), 2 * 64 + 2 * (176 + 48));
+    // Switching tables changes both indices, but the first bounds word stays resident.
+    let switched = 2 * 64 - 16;
+    let first = [(&front, 2 * 64), (&back, switched)].map(|(list, instances)| {
+        assert_eq!(prepare(&mut state, list), instances + 2 * (176 + 48));
         binding_pair(&state)
     });
     for _ in 0..8 {
@@ -141,7 +143,7 @@ fn alternating_draw_lists_keep_distinct_static_paint_rows_resident() {
             (&mut back, [1, 0], &first[1]),
         ] {
             extract(list, order);
-            assert_eq!(prepare(&mut state, list), 2 * 64);
+            assert_eq!(prepare(&mut state, list), switched);
             assert_eq!(&binding_pair(&state), bindings);
         }
     }
