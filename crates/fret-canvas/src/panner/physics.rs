@@ -118,6 +118,10 @@ impl VelocityTracker {
         ]
     }
 
+    pub(super) fn has_samples(&self) -> bool {
+        self.len != 0
+    }
+
     /// Clears all recorded samples.
     pub fn reset(&mut self) {
         self.head = 0;

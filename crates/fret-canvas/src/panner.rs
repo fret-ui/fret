@@ -9,13 +9,20 @@ use fret_render::Rect;
 use super::geometry::{Wide, offset, rect_axis, sub};
 
 mod axis;
+mod gesture;
 mod grid;
 mod physics;
+mod snap;
 
 pub use axis::{AxisTick, AxisTicks, AxisTransform};
+pub use gesture::{
+    ViewportGesture, ViewportGesturePolicy, decode_viewport_gesture, pane_contains,
+    pane_local_point,
+};
 pub use grid::{GridAxis, MAX_GRID_LINES, SnapGrid, ViewGrid};
 use physics::critical_spring_step;
 pub use physics::{VelocityTracker, ViewportPhysicsConfig};
+pub use snap::MagneticSnap1D;
 
 /// A visible grid line with its label for axis rendering.
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +62,7 @@ struct PanCapture {
 
 #[derive(Debug, Clone, Copy)]
 struct PinchSessionState {
+    from_scroll: bool,
     start_center: [f64; 2],
     start_zoom: f64,
     anchor_data: [f64; 2],
@@ -462,11 +470,16 @@ impl ViewPanner {
     /// Starts a cursor-anchored trackpad pinch session, capturing the focal world point under
     /// `cursor` so simultaneous zoom and focal drift keep the anchor invariant.
     pub fn begin_pinch(&mut self, cursor: [f64; 2]) -> bool {
+        self.begin_pinch_session(cursor, false)
+    }
+
+    fn begin_pinch_session(&mut self, cursor: [f64; 2], from_scroll: bool) -> bool {
         if self.capture.is_some() || !self.contains(cursor) {
             return false;
         }
         self.interrupt_motion(true, false);
         self.pinch = Some(PinchSessionState {
+            from_scroll,
             start_center: self.center,
             start_zoom: self.zoom,
             anchor_data: self.screen_to_data(cursor),
@@ -881,29 +894,31 @@ impl ViewPanner {
         self.apply_view_with_zoom(center, self.zoom, self.pinch.is_none())
     }
 
-    /// Fits nonempty bounds in the pane with padding per edge. A point centers at the current
-    /// zoom. Returns `true` when the best available view was applied. Pan bounds and zoom
-    /// limits can prevent full containment or the requested padding. A rejected fit returns
-    /// `false` and leaves the current view intact.
-    pub fn fit_to_bounds(&mut self, data_bounds: Option<Rect>, padding: f64) -> bool {
-        let Some(bounds) = data_bounds.filter(|&rect| valid_rect(rect)) else {
-            return false;
-        };
-        let size = [f64::from(self.pane.width), f64::from(self.pane.height)];
-        let available = size.map(|length| length - 2.0 * padding);
-        if !padding.is_finite() || padding < 0.0 || available.iter().any(|&length| length <= 0.0) {
+    /// Frames a data rectangle with uniform zoom and logical-pixel padding on each edge.
+    /// A line fits along its nonzero axis. A point keeps the current zoom. Pan bounds
+    /// and zoom limits may prevent full containment. Success clears all motion and pinch
+    /// state. Invalid geometry, unusable padding or a captured pan leave the view intact.
+    pub fn fit_rect(&mut self, data_bounds: Rect, padding_px: f64) -> bool {
+        if !valid_rect(data_bounds) || !padding_px.is_finite() || padding_px < 0.0 {
             return false;
         }
-        let mut zoom = match (bounds.width, bounds.height) {
+        let width = f64::from(self.pane.width) - 2.0 * padding_px;
+        let height = f64::from(self.pane.height) - 2.0 * padding_px;
+        if width <= 0.0 || height <= 0.0 {
+            return false;
+        }
+        let zoom = match (data_bounds.width, data_bounds.height) {
             (0.0, 0.0) => self.zoom,
-            (0.0, height) => available[1] / f64::from(height),
-            (width, 0.0) => available[0] / f64::from(width),
-            (width, height) => {
-                (available[0] / f64::from(width)).min(available[1] / f64::from(height))
-            }
+            (0.0, h) => height / f64::from(h),
+            (w, 0.0) => width / f64::from(w),
+            (w, h) => (width / f64::from(w)).min(height / f64::from(h)),
         };
-        zoom = zoom.clamp(self.min_zoom, self.max_zoom);
-        self.set_view(rect_center(bounds), zoom)
+        self.set_view(rect_center(data_bounds), zoom)
+    }
+
+    /// Calls [`Self::fit_rect`] for nonempty selections. Missing bounds leave the view intact.
+    pub fn fit_to_bounds(&mut self, data_bounds: Option<Rect>, padding: f64) -> bool {
+        data_bounds.is_some_and(|bounds| self.fit_rect(bounds, padding))
     }
 
     /// Call for a routed, unmodified key press while this pane owns keyboard focus.
