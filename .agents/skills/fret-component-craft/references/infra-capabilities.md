@@ -27,7 +27,7 @@ Quick symptom-to-capability index of what Fret's engine (`fret-core`, `fret-rend
 | Expose semantic heading hierarchy (`<h1>`–`<h6>`) to AccessKit | Native `heading_level: 1..=6` on titles (`CardTitle`, `DialogTitle`, `AlertTitle`, `PanelHeader`, `PauseMenu` headers) | `role: .heading` without a level or visual-only bold text |
 | Host-driven shaders, custom textures, backdrop/filter effects, and spring scroll physics | 8 intentional extension / host seams: `@material(...)`, `render_slot`, `mask`, `clip_path`, `backdrop_blur`, `filter_blur`, `scroll_bounce`, and `text_gradient` (use deliberately for domain/stylized surfaces; do not force onto routine app widgets) | Emulating custom shaders/masks with stacked boxes |
 | Scroll edge fade indicators without layout work | `@scroll_scope` + `scroll.can_scroll_x/y` & `scroll.progress_x/y` (`scroll_bounce` for elastic rebound) | Host-polled scroll state in `DataStore` |
-| Child styling reacting to parent/ancestor state | Intra-component `&handle.<state>` or same-tree `state_scope <name>` (`when scope::<name>.hover`); fallback `@visual_from` | Mirroring transient `hovered`/`focused` into `DataStore` |
+| Child styling reacting to parent/ancestor state | Intra-component `&handle.<state>` or same-tree `@state_scope(panel)` (`when scope::panel.hover`); fallback `@visual_from` | Mirroring transient `hovered`/`focused` into `DataStore` |
 | Inverted-surface text/icon ink (`Tooltip`, HC pills) | Rendered-host `NodeTypographySlots` inheritance (`color: .inherit`, `color: null` on `Icon`, `bg: .transparent`) + `context` | Hardcoding caller `text.primary` inside inverted surfaces (`T7`) |
 | Tactile press / hover / focus / micro-scale feedback | **Tier 1** 16-channel paint/composite `@transition` (`0ms` press via `InstantPressMotionSkin`, `80–120ms` ease-out hover/border, `.spring(response, damping)`) | Animating layout properties (`w`/`h`/`pad`/`gap` -> `E212`) |
 | Active tab pill glide / chip reorder / box shift | **Tier 2** component-node `@flip(key: ..., duration: ..., curve: .spring(...), mode: .redraw)` | Per-frame width/offset state updates |
@@ -64,7 +64,7 @@ These are **permanently rejected** by Fret's `O(1)` single-node style & zero-ref
 
 | Rejected CSS Feature | Idiomatic `@fret(1)` Equivalent |
 |---|---|
-| Ancestor / sibling selectors (`>`, `+`, `~`) | Intra-component `&handle.<state>`, same-tree `state_scope`, or `@item_group` (`.first_item`/`.last_item`) |
+| Ancestor / sibling selectors (`>`, `+`, `~`) | Intra-component `&handle.<state>`, same-tree `@state_scope`, or `@item_group` (`.first_item`/`.last_item`) |
 | `:has(...)` (e.g., `:has([data-slot=card-footer])`) | Explicit named `slot` + `has_slot(footer)` (`AppComponent`-only), lightweight `context`, or `@item_group` `.last_item` |
 | Synthetic `::before` / `::after` pseudo-elements | Multi-shadow `BoxShadow[]` + `bg_clip` on `SdfQuad`, or an explicit lightweight `frame(a11y: .decorative, hit: .none)` inside a `stack` |
 | Layout-property CSS transitions (`transition: height`) | Tier 2 `@flip(mode: .redraw)` for target-box shifts; Tier 3 controller `Reveal` for sibling-pushing collapses |

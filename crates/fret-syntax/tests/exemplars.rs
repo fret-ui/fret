@@ -111,13 +111,18 @@ fn studio_workbench_typed_tree() {
         ParamMode::Inout
     );
     let studio = component(&module, "StudioWorkbench");
-    assert_eq!(
-        studio
-            .items()
-            .filter(|item| item.syntax().kind() == SyntaxKind::State)
-            .count(),
-        3
-    );
+    let states: Vec<_> = studio
+        .items()
+        .filter_map(|item| ast::State::cast(item.syntax().clone()))
+        .collect();
+    assert_eq!(states.len(), 5);
+    for name in ["material_open", "clearcoat_open"] {
+        let state = states
+            .iter()
+            .find(|state| state.name().unwrap().syntax().text() == name)
+            .unwrap();
+        assert_eq!(state.type_expr().unwrap().syntax().text(), "Bool");
+    }
     let workspace = studio
         .items()
         .find_map(|item| ast::Node::cast(item.syntax().clone()))

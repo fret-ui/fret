@@ -2199,6 +2199,25 @@
     "fields": {}
   },
   {
+    "type": "controller_role",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "identifier",
+          "named": true
+        },
+        {
+          "type": "type_identifier",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "deprecated_field",
     "named": true,
     "fields": {
@@ -2347,18 +2366,24 @@
             "named": false
           }
         ]
+      },
+      "role": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "controller_role",
+            "named": true
+          }
+        ]
       }
     },
     "children": {
-      "multiple": true,
+      "multiple": false,
       "required": false,
       "types": [
         {
           "type": "arguments",
-          "named": true
-        },
-        {
-          "type": "type_identifier",
           "named": true
         }
       ]
@@ -2547,6 +2572,16 @@
             "named": false
           }
         ]
+      },
+      "role": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "controller_role",
+            "named": true
+          }
+        ]
       }
     },
     "children": {
@@ -2555,10 +2590,6 @@
       "types": [
         {
           "type": "arguments",
-          "named": true
-        },
-        {
-          "type": "type_identifier",
           "named": true
         },
         {
@@ -2573,11 +2604,15 @@
     "named": true,
     "fields": {},
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": true,
       "types": [
         {
           "type": "name",
+          "named": true
+        },
+        {
+          "type": "type_arguments",
           "named": true
         }
       ]
@@ -3387,10 +3422,6 @@
           {
             "type": "identifier",
             "named": true
-          },
-          {
-            "type": "true",
-            "named": false
           }
         ]
       }
@@ -3419,6 +3450,104 @@
     "type": "fill_slot",
     "named": true,
     "fields": {
+      "condition": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "color",
+            "named": true
+          },
+          {
+            "type": "conditional_expression",
+            "named": true
+          },
+          {
+            "type": "dimension",
+            "named": true
+          },
+          {
+            "type": "dot_variant",
+            "named": true
+          },
+          {
+            "type": "field_expression",
+            "named": true
+          },
+          {
+            "type": "format_string",
+            "named": true
+          },
+          {
+            "type": "handle",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "list_expression",
+            "named": true
+          },
+          {
+            "type": "match_expression",
+            "named": true
+          },
+          {
+            "type": "null",
+            "named": true
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "path_expression",
+            "named": true
+          },
+          {
+            "type": "percentage",
+            "named": true
+          },
+          {
+            "type": "raw_string",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "token_query",
+            "named": true
+          },
+          {
+            "type": "tuple_expression",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          }
+        ]
+      },
       "forward": {
         "multiple": false,
         "required": false,
@@ -8158,6 +8287,10 @@
           "named": true
         },
         {
+          "type": "skin_spread",
+          "named": true
+        },
+        {
           "type": "when_block",
           "named": true
         }
@@ -8546,6 +8679,10 @@
           {
             "type": "part",
             "named": false
+          },
+          {
+            "type": "wire",
+            "named": false
           }
         ]
       },
@@ -8555,6 +8692,16 @@
         "types": [
           {
             "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "role": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "controller_role",
             "named": true
           }
         ]
@@ -9170,6 +9317,10 @@
         "types": [
           {
             "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
             "named": true
           }
         ]
@@ -11684,10 +11835,6 @@
   },
   {
     "type": "handoff",
-    "named": false
-  },
-  {
-    "type": "headless",
     "named": false
   },
   {

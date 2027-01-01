@@ -103,7 +103,7 @@ Keep styling modular, readable, and inside the compiler's `<= 64` LUT variant bu
   - `SizeSkin(size)` — height clamp, padding, gap, radius, typography scale
   - `MotionSkin` / `ChromeSkin` — shared reusable transitions, focus rings, close buttons (kept in dedicated internal modules like `chrome.fret` and `overlay_motion.fret`, NEVER stuffed into `button.fret` where 40 unrelated files import them).
 - **Use CVA `match` + 3-tier `when`/`else when` ladders**:
-  - Tier 3.1: `when .pressed { ... } else when .hover { ... }` (`auto_disabled_gate` automatically excludes `.disabled`).
+  - Tier 3.1: `when .pressed { ... } else when .hover { ... }` (gated by the source’s disabled bit).
   - Tier 3.2: explicit `when .disabled { ... }` and `when .disabled && .focus_visible { ... }` for focusable `aria-disabled` controls.
   - Tier 3.3: `when .high_contrast { ... }` / `when .reduced_motion { ... }`.
 - **Keep skin lists compact (`E416`) & parameterize rather than duplicate**: Multiple skins attached to one node (`skin: [SurfaceSkin(variant), SizeSkin(size), JoinedSkin(variant)]`) deduplicate shared discrete argument expressions (`variant`) and count compile-time constants (`.Primary`, `true`, `null`) as cardinality `1`, keeping orthogonal CVA composition comfortably inside the `64`-variant budget. Parameterize skins with runtime `Color`/`Length` inputs (e.g., `seam_color`, `track_size`) rather than copy-pasting variant skins, and `export skin` primary chrome skins (`ScrollTrackSkin`, `ScrollThumbSkin`, etc.) alongside `Skin<Paint, Motion>` part grants so downstream themes and mods can compose or override them cleanly.
@@ -111,9 +111,9 @@ Keep styling modular, readable, and inside the compiler's `<= 64` LUT variant bu
 - **Conditional `.transparent` & composite loop keys**: Use `.transparent` directly inside conditional color/paint expressions (`bg: muted ? .transparent : $AppTokens.surface.card`), and in `for (item, idx) in items` loops use composite keys that include item identity (`key: f"{item}#{idx}"`) rather than bare positional indices (`idx` / `f"{idx}"`).
 - **Branched single-root `...root` forwarding**: When a component dispatches between mutually-exclusive single-root implementations via `if/else` or `match`, forward `...root` directly to each branch root (`if hold_ms > 0 { HoldButton(..., ...root) } else { PressButton(..., ...root) }`) instead of adding a wrapper `frame` or `display: .contents`.
 - **Inset container focus rings**: For scrollable or clipped containers that need an inner focus ring (`ScrollArea` viewport), use native `outline: { width: 2px, offset: -2px, color: ... }` directly on the container — negative-offset outlines paint after clipped children automatically.
-- **Prefer `&handle.<state>` / `state_scope` over `@visual_from`**:
+- **Prefer `&handle.<state>` / `@state_scope` over `@visual_from`**:
   - Inside one component: attach `row &trigger(...)` and read `when &trigger.checked { visible: false }` directly.
-  - Across a child component in the same non-portal tree: attach `state_scope button_trigger` on the trigger and read `when scope::button_trigger.hover { ... }` inside `ButtonContent`.
+  - Across a child component in the same non-portal tree: attach `@state_scope(button_trigger)` on the trigger and read `when scope::button_trigger.hover { ... }` inside `ButtonContent`.
 
 ---
 
@@ -138,7 +138,7 @@ Keep styling modular, readable, and inside the compiler's `<= 64` LUT variant bu
    - Check `fret docs headless::<Controller>` and expose matching events via `export on { close, change }` or explicit typed relays.
    - Use `export slot` / `fill => slot` so omitted caller slots preserve default fallbacks.
 3. **Partition outer/inner scroll-shell padding cleanly (`T20`)**:
-   - Outer shell declares `...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>` in its **signature** (excluding `pad` automatically excludes all 8 built-in padding keys: `pad`, `padding`, `pad_x`, `pad_y`, `pad_top`, `pad_bottom`, `pad_start`, `pad_end`, so callers bind the explicit `pad: Length` param while `E412` rejects silently-dropped sibling keys like `pad_y`) and writes bare **`...root`** (whole spread, NOT `...root<Layout - pad, ...>`) on its single root node so caller `key:` forwards cleanly alongside the already-excluded grant!
+   - Outer shell declares `...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>` in its **signature** (excluding `pad` automatically excludes all seven built-in inset keys including `pad`, `pad_x`, `pad_y`, `pad_top`, `pad_bottom`, `pad_start`, `pad_end`, so callers bind the explicit `pad: Length` param while `E412` rejects silently-dropped sibling keys like `pad_y`) and writes bare **`...root`** (whole spread, NOT `...root<Layout - pad, ...>`) on its single root node so caller `key:` forwards cleanly alongside the already-excluded grant!
    - Middle `scroll_view` has `pad: 0dp` (or `pad_x: pad` directly on `scroll_view` for pinned panels where tests assert `parent(body) == scroll_view`, zero `scroll_viewport_padded_outside` warning).
    - Inner scrolled `col` (when wrapping freeform content) owns `pad: pad` (e.g., `16dp`) so child borders and `3dp` focus halos never clip against the scroll seam at 125%/150% DPI.
 4. **Keep interactive `row` wrappers inside `wraps headless::*` / `@wire(...)`**:

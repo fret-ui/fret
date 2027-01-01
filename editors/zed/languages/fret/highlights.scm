@@ -36,7 +36,6 @@
 (color) @number.color
 [(boolean) (null)] @constant.builtin
 (slot_parameter "true" @constant.builtin)
-(fill_argument "true" @constant.builtin)
 
 ((node tag: (path (identifier) @tag.builtin .))
  (#any-of? @tag.builtin "box" "row" "col" "flow" "grid" "grid_lanes" "stack" "frame"
