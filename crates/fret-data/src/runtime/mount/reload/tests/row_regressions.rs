@@ -220,6 +220,7 @@ export component Main() {
         window_snapshot(3, 500, 50..52),
     );
     assert!(matches!(plan, Some(PreparedBundleUpdate::Window(_))));
+    mount.bundle.nodes[last].detach_properties();
     let name = std::mem::replace(
         &mut mount.bundle.nodes[last].props[0].binding.name,
         u32::MAX,
@@ -574,6 +575,7 @@ export component Main() {
         .unwrap();
     assert!(matches!(plan, Some(PreparedBundleUpdate::Window(_))));
     // Fail the final binding after its siblings have published text and resources.
+    mount.bundle.nodes[index].detach_properties();
     let name = std::mem::replace(
         &mut mount.bundle.nodes[index].props[0].binding.name,
         u32::MAX,

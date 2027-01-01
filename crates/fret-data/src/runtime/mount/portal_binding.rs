@@ -618,7 +618,12 @@ impl MountedBundle {
             let name = self
                 .evaluate_directive(prop, index, tree, store, |value| value.as_u64())
                 .ok_or_else(portal_error)?;
-            self.portal_target(node.node, (prop.instance, name), Endpoint::Anchor, tree)?
+            self.portal_target(
+                node.node,
+                (node.prop_instance(prop), name),
+                Endpoint::Anchor,
+                tree,
+            )?
         } else {
             None
         };

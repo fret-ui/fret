@@ -82,7 +82,12 @@ impl super::super::Retained {
             .as_deref()
             .map(ProjectionOwnership::capture)
             .or_else(|| reopening.map(|exit| exit.projection))
-            .unwrap_or_default()
+            // A fresh admission already replaced the staging mask with the
+            // live tree's spawn-time ownership.
+            .unwrap_or(ProjectionOwnership {
+                published: self.features.published(),
+                ..Default::default()
+            })
             .restore(self);
         // A reopened box can still own a material that no longer resolves.
         self.material = matches!(self.defaults.kind, super::super::NodeKind::Box)
@@ -134,9 +139,15 @@ impl MountedBundle {
             } else {
                 staging.kind(staged).ok_or(rom::INVALID)?
             };
-            node.node =
-                node.defaults
-                    .admit_node(tree, retained, kind, parent, staging.key(staged))?;
+            let admitted = node.defaults.admit_node(
+                tree,
+                retained,
+                kind,
+                node.initial.as_deref(),
+                parent,
+                staging.key(staged),
+            )?;
+            admitted.install(node);
             tree.set_item_group(node.node, staging.is_item_group(staged));
             ids.insert(staged, node.node);
             if let Some(anchor) = anchors

@@ -261,10 +261,9 @@ impl MountedBundle {
                         .node_index(id)
                         .is_some_and(|i| offsets.contains_key(&i))
                 })
-                || node
-                    .props
-                    .iter()
-                    .any(|p| p.instance != node.instance || !self.display_prop_admissible(p))
+                || node.props().iter().any(|p| {
+                    node.prop_instance(p) != node.instance || !self.display_prop_admissible(p)
+                })
                 || site_identity(
                     &self.bundle.program,
                     frame.identity,
@@ -297,7 +296,7 @@ impl MountedBundle {
                     props: node.props.clone(),
                     direct: node.direct,
                     initial: node.initial.clone(),
-                    features: dirty::Features::read(&node.props),
+                    features: dirty::Features::read(node.props()),
                 },
             ));
         }
@@ -513,15 +512,17 @@ impl MountedBundle {
                         prop.instance = frame;
                     }
                     let identity = identities.next().ok_or(rom::INVALID)?;
-                    let id = seed.defaults.admit_node(
+                    let admitted = seed.defaults.admit_node(
                         tree,
                         None,
                         &seed.defaults.kind,
+                        seed.initial.as_deref(),
                         Some(parent_id),
                         None,
                     )?;
+                    let id = admitted.id;
                     tree.set_item_group(id, seed.item_group);
-                    let node = seed.instantiate(id, identity, frame, parent_index);
+                    let node = seed.instantiate(admitted, identity, frame, parent_index);
                     let slot = self.bundle.nodes.insert(&mut live.vacant_nodes, node);
                     let expected = node_slots[row.nodes.len()];
                     if offset.is_none() {

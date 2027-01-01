@@ -650,7 +650,7 @@ fn capture_handlers(
         let site = &mount.bundle.nodes[node];
         let theme_scope = mount.nearest_theme_index(Some(node));
         let readbacks = Arc::new(
-            site.props
+            site.props()
                 .iter()
                 .filter(|prop| !site.secret && prop.guards.is_empty() && prop.directive.is_none())
                 .filter_map(|prop| {
@@ -658,7 +658,7 @@ fn capture_handlers(
                     Some((
                         SmolStr::new(name),
                         Expression {
-                            frame: prop.instance,
+                            frame: site.prop_instance(prop),
                             dag: prop.binding.dag,
                             theme_scope,
                         },
@@ -921,7 +921,7 @@ impl MountedBundle {
     pub fn public_binding_path(&self, node: NodeId, name: &str) -> Option<PathId> {
         let retained = &self.bundle.nodes[self.live_node_index(node)?];
         let property = crate::schema::canonical_property(&retained.tag, name);
-        let declaration = retained.props.iter().rev().find(|prop| {
+        let declaration = retained.props().iter().rev().find(|prop| {
             self.bundle
                 .program
                 .string(prop.binding.name)
@@ -933,7 +933,11 @@ impl MountedBundle {
         let dag = self.bundle.program.dag(declaration.binding.dag)?;
         let source = dag.sources().next()?;
         (dag.reg_types.len() == 1).then_some(())?;
-        self.diagnostic_input_path(Some(declaration.instance), source.opcode, source.a)
+        self.diagnostic_input_path(
+            Some(retained.prop_instance(declaration)),
+            source.opcode,
+            source.a,
+        )
     }
 
     pub(super) fn diagnostic_target_path(&self, target: WriteTarget) -> Option<PathId> {
@@ -3572,6 +3576,53 @@ mod tests {
         i18n::{InputPrompt, L10nRequest, Localizer},
         runtime::{BundleMountOptions, FretBundle},
     };
+
+    #[test]
+    fn display_event_readbacks_use_the_owning_row_frame() {
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() {
+    state selection: Int = 0
+    col { for n in items key n {
+        row(w: 1px * n, h: 30px) { on click => set selection = n }
+    } }
+}"#,
+        )
+        .unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let path = store.path("items");
+        assert!(store.set(path, UiValue::List([1.into(), 2.into()].into())));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_extern_paths(&[path]),
+            )
+            .unwrap();
+        for count in [2, 3] {
+            if count == 3 {
+                assert!(store.set(path, UiValue::List([2.into(), 3.into(), 1.into()].into())));
+                mount.flush(&mut tree, &mut store).unwrap();
+            }
+            let mut sites = std::collections::BTreeMap::new();
+            mount.link_handlers(&mut sites, Some, Some).unwrap();
+            let routes = super::capture_handlers(
+                &mount,
+                sites,
+                &mut Default::default(),
+                &mut Default::default(),
+            );
+            assert_eq!(routes.len(), count);
+            for route in routes {
+                let node = &mount.bundle.nodes[route.node];
+                assert!(node.initial.is_some() && node.props.is_empty());
+                assert_eq!(route.readbacks["w"].frame, node.instance);
+                assert_eq!(route.readbacks["h"].frame, node.instance);
+            }
+        }
+    }
 
     struct UpdatingPrompts {
         image: Arc<super::Image>,

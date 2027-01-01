@@ -165,7 +165,7 @@ impl RetainedKeyedLoop {
             {
                 continue;
             }
-            self.node_keys |= node.props.iter().any(|prop| {
+            self.node_keys |= node.props().iter().any(|prop| {
                 prop.binding.key == PropKey::Builtin(BuiltinProp::Key)
                     || mount.bundle.program.string(prop.binding.name) == Some("key")
             });
@@ -175,7 +175,7 @@ impl RetainedKeyedLoop {
                 && !scoped::needs_full_projection(node)
                 && !node.captures_control_properties()
                 && node.gates.iter().all(|gate| no_scroll(gate.dag))
-                && node.props.iter().all(|prop| {
+                && node.props().iter().all(|prop| {
                     let binding = prop.binding;
                     !matches!(
                         mount.bundle.program.string(binding.name),
@@ -979,13 +979,15 @@ impl MountedBundle {
             let parent = node
                 .parent
                 .map_or(self.bundle.root, |i| self.bundle.nodes[i].node);
-            node.node = node.defaults.admit_node(
+            let admitted = node.defaults.admit_node(
                 tree,
                 None,
                 &node.defaults.kind,
+                node.initial.as_deref(),
                 Some(parent),
                 staging.key(staged),
             )?;
+            admitted.install(&mut node);
             if staging.is_item_group(staged) {
                 tree.set_item_group(node.node, true);
             }

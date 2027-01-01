@@ -42,7 +42,9 @@ impl Features {
     pub(super) const TEXT_LEAF: u16 = 2048;
     pub(super) const DIRECTION: u16 = 4096;
     pub(super) const CONTROL: u16 = 8192;
-    const PUBLISHED: u16 = Self::SPLIT | Self::TYPOGRAPHY | Self::TEXT_LEAF;
+    pub(super) const SEEDED_FOREGROUND: u16 = 16384;
+    const PUBLISHED: u16 =
+        Self::SPLIT | Self::TYPOGRAPHY | Self::TEXT_LEAF | Self::SEEDED_FOREGROUND;
 
     pub(super) fn published(self) -> u16 {
         self.0 & Self::PUBLISHED
@@ -50,6 +52,12 @@ impl Features {
 
     pub(super) fn set_published(&mut self, mask: u16) {
         self.0 = (self.0 & !Self::PUBLISHED) | (mask & Self::PUBLISHED);
+    }
+
+    pub(super) fn relink(&mut self, props: &[Property]) {
+        let published = self.published();
+        *self = Self::read(props);
+        self.set_published(published);
     }
 
     pub(super) fn read(props: &[Property]) -> Self {
@@ -1112,23 +1120,28 @@ impl Link<'_> {
                 self.dag(guard.dag, Some(guard.instance), scope, target);
             }
             #[cfg(test)]
-            LINKED_PROPERTIES.set(LINKED_PROPERTIES.get() + node.props.len());
-            for prop in &node.props {
+            LINKED_PROPERTIES.set(LINKED_PROPERTIES.get() + node.props().len());
+            for prop in node.props() {
                 for guard in &prop.guards {
                     self.dag(guard.dag, Some(guard.instance), scope, target);
                 }
-                self.dag(prop.binding.dag, Some(prop.instance), scope, target);
+                self.dag(
+                    prop.binding.dag,
+                    Some(node.prop_instance(prop)),
+                    scope,
+                    target,
+                );
                 self.property_effects(&mount.bundle.program, prop.binding, index, target);
-                self.pooled_tokens(prop.binding, Some(prop.instance), scope, target);
+                self.pooled_tokens(prop.binding, Some(node.prop_instance(prop)), scope, target);
                 if prop.binding.key == PropKey::Builtin(BuiltinProp::Skin) {
                     self.skin_choices(prop.binding.dag, scope, index, target, None);
                 }
                 if let Some(track) = prop.directive.and_then(|record| {
-                    mount.bundle.rom.owners[&mount.bundle.instances[prop.instance].owner]
+                    mount.bundle.rom.owners[&mount.bundle.instances[node.prop_instance(prop)].owner]
                         .motion
                         .get(&record)
                 }) {
-                    self.motion_tokens(track, Some(prop.instance), scope, index, target);
+                    self.motion_tokens(track, Some(node.prop_instance(prop)), scope, index, target);
                 }
                 if prop.binding.key == PropKey::Theme {
                     for guard in &prop.guards {
@@ -1136,7 +1149,7 @@ impl Link<'_> {
                     }
                     self.dag(
                         prop.binding.dag,
-                        Some(prop.instance),
+                        Some(node.prop_instance(prop)),
                         node.theme_parent,
                         target,
                     );
@@ -1275,7 +1288,7 @@ impl Link<'_> {
                 scopes.push(parent);
             }
             let dags = node
-                .props
+                .props()
                 .iter()
                 .filter(|prop| {
                     matches!(
@@ -1288,7 +1301,7 @@ impl Link<'_> {
                         .iter()
                         .map(|guard| (Some(guard.instance), Some(index), guard.dag))
                         .chain(std::iter::once((
-                            Some(prop.instance),
+                            Some(node.prop_instance(prop)),
                             node.theme_parent,
                             prop.binding.dag,
                         )))
@@ -2706,7 +2719,8 @@ impl Effects {
         properties
             .iter()
             .filter_map(|name| {
-                let prop = mount.directive_property(&mount.bundle.nodes[index], name)?;
+                let node = &mount.bundle.nodes[index];
+                let prop = mount.directive_property(node, name)?;
                 let Some(ConstantValue::Bits(hash)) =
                     rom::literal(&mount.bundle.program, prop.binding.dag)
                         .map(|constant| constant.value)
@@ -2716,12 +2730,12 @@ impl Effects {
                 };
                 // Keep the lexical lookup even when there is no live endpoint.
                 // An insertion can also shadow a resolved handle in an outer frame.
-                for frame in std::iter::successors(Some(prop.instance), |&frame| {
+                for frame in std::iter::successors(Some(node.prop_instance(prop)), |&frame| {
                     mount.bundle.instances[frame].lexical_parent
                 }) {
                     self.attachment_handles.insert((frame, hash));
                 }
-                let id = mount.scoped_handle(prop.instance, hash)?;
+                let id = mount.scoped_handle(node.prop_instance(prop), hash)?;
                 if let Some(target) = mount.node_index(id) {
                     self.linked_nodes.insert(target);
                 }
@@ -2930,7 +2944,7 @@ impl AdmissionInputs {
             AdmissionProjection::Portals => portal_property(key, portal, endpoint),
         };
         let mut dags = SmallVec::<[_; 8]>::new();
-        for prop in &node.props {
+        for prop in node.props() {
             let key = prop.binding.key;
             if portal
                 && key == PropKey::PortalDirective
@@ -2966,14 +2980,14 @@ impl AdmissionInputs {
                 index,
                 Target::structure(0),
             );
-            dags.push((Some(prop.instance), scope, prop.binding.dag));
+            dags.push((Some(node.prop_instance(prop)), scope, prop.binding.dag));
             dags.extend(
                 prop.guards
                     .iter()
                     .map(|guard| (Some(guard.instance), Some(index), guard.dag)),
             );
             if let Some(track) = prop.directive.and_then(|record| {
-                mount.bundle.rom.owners[&mount.bundle.instances[prop.instance].owner]
+                mount.bundle.rom.owners[&mount.bundle.instances[node.prop_instance(prop)].owner]
                     .motion
                     .get(&record)
             }) {
@@ -2985,11 +2999,11 @@ impl AdmissionInputs {
                         track.curve_dag,
                         track.restart_dag,
                     ]
-                    .map(|dag| (Some(prop.instance), scope, dag)),
+                    .map(|dag| (Some(node.prop_instance(prop)), scope, dag)),
                 );
                 link.motion_tokens(
                     track,
-                    Some(prop.instance),
+                    Some(node.prop_instance(prop)),
                     scope,
                     index,
                     Target::structure(0),
