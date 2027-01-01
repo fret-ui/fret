@@ -623,3 +623,252 @@ import { secret_table } from "host"
     mounted.flush(&mut tree, &mut store).unwrap();
     assert_ne!(tree.style(card).unwrap().opacity, 0.15);
 }
+
+#[test]
+fn generic_mod_broadcast() {
+    let src = r#"@fret(1)
+import { Helper } from "./helper.fret"
+export component Select<T>(value: T) {
+    col(opacity: 0.9) as export part card: Skin<Paint> {
+        frame(opacity: 0.8) as part private: Skin<Paint>
+    }
+}
+component Branch() @max_depth(3, remaining as rem) {
+    col {
+        Select::<Int>(value: 42)
+        Select::<String>(value: "yes")
+        if rem > 0 { Branch() }
+    }
+}
+export component Main() { col { Branch(); Helper() } }
+"#;
+    let mut fs = package(
+        "@mod override Select { part card { opacity: 0.35 } }",
+        ">=1.0, <2.0",
+    );
+    fs.insert_text("host/src/main.fret", src);
+    fs.insert_text(
+        "host/src/helper.fret",
+        r#"@fret(1)
+component Select() { frame(opacity:0.8) as export part card: Skin<Paint> }
+export component Helper() { Select() }
+"#,
+    );
+    let profile = MountProfile::default();
+    let bundle =
+        FretBundle::compile_package(&fs, "host", None, &CompileOptions::default()).unwrap();
+    let output = compile_package(
+        &fs,
+        "theme",
+        None,
+        &CompileOptions::default().with_pack_mod(true),
+    );
+    let overlay = ModArchive::from_fretpak(
+        &output
+            .fretpak
+            .unwrap_or_else(|| panic!("{:?}", output.diagnostics)),
+        &profile,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut host = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with(|o| o.package = Some("host")),
+        )
+        .unwrap();
+    let mut nodes = vec![host.root()];
+    let mut cards = Vec::new();
+    let mut private = Vec::new();
+    while let Some(id) = nodes.pop() {
+        nodes.extend_from_slice(tree.children(id));
+        match tree.style(id).unwrap().opacity {
+            0.9 => cards.push(id),
+            0.8 => private.push(id),
+            _ => {}
+        }
+    }
+    assert_eq!(cards.len(), 6);
+    assert_eq!(private.len(), 7);
+    host.mount_mod(&overlay, &mut tree, &mut store)
+        .unwrap()
+        .id
+        .unwrap();
+    host.flush(&mut tree, &mut store).unwrap();
+    for id in cards {
+        assert_eq!(tree.style(id).unwrap().opacity, 0.35);
+    }
+    for id in private {
+        assert_eq!(tree.style(id).unwrap().opacity, 0.8);
+    }
+}
+
+#[test]
+fn mod_line_height_checks_mixed_units_before_mount() {
+    for (value, valid) in [
+        ("20dp", true),
+        ("calc(1rem + 4dp)", true),
+        ("calc(12rem + 192dp)", false),
+        ("193px", false),
+    ] {
+        let result = compile_mod(&format!(
+            "@mod override Main {{ part card {{ line_height:{value} }} }}"
+        ));
+        assert_eq!(
+            result.fretpak.is_some(),
+            valid,
+            "{value} {:?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
+fn mod_line_height_rechecks_scaled_pixels_and_restores_valid_values() {
+    use fret_core::{
+        NodeKind,
+        layout::{LayoutPass, Size, ViewportMetrics},
+        text::{LineHeight, ResolvedTextStyle},
+    };
+    let profile = MountProfile::default();
+    let source = HOST
+        .replace("col {", "col(line_height:17px) {")
+        .replace("row &card(", "text &card(\"sample\",");
+    for (expr, dp, rem) in [
+        ("110dp", 110., 0.),
+        ("7rem", 0., 7.),
+        ("calc(4rem + 64dp)", 64., 4.),
+    ] {
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let mut host = mount_host_source(&mut tree, &mut store, profile, &source);
+        let card = host.named_node("card").unwrap();
+        let overlay = archive(
+            &format!("@mod override Main {{part card {{line_height:{expr}}}}}"),
+            &profile,
+        );
+        assert!(
+            host.mount_mod(&overlay, &mut tree, &mut store)
+                .unwrap()
+                .id
+                .is_some()
+        );
+        let mut prior = None;
+        for (density, font) in [(1., 1.), (2., 2.), (1., 1.)] {
+            let env =
+                fret_data::SurfaceEnvironment::new(ViewportMetrics::new([400., 300.]), 1., 1.)
+                    .with_hud_scale(density)
+                    .with_font_scale(font);
+            host.set_surface_environment(env);
+            host.flush(&mut tree, &mut store).unwrap();
+            let px = dp * density + rem * env.viewport.root_font_size;
+            let expected = if px > 192. { 17. } else { px };
+            let mut measure = |node, _: &NodeKind, s: ResolvedTextStyle<'_>, _, _| {
+                if node == card {
+                    prior = Some(s.line_height);
+                }
+                Size {
+                    width: 20.,
+                    height: 20.,
+                }
+            };
+            tree.layout(LayoutPass::new(env.viewport).with_measure(&mut measure));
+            assert_eq!(
+                prior,
+                Some(LineHeight::Absolute(expected)),
+                "{expr} at {density}, {font}"
+            );
+        }
+    }
+}
+
+#[test]
+fn dynamic_mod_token_line_height() {
+    use fret_core::{
+        NodeKind,
+        layout::{LayoutPass, Size, ViewportMetrics},
+        text::{LineHeight, ResolvedTextStyle},
+    };
+    let mut fs = package(
+        r#"import { T } from "host"
+export theme active for T {h=110dp}"#,
+        ">=1.0, <2.0",
+    );
+    fs.insert_text(
+        "host/src/main.fret",
+        r#"@fret(1)
+export tokens T {h:Length=20dp}
+theme active for T {h=22dp}
+extern readonly enabled:Bool="enabled"
+export component Main(){col(line_height:17px) @theme(apply:active) {
+    text &choice("a",line_height:enabled ? $T.h : 250px)
+    text &sum("b",line_height:$T.h + 2dp)
+    text &large("c",line_height:$T.h + 90dp)
+}}"#,
+    );
+    let bundle =
+        FretBundle::compile_package(&fs, "host", None, &CompileOptions::default()).unwrap();
+    let output = compile_package(
+        &fs,
+        "theme",
+        None,
+        &CompileOptions::default().with_pack_mod(true),
+    );
+    let archive = ModArchive::from_fretpak(
+        &output
+            .fretpak
+            .unwrap_or_else(|| panic!("{:?}", output.diagnostics)),
+        &MountProfile::default(),
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let enabled = store.path("enabled");
+    assert!(store.set(enabled, true.into()));
+    let mut ui = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with(|o| o.package = Some("host"))
+                .with_schema_names(&["T"])
+                .with_extern_paths(&[enabled]),
+        )
+        .unwrap();
+    let ids = ["choice", "sum", "large"].map(|name| ui.named_node(name).unwrap());
+    let id = ui
+        .mount_mod(&archive, &mut tree, &mut store)
+        .unwrap()
+        .id
+        .unwrap();
+    let mut seen = [None; 3];
+    for (density, active, unload, expected) in [
+        (1., true, false, [110., 112., 17.]),
+        (2., true, false, [17., 17., 17.]),
+        (2., false, false, [250., 17., 17.]),
+        (1., true, false, [110., 112., 17.]),
+        (2., true, true, [44., 48., 224.]),
+    ] {
+        if unload {
+            ui.unmount_mod(id, &mut tree).unwrap();
+        }
+        let _ = store.set(enabled, active.into());
+        let env = fret_data::SurfaceEnvironment::new(ViewportMetrics::new([400., 300.]), 1., 1.)
+            .with_hud_scale(density);
+        ui.set_surface_environment(env);
+        ui.flush(&mut tree, &mut store).unwrap();
+        let mut measure = |node, _: &NodeKind, s: ResolvedTextStyle<'_>, _, _| {
+            if let Some(i) = ids.iter().position(|&id| id == node) {
+                seen[i] = Some(s.line_height);
+            }
+            Size {
+                width: 20.,
+                height: 20.,
+            }
+        };
+        tree.layout(LayoutPass::new(env.viewport).with_measure(&mut measure));
+        assert_eq!(seen, expected.map(|px| Some(LineHeight::Absolute(px))));
+    }
+}

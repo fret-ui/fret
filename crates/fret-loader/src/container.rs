@@ -35,6 +35,8 @@ pub const ABI_FEAT_SPLIT_LAYOUT_CAPS: u64 = 1 << 5;
 pub const ABI_FEAT_BOUNDED_LOOKUP_OP: u64 = 1 << 6;
 /// Requires slot presence instructions.
 pub const ABI_FEAT_HAS_SLOT_OP: u64 = 1 << 7;
+/// Absolute line boxes in text styles, metric columns or dynamic bindings.
+pub const ABI_FEAT_ABSOLUTE_LINE_HEIGHT: u64 = 1 << 8;
 /// Union of all distribution features understood by this reader.
 pub const SUPPORTED_ABI_FEATURES: u64 = ABI_FEAT_HDR_COLOR
     | ABI_FEAT_CONTROLLER_WIRE_TABLE
@@ -43,7 +45,8 @@ pub const SUPPORTED_ABI_FEATURES: u64 = ABI_FEAT_HDR_COLOR
     | ABI_FEAT_CUSTOM_WIRE_PROTOCOLS
     | ABI_FEAT_SPLIT_LAYOUT_CAPS
     | ABI_FEAT_BOUNDED_LOOKUP_OP
-    | ABI_FEAT_HAS_SLOT_OP;
+    | ABI_FEAT_HAS_SLOT_OP
+    | ABI_FEAT_ABSOLUTE_LINE_HEIGHT;
 
 /// Portable reader requirements encoded in bytes 48 through 63 of the header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -528,6 +531,7 @@ pub fn verify_fretb_envelope_for_role(
     let mut dags: &[u8] = &[];
     let mut template_section: Option<(&[u8], u32)> = None;
     let mut template_summary = crate::rom_abi::TemplateRomSummary::default();
+    let mut typography = crate::TypographyFeatures::default();
     let mut actual_features = if uses_hdr_color {
         ABI_FEAT_HDR_COLOR
     } else {
@@ -592,6 +596,7 @@ pub fn verify_fretb_envelope_for_role(
         let section = r
             .slice(sec_off, sec_len)
             .ok_or(LoadError::InvalidHeaderOrDigest)?;
+        actual_features |= typography.observe(kind, section, role)?;
         match kind {
             SectionKind::TypeAndSchemaTable => types = section,
             SectionKind::StringAndSymPool => symbols = section,

@@ -59,6 +59,8 @@ pub enum PrimitiveType {
     Ratio,
     /// `RatioScale`.
     RatioScale,
+    /// A projected ratio or non-percentage length.
+    LineHeight,
     /// `Length`.
     Length,
     /// Length constrained to absolute units.
@@ -107,6 +109,7 @@ impl PrimitiveType {
             Self::Number => TY_NUMBER_ID,
             Self::Ratio => TY_RATIO_ID,
             Self::RatioScale => TY_RATIO_SCALE_ID,
+            Self::LineHeight => TY_LINE_HEIGHT_ID,
             Self::Length | Self::NonPercentLength => TY_LENGTH_ID,
             Self::UpperBound => TY_LENGTH_ID | NULLABLE_TYPE_BIT,
             Self::Angle => TY_ANGLE_ID,
@@ -136,6 +139,7 @@ impl PrimitiveType {
             Self::Number => "Number",
             Self::Ratio => "Ratio",
             Self::RatioScale => "RatioScale",
+            Self::LineHeight => "LineHeight",
             Self::Length => "Length",
             Self::NonPercentLength => "NonPercentLength",
             Self::Angle => "Angle",
@@ -530,6 +534,13 @@ impl TypeArena {
             .map(|prop| {
                 let ty = prop
                     .abi_type()
+                    .map(|abi| {
+                        if prop == fret_loader::schema::BuiltinProp::LineHeight {
+                            fret_loader::TY_LINE_HEIGHT_ID
+                        } else {
+                            abi
+                        }
+                    })
                     .map(|abi| self.type_from_abi_id(abi | fret_loader::NULLABLE_TYPE_BIT));
                 (prop.as_str().to_owned(), ty)
             })

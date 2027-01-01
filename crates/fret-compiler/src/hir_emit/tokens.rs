@@ -860,6 +860,17 @@ impl Image {
                     );
                     slots[0][2] = (slots[0][2] & 0xffff_0000) | w;
                 }
+                (
+                    "line_height",
+                    V::Length {
+                        unit_tag,
+                        value_bits,
+                    },
+                ) => {
+                    slots[0][0] |= 1 << 3;
+                    slots[1][2] = *value_bits;
+                    slots[1][3] = *unit_tag;
+                }
                 ("line_height", V::FloatBits(v)) => {
                     slots[0][0] |= 1 << 3;
                     slots[1][2] = (f64::from_bits(*v) as f32).to_bits();

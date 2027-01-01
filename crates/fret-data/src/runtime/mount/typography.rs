@@ -48,6 +48,25 @@ pub(super) struct Typography {
     names: [Option<Option<SmolStr>>; 2],
 }
 
+/// A Mod rule or a Mod token read subjects the metric to Mod limits.
+#[derive(Clone, Copy)]
+pub(super) struct MetricSource<'a> {
+    image: &'a FretBundle,
+    role: fret_loader::BundleRole,
+}
+impl<'a> MetricSource<'a> {
+    /// Combines the consumer role with active token provenance.
+    pub(super) fn new(image: &'a FretBundle, input: &Inputs<'_>) -> Self {
+        let role =
+            if input.layer.is_some() || input.mod_token_read.is_some_and(std::cell::Cell::get) {
+                fret_loader::BundleRole::Mod
+            } else {
+                image.header().role
+            };
+        Self { image, role }
+    }
+}
+
 impl Typography {
     pub(super) fn names_published(&self) -> bool {
         self.names.iter().all(Option::is_none)
@@ -82,12 +101,20 @@ impl Typography {
             let [provenance, detail, _, _, a, b, c, d] = *raw;
             let bits = u32::from_le_bytes([a, b, c, d]);
             match provenance {
-                1 => self.literal(index, u32::from(detail), bits, bundle, units, tree),
+                1 => self.literal(
+                    index,
+                    u32::from(detail),
+                    bits,
+                    MetricSource::new(bundle, input),
+                    units,
+                    tree,
+                ),
                 2 | 3 => {
                     let Some((token, image, pools)) = input.token((bits >> 16) as u16, bits as u16)
                     else {
                         continue;
                     };
+                    let source = MetricSource::new(image, input);
                     let token = match token {
                         super::pools::TokenValue::Packed(token) => token,
                         super::pools::TokenValue::Text(text) => {
@@ -100,32 +127,32 @@ impl Typography {
                             && let Some(style) = pools.text_styles.get(token.words[0] as usize)
                             && let Some((unit, bits)) = style_member(*style, detail)
                         {
-                            self.literal(index, unit, bits, image, units, tree);
+                            self.literal(index, unit, bits, source, units, tree);
                         }
                     } else {
                         match (index, token.tag) {
                             (0 | 8, 9) => self.name(index, image.string(token.words[0]), tree),
-                            (1 | 7, 1) => self.literal(
+                            (1 | 3 | 7, 1) => self.literal(
                                 index,
                                 token.words[1],
                                 token.words[0],
-                                image,
+                                source,
                                 units,
                                 tree,
                             ),
                             (2, 3) if token.bits() <= 1000 => {
-                                self.literal(index, 0, token.words[0], image, units, tree)
+                                self.literal(index, 0, token.words[0], source, units, tree)
                             }
                             (3, 5) => self.literal(
                                 index,
                                 0,
                                 (f64::from_bits(token.bits()) as f32).to_bits(),
-                                image,
+                                source,
                                 units,
                                 tree,
                             ),
                             (4 | 5 | 6 | 9, 11) => {
-                                self.literal(index, 0, token.words[0], image, units, tree)
+                                self.literal(index, 0, token.words[0], source, units, tree)
                             }
                             _ => {}
                         }
@@ -191,10 +218,11 @@ impl Typography {
         index: usize,
         unit: u32,
         bits: u32,
-        bundle: &FretBundle,
+        source: MetricSource<'_>,
         units: PixelUnits,
         tree: &mut vm::Scratch<'_>,
     ) {
+        let bundle = source.image;
         let flag = match index {
             0 => return self.name(index, bundle.font_family(bits), tree),
             1 | 7 => {
@@ -215,12 +243,30 @@ impl Typography {
                 self.metrics.font_weight = Literal(bits as f32);
                 Flags::OVERRIDE_FONT_WEIGHT
             }
-            3 => {
-                let height = f32::from_bits(bits);
-                if !height.is_finite() || height <= 0.0 {
+            3 if unit != TextStyleTokenSlots::LINE_HEIGHT_TAG_RATIO => {
+                let Some(px) = vm::LengthValue::from_pool(bundle, (unit, bits))
+                    .filter(|v| !v.has_percent())
+                    .and_then(|v| units.for_font().pixels(v))
+                    .filter(|&px| fret_loader::valid_line_height_pixels(source.role, px))
+                else {
+                    return;
+                };
+                if !self.metrics.set_absolute_line_height(px) {
                     return;
                 }
-                self.metrics.line_height = Literal(height);
+                Flags::OVERRIDE_LINE_HEIGHT
+            }
+            3 => {
+                let height = f32::from_bits(bits);
+                if !height.is_finite()
+                    || height <= 0.0
+                    || (source.role == fret_loader::BundleRole::Mod
+                        && !(0.8..=3.).contains(&height))
+                {
+                    return;
+                }
+                self.metrics.line_height =
+                    Literal(fret_core::text::LineHeight::FontSizeRelative(height));
                 Flags::OVERRIDE_LINE_HEIGHT
             }
             4 => {
@@ -280,7 +326,14 @@ impl Typography {
             present &= present - 1;
             let (unit, bits) = style_member(style, member)?;
             let index = usize::from(member) + usize::from(member >= 4);
-            self.literal(index, unit, bits, image, units, tree);
+            self.literal(
+                index,
+                unit,
+                bits,
+                MetricSource::new(image, input),
+                units,
+                tree,
+            );
         }
         Some(())
     }
@@ -289,7 +342,7 @@ impl Typography {
         &mut self,
         prop: BuiltinProp,
         value: vm::ValueRef<'_>,
-        bundle: &FretBundle,
+        source: MetricSource<'_>,
         units: PixelUnits,
         tree: &mut vm::Scratch<'_>,
     ) {
@@ -301,7 +354,7 @@ impl Typography {
                 .enumerate()
             {
                 if let Some(field) = value.field(member) {
-                    self.evaluated(prop, field, bundle, units, tree);
+                    self.evaluated(prop, field, source, units, tree);
                 }
             }
             return;
@@ -320,7 +373,7 @@ impl Typography {
             0 | 8 => {
                 let resolved = value
                     .as_text()
-                    .and_then(|text| text.resolve(tree, bundle.text_bytes()));
+                    .and_then(|text| text.resolve(tree, source.image.text_bytes()));
                 if index == 0 {
                     if let Some(id) =
                         resolved.and_then(|name| tree.tree().theme_font_family_id(name))
@@ -344,6 +397,30 @@ impl Typography {
                 }
                 let owned = resolved.map(smol_str::SmolStr::new);
                 return self.name(index, owned.as_deref(), tree);
+            }
+            3 if value.as_length().is_some() => {
+                if let Some(length) = value.as_length()
+                    && (if length.is_calc() {
+                        value
+                            .with_calc_program(length, units.density, |ops| {
+                                !ops.iter().any(|op| {
+                                    matches!(
+                                        op,
+                                        fret_core::layout::CalcOp::Length(Length::Percent(_))
+                                    )
+                                })
+                            })
+                            .unwrap_or(false)
+                    } else {
+                        !length.has_percent()
+                    })
+                    && let Some(px) = units.for_font().value_pixels(value)
+                    && fret_loader::valid_line_height_pixels(source.role, px)
+                    && self.metrics.set_absolute_line_height(px)
+                {
+                    self.overrides.insert(Flags::OVERRIDE_LINE_HEIGHT);
+                }
+                return;
             }
             1 | 7 => {
                 let Some(length) = value.as_length() else {
@@ -374,7 +451,7 @@ impl Typography {
             _ => None,
         };
         if let Some(bits) = pair {
-            self.literal(index, 0, bits, bundle, units, tree);
+            self.literal(index, 0, bits, source, units, tree);
         }
     }
 }
@@ -414,7 +491,7 @@ fn style_member(style: TextStyleTokenSlots, member: u8) -> Option<(u32, u32)> {
         0 => (0, style.font_family_id()),
         1 => style.font_size_parts(),
         2 => (0, u32::from(style.font_weight())),
-        3 => (0, style.line_height_bits()),
+        3 => style.line_height_parts(),
         4 => (0, u32::from(style.font_style())),
         5 => (0, u32::from(style.font_numeric())),
         6 => style.letter_spacing_parts(),

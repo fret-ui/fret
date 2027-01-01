@@ -2890,6 +2890,22 @@ impl<'a> Projection<'a> {
                 tree,
             );
         }
+        let mod_read = std::cell::Cell::new(false);
+        let mut metric_input;
+        let input = if matches!(
+            binding.key,
+            PropKey::Builtin(BuiltinProp::LineHeight | BuiltinProp::TextStyle)
+        ) && !input.mount.host.mods.is_empty()
+        {
+            metric_input = *input;
+            metric_input.mod_token_read = Some(&mod_read);
+            // A cached scalar has no token provenance. Re-evaluate the metric
+            // when overlays can supply a value in the current lexical scope.
+            metric_input.reuse_scroll_values = false;
+            &metric_input
+        } else {
+            input
+        };
         let evaluated = input.evaluate_style(bundle, binding.dag, tree, |value, tree| {
             if let Some(cache) = constant {
                 cache.literal.get_or_init(|| value.literal());

@@ -219,3 +219,577 @@ fn sources_check_declared_fonts_assets_and_canonical_message_keys() {
         "E607",
     );
 }
+
+fn accepts(source: &str) {
+    let result = compile(&mut MemoryPackageFs::new(), source, "");
+    assert!(
+        result.fretb.is_some(),
+        "{source}\n{:#?}",
+        result.diagnostics
+    );
+}
+
+#[test]
+fn enum_branch_constraints() {
+    for expr in [
+        "a ? Choice::A : .B",
+        "a ? .A : Choice::B",
+        "a ? .A : a ? Choice::B : .A",
+        "match a { true => .A, false => Choice::B }",
+        "v ?? .A",
+    ] {
+        accepts(&format!(
+            r#"enum Choice {{ A, B }}
+export component App(a: Bool, v: Choice?) {{
+    let result = {expr}
+    let annotated: Choice = a
+        ? .A
+        : .B
+    text(match result {{
+        .A => a ? "on" : "ok"
+        .B => "off"
+    }})
+}}"#
+        ));
+    }
+    fails(
+        compile(
+            &mut MemoryPackageFs::new(),
+            "enum Choice { A, B }\nexport component App(a: Bool) { let result = a ? .A : .B; text(\"x\") }",
+            "",
+        ),
+        "E205",
+    );
+}
+
+#[test]
+fn ratio_inputs() {
+    accepts(
+        r#"struct Config { alpha: Ratio }
+component Child(value: Ratio) { frame(opacity: value) }
+export component App() {
+    let a: Ratio = 0
+    let b: Ratio = 1
+    let cfg: Config = {alpha: 1}
+    col { Child(value: 0); Child(value: 1); Child(value: cfg.alpha) }
+}"#,
+    );
+    accepts(
+        "const zero: Ratio = 0\nconst one: Ratio = 1\nconst fraction: Ratio = ratio_div(1, 2, 1)\nexport component App(n: Int, d: Number) { frame(opacity: ratio_div(n, d, 0)) }",
+    );
+    for expr in [
+        "2",
+        "-1",
+        "n",
+        "ratio_div(1, 2, n)",
+        "ratio_div(true, 2, 0)",
+    ] {
+        fails(
+            compile(
+                &mut MemoryPackageFs::new(),
+                &format!(
+                    "export component App(n: Int) {{ let value: Ratio = {expr}; frame(opacity: value) }}"
+                ),
+                "",
+            ),
+            "E205",
+        );
+    }
+}
+
+#[test]
+fn sizing_helpers() {
+    for expr in [
+        "at_most()",
+        "at_least(10dp)",
+        "at_most(.auto, 20dp)",
+        "at_least(true, 50%)",
+        "at_most(1.4x)",
+    ] {
+        let out = compile(
+            &mut MemoryPackageFs::new(),
+            &format!("export component App() {{ frame(w: {expr}) }}"),
+            "",
+        );
+        assert!(out.fretb.is_none(), "{expr}");
+    }
+    for expr in [
+        "clamp(240dp, 50%, .unbounded)",
+        "at_least(240dp, 50%)",
+        "at_most(320dp)",
+        "at_most(50%, 320dp)",
+        "at_least(minimum, 50%)",
+    ] {
+        accepts(&format!(
+            "export component App(minimum: Length) {{ frame(w: {expr}) }}"
+        ));
+    }
+}
+
+#[test]
+fn layout_names() {
+    use fret_loader::schema::BuiltinProp;
+    for key in ["offset_inline", "offset_block", "offset_x", "offset_y"] {
+        assert!(
+            BuiltinProp::from_name(key)
+                .unwrap()
+                .in_capability("Placement")
+        );
+    }
+    accepts("struct Row { column: String }\nexport component App(row: Row) { text(row.column) }");
+    accepts(
+        "component Child(padding: Length) { frame(pad: padding) }\nexport component App() { stack { Child(padding: 1dp) } }",
+    );
+    accepts("export component App() { stack { frame(offset_inline: 2dp, offset_block: 3dp) } }");
+    for props in [
+        "padding: 2dp",
+        "dir: .column",
+        "offset_inline: 2dp, offset_x: 1dp",
+        "offset_block: 2dp, offset_y: 1dp",
+    ] {
+        let out = compile(
+            &mut MemoryPackageFs::new(),
+            &format!("export component App() {{ stack {{ flow({props}) }} }}"),
+            "",
+        );
+        assert!(out.fretb.is_none(), "{props}");
+    }
+}
+
+#[test]
+fn query_paints() {
+    for (rule, code) in [
+        ("when container.w > 30dp { w: 20dp }", "E304"),
+        (
+            "frame { when container.w > 30dp && .hover { bg: #fff } }",
+            "E308",
+        ),
+    ] {
+        fails(
+            compile(
+                &mut MemoryPackageFs::new(),
+                &format!(
+                    "export component App() {{ col(w: 100vw) @container(axis: .inline) {{ {rule} }} }}"
+                ),
+                "",
+            ),
+            code,
+        );
+    }
+    accepts(
+        "export component App() { col(w: 100vw) @container(axis: .inline) { frame { when container.w > 30dp { bg: #123; opacity: 0.5; blend_mode: .multiply } } } }",
+    );
+}
+
+#[test]
+fn precise_line_height() {
+    accepts(
+        r#"tokens T { absolute:TextStyle={line_height:24dp} }
+export component App(){ col {text("abs", text_style:$T.absolute);text("ratio",text_style:{font_size:12dp,line_height:1.4x})} }"#,
+    );
+    for height in [
+        "20dp",
+        "20px",
+        "1.25rem",
+        "1.4x",
+        "1rem + 4dp",
+        "calc(1rem + 4dp)",
+    ] {
+        accepts(&format!(
+            r#"export component App() {{ text("One", font_size: 13dp, line_height: {height}) }}"#
+        ));
+    }
+    for height in ["20%", "1.4", "1rem + 2%", "calc(1rem + 2%)", "calc(1.4)"] {
+        fails(
+            compile(
+                &mut MemoryPackageFs::new(),
+                &format!(r#"export component App() {{ text("One", line_height: {height}) }}"#),
+                "",
+            ),
+            "E205",
+        );
+    }
+    accepts(
+        r#"tokens Type { body: TextStyle = {font_size:13dp, line_height:20dp} }
+export component App() { text("One", text_style:$Type.body) }"#,
+    );
+}
+
+#[test]
+fn hard_line_operators_and_all_match_forms_compile_together() {
+    accepts(
+        r#"struct Model { next: ModelRef? }
+struct ModelRef { count: Int }
+skin Highlight(active: Bool, strength: Ratio) {
+    match active { true => { opacity: strength }, false => { opacity: 0.0 } }
+}
+export component App(model: Model?, ready: Bool) {
+    let count = model
+        ?.next
+        ?.count
+        ?? 0
+    let active = count
+        != 0
+        && ready
+        || count
+        == 2
+    let label = match active {
+        true => ready
+            ? "ready"
+            : "pending"
+        false => "empty",
+    }
+    col(skin: Highlight(active: active, strength: 1)) {
+        match active { true => { text(label) }, false => { frame() } }
+    }
+}"#,
+    );
+}
+
+#[test]
+fn line_box_features_are_derived_from_the_payload() {
+    use fret_loader::*;
+    for (source, required) in [
+        (
+            r#"component Child(line_height:Length){text("x",w:line_height,line_height:1.3x)}
+export component App(){Child(line_height:20dp)}"#,
+            false,
+        ),
+        (
+            r#"component Child(line_height:Length){text("x",w:line_height,line_height:20dp)}
+export component App(){Child(line_height:20dp)}"#,
+            true,
+        ),
+        (
+            r#"export component App(){text("a",line_height:1.5x)}"#,
+            false,
+        ),
+        (
+            r#"tokens T { a:TextStyle={line_height:1.5x} }
+export component App(){text("a",text_style:$T.a)}"#,
+            false,
+        ),
+        (
+            r#"tokens T { h:Length=20dp }
+export skin Label { line_height:$T.h }
+export component App(){text("a")}"#,
+            true,
+        ),
+        (
+            r#"tokens T { a:TextStyle={line_height:20dp} }
+export component App(){text("a",text_style:$T.a)}"#,
+            true,
+        ),
+        (
+            r#"export component App(){text("a",line_height:20dp)}"#,
+            true,
+        ),
+        (
+            r#"export component App(b:Bool){text("a",line_height:b ? 20px : 2rem)}"#,
+            true,
+        ),
+    ] {
+        let result = compile(&mut MemoryPackageFs::new(), source, "");
+        let mut bytes = result
+            .fretb
+            .unwrap_or_else(|| panic!("{source} {:?}", result.diagnostics))
+            .to_vec();
+        let verify = |b: &[u8]| {
+            verify_fretb_envelope(
+                b,
+                None,
+                &MountProfile::default(),
+                blake3_128_domain,
+                |_, _| false,
+            )
+            .map(|(h, _)| h.abi_contract.required_features)
+        };
+        let flags = verify(&bytes).unwrap();
+        assert_eq!(
+            flags & ABI_FEAT_ABSOLUTE_LINE_HEIGHT != 0,
+            required,
+            "{source}"
+        );
+        if required {
+            bytes[FRETB_ABI_CONTRACT_OFFSET..FRETB_DIGEST_OFFSET].copy_from_slice(
+                &AbiContract::with_features(flags & !ABI_FEAT_ABSOLUTE_LINE_HEIGHT).to_le_bytes(),
+            );
+            let digest = blake3_128_domain(
+                DOMAIN_CONTENT,
+                &bytes[..FRETB_DIGEST_OFFSET],
+                &bytes[FRETB_HEADER_LEN..],
+            );
+            bytes[FRETB_DIGEST_OFFSET..FRETB_HEADER_LEN].copy_from_slice(&digest);
+            assert_eq!(verify(&bytes), Err(LoadError::IncompatibleAbiFingerprint));
+        }
+    }
+}
+
+#[test]
+fn contextual_enum_and_ratio_operands() {
+    for expr in [
+        "(a ? .A : Choice::B) == Choice::A",
+        "((a ? .A : null) ?? Choice::B) == Choice::A",
+        "(a ? .A : r.choice) == Choice::A",
+        "(a ? .A : pick()) == Choice::A",
+    ] {
+        accepts(&format!(
+            r#"enum Choice {{ A,B }}
+struct Rec {{ choice:Choice }}
+fn pick() -> Choice = Choice::A
+export component App(a:Bool,r:Rec) {{ let yes = {expr}; text(yes ? "a" : "b") }}"#
+        ));
+    }
+    fails(
+        compile(
+            &mut MemoryPackageFs::new(),
+            r#"enum Choice { A,B }
+export component App(a:Bool){let result=match a { true=>.A,false=>.B }; text("a")}"#,
+            "",
+        ),
+        "E205",
+    );
+    accepts(
+        r#"const fraction:Ratio=ratio_div(1,0,50%)
+export component App(b:Bool,n:Int){col {frame(opacity:ratio_div(b ? n : 1,4,0)); frame(opacity:ratio_div(match b {true=>n,false=>1},4,fraction))}}"#,
+    );
+}
+
+#[test]
+fn placement_aliases_do_not_rename_component_parameters() {
+    accepts(
+        "component Child(offset_inline:Length, offset_x:Length){frame(w:offset_inline,h:offset_x)}
+export component App(){Child(offset_inline:2dp,offset_x:3dp)}",
+    );
+    accepts(
+        "component Child(inout offset_block:Length){frame(h:offset_block)}
+export component App(){state n:Length=4dp;Child(offset_block <=> n)}",
+    );
+    use fret_loader::schema::{
+        BuiltinProp, FlowDirKeyword, GridLanesDirKeyword, ScrollAxisKeyword,
+    };
+    assert!(BuiltinProp::from_name("padding").is_none());
+    assert!(!BuiltinProp::ALL.iter().any(|p| p.as_str() == "padding"));
+    for names in [
+        FlowDirKeyword::NAMES,
+        GridLanesDirKeyword::NAMES,
+        ScrollAxisKeyword::NAMES,
+    ] {
+        assert!(names.contains(&"col"));
+        assert!(!names.contains(&"column"));
+    }
+    for (logical, wire) in [("offset_inline", "offset_x"), ("offset_block", "offset_y")] {
+        assert_eq!(
+            BuiltinProp::from_name(logical),
+            BuiltinProp::from_name(wire)
+        );
+        assert_eq!(BuiltinProp::from_name(logical).unwrap().as_str(), wire);
+    }
+}
+
+#[test]
+fn container_guards_reach_nested_styles() {
+    for (body, code) in [
+        ("when container.w > 30dp && .checked { bg:#abc }", "E308"),
+        (
+            "when .hover { when container.w > 30dp { bg:#abc } }",
+            "E308",
+        ),
+        (
+            "when container.w > 30dp { match b { true => { w:20dp }, false => { bg:#abc } } }",
+            "E304",
+        ),
+        (
+            "when container.w > 30dp { bg:#abc } else { when b { w:20dp } }",
+            "E304",
+        ),
+    ] {
+        fails(
+            compile(
+                &mut MemoryPackageFs::new(),
+                &format!(
+                    "export component App(b:Bool) {{col(w:100vw) @container(axis:.inline) {{ {body} }} }}"
+                ),
+                "",
+            ),
+            code,
+        );
+    }
+}
+
+#[test]
+fn component_length_cannot_smuggle_a_percent_line_box() {
+    for prop in ["line_height:h", "text_style:{line_height:h}"] {
+        fails(
+            compile(
+                &mut MemoryPackageFs::new(),
+                &format!(
+                    r#"component Child(h:Length) {{ text("a",{prop}) }}
+export component App() {{Child(h:50%)}}"#
+                ),
+                "",
+            ),
+            "E205",
+        );
+    }
+}
+
+#[test]
+fn container_guards_survive_skin_expansion() {
+    let style = "skin Width { when container.w > 30dp { w:22dp } }\nskin Adaptive { ...Width }";
+    fails(
+        compile(
+            &mut MemoryPackageFs::new(),
+            &format!(
+                "{style}\nexport component App() {{col(skin:Adaptive) @container(axis:.inline) {{}}}}"
+            ),
+            "",
+        ),
+        "E304",
+    );
+    // AppSkin has no OP_LOAD_CONTAINER. Cross-axis reads are valid in
+    // component-local rules, where the parent supplies the inline axis.
+    fails(
+        compile(
+            &mut MemoryPackageFs::new(),
+            &format!(
+                "{style}\nexport component App() {{col(skin:Adaptive) @container(axis:.block) {{}}}}"
+            ),
+            "",
+        ),
+        "E308",
+    );
+    accepts(
+        "export component App(){col(w:100vw) @container(axis:.inline) {col(h:100px) @container(axis:.block) {when container.w > 30dp {w:22dp}}}}",
+    );
+    fails(
+        compile(
+            &mut MemoryPackageFs::new(),
+            "skin Active { when container.w > 30dp { when .checked { bg:#abc } } }\nskin Merged { ...Active }\nexport component App(){row(skin:Merged)}",
+            "",
+        ),
+        "E308",
+    );
+}
+
+#[test]
+fn line_height_result_proofs() {
+    accepts(r#"export component Child(h:Length) {text("x",line_height:h == 10dp ? 20dp : 12dp)}"#);
+    for source in [
+        r#"export component Child(h:Length?) {text("x",line_height:h ?? 20dp)}"#,
+        r#"struct Rec {h:Length}
+export component Child(s:Rec) {text("x",line_height:s.h)}"#,
+        r#"export component Child(h:Length,b:Bool) {text("x",line_height:b ? h : 1.4x)}"#,
+        r#"export component Child(b:Bool) {text("x",line_height:b ? 10% : 1.4x)}"#,
+        r#"export component Child(b:Bool) {text("x",w:b ? 10dp : 1.4x)}"#,
+    ] {
+        fails(compile(&mut MemoryPackageFs::new(), source, ""), "E205");
+    }
+}
+
+#[test]
+fn clamp_equivalence() {
+    for (short, full, ok) in [
+        ("at_least(10dp,0)", "clamp(10dp,0,.unbounded)", true),
+        ("at_most(0,30dp)", "clamp(0dp,0,30dp)", true),
+        ("at_most(-10dp)", "clamp(0dp,.fit,-10dp)", false),
+        ("at_most(20dp,-10dp)", "clamp(0dp,20dp,-10dp)", false),
+    ] {
+        for expr in [short, full] {
+            let source = format!("export component App() {{frame(w:{expr})}}");
+            if ok {
+                accepts(&source)
+            } else {
+                fails(compile(&mut MemoryPackageFs::new(), &source, ""), "E215")
+            }
+        }
+    }
+}
+
+#[test]
+fn duplicate_style_aliases() {
+    for style in [
+        "offset_x:2dp;offset_inline:4dp",
+        "when .hover { offset_y:1dp;offset_block:2dp }",
+        "match b {true=>{offset_y:1dp;offset_block:2dp},false=>{bg:#fff}}",
+    ] {
+        fails(
+            compile(
+                &mut MemoryPackageFs::new(),
+                &format!("skin A(b:Bool=true){{{style}}}\nexport component App(){{frame(skin:A)}}"),
+                "",
+            ),
+            "E_DUPLICATE_PROP",
+        );
+    }
+    accepts(
+        "skin A {offset_x:1dp;when .hover {offset_inline:2dp}}\nexport component App(){frame(skin:A)}",
+    );
+}
+
+#[test]
+fn globals_and_keywords() {
+    for decl in [
+        r#"extern readonly mode:Choice="mode""#,
+        r#"extern readonly mode:Choice?="mode""#,
+        "state mode:Choice = .B",
+    ] {
+        accepts(&format!(
+            r#"enum Choice {{A,B}}
+{decl}
+export component App(b:Bool) {{
+    let a = b ? .A : mode
+    let m = match b {{true=>.A,false=>mode}}
+    let d = b ? .row : .col
+    flow(dir:d) {{text(.A == mode && a == m ? "a" : "b")}}
+}}"#
+        ));
+    }
+}
+
+#[test]
+fn choreography_budget() {
+    for n in [127, 128, 129] {
+        let variants = (0..n)
+            .map(|i| format!("V{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        for suffix in ["", "?"] {
+            let source = format!(
+                r#"enum Mode {{{variants}}}
+extern readonly mode:Mode{suffix}="mode"
+export component App() {{
+    choreography flow(mode) {{ from .V0 -> .V1 {{ &steady {{ transition .opacity duration: 80ms curve: .linear }} }} }}
+    frame &steady(opacity:0.5)
+}}"#
+            );
+            if n + suffix.len() <= 128 {
+                accepts(&source)
+            } else {
+                let result = compile(&mut MemoryPackageFs::new(), &source, "");
+                assert!(
+                    result.diagnostics.iter().any(|d| d.code == "E205"
+                        && d.span.is_some_and(|(start, end)| end > start)
+                        && d.message.contains("128 states")),
+                    "{:?}",
+                    result.diagnostics
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn container_classification() {
+    accepts(
+        "enum Kind { checked,idle }\nexport component App(k:Kind){col(w:100vw) @container(axis:.inline){frame {when container.w > 30dp && k == .checked {bg:#abc}}}}",
+    );
+    fails(
+        compile(
+            &mut MemoryPackageFs::new(),
+            "export component App(){col(w:100vw) @container(axis:.inline){when container.w > 30dp {visible:false}}}",
+            "",
+        ),
+        "E304",
+    );
+}

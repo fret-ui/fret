@@ -476,6 +476,22 @@ impl ExprChecker<'_> {
             Context::Node
         };
         let ctrl = tag.and_then(Controller::for_tag);
+        if key == "padding" {
+            self.resolver.error_at(
+                self.owner,
+                attribute,
+                "E205",
+                "use pad instead of padding on built-in nodes and styles",
+            );
+        }
+        if matches!(key, "dir" | "axis")
+            && leaves(b, e, env)
+                .into_iter()
+                .any(|leaf| dot_member_name(b, unwrap_group(b, leaf)) == Some("column"))
+        {
+            self.resolver
+                .error_at(self.owner, attribute, "E205", "use .col instead of .column");
+        }
         if key == "hud_scale"
             && (env.restrict_hud_scale
                 || matches!(b.root().kind, ItemKind::Skin | ItemKind::ModOverride))
@@ -593,6 +609,13 @@ impl ExprChecker<'_> {
                     || element.is_none_or(|tag| nodes::native_property_allowed(tag, key).is_some())
             })
             .map(|p| p.for_host(element.unwrap_or_default()));
+        if env.changes_queried_box(b, property) {
+            self.expr_error(
+                e,
+                "E304",
+                "a container query cannot change its own outer box",
+            );
+        }
         let numeric = number(b, e);
         let boolean = matches!(
             b.exprs().get(unwrap_group(b, e)),
@@ -881,7 +904,10 @@ impl ExprChecker<'_> {
                         Some(D::Length) => {
                             length || (key.starts_with("margin_") && dot == Some("auto"))
                         }
-                        Some(D::RatioScale) => prim == Some(P::RatioScale),
+                        Some(D::RatioScale) => {
+                            prim == Some(P::RatioScale)
+                                || (key == "line_height" && self.valid_line_height(e, env, base))
+                        }
                         Some(D::U64) => prim == Some(P::U64),
                         Some(D::Gradient) => prim == Some(P::Gradient),
                         Some(D::Duration) => prim == Some(P::Duration),

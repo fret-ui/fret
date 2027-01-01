@@ -50,7 +50,11 @@ impl Image {
         } else {
             return Ok(false);
         }
-        self.verify_text_style_slots(role, font_count, row.style_slots())?;
+        let mut slots = row.style_slots();
+        if let MetricValue::Literal { unit, .. } = row.0[3] {
+            slots[1][3] = u32::from(unit);
+        }
+        self.verify_text_style_slots(role, font_count, slots)?;
         let next = count(self.metrics.len())?;
         let id = *self.metric_ids.entry(row).or_insert_with(|| {
             self.metrics.push(row);
@@ -98,6 +102,22 @@ impl Image {
         pkg: PackageId,
         role: BundleRole,
     ) -> Result<Option<MetricValue>> {
+        if field == Metric::LineHeight
+            && let E::Field {
+                receiver, index: 3, ..
+            } = &value.kind
+            && Some(receiver.ty) == self.text_style_ty
+            && let E::Load {
+                opcode: OP_LOAD_TOKEN,
+                a,
+                b,
+            } = receiver.kind
+        {
+            return Ok(self
+                .pools
+                .text_style_token(a, b, receiver.ty)?
+                .map(|address| MetricValue::TextStyleField { address, member: 3 }));
+        }
         if let E::Load {
             opcode: OP_LOAD_TOKEN,
             a,
@@ -111,7 +131,9 @@ impl Image {
                 .map(MetricValue::Token));
         }
         let bits = match field {
-            Metric::FontSize | Metric::LetterSpacing => {
+            Metric::FontSize | Metric::LetterSpacing | Metric::LineHeight
+                if value.ty == TY_LENGTH_ID =>
+            {
                 let previous = self.pools.calcs_len();
                 let Some((unit, bits)) = self.pools.metric_length(value, role)? else {
                     return Ok(None);
@@ -130,6 +152,7 @@ impl Image {
                 }
                 return Ok(Some(MetricValue::Literal { unit, bits }));
             }
+            Metric::FontSize | Metric::LetterSpacing => return Ok(None),
             Metric::FontFamily => {
                 let E::Constant(Constant::String(s)) = &value.kind else {
                     return Ok(None);

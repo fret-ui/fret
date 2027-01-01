@@ -987,3 +987,69 @@ fn unrelated_reload_preserves_a_queued_crossing_after_the_exit_lease_ends() {
     ui.frame(3, 0.5);
     assert!(ui.tree.drain_cues().next().is_none());
 }
+
+#[test]
+fn nullable_edge_observer() {
+    let source = r#"@fret(1)
+export enum Mode { First, Second, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19 }
+extern readonly mode: Mode? = "mode"
+extern readonly admitted: Bool = "admitted"
+action outgoing_click() = "outgoing_click"
+action started() = "started"
+action finished() = "finished"
+export component Main() {
+    choreography flow(mode) {
+        from Mode::First -> null { cue("motion/arrival") at 0ms }
+        from null -> .V19 { cue("motion/late") at 0ms }
+    }
+    text("mode")
+}"#;
+    let mut ui = Harness::new(source);
+    ui.frame(1, 0.01);
+    assert!(ui.tree.drain_cues().next().is_none());
+    for (epoch, value, expected) in [
+        (2, UiValue::Null, Some("motion/arrival")),
+        (3, UiValue::U64(19), Some("motion/late")),
+        (4, UiValue::U64(1), None),
+        (5, UiValue::Null, None),
+        (6, UiValue::Null, None),
+    ] {
+        let _ = ui.store.set(ui.mode, value);
+        ui.frame(epoch, 0.01);
+        assert!(ui.tree.drain_cues().map(|c| c.cue.0).eq(expected));
+    }
+}
+
+#[test]
+fn edge_states_are_checked_against_the_observer() {
+    for (ty, from, to) in [
+        ("Mode?", "true", "null"),
+        ("Mode?", "null", "false"),
+        ("Mode", ".First", "null"),
+        ("Mode?", "Other::First", "null"),
+        ("Bool", "false", "null"),
+    ] {
+        let source = format!(
+            r#"@fret(1)
+enum Mode {{ First, Second }}
+enum Other {{ First, Second }}
+extern readonly mode:{ty} = "mode"
+export component Main() {{
+ choreography flow(mode) {{ from {from} -> {to} {{ cue("motion/arrival") at 0ms }} }}
+ text("a")
+}}"#
+        );
+
+        let mut fs = MemoryPackageFs::new();
+        for (name, bytes) in package_files(&source) {
+            fs.insert_bytes(name, bytes);
+        }
+        let output = compile_package(&fs, "", None, &CompileOptions::default());
+        assert!(output.fretb.is_none(), "{source}");
+        assert!(
+            output.diagnostics.iter().any(|d| d.code == "E205"),
+            "{:?}",
+            output.diagnostics
+        );
+    }
+}

@@ -264,6 +264,8 @@ crate::fingerprint::abi_constants! { VM_CONSTANTS;
     pub const ARITH_SQRT: u16 = 41;
     /// Arithmetic mode for Euclidean distance.
     pub const ARITH_HYPOT: u16 = 42;
+    /// Tests a Number register for a finite value, preserving non-numeric faults.
+    pub const ARITH_IS_FINITE: u16 = 43;
 }
 
 /// Queries over a verified bundle-local type table.
@@ -378,6 +380,7 @@ fn arithmetic_type(
         return valid.then_some(sig.return_type());
     }
     match (inputs, mode) {
+        ([Some(TY_NUMBER_ID), None, None], ARITH_IS_FINITE) if b == 0 => Some(TY_BOOL_ID),
         ([Some(TY_BOOL_ID), None, None], ARITH_NOT) if b == 0 => Some(TY_BOOL_ID),
         ([Some(a), None, None], ARITH_NEG | ARITH_ABS) if b == 0 && (number(a) || dimension(a)) => {
             Some(if mode == ARITH_NEG && a == TY_RATIO_ID {

@@ -727,7 +727,7 @@ pub struct TextStyleTokenSlots {
     pub(crate) font_numeric: u8,
     pub(crate) overflow_wrap: u8,
     pub(crate) font_size_parts: (u32, u32),
-    pub(crate) line_height_bits: u32,
+    pub(crate) line_height_parts: (u32, u32),
     pub(crate) letter_spacing_parts: (u32, u32),
 }
 
@@ -772,9 +772,17 @@ impl TextStyleTokenSlots {
         self.font_size_parts
     }
 
-    /// Raw floating-point bits of the line height.
+    /// Representation tag for a font-size multiplier in a line-height slot.
+    pub const LINE_HEIGHT_TAG_RATIO: u32 = 0;
+
+    /// Unit and relocated payload. A zero unit denotes a font-size multiplier.
+    pub const fn line_height_parts(&self) -> (u32, u32) {
+        self.line_height_parts
+    }
+
+    /// Line-height payload, interpreted according to the representation tag.
     pub const fn line_height_bits(&self) -> u32 {
-        self.line_height_bits
+        self.line_height_parts.1
     }
 
     /// Length tag and payload for extra glyph spacing.
@@ -856,7 +864,6 @@ impl TextStyleTokenSlots {
         calc_flags_of: impl Fn(u32) -> Option<(bool, bool)>,
     ) -> Result<Self, LoadError> {
         if s[3] != [0, 0, 0, 0]
-            || s[1][3] != 0
             || s[2][2] != 0
             || s[2][3] != 0
             || (s[0][0] & !TEXT_PRESENT_MASK) != 0
@@ -875,7 +882,7 @@ impl TextStyleTokenSlots {
         if ((pm & TEXT_FAMILY) == 0 && font_family_id != 0)
             || ((pm & TEXT_SIZE) == 0 && (s[1][0] != 0 || s[1][1] != 0))
             || ((pm & TEXT_WEIGHT) == 0 && font_weight != 0)
-            || ((pm & TEXT_LINE_HEIGHT) == 0 && s[1][2] != 0)
+            || ((pm & TEXT_LINE_HEIGHT) == 0 && (s[1][2] != 0 || s[1][3] != 0))
             || ((pm & TEXT_STYLE) == 0 && font_style != 0)
             || ((pm & TEXT_NUMERIC) == 0 && font_numeric != 0)
             || ((pm & TEXT_LETTER_SPACING) == 0 && (s[2][0] != 0 || s[2][1] != 0))
@@ -897,9 +904,7 @@ impl TextStyleTokenSlots {
                 .ok_or(LoadError::QuotaExceededFailClosed)?;
         }
 
-        let mut font_size_parts = (s[1][0], s[1][1]);
-        if (pm & TEXT_SIZE) != 0 {
-            let (tag, raw) = font_size_parts;
+        let verify_length = |(tag, raw): (u32, u32), metric: crate::schema::BuiltinProp| {
             if !is_valid_non_percent_len_tag(tag)
                 || (role == BundleRole::Mod && is_viewport_len_tag(tag))
             {
@@ -918,24 +923,42 @@ impl TextStyleTokenSlots {
                     .checked_add(raw)
                     .filter(|&v| v <= CALC_POOL_INDEX_MASK)
                     .ok_or(LoadError::QuotaExceededFailClosed)?;
-                font_size_parts = (tag, global_calc);
+                Ok((tag, global_calc))
             } else {
                 let v = f32::from_bits(raw);
                 if !v.is_finite() || v <= 0.0 {
                     return Err(LoadError::ModPolicyOrBoundsViolation);
                 }
                 if role == BundleRole::Mod
-                    && (((tag == LEN_TAG_DP || tag == LEN_TAG_PX) && !(8.0..=64.0).contains(&v))
-                        || (tag == LEN_TAG_REM && !(0.5..=4.0).contains(&v)))
+                    && !match metric {
+                        crate::schema::BuiltinProp::LineHeight => {
+                            crate::mod_line_height_pixels([(tag, v)]).is_some()
+                        }
+                        crate::schema::BuiltinProp::FontSize => match tag {
+                            LEN_TAG_DP | LEN_TAG_PX => (8.0..=64.0).contains(&v),
+                            LEN_TAG_REM => (0.5..=4.0).contains(&v),
+                            _ => false,
+                        },
+                        _ => false,
+                    }
                 {
                     return Err(LoadError::ModPolicyOrBoundsViolation);
                 }
+                Ok((tag, raw))
             }
+        };
+        let mut font_size_parts = (s[1][0], s[1][1]);
+        if pm & TEXT_SIZE != 0 {
+            font_size_parts = verify_length(font_size_parts, crate::schema::BuiltinProp::FontSize)?;
         }
         if (pm & TEXT_WEIGHT) != 0 && !(1..=1000).contains(&font_weight) {
             return Err(LoadError::ModPolicyOrBoundsViolation);
         }
-        if (pm & TEXT_LINE_HEIGHT) != 0 {
+        let mut line_height_parts = (s[1][3], s[1][2]);
+        if line_height_parts.0 != Self::LINE_HEIGHT_TAG_RATIO {
+            line_height_parts =
+                verify_length(line_height_parts, crate::schema::BuiltinProp::LineHeight)?;
+        } else if (pm & TEXT_LINE_HEIGHT) != 0 {
             let lh = f32::from_bits(s[1][2]);
             if !lh.is_finite()
                 || lh <= 0.0
@@ -994,8 +1017,59 @@ impl TextStyleTokenSlots {
             font_numeric,
             overflow_wrap,
             font_size_parts,
-            line_height_bits: s[1][2],
+            line_height_parts,
             letter_spacing_parts,
         })
     }
+}
+
+#[test]
+fn line_height_length_tags_and_mod_limits() {
+    let decode = |tag, bits, role, flags| {
+        let slots = [
+            [TEXT_LINE_HEIGHT, 0, 0, 0],
+            [0, 0, bits, tag],
+            [0; 4],
+            [0; 4],
+        ];
+        let reloc = PoolRelocationBase {
+            calc_base: 7,
+            ..Default::default()
+        };
+        TextStyleTokenSlots::decode_verify_and_relocate(slots, 0, 2, &reloc, role, Some, |_| {
+            Some(flags)
+        })
+    };
+    let flags = (false, false);
+    for (tag, n) in [
+        (0, 1.4f32),
+        (LEN_TAG_PX, 20.),
+        (LEN_TAG_DP, 192.),
+        (LEN_TAG_REM, 12.),
+    ] {
+        assert_eq!(
+            decode(tag, n.to_bits(), BundleRole::Mod, flags).map(|s| s.line_height_parts()),
+            Ok((tag, n.to_bits()))
+        );
+    }
+    for (tag, n) in [
+        (LEN_TAG_DP, 7.9f32),
+        (LEN_TAG_PX, 193.),
+        (LEN_TAG_REM, 12.1),
+        (LEN_TAG_VW, 10.),
+        (LEN_TAG_DP, f32::NAN),
+    ] {
+        assert_eq!(
+            decode(tag, n.to_bits(), BundleRole::Mod, flags),
+            Err(LoadError::ModPolicyOrBoundsViolation)
+        );
+    }
+    assert_eq!(
+        decode(LEN_TAG_STATIC_CALC, 1, BundleRole::Mod, flags).map(|s| s.line_height_parts()),
+        Ok((LEN_TAG_STATIC_CALC, 8))
+    );
+    for flags in [(true, false), (false, true)] {
+        assert!(decode(LEN_TAG_STATIC_CALC, 1, BundleRole::Mod, flags).is_err());
+    }
+    assert!(decode(LEN_TAG_STATIC_CALC, 2, BundleRole::App, flags).is_err());
 }

@@ -83,6 +83,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                     arm_pats.push(pat);
                     self.bind_match_pattern(pat, scr_ty, &mut arm_env);
                 }
+                self.check_style_declarations(astmts);
                 for item in astmts {
                     if !matches!(item, HirStmt::Pattern(_)) {
                         self.check_stmt(*item, &mut arm_env, in_style).await;
@@ -161,6 +162,22 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         let scr_ty = self.check_expr(input, env, None).await;
         if matches!(self.resolver.types.get(scr_ty), TypeKind::TypeParam { .. }) {
             self.expr_error(input, "E205", "cannot destructure an opaque type parameter");
+        }
+        let body = self.body;
+        let results = || {
+            body.block(arms).unwrap_or_default().iter().filter_map(|s| {
+                let HirStmt::ValueArm(ab) = *s else {
+                    return None;
+                };
+                let HirStmt::Expr(id) = *body.block(ab)?.get(1)? else {
+                    return None;
+                };
+                Some(id)
+            })
+        };
+        let want = want.or_else(|| self.branch_hint(results(), env));
+        if want.is_none() {
+            self.check_keyword_branches(input, results());
         }
         let mut joined: Option<TypeId> = None;
         let mut arm_pats = Vec::new();

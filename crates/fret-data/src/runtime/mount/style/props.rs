@@ -1036,8 +1036,8 @@ impl Projection<'_> {
                     .as_length()
                     .and_then(|length| faults.length(&mut self.style, value, length, density))
             }
-            Pad | Padding | Margin | Inset | HitSlop => {
-                let default = if matches!(prop, Pad | Padding) {
+            Pad | Margin | Inset | HitSlop => {
+                let default = if matches!(prop, Pad) {
                     defaults.padding
                 } else if prop == Margin {
                     defaults.margin
@@ -1053,7 +1053,7 @@ impl Projection<'_> {
                         faults.length(&mut self.style, value, value.as_length()?, density)
                     })
                 };
-                if matches!(prop, Pad | Padding) {
+                if matches!(prop, Pad) {
                     self.style.padding = edges;
                 } else if prop == Margin {
                     self.style.margin = edges;
@@ -1132,9 +1132,7 @@ impl Projection<'_> {
                         let (topology, x, y) = match axis {
                             A::X | A::Row => (ContainerTopology::Row, O::Scroll, O::Visible),
                             A::Both => (ContainerTopology::Grid, O::Scroll, O::Scroll),
-                            A::Y | A::Col | A::Column => {
-                                (ContainerTopology::Col, O::Visible, O::Scroll)
-                            }
+                            A::Y | A::Col => (ContainerTopology::Col, O::Visible, O::Scroll),
                         };
                         // Preserve the wrapped controller's layout topology (e.g. Col stacking on
                         // DataTable/DataGrid) while still applying the requested scroll axes.
@@ -1573,8 +1571,13 @@ impl Projection<'_> {
                         .selected_style(address, input, self.units, tree)
                         .ok_or(rom::INVALID)?;
                 } else if binding.is_none_or(|binding| binding.pool != 5) {
-                    self.typography
-                        .evaluated(prop, value, bundle, self.units, tree);
+                    self.typography.evaluated(
+                        prop,
+                        value,
+                        super::super::typography::MetricSource::new(bundle, input),
+                        self.units,
+                        tree,
+                    );
                 }
             }
             Src | Image | Icon => self
@@ -1886,7 +1889,7 @@ fn flow_axis(axis: ScrollAxisKeyword) -> fret_core::layout::LayoutAxis {
     use fret_core::layout::LayoutAxis;
     match axis {
         X | Row | Both => LayoutAxis::X,
-        Y | Col | Column => LayoutAxis::Y,
+        Y | Col => LayoutAxis::Y,
     }
 }
 
@@ -1908,7 +1911,7 @@ fn lanes_direction(value: vm::ValueRef<'_>) -> GridLanesDirection {
     use fret_loader::schema::GridLanesDirKeyword as Keyword;
     match value.as_u64().and_then(Keyword::from_hash) {
         Some(Keyword::Row) => GridLanesDirection::Row,
-        Some(Keyword::Col | Keyword::Column) => GridLanesDirection::Column,
+        Some(Keyword::Col) => GridLanesDirection::Column,
         _ => GridLanesDirection::Normal,
     }
 }
@@ -1956,7 +1959,6 @@ pub(in crate::runtime::mount) fn is_query_layout(name: &str, tag: &str) -> bool 
                     | RowGap
                     | ColumnGap
                     | Pad
-                    | Padding
                     | Align
                     | AlignX
                     | AlignY
@@ -2016,7 +2018,7 @@ pub(in crate::runtime::mount) fn container_layout(
         Gap => layout.gap = length(value),
         GapX | ColumnGap => layout.column_gap = length(value),
         GapY | RowGap => layout.row_gap = length(value),
-        Pad | Padding => {
+        Pad => {
             let mut mixed = false;
             let edges = inset_record(value, EdgeInsets::ZERO, |value| {
                 let value = value.as_length()?;

@@ -51,6 +51,7 @@ enum Mode {
     Quotient,
     Size,
     NonPercent,
+    LineHeight,
 }
 
 type Arguments<'a> = Rc<BTreeMap<&'a str, Shape<'a>>>;
@@ -288,7 +289,15 @@ impl<'a> ProofFrame<'_, '_, 'a, '_> {
                     if let Some(&init) = self.scope().immutable.get(&name) {
                         return Some(self.shape(init, depth).await);
                     }
-                    if self.scope().locals.contains_key(&name) {
+                    if let Some(binding) = self.scope().locals.get(&name) {
+                        if self.mode == Mode::LineHeight && binding.is_param {
+                            let types = &self.checker.resolver.types;
+                            if types.as_primitive(types.strip_option(binding.ty))
+                                == Some(PrimitiveType::Length)
+                            {
+                                return Some(Invalid);
+                            }
+                        }
                         return Some(if self.mode == Mode::Size {
                             Invalid
                         } else {
@@ -333,9 +342,13 @@ impl<'a> ProofFrame<'_, '_, 'a, '_> {
                     return Some(value);
                 }
                 match name.as_str() {
+                    "calc" => match args {
+                        [HirArg::Value(value)] => self.shape(*value, depth).await,
+                        _ => Invalid,
+                    },
                     "fr" => Atom,
                     "pct" if self.mode == Mode::Size => Atom,
-                    "clamp" if self.mode == Mode::Size => Invalid,
+                    "clamp" | "at_least" | "at_most" if self.mode == Mode::Size => Invalid,
                     "abs" | "min" | "max" | "clamp" | "lerp" | "remap" => {
                         let outputs = match name.as_str() {
                             "lerp" => args.get(..2)?,
@@ -363,8 +376,9 @@ impl<'a> ProofFrame<'_, '_, 'a, '_> {
                         // Container conditions are evaluated with layout metrics. Mixed-unit
                         // selections there resolve immediately and can be compared as pixels.
                         if matches!(shape, Unit(_) | Scaled(_) | Scalar | Dynamic)
-                            || (self.mode == Mode::NonPercent
-                                || self.scope().container_query && self.mode != Mode::Quotient
+                            || (matches!(self.mode, Mode::NonPercent | Mode::LineHeight)
+                                || self.scope().style_guard.queries_container()
+                                    && self.mode != Mode::Quotient
                                 || matches!(name.as_str(), "abs" | "lerp" | "remap"))
                                 && shape == Linear
                         {
@@ -438,7 +452,19 @@ impl<'a> ProofFrame<'_, '_, 'a, '_> {
                     }
                     found?
                 }
-                HirExpr::Ident(_) if self.mode != Mode::Size => Dynamic,
+                HirExpr::Ident(name) if self.mode != Mode::Size => {
+                    if self.mode == Mode::LineHeight
+                        && self
+                            .scope()
+                            .locals
+                            .get(b.text(name)?)
+                            .is_some_and(|local| local.is_param)
+                    {
+                        Invalid
+                    } else {
+                        Dynamic
+                    }
+                }
                 _ => return None,
             };
             result = result.join(selected);
@@ -471,6 +497,22 @@ impl ExprChecker<'_> {
             ) || matches!((a,b),(Unit(x) | Scaled(x),Unit(y) | Scaled(y)) if x==y)
         } else {
             a.length() && b.length()
+        }
+    }
+    pub(super) fn valid_line_height(&self, e: ExprId, env: &LocalEnv, ty: TypeId) -> bool {
+        match self.resolver.types.as_primitive(ty) {
+            Some(
+                PrimitiveType::LineHeight
+                | PrimitiveType::RatioScale
+                | PrimitiveType::NonPercentLength,
+            ) => true,
+            Some(PrimitiveType::Length) => {
+                // Follow only value-producing edges, including projections and coalescing.
+                Proof::new(self, env, &mut Work::default(), Mode::LineHeight)
+                    .shape(e, 64)
+                    .length()
+            }
+            _ => false,
         }
     }
     pub(super) fn non_percent_length(&self, e: ExprId, env: &LocalEnv) -> bool {

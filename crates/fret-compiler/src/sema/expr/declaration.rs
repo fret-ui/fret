@@ -122,36 +122,33 @@ impl<'a> ExprChecker<'a> {
         }
     }
 
-    pub(super) fn check_skin_decl(&mut self) {
+    /// Resolves parameter types in the declaring module for direct and expanded guards.
+    pub(super) fn skin_scope(&mut self) -> LocalEnv {
         let mut env = LocalEnv {
             in_pseudo: true,
             ..LocalEnv::default()
         };
-        for stmt in self.body.block(self.body.root().fields).unwrap_or_default() {
-            match *stmt {
-                HirStmt::Param(pid) => {
-                    if let Some(p) = self.body.params().get(pid) {
-                        let pname = self.body.text(p.name).unwrap_or_default().to_owned();
-                        let ty =
-                            p.ty.and_then(|t| {
-                                self.resolver
-                                    .resolve_hir_type(self.owner, self.body, t, &env.subst)
-                                    .ok()
-                            })
-                            .unwrap_or_else(|| self.resolver.types.unknown());
-                        if let Some(def) = p.default {
-                            self.check_expr_assigned(def, &env, ty);
-                        }
-                        env.bind(pname, ty, false, false, true);
-                    }
-                }
-                HirStmt::Skin(sid) => {
-                    if let Some(skin) = self.body.skins().get(sid) {
-                        self.check_block_stmts(skin.effects, &mut env, true);
-                    }
-                }
-                _ => {}
+        for p in self.body.params().values() {
+            let name = self.body.text(p.name).unwrap_or_default().to_owned();
+            let ty =
+                p.ty.and_then(|t| {
+                    self.resolver
+                        .resolve_hir_type(self.owner, self.body, t, &env.subst)
+                        .ok()
+                })
+                .unwrap_or_else(|| self.resolver.types.unknown());
+            if let Some(def) = p.default {
+                self.check_expr_assigned(def, &env, ty);
             }
+            env.bind(name, ty, false, false, true);
+        }
+        env
+    }
+
+    pub(super) fn check_skin_decl(&mut self) {
+        let mut env = self.skin_scope();
+        for skin in self.body.skins().values() {
+            self.check_block_stmts(skin.effects, &mut env, true);
         }
     }
 

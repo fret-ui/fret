@@ -696,7 +696,7 @@ fn decorative_fixed_text_accepts_v1_axis_sizing_and_overflow_clip() {
                 style.h = Some(AxisSizing::Clamp {
                     min: Length::Px(20.0),
                     value: Length::Px(24.0),
-                    max: Length::Px(32.0),
+                    max: Some(Length::Px(32.0)),
                 });
                 style.overflow_x = Overflow::Clip;
                 style.overflow_y = Overflow::Clip;

@@ -55,6 +55,7 @@ pub(super) struct Declaration {
     site: Site,
     instance: usize,
     observer: u32,
+    null_ordinal: Option<u64>,
     expression: [u32; 2],
     targets: BTreeMap<SmolStr, usize>,
     program: Arc<Program>,
@@ -317,19 +318,22 @@ impl MountedBundle {
                     .dag(observer)
                     .filter(|dag| dag.owner == owner.id)
                     .ok_or(rom::INVALID)?;
-                let ty = dag.result_ty;
+                let ty = dag.result_ty & !fret_loader::NULLABLE_TYPE_BIT;
                 let count = if ty == TY_BOOL_ID {
                     2
                 } else {
                     let count = self.bundle.program.child_count(ty).ok_or(rom::INVALID)?;
                     if self.bundle.program.nominal_kind(ty) != Some(NominalTypeKind::Enum)
-                        || ty & fret_loader::NULLABLE_TYPE_BIT != 0
                         || (0..count).any(|slot| self.bundle.program.child_type(ty, slot).is_some())
                     {
                         return Err(rom::INVALID.into());
                     }
                     usize::from(count)
                 };
+                let null_ordinal = (dag.result_ty != ty).then_some(count as u64);
+                fret_loader::choreography_slots(count, null_ordinal.is_some())
+                    .ok_or(rom::INVALID)?;
+                let count = count + usize::from(null_ordinal.is_some());
                 let mut edges = Vec::new();
                 let mut coverage = Vec::new();
                 let mut targets = BTreeMap::new();
@@ -521,6 +525,7 @@ impl MountedBundle {
                     site: (frame.identity.reload, name.into()),
                     instance,
                     observer,
+                    null_ordinal,
                     expression: [lo, hi],
                     targets,
                     program,
@@ -711,6 +716,9 @@ impl Declaration {
             tree,
             |value, tree| {
                 let value = value.value();
+                if self.null_ordinal.is_some() && value.is_null().ok()? {
+                    return self.null_ordinal;
+                }
                 value
                     .as_bool()
                     .map(u64::from)

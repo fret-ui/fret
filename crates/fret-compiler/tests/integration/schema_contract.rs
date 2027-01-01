@@ -593,7 +593,14 @@ fn inset_literals_use_four_slots_with_aliases_and_zero_defaults() {
     use insets_record::*;
     let mut expected = [length(LEN_TAG_PX, 0.0); 4];
     expected[TOP] = length(LEN_TAG_DP, 8.0);
-    for name in ["pad", "padding", "margin", "inset", "hit_slop"] {
+    for value in ["{ top: 8dp }", "2px"] {
+        reject(
+            &format!("export component Main() {{ row(padding: {value}) }}"),
+            "E205",
+            "pad",
+        );
+    }
+    for name in ["pad", "margin", "inset", "hit_slop"] {
         assert_eq!(
             composite_slot_constants(&property(name, "{ top: 8dp }")),
             expected,

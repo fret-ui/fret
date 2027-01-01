@@ -17,6 +17,9 @@ impl<'a> ExprChecker<'a> {
                     Statements::Block(b) => frame.body.block(*b).unwrap_or_default(),
                     Statements::One(s) => std::slice::from_ref(s),
                 };
+                if matches!(stmts, Statements::Block(_)) {
+                    frame.check_style_declarations(items);
+                }
                 for &stmt in items {
                     frame.reduce_stmt(stmt, &mut scope, style).await;
                 }
@@ -112,29 +115,13 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                 self.check_nested_block(b, env, in_style).await
             }
             HirStmt::Motion(crate::hir::Motion::Frame, b) => {
-                let mut props = UniqueDeclTable::default();
-                let owner = self.owner;
-                for stmt in self.body.block(b).unwrap_or_default() {
-                    if let HirStmt::Attr(id) = *stmt
-                        && let Some(HirAttr::Property(Some(k), _)) = self.body.attrs().get(id)
-                        && let Some(site) = checked_span(self.snapshot, owner, id)
-                        && let Some(first) = props.record(self.body.text(*k), site)
-                    {
-                        self.resolver.duplicate(
-                            owner,
-                            "E_DUPLICATE_PROP",
-                            "keyframe property",
-                            site,
-                            first,
-                        );
-                    }
-                }
                 self.check_block_stmts(b, env, true).await
             }
             HirStmt::Motion(crate::hir::Motion::Choreography, cb) => {
                 for s in self.body.block(cb).unwrap_or_default() {
                     if let HirStmt::Expr(eid) = *s {
-                        self.check_expr(eid, env, None);
+                        let ty = self.check_expr(eid, env, None);
+                        self.check_observer_states(cb, eid, ty, env);
                     }
                 }
             }
@@ -144,6 +131,32 @@ impl<'a> StatementFrame<'_, '_, 'a> {
 }
 
 impl<'a> ExprChecker<'a> {
+    /// Checks direct declarations within each cascade segment.
+    pub(super) fn check_style_declarations(&mut self, items: &[HirStmt]) {
+        let mut direct = UniqueDeclTable::default();
+        for &stmt in items {
+            let HirStmt::Attr(id) = stmt else {
+                if matches!(
+                    stmt,
+                    HirStmt::Control(Control::Spread(_), _)
+                        | HirStmt::Rule(_)
+                        | HirStmt::SkinMatch(_)
+                ) {
+                    direct = UniqueDeclTable::default();
+                }
+                continue;
+            };
+            match self.body.attrs().get(id) {
+                Some(HirAttr::Property(Some(k), _)) => {
+                    if let Some(key) = self.body.text(*k) {
+                        self.record_direct_property(&mut direct, id, key);
+                    }
+                }
+                Some(HirAttr::Spread(_)) => direct = UniqueDeclTable::default(),
+                _ => {}
+            }
+        }
+    }
     fn check_let(&mut self, b: Block, env: &mut LocalEnv) {
         let stmts = self.body.block(b).unwrap_or_default();
         let pat = stmts.iter().find_map(|s| match *s {
@@ -438,6 +451,84 @@ impl<'a> StatementFrame<'_, '_, 'a> {
         for s in stmts {
             if let HirStmt::Control(Control::Scope, body_b) = *s {
                 self.check_block_stmts(body_b, &mut loop_env, false).await;
+            }
+        }
+    }
+}
+
+impl ExprChecker<'_> {
+    fn check_observer_states(&mut self, block: Block, site: ExprId, ty: TypeId, env: &LocalEnv) {
+        use crate::hir::Motion;
+        let base = self.resolver.types.strip_option(ty);
+        let boolean = self.resolver.types.as_primitive(base) == Some(PrimitiveType::Bool);
+        if !boolean && !self.resolver.types.is_unit_enum(base) {
+            self.expr_error(
+                site,
+                "E205",
+                "choreography observes a Bool or a unit enum, optionally nullable",
+            );
+            return;
+        }
+        let variants = match self.resolver.types.get(base) {
+            TypeKind::Nominal(def) => def.members.len(),
+            _ => 2,
+        };
+        if fret_loader::choreography_slots(variants, base != ty).is_none() {
+            self.expr_error(
+                site,
+                "E205",
+                "choreography exceeds 128 states including null",
+            );
+            return;
+        }
+        let mut pending = vec![block];
+        while let Some(block) = pending.pop() {
+            for &stmt in self.body.block(block).unwrap_or_default() {
+                match stmt {
+                    HirStmt::Motion(Motion::Transition | Motion::States, child) => {
+                        pending.push(child)
+                    }
+                    HirStmt::Motion(Motion::State, state) => {
+                        let Some(name) =
+                            self.body.block(state).unwrap_or_default().iter().find_map(
+                                |s| match *s {
+                                    HirStmt::Modifier(k)
+                                    | HirStmt::Label(k)
+                                    | HirStmt::Binder(k) => self.body.text(k).map(str::to_owned),
+                                    HirStmt::Expr(e) => body_path_string(self.body, e),
+                                    _ => None,
+                                },
+                            )
+                        else {
+                            continue;
+                        };
+                        let valid = match name.as_str() {
+                            "true" | "false" => boolean,
+                            "null" => self.resolver.types.is_option(ty),
+                            _ => {
+                                let (path, member) = name
+                                    .rsplit_once("::")
+                                    .map_or((None, name.as_str()), |(p, m)| (Some(p), m));
+                                !boolean
+                                    && self.resolver.types.variant(base, member).is_some()
+                                    && path.is_none_or(|p| {
+                                        self.resolver
+                                            .resolve_named_type(self.owner.file, p, &[], &env.subst)
+                                            .ok()
+                                            == Some(base)
+                                    })
+                            }
+                        };
+                        if !valid {
+                            self.expr_error(
+                                site,
+                                "E205",
+                                format!("edge state {name} does not belong to the observed type"),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
     }

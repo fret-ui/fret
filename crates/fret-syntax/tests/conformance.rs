@@ -674,6 +674,7 @@ fn trailing_operators_and_delimiter_modes() {
         "a +\nb *\n-\nc",
         "x.\nLabel?.\nchild",
         "x?.\n[0]",
+        "a\n?.name",
         "flag ? \n.fit :\n1fr",
         "(a\n+ b)",
         "[\n(xs\n[0]),\n]",
@@ -686,7 +687,7 @@ fn trailing_operators_and_delimiter_modes() {
     for source in [
         "a\n+ b",
         "a\n.name",
-        "a\n?.name",
+        "a\n- b",
         "a\n[0]",
         "f\n(x)",
         "a /*\n*/ + b",
@@ -1885,4 +1886,49 @@ fn obsolete_port_and_binding_spellings_have_migration_diagnostics() {
         assert_eq!(p.diagnostics().len(), 1, "{source}: {:?}", p.diagnostics());
         assert!(p.diagnostics()[0].message.contains(replacement));
     }
+}
+
+#[test]
+fn hard_newline_operators_do_not_capture_the_next_arm() {
+    ok(
+        parse,
+        r#"@fret(1)
+component Demo() {
+    let x = data
+        ?.a
+        ?.b
+        ?? 0
+    let y = x
+        != 0
+        && x
+        == 1
+        || false
+    let z = match item {
+        .A => y
+            ? 1
+            : 2
+        .B => 0,
+    }
+    match item { .A => { text("a") }, .B => { text("b") } }
+}"#,
+    );
+    for token in [".member", "-1", "(1)", "[0]"] {
+        invalid(parse, &format!("@fret(1)\nconst n: Int = x\n{token}"));
+    }
+}
+
+#[test]
+fn overrides_name_the_generic_declaration() {
+    ok(parse, "@fret(1)\n@mod override ui::Select {}");
+    invalid(parse, "@fret(1)\n@mod override ui::Select::<Int> {}");
+}
+
+#[test]
+fn value_match_continuations_and_new_arm_heads() {
+    ok(parse_expr, "match b {true\n| false\n=> 1}");
+    ok(parse_expr, "match b {true\n=> 1\n, false => 0}");
+    ok(parse_expr, "match b {true => 3\n- 2, false => 0}");
+    ok(parse_expr, "match b {true => 1\n+ 2, false => 0}");
+    ok(parse_expr, "match mode {.First => 1\n.Second => 2}");
+    ok(parse_expr, "match n {1 => 1\n-2 => 2, _ => 0}");
 }

@@ -68,7 +68,8 @@ impl Parser<'_> {
                     p.node(K::EdgeState, |p| {
                         if p.eat(K::Dot) {
                             p.ident(member);
-                        } else if !p.eat_word("true") && !p.eat_word("false") {
+                        } else if !p.eat_word("true") && !p.eat_word("false") && !p.eat_word("null")
+                        {
                             p.name();
                         }
                     });

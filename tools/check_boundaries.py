@@ -2425,7 +2425,7 @@ FIXED_RECORDS = {
         "InkSlotId": "u32",
         "TextMetrics": (
             "font_family : MetricField < u32 >, font_size : MetricField < Length >, font_weight : MetricField "
-            "< f32 >, line_height : MetricField < f32 >, text_align : MetricField < Alignment >, font_style : "
+            "< f32 >, line_height : MetricField < crate :: text :: LineHeight >, text_align : MetricField < Alignment >, font_style : "
             "MetricField < FontStyle >, font_numeric : MetricField < bool >, letter_spacing : MetricField < "
             "Length >, lang : MetricField < Option < u16 > >, overflow_wrap : MetricField < OverflowWrap >"
         ),

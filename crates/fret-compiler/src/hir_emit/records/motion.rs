@@ -16,7 +16,17 @@ impl Owner<'_, '_> {
             .digest
             .0;
         let value = self.expr(condition, None)?;
-        let ty = value.ty;
+        let ty = value.ty & !NULLABLE_TYPE_BIT;
+        let state_count = if ty == TY_BOOL_ID {
+            2
+        } else {
+            let def = self.image.types.get(ty).ok_or(INVALID)?;
+            if def.kind != NominalTypeKind::Enum || def.units.len() != def.members.len() {
+                return Err(INVALID);
+            }
+            count(def.members.len())?
+        };
+        let nullable = value.ty != ty;
         let dag = self.bind(root, "choreography", value, None)?;
         self.rec_mut(root)?
             .payload
@@ -41,15 +51,16 @@ impl Owner<'_, '_> {
                                 .or_else(|| target(b, block))
                                 .ok_or(INVALID)?;
                             let ordinal = match name.as_str() {
-                                "true" => 1,
-                                "false" => 0,
-                                _ => u32::from(
-                                    self.image
-                                        .types
-                                        .variant(ty, name.rsplit("::").next().ok_or(INVALID)?)
-                                        .ok_or(INVALID)?
-                                        .0,
-                                ),
+                                "true" if ty == TY_BOOL_ID => 1,
+                                "false" if ty == TY_BOOL_ID => 0,
+                                "null" if nullable => state_count,
+                                "true" | "false" | "null" => return Err(INVALID),
+                                _ => {
+                                    let member = name.rsplit("::").next().ok_or(INVALID)?;
+                                    u32::from(
+                                        self.image.types.variant(ty, member).ok_or(INVALID)?.0,
+                                    )
+                                }
                             };
                             self.rec_mut(side)?.payload.push(ordinal);
                             self.start(Tag::EdgeState, Some(&name));

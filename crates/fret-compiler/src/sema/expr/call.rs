@@ -651,7 +651,93 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         want: Option<TypeId>,
     ) -> TypeId {
         use PrimitiveType as P;
-        let size = want == Some(self.prim(P::Size));
+        if name == "calc" {
+            let [HirArg::Value(value)] = args else {
+                self.expr_error(expr_id, "E205", "calc expects one length expression");
+                return TypeId::ERROR;
+            };
+            let length = self.prim(P::Length);
+            self.check_expr_assigned(*value, env, length).await;
+            return length;
+        }
+        let sizing = want == Some(self.prim(P::Size));
+        if matches!(name, "at_least" | "at_most") || (name == "clamp" && sizing) {
+            let Some(bounds @ [lo, mid, hi]) = crate::sema::size_clamp(name, args) else {
+                self.expr_error(expr_id, "E205", "invalid sizing clamp arguments");
+                return TypeId::ERROR;
+            };
+            let length = self.prim(P::Length);
+            let size = self.prim(P::Size);
+            let upper = self.prim(P::UpperBound);
+            if let Some(e) = lo {
+                self.check_expr_assigned(e, env, length).await;
+            }
+            let fit = mid.is_none_or(|e| {
+                dot_member_name(self.body, unwrap_group(self.body, e)) == Some("fit")
+            });
+            if let Some(e) = mid {
+                let hint = if self.bare_zero(e) { length } else { size };
+                let ty = self.check_expr_assigned(e, env, hint).await;
+                if ty != TypeId::ERROR
+                    && provenance::any(self.body, e, env, |_, x| match x {
+                        HirExpr::DotMember { name, .. } => {
+                            matches!(self.body.text(name), Some("auto" | "split_lead"))
+                        }
+                        HirExpr::Call { callee, .. } => {
+                            body_path_string(self.body, callee).as_deref() == Some("flex_fit")
+                        }
+                        _ => false,
+                    })
+                {
+                    self.expr_error(
+                        e,
+                        "E205",
+                        "expected a simple length, percentage, .fit or fraction",
+                    );
+                } else if ty != TypeId::ERROR && !self.simple_size(e, env) {
+                    self.expr_error(
+                        e,
+                        "E611",
+                        "nested Size clamp requires a provably simple operand",
+                    );
+                }
+            }
+            if let Some(e) = hi {
+                let ty = self.check_expr(e, env, Some(upper)).await;
+                if !(fit && self.one_fr(e, env)) {
+                    self.assign_value(e, ty, upper);
+                }
+            }
+            self.check_clamp_order(expr_id, bounds, env);
+            return size;
+        }
+        if name == "ratio_div" {
+            let [
+                HirArg::Value(num),
+                HirArg::Value(den),
+                HirArg::Value(fallback),
+            ] = args
+            else {
+                self.expr_error(
+                    expr_id,
+                    "E205",
+                    "ratio_div expects a numerator, denominator and Ratio fallback",
+                );
+                return TypeId::ERROR;
+            };
+            for id in [*num, *den] {
+                let ty = self.check_expr(id, env, None).await;
+                if !matches!(
+                    self.resolver.types.as_primitive(ty),
+                    Some(P::Int | P::Number)
+                ) {
+                    self.expr_error(id, "E205", "ratio_div requires an Int or Number operand");
+                }
+            }
+            let ratio = self.prim(P::Ratio);
+            self.check_expr_assigned(*fallback, env, ratio).await;
+            return ratio;
+        }
         let desired = want.and_then(|ty| self.resolver.types.as_primitive(ty));
         let length_hint = match desired {
             Some(P::NonPercentLength) => want,
@@ -703,7 +789,6 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                     ("lerp", 0 | 1) | ("remap", 0..=4) if !self.bare_zero(e) => {
                         Some(self.prim(P::NonPercentLength))
                     }
-                    ("clamp", 1) if size && !self.bare_zero(e) => want,
                     ("clamp", 2)
                         if length_hint.is_some() && desired != Some(P::NonPercentLength) =>
                     {
@@ -806,7 +891,6 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             let primitive = |ty| self.resolver.types.as_primitive(ty);
             let mut non_percent = true;
             let mut invalid = Vec::new();
-            let fit = matches!(args.get(1), Some(HirArg::Value(e)) if dot_member_name(self.body,unwrap_group(self.body,*e))==Some("fit"));
             for (i, (&ty, arg)) in val_tys.iter().zip(args).enumerate() {
                 let HirArg::Value(e) = *arg else { continue };
                 if self.resolver.types.is_indeterminate(ty) {
@@ -825,20 +909,6 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                         Some(P::Length) => !matches!(name, "lerp" | "remap"),
                         Some(P::NonPercentLength) => true,
                         Some(P::UpperBound) => name == "clamp" && i == 2,
-                        Some(P::Size) if size && name == "clamp" => match i {
-                            1 => !provenance::any(self.body, e, env, |_, x| match x {
-                                HirExpr::DotMember { name, .. } => {
-                                    matches!(self.body.text(name), Some("auto" | "split_lead"))
-                                }
-                                HirExpr::Call { callee, .. } => {
-                                    body_path_string(self.body, callee).as_deref()
-                                        == Some("flex_fit")
-                                }
-                                _ => false,
-                            }),
-                            2 => fit && self.one_fr(e, env),
-                            _ => false,
-                        },
                         _ => false,
                     }
                 } else if name == "lerp" && i == 2 {
@@ -851,15 +921,11 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 }
             }
             if output_length {
-                result_length = Some(
-                    if size && name == "clamp" && primitive(val_tys[1]) == Some(P::Size) {
-                        P::Size
-                    } else if non_percent {
-                        P::NonPercentLength
-                    } else {
-                        P::Length
-                    },
-                );
+                result_length = Some(if non_percent {
+                    P::NonPercentLength
+                } else {
+                    P::Length
+                });
             }
             for (e, i) in invalid {
                 let expected = match (name, i) {
@@ -874,50 +940,8 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                     format!("invalid {name} operand, expected {expected}"),
                 );
             }
-            if name == "clamp"
-                && let [HirArg::Value(lo), HirArg::Value(mid), HirArg::Value(hi)] = args
-            {
-                if size
-                    && self.resolver.types.as_primitive(val_tys[1]) == Some(P::Size)
-                    && !self.simple_size(*mid, env)
-                {
-                    self.expr_error(
-                        *mid,
-                        "E611",
-                        "nested Size clamp requires a provably simple operand",
-                    );
-                }
-                let lower = self.clamp_constant(*lo, env);
-                let preferred = self.clamp_constant(*mid, env);
-                let upper = self.clamp_constant(*hi, env);
-                let compare = |e, bound: Option<(f64, Option<u32>)>| {
-                    let (x, u) = bound?;
-                    let (y, v) = upper?;
-                    (u == v || self.bare_zero(e) || self.bare_zero(*hi)).then_some(x > y)
-                };
-                let swap = if compare(*lo, lower) == Some(true) {
-                    Some((
-                        "clamp minimum exceeds maximum",
-                        "Swap the first and third arguments of clamp.",
-                    ))
-                } else if lower.is_none() && compare(*mid, preferred) == Some(false) {
-                    Some((
-                        "clamp expects minimum, value, maximum",
-                        "Swap the first and second arguments of clamp.",
-                    ))
-                } else {
-                    None
-                };
-                if let Some((message, fix)) = swap {
-                    let diagnostic = CompilerDiagnostic::error(
-                        "E215",
-                        self.universe.path(self.owner.file),
-                        self.expr_span(expr_id),
-                        message,
-                    )
-                    .with_suggestion(fix);
-                    self.resolver.diagnostics.push(diagnostic);
-                }
+            if let Some(bounds) = crate::sema::size_clamp(name, args) {
+                self.check_clamp_order(expr_id, bounds, env);
             }
         }
         if val_tys.contains(&TypeId::ERROR) {
@@ -1035,6 +1059,52 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 }
                 _ => {}
             }
+        }
+    }
+}
+
+impl ExprChecker<'_> {
+    fn check_clamp_order(
+        &mut self,
+        expr_id: ExprId,
+        [lo, mid, hi]: [Option<ExprId>; 3],
+        env: &LocalEnv,
+    ) {
+        let lower = lo.map_or(Some((0., Some(fret_loader::LEN_TAG_DP))), |e| {
+            self.clamp_constant(e, env)
+        });
+        let preferred = mid.and_then(|e| self.clamp_constant(e, env));
+        let upper = hi.and_then(|e| self.clamp_constant(e, env));
+        let compare = |e: Option<ExprId>, bound: Option<(f64, Option<u32>)>| {
+            let (x, u) = bound?;
+            let (y, v) = upper?;
+            (u == v
+                || e.is_some_and(|id| self.bare_zero(id))
+                || hi.is_some_and(|id| self.bare_zero(id)))
+            .then_some(x > y)
+        };
+        let swap = if compare(lo, lower) == Some(true) {
+            Some((
+                "clamp minimum exceeds maximum",
+                "Swap the first and third arguments of clamp.",
+            ))
+        } else if lower.is_none() && compare(mid, preferred) == Some(false) {
+            Some((
+                "clamp expects minimum, value, maximum",
+                "Swap the first and second arguments of clamp.",
+            ))
+        } else {
+            None
+        };
+        if let Some((message, fix)) = swap {
+            let diagnostic = CompilerDiagnostic::error(
+                "E215",
+                self.universe.path(self.owner.file),
+                self.expr_span(expr_id),
+                message,
+            )
+            .with_suggestion(fix);
+            self.resolver.diagnostics.push(diagnostic);
         }
     }
 }

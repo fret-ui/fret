@@ -47,32 +47,19 @@ impl<'a> Value<'a> {
         }
         false
     }
-    pub fn clamp(self) -> Option<[Self; 3]> {
+    pub fn clamp(self) -> Option<[Option<Self>; 3]> {
         let HirExpr::Call { callee, args } =
             *self.b.exprs().get(sema::unwrap_group(self.b, self.e))?
         else {
             return None;
         };
-        if sema::body_path_string(self.b, callee)? != "clamp" {
-            return None;
-        }
-        let [a, b, c] = args.get(self.b.args())? else {
-            return None;
-        };
-        Some([
-            Self {
-                e: arg_value(a)?,
-                ..self
-            },
-            Self {
-                e: arg_value(b)?,
-                ..self
-            },
-            Self {
-                e: arg_value(c)?,
-                ..self
-            },
-        ])
+        Some(
+            sema::size_clamp(
+                &sema::body_path_string(self.b, callee)?,
+                args.get(self.b.args())?,
+            )?
+            .map(|id| id.map(|e| Self { e, ..self })),
+        )
     }
     pub fn variants(self) -> impl Iterator<Item = Self> {
         branches(self.b, self.e)

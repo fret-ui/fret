@@ -497,9 +497,19 @@ impl<'a> Read<'_, 'a> {
                             ));
                         }
                         2 => Input::Bits(u64::from(style.font_weight())),
-                        3 => Input::Bits(
-                            f64::from(f32::from_bits(style.line_height_bits())).to_bits(),
-                        ),
+                        3 => {
+                            let (unit, bits) = style.line_height_parts();
+                            let payload = if unit == TextStyleTokenSlots::LINE_HEIGHT_TAG_RATIO {
+                                Payload::Float(f64::from(f32::from_bits(bits)))
+                            } else if expected.id == TY_LINE_HEIGHT_ID {
+                                let len = LengthValue::from_pool(image, (unit, bits))
+                                    .ok_or(VmFault::Bounds)?;
+                                Payload::Length(self.scope.length(len)?)
+                            } else {
+                                return Err(VmFault::Type);
+                            };
+                            return Ok(ValSlot::new(expected, payload));
+                        }
                         4 => keyword(if style.font_style() == 0 {
                             "normal"
                         } else {

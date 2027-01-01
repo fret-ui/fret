@@ -1077,11 +1077,12 @@ pub(super) fn is_definite_non_percent(
         return true;
     }
     if let Some([lo, mid, hi]) = v.clamp() {
+        let Some(mid) = mid else { return false };
         let mid_raw = classify_single_axis_value(mid, lut, resolver);
         return mid_raw == RawAxisSupply::Definite
-            && !expr_contains_percent(lo.b, lo.e)
+            && !lo.is_some_and(|v| expr_contains_percent(v.b, v.e))
             && !expr_contains_percent(mid.b, mid.e)
-            && !expr_contains_percent(hi.b, hi.e);
+            && !hi.is_some_and(|v| expr_contains_percent(v.b, v.e));
     }
     if let Some(folded) = resolver.eval_const_expr(v.owner, v.b, e, &BTreeMap::new(), None) {
         return matches!(
@@ -1149,10 +1150,10 @@ fn fr_variant(mut v: Value<'_>, mut accept_min: impl FnMut(Value<'_>) -> bool) -
         if v.dot() == Some("fill") || v.number().is_some_and(|(_, u)| u == "fr") || is_fr_call(v) {
             return true;
         }
-        let Some([lo, mid, _]) = v.clamp() else {
+        let Some([lo, Some(mid), _]) = v.clamp() else {
             return false;
         };
-        if !accept_min(lo) {
+        if !lo.is_none_or(&mut accept_min) {
             return false;
         }
         v = mid;
@@ -1173,17 +1174,20 @@ fn classify_single_axis_value(
         return RawAxisSupply::Intrinsic;
     }
     if let Some([lo, mid, hi]) = v.clamp() {
-        if mid.dot() == Some("fit") {
-            return if is_zero_length(lo, lut, resolver) {
+        if mid.is_none_or(|m| m.dot() == Some("fit")) {
+            return if lo.is_none_or(|l| is_zero_length(l, lut, resolver)) {
                 RawAxisSupply::Intrinsic
             } else {
                 RawAxisSupply::BoundedFitPositiveMin
             };
         }
+        let Some(mid) = mid else {
+            return RawAxisSupply::Intrinsic;
+        };
         if is_any_fr_variant(mid)
-            || expr_contains_percent(lo.b, lo.e)
+            || lo.is_some_and(|v| expr_contains_percent(v.b, v.e))
             || expr_contains_percent(mid.b, mid.e)
-            || expr_contains_percent(hi.b, hi.e)
+            || hi.is_some_and(|v| expr_contains_percent(v.b, v.e))
         {
             return RawAxisSupply::DependsOnParent;
         }
@@ -1649,10 +1653,12 @@ fn styles_max_lines_clip_mask(
                 x.dot() == Some("fit")
                     || is_definite_non_percent(x, lut, resolver)
                     || x.clamp().is_some_and(|[lo, mid, hi]| {
-                        mid.dot() == Some("fit")
-                            && hi.dot() != Some("fill")
-                            && !hi.number().is_some_and(|(_, u)| u == "fr")
-                            && !is_zero_length(lo, lut, resolver)
+                        mid.is_none_or(|m| m.dot() == Some("fit"))
+                            && hi.is_none_or(|h| {
+                                h.dot() != Some("fill")
+                                    && !h.number().is_some_and(|(_, u)| u == "fr")
+                            })
+                            && lo.is_some_and(|l| !is_zero_length(l, lut, resolver))
                     })
             });
         if unconstrained {

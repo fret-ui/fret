@@ -367,17 +367,8 @@ impl<'a> ExprChecker<'a> {
                     Some(HirAttr::Binding(key, _, _)) => self.body.text(*key).unwrap_or_default(),
                     _ => continue,
                 };
-                if !callee_params.contains_key(k)
-                    && let Some(site) = checked_span(self.snapshot, self.owner, aid)
-                    && let Some(first) = direct.record(k, site)
-                {
-                    self.resolver.duplicate(
-                        self.owner,
-                        "E_DUPLICATE_PROP",
-                        &format!("property {k}"),
-                        site,
-                        first,
-                    );
+                if !callee_params.contains_key(k) {
+                    self.record_direct_property(&mut direct, aid, k);
                 }
             }
             if !callee_generics.is_empty() {
@@ -448,7 +439,9 @@ impl<'a> ExprChecker<'a> {
                                 self.check_text_content_type(eid, ty, content_ty);
                                 ty
                             } else if k == "skin" {
-                                self.check_skin_prop_expr(eid, env)
+                                let mut skin_env = env.clone();
+                                skin_env.native_node = Some(nid);
+                                self.check_skin_prop_expr(eid, &skin_env)
                             } else if let Some(control) = control {
                                 if k == "secret"
                                     && crate::model::nodes::Controller::is_text_editor_tag(
@@ -885,5 +878,30 @@ fn text_content_type_for(node_name: &str, prop: &str, types: &mut TypeArena) -> 
             Some(types.primitive(PrimitiveType::String))
         }
         _ => None,
+    }
+}
+
+impl ExprChecker<'_> {
+    /// Records a property under its canonical spelling and reports the first collision.
+    pub(super) fn record_direct_property<'k>(
+        &mut self,
+        direct: &mut UniqueDeclTable<&'k str>,
+        aid: Handle<HirAttr>,
+        k: &'k str,
+    ) {
+        if let Some(site) = checked_span(self.snapshot, self.owner, aid)
+            && let Some(first) = direct.record(
+                fret_loader::schema::BuiltinProp::from_name(k).map_or(k, |p| p.as_str()),
+                site,
+            )
+        {
+            self.resolver.duplicate(
+                self.owner,
+                "E_DUPLICATE_PROP",
+                &format!("property {k}"),
+                site,
+                first,
+            );
+        }
     }
 }

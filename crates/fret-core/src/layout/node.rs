@@ -194,7 +194,7 @@ pub(super) fn sanitize(sizing: AxisSizing) -> AxisSizing {
         Clamp { min, value, max } => Clamp {
             min: length(min),
             value: length(value),
-            max: upper(max).unwrap_or(super::Length::Auto),
+            max: max.and_then(upper),
         },
         ClampFr { min, fr, max } => ClampFr {
             min: length(min),
