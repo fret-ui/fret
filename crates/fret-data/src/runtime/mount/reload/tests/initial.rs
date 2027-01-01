@@ -101,8 +101,14 @@ impl View {
         let full = &full.mount.bundle;
         for (a, b) in fast.nodes.iter().zip(full.nodes.iter()) {
             assert!(
-                fast.lifecycle.tables.properties.get(&a.node)
-                    == full.lifecycle.tables.properties.get(&b.node),
+                match (
+                    fast.lifecycle.tables.properties.get(&a.node),
+                    full.lifecycle.tables.properties.get(&b.node)
+                ) {
+                    (Some(x), Some(y)) => x.matches(a.instance, y, b.instance),
+                    (None, None) => true,
+                    _ => false,
+                },
                 "{} record {}",
                 a.tag,
                 a.record
@@ -155,7 +161,7 @@ impl View {
                                 (
                                     p.key.clone(),
                                     p.name.clone(),
-                                    p.origin,
+                                    p.published.origin,
                                     p.published.value.clone(),
                                     p.published.known,
                                 )
@@ -164,7 +170,7 @@ impl View {
                     })
             };
             assert_eq!(samples(self, a), samples(other, b));
-            for prop in &left.props {
+            for prop in left.props() {
                 let name = self.mount.bundle.program.string(prop.binding.name).unwrap();
                 assert_eq!(
                     self.mount.active_property(&self.store, a, name),
@@ -614,5 +620,199 @@ export component Main() {{
                 node.record
             );
         }
+    }
+}
+
+#[test]
+fn display_templates_share_descriptors_and_only_store_dynamic_winners() {
+    // Keep the full order row shape, with a scalar standing in for its record.
+    let source = [ROWS, r#"
+component DetailedOrder(n: Int) {
+    row(skin: OrderRowSkin, hit: .opaque) {
+        text(f"ID {n}", w: 116px, font_size: 14px, color: #6b7280, selectable: false, hit: .none)
+        row(w: 300px, gap: 12px, align_y: .center, hit: .none) {
+            row(w: 28px, h: 28px, radius: 14px, bg: n == 1 ? #f87171 : #60a5fa, align_x: .center, align_y: .center, hit: .none) {
+                text(f"{n}", font_size: 11px, font_weight: 600, color: #ffffff, selectable: false, hit: .none)
+            }
+            text(f"Customer {n}", font_size: 14px, color: #111827, selectable: false, hit: .none)
+        }
+        row(w: 160px, align_y: .center, hit: .none) {
+            row(skin: StatusPillSkin, bg: n == 1 ? #dcfce7 : #fee2e2, color: n == 1 ? #166534 : #991b1b, hit: .none) {
+                text(n == 1 ? "Paid" : "Open", font_size: 12px, font_weight: 600, selectable: false, hit: .none)
+            }
+        }
+        row(w: 1fr, align_y: .center, hit: .none) {
+            row(w: 120px, h: 6px, radius: 3px, bg: #e5e7eb, hit: .none) {
+                frame(w: 1px * n, h: 6px, radius: 3px, bg: #4f46e5, hit: .none, a11y: .decorative)
+            }
+        }
+        text(f"{n}", w: 120px, text_align: .end, font_size: 14px, font_weight: 600, color: #111827, selectable: false, hit: .none)
+    }
+}
+export component Main() {
+    col &table { for n in items key n { DetailedOrder(n: n) } }
+}"#].concat();
+    let bundle = FretBundle::compile_single_module(&source).unwrap();
+    let mut fast = View::new(&bundle, &[1, 2], true);
+    let (mut full, _) = traced(true, || View::new(&bundle, &[1, 2], true));
+    fast.check_publication(&mut full);
+    let image = &fast.mount.bundle;
+    let rows: Vec<_> = image.nodes.iter().filter(|n| n.keyed_row).collect();
+    let dynamic = [0, 1, 0, 1, 1, 1, 0, 2, 1, 0, 0, 1, 1];
+    assert_eq!(rows.len(), 2 * dynamic.len());
+    let (first, second) = rows.split_at(dynamic.len());
+    assert_eq!(first.iter().map(|n| n.props().len()).sum::<usize>(), 64);
+    assert_eq!(
+        first
+            .iter()
+            .map(|n| image.lifecycle.tables.properties[&n.node].len())
+            .sum::<usize>(),
+        72
+    );
+    for ((a, b), expected) in first.iter().zip(second).zip(dynamic) {
+        assert_ne!(a.instance, b.instance);
+        assert!(a.props.is_empty() && b.props.is_empty());
+        assert!(!a.props().is_empty() && std::ptr::eq(a.props(), b.props()));
+        let left = &image.lifecycle.tables.properties[&a.node];
+        let right = &image.lifecycle.tables.properties[&b.node];
+        assert!(
+            matches!((&left.slots, &right.slots), (Some(x), Some(y)) if std::sync::Arc::ptr_eq(x,y)),
+            "{} record {}",
+            a.tag,
+            a.record
+        );
+        assert_eq!(left.values.len(), expected, "{} record {}", a.tag, a.record);
+        assert_eq!(right.values.len(), expected);
+        if expected == 0 {
+            assert_eq!(right.values.capacity(), 0);
+        }
+    }
+}
+
+#[test]
+fn skin_override_inspection_and_reload_preserve_the_current_occupant() {
+    let source = r#"@fret(1)
+extern readonly items: List<Int>
+skin Card { bg: #112233
+    h: 40px
+    when .hover { bg: #aabbcc } }
+export component Main() {
+    col &table {
+        for n in items key n {
+            row(skin: Card, bg: n == 1 ? #000000 : #ffffff, hit: .opaque) {
+                text("Fixed", font_size: 12px, color: #111111)
+            }
+        }
+    }
+}"#;
+    let compile = |source: &str| FretBundle::compile_single_module(source).unwrap();
+    let original = compile(source);
+    let edited = source.replace("40px", "55px").replace("Fixed", "Updated");
+    let valid = compile(&edited);
+    let invalid =
+        compile(&source.replace("col &table {", "col &table { row @input_seat(.unbound)"));
+    let mut tracked = View::new(&original, &[1, 2], true);
+    let mut on_demand = View::new(&original, &[1, 2], false);
+    let row = |view: &View| view.tree.children(view.mount.named_node("table").unwrap())[1];
+    let trace = |v: &View| {
+        v.mount
+            .style_trace(&v.tree, &v.store, row(v))
+            .unwrap()
+            .map(|(key, value, origin, paths)| (key.to_owned(), value.cloned(), origin, paths))
+            .collect::<Vec<_>>()
+    };
+    let samples = &tracked.mount.bundle.lifecycle.tables.properties[&row(&tracked)];
+    assert_eq!(samples.values.len(), 1);
+    assert_eq!(samples.len(), 3);
+    assert!(
+        on_demand
+            .mount
+            .style_trace(&on_demand.tree, &on_demand.store, row(&on_demand))
+            .is_none()
+    );
+    for (capture, v) in [(false, &mut on_demand), (true, &mut tracked)] {
+        let paths = [v.path];
+        let options = BundleMountOptions::default()
+            .with_extern_paths(&paths)
+            .with(|o| o.capture_properties = capture);
+        let id = row(v);
+        let inspect = |v: &mut View| {
+            v.mount
+                .inspect_style(&mut v.tree, &v.store, Some(id))
+                .unwrap()
+        };
+        inspect(v);
+        let before = trace(v);
+        assert_eq!(before[0].0, "bg");
+        assert_eq!(before[0].2, "inline");
+        assert_eq!(before[0].3, [v.path]);
+        assert_eq!(before[1].2, "skin");
+        assert!(matches!(
+            v.mount
+                .reload(&invalid, "Main", &mut v.tree, &mut v.store, options),
+            Err(BundleError::UnknownInputSeatRole)
+        ));
+        assert_eq!(trace(v), before);
+        assert_eq!(row(v), id);
+        v.mount
+            .reload(&valid, "Main", &mut v.tree, &mut v.store, options)
+            .unwrap();
+        assert_eq!(row(v), id);
+        inspect(v);
+        assert_eq!(
+            v.tree
+                .text_content(v.tree.children(id)[0])
+                .unwrap()
+                .as_str(),
+            "Updated"
+        );
+        assert_eq!(
+            v.tree.style(id).unwrap().h,
+            Some(AxisSizing::Length(Length::Px(55.)))
+        );
+        assert_ne!(trace(v), before);
+    }
+    for hover in [false, true, false] {
+        for v in [&mut tracked, &mut on_demand] {
+            v.tree.set_pseudo_state(row(v), PseudoState::HOVERED, hover);
+            v.flush();
+        }
+        assert_eq!(trace(&tracked), trace(&on_demand));
+        assert_eq!(
+            tracked.tree.style(row(&tracked)),
+            on_demand.tree.style(row(&on_demand))
+        );
+    }
+}
+
+#[test]
+fn restoring_static_text_replaces_a_cached_dynamic_leaf() {
+    let source = r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() {
+    col &table { for n in items key n { text("Fixed", color: #123456) } }
+}"#;
+    let original = FretBundle::compile_single_module(source).unwrap();
+    let updated =
+        FretBundle::compile_single_module(&source.replace(r#""Fixed""#, r#"f"Item {n}""#)).unwrap();
+    let mut v = View::new(&original, &[1, 2], true);
+    let paths = [v.path];
+    let options = BundleMountOptions::default()
+        .with_extern_paths(&paths)
+        .with(|o| o.capture_properties = true);
+    let table = v.mount.named_node("table").unwrap();
+    let id = v.tree.children(table)[1];
+    for (bundle, expected) in [(&updated, "Item 2"), (&original, "Fixed")] {
+        v.mount
+            .reload(bundle, "Main", &mut v.tree, &mut v.store, options)
+            .unwrap();
+        assert_eq!(v.tree.children(table)[1], id);
+        assert_eq!(v.tree.text_content(id).unwrap().as_str(), expected);
+        assert_eq!(
+            v.mount
+                .active_property(&v.store, id, "text")
+                .and_then(UiValue::as_str),
+            Some(expected)
+        );
     }
 }

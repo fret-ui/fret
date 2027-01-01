@@ -81,9 +81,9 @@ macro_rules! node_tables {
 }
 
 node_tables! {
-    properties: Vec<inspection::PropertySample>,
+    properties: inspection::Samples,
     control_properties: Vec<inspection::ControlProperty>,
-    preview_properties: Vec<inspection::PropertySample>,
+    preview_properties: inspection::Samples,
     computed_styles: style::ComputedStyle,
     modal_barriers: fret_core::behaviors::OpeningId,
     scroll_reveals: overlay::ScrollReveal,

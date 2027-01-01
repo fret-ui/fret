@@ -134,9 +134,14 @@ impl MountedBundle {
             } else {
                 staging.kind(staged).ok_or(rom::INVALID)?
             };
-            node.node =
-                node.defaults
-                    .admit_node(tree, retained, kind, parent, staging.key(staged))?;
+            node.node = node.defaults.admit_node(
+                tree,
+                retained,
+                kind,
+                node.initial.as_deref(),
+                parent,
+                staging.key(staged),
+            )?;
             tree.set_item_group(node.node, staging.is_item_group(staged));
             ids.insert(staged, node.node);
             if let Some(anchor) = anchors

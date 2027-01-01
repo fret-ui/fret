@@ -261,10 +261,9 @@ impl MountedBundle {
                         .node_index(id)
                         .is_some_and(|i| offsets.contains_key(&i))
                 })
-                || node
-                    .props
-                    .iter()
-                    .any(|p| p.instance != node.instance || !self.display_prop_admissible(p))
+                || node.props().iter().any(|p| {
+                    node.prop_instance(p) != node.instance || !self.display_prop_admissible(p)
+                })
                 || site_identity(
                     &self.bundle.program,
                     frame.identity,
@@ -297,7 +296,7 @@ impl MountedBundle {
                     props: node.props.clone(),
                     direct: node.direct,
                     initial: node.initial.clone(),
-                    features: dirty::Features::read(&node.props),
+                    features: dirty::Features::read(node.props()),
                 },
             ));
         }
@@ -517,6 +516,7 @@ impl MountedBundle {
                         tree,
                         None,
                         &seed.defaults.kind,
+                        seed.initial.as_deref(),
                         Some(parent_id),
                         None,
                     )?;

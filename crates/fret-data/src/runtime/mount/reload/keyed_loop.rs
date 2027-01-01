@@ -165,7 +165,7 @@ impl RetainedKeyedLoop {
             {
                 continue;
             }
-            self.node_keys |= node.props.iter().any(|prop| {
+            self.node_keys |= node.props().iter().any(|prop| {
                 prop.binding.key == PropKey::Builtin(BuiltinProp::Key)
                     || mount.bundle.program.string(prop.binding.name) == Some("key")
             });
@@ -175,7 +175,7 @@ impl RetainedKeyedLoop {
                 && !scoped::needs_full_projection(node)
                 && !node.captures_control_properties()
                 && node.gates.iter().all(|gate| no_scroll(gate.dag))
-                && node.props.iter().all(|prop| {
+                && node.props().iter().all(|prop| {
                     let binding = prop.binding;
                     !matches!(
                         mount.bundle.program.string(binding.name),
@@ -983,6 +983,7 @@ impl MountedBundle {
                 tree,
                 None,
                 &node.defaults.kind,
+                node.initial.as_deref(),
                 Some(parent),
                 staging.key(staged),
             )?;

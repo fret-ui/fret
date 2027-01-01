@@ -107,7 +107,7 @@ impl NodeLifecycle {
                     && node.input_role.is_none()
                     && ctx.tree.text_edit(id).is_none()
                     && ctx.tree.focus_mode(id) == fret_core::FocusMode::None
-                    && !node.props.iter().any(|p| {
+                    && !node.props().iter().any(|p| {
                         p.binding.key
                             == crate::runtime::mount::style::PropKey::Builtin(
                                 fret_loader::schema::BuiltinProp::TabIndex,

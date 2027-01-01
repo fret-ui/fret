@@ -13,7 +13,9 @@ use super::super::{
     Binding, BundleError, DataStore, FretBundle, LiveBinding, MountLimitResource, MountedBundle,
     Retained,
     dirty::{Features, Invalidation},
-    inspection::{ControlProperty, PropertyReads, PropertySample, PublishedValue, StyleOrigin},
+    inspection::{
+        ControlProperty, PropertyReads, PropertySample, PublishedValue, Samples, StyleOrigin,
+    },
     material, motion, paint, rom, tree_error, typography, vm,
 };
 use super::{
@@ -400,7 +402,7 @@ impl MountedBundle {
             capture.then(Vec::new),
             None,
             &mut reads,
-            false,
+            Mode::Project(None),
         );
         projection.staged_text = Some(None);
         scratch.reset_frame();
@@ -431,7 +433,7 @@ impl MountedBundle {
             computed: (!projection.computed.is_empty()).then(|| Box::new(projection.computed)),
             typography: projection.typography,
             text: projection.staged_text.flatten(),
-            properties: projection.properties.unwrap_or_default(),
+            properties: projection.properties.unwrap_or_default().into(),
             gradient,
             transform: projection.transform,
             motion: (!projection.motion.is_empty()).then(|| Box::new(projection.motion)),
@@ -480,8 +482,8 @@ impl MountedBundle {
         {
             let node = &mut self.bundle.nodes[index];
             let id = node.node;
-            node.initial = None;
-            node.direct = super::DirectPlan::link(&self.bundle.program, &node.props);
+            node.detach_properties();
+            node.direct = super::DirectPlan::link(&self.bundle.program, node.props());
             self.host.lower_faults.append(faults);
             self.bundle
                 .lifecycle
@@ -637,7 +639,7 @@ impl MountedBundle {
                 );
                 settle_motion(node, motion, &mut self.host.motion_faults);
             }
-            if !properties.is_empty() || self.bundle.lifecycle.tables.properties.contains_key(&id) {
+            if properties.len() != 0 || self.bundle.lifecycle.tables.properties.contains_key(&id) {
                 let previous = self
                     .bundle
                     .lifecycle
@@ -645,8 +647,7 @@ impl MountedBundle {
                     .properties
                     .remove(&id)
                     .unwrap_or_default();
-                if self.host.inputs.capture_properties
-                    && !PropertySample::active_values_match(&previous, &properties)
+                if self.host.inputs.capture_properties && !previous.active_values_match(&properties)
                 {
                     self.bundle
                         .lifecycle
@@ -655,7 +656,7 @@ impl MountedBundle {
                         .changed_properties
                         .insert(id);
                 }
-                if !properties.is_empty() {
+                if properties.len() != 0 {
                     self.bundle
                         .lifecycle
                         .tables
@@ -678,7 +679,15 @@ impl MountedBundle {
     ) -> Result<StagedEditorText, BundleError> {
         let node = &self.bundle.nodes[index];
         let mut reads = PropertyReads::new();
-        let mut projection = Projection::new(node, self, tree, None, None, &mut reads, false);
+        let mut projection = Projection::new(
+            node,
+            self,
+            tree,
+            None,
+            None,
+            &mut reads,
+            Mode::Project(None),
+        );
         projection.staged_text = Some(None);
         scratch.reset_frame();
         self.project_node(
@@ -1393,10 +1402,7 @@ impl MountedBundle {
                 .unwrap_or_default();
             // Read references use frame ordinals, which can change when keyed rows move.
             if self.host.inputs.capture_properties
-                && !PropertySample::active_values_match(
-                    &previous,
-                    &self.bundle.lifecycle.tables.properties[&node],
-                )
+                && !previous.active_values_match(&self.bundle.lifecycle.tables.properties[&node])
             {
                 self.bundle
                     .lifecycle
@@ -1405,9 +1411,9 @@ impl MountedBundle {
                     .changed_properties
                     .insert(node);
             }
-            previous.clear();
-            if previous.capacity() > self.scratch.property_scratch.capacity() {
-                self.scratch.property_scratch = previous;
+            previous.values.clear();
+            if previous.values.capacity() > self.scratch.property_scratch.capacity() {
+                self.scratch.property_scratch = previous.values;
             }
         }
         let next_presence = self.published_presence(index);
@@ -1534,12 +1540,17 @@ impl MountedBundle {
         let inherited = self.hud_factor(node.theme_parent);
         let mut local = 1.0;
         if node.has_hud_scale() {
-            for prop in &node.props {
+            for prop in node.props() {
                 if prop.binding.key != PropKey::Builtin(BuiltinProp::HudScale) {
                     continue;
                 }
-                let mut input =
-                    Inputs::app(self, store, Some(prop.instance), Some(index), Some(tree));
+                let mut input = Inputs::app(
+                    self,
+                    store,
+                    Some(node.prop_instance(prop)),
+                    Some(index),
+                    Some(tree),
+                );
                 input.hud_factor = inherited;
                 if !super::gates_pass_in(&prop.guards, input, &mut vm::Scratch::Live(tree)) {
                     continue;
@@ -1582,7 +1593,7 @@ impl MountedBundle {
             return Ok(());
         }
         let mut themes = smallvec::SmallVec::new();
-        for prop in &node.props {
+        for prop in node.props() {
             if prop.binding.key != PropKey::Theme {
                 continue;
             }
@@ -1596,7 +1607,7 @@ impl MountedBundle {
             let input = Inputs::app(
                 self,
                 store,
-                Some(prop.instance),
+                Some(node.prop_instance(prop)),
                 node.theme_parent,
                 Some(tree),
             );
@@ -1658,7 +1669,15 @@ impl MountedBundle {
     ) -> Result<(), BundleError> {
         let node = &self.bundle.nodes[index];
         let mut reads = PropertyReads::new();
-        let projection = Projection::new(node, self, tree, None, None, &mut reads, false);
+        let projection = Projection::new(
+            node,
+            self,
+            tree,
+            None,
+            None,
+            &mut reads,
+            Mode::Project(None),
+        );
         projection.publish(
             node,
             false,
@@ -1697,8 +1716,6 @@ impl MountedBundle {
         }: ProjectionOutput<'_>,
     ) -> Result<Published, BundleError> {
         let node = self.bundle.nodes.get(index).ok_or(rom::INVALID)?;
-        let mut projection = Projection::new(node, self, tree, samples, control, reads, false);
-        tree.prepare_style_projection(&mut projection.style);
         let linked = initial.then(|| self.initial_plan(index, tree)).flatten();
         #[cfg(all(test, feature = "source"))]
         let linked = linked.filter(|_| !super::FORCE_CASCADE.get());
@@ -1708,29 +1725,65 @@ impl MountedBundle {
                 trace.push((node.identity.reload, linked.is_some()));
             }
         });
+        let base = linked
+            .and_then(super::InitialPlan::resting)
+            .filter(|base| samples.is_none() || base.slots.is_some());
+        let mut projection = Projection::new(
+            node,
+            self,
+            tree,
+            samples,
+            control,
+            reads,
+            Mode::Project(base),
+        );
+        tree.prepare_style_projection(&mut projection.style);
         let visible = if let Some(plan) = linked {
-            let mut input = Inputs::base(self, store, Some(node.instance), Some(index), Some(tree));
-            input.cascade = Cascade::Resting;
-            if let Some(samples) = &mut projection.properties {
-                samples.reserve_exact(plan.declarations.len());
-            }
-            projection.property_reads.clear();
-            if let Some((_, dag)) = plan.skin {
-                projection.property_origin = StyleOrigin::Skin;
-                projection.property_reads.push((input.instance, dag));
-            }
-            for (slot, declaration) in plan.declarations.iter().enumerate() {
-                if slot == plan.inline_start {
-                    projection.property_reads.clear();
-                    projection.property_origin = StyleOrigin::Inline;
+            if let Some((NodeKind::Text(text), hash)) = base.and_then(|base| base.text.as_ref()) {
+                // A previous binding may have populated the text leaf cache
+                // without changing the authored kind of a surviving node.
+                if !matches!(tree.kind(node.node), Some(NodeKind::Text(_)))
+                    || !tree
+                        .text_content(node.node)
+                        .is_some_and(|current| current.as_str() == text.as_str())
+                {
+                    tree.node_mut(node.node)
+                        .map_err(tree_error)?
+                        .set_kind(NodeKind::Text(text.clone()))
+                        .map_err(tree_error)?;
                 }
-                projection.bind(
-                    &self.bundle.program,
-                    (declaration.binding, declaration.capture, Some(declaration)),
-                    &input,
-                    node,
-                    &mut vm::Scratch::Live(tree),
-                )?;
+                projection.projected_text_hash = Some(*hash);
+            }
+            let count = base.map_or(plan.declarations.len(), |b| b.dynamic.len());
+            if count != 0 {
+                let mut input =
+                    Inputs::base(self, store, Some(node.instance), Some(index), Some(tree));
+                input.cascade = Cascade::Resting;
+                if let Some(samples) = &mut projection.properties {
+                    samples.reserve_exact(count);
+                }
+                projection.property_reads.clear();
+                if base.is_none()
+                    && let Some((_, dag)) = plan.skin
+                {
+                    projection.property_origin = StyleOrigin::Skin;
+                    projection.property_reads.push((input.instance, dag));
+                }
+                for i in 0..count {
+                    let slot = base.map_or(i, |b| b.dynamic[i]);
+                    let declaration = &plan.declarations[slot];
+                    if slot == plan.inline_start {
+                        projection.property_reads.clear();
+                        projection.property_origin = StyleOrigin::Inline;
+                    }
+                    projection.bind(
+                        &self.bundle.program,
+                        (declaration.binding, declaration.capture, Some(declaration)),
+                        &input,
+                        node,
+                        &mut vm::Scratch::Live(tree),
+                    )?;
+                }
             }
             let visible = !projection.hidden && projection.style.display_mode != DisplayMode::None;
             if !visible {
@@ -1760,7 +1813,14 @@ impl MountedBundle {
         }
         let deferred = tree.layer_placement(node.node).is_none()
             && (tree.portal_host(node.node).is_some() || node.features.has(Features::PORTAL));
-        projection.publish(node, visible, deferred, tree, computed, preserve_entrances)
+        let capture = visible && projection.properties.is_some();
+        let mut published =
+            projection.publish(node, visible, deferred, tree, computed, preserve_entrances)?;
+        if capture && let Some(base) = base {
+            debug_assert_eq!(published.properties.values.len(), base.dynamic.len());
+            published.properties.slots = base.slots.clone();
+        }
+        Ok(published)
     }
 
     fn project_node(
@@ -1815,7 +1875,7 @@ impl MountedBundle {
             // delegating inheritance, controller ownership, and `@visual_from`
             // resolution to `UiTree::resolve_pseudo_with_authored` + `projected_pseudo_from`.
             for property in node
-                .props
+                .props()
                 .iter()
                 .rev()
                 .filter(|prop| prop.guards.is_empty())
@@ -1824,7 +1884,7 @@ impl MountedBundle {
                     && property.binding.key == PropKey::Builtin(BuiltinProp::Direction)
                 {
                     let mut input = scope;
-                    input.instance = Some(property.instance);
+                    input.instance = Some(node.prop_instance(property));
                     direction = vm::evaluate_in_with(
                         bundle,
                         property.binding.dag,
@@ -1846,7 +1906,7 @@ impl MountedBundle {
                 };
                 seeded_mask.insert(flag);
                 let mut input = scope;
-                input.instance = Some(property.instance);
+                input.instance = Some(node.prop_instance(property));
                 let enabled = vm::evaluate_in_with(
                     bundle,
                     property.binding.dag,
@@ -1881,7 +1941,7 @@ impl MountedBundle {
         projection.seeded_pseudo_bits = seeded_bits;
         projection.preview_pseudo = preview;
         let mut skins = SkinCascade::default();
-        for prop in &node.props {
+        for prop in node.props() {
             skins.tiers |= 1 << property_tier(prop);
         }
         while skins.tiers != 0 {
@@ -2012,7 +2072,7 @@ impl MountedBundle {
         if node.features.has(Features::SKIN) {
             // Resolve each tuple at its declaration tier. Replay only the body
             // against the current pseudo state, preserving skin/inline order.
-            for (property, prop) in node.props.iter().enumerate() {
+            for (property, prop) in node.props().iter().enumerate() {
                 if prop.binding.key != PropKey::Builtin(BuiltinProp::Skin) {
                     continue;
                 }
@@ -2036,7 +2096,7 @@ impl MountedBundle {
                     {
                         continue;
                     }
-                    input.instance = Some(prop.instance);
+                    input.instance = Some(node.prop_instance(prop));
                     let collected =
                         input.evaluate_style(bundle, prop.binding.dag, tree, |value, tree| {
                             let mut calls = smallvec::SmallVec::<[SkinCall; 4]>::new();
@@ -2056,7 +2116,7 @@ impl MountedBundle {
                     .iter()
                     .filter(|(p, call)| *p == property && call.applies(scope.cascade))
                 {
-                    input.instance = Some(prop.instance);
+                    input.instance = Some(node.prop_instance(prop));
                     projection.capture_guards(&node.gates, &prop.guards);
                     if projection.captures_values() {
                         projection
@@ -2069,7 +2129,7 @@ impl MountedBundle {
         }
         skins.rebuild_before = 0;
         projection.property_origin = StyleOrigin::Inline;
-        for (property, prop) in node.props.iter().enumerate() {
+        for (property, prop) in node.props().iter().enumerate() {
             if !scope.cascade.includes(property_tier(prop))
                 || prop.binding.key == PropKey::Builtin(BuiltinProp::Skin)
             {
@@ -2093,7 +2153,7 @@ impl MountedBundle {
             {
                 continue;
             }
-            input.instance = Some(prop.instance);
+            input.instance = Some(node.prop_instance(prop));
             if let Some(record) = prop.directive
                 && matches!(
                     prop.binding.key,
@@ -2103,7 +2163,7 @@ impl MountedBundle {
                 let owner = self
                     .bundle
                     .instances
-                    .get(prop.instance)
+                    .get(node.prop_instance(prop))
                     .and_then(|instance| image.rom.owners.get(&instance.owner))
                     .ok_or(rom::INVALID)?;
                 projection.directive(owner, record, &input, node, tree)?;
@@ -2147,7 +2207,7 @@ impl MountedBundle {
                 .lifecycle
                 .tables
                 .properties
-                .insert(node, samples);
+                .insert(node, samples.into());
         }
         Ok(())
     }
@@ -2184,7 +2244,7 @@ impl MountedBundle {
                 .structure
                 .caller_styles
                 .contains_key(&index)
-            && retained.props.iter().all(|prop| {
+            && retained.props().iter().all(|prop| {
                 prop.guards.is_empty() && prop.binding.key != PropKey::Builtin(BuiltinProp::Skin)
             })
             && let Some(path) = self.public_binding_path(node, name)
@@ -2194,8 +2254,8 @@ impl MountedBundle {
             return Some(UiValue::Bool(*value));
         }
         let mut dags = Vec::new();
-        for property in &retained.props {
-            dags.push((property.instance, property.binding.dag));
+        for property in retained.props() {
+            dags.push((retained.prop_instance(property), property.binding.dag));
             dags.extend(
                 property
                     .guards
@@ -2248,7 +2308,7 @@ impl MountedBundle {
                     Some(Vec::new()),
                     None,
                     &mut reads,
-                    true,
+                    Mode::Inspect,
                 );
                 projection.staged_text = Some(None);
                 projection.probe = values;
@@ -2270,7 +2330,8 @@ impl MountedBundle {
                 let sample = samples
                     .iter()
                     .find(|sample| property_matches(&retained.tag, name, &sample.key))?;
-                self.public_property_sample(store, sample).cloned()
+                self.public_property_sample(store, retained.instance, sample)
+                    .cloned()
             },
         )
     }
@@ -2315,13 +2376,13 @@ impl MountedBundle {
                             continue;
                         }
                         if let Some(value) = self
-                            .public_property_sample(store, sample)
+                            .public_property_sample(store, node.instance, sample)
                             .and_then(|value| channel.encode_sample(value))
                         {
                             paint.push((node.node, channel, value));
                         }
                     }
-                    samples.insert(node.node, preview);
+                    samples.insert(node.node, preview.into());
                 }
             }
         }
@@ -2365,8 +2426,15 @@ impl MountedBundle {
             .rev()
             .find(|(_, d)| property_matches(&node.tag, name, &d.key))?;
         let mut reads = PropertyReads::new();
-        let mut projection =
-            Projection::new(node, self, tree, Some(Vec::new()), None, &mut reads, true);
+        let mut projection = Projection::new(
+            node,
+            self,
+            tree,
+            Some(Vec::new()),
+            None,
+            &mut reads,
+            Mode::Inspect,
+        );
         let input = Inputs::base(self, store, Some(node.instance), Some(index), Some(tree));
         if slot < plan.inline_start {
             projection.property_origin = StyleOrigin::Skin;
@@ -2396,8 +2464,15 @@ impl MountedBundle {
     ) -> Result<Vec<PropertySample>, BundleError> {
         let node = &self.bundle.nodes[index];
         let mut reads = PropertyReads::new();
-        let mut projection =
-            Projection::new(node, self, tree, Some(Vec::new()), None, &mut reads, true);
+        let mut projection = Projection::new(
+            node,
+            self,
+            tree,
+            Some(Vec::new()),
+            None,
+            &mut reads,
+            Mode::Inspect,
+        );
         self.project_node(
             index,
             store,
@@ -2468,7 +2543,7 @@ pub(in crate::runtime::mount) struct PreparedNode {
     computed: Option<Box<ComputedLengths>>,
     typography: typography::Typography,
     pub(in crate::runtime::mount) text: Option<StagedEditorText>,
-    properties: Vec<PropertySample>,
+    properties: Samples,
     gradient: bool,
     transform: Option<Transform2d>,
     motion: Option<Box<motion::Projection>>,
@@ -2531,7 +2606,7 @@ struct Published {
     staged_text_hash: Option<u64>,
     motion: motion::Projection,
     drag: DragConfig,
-    properties: Vec<PropertySample>,
+    properties: Samples,
     host_slot_style: Option<Box<NodeStyle>>,
     scroll_bounce: Option<fret_core::behaviors::ScrollBounceConfig>,
 }
@@ -2569,16 +2644,26 @@ impl ResolvedSkin {
     }
 }
 
+pub(super) enum Mode<'a> {
+    Inspect,
+    Project(Option<&'a super::display::Resting>),
+}
+
 impl<'a> Projection<'a> {
-    fn new(
+    pub(super) fn new(
         node: &Retained,
         mount: &MountedBundle,
         tree: &UiTree,
         properties: Option<Vec<PropertySample>>,
         mut control: Option<&'a mut Vec<ControlProperty>>,
         reads: &'a mut PropertyReads,
-        inspect_only: bool,
+        mode: Mode<'_>,
     ) -> Self {
+        let inspect_only = matches!(mode, Mode::Inspect);
+        let base = match mode {
+            Mode::Project(base) => base,
+            Mode::Inspect => None,
+        };
         if let Some(properties) = &mut control {
             for property in properties.iter_mut() {
                 property.previous = property.active.then(|| property.published.value.clone());
@@ -2627,7 +2712,9 @@ impl<'a> Projection<'a> {
                     .unwrap_or(mount.host.inputs.presentation_seat);
             }
         }
-        let mut style = node.defaults.style.clone();
+        let mut style = base
+            .map_or(&node.defaults.style, |base| &base.style)
+            .clone();
         if node.tag == "spacer" {
             let horizontal = spacer_horizontal(node.node, tree);
             let zero = Some(fret_core::layout::AxisSizing::Length(Length::Px(0.0)));
@@ -2638,12 +2725,19 @@ impl<'a> Projection<'a> {
                 (zero, fill)
             };
         }
+        let mut typography = typography::Typography::default();
+        let mut semantics = super::semantics::Projection::default();
+        if let Some(base) = base {
+            typography.metrics = base.metrics;
+            typography.overrides = base.overrides;
+            semantics.hidden = base.hidden;
+        }
         Self {
             style,
             faults: mount.host.lower_faults.pending(inspect_only),
             computed: ComputedLengths::default(),
             key: None,
-            typography: Default::default(),
+            typography,
             staged_text: None,
             typography_reset: tree.portal_host(node.node).is_some(),
             units: PixelUnits {
@@ -2682,12 +2776,12 @@ impl<'a> Projection<'a> {
             projected_text_hash: node.projected_text_hash,
             staged_text_hash: None,
             text_reveal: TextReveal::default(),
-            selectable: false,
-            hit: None,
+            selectable: base.is_some_and(|b| b.selectable),
+            hit: base.and_then(|b| b.hit),
             media: MediaProjection::new(&node.defaults.kind),
             material: None,
             transform: None,
-            semantics: Default::default(),
+            semantics,
             seeded_pseudo_mask: PseudoState::empty(),
             seeded_pseudo_bits: PseudoState::empty(),
             preview_pseudo: false,
@@ -2696,6 +2790,7 @@ impl<'a> Projection<'a> {
             drag_properties: Default::default(),
             drag_preview: None,
             properties,
+            sparse_samples: base.is_some(),
             control_properties: control,
             inspect_only,
             property_origin: StyleOrigin::Inline,
@@ -2708,7 +2803,7 @@ impl<'a> Projection<'a> {
         }
     }
 
-    fn bind(
+    pub(super) fn bind(
         &mut self,
         bundle: &FretBundle,
         (binding, capture, linked): (
@@ -3130,14 +3225,15 @@ impl<'a> Projection<'a> {
             let sample = PropertySample {
                 key: linked.map_or_else(|| property_key(&node.tag, name), |d| d.key.clone()),
                 name: linked.map_or_else(|| smol_str::SmolStr::new(name), |d| d.name.clone()),
-                origin: self.property_origin,
                 published: PublishedValue {
+                    origin: self.property_origin,
                     value: value.clone(),
                     reads: reads.clone().collect(),
                     known,
                 },
             };
             let previous = match linked {
+                Some(_) if self.sparse_samples => None,
                 Some(decl) => (decl.slot < properties.len()).then_some(decl.slot),
                 None => properties
                     .iter()
@@ -3165,14 +3261,15 @@ impl<'a> Projection<'a> {
                 property.active = true;
                 property.published.value = value;
                 property.published.known = known;
-                property.published.reads.clear();
-                property.published.reads.extend(reads);
+                property.published.origin = self.property_origin;
+                property.published.reads.update(reads);
             } else {
                 properties.push(ControlProperty {
                     key: property_key(&node.tag, name),
                     active: true,
                     previous: None,
                     published: PublishedValue {
+                        origin: self.property_origin,
                         value,
                         reads: reads.collect(),
                         known,
@@ -3722,9 +3819,9 @@ impl<'a> Projection<'a> {
                 DragConfig::default()
             },
             properties: if visible {
-                self.properties.unwrap_or_default()
+                self.properties.unwrap_or_default().into()
             } else {
-                Vec::new()
+                Samples::default()
             },
             host_slot_style,
             scroll_bounce: self.scroll_bounce,

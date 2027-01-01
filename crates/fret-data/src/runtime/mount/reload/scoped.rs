@@ -987,7 +987,7 @@ pub(super) fn needs_full_projection(node: &Retained) -> bool {
     node.host_container && node.host_slot.is_none()
         || node.has_lexical_style()
         || node
-            .props
+            .props()
             .iter()
             .any(|prop| matches!(prop.binding.key, PropKey::FocusScope | PropKey::PortalHost))
 }

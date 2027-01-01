@@ -1675,6 +1675,7 @@ struct Projection<'a> {
     drag_properties: smallvec::SmallVec<[(smol_str::SmolStr, UiValue); 4]>,
     drag_preview: Option<NodeId>,
     properties: Option<Vec<PropertySample>>,
+    sparse_samples: bool,
     control_properties: Option<&'a mut Vec<ControlProperty>>,
     inspect_only: bool,
     property_origin: StyleOrigin,

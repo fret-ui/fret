@@ -138,7 +138,7 @@ impl MountedBundle {
         let node = &self.bundle.nodes[index];
         let mut context = smallvec::SmallVec::<[_; 2]>::new();
         if present {
-            for prop in &node.props {
+            for prop in node.props() {
                 let Some(name) = self.bundle.program.string(prop.binding.name) else {
                     continue;
                 };
@@ -147,7 +147,7 @@ impl MountedBundle {
                         let input = style::Inputs::app(
                             self,
                             store,
-                            Some(prop.instance),
+                            Some(node.prop_instance(prop)),
                             Some(index),
                             Some(tree),
                         );

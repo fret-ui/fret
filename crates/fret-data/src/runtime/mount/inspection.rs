@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
+use std::sync::Arc;
 
 use fret_core::{NodeId, PathId, PseudoState, UiTree};
 use fret_loader::{
@@ -246,17 +247,126 @@ impl StyleOrigin {
 pub(super) struct PropertySample {
     pub(super) key: SmolStr,
     pub(super) name: SmolStr,
-    pub(super) origin: StyleOrigin,
     pub(super) published: PublishedValue,
 }
 
-impl PropertySample {
-    pub(super) fn active_values_match(previous: &[Self], current: &[Self]) -> bool {
-        previous.len() == current.len()
-            && previous.iter().zip(current).all(|(a, b)| {
+const _: () = assert!(size_of::<PropertySample>() <= 96);
+
+// The mutable traversal stack is deliberately separate from the retained value.
+// A frame-relative read is used only for immutable, source-free resting slots.
+#[derive(PartialEq)]
+pub(super) enum PublishedReads {
+    None,
+    Global(u32),
+    Frame(usize, u32),
+    Local(u32),
+    Many(Box<PropertyReads>),
+}
+
+impl FromIterator<(Option<usize>, u32)> for PublishedReads {
+    fn from_iter<I: IntoIterator<Item = (Option<usize>, u32)>>(reads: I) -> Self {
+        let mut reads = reads.into_iter();
+        let Some(first) = reads.next() else {
+            return Self::None;
+        };
+        if let Some(second) = reads.next() {
+            return Self::Many(Box::new([first, second].into_iter().chain(reads).collect()));
+        }
+        match first {
+            (Some(frame), dag) => Self::Frame(frame, dag),
+            (None, dag) => Self::Global(dag),
+        }
+    }
+}
+
+impl PublishedReads {
+    // Controller entries survive successive projections. Reuse the existing
+    // guard list when a control is repeatedly sampled under several guards.
+    pub(super) fn update(&mut self, reads: impl Iterator<Item = (Option<usize>, u32)>) {
+        if let Self::Many(storage) = self {
+            storage.clear();
+            storage.extend(reads);
+        } else {
+            *self = reads.collect();
+        }
+    }
+
+    pub(super) fn expand(&self, frame: usize) -> PropertyReads {
+        match self {
+            Self::None => PropertyReads::new(),
+            Self::Global(dag) => smallvec::smallvec![(None, *dag)],
+            Self::Frame(id, dag) => smallvec::smallvec![(Some(*id), *dag)],
+            Self::Local(dag) => smallvec::smallvec![(Some(frame), *dag)],
+            Self::Many(reads) => (**reads).clone(),
+        }
+    }
+}
+
+// Slots follow first occurrence order, even when a later inline declaration
+// replaces a skin winner. Only the dynamic winners need per-node storage.
+pub(super) enum SampleSlot {
+    Static(PropertySample),
+    Dynamic(usize),
+}
+
+#[derive(Default)]
+pub(super) struct Samples {
+    pub(super) slots: Option<Arc<[SampleSlot]>>,
+    pub(super) values: Vec<PropertySample>,
+}
+
+impl From<Vec<PropertySample>> for Samples {
+    fn from(values: Vec<PropertySample>) -> Self {
+        Self {
+            slots: None,
+            values,
+        }
+    }
+}
+
+impl Samples {
+    pub(super) fn len(&self) -> usize {
+        self.slots
+            .as_ref()
+            .map_or(self.values.len(), |slots| slots.len())
+    }
+
+    pub(super) fn get(&self, i: usize) -> &PropertySample {
+        match self.slots.as_ref().map(|slots| &slots[i]) {
+            Some(SampleSlot::Static(sample)) => sample,
+            Some(SampleSlot::Dynamic(slot)) => &self.values[*slot],
+            None => &self.values[i],
+        }
+    }
+
+    pub(super) fn dynamic_index(&self, i: usize) -> Option<usize> {
+        match self.slots.as_ref().map(|slots| &slots[i]) {
+            Some(SampleSlot::Static(_)) => None,
+            Some(SampleSlot::Dynamic(slot)) => Some(*slot),
+            None => Some(i),
+        }
+    }
+
+    pub(super) fn iter(&self) -> impl DoubleEndedIterator<Item = &PropertySample> {
+        (0..self.len()).map(|i| self.get(i))
+    }
+
+    pub(super) fn active_values_match(&self, other: &Self) -> bool {
+        self.len() == other.len()
+            && self.iter().zip(other.iter()).all(|(a, b)| {
                 a.key == b.key
                     && a.published.value == b.published.value
                     && a.published.known == b.published.known
+            })
+    }
+
+    #[cfg(all(test, feature = "source"))]
+    pub(super) fn matches(&self, frame: usize, other: &Self, other_frame: usize) -> bool {
+        self.active_values_match(other)
+            && self.iter().zip(other.iter()).all(|(a, b)| {
+                a.name == b.name
+                    && a.published.origin == b.published.origin
+                    && a.published.reads.expand(frame) == b.published.reads.expand(other_frame)
             })
     }
 }
@@ -264,7 +374,8 @@ impl PropertySample {
 #[derive(PartialEq)]
 pub(super) struct PublishedValue {
     pub(super) value: Option<UiValue>,
-    pub(super) reads: PropertyReads,
+    pub(super) origin: StyleOrigin,
+    pub(super) reads: PublishedReads,
     pub(super) known: bool,
 }
 
@@ -336,59 +447,57 @@ impl MountedBundle {
         let Some(prop) = AnimProp::from_name(property) else {
             return false;
         };
-        let next = if let Some(mut value) = value {
-            let ty = match prop {
-                AnimProp::Bg | AnimProp::BorderColor | AnimProp::Color | AnimProp::Tint => {
-                    TY_COLOR_ID
+        let next =
+            if let Some(mut value) = value {
+                let ty =
+                    match prop {
+                        AnimProp::Bg | AnimProp::BorderColor | AnimProp::Color | AnimProp::Tint => {
+                            TY_COLOR_ID
+                        }
+                        AnimProp::Rotate => TY_ANGLE_ID,
+                        AnimProp::X | AnimProp::Y => {
+                            if let Some(px) = value.as_f64() {
+                                value = UiValue::Length(fret_core::layout::Length::Px(px as f32));
+                            }
+                            TY_LENGTH_ID
+                        }
+                        AnimProp::Transform | AnimProp::Pivot | AnimProp::BoxShadow => {
+                            let Some(ty) = self.bundle.nodes[index].props().iter().rev().find_map(
+                                |property| {
+                                    (self.bundle.program.string(property.binding.name)
+                                        == Some(prop.as_str()))
+                                    .then(|| {
+                                        self.bundle
+                                            .program
+                                            .dag(property.binding.dag)
+                                            .map(|dag| dag.result_ty)
+                                    })
+                                    .flatten()
+                                },
+                            ) else {
+                                return false;
+                            };
+                            ty
+                        }
+                        _ => TY_NUMBER_ID,
+                    } | NULLABLE_TYPE_BIT;
+                if matches!(ty & !NULLABLE_TYPE_BIT, TY_NUMBER_ID | TY_ANGLE_ID)
+                    && let Some(number) = value.as_f64()
+                {
+                    value = UiValue::F64(number);
                 }
-                AnimProp::Rotate => TY_ANGLE_ID,
-                AnimProp::X | AnimProp::Y => {
-                    if let Some(px) = value.as_f64() {
-                        value = UiValue::Length(fret_core::layout::Length::Px(px as f32));
-                    }
-                    TY_LENGTH_ID
+                if !super::vm::accepts_ui(
+                    &self.bundle.program,
+                    &super::events::RecordFields(&self.bundle.record_fields),
+                    ty,
+                    &value,
+                ) {
+                    return false;
                 }
-                AnimProp::Transform | AnimProp::Pivot | AnimProp::BoxShadow => {
-                    let Some(ty) =
-                        self.bundle.nodes[index]
-                            .props
-                            .iter()
-                            .rev()
-                            .find_map(|property| {
-                                (self.bundle.program.string(property.binding.name)
-                                    == Some(prop.as_str()))
-                                .then(|| {
-                                    self.bundle
-                                        .program
-                                        .dag(property.binding.dag)
-                                        .map(|dag| dag.result_ty)
-                                })
-                                .flatten()
-                            })
-                    else {
-                        return false;
-                    };
-                    ty
-                }
-                _ => TY_NUMBER_ID,
-            } | NULLABLE_TYPE_BIT;
-            if matches!(ty & !NULLABLE_TYPE_BIT, TY_NUMBER_ID | TY_ANGLE_ID)
-                && let Some(number) = value.as_f64()
-            {
-                value = UiValue::F64(number);
-            }
-            if !super::vm::accepts_ui(
-                &self.bundle.program,
-                &super::events::RecordFields(&self.bundle.record_fields),
-                ty,
-                &value,
-            ) {
-                return false;
-            }
-            Some((prop, ty, value))
-        } else {
-            None
-        };
+                Some((prop, ty, value))
+            } else {
+                None
+            };
         match next {
             Some(next) => {
                 let values = self
@@ -448,14 +557,14 @@ impl MountedBundle {
         for node in nodes {
             let controller = node.captures_control_properties();
             let mut register = |key: SmolStr, reads: PropertyReads| {
-                for path in self.property_reads(&reads).1 {
+                for path in self.property_reads(reads).1 {
                     readers
                         .entry(path)
                         .or_default()
                         .insert((node.node, key.clone()));
                 }
             };
-            for prop in &node.props {
+            for prop in node.props() {
                 if prop.directive.is_some() {
                     continue;
                 }
@@ -472,7 +581,7 @@ impl MountedBundle {
                     .chain(&prop.guards)
                     .map(|guard| (Some(guard.instance), guard.dag))
                     .collect();
-                reads.push((Some(prop.instance), prop.binding.dag));
+                reads.push((Some(node.prop_instance(prop)), prop.binding.dag));
                 register(style::property_key(&node.tag, name), reads);
             }
             for property in self
@@ -484,7 +593,10 @@ impl MountedBundle {
                 .into_iter()
                 .flatten()
             {
-                register(property.key.clone(), property.published.reads.clone());
+                register(
+                    property.key.clone(),
+                    property.published.reads.expand(node.instance),
+                );
             }
         }
         readers
@@ -493,7 +605,7 @@ impl MountedBundle {
     pub(crate) fn property_is_bound(&self, id: NodeId, name: &str) -> bool {
         self.node_index(id).is_some_and(|index| {
             let node = &self.bundle.nodes[index];
-            node.props
+            node.props()
                 .iter()
                 .rev()
                 .find(|prop| {
@@ -522,7 +634,7 @@ impl MountedBundle {
             .filter(|_| captured.is_none());
         captured
             .into_iter()
-            .flatten()
+            .flat_map(Samples::iter)
             .map(|sample| sample.key.as_str())
             .chain(
                 control
@@ -673,7 +785,7 @@ impl MountedBundle {
             if let Some(inputs) = &frame.loop_inputs {
                 let (dag, key) = inputs.row_key?;
                 let (known, paths) =
-                    self.property_reads(&smallvec::smallvec![(Some(instance), dag)]);
+                    self.property_reads(smallvec::smallvec![(Some(instance), dag)]);
                 return (known
                     && paths
                         .iter()
@@ -723,7 +835,11 @@ impl MountedBundle {
             return None;
         }
         let published = self.active_sample(id, name)?;
-        let (known, paths) = self.property_reads(&published.reads);
+        let (known, paths) = self.property_reads(
+            published
+                .reads
+                .expand(self.bundle.nodes[self.node_index(id)?].instance),
+        );
         published.public(store, known, &paths)
     }
 
@@ -737,7 +853,11 @@ impl MountedBundle {
         if self.host.tree != tree.id() || !self.is_live_node(node) {
             return None;
         }
-        let [(instance, dag)] = self.active_sample(node, name)?.reads.as_slice() else {
+        let reads = self
+            .active_sample(node, name)?
+            .reads
+            .expand(self.bundle.nodes[self.node_index(node)?].instance);
+        let [(instance, dag)] = reads.as_slice() else {
             return None;
         };
         let dag = self.bundle.program.dag(*dag)?;
@@ -787,16 +907,21 @@ impl MountedBundle {
         name: &str,
     ) -> Option<&UiValue> {
         let published = self.active_sample(id, name)?;
-        self.candidate_sample(previous, store, published)
+        self.candidate_sample(previous, store, id, published)
     }
 
     pub(super) fn candidate_sample<'a>(
         &self,
         previous: Option<&super::reload::PriorState<'_>>,
         store: &DataStore,
+        id: NodeId,
         published: &'a PublishedValue,
     ) -> Option<&'a UiValue> {
-        let origins = self.walk_property_reads(&mut published.reads.clone());
+        let origins = self.walk_property_reads(
+            &mut published
+                .reads
+                .expand(self.bundle.nodes[self.node_index(id)?].instance),
+        );
         let public = origins.known
             && origins.targets.into_iter().all(|target| {
                 let path = match target {
@@ -908,20 +1033,21 @@ impl MountedBundle {
             .preview_properties
             .get(&node)
             .or_else(|| self.bundle.lifecycle.tables.properties.get(&node))?;
-        Some(samples.iter().map(|sample| {
-            let (known, dependencies) = self.property_reads(&sample.published.reads);
+        let frame = self.bundle.nodes[self.node_index(node)?].instance;
+        Some(samples.iter().map(move |sample| {
+            let (known, dependencies) = self.property_reads(sample.published.reads.expand(frame));
             let value = sample.published.public(store, known, &dependencies);
             (
                 sample.name.as_str(),
                 value,
-                sample.origin.name(),
+                sample.published.origin.name(),
                 dependencies.into_vec(),
             )
         }))
     }
 
-    fn property_reads(&self, reads: &PropertyReads) -> (bool, SmallVec<[PathId; 4]>) {
-        let origins = self.walk_property_reads(&mut reads.clone());
+    fn property_reads(&self, mut reads: PropertyReads) -> (bool, SmallVec<[PathId; 4]>) {
+        let origins = self.walk_property_reads(&mut reads);
         let mut known = origins.known;
         let mut paths: SmallVec<[_; 4]> = origins
             .targets
@@ -940,9 +1066,10 @@ impl MountedBundle {
     pub(super) fn public_property_sample<'a>(
         &self,
         store: &DataStore,
+        frame: usize,
         sample: &'a PropertySample,
     ) -> Option<&'a UiValue> {
-        let (known, paths) = self.property_reads(&sample.published.reads);
+        let (known, paths) = self.property_reads(sample.published.reads.expand(frame));
         sample.published.public(store, known, &paths)
     }
 
@@ -1365,5 +1492,22 @@ export component App() @max_depth({depth}, remaining as rem) {{
                 .iter()
                 .all(|&node| tree.style(node).unwrap().opacity == 0.75)
         );
+    }
+}
+
+#[test]
+fn published_reads_preserve_full_width_frames_and_guard_order() {
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(size_of::<PropertySample>(), 96);
+    let reads = [
+        (Some(usize::MAX), 7),
+        (None, 0),
+        (Some(3), 1),
+        (Some(42), u32::MAX),
+        (Some(1), 9),
+    ];
+    for len in 0..=reads.len() {
+        let compact: PublishedReads = reads[..len].iter().copied().collect();
+        assert_eq!(compact.expand(4).as_slice(), &reads[..len]);
     }
 }
