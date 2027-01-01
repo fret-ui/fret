@@ -148,18 +148,10 @@ pub fn patch_batch(input: &[u8]) -> Option<Result<(), Vec<ValidationIssue>>> {
         );
         let mut tag_scopes = BTreeMap::new();
         tag_scopes.insert("entry.fret".into(), TagScope::default());
-        let snapshot = PatchSnapshot {
-            entry: "entry.fret".into(),
-            sources,
-            context: Default::default(),
-            catalog: standard_descriptor_catalog(),
-            tag_scopes,
-        };
-        let batch = PatchBatch {
-            protocol: 1,
-            baseline: snapshot.baseline(),
-            ops,
-        };
+        let snapshot =
+            PatchSnapshot::new("entry.fret".into(), sources, standard_descriptor_catalog())
+                .with_tag_scopes(tag_scopes);
+        let batch = PatchBatch::new(1, snapshot.baseline(), ops);
         let plan = plan_patch(&snapshot, &batch, None).map_err(|error| {
             vec![ValidationIssue::new(
                 ValidationKind::Blueprint,
@@ -168,7 +160,7 @@ pub fn patch_batch(input: &[u8]) -> Option<Result<(), Vec<ValidationIssue>>> {
             )]
         })?;
         let patched_text = plan
-            .drafts
+            .drafts()
             .get("entry.fret")
             .map(Source::text)
             .unwrap_or(PATCH_FIXTURE);

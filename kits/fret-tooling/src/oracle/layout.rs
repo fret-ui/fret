@@ -53,12 +53,31 @@ pub enum LayoutIssueKind {
 /// Layout defect paired with its reportable evidence.
 #[derive(Debug)]
 pub struct LayoutIssue {
+    pub(crate) node: NodeId,
+    pub(crate) kind: LayoutIssueKind,
+    pub(crate) finding: OracleFinding,
+}
+
+impl LayoutIssue {
     /// Affected node in the inspected tree.
-    pub node: NodeId,
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+
     /// Geometry or text rule that was violated.
-    pub kind: LayoutIssueKind,
+    pub fn kind(&self) -> LayoutIssueKind {
+        self.kind
+    }
+
     /// Diagnostic evidence and source locations for this issue.
-    pub finding: OracleFinding,
+    pub fn finding(&self) -> &OracleFinding {
+        &self.finding
+    }
+
+    /// Takes ownership of the finding.
+    pub fn into_finding(self) -> OracleFinding {
+        self.finding
+    }
 }
 
 /// Position of a visited node in the inspected surface.
@@ -80,36 +99,107 @@ pub enum LayoutPosition {
 /// Position and geometry recorded for a visited node.
 #[derive(Debug)]
 pub struct LayoutNode {
+    node: NodeId,
+    position: LayoutPosition,
+    bounds: Option<Rect>,
+}
+
+impl LayoutNode {
     /// Identity in the retained tree.
-    pub node: NodeId,
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+
     /// Root, layer or parent-relative location.
-    pub position: LayoutPosition,
+    pub fn position(&self) -> LayoutPosition {
+        self.position
+    }
+
     /// Visual bounds or layout fallback when available.
-    pub bounds: Option<Rect>,
+    pub fn bounds(&self) -> Option<Rect> {
+        self.bounds
+    }
 }
 
 /// Results of traversing the surface and its active layers.
 #[derive(Debug, Default)]
 pub struct LayoutInspection {
+    nodes: Vec<LayoutNode>,
+    issues: Vec<LayoutIssue>,
+    text_scale: Option<OracleFinding>,
+}
+
+impl LayoutInspection {
+    /// Extracts the reported defects in traversal order.
+    pub fn into_issues(self) -> Vec<LayoutIssue> {
+        self.issues
+    }
+
     /// Visited nodes and their observed bounds.
-    pub nodes: Vec<LayoutNode>,
+    pub fn nodes(&self) -> &[LayoutNode] {
+        &self.nodes
+    }
+
     /// Detected geometry and text problems.
-    pub issues: Vec<LayoutIssue>,
+    pub fn issues(&self) -> &[LayoutIssue] {
+        &self.issues
+    }
+
     /// Coverage finding when text does not respond to scaling.
-    pub text_scale: Option<OracleFinding>,
+    pub fn text_scale(&self) -> Option<&OracleFinding> {
+        self.text_scale.as_ref()
+    }
+
+    /// Returns `(nodes, issues, text_scale)` without cloning.
+    pub fn into_parts(self) -> (Vec<LayoutNode>, Vec<LayoutIssue>, Option<OracleFinding>) {
+        (self.nodes, self.issues, self.text_scale)
+    }
 }
 
 /// Retained source metadata is optional for surfaces created directly in Rust.
 #[derive(Debug, Clone, Copy)]
 pub struct LayoutSource<'a> {
+    pub(crate) store: &'a DataStore,
+    pub(crate) mount: &'a MountedBundle,
+    pub(crate) blueprint: Option<&'a UiBlueprint>,
+    pub(crate) uri: &'a str,
+}
+
+impl<'a> LayoutSource<'a> {
+    /// Links a mount to its backing store and fallback document URI.
+    pub fn new(
+        store: &'a DataStore,
+        mount: &'a MountedBundle,
+        blueprint: Option<&'a UiBlueprint>,
+        uri: &'a str,
+    ) -> Self {
+        Self {
+            store,
+            mount,
+            blueprint,
+            uri,
+        }
+    }
+
     /// Bindings associated with the presented surface.
-    pub store: &'a DataStore,
+    pub fn store(&self) -> &'a DataStore {
+        self.store
+    }
+
     /// Mount linking retained nodes to their authored sources.
-    pub mount: &'a MountedBundle,
+    pub fn mount(&self) -> &'a MountedBundle {
+        self.mount
+    }
+
     /// Used to resolve the source URI of imported spans.
-    pub blueprint: Option<&'a UiBlueprint>,
+    pub fn blueprint(&self) -> Option<&'a UiBlueprint> {
+        self.blueprint
+    }
+
     /// Fallback document URI for source locations.
-    pub uri: &'a str,
+    pub fn uri(&self) -> &'a str {
+        self.uri
+    }
 }
 
 impl LayoutSource<'_> {
@@ -138,18 +228,73 @@ impl LayoutSource<'_> {
 /// Presented surface, text resources and policy for layout inspection.
 #[derive(Debug)]
 pub struct LayoutInput<'a> {
+    tree: &'a UiTree,
+    root: NodeId,
+    source: Option<LayoutSource<'a>>,
+    text: &'a mut TextLayoutCache,
+    text_scale: f32,
+    policy: LayoutPolicy,
+}
+
+impl<'a> LayoutInput<'a> {
+    /// Inspects a surface at unit text scale without source mappings.
+    pub fn new(
+        tree: &'a UiTree,
+        root: NodeId,
+        text: &'a mut TextLayoutCache,
+        policy: LayoutPolicy,
+    ) -> Self {
+        Self {
+            tree,
+            root,
+            source: None,
+            text,
+            text_scale: 1.0,
+            policy,
+        }
+    }
+
+    /// Sets the source mapping for diagnostics when backed by a blueprint.
+    pub fn with_source(mut self, source: Option<LayoutSource<'a>>) -> Self {
+        self.source = source;
+        self
+    }
+
+    /// Sets the root text scale relative to the fixture's unscaled root font.
+    pub fn with_text_scale(mut self, text_scale: f32) -> Self {
+        self.text_scale = text_scale;
+        self
+    }
+
     /// Retained tree to inspect.
-    pub tree: &'a UiTree,
+    pub fn tree(&self) -> &'a UiTree {
+        self.tree
+    }
+
     /// Root identifying the surface and its layers.
-    pub root: NodeId,
+    pub fn root(&self) -> NodeId {
+        self.root
+    }
+
     /// Source mapping for diagnostics when backed by a blueprint.
-    pub source: Option<LayoutSource<'a>>,
+    pub fn source(&self) -> Option<LayoutSource<'a>> {
+        self.source
+    }
+
     /// Cache used to measure shaped text.
-    pub text: &'a mut TextLayoutCache,
+    pub fn text(&self) -> &TextLayoutCache {
+        self.text
+    }
+
     /// Root text scale relative to the fixture's unscaled root font.
-    pub text_scale: f32,
+    pub fn text_scale(&self) -> f32 {
+        self.text_scale
+    }
+
     /// Rules governing visibility and required box extents.
-    pub policy: LayoutPolicy,
+    pub fn policy(&self) -> LayoutPolicy {
+        self.policy
+    }
 }
 
 #[derive(Clone, Copy)]

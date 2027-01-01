@@ -34,12 +34,12 @@ const BASE: &str = concat!(
 );
 
 fn source(version: &str) -> ProjectionSource {
-    ProjectionSource {
-        package: PACKAGE.into(),
-        version: version.into(),
-        revision: format!("registry-{version}"),
-        entry: "src/panel.fret".into(),
-    }
+    ProjectionSource::new(
+        PACKAGE.into(),
+        version.into(),
+        format!("registry-{version}"),
+        "src/panel.fret".into(),
+    )
 }
 
 const MANIFEST: &str = r#"[package]
@@ -59,9 +59,8 @@ fn tree(text: &str) -> FileTree {
 }
 
 fn state(text: &str) -> UpgradeState {
-    let mut installed = UpgradeState::capture(LOCK, source("1"), &tree(BASE), &tree(BASE)).unwrap();
-    installed.files = tree(text);
-    installed
+    let installed = UpgradeState::capture(LOCK, source("1"), &tree(BASE), &tree(BASE)).unwrap();
+    installed.with_files(tree(text))
 }
 
 #[test]
@@ -75,34 +74,35 @@ fn snapshot_pins_installed_and_pristine_bytes_independently_and_reads_schema_one
         sha256(local.as_bytes())
     );
     assert_eq!(
-        snapshot.base_files["src/panel.fret"].sha256,
+        snapshot.base_files["src/panel.fret"].sha256(),
         sha256(BASE.as_bytes())
     );
     assert_eq!(
         snapshot.base_files["src/panel.fret"]
-            .cst
-            .as_ref()
+            .cst()
             .unwrap()
-            .grammar_revision,
+            .grammar_revision(),
         1
     );
-    assert!(snapshot.base_files["icons/mark.bin"].cst.is_none());
+    assert!(snapshot.base_files["icons/mark.bin"].cst().is_none());
     assert_eq!(
-        read_package_mappings(&installed.lock).unwrap(),
+        read_package_mappings(installed.lock()).unwrap(),
         read_package_mappings(LOCK).unwrap()
     );
     assert_eq!(
         UpgradeState::capture(LOCK, source("1"), &tree(BASE), &tree(&local)).unwrap(),
         installed
     );
-    let mut forged = installed.clone();
-    forged.base.get_mut("src/panel.fret").unwrap().push(b' ');
+    let (files, lock, metadata, mut base) = installed.clone().into_parts();
+    base.get_mut("src/panel.fret").unwrap().push(b' ');
+    let forged = UpgradeState::new(files, lock, metadata, base);
     assert!(matches!(
         plan(&forged, &source("2"), &tree(BASE)),
         Err(UpgradeError::Integrity(_))
     ));
-    forged = installed;
-    forged.snapshot.push(b'\n');
+    let (files, lock, mut metadata, base) = installed.into_parts();
+    metadata.push(b'\n');
+    let forged = UpgradeState::new(files, lock, metadata, base);
     assert!(matches!(
         plan(&forged, &source("2"), &tree(BASE)),
         Err(UpgradeError::Integrity(_))
@@ -118,16 +118,16 @@ fn independent_properties_merge_losslessly_in_both_directions() {
         .replace("opacity: 0.5", "opacity: 0.8")
         .replace("skin: PanelSkin", "skin: PanelSkin, pad: 4px");
     let result = merge(BASE, &local, &upstream).unwrap();
-    assert_eq!(result.conflicts, vec![]);
+    assert_eq!(result.conflicts(), vec![]);
     assert_eq!(
-        result.output,
+        result.output(),
         local
             .replace("opacity: 0.5", "opacity: 0.8")
             .replace("skin: PanelSkin", "skin: PanelSkin, pad: 4px")
     );
     let reverse = merge(BASE, &upstream, &local).unwrap();
-    assert!(reverse.conflicts.is_empty());
-    assert!(diff(&result.output, &reverse.output).unwrap().is_empty());
+    assert!(reverse.conflicts().is_empty());
+    assert!(diff(result.output(), reverse.output()).unwrap().is_empty());
 }
 
 #[test]
@@ -153,9 +153,9 @@ fn inserted_items_keep_unattached_comments_and_inline_list_boundaries() {
             "row &empty\r\n    row &sibling",
         );
     let result = merge(base, &local, &upstream).unwrap();
-    assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
+    assert!(result.conflicts().is_empty(), "{:?}", result.conflicts());
     assert_eq!(
-        result.output,
+        result.output(),
         upstream
             .replace("opacity: 0.8", "opacity /* local note */ : 0.4")
             .replace("opacity: 1.0", "opacity: 0.5")
@@ -168,8 +168,8 @@ fn moving_a_node_does_not_reindent_multiline_literal_bytes() {
     let local = base.replace("first", "custom");
     let upstream = "@fret(1)\ncomponent Panel() {\n    col {\n        text &caption(r#\"first\n    second\"#)\n    }\n}\n";
     let result = merge(base, &local, upstream).unwrap();
-    assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
-    assert_eq!(result.output, upstream.replace("first", "custom"));
+    assert!(result.conflicts().is_empty(), "{:?}", result.conflicts());
+    assert_eq!(result.output(), upstream.replace("first", "custom"));
 }
 
 #[test]
@@ -181,21 +181,25 @@ fn named_actuals_attachments_and_local_when_merge() {
         "h: 30px, pad: 4px) as export part panel: Skin<Paint> { when .hover { opacity: 0.9 } }",
     );
     let result = merge(base, &local, &upstream).unwrap();
-    assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
+    assert!(result.conflicts().is_empty(), "{:?}", result.conflicts());
     assert_eq!(
-        result.output,
+        result.output(),
         upstream.replace("w: 80px", "w: 110px, opacity: 0.5")
     );
-    assert!(fret_syntax::parse(&result.output).is_ok());
+    assert!(fret_syntax::parse(result.output()).is_ok());
 
     let base = "@fret(1)\ncomponent Panel() { row &panel }\n";
     let local = base.replace("&panel", "&panel @focus(scope: .trap)");
     let upstream = base.replace("&panel", "&panel as export part panel: Skin<Paint>");
     let result = merge(base, &local, &upstream).unwrap();
-    assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
-    assert!(result.output.contains("@focus(scope: .trap)"));
-    assert!(result.output.contains("as export part panel: Skin<Paint>"));
-    assert!(fret_syntax::parse(&result.output).is_ok());
+    assert!(result.conflicts().is_empty(), "{:?}", result.conflicts());
+    assert!(result.output().contains("@focus(scope: .trap)"));
+    assert!(
+        result
+            .output()
+            .contains("as export part panel: Skin<Paint>")
+    );
+    assert!(fret_syntax::parse(result.output()).is_ok());
 }
 
 #[test]
@@ -204,9 +208,9 @@ fn appended_actual_preserves_a_local_trailing_comment() {
     let local = base.replace("w: 80px", "w: 110px // keep this note");
     let upstream = base.replace("w: 80px", "w: 80px,\n        h: 20px");
     let result = merge(base, &local, &upstream).unwrap();
-    assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
+    assert!(result.conflicts().is_empty(), "{:?}", result.conflicts());
     assert_eq!(
-        result.output,
+        result.output(),
         upstream.replace("w: 80px,", "w: 110px, // keep this note")
     );
 }
@@ -225,12 +229,12 @@ fn handle_wrap_and_part_unwrap_keep_customizations() {
         );
     let local = BASE.replace("80px", "110px");
     let result = merge(BASE, &local, &wrapped).unwrap();
-    assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
-    assert!(result.output.contains("col &frame"));
-    assert!(result.output.contains("w: 110px"));
-    assert_eq!(result.output.matches("/// The public panel.").count(), 1);
+    assert!(result.conflicts().is_empty(), "{:?}", result.conflicts());
+    assert!(result.output().contains("col &frame"));
+    assert!(result.output().contains("w: 110px"));
+    assert_eq!(result.output().matches("/// The public panel.").count(), 1);
     assert!(diff(BASE, &wrapped).unwrap().iter().any(|change| {
-        change.kind == ChangeKind::Wrap && change.address.last().unwrap() == "&panel"
+        change.kind() == ChangeKind::Wrap && change.address().last().unwrap() == "&panel"
     }));
     let wrapped_part = BASE.replace(
         "        text(\"base\") as export part caption: Skin<Typography>",
@@ -238,13 +242,14 @@ fn handle_wrap_and_part_unwrap_keep_customizations() {
     );
     let local = wrapped_part.replace("\"base\"", "\"custom\"");
     let result = merge(&wrapped_part, &local, BASE).unwrap();
-    assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
-    assert_eq!(result.output, BASE.replace("\"base\"", "\"custom\""));
+    assert!(result.conflicts().is_empty(), "{:?}", result.conflicts());
+    assert_eq!(result.output(), BASE.replace("\"base\"", "\"custom\""));
     assert!(diff(&wrapped_part, BASE).unwrap().iter().any(|change| {
-        change.kind == ChangeKind::Unwrap && change.address.last().unwrap() == "export part caption"
+        change.kind() == ChangeKind::Unwrap
+            && change.address().last().unwrap() == "export part caption"
     }));
     let result = merge(&wrapped_part, BASE, &local).unwrap();
-    assert_eq!(result.output, BASE.replace("\"base\"", "\"custom\""));
+    assert_eq!(result.output(), BASE.replace("\"base\"", "\"custom\""));
 }
 
 #[test]
@@ -275,7 +280,7 @@ component Panel() { row { slot content { text("base") } } }
         .replace("row { slot content", "row { col { slot content")
         .replace("text(\"base\") } } }", "text(\"base\") } } } }");
     let result = merge(base, &local, &upstream).unwrap();
-    assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
+    assert!(result.conflicts().is_empty(), "{:?}", result.conflicts());
     for expected in [
         "width: Int = 10",
         "height: Int = 23",
@@ -289,13 +294,13 @@ component Panel() { row { slot content { text("base") } } }
         "col { slot content { text(\"custom\") } }",
     ] {
         assert!(
-            result.output.contains(expected),
+            result.output().contains(expected),
             "{expected:?} in {}",
-            result.output
+            result.output()
         );
     }
     assert!(diff(base, &upstream).unwrap().iter().any(|change| {
-        change.kind == ChangeKind::Wrap && change.address.last().unwrap() == "slot content"
+        change.kind() == ChangeKind::Wrap && change.address().last().unwrap() == "slot content"
     }));
 }
 
@@ -305,15 +310,14 @@ fn a_value_edit_conflicts_with_a_local_comment_inside_the_same_expression() {
     let local = base.replace("+ 10dp", "+ /* room for controls */ 10dp");
     let upstream = base.replace("10dp", "20dp");
     let result = merge(base, &local, &upstream).unwrap();
-    assert_eq!(result.output, local);
-    assert_eq!(result.conflicts.len(), 1);
-    let conflict = &result.conflicts[0];
-    assert_eq!(conflict.kind, ConflictKind::EditEdit);
-    assert_eq!(conflict.address, ["component Panel", "&panel", "w"]);
+    assert_eq!(result.output(), local);
+    assert_eq!(result.conflicts().len(), 1);
+    let conflict = &result.conflicts()[0];
+    assert_eq!(conflict.kind(), ConflictKind::EditEdit);
+    assert_eq!(conflict.address(), ["component Panel", "&panel", "w"]);
     assert!(
         conflict
-            .local
-            .as_deref()
+            .local()
             .unwrap()
             .contains("/* room for controls */")
     );
@@ -325,13 +329,13 @@ fn actual_and_when_edits_report_conflicts_at_their_exact_slots() {
     let local = base.replace("80px", "110px").replace("#fff", "#abc");
     let upstream = base.replace("80px", "90px").replace("#fff", "#123");
     let conflict = merge(base, &local, &upstream).unwrap();
-    assert_eq!(conflict.output, local);
-    assert_eq!(conflict.conflicts.len(), 2);
+    assert_eq!(conflict.output(), local);
+    assert_eq!(conflict.conflicts().len(), 2);
     assert!(
         conflict
-            .conflicts
+            .conflicts()
             .iter()
-            .all(|conflict| conflict.kind == ConflictKind::EditEdit)
+            .all(|conflict| conflict.kind() == ConflictKind::EditEdit)
     );
     for address in [
         &["component Panel", "&panel", "when .hover", "bg"][..],
@@ -339,9 +343,9 @@ fn actual_and_when_edits_report_conflicts_at_their_exact_slots() {
     ] {
         assert!(
             conflict
-                .conflicts
+                .conflicts()
                 .iter()
-                .any(|conflict| conflict.address == address)
+                .any(|conflict| conflict.address() == address)
         );
     }
 
@@ -349,11 +353,11 @@ fn actual_and_when_edits_report_conflicts_at_their_exact_slots() {
     let local = base.replace("&panel", "&panel(w: 80px)");
     let upstream = base.replace("&panel", "&panel(w: 90px)");
     let result = merge(base, &local, &upstream).unwrap();
-    assert_eq!(result.output, local);
-    assert_eq!(result.conflicts.len(), 1);
-    assert_eq!(result.conflicts[0].kind, ConflictKind::AddAdd);
+    assert_eq!(result.output(), local);
+    assert_eq!(result.conflicts().len(), 1);
+    assert_eq!(result.conflicts()[0].kind(), ConflictKind::AddAdd);
     assert_eq!(
-        result.conflicts[0].address,
+        result.conflicts()[0].address(),
         ["component Panel", "&panel", "w"]
     );
 }
@@ -364,12 +368,12 @@ fn deletion_against_edit_and_divergent_wrap_preserve_local() {
     let (prefix, _) = BASE.split_once("    /// The public panel.").unwrap();
     let removed = format!("{prefix}    row {{}}\r\n}}\r\n");
     let result = merge(BASE, &local, &removed).unwrap();
-    assert_eq!(result.output, local);
+    assert_eq!(result.output(), local);
     assert!(
         result
-            .conflicts
+            .conflicts()
             .iter()
-            .any(|conflict| conflict.kind == ConflictKind::DeleteEdit)
+            .any(|conflict| conflict.kind() == ConflictKind::DeleteEdit)
     );
 
     let left = BASE
@@ -380,11 +384,11 @@ fn deletion_against_edit_and_divergent_wrap_preserve_local() {
         .replace("Typography>\r\n    }\r\n", "Typography>\r\n    } }\r\n");
     let right = left.replace("&left", "&right");
     let result = merge(BASE, &left, &right).unwrap();
-    assert_eq!(result.output, left);
-    assert!(result.conflicts.iter().any(|conflict| {
-        conflict.kind == ConflictKind::MoveMove
+    assert_eq!(result.output(), left);
+    assert!(result.conflicts().iter().any(|conflict| {
+        conflict.kind() == ConflictKind::MoveMove
             && conflict
-                .address
+                .address()
                 .last()
                 .is_some_and(|address| address == "&panel")
     }));
@@ -398,13 +402,13 @@ fn conflicting_value_is_structured_and_never_published() {
     let upgrade = plan(&before, &source("2"), &tree(&upstream)).unwrap();
     let (path, conflict) = upgrade.conflicts().next().unwrap();
     assert_eq!(path, "src/panel.fret");
-    assert_eq!(conflict.kind, ConflictKind::EditEdit);
-    assert_eq!(conflict.address, ["component Panel", "&panel", "w"]);
-    assert_eq!(conflict.base.as_deref(), Some("w: 80px"));
-    assert_eq!(conflict.local.as_deref(), Some("w: 110px"));
-    assert_eq!(conflict.upstream.as_deref(), Some("w: 90px"));
+    assert_eq!(conflict.kind(), ConflictKind::EditEdit);
+    assert_eq!(conflict.address(), ["component Panel", "&panel", "w"]);
+    assert_eq!(conflict.base(), Some("w: 80px"));
+    assert_eq!(conflict.local(), Some("w: 110px"));
+    assert_eq!(conflict.upstream(), Some("w: 90px"));
     assert_eq!(
-        upgrade.candidate().files["src/panel.fret"],
+        upgrade.candidate().files()["src/panel.fret"],
         local.as_bytes()
     );
     let mut fs = MemoryFs::new(before.clone());
@@ -452,13 +456,13 @@ fn apply_rolls_back_and_reapplies_exactly_then_noops() {
     let mut fs = MemoryFs::new(before.clone());
     let receipt = apply(&mut fs, &upgrade).unwrap().unwrap();
     let after = fs.current.clone();
-    assert_ne!(before.lock, after.lock);
-    assert_ne!(before.snapshot, after.snapshot);
+    assert_ne!(before.lock(), after.lock());
+    assert_ne!(before.snapshot(), after.snapshot());
     assert_eq!(
-        after.files["src/panel.fret"],
+        after.files()["src/panel.fret"],
         local.replace("opacity: 0.5", "opacity: 0.8").as_bytes()
     );
-    assert_eq!(after.base, upstream);
+    assert_eq!(after.base(), &upstream);
     rollback(&mut fs, &receipt).unwrap();
     assert_eq!(fs.current, before);
     apply(&mut fs, &upgrade).unwrap().unwrap();
@@ -478,7 +482,7 @@ fn apply_rolls_back_and_reapplies_exactly_then_noops() {
     );
     let third = plan(&after, &source("3"), &third).unwrap();
     assert_eq!(
-        third.conflicts().next().unwrap().1.local.as_deref(),
+        third.conflicts().next().unwrap().1.local(),
         Some("w: 110px")
     );
 }
@@ -503,8 +507,7 @@ fn stale_inputs_and_publication_faults_do_not_clobber_local_bytes() {
     fs.corrupt_stage = false;
 
     fs.current
-        .files
-        .insert("note.txt".into(), b"local edit".to_vec());
+        .insert_file("note.txt".into(), b"local edit".to_vec());
     let stale = fs.current.clone();
     assert!(matches!(apply(&mut fs, &upgrade), Err(UpgradeError::Stale)));
     assert_eq!(fs.current, stale);
@@ -512,8 +515,7 @@ fn stale_inputs_and_publication_faults_do_not_clobber_local_bytes() {
     fs.current = before;
     let receipt = apply(&mut fs, &upgrade).unwrap().unwrap();
     fs.current
-        .files
-        .insert("note.txt".into(), b"post-apply edit".to_vec());
+        .insert_file("note.txt".into(), b"post-apply edit".to_vec());
     let stale = fs.current.clone();
     assert!(matches!(
         rollback(&mut fs, &receipt),
@@ -569,9 +571,7 @@ fn file_additions_removals_and_local_only_assets_show_correct_provenance() {
         b"@fret(1)\ncomponent Obsolete() { row {} }\n".to_vec(),
     );
     let mut before = UpgradeState::capture(LOCK, source("1"), &base, &base).unwrap();
-    before
-        .files
-        .insert("notes.txt".into(), b"keep local file".to_vec());
+    before.insert_file("notes.txt".into(), b"keep local file".to_vec());
     let mut upstream = tree(BASE);
     upstream.insert(
         "src/new.fret".into(),
@@ -582,25 +582,27 @@ fn file_additions_removals_and_local_only_assets_show_correct_provenance() {
     let added = upgrade
         .files()
         .iter()
-        .find(|file| file.path == "src/new.fret")
+        .find(|file| file.path() == "src/new.fret")
         .unwrap();
     let removed = upgrade
         .files()
         .iter()
-        .find(|file| file.path == "src/obsolete.fret")
+        .find(|file| file.path() == "src/obsolete.fret")
         .unwrap();
-    assert!(
-        added.upstream_changes.iter().any(
-            |change| change.kind == ChangeKind::Add && change.address == ["component NewPanel"]
-        )
-    );
-    assert!(removed.upstream_changes.iter().any(
-        |change| change.kind == ChangeKind::Remove && change.address == ["component Obsolete"]
+    assert!(added.upstream_changes().iter().any(
+        |change| change.kind() == ChangeKind::Add && change.address() == ["component NewPanel"]
     ));
+    assert!(
+        removed
+            .upstream_changes()
+            .iter()
+            .any(|change| change.kind() == ChangeKind::Remove
+                && change.address() == ["component Obsolete"])
+    );
     let mut fs = MemoryFs::new(before);
     apply(&mut fs, &upgrade).unwrap().unwrap();
-    assert!(!fs.current.files.contains_key("src/obsolete.fret"));
-    assert_eq!(fs.current.files["notes.txt"], b"keep local file");
+    assert!(!fs.current.files().contains_key("src/obsolete.fret"));
+    assert_eq!(fs.current.files()["notes.txt"], b"keep local file");
     let snapshot = fs.current.projection().unwrap();
     assert!(!snapshot.base_files.contains_key("notes.txt"));
     assert_eq!(
@@ -669,7 +671,7 @@ impl UpgradeFs for MemoryFs {
         if &self.current != expected {
             return Err(UpgradeError::Stale);
         }
-        assert_eq!(stage, replacement.files);
+        assert_eq!(&stage, replacement.files());
         self.current = replacement.clone();
         Ok(())
     }

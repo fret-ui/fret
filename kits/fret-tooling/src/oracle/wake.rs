@@ -10,29 +10,83 @@ use super::{
 /// Public origin of a request for further frame work.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WakeAttribution {
+    source: WakeSourceKind,
+    node_id: Option<NodeId>,
+    node_key: Option<String>,
+}
+
+impl WakeAttribution {
+    /// Identifies the source of a wake request.
+    pub fn new(source: WakeSourceKind, node_id: Option<NodeId>, node_key: Option<String>) -> Self {
+        Self {
+            source,
+            node_id,
+            node_key,
+        }
+    }
+
     /// Reason the surface requested another wake.
-    pub source: WakeSourceKind,
+    pub fn source(&self) -> WakeSourceKind {
+        self.source
+    }
+
     /// Node responsible for the request, if attributable.
-    pub node_id: Option<NodeId>,
+    pub fn node_id(&self) -> Option<NodeId> {
+        self.node_id
+    }
+
     /// Public key of the requesting node when disclosure is permitted.
-    pub node_key: Option<String>,
+    pub fn node_key(&self) -> Option<&str> {
+        self.node_key.as_deref()
+    }
 }
 
 /// Paint and outstanding work sampled after presentation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WakeObservation {
-    /// Active sources after filtering private text activity.
-    pub sources: Vec<WakeAttribution>,
-    /// Whether the sampled frame produced a repaint.
-    pub repainted: bool,
-    /// Includes caller-owned controller and choreography work.
-    pub motion_busy: bool,
-    /// Whether layout must feed results back into a later frame.
+    sources: Vec<WakeAttribution>,
+    repainted: bool,
+    motion_busy: bool,
     #[serde(default)]
-    pub pending_layout_feedback: bool,
+    pending_layout_feedback: bool,
 }
 
 impl WakeObservation {
+    /// Records outstanding work and paint activity for one presentation.
+    pub fn new(
+        sources: Vec<WakeAttribution>,
+        repainted: bool,
+        motion_busy: bool,
+        pending_layout_feedback: bool,
+    ) -> Self {
+        Self {
+            sources,
+            repainted,
+            motion_busy,
+            pending_layout_feedback,
+        }
+    }
+
+    /// Active sources after filtering private text activity.
+    pub fn sources(&self) -> &[WakeAttribution] {
+        &self.sources
+    }
+
+    /// Whether the sampled frame produced a repaint.
+    pub fn repainted(&self) -> bool {
+        self.repainted
+    }
+
+    /// Includes caller-owned controller and choreography work.
+    pub fn motion_busy(&self) -> bool {
+        self.motion_busy
+    }
+
+    /// Whether layout must feed results back into a later frame.
+    pub fn pending_layout_feedback(&self) -> bool {
+        self.pending_layout_feedback
+    }
+
     /// Sample public wake attribution after presentation and before consuming the next-frame request.
     pub fn capture(tree: &UiTree, root: NodeId, repainted: bool, motion_busy: bool) -> Self {
         let sources = tree
@@ -176,17 +230,43 @@ pub fn inspect_idle(previous: &WakeObservation, idle: WakeObservation) -> Oracle
 /// One NumberField sample in the injected frame clock's time domain.
 #[derive(Debug, Clone, Copy)]
 pub struct NumberFieldRepeatSample {
-    /// Monotonic test clock time in nanoseconds.
-    pub at_ns: u64,
-    /// Accepted numeric control value, if available.
-    pub value: Option<f64>,
-    /// Controller timer demand at this sample.
-    pub demand: WakeDemand,
-    /// Live pointer captures on the sampled surface.
-    pub captures: usize,
+    at_ns: u64,
+    value: Option<f64>,
+    demand: WakeDemand,
+    captures: usize,
 }
 
 impl NumberFieldRepeatSample {
+    /// Records the field value and scheduling state at the injected time.
+    pub fn new(at_ns: u64, value: Option<f64>, demand: WakeDemand, captures: usize) -> Self {
+        Self {
+            at_ns,
+            value,
+            demand,
+            captures,
+        }
+    }
+
+    /// Monotonic test clock time in nanoseconds.
+    pub fn at_ns(&self) -> u64 {
+        self.at_ns
+    }
+
+    /// Accepted numeric control value, if available.
+    pub fn value(&self) -> Option<f64> {
+        self.value
+    }
+
+    /// Controller timer demand at this sample.
+    pub fn demand(&self) -> WakeDemand {
+        self.demand
+    }
+
+    /// Live pointer captures on the sampled surface.
+    pub fn captures(&self) -> usize {
+        self.captures
+    }
+
     /// Samples Base's controller timers and live pointer captures on the presenting surface.
     pub fn capture(tree: &UiTree, base: &BaseRuntime, surface: NodeId, number: NodeId) -> Self {
         let at_ns = tree.frame_monotonic_ns();

@@ -66,29 +66,28 @@ impl FretTester {
             .cache
             .lock()
             .expect("layout anomaly text cache");
-        inspect_layout(LayoutInput {
-            tree: &self.tree,
-            root: self.root(),
-            source: self.mounted().map(|mount| LayoutSource {
-                store: &self.store,
-                mount,
-                blueprint: None,
-                uri: "",
-            }),
-            text: text.get_or_insert_with(bundled_text_cache),
-            text_scale: 1.0,
-            policy: LayoutPolicy::AllBoxes,
-        })
+        inspect_layout(
+            LayoutInput::new(
+                &self.tree,
+                self.root(),
+                text.get_or_insert_with(bundled_text_cache),
+                LayoutPolicy::AllBoxes,
+            )
+            .with_source(
+                self.mounted()
+                    .map(|mount| LayoutSource::new(&self.store, mount, None, "")),
+            ),
+        )
     }
 
     /// Returns the layout anomalies used by the existing test assertions.
     pub fn check_layout_anomalies(&self) -> Vec<LayoutAnomaly> {
         self.inspect_layout_oracle()
-            .issues
-            .into_iter()
-            .filter(|issue| issue.finding.verdict == OracleVerdict::Fail)
+            .issues()
+            .iter()
+            .filter(|issue| issue.finding().verdict() == OracleVerdict::Fail)
             .filter_map(|issue| {
-                let kind = match issue.kind {
+                let kind = match issue.kind() {
                     LayoutIssueKind::ZeroWidth => LayoutAnomalyKind::ZeroWidth,
                     LayoutIssueKind::ZeroHeight => LayoutAnomalyKind::ZeroHeight,
                     LayoutIssueKind::ChildOverflow { container } => {
@@ -100,7 +99,7 @@ impl FretTester {
                     }
                 };
                 Some(LayoutAnomaly {
-                    node: issue.node,
+                    node: issue.node(),
                     kind,
                 })
             })

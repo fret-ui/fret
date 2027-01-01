@@ -96,7 +96,7 @@ impl Index {
         let mut imports: BTreeMap<_, _> = index
             .imports()
             .iter()
-            .filter_map(|import| Some((import.path.clone(), resolve(&uri, &import.path)?)))
+            .filter_map(|import| Some((import.path().to_owned(), resolve(&uri, import.path())?)))
             .collect();
         // Recovery may omit an entire import. Keep its edge until a clean snapshot
         // establishes that the dependency really disappeared.
@@ -186,8 +186,8 @@ impl Index {
         let doc = self.documents.get(from)?;
         doc.index.imports().iter().find_map(|import| {
             affected
-                .contains(doc.imports.get(&import.path)?)
-                .then_some(import.span.bytes)
+                .contains(doc.imports.get(import.path())?)
+                .then_some(import.span().bytes)
         })
     }
 
@@ -215,8 +215,8 @@ impl Index {
             .index
             .imports()
             .iter()
-            .find(|import| hits(import.span.bytes, byte))?;
-        Some((doc.imports.get(&import.path)?, import.span.bytes))
+            .find(|import| hits(import.span().bytes, byte))?;
+        Some((doc.imports.get(import.path())?, import.span().bytes))
     }
 
     pub(crate) fn import_sites<'a>(
@@ -230,7 +230,7 @@ impl Index {
             .flat_map(move |uri| {
                 let doc = &self.documents[uri];
                 doc.index.imports().iter().filter_map(move |import| {
-                    (doc.imports.get(&import.path)? == target).then_some((uri, import))
+                    (doc.imports.get(import.path())? == target).then_some((uri, import))
                 })
             })
     }
@@ -282,7 +282,7 @@ impl Index {
                 Some((path.clone(), target.uri().to_owned()))
             })
             .collect();
-        Some(Projection { index, imports })
+        Some(Projection::new(index, imports))
     }
 
     pub(crate) fn projections(&self) -> impl Iterator<Item = (&AssetUri, Projection<'_>)> {
@@ -299,10 +299,7 @@ impl Index {
     ) -> TagScope {
         let package = files.package_name(uri).unwrap_or_default().to_owned();
         match self.semantic(uri) {
-            None => TagScope {
-                package,
-                ..TagScope::default()
-            },
+            None => TagScope::default().with_package(package),
             Some(index) => TagScope::for_packages(index, catalog, package, |path| {
                 files
                     .package_name(self.resolve(uri, path)?)
@@ -316,7 +313,7 @@ impl Index {
         index
             .declaration_at(byte)
             .map(|site| site.symbol())
-            .map(|symbol| (symbol.name.as_str(), symbol.span.bytes))
+            .map(|symbol| (symbol.name(), symbol.span().bytes))
             .or_else(|| {
                 index
                     .references()
@@ -328,10 +325,7 @@ impl Index {
 
     pub(crate) fn definitions(&self, uri: &AssetUri, byte: usize) -> Vec<Location> {
         if let Some((target, _)) = self.import_at(uri, byte) {
-            return vec![Location {
-                uri: target.clone(),
-                span: ByteSpan::default(),
-            }];
+            return vec![location(target, ByteSpan::default())];
         }
         let Some(target) = self.symbol_at(uri, byte) else {
             return Vec::new();
@@ -339,17 +333,15 @@ impl Index {
         let Some(owner) = self.documents.get(&target.uri) else {
             return Vec::new();
         };
-        if let Some(alias) =
-            owner.index.symbols().iter().find(|symbol| {
-                symbol.kind == Symbol::ImportAlias && symbol.span.bytes == target.span
-            })
-        {
+        if let Some(alias) = owner.index.symbols().iter().find(|symbol| {
+            symbol.kind() == Symbol::ImportAlias && symbol.span().bytes == target.span
+        }) {
             return owner
                 .index
                 .imports()
                 .iter()
-                .find(|import| hits(alias.declaration.bytes, import.span.bytes.start))
-                .and_then(|import| owner.imports.get(&import.path))
+                .find(|import| hits(alias.declaration().bytes, import.span().bytes.start))
+                .and_then(|import| owner.imports.get(import.path()))
                 .map(|uri| location(uri, ByteSpan::default()))
                 .into_iter()
                 .collect();
@@ -400,14 +392,14 @@ impl Index {
             );
             if follow_aliases {
                 result.extend(doc.index.symbols().iter().filter_map(|symbol| {
-                    if symbol.kind != Symbol::SelectiveAlias {
+                    if symbol.kind() != Symbol::SelectiveAlias {
                         return None;
                     }
-                    let imported = doc.index.imported_item(symbol.span.bytes, |from, path| {
+                    let imported = doc.index.imported_item(symbol.span().bytes, |from, path| {
                         self.imported_document(from, path)
                     })?;
                     (self.symbol_location(imported.declaration)? == target)
-                        .then(|| location(uri, symbol.span.bytes))
+                        .then(|| location(uri, symbol.span().bytes))
                 }));
             }
         }
@@ -427,8 +419,8 @@ impl Index {
         let index = self.semantic(uri)?;
         if let Some(site) = index.declaration_at(byte) {
             let symbol = site.symbol();
-            return if follow_aliases && symbol.kind == Symbol::SelectiveAlias {
-                let item = index.imported_item(symbol.span.bytes, |from, path| {
+            return if follow_aliases && symbol.kind() == Symbol::SelectiveAlias {
+                let item = index.imported_item(symbol.span().bytes, |from, path| {
                     self.imported_document(from, path)
                 })?;
                 self.symbol_location(item.declaration)
@@ -459,8 +451,8 @@ impl Index {
 
     fn symbol_location(&self, site: SymbolSite<'_>) -> Option<Location> {
         Some(location(
-            &self.roots.resolve(site.index.uri()).ok()?,
-            site.symbol().span.bytes,
+            &self.roots.resolve(site.index().uri()).ok()?,
+            site.symbol().span().bytes,
         ))
     }
 }

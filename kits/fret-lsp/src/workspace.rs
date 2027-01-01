@@ -581,7 +581,7 @@ impl Workspace {
                     document_at(&fret, &mut documents)?;
                     let (uri, source, document) = &documents[&fret];
                     let symbol = binding.fret_symbol(document)?;
-                    let fret_span = symbol.span.bytes;
+                    let fret_span = symbol.span().bytes;
                     if matches!(query, BindingQuery::Fret(span) if span != fret_span) {
                         return None;
                     }
@@ -833,15 +833,15 @@ impl Workspace {
             let target = project
                 .files
                 .package_roots()
-                .resolve(&document.document)
+                .resolve(document.document())
                 .map_err(|_| Error::content_modified())?;
             let (path, target_uri, source) = writable(project, &target)?;
-            if source.version() != document.revision {
+            if source.version() != document.revision() {
                 return Err(Error::content_modified());
             }
             let version = self.validated_version(project, &target, &path, source)?;
             edits.push(
-                document_edit(source, target_uri, version, &document.edits)
+                document_edit(source, target_uri, version, document.edits())
                     .ok_or_else(Error::content_modified)?,
             );
         }
@@ -872,7 +872,7 @@ impl Workspace {
         if !self.capabilities.rename_files
             || target.package_id().is_some()
             || project.index.import_sites(target).any(|(_, import)| {
-                !import.path.starts_with("./") && !import.path.starts_with("../")
+                !import.path().starts_with("./") && !import.path().starts_with("../")
             })
         {
             return Err(Error::invalid_params(
@@ -888,7 +888,7 @@ impl Workspace {
         }
         let parent = path.parent().ok_or_else(Error::content_modified)?;
         let manifest_path = project_manifest(parent, Some(&project.files.boundary))
-            .map_err(|error| Error::invalid_params(error.message))?;
+            .map_err(|error| Error::invalid_params(error.into_message()))?;
         if let Some(manifest_path) = manifest_path {
             let base = manifest_path.parent().ok_or_else(Error::content_modified)?;
             let text = read_text(base, &manifest_path).ok_or_else(Error::content_modified)?;
@@ -935,13 +935,13 @@ impl Workspace {
         let edits = project.index.import_sites(target).try_fold(
             BTreeMap::<_, Vec<_>>::new(),
             |mut edits, (uri, import)| {
-                let span = import.span.bytes;
+                let span = import.span().bytes;
                 let source = project
                     .index
                     .source(uri)
                     .ok_or_else(Error::content_modified)?;
                 let prefix = import
-                    .path
+                    .path()
                     .rsplit_once('/')
                     .map_or(String::new(), |(dir, _)| format!("{dir}/"));
                 let authored = &source.text()[span.start..span.end];
@@ -964,11 +964,11 @@ impl Workspace {
                         .trim_matches('"')
                         .to_owned()
                 };
-                edits.entry(uri).or_default().push(TextEdit {
-                    start: span.start + delimiter + 1,
-                    end: span.start + end,
+                edits.entry(uri).or_default().push(TextEdit::new(
+                    span.start + delimiter + 1,
+                    span.start + end,
                     replacement,
-                });
+                ));
                 Ok(edits)
             },
         )?;
@@ -1218,21 +1218,21 @@ fn convert_diagnostic(
         .chain(issue.related_spans.iter().filter_map(|related| {
             let location = versioned_lsp_location(
                 project,
-                &related.uri,
-                related.span,
+                related.uri(),
+                related.span(),
                 issue.related_span_version(related)?,
             )?;
             Some(DiagnosticRelatedInformation {
                 location,
-                message: related.message.clone(),
+                message: related.message().to_owned(),
             })
         }))
         .chain(report.related.iter().filter_map(|related| {
             let location = versioned_lsp_location(
                 project,
-                &related.uri,
-                related.span.bytes,
-                &related.revision,
+                related.uri(),
+                related.span().bytes,
+                related.revision(),
             )?;
             Some(DiagnosticRelatedInformation {
                 location,

@@ -276,9 +276,9 @@ fn install_in(
                     &recipe.id,
                     lock_before.as_deref().ok_or("missing registry lock")?,
                 )?;
-                if state.base != base
-                    || snapshot.source.version != recipe.version
-                    || snapshot.source.entry != recipe.entry
+                if state.base() != &base
+                    || snapshot.source.version() != recipe.version
+                    || snapshot.source.entry() != recipe.entry
                 {
                     return Err(format!(
                         "{} has a different installed projection; use fret upgrade",

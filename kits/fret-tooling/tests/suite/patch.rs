@@ -6,8 +6,8 @@ use fret_data::{
     asset::{AssetBytes, AssetUri, LoadOutcome, MemoryAssetProvider, load_blueprint},
 };
 use fret_tooling::patch::{
-    PatchBatch, PatchError, PatchExpect, PatchOp, PatchPresence, PatchPreview, PatchRole,
-    PatchSnapshot, PatchTarget, preview_patch_impact_with,
+    PatchBatch, PatchContext, PatchError, PatchExpect, PatchOp, PatchPresence, PatchPreview,
+    PatchRole, PatchSnapshot, PatchTarget, preview_patch_impact_with,
 };
 use fret_tooling::{
     Source, catalog::TagScope, plan_patch, plan_patch_checked, sha256, standard_descriptor_catalog,
@@ -19,63 +19,49 @@ const PANEL: &str = "@fret(1)\r\nimport \"./model.fret\"\r\nexport component Pan
 const MODEL: &str = "@fret(1)\r\n// 状态\r\nexport component Model() {\r\n    state count: Int = 1 // keep\r\n    text(f\"{count}\")\r\n}\r\n";
 
 fn snapshot(sources: [(&str, &str); 3]) -> PatchSnapshot {
-    let mut snapshot = PatchSnapshot {
-        entry: "main.fret".into(),
-        sources: sources
+    let snapshot = PatchSnapshot::new(
+        sources[0].0.into(),
+        sources
             .into_iter()
             .map(|(uri, text)| (uri.to_owned(), Source::new(uri, text)))
             .collect(),
-        catalog: standard_descriptor_catalog(),
-        ..Default::default()
-    };
-    snapshot.context.package_uris = snapshot
-        .sources
+        standard_descriptor_catalog(),
+    );
+    let uris = snapshot
+        .sources()
         .keys()
         .map(|uri| (uri.clone(), sha256(uri.as_bytes())))
         .collect();
-    snapshot
+    snapshot.with_context(PatchContext::default().with_package_uris(uris))
 }
 
 fn local_snapshot() -> PatchSnapshot {
-    let mut snapshot = snapshot([
+    snapshot([
         ("main.fret", ENTRY),
         ("panel.fret", PANEL),
         ("model.fret", MODEL),
-    ]);
-    snapshot.tag_scopes.insert(
+    ])
+    .with_tag_scopes(BTreeMap::from([(
         "main.fret".into(),
-        TagScope {
-            package: "project".into(),
-            ..Default::default()
-        },
-    );
-    snapshot
+        TagScope::default().with_package("project".into()),
+    )]))
 }
 
 fn change_count(snapshot: &PatchSnapshot, document: &str) -> PatchBatch {
-    PatchBatch {
-        protocol: 1,
-        baseline: snapshot.baseline(),
-        ops: vec![PatchOp::UpdateState {
-            target: PatchTarget {
-                document: document.into(),
-                owner: "Model".into(),
-                kind: PatchRole::Component,
-                site: Vec::new(),
-                path: None,
-                projection: None,
-                edit_scope: None,
-                batch_handle: None,
-            },
+    PatchBatch::new(
+        1,
+        snapshot.baseline(),
+        vec![PatchOp::UpdateState {
+            target: PatchTarget::new(document.into(), "Model".into(), PatchRole::Component),
             name: "count".into(),
-            expect: PatchExpect {
-                presence: PatchPresence::Present,
-                declaration: Some("state count: Int = 1".into()),
-                binding: None,
-            },
+            expect: PatchExpect::new(
+                PatchPresence::Present,
+                Some("state count: Int = 1".into()),
+                None,
+            ),
             replacement: "state count: Int = 7".into(),
         }],
-    }
+    )
 }
 
 #[test]
@@ -83,22 +69,22 @@ fn checked_patch_changes_only_the_transitive_source_and_preserves_trivia() {
     let snapshot = local_snapshot();
     let batch = change_count(&snapshot, "model.fret");
     let plan = plan_patch_checked(&snapshot, &batch, &[]).unwrap();
-    assert!(plan.approval.is_some());
-    assert!(plan.edits.keys().map(String::as_str).eq(["model.fret"]));
+    assert!(plan.approval().is_some());
+    assert!(plan.edits().keys().map(String::as_str).eq(["model.fret"]));
     assert_eq!(
-        plan.drafts["model.fret"].text(),
+        plan.drafts()["model.fret"].text(),
         MODEL.replace("= 1", "= 7")
     );
-    assert_eq!(snapshot.sources["model.fret"].text(), MODEL);
+    assert_eq!(snapshot.sources()["model.fret"].text(), MODEL);
 
     let mut provider = MemoryAssetProvider::default();
-    for (uri, source) in &snapshot.sources {
-        let source = plan.drafts.get(uri).unwrap_or(source);
+    for (uri, source) in snapshot.sources() {
+        let source = plan.drafts().get(uri).unwrap_or(source);
         provider
             .insert(uri, AssetBytes::Shared(source.text().as_bytes().into()))
             .unwrap();
     }
-    let uri = AssetUri::new(&snapshot.entry).unwrap();
+    let uri = AssetUri::new(snapshot.entry()).unwrap();
     let LoadOutcome::Ready(blueprint) = load_blueprint(&mut provider, &uri).unwrap() else {
         panic!("patched source must load");
     };
@@ -110,10 +96,7 @@ fn a_transitive_trivia_edit_invalidates_the_patch_baseline() {
     let mut snapshot = local_snapshot();
     let batch = change_count(&snapshot, "model.fret");
     let uri = "model.fret";
-    snapshot.sources.insert(
-        uri.into(),
-        Source::new(uri, format!("{MODEL}// changed\r\n")),
-    );
+    snapshot.insert_source(Source::new(uri, format!("{MODEL}// changed\r\n")));
     assert!(matches!(
         plan_patch(&snapshot, &batch, None),
         Err(PatchError::Stale)
@@ -128,16 +111,13 @@ fn checked_patches_resolve_relative_imports_from_a_scoped_entry() {
         ("@demo/skin/panel.fret", PANEL),
         ("@demo/skin/model.fret", MODEL),
     ]);
-    snapshot.entry = format!("{prefix}main.fret");
+
     let model = format!("{prefix}model.fret");
     let batch = change_count(&snapshot, &model);
     let plan = plan_patch_checked(&snapshot, &batch, &[]).unwrap();
-    assert_eq!(plan.drafts[&model].text(), MODEL.replace("= 1", "= 7"));
+    assert_eq!(plan.drafts()[&model].text(), MODEL.replace("= 1", "= 7"));
 
-    snapshot
-        .context
-        .package_uris
-        .insert(model, sha256(b"remapped"));
+    snapshot.pin_package_uri(model, sha256(b"remapped"));
     assert!(matches!(
         plan_patch_checked(&snapshot, &batch, &[]),
         Err(PatchError::Stale)
@@ -150,14 +130,14 @@ fn checked_package_patch_and_impact_use_manifest_exports() {
     const SKIN: &str = "[package]\nname = '@demo/skin'\nversion = '1.0.0'\nrole = 'library'\n[exports]\n'./panel' = 'src/panel.fret'\n";
     let entry = ENTRY.replace("./panel.fret", "@demo/skin/panel");
     let model = "skin/src/model.fret";
-    let mut snapshot = snapshot([
+    let snapshot = snapshot([
         ("app/src/main.fret", &entry),
         ("skin/src/panel.fret", PANEL),
         (model, MODEL),
     ]);
-    snapshot.entry = "app/src/main.fret".into();
+
     let sources: BTreeMap<_, _> = snapshot
-        .sources
+        .sources()
         .iter()
         .map(|(uri, source)| (uri.clone(), source.text().to_owned()))
         .collect();
@@ -183,9 +163,9 @@ fn checked_package_patch_and_impact_use_manifest_exports() {
         Some(&mut |candidate| load(candidate, SKIN).map(|_| sha256(SKIN.as_bytes()))),
     )
     .unwrap();
-    assert!(plan.approval.is_some());
-    assert!(plan.drafts.keys().map(String::as_str).eq([model]));
-    assert_eq!(plan.drafts[model].text(), MODEL.replace("= 1", "= 7"));
+    assert!(plan.approval().is_some());
+    assert!(plan.drafts().keys().map(String::as_str).eq([model]));
+    assert_eq!(plan.drafts()[model].text(), MODEL.replace("= 1", "= 7"));
 
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
@@ -198,7 +178,7 @@ fn checked_package_patch_and_impact_use_manifest_exports() {
     let report = preview_patch_impact_with(
         &snapshot,
         &plan,
-        PatchPreview { tree, store, mount },
+        PatchPreview::new(tree, store, mount),
         |drafts| {
             let mut sources = sources.clone();
             if let Some(drafts) = drafts {
@@ -213,7 +193,7 @@ fn checked_package_patch_and_impact_use_manifest_exports() {
         |_| Ok(BTreeMap::new()),
     )
     .unwrap();
-    assert_ne!(report.bundle_hash.before, report.bundle_hash.after);
+    assert_ne!(report.bundle_hash().before(), report.bundle_hash().after());
 
     let private = SKIN.replace("'./panel'", "'./other'");
     assert!(matches!(
@@ -225,8 +205,8 @@ fn checked_package_patch_and_impact_use_manifest_exports() {
 #[test]
 fn rejects_unsupported_patch_protocol_version() {
     let snapshot = local_snapshot();
-    let mut batch = change_count(&snapshot, "model.fret");
-    batch.protocol = 2;
+    let valid = change_count(&snapshot, "model.fret");
+    let batch = PatchBatch::new(2, snapshot.baseline(), valid.into_ops());
     assert!(matches!(
         plan_patch(&snapshot, &batch, None),
         Err(PatchError::Conflict(message)) if message.contains("expected PatchOp protocol 1")

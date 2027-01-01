@@ -90,18 +90,14 @@ async fn formatting_returns_minimal_utf16_edits_and_preserves_comments() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|edit| TextEdit {
-            start: byte(&edit["range"]["start"]),
-            end: byte(&edit["range"]["end"]),
-            replacement: edit["newText"].as_str().unwrap().to_owned(),
-        })
+        .map(|edit| TextEdit::new(byte(&edit["range"]["start"]),byte(&edit["range"]["end"]),edit["newText"].as_str().unwrap().to_owned()))
         .collect();
     assert!(edits.len() > 1);
-    assert!(edits.windows(2).all(|pair| pair[0].end <= pair[1].start));
+    assert!(edits.windows(2).all(|pair| pair[0].end() <= pair[1].start()));
     assert!(
         edits
             .iter()
-            .all(|edit| edit.start > 0 && edit.end - edit.start < input.len())
+            .all(|edit| edit.start() > 0 && edit.end() - edit.start() < input.len())
     );
     let expected = format_source(input).unwrap();
     assert_eq!(

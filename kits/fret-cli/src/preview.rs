@@ -33,7 +33,7 @@ use fret_data::{
 use fret_render::{Color, DrawList, Rect, UiSurface};
 use fret_tooling::catalog::ProjectCatalog;
 use fret_tooling::oracle::baseline::{AUDIT_BASELINE_FILE_NAME, AuditBaseline, AuditDate};
-use fret_tooling::oracle::{self, OracleFinding, OracleReport, OracleRepro, OracleVerdict};
+use fret_tooling::oracle::{self, OracleFinding, OracleReport, OracleVerdict};
 use fret_tooling::patch::PatchPreview;
 use fret_tooling::project::ProjectCompilation;
 use fret_tooling::stress::{self, StressLimit, StressVariant};
@@ -374,8 +374,8 @@ impl PreviewReport {
             });
         }
         let had_phase_limits = !limits.is_empty();
-        for finding in &self.oracle.findings {
-            let Some(coverage_limit) = finding.coverage_limit else {
+        for finding in self.oracle.findings() {
+            let Some(coverage_limit) = finding.coverage_limit() else {
                 continue;
             };
             let layout_relevant = finding.layout_rule_id().is_some()
@@ -391,8 +391,8 @@ impl PreviewReport {
                 limits.push(LayoutCoverageLimit {
                     kind: "oracle",
                     coverage_limit: Some(coverage_limit),
-                    resource: finding.rule_id.clone(),
-                    message: Some(finding.message.clone()),
+                    resource: finding.rule_id().to_owned(),
+                    message: Some(finding.message().to_owned()),
                 });
             }
         }
@@ -442,22 +442,24 @@ impl PreviewReport {
 
     fn record_oracle(&mut self, mut finding: OracleFinding) {
         if self.fixture.allow_infinite_motion
-            && finding.rule_id == "FRT-RT-008"
-            && finding.verdict == oracle::OracleVerdict::Fail
-            && let oracle::Measurements::Wake { active, idle } = &finding.measurements
+            && finding.rule_id() == "FRT-RT-008"
+            && finding.verdict() == oracle::OracleVerdict::Fail
+            && let oracle::Measurements::Wake { active, idle } = finding.measurements()
             && active
                 .as_ref()
                 .is_none_or(oracle::WakeObservation::only_repeating_motion)
             && idle.only_repeating_motion()
         {
-            finding.status = oracle::OracleStatus::Measured;
-            finding.severity = oracle::OracleSeverity::Info;
-            finding.verdict = oracle::OracleVerdict::NeedsReview;
-            finding.message = "Repeating animation is allowed for this preview".into();
+            finding = finding.with_outcome(
+                oracle::OracleVerdict::NeedsReview,
+                oracle::OracleStatus::Measured,
+                oracle::OracleSeverity::Info,
+                "Repeating animation is allowed for this preview",
+            );
         }
-        finding
-            .repro
-            .get_or_insert_with(|| self.fixture.oracle_repro());
+        if finding.repro().is_none() {
+            finding = finding.with_repro(self.fixture.oracle_repro());
+        }
         self.oracle.push(finding);
     }
 
@@ -484,7 +486,7 @@ impl PreviewReport {
         let zero_ink = oracle::inspect_zero_ink(probe.runtime.tree, probe.input.root, public_draw);
         metrics.fs_simple_ratio = quads.ratio();
         metrics.glyph_descender_self_clip =
-            (glyphs.sampled_glyphs > 0).then_some(if glyphs.findings.is_empty() {
+            (glyphs.sampled_glyphs() > 0).then_some(if glyphs.findings().is_empty() {
                 OracleVerdict::Pass
             } else {
                 OracleVerdict::Fail
@@ -492,7 +494,7 @@ impl PreviewReport {
         for finding in quads
             .finding()
             .into_iter()
-            .chain(glyphs.findings)
+            .chain(glyphs.into_findings())
             .chain(zero_ink)
         {
             self.record_oracle(finding);
@@ -525,7 +527,7 @@ impl PreviewReport {
         node: Option<NodeLocation>,
         finding: OracleFinding,
     ) {
-        debug_assert_eq!(finding.rule_id, rule);
+        debug_assert_eq!(finding.rule_id(), rule);
         self.fail(phase, rule, message, node);
         self.issues
             .last_mut()
@@ -606,11 +608,8 @@ impl PreviewReport {
                 "Host data, localization, or controllers limit the inspected fixture",
             );
         }
-        for finding in &mut self.oracle.findings {
-            finding
-                .repro
-                .get_or_insert_with(|| self.fixture.oracle_repro());
-        }
+        self.oracle
+            .fill_missing_repro(|| self.fixture.oracle_repro());
     }
 
     fn blueprint_error(&mut self, phase: Phase, error: &BlueprintError, tags: &[CustomTagSpec]) {
@@ -653,15 +652,17 @@ impl PreviewReport {
             }
             writeln!(out)?;
         }
-        for finding in &self.oracle.findings {
-            if finding.verdict != OracleVerdict::Pass {
+        for finding in self.oracle.findings() {
+            if finding.verdict() != OracleVerdict::Pass {
                 writeln!(
                     out,
                     "oracle {} {:?} — {}",
-                    finding.rule_id, finding.verdict, finding.message
+                    finding.rule_id(),
+                    finding.verdict(),
+                    finding.message()
                 )?;
-                if let Some(baseline) = &finding.baseline {
-                    let label = if baseline.expired {
+                if let Some(baseline) = finding.baseline() {
+                    let label = if baseline.expired() {
                         "expired waiver"
                     } else {
                         "waived"
@@ -669,7 +670,9 @@ impl PreviewReport {
                     writeln!(
                         out,
                         "  {label} ({}, {}) — {}",
-                        baseline.owner, baseline.expires, baseline.rationale
+                        baseline.owner(),
+                        baseline.expires(),
+                        baseline.rationale()
                     )?;
                 }
             }
@@ -684,7 +687,13 @@ impl PreviewReport {
         }
         if let Some(overlay) = &self.overlay {
             for mark in overlay {
-                writeln!(out, "{} {} {:?}", mark.id, mark.rule_id, mark.pixel_box)?;
+                writeln!(
+                    out,
+                    "{} {} {:?}",
+                    mark.id(),
+                    mark.rule_id(),
+                    mark.pixel_box()
+                )?;
             }
         }
         Ok(())
@@ -829,10 +838,8 @@ pub(super) fn preview_uri(
                 && let Ok(entry) = requested_entry(&blueprint, options)
                 && let Some((wrapper, source)) = stress::parameter_fixture(&blueprint, entry)
             {
-                let mut overlay = fret_tooling::SourceOverlay {
-                    provider,
-                    sources: &[(source.uri().to_owned(), source)].into(),
-                };
+                let sources = [(source.uri().to_owned(), source)].into();
+                let mut overlay = fret_tooling::SourceOverlay::new(provider, &sources);
                 let mut result = preview_uri(
                     &mut overlay,
                     uri,
@@ -1571,19 +1578,15 @@ fn render_entry(
                 .focused_for_seat(probe.seat)
                 .and_then(|node| oracle::public_key(tree, node))
                 .filter(|&key| options.focus.as_deref() == Some(key));
-            let repro = OracleRepro {
-                steps: vec![
-                    key.map_or_else(
-                        || "Move keyboard focus using Tab".into(),
-                        |key| format!("Move keyboard focus to {key:?} using Tab"),
-                    ),
-                    "Advance the surface to settlement".into(),
-                ],
-                ..report.fixture.oracle_repro()
-            };
-            let mut finding = settled.wake;
-            finding.repro = Some(repro.clone());
-            report.record_oracle(finding);
+            let repro = report.fixture.oracle_repro().with_steps(vec![
+                key.map_or_else(
+                    || "Move keyboard focus using Tab".into(),
+                    |key| format!("Move keyboard focus to {key:?} using Tab"),
+                ),
+                "Advance the surface to settlement".into(),
+            ]);
+            let finding = settled.wake;
+            report.record_oracle(finding.with_repro(repro.clone()));
             focus_sample = Some((baseline, std::mem::take(&mut public_draw), repro));
         } else if options.focus.is_some() {
             report.oracle.cannot_satisfy(
@@ -1599,7 +1602,7 @@ fn render_entry(
         probe.extract_public(&mut public_paint, &mut public_draw);
     }
     if let Some((baseline, resting_draw, repro)) = focus_sample {
-        if let Some(mut finding) = oracle::inspect_focus(
+        if let Some(finding) = oracle::inspect_focus(
             probe.runtime.tree,
             (root, probe.seat),
             Rect::new(0.0, 0.0, width, height),
@@ -1607,10 +1610,9 @@ fn render_entry(
             &public_paint,
             Color::TRANSPARENT,
         ) {
-            finding.repro = Some(repro.clone());
-            report.record_oracle(finding);
+            report.record_oracle(finding.with_repro(repro.clone()));
         }
-        if let Some(mut finding) = oracle::inspect_drawlist_focus(
+        if let Some(finding) = oracle::inspect_drawlist_focus(
             probe.runtime.tree,
             (root, probe.seat),
             Rect::new(0.0, 0.0, width, height),
@@ -1619,8 +1621,7 @@ fn render_entry(
             &public_paint,
             Color::TRANSPARENT,
         ) {
-            finding.repro = Some(repro);
-            report.record_oracle(finding);
+            report.record_oracle(finding.with_repro(repro));
         }
     }
     if let Err(message) = probe
@@ -1701,13 +1702,10 @@ fn render_entry(
                 .iter()
                 .filter(|issue| issue.phase == Phase::Layout)
                 .count();
-            let mut finding = oracle::inspect_text_scale(unscaled, &scaled, layout_failures);
+            let finding = oracle::inspect_text_scale(unscaled, &scaled, layout_failures);
             let mut repro = report.fixture.oracle_repro();
-            repro
-                .steps
-                .push("Present a separate 1× control fixture before checking 2×".into());
-            finding.repro = Some(repro);
-            report.record_oracle(finding);
+            repro.push_step("Present a separate 1× control fixture before checking 2×".into());
+            report.record_oracle(finding.with_repro(repro));
         } else {
             report.oracle.limit(
                 oracle::CoverageLimit::SurfaceUnavailable,
@@ -1746,7 +1744,7 @@ fn render_entry(
     }
     if options.overlay {
         let marks = oracle::overlay_marks(
-            &report.oracle.findings,
+            report.oracle.findings(),
             report.fixture.pixel_size,
             options.scale,
         );
@@ -1769,11 +1767,7 @@ fn render_entry(
         if probe.work.is_some() {
             tree.set_observer(None);
         }
-        *patch_mount = Some(PatchPreview {
-            tree,
-            store,
-            mount: mounted,
-        });
+        *patch_mount = Some(PatchPreview::new(tree, store, mounted));
     }
     Ok(png)
 }
@@ -2143,10 +2137,7 @@ export component Caption() {
             ),
         )]);
         let after = preview_uri(
-            &mut SourceOverlay {
-                provider: &mut assets,
-                sources: &sources,
-            },
+            &mut SourceOverlay::new(&mut assets, &sources),
             &uri,
             &options,
         )
@@ -2283,11 +2274,11 @@ export component Main() {
             assert_eq!(result.report.phases.pixels, Status::Limited);
             assert!(result.report.layout_coverage_limits().is_empty());
             assert!(
-                result.report.oracle.findings.iter().any(|finding| {
-                    finding.rule_id == fret_tooling::oracle::SIBLING_TRUNCATION_COLLISION_RULE
+                result.report.oracle.findings().iter().any(|finding| {
+                    finding.rule_id() == fret_tooling::oracle::SIBLING_TRUNCATION_COLLISION_RULE
                 }),
                 "{:#?}",
-                result.report.oracle.findings
+                result.report.oracle.findings()
             );
         }
     }

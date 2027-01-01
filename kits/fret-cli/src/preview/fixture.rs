@@ -101,14 +101,14 @@ impl Fixture {
             PreviewTheme::Dark => "dark",
             PreviewTheme::HighContrast => "high-contrast",
         };
-        OracleRepro {
-            viewport: self.logical_size,
-            theme: theme.into(),
-            text_scale: self.text_scale,
-            warmup_frames: self.frames,
-            sampled_frames: self.sampled_frames,
-            steps: Vec::new(),
-        }
+        OracleRepro::new(
+            self.logical_size,
+            theme.into(),
+            self.text_scale,
+            self.frames,
+            self.sampled_frames,
+            Vec::new(),
+        )
     }
 
     pub(super) fn step_seconds(&self) -> f32 {

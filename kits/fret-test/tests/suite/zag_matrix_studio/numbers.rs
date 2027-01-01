@@ -295,19 +295,19 @@ drag_number &gain_scrub(
         assert_eq!(*mode, EditMode::RelativeDelta(1.0));
         let edited = [2.0, 5.0].map(|value| mode.apply_to(&UiValue::F64(value)).unwrap());
         assert_eq!(edited, [UiValue::F64(3.0), UiValue::F64(6.0)], "{reason:?}");
-        let observation = MixedChannelScrubObservation {
-            initial_values: vec![2.0, 5.0],
-            edited_values: edited.map(|value| value.as_f64().unwrap()).into(),
-            expected_delta: Some(1.0),
-            expected_scale: None,
-            tolerance: 1e-9,
-        };
+        let observation = MixedChannelScrubObservation::new(
+            vec![2.0, 5.0],
+            edited.map(|value| value.as_f64().unwrap()).into(),
+            Some(1.0),
+            None,
+            1e-9,
+        );
         let finding = if reason == ChangeReason::Drag {
             inspect_mixed_channel_scrub(&observation, Some(&ui.tree), Some(editor))
         } else {
             inspect_mixed_channel_step(&observation, mode, Some(&ui.tree), Some(editor))
         };
-        assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+        assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
         assert_eq!(
             ui.base.state(control).unwrap().accepted_value(),
             &UiValue::Null
@@ -569,19 +569,19 @@ fn proportional_host_rejection_rolls_back_even_after_one_axis_is_acknowledged() 
     assert_eq!(displayed, case.before);
     assert_eq!(accepted, case.before);
     let finding = inspect_proportional_lock(
-        &ProportionalLockObservation {
-            initial_values: case.before,
-            preview_values: &preview,
-            accepted_while_pending: &pending,
-            displayed_after_rejection: &displayed,
-            accepted_after_rejection: &accepted,
-            expected_ratio: 2.0,
-            tolerance: 1e-9,
-        },
+        &ProportionalLockObservation::new(
+            case.before,
+            &preview,
+            &pending,
+            &displayed,
+            &accepted,
+            2.0,
+            1e-9,
+        ),
         Some(&ui.tree),
         Some(labelled(&ui, "Vector X")),
     );
-    assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+    assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
     assert!(
         controls
             .iter()

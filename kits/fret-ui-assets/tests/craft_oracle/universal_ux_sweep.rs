@@ -376,24 +376,24 @@ export component Story() {{
         .compile_entry(&index_uri, |uri| {
             (*uri == index_uri).then(|| wrapper_bytes.clone())
         })
-        .unwrap_or_else(|err| panic!("compiling wrapper for {}: {err:?}", story.header.id))
-        .unwrap_or_else(|| panic!("missing index entry for {}", story.header.id));
+        .unwrap_or_else(|err| panic!("compiling wrapper for {}: {err:?}", story.header.id()))
+        .unwrap_or_else(|| panic!("missing index entry for {}", story.header.id()));
     let blueprint = package_fixtures::blueprint(&project);
     blueprint
         .compile(package_fixtures::standard_tags())
-        .unwrap_or_else(|err| panic!("linking wrapper for {}: {err:?}", story.header.id))
+        .unwrap_or_else(|err| panic!("linking wrapper for {}: {err:?}", story.header.id()))
 }
 
 fn mount_story_mode(module: Arc<CompiledModule>, story: &Story<'_>, mode: SweepMode) -> FretTester {
     let mut store = DataStore::new();
-    if let Some(fixture) = story.header.fixture {
+    if let Some(fixture) = story.header.fixture() {
         fixture.seed(&mut store);
     }
     let theme_path = store.path("ux_sweep.theme");
     let _ = store.set(theme_path, UiValue::from(mode.theme_token()));
     craft_harness::set_fixture_locale(&mut store, mode.direction());
 
-    let size = story.header.viewport.map(|d| d as f32);
+    let size = story.header.viewport().map(|d| d as f32);
     let environment = craft_harness::surface_environment(size)
         .with_font_scale(mode.font_scale())
         .with(|env| {
@@ -401,7 +401,7 @@ fn mount_story_mode(module: Arc<CompiledModule>, story: &Story<'_>, mode: SweepM
             env.reduced_motion = Some(false);
         });
     let input_roles = if matches!(
-        story.header.id.as_str(),
+        story.header.id(),
         "game.hud-kit-suite" | "game.compound-tactical-overlays"
     ) {
         vec![("player_two".into(), SeatId(1))]
@@ -419,7 +419,7 @@ fn mount_story_mode(module: Arc<CompiledModule>, story: &Story<'_>, mode: SweepM
             options.input_roles = input_roles;
         }),
     )
-    .unwrap_or_else(|err| panic!("{} ({}): {err}", story.header.id, mode.name()));
+    .unwrap_or_else(|err| panic!("{} ({}): {err}", story.header.id(), mode.name()));
 
     ui.set_environment(environment);
     ui.tree.set_reduced_motion(false);
@@ -428,7 +428,7 @@ fn mount_story_mode(module: Arc<CompiledModule>, story: &Story<'_>, mode: SweepM
 
     if let Some(rows) = story
         .header
-        .fixture
+        .fixture()
         .and_then(|fixture| fixture.outliner_rows_by_key())
         && let Some(outline) = ui.tree.find_by_key(ui.root(), "outline")
         && let Some(control) = ui.base.control(outline)
@@ -440,7 +440,7 @@ fn mount_story_mode(module: Arc<CompiledModule>, story: &Story<'_>, mode: SweepM
     }
 
     ui.pump(Duration::ZERO).unwrap();
-    if continuous_exemption_for(&story.header.id).is_some() {
+    if continuous_exemption_for(story.header.id()).is_some() {
         ui.pump(Duration::from_millis(16)).unwrap();
     } else {
         let _ = ui.settle(Duration::from_secs_f64(1.0 / 60.0), 30);
@@ -449,7 +449,7 @@ fn mount_story_mode(module: Arc<CompiledModule>, story: &Story<'_>, mode: SweepM
 }
 
 fn apply_story_output(ui: &mut FretTester, story: &Story<'_>, output: Output) {
-    let fixture = story.header.fixture;
+    let fixture = story.header.fixture();
     for action in output.actions {
         match action {
             UiAction::Trigger {
@@ -737,7 +737,7 @@ fn run_bucket_shard(bucket: StoryBucket, shard: usize, shards: usize) {
     let catalog = StoryCatalog::discover(provider.story_sources()).unwrap();
     let stories: Vec<_> = catalog
         .iter()
-        .filter(|story| bucket.contains(&story.header.id))
+        .filter(|story| bucket.contains(story.header.id()))
         .skip(shard)
         .step_by(shards)
         .collect();
@@ -745,7 +745,7 @@ fn run_bucket_shard(bucket: StoryBucket, shard: usize, shards: usize) {
         !stories.is_empty(),
         "expected stories for {bucket:?} shard {shard}/{shards}"
     );
-    let shard_ids: BTreeSet<&str> = stories.iter().map(|s| s.header.id.as_str()).collect();
+    let shard_ids: BTreeSet<&str> = stories.iter().map(|s| s.header.id()).collect();
 
     let mut unwaivable_failures = Vec::new();
     let mut coverage_failures = Vec::new();
@@ -755,7 +755,7 @@ fn run_bucket_shard(bucket: StoryBucket, shard: usize, shards: usize) {
 
     for story in stories {
         let module = compile_themed_story(story);
-        let continuous = continuous_exemption_for(&story.header.id);
+        let continuous = continuous_exemption_for(story.header.id());
 
         for &mode in SweepMode::ALL {
             let mut ui = mount_story_mode(Arc::clone(&module), story, mode);
@@ -777,15 +777,15 @@ fn run_bucket_shard(bucket: StoryBucket, shard: usize, shards: usize) {
                     .iter()
                     .any(|r| exemption.allowed_reasons.contains(r))
             {
-                observed_continuous_stories.insert(story.header.id.clone());
+                observed_continuous_stories.insert(story.header.id().to_owned());
             }
 
-            let is_display_only = DISPLAY_ONLY_STORIES.contains(&story.header.id.as_str());
+            let is_display_only = DISPLAY_ONLY_STORIES.contains(&story.header.id());
             if is_display_only {
                 if report.inventory().discovered_total() > 0 {
                     coverage_failures.push(format!(
                         "{} [{}]: listed in DISPLAY_ONLY_STORIES but discovered {} interactive controls",
-                        story.header.id,
+                        story.header.id(),
                         mode.name(),
                         report.inventory().discovered_total()
                     ));
@@ -793,13 +793,13 @@ fn run_bucket_shard(bucket: StoryBucket, shard: usize, shards: usize) {
             } else if report.inventory().succeeded_count() == 0 {
                 if let Some(zc_idx) = KNOWN_ZERO_COVERAGE_DEFECTS
                     .iter()
-                    .position(|t| t.story_id == story.header.id && t.mode == mode)
+                    .position(|t| t.story_id == story.header.id() && t.mode == mode)
                 {
                     matched_zero_coverage.insert(zc_idx);
                 } else {
                     coverage_failures.push(format!(
                         "{} [{}]: exercised 0 interactive controls (discovered={}, unreachable={})",
-                        story.header.id,
+                        story.header.id(),
                         mode.name(),
                         report.inventory().discovered_total(),
                         report.inventory().unreachable().len()
@@ -811,7 +811,7 @@ fn run_bucket_shard(bucket: StoryBucket, shard: usize, shards: usize) {
             // key and fade trajectory in every animated mode. All panels still go through
             // the normal opacity check, including any other overlay in this story.
             let curtain =
-                story.header.id == "game.transition-curtain" && NON_HC_MODES.contains(&mode);
+                story.header.id() == "game.transition-curtain" && NON_HC_MODES.contains(&mode);
             let mut saw_curtain_fade = false;
             for defect in report.defects() {
                 if curtain
@@ -831,7 +831,7 @@ fn run_bucket_shard(bucket: StoryBucket, shard: usize, shards: usize) {
                     saw_curtain_fade = true;
                     continue;
                 }
-                match classify_defect(&story.header.id, mode, defect) {
+                match classify_defect(story.header.id(), mode, defect) {
                     Ok(obs) => {
                         let key = ObservedDefectKey {
                             story_id: obs.story_id.clone(),
@@ -847,7 +847,7 @@ fn run_bucket_shard(bucket: StoryBucket, shard: usize, shards: usize) {
                 }
             }
             assert_eq!(saw_curtain_fade, curtain, "missing scene fade in {mode:?}");
-            if story.header.id == "game.tactical-hud" && mode == SweepMode::TextScale2x {
+            if story.header.id() == "game.tactical-hud" && mode == SweepMode::TextScale2x {
                 // Three inventory buttons plus the bounded vertical viewport.
                 let inventory = report.inventory();
                 assert_eq!(inventory.by_role().get("Button"), Some(&3), "{inventory:?}");
@@ -1213,7 +1213,7 @@ fn universal_ux_sweep_atomic_appearance_snap() {
         let ref_dark = mount_story_mode(Arc::clone(&module), story, SweepMode::Dark);
         let ref_hc = mount_story_mode(Arc::clone(&module), story, SweepMode::HighContrast);
         let theme_path = live.store.path("ux_sweep.theme");
-        let size = story.header.viewport.map(|d| d as f32);
+        let size = story.header.viewport().map(|d| d as f32);
 
         for (transition, target_mode, reference) in [
             ("light->dark", SweepMode::Dark, &ref_dark),

@@ -377,7 +377,7 @@ export component Scene() {
         "2× text must exercise scrolling"
     );
     assert_eq!(
-        inspect_overlay_tail_reachability(&ui.tree, viewport, scroller, last).verdict,
+        inspect_overlay_tail_reachability(&ui.tree, viewport, scroller, last).verdict(),
         OracleVerdict::Fail
     );
     let center = point(&ui, scroller);
@@ -390,7 +390,7 @@ export component Scene() {
     ui.pump_until_settled().unwrap();
     let reachability = inspect_overlay_tail_reachability(&ui.tree, viewport, scroller, last);
     assert_eq!(
-        reachability.verdict,
+        reachability.verdict(),
         OracleVerdict::Pass,
         "{reachability:?}"
     );
@@ -407,12 +407,8 @@ export component Scene() {
         &ui.tree,
         root,
         modal,
-        ModalExitProbe {
-            seat: P1,
-            target: opener,
-            point: point(&ui, opener),
-        },
+        ModalExitProbe::new(P1, opener, point(&ui, opener)),
     );
-    assert_eq!(verdict.verdict, OracleVerdict::Pass, "{verdict:?}");
+    assert_eq!(verdict.verdict(), OracleVerdict::Pass, "{verdict:?}");
     assert_retained_topology(&ui.tree);
 }

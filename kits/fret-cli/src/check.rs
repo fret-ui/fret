@@ -119,7 +119,7 @@ pub(super) fn run(
         Ok(files) => files,
         Err(error) => {
             let error = error.downcast::<ProjectCatalogError>()?;
-            let diagnostic = error.diagnostic(&error.path.to_string_lossy());
+            let diagnostic = error.diagnostic(&error.path().to_string_lossy());
             write_diagnostics(options.format, &[diagnostic], false)?;
             return Ok(false);
         }
@@ -247,10 +247,7 @@ fn inspect_for_fix(
     inspection: Inspection<'_>,
     overlay: &BTreeMap<String, Source>,
 ) -> CliResult<(Report, String)> {
-    let mut provider = SourceOverlay {
-        provider,
-        sources: overlay,
-    };
+    let mut provider = SourceOverlay::new(provider, overlay);
     let mut evidence = crate::ai::ReadSet::new(&mut provider);
     let budget = inspection
         .policy
@@ -685,7 +682,7 @@ fn syntax_diagnostics(uri: &str, bytes: &[u8], catalog: &DescriptorCatalog) -> V
     let diagnostics = source_diagnostics(&index, catalog, &TagScope::default());
     if diagnostics.iter().any(|item| {
         matches!(
-            item.code,
+            item.code(),
             SourceDiagnosticCode::Syntax(_) | SourceDiagnosticCode::FillSyntax(_)
         )
     }) {
@@ -888,30 +885,30 @@ fn inspect_sources<'a>(
                 .imports()
                 .iter()
                 .filter_map(|import| {
-                    if let Some(target) = resolve(index.uri(), &import.path) {
-                        return Some((import.path.clone(), target));
+                    if let Some(target) = resolve(index.uri(), import.path()) {
+                        return Some((import.path().to_owned(), target));
                     }
                     let uri = uri.as_ref()?;
                     let target = roots
-                        .resolve_ref(uri, &AssetRef::new(&import.path).ok()?)
+                        .resolve_ref(uri, &AssetRef::new(import.path()).ok()?)
                         .ok()?;
-                    Some((import.path.clone(), target.to_string()))
+                    Some((import.path().to_owned(), target.to_string()))
                 })
                 .collect();
-            Projection { index, imports }
+            Projection::new(index, imports)
         })
         .collect();
     let mut diagnostics = Vec::new();
     for (projection, (_, bytes)) in projections.iter().zip(documents.values()) {
-        let scope = TagScope::for_document(projection.index, catalog, |path| {
-            AssetUri::new(projection.imports.get(path)?).ok()
+        let scope = TagScope::for_document(projection.index(), catalog, |path| {
+            AssetUri::new(projection.imports().get(path)?).ok()
         });
         let items = if include_warnings {
             projection_diagnostics(projection, &projections, catalog, &scope)
         } else {
             projection_errors(projection, &projections, catalog, &scope)
         };
-        diagnostics.extend(convert_source_diagnostics(projection.index, bytes, items));
+        diagnostics.extend(convert_source_diagnostics(projection.index(), bytes, items));
         if include_warnings {
             diagnostics.extend(deprecation_diagnostics(projection, &projections));
         }

@@ -1,9 +1,6 @@
 use std::time::Duration;
 
-use fret_tooling::{
-    Applicability,
-    oracle::{Measurements, OracleFinding, OracleSeverity, OracleStatus, OracleVerdict},
-};
+use fret_tooling::oracle::{Measurements, OracleFinding, OracleStatus, OracleVerdict};
 
 use crate::{FretTester, TestError};
 
@@ -25,35 +22,24 @@ impl FretTester {
                 )
             })
             .collect();
-        let (verdict, severity, message) = if guards.is_empty() {
+        let (verdict, message) = if guards.is_empty() {
             (
                 OracleVerdict::Pass,
-                OracleSeverity::Info,
                 "The settled preview skipped layout and paint across two frames",
             )
         } else {
             (
                 OracleVerdict::Fail,
-                OracleSeverity::Error,
                 "The settled preview performed layout or repaint at zero elapsed time",
             )
         };
-        Ok(OracleFinding {
-            rule_id: "FRT-RT-014".into(),
+        Ok(OracleFinding::new(
+            "FRT-RT-014",
             verdict,
-            severity,
-            status: OracleStatus::Enforced,
-            message: message.into(),
-            node_key: None,
-            node_id: Some(self.root()),
-            visual_bounds: None,
-            overflow_px: None,
-            related_spans: Vec::new(),
-            applicability: Applicability::Unspecified,
-            measurements: Measurements::Constraints { guards },
-            repro: None,
-            coverage_limit: None,
-            baseline: None,
-        })
+            OracleStatus::Enforced,
+            message,
+            Measurements::Constraints { guards },
+        )
+        .with_node_id(self.root()))
     }
 }

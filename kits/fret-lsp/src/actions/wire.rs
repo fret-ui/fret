@@ -266,14 +266,14 @@ fn authored_value(
                     return Some(json!(label));
                 };
                 let value = if let Some(ty) = payload.positional() {
-                    authored_value(index, site.index, &ty, budget)?
+                    authored_value(index, site.index(), &ty, budget)?
                 } else {
                     let fields = payload
                         .fields()
                         .map(|field| {
                             let key = field.key()?.identifier()?.text().to_owned();
                             let value =
-                                authored_value(index, site.index, &field.type_expr()?, budget)?;
+                                authored_value(index, site.index(), &field.type_expr()?, budget)?;
                             Some((key, value))
                         })
                         .collect::<Option<serde_json::Map<_, _>>>()?;
@@ -289,7 +289,7 @@ fn authored_value(
                         .map(|field| {
                             let key = field.key()?.identifier()?.text().to_owned();
                             let value =
-                                authored_value(index, site.index, &field.type_expr()?, budget)?;
+                                authored_value(index, site.index(), &field.type_expr()?, budget)?;
                             Some((key, value))
                         })
                         .collect::<Option<_>>()?,
@@ -420,7 +420,7 @@ impl WireNotes {
                     let Some(site) = nominal(index, document, &name) else {
                         continue;
                     };
-                    if !nominals.insert((site.index.uri(), site.id)) {
+                    if !nominals.insert((site.index().uri(), site.id())) {
                         continue;
                     }
                     let Some(declaration) = site.syntax() else {
@@ -433,13 +433,13 @@ impl WireNotes {
                                 .positional()
                                 .into_iter()
                                 .chain(payload.fields().filter_map(|field| field.type_expr()));
-                            if types.any(|ty| enqueue(&mut pending, site.index, ty).is_none()) {
+                            if types.any(|ty| enqueue(&mut pending, site.index(), ty).is_none()) {
                                 break;
                             }
                         }
                     } else if let Some(record) = ast::Struct::cast(declaration) {
                         for ty in record.fields().filter_map(|field| field.type_expr()) {
-                            if enqueue(&mut pending, site.index, ty).is_none() {
+                            if enqueue(&mut pending, site.index(), ty).is_none() {
                                 break;
                             }
                         }

@@ -15,10 +15,25 @@ use super::{Measurements, OracleFinding, OracleStatus, OracleVerdict, presents_p
 /// Raster coverage and clipping evidence for glyphs below the baseline.
 #[derive(Debug, Default)]
 pub struct DescenderCheck {
+    sampled_glyphs: usize,
+    findings: Vec<OracleFinding>,
+}
+
+impl DescenderCheck {
     /// Number of glyphs tested against their own text clip.
-    pub sampled_glyphs: usize,
+    pub fn sampled_glyphs(&self) -> usize {
+        self.sampled_glyphs
+    }
+
     /// Findings attributed to text nodes with clipped ink.
-    pub findings: Vec<OracleFinding>,
+    pub fn findings(&self) -> &[OracleFinding] {
+        &self.findings
+    }
+
+    /// Takes ownership of the findings.
+    pub fn into_findings(self) -> Vec<OracleFinding> {
+        self.findings
+    }
 }
 
 /// Checks public filled and stroked glyphs against the bottom of their own painted text clip.

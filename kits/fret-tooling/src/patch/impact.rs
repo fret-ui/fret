@@ -18,83 +18,204 @@ pub use fret_data::patch::{
 /// Pair of observations across a preview reload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Change<T> {
+    before: T,
+    after: T,
+}
+
+impl<T> Change<T> {
+    /// Pairs the baseline and candidate observations.
+    pub fn new(before: T, after: T) -> Self {
+        Self { before, after }
+    }
+
     /// Value in the mounted baseline.
-    pub before: T,
+    pub fn before(&self) -> &T {
+        &self.before
+    }
+
     /// Value after applying the candidate.
-    pub after: T,
+    pub fn after(&self) -> &T {
+        &self.after
+    }
+
+    /// Returns `(before, after)` without cloning.
+    pub fn into_parts(self) -> (T, T) {
+        (self.before, self.after)
+    }
 }
 
 /// Change to one resolved property on a preview node.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PresentationChange {
+    node: NodeId,
+    property: String,
+    change: Change<Option<PresentationProperty>>,
+}
+
+impl PresentationChange {
     /// Node whose style trace changed.
-    pub node: NodeId,
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+
     /// Name of the affected style property.
-    pub property: String,
+    pub fn property(&self) -> &str {
+        &self.property
+    }
+
     /// Resolved values on both sides, absent where the property is unset.
-    pub change: Change<Option<PresentationProperty>>,
+    pub fn change(&self) -> &Change<Option<PresentationProperty>> {
+        &self.change
+    }
 }
 
 /// Resolved style evidence for one preview property.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PresentationProperty {
+    origin: &'static str,
+    value_digest: String,
+    dependencies: Vec<String>,
+}
+
+impl PresentationProperty {
     /// Source of the winning style value.
-    pub origin: &'static str,
+    pub fn origin(&self) -> &'static str {
+        self.origin
+    }
+
     /// SHA-256 of the formatted resolved value.
-    pub value_digest: String,
+    pub fn value_digest(&self) -> &str {
+        &self.value_digest
+    }
+
     /// Dependency paths remaining after redaction.
-    pub dependencies: Vec<String>,
+    pub fn dependencies(&self) -> &[String] {
+        &self.dependencies
+    }
 }
 
 /// Difference in the generated bindings for one symbol.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AbiChange {
+    symbol: String,
+    change: Change<Option<String>>,
+}
+
+impl AbiChange {
     /// Binding symbol affected by reload.
-    pub symbol: String,
+    pub fn symbol(&self) -> &str {
+        &self.symbol
+    }
+
     /// Old and new ABI entries, absent for additions or removals.
-    pub change: Change<Option<String>>,
+    pub fn change(&self) -> &Change<Option<String>> {
+        &self.change
+    }
 }
 
 /// Change in effective diagnostic redaction for a data path.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PrivacyChange {
+    path: String,
+    change: Change<Option<bool>>,
+}
+
+impl PrivacyChange {
     /// Name of the inspected data path.
-    pub path: String,
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
     /// Redaction state on each side where the path exists.
-    pub change: Change<Option<bool>>,
+    pub fn change(&self) -> &Change<Option<bool>> {
+        &self.change
+    }
 }
 
 /// Observed effects of applying a draft to an isolated mount.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PatchImpactReport {
+    survivors: Vec<ReloadSurvivor>,
+    entering: Vec<NodeId>,
+    presentation: Vec<PresentationChange>,
+    bundle_hash: Change<String>,
+    bindgen_abi: Vec<AbiChange>,
+    privacy: Vec<PrivacyChange>,
+    privacy_generation: Change<u64>,
+    gpu_quota: Option<Change<GpuAdmissionBudget>>,
+}
+
+impl PatchImpactReport {
     /// Reload decisions for retained identities.
-    pub survivors: Vec<ReloadSurvivor>,
+    pub fn survivors(&self) -> &[ReloadSurvivor] {
+        &self.survivors
+    }
+
     /// Nodes entering the preview during reload.
-    pub entering: Vec<NodeId>,
+    pub fn entering(&self) -> &[NodeId] {
+        &self.entering
+    }
+
     /// Property differences derived from style traces.
-    pub presentation: Vec<PresentationChange>,
+    pub fn presentation(&self) -> &[PresentationChange] {
+        &self.presentation
+    }
+
     /// SHA-256 digests of the compiled bundle bytes.
-    pub bundle_hash: Change<String>,
+    pub fn bundle_hash(&self) -> &Change<String> {
+        &self.bundle_hash
+    }
+
     /// Changes to the generated binding surface.
-    pub bindgen_abi: Vec<AbiChange>,
+    pub fn bindgen_abi(&self) -> &[AbiChange] {
+        &self.bindgen_abi
+    }
+
     /// Changes in effective path redaction, without exposing path values.
-    pub privacy: Vec<PrivacyChange>,
+    pub fn privacy(&self) -> &[PrivacyChange] {
+        &self.privacy
+    }
+
     /// Data store privacy generations around the reload.
-    pub privacy_generation: Change<u64>,
+    pub fn privacy_generation(&self) -> &Change<u64> {
+        &self.privacy_generation
+    }
+
     /// Present when a restricted preview's GPU reservation changes.
-    pub gpu_quota: Option<Change<GpuAdmissionBudget>>,
+    pub fn gpu_quota(&self) -> Option<&Change<GpuAdmissionBudget>> {
+        self.gpu_quota.as_ref()
+    }
 }
 
 /// An independently mounted baseline owned by a preview session. Seed it with the
 /// intended model, policy, and environment before asking for impact predictions.
 #[derive(Debug)]
 pub struct PatchPreview {
+    tree: UiTree,
+    store: DataStore,
+    mount: MountedBundle,
+}
+
+impl PatchPreview {
+    /// Takes ownership of an isolated mount and its backing tree and store.
+    pub fn new(tree: UiTree, store: DataStore, mount: MountedBundle) -> Self {
+        Self { tree, store, mount }
+    }
+
     /// Retained tree belonging to the isolated preview.
-    pub tree: UiTree,
+    pub fn tree(&self) -> &UiTree {
+        &self.tree
+    }
+
     /// Model and privacy state used for the preview.
-    pub store: DataStore,
+    pub fn store(&self) -> &DataStore {
+        &self.store
+    }
+
     /// Baseline bundle mounted into this tree and store.
-    pub mount: MountedBundle,
+    pub fn mount(&self) -> &MountedBundle {
+        &self.mount
+    }
 }
 
 /// Consume an isolated preview mount and apply the planned draft through the normal reload

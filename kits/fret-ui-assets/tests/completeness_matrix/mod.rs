@@ -446,12 +446,12 @@ pub(crate) fn assert_tab_focus_ring(
     )
     .unwrap_or_else(|| panic!("{context}: inspect_drawlist_focus returned None"));
     assert_eq!(
-        finding.verdict,
+        finding.verdict(),
         OracleVerdict::Pass,
         "{context}: focus ring check failed: {finding:?}"
     );
     assert_eq!(
-        finding.status,
+        finding.status(),
         OracleStatus::Enforced,
         "{context}: focus ring check not enforced: {finding:?}"
     );
@@ -756,26 +756,19 @@ pub(crate) fn assert_concentric_radii_clean(
     let root = ui.root();
     let (tree, text) = ui.tree_and_text_cache();
     let inspection = inspect_layout_in_viewport(
-        LayoutInput {
-            tree,
-            root,
-            source: None,
-            text,
-            text_scale: scale,
-            policy: LayoutPolicy::Preview,
-        },
+        LayoutInput::new(tree, root, text, LayoutPolicy::Preview).with_text_scale(scale),
         Rect::new(0.0, 0.0, viewport[0] as f32, viewport[1] as f32),
     );
     let failures: Vec<_> = inspection
-        .issues
+        .issues()
         .iter()
-        .filter(|issue| matches!(issue.kind, LayoutIssueKind::ConcentricRadius { .. }))
+        .filter(|issue| matches!(issue.kind(), LayoutIssueKind::ConcentricRadius { .. }))
         .map(|issue| {
             (
-                issue.node,
-                tree.key(issue.node),
-                &issue.kind,
-                &issue.finding.measurements,
+                issue.node(),
+                tree.key(issue.node()),
+                issue.kind(),
+                issue.finding().measurements(),
             )
         })
         .collect();
@@ -831,7 +824,7 @@ pub(crate) fn assert_wake_parked(ui: &mut FretTester, context: &str) {
     let idle = WakeObservation::capture(&ui.tree, root, frame.repainted, false);
     let finding = inspect_idle(&prev, idle);
     assert_eq!(
-        finding.verdict,
+        finding.verdict(),
         OracleVerdict::Pass,
         "{context}: FRT-RT-008 idle wake leak: {finding:?}"
     );

@@ -2129,6 +2129,8 @@ impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } 
              "#[non_exhaustive] pub struct GridSection { pub n: u8 } "
              "#[non_exhaustive] pub struct TimelineStyle { pub w: f32 }",
              ["Stroke", "ChatTiming", "UiParticlesParams", "GridSection", "TimelineStyle"]),
+            ("#[non_exhaustive] pub struct SourceEditBatch { pub files: Vec<FileEdits> }",
+             ["SourceEditBatch"]),
             ("record! { pub struct Generated { item: Vec<u8> } pub struct Private { x: u8; y: u8 } }",
              ["Generated"]),
             ("fields_with_defaults! { Position { x: f32 = 0.0, } }", ["Position"]),
@@ -2152,6 +2154,10 @@ impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } 
             root / "fixtures.rs": "pub struct Helper(pub u32);",
         }, errors)
         self.assertEqual(errors, [])
+
+    def test_tooling_has_no_remaining_literal_seams(self):
+        self.assertFalse(any(path.startswith("kits/fret-tooling/")
+                             for path in check_boundaries.EXISTING_LITERAL_SEAMS))
 
     def test_public_struct_allowlists_cannot_grow(self):
         for table in (check_boundaries.FIXED_RECORDS, check_boundaries.EXISTING_LITERAL_SEAMS):

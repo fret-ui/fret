@@ -33,13 +33,13 @@ fn discovers_stories_by_id_and_extracts_the_exact_export_span() {
     assert!(
         catalog
             .iter()
-            .map(|story| story.header.id.as_str())
+            .map(|story| story.header.id())
             .eq(["another", "app.workspace"])
     );
     let story = catalog.get("app.workspace").unwrap();
     assert_eq!(story.uri, uri("first"));
-    assert_eq!(story.header.viewport, [960, 720]);
-    assert_eq!(story.header.fixture, Some(StoryFixture::AppWorkspace));
+    assert_eq!(story.header.viewport(), [960, 720]);
+    assert_eq!(story.header.fixture(), Some(StoryFixture::AppWorkspace));
     assert_eq!(
         story.snippet(),
         "export component Story() {\n    text &message(\"A preview\")\n}"
@@ -61,7 +61,7 @@ fn header_and_component_spans_follow_fret_line_endings_and_utf8_bytes() {
         let source = format!("{prefix}{body}{newline}component After() {{ frame }}");
         let catalog = StoryCatalog::discover([(uri("line-ending"), source.as_str())]).unwrap();
         let story = catalog.get("sample").unwrap();
-        assert_eq!(story.header.title, "Café 測試");
+        assert_eq!(story.header.title(), "Café 測試");
         let snippet = story.snippet();
         assert_eq!(snippet, body);
         let start = snippet.as_ptr() as usize - source.as_ptr() as usize;
@@ -159,9 +159,9 @@ component Details() {
         .unwrap();
     let expected = "component Details() {\r\n    widgets::Chip &live\r\n}";
     let start = live.find(expected).unwrap();
-    assert_eq!(snippet.uri, uri("_live"));
-    assert_eq!(snippet.span, start..start + expected.len());
-    assert_eq!(snippet.text, expected);
+    assert_eq!(snippet.uri(), &uri("_live"));
+    assert_eq!(snippet.span(), start..start + expected.len());
+    assert_eq!(snippet.text(), expected);
     assert!(
         story
             .linked_snippet_for_symbol("Unused", &compiled)
@@ -193,14 +193,14 @@ fn rejects_invalid_story_contracts() {
     ));
     let private = SOURCE.replace("export component", "component");
     let error = StoryCatalog::discover([(uri("private"), private.as_str())]).unwrap_err();
-    assert!(matches!(error.kind, StoryError::MissingEntry));
+    assert!(matches!(error.kind(), StoryError::MissingEntry));
     let two_entries = format!("{SOURCE}\nexport component Story() {{ frame }}\n");
     let error = StoryCatalog::discover([(uri("two"), two_entries.as_str())]).unwrap_err();
-    assert!(matches!(error.kind, StoryError::DuplicateEntry));
+    assert!(matches!(error.kind(), StoryError::DuplicateEntry));
     let error = StoryCatalog::discover([(uri("z"), SOURCE), (uri("a"), SOURCE)]).unwrap_err();
-    assert_eq!(error.uri, uri("z"));
+    assert_eq!(error.uri(), &uri("z"));
     assert!(
-        matches!(error.kind, StoryError::DuplicateId { id, first } if id == "app.workspace" && first == uri("a"))
+        matches!(error.kind(), StoryError::DuplicateId { id, first } if id == "app.workspace" && first == &uri("a"))
     );
 }
 
@@ -221,17 +221,17 @@ fn legacy_id_does_not_replace_a_missing_story_directive() {
     let error = parse_story_header(&source).unwrap_err();
     assert!(matches!(error, StoryError::MissingDirective));
     let error = StoryCatalog::discover([(uri("header-only"), source.as_str())]).unwrap_err();
-    assert!(matches!(error.kind, StoryError::MissingDirective));
+    assert!(matches!(error.kind(), StoryError::MissingDirective));
     let error =
         StoryCatalog::discover_symbol([(uri("header-only"), source.as_str())], "NumberField")
             .unwrap_err();
-    assert!(matches!(error.kind, StoryError::MissingDirective));
+    assert!(matches!(error.kind(), StoryError::MissingDirective));
 }
 
 #[test]
 fn story_identity_comes_only_from_the_directive() {
     let source = SOURCE.replace("\"title\"", "\"id\":\"legacy\",\"title\"");
-    assert_eq!(parse_story_header(&source).unwrap().id, "app.workspace");
+    assert_eq!(parse_story_header(&source).unwrap().id(), "app.workspace");
     let catalog =
         StoryCatalog::discover_symbol([(uri("story"), source.as_str())], "NumberField").unwrap();
     assert!(catalog.get("app.workspace").is_some());

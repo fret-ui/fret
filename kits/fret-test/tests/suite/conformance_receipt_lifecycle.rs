@@ -432,13 +432,9 @@ fn dialog_and_popover_publish_only_live_description_targets_after_opener_removal
                 &ui.tree,
                 root,
                 panel,
-                ModalExitProbe {
-                    seat: SeatId::PRIMARY,
-                    target: peer,
-                    point: center(&ui, peer),
-                },
+                ModalExitProbe::new(SeatId::PRIMARY, peer, center(&ui, peer)),
             );
-            assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+            assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
         }
         assert_retained_topology(&ui.tree);
     }
@@ -527,7 +523,7 @@ export component Scene() {
         ui.tree.visual_bounds(last)
     );
     assert_eq!(
-        inspect_overlay_tail_reachability(&ui.tree, bounds, scroll, last).verdict,
+        inspect_overlay_tail_reachability(&ui.tree, bounds, scroll, last).verdict(),
         OracleVerdict::Fail
     );
     let point = center(&ui, scroll);
@@ -539,6 +535,6 @@ export component Scene() {
     });
     ui.pump_until_settled().unwrap();
     let finding = inspect_overlay_tail_reachability(&ui.tree, bounds, scroll, last);
-    assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+    assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
     assert_retained_topology(&ui.tree);
 }

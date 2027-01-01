@@ -34,12 +34,12 @@ fn load(story: &Story<'_>) -> UiBlueprint {
 
 fn mount(blueprint: UiBlueprint, story: &Story<'_>) -> FretTester {
     let mut store = DataStore::new();
-    if let Some(fixture) = story.header.fixture {
+    if let Some(fixture) = story.header.fixture() {
         fixture.seed(&mut store);
     }
-    let [width, height] = story.header.viewport.map(|dimension| dimension as f32);
+    let [width, height] = story.header.viewport().map(|dimension| dimension as f32);
     let input_roles = if matches!(
-        story.header.id.as_ref(),
+        story.header.id(),
         "game.hud-kit-suite" | "game.compound-tactical-overlays"
     ) {
         vec![("player_two".into(), SeatId(1))]
@@ -58,7 +58,7 @@ fn mount(blueprint: UiBlueprint, story: &Story<'_>) -> FretTester {
     ui.set_screen_overlay(true);
     if let Some(rows) = story
         .header
-        .fixture
+        .fixture()
         .and_then(|fixture| fixture.outliner_rows_by_key())
     {
         let outline = ui.tree.find_by_key(ui.root(), "outline").unwrap();
@@ -330,7 +330,7 @@ export component Story() {
         .unwrap()
         .state_path(None, "dark_palette")
         .unwrap();
-    let viewport = ViewportMetrics::new(story.header.viewport.map(|length| length as f32));
+    let viewport = ViewportMetrics::new(story.header.viewport().map(|length| length as f32));
     let mut environment = SurfaceEnvironment::new(viewport, 1.0, 1.0);
     let mut colors = Vec::new();
     for (theme, dark, high_contrast) in [
@@ -381,7 +381,7 @@ fn replays_export_modal_and_craft_motion_with_only_story_fixtures() {
     let catalog = StoryCatalog::discover(provider.story_sources()).unwrap();
     let story = catalog.get("app.workspace").unwrap();
     let mut ui = mount(load(story), story);
-    let fixture = story.header.fixture.unwrap();
+    let fixture = story.header.fixture().unwrap();
     let page = ui.tree.find_by_key(ui.root(), "workspace_page").unwrap();
     let open = ui
         .mounted()

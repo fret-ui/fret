@@ -4960,21 +4960,22 @@ fn inspect_surface_text_contrast(
             continue;
         }
         let node_hc = high_contrast || ui.tree.theme_high_contrast(id);
-        let Some(finding) = inspect_text_contrast(TextContrastInput {
-            tree: &ui.tree,
-            node: id,
-            source: None,
-            file_uris: &empty_uris,
-            viewport: viewport_rect,
-            paint: &paint,
-            root_font_size,
-            high_contrast: node_hc,
-        }) else {
+        let Some(finding) = inspect_text_contrast(
+            TextContrastInput::new(
+                &ui.tree,
+                id,
+                &empty_uris,
+                viewport_rect,
+                &paint,
+                root_font_size,
+            )
+            .with_high_contrast(node_hc),
+        ) else {
             continue;
         };
-        if finding.verdict == OracleVerdict::Fail {
-            let (ratio, min_ratio) = match finding.measurements {
-                Measurements::Contrast { ratio, min, .. } => (ratio, min),
+        if finding.verdict() == OracleVerdict::Fail {
+            let (ratio, min_ratio) = match finding.measurements() {
+                Measurements::Contrast { ratio, min, .. } => (*ratio, *min),
                 _ => (None, if node_hc { 7.0 } else { 4.5 }),
             };
             let text = ui
@@ -4988,7 +4989,7 @@ fn inspect_surface_text_contrast(
                 text,
                 ratio,
                 min_ratio,
-                bounds: finding.visual_bounds,
+                bounds: finding.visual_bounds(),
             });
         }
     }

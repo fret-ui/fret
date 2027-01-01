@@ -7,25 +7,16 @@ const URI: &str = "components/dialog.fret";
 const BASE: &str = "@fret(1)\nstate global: Int = 0\ncomponent Dialog(size: Int = 2) {\n    state count: Int = 1\n    computed total: Int = count + size\n    row &panel(opacity: 0.8) {\n        /// first documentation\n        box &first {} // first trailing\n        box &second {}\n        box &third {}\n    }\n}\n";
 
 fn snapshot(text: &str) -> PatchSnapshot {
-    PatchSnapshot {
-        entry: URI.into(),
-        sources: [(URI.into(), Source::new(URI, text))].into(),
-        catalog: standard_descriptor_catalog(),
-        ..Default::default()
-    }
+    PatchSnapshot::new(
+        URI.into(),
+        [(URI.into(), Source::new(URI, text))].into(),
+        standard_descriptor_catalog(),
+    )
 }
 
 fn target(kind: PatchRole, site: &[&str]) -> PatchTarget {
-    PatchTarget {
-        document: URI.into(),
-        owner: "Dialog".into(),
-        kind,
-        site: site.iter().map(|name| (*name).into()).collect(),
-        path: None,
-        projection: None,
-        edit_scope: None,
-        batch_handle: None,
-    }
+    PatchTarget::new(URI.into(), "Dialog".into(), kind)
+        .with_site(site.iter().map(|name| (*name).into()).collect())
 }
 
 fn panel() -> PatchTarget {
@@ -36,7 +27,7 @@ fn item(handle: &str) -> PatchTarget {
 }
 
 fn at_path(text: &str, role: PatchRole, kind: SyntaxKind) -> PatchTarget {
-    let mut target = target(role, &[]);
+    let target = target(role, &[]);
     let parsed = parse(text);
     let mut path = Vec::new();
     let mut node = parsed
@@ -54,32 +45,19 @@ fn at_path(text: &str, role: PatchRole, kind: SyntaxKind) -> PatchTarget {
         node = parent.clone();
     }
     path.reverse();
-    target.path = Some(path);
-    target
+    target.with_path(path)
 }
 
 fn present(declaration: &str, binding: Option<BindingMode>) -> PatchExpect {
-    PatchExpect {
-        presence: PatchPresence::Present,
-        declaration: Some(declaration.into()),
-        binding,
-    }
+    PatchExpect::new(PatchPresence::Present, Some(declaration.into()), binding)
 }
 
 fn absent() -> PatchExpect {
-    PatchExpect {
-        presence: PatchPresence::Absent,
-        declaration: None,
-        binding: None,
-    }
+    PatchExpect::new(PatchPresence::Absent, None, None)
 }
 
 fn batch(snapshot: &PatchSnapshot, ops: Vec<PatchOp>) -> PatchBatch {
-    PatchBatch {
-        protocol: 1,
-        baseline: snapshot.baseline(),
-        ops,
-    }
+    PatchBatch::new(1, snapshot.baseline(), ops)
 }
 
 fn set() -> PatchOp {
@@ -94,11 +72,7 @@ fn set() -> PatchOp {
 }
 
 fn destination(handle: &str, previous: Option<&str>) -> PatchBefore {
-    PatchBefore {
-        parent: panel(),
-        anchor: item(handle),
-        previous: previous.map(item),
-    }
+    PatchBefore::new(panel(), item(handle), previous.map(item))
 }
 
 fn role_expect(handle: &str) -> PatchNodeExpect {
@@ -112,31 +86,28 @@ fn role_expect(handle: &str) -> PatchNodeExpect {
                 })
         })
         .unwrap();
-    PatchNodeExpect {
-        kind: PatchRole::Node,
-        digest: patch_declaration_digest(&node),
-    }
+    PatchNodeExpect::new(PatchRole::Node, patch_declaration_digest(&node))
 }
 
 fn apply(before: &str, operations: Vec<PatchOp>) -> (String, Vec<fret_tooling::TextEdit>) {
     let snapshot = snapshot(before);
     let plan = plan_patch(&snapshot, &batch(&snapshot, operations), None).unwrap();
-    let edits = plan.edits[URI].clone();
+    let edits = plan.edits()[URI].clone();
     assert!(
         edits
             .windows(2)
-            .all(|pair| pair[0].start < pair[1].start && pair[0].end <= pair[1].start)
+            .all(|pair| pair[0].start() < pair[1].start() && pair[0].end() <= pair[1].start())
     );
-    let source = &snapshot.sources[URI];
+    let source = &snapshot.sources()[URI];
     assert!(
         edits
             .iter()
-            .all(|edit| source.position(edit.start).is_some()
-                && source.position(edit.end).is_some()
-                && edit.end - edit.start < before.len())
+            .all(|edit| source.position(edit.start()).is_some()
+                && source.position(edit.end()).is_some()
+                && edit.end() - edit.start() < before.len())
     );
     let after = source.apply(source.version(), &edits).unwrap();
-    assert_eq!(&after, &plan.drafts[URI]);
+    assert_eq!(&after, &plan.drafts()[URI]);
     assert!(parse(after.text()).is_ok());
     (after.text().into(), edits)
 }
@@ -145,7 +116,7 @@ fn apply(before: &str, operations: Vec<PatchOp>) -> (String, Vec<fret_tooling::T
 fn property_patch_uses_protocol_example_and_one_changed_byte() {
     let (text, edits) = apply(BASE, vec![set()]);
     assert_eq!(text, BASE.replace("0.8", "0.9"));
-    assert_eq!(edits[0].end - edits[0].start, 1);
+    assert_eq!(edits[0].end() - edits[0].start(), 1);
     let snapshot = snapshot(BASE);
     let json = format!(
         r#"{{"protocol":1,"baseline":"{}","ops":[{{"op":"SetProperty","target":{{"document":"{URI}","owner":"Dialog","site":["&panel"],"kind":"node"}},"slot":{{"kind":"actual","property":"opacity"}},"expect":{{"presence":"present","declaration":"opacity: 0.8","binding":"fixed"}},"replacement":"opacity: 0.9"}}]}}"#,
@@ -211,8 +182,7 @@ fn adds_a_public_endpoint_as_an_attachment() {
 
 #[test]
 fn insert_handles_can_receive_baseline_absent_properties() {
-    let mut created = target(PatchRole::Node, &[]);
-    created.batch_handle = Some("new-node".into());
+    let created = target(PatchRole::Node, &[]).with_batch_handle("new-node".into());
     let (after, _) = apply(
         BASE,
         vec![
@@ -241,11 +211,7 @@ fn move_preserves_owned_doc_and_trailing_comments() {
         BASE,
         vec![PatchOp::Move {
             target: item("&first"),
-            expect: Box::new(PatchNeighbors {
-                parent: panel(),
-                previous: None,
-                next: Some(item("&second")),
-            }),
+            expect: Box::new(PatchNeighbors::new(panel(), None, Some(item("&second")))),
             destination: Box::new(destination("&third", Some("&second"))),
         }],
     );
@@ -300,8 +266,7 @@ fn stale_ambiguous_and_conflicting_batches_are_distinct() {
         plan_patch(&original, &batch(&original, vec![set(), set()]), None),
         Err(PatchError::Conflict(_))
     ));
-    let mut missing = item("&missing");
-    missing.kind = PatchRole::Node;
+    let missing = item("&missing");
     let op = PatchOp::SetProperty {
         target: missing,
         slot: PatchPropertySlot::Actual {
@@ -334,11 +299,7 @@ fn parent_deletion_child_write_and_moved_destination_are_conflicts() {
     };
     let move_anchor = PatchOp::Move {
         target: item("&third"),
-        expect: Box::new(PatchNeighbors {
-            parent: panel(),
-            previous: Some(item("&second")),
-            next: None,
-        }),
+        expect: Box::new(PatchNeighbors::new(panel(), Some(item("&second")), None)),
         destination: Box::new(destination("&second", Some("&first"))),
     };
     assert!(matches!(
@@ -369,7 +330,7 @@ fn semantic_callback_rejection_is_atomic() {
         Err(PatchError::Conflict(_))
     ));
     assert!(visited);
-    assert_eq!(baseline.sources[URI].text(), BASE);
+    assert_eq!(baseline.sources()[URI].text(), BASE);
 }
 
 #[test]
@@ -377,12 +338,8 @@ fn approval_requires_one_validation_of_the_complete_candidate_snapshot() {
     let mut snapshot = snapshot(BASE);
     let peer = "components/peer.fret";
     let untouched = "components/untouched.fret";
-    snapshot
-        .sources
-        .insert(peer.into(), Source::new(peer, BASE));
-    snapshot
-        .sources
-        .insert(untouched.into(), Source::new(untouched, "@fret(1)\n"));
+    snapshot.insert_source(Source::new(peer, BASE));
+    snapshot.insert_source(Source::new(untouched, "@fret(1)\n"));
     let mut bad = set();
     let PatchOp::SetProperty {
         target,
@@ -392,10 +349,10 @@ fn approval_requires_one_validation_of_the_complete_candidate_snapshot() {
     else {
         unreachable!()
     };
-    target.document = peer.into();
+    target.set_document(peer.into());
     *replacement = "opacity: \"bad\"".into();
     let preview = plan_patch(&snapshot, &batch(&snapshot, vec![set(), bad.clone()]), None).unwrap();
-    assert!(preview.approval.is_none());
+    assert!(preview.approval().is_none());
     let mut calls = 0;
     let mut validate = |candidate: &BTreeMap<String, String>| {
         calls += 1;
@@ -418,7 +375,7 @@ fn approval_requires_one_validation_of_the_complete_candidate_snapshot() {
     );
     let mut good = set();
     if let PatchOp::SetProperty { target, .. } = &mut good {
-        target.document = peer.into();
+        target.set_document(peer.into());
     }
     let approved = plan_patch(
         &snapshot,
@@ -426,7 +383,7 @@ fn approval_requires_one_validation_of_the_complete_candidate_snapshot() {
         Some(&mut validate),
     )
     .unwrap();
-    assert!(approved.approval.is_some());
+    assert!(approved.approval().is_some());
     assert_eq!(calls, 2);
 }
 
@@ -536,16 +493,8 @@ fn moving_into_a_compact_block_keeps_doc_comment_ownership_on_the_next_move() {
         original,
         vec![PatchOp::Move {
             target: item("&first"),
-            expect: Box::new(PatchNeighbors {
-                parent: panel(),
-                previous: None,
-                next: Some(item("&second")),
-            }),
-            destination: Box::new(PatchBefore {
-                parent: dest.clone(),
-                anchor: anchor.clone(),
-                previous: None,
-            }),
+            expect: Box::new(PatchNeighbors::new(panel(), None, Some(item("&second")))),
+            destination: Box::new(PatchBefore::new(dest.clone(), anchor.clone(), None)),
         }],
     );
     let formatted = fret_tooling::format_source(&draft).unwrap();
@@ -557,11 +506,7 @@ fn moving_into_a_compact_block_keeps_doc_comment_ownership_on_the_next_move() {
         &formatted,
         vec![PatchOp::Move {
             target: moved,
-            expect: Box::new(PatchNeighbors {
-                parent: dest,
-                previous: None,
-                next: Some(anchor),
-            }),
+            expect: Box::new(PatchNeighbors::new(dest, None, Some(anchor))),
             destination: Box::new(destination("&second", None)),
         }],
     );
@@ -607,16 +552,14 @@ fn positional_replacements_use_the_leaf_tag_and_the_original_argument_index() {
     let target = at_path(source, PatchRole::Actual, SyntaxKind::Actual);
     let replace = |target, node| PatchOp::Replace {
         target,
-        expect: PatchNodeExpect {
-            kind: PatchRole::Actual,
-            digest: patch_declaration_digest(node),
-        },
+        expect: PatchNodeExpect::new(PatchRole::Actual, patch_declaration_digest(node)),
         replacement: "\"After\"".into(),
     };
     let (draft, _) = apply(source, vec![replace(target.clone(), &actuals[0])]);
     assert_eq!(draft, source.replace("Before", "After"));
-    let mut second = target;
-    *second.path.as_mut().unwrap().last_mut().unwrap() += 1;
+    let mut path = target.path().unwrap().to_vec();
+    *path.last_mut().unwrap() += 1;
+    let second = target.with_path(path);
     let snapshot = snapshot(source);
     assert!(matches!(
         plan_patch(
@@ -638,10 +581,7 @@ fn structural_replacements_preserve_unchanged_runs_and_reject_duplicate_slots() 
         .root()
         .descendants()
         .find(|node| node.kind() == SyntaxKind::Node && node.text().starts_with("box &third"))
-        .map(|node| PatchNodeExpect {
-            kind: PatchRole::Node,
-            digest: patch_declaration_digest(&node),
-        })
+        .map(|node| PatchNodeExpect::new(PatchRole::Node, patch_declaration_digest(&node)))
         .unwrap();
     let replace = |replacement: &str| PatchOp::Replace {
         target: item("&third"),
@@ -659,7 +599,7 @@ fn structural_replacements_preserve_unchanged_runs_and_reject_duplicate_slots() 
             .replace("h: 24px", "h: 26px")
     );
     assert_eq!(edits.len(), 2);
-    assert!(edits.iter().all(|edit| edit.end - edit.start == 1));
+    assert!(edits.iter().all(|edit| edit.end() - edit.start() == 1));
 
     let snapshot = snapshot(&before);
     let invalid = batch(
@@ -688,18 +628,15 @@ fn structural_replacements_keep_crlf_boundaries_addressable() {
             &before,
             vec![PatchOp::Replace {
                 target: item("&third"),
-                expect: PatchNodeExpect {
-                    kind: PatchRole::Node,
-                    digest: patch_declaration_digest(&node),
-                },
+                expect: PatchNodeExpect::new(PatchRole::Node, patch_declaration_digest(&node)),
                 replacement: new.into(),
             }],
         );
         assert_eq!(after, before.replace(old, new));
         assert_eq!(edits.len(), 2);
         for edit in edits {
-            assert!(matches!(&before[edit.start..edit.end], "\n" | "\r\n"));
-            assert!(matches!(edit.replacement.as_str(), "\n" | "\r\n"));
+            assert!(matches!(&before[edit.start()..edit.end()], "\n" | "\r\n"));
+            assert!(matches!(edit.replacement(), "\n" | "\r\n"));
         }
     }
 }
@@ -726,8 +663,8 @@ export component Dialog() {
         }],
     );
     let plan = plan_patch_checked(&snap, &valid_batch, &[]).expect("valid compile check");
-    assert!(plan.approval.is_some());
-    assert!(plan.drafts[&snap.entry].text().contains("w: 240px"));
+    assert!(plan.approval().is_some());
+    assert!(plan.drafts()[snap.entry()].text().contains("w: 240px"));
 
     let invalid_batch = batch(
         &snap,

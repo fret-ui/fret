@@ -61,16 +61,38 @@ pub fn embedded_story_sources<'a>(
 /// Discovery metadata for a standalone UI example.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoryHeader {
+    id: String,
+    title: String,
+    symbols: Vec<String>,
+    viewport: [u32; 2],
+    fixture: Option<StoryFixture>,
+}
+
+impl StoryHeader {
     /// Unique story identifier used for lookup.
-    pub id: String,
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     /// Human-readable title for the gallery.
-    pub title: String,
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
     /// Symbols advertised by this example.
-    pub symbols: Vec<String>,
+    pub fn symbols(&self) -> &[String] {
+        &self.symbols
+    }
+
     /// Requested preview width and height in logical units.
-    pub viewport: [u32; 2],
+    pub fn viewport(&self) -> [u32; 2] {
+        self.viewport
+    }
+
     /// Optional host data preset needed to run the example.
-    pub fixture: Option<StoryFixture>,
+    pub fn fixture(&self) -> Option<StoryFixture> {
+        self.fixture
+    }
 }
 
 /// Reason an asset cannot be admitted to the story catalog.
@@ -138,10 +160,20 @@ impl std::error::Error for StoryError {}
 /// Story discovery failure attributed to a source asset.
 #[derive(Debug)]
 pub struct StoryCatalogError {
+    uri: AssetUri,
+    kind: StoryError,
+}
+
+impl StoryCatalogError {
     /// Asset being processed when discovery failed.
-    pub uri: AssetUri,
+    pub fn uri(&self) -> &AssetUri {
+        &self.uri
+    }
+
     /// Specific metadata, source or uniqueness failure.
-    pub kind: StoryError,
+    pub fn kind(&self) -> &StoryError {
+        &self.kind
+    }
 }
 
 impl fmt::Display for StoryCatalogError {
@@ -251,12 +283,26 @@ pub struct Story<'source> {
 /// The exact component text and its byte range in the original source asset.
 #[derive(Debug, PartialEq, Eq)]
 pub struct StorySnippet<'source> {
+    uri: AssetUri,
+    span: Range<usize>,
+    text: &'source str,
+}
+
+impl<'source> StorySnippet<'source> {
     /// Asset from which the excerpt was taken.
-    pub uri: AssetUri,
+    pub fn uri(&self) -> &AssetUri {
+        &self.uri
+    }
+
     /// Half-open byte range in the original asset.
-    pub span: Range<usize>,
+    pub fn span(&self) -> Range<usize> {
+        self.span.clone()
+    }
+
     /// Verbatim source in the indicated range.
-    pub text: &'source str,
+    pub fn text(&self) -> &'source str {
+        self.text
+    }
 }
 
 impl Story<'_> {

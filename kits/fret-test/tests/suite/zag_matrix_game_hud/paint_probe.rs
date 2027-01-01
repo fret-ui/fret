@@ -48,7 +48,11 @@ pub(super) fn assert_full_ink(ui: &mut FretTester, expected: &[(NodeId, &str)], 
         assert_eq!(count, label.chars().count(), "{label} at {scale}x");
         if !ui.tree.is_text_selectable(*node) {
             let finding = inspect_text_scale_overlay_tail_glyphs(&ui.tree, &sample, *node);
-            assert_eq!(finding.verdict, OracleVerdict::Pass, "{label}: {finding:?}");
+            assert_eq!(
+                finding.verdict(),
+                OracleVerdict::Pass,
+                "{label}: {finding:?}"
+            );
         }
     }
 }

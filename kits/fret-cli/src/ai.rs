@@ -180,26 +180,28 @@ pub(super) fn fixes(input: &Path, sources: &Sources) -> CliResult<Value> {
     let catalog = files.catalog().descriptors();
     let projections: Vec<_> = indexes
         .iter()
-        .map(|index| Projection {
-            index,
-            imports: index
-                .imports()
-                .iter()
-                .filter_map(|import| {
-                    let from = AssetUri::new(index.uri()).ok()?;
-                    let target = evidence
-                        .package_roots()
-                        .resolve_ref(&from, &AssetRef::new(&import.path).ok()?)
-                        .ok()?;
-                    Some((import.path.clone(), target.to_string()))
-                })
-                .collect(),
+        .map(|index| {
+            Projection::new(
+                index,
+                index
+                    .imports()
+                    .iter()
+                    .filter_map(|import| {
+                        let from = AssetUri::new(index.uri()).ok()?;
+                        let target = evidence
+                            .package_roots()
+                            .resolve_ref(&from, &AssetRef::new(import.path()).ok()?)
+                            .ok()?;
+                        Some((import.path().to_owned(), target.to_string()))
+                    })
+                    .collect(),
+            )
         })
         .collect();
     let mut diagnostics = Vec::<MachineFixDiagnostic>::new();
     for projection in &projections {
-        let scope = TagScope::for_document(projection.index, catalog, |path| {
-            AssetUri::new(projection.imports.get(path)?).ok()
+        let scope = TagScope::for_document(projection.index(), catalog, |path| {
+            AssetUri::new(projection.imports().get(path)?).ok()
         });
         diagnostics.extend(machine_fix_diagnostics(
             projection,
@@ -218,10 +220,7 @@ pub(super) fn fixes(input: &Path, sources: &Sources) -> CliResult<Value> {
                     Ok(None) => {}
                     Err(_) => return false,
                 }
-                let mut overlay = SourceOverlay {
-                    provider: &mut evidence,
-                    sources: &drafts,
-                };
+                let mut overlay = SourceOverlay::new(&mut evidence, &drafts);
                 let Ok(LoadOutcome::Ready(blueprint)) =
                     crate::files::load_blueprint(&mut overlay, &uri, files.catalog().tags())
                 else {

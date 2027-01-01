@@ -155,11 +155,11 @@ impl<'a> Calls<'a> {
             ast::Expr::Literal(literal) => decode_string_literal(literal.value()?.text()),
             ast::Expr::Name(reference) => {
                 let declaration = self.resolve(uri, &reference.name()?, ReferenceKind::Value)?;
-                if declaration.symbol().kind != SymbolKind::Constant {
+                if declaration.symbol().kind() != SymbolKind::Constant {
                     return None;
                 }
                 let value = ast::child(&declaration.syntax()?)?;
-                self.constant_string(declaration.index.uri(), value, depth + 1)
+                self.constant_string(declaration.index().uri(), value, depth + 1)
             }
             _ => None,
         }
@@ -196,7 +196,7 @@ impl<'a> Calls<'a> {
                 {
                     return Err(EXPECTED_RECORD);
                 }
-                let uri = declaration.index.uri();
+                let uri = declaration.index().uri();
                 if let Some(ty) = ast::child::<ast::TypeExpr>(&node) {
                     return self.type_fields(uri, ty, depth + 1).ok_or(EXPECTED_RECORD);
                 }
@@ -228,7 +228,7 @@ impl<'a> Calls<'a> {
                 .collect();
         }
         let alias = ast::TypeAlias::cast(node)?;
-        self.type_fields(declaration.index.uri(), alias.type_expr()?, depth + 1)
+        self.type_fields(declaration.index().uri(), alias.type_expr()?, depth + 1)
     }
 }
 

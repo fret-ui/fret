@@ -48,11 +48,7 @@ pub(crate) fn apply_changes(
             }) {
                 return None;
             }
-            let edit = Edit {
-                start: selection.start,
-                end: selection.end,
-                replacement: change.text,
-            };
+            let edit = Edit::new(selection.start, selection.end, change.text);
             let next = candidate
                 .apply(candidate.version(), std::slice::from_ref(&edit))
                 .ok()?;
@@ -75,11 +71,11 @@ pub(crate) fn apply_changes(
                 .take_while(|(a, b)| a == b)
                 .map(|(c, _)| c.len_utf8())
                 .sum::<usize>();
-            edits.push(Edit {
+            edits.push(Edit::new(
                 start,
-                end: before.len() - suffix,
-                replacement: after[start..after.len() - suffix].to_owned(),
-            });
+                before.len() - suffix,
+                after[start..after.len() - suffix].to_owned(),
+            ));
             Source::new(candidate.uri(), change.text)
         };
     }
@@ -108,10 +104,10 @@ pub(crate) fn text_edit(source: &Source, edit: &Edit) -> Option<TextEdit> {
         range: range(
             source,
             ByteSpan {
-                start: edit.start,
-                end: edit.end,
+                start: edit.start(),
+                end: edit.end(),
             },
         )?,
-        new_text: edit.replacement.clone(),
+        new_text: edit.replacement().to_owned(),
     })
 }

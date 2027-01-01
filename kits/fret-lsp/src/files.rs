@@ -168,7 +168,7 @@ impl Files {
                     continue;
                 };
                 let inputs = resolved
-                    .dependencies
+                    .dependencies()
                     .values()
                     .flat_map(|edges| edges.values())
                     .filter(|path| {
@@ -180,10 +180,11 @@ impl Files {
                 if package == &root {
                     compilation_packages.extend(inputs.cloned());
                 }
-                for (path, manifest) in resolved.manifests {
+                let (resolved_manifests, resolved_dependencies) = resolved.into_parts();
+                for (path, manifest) in resolved_manifests {
                     manifests.entry(path).or_insert(manifest);
                 }
-                for (origin, edges) in resolved.dependencies {
+                for (origin, edges) in resolved_dependencies {
                     dependencies.entry(origin).or_insert(edges);
                 }
             }

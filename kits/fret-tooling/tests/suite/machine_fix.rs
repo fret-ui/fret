@@ -98,10 +98,7 @@ fn compiler_errors(source: &str) -> Vec<String> {
 fn proposals(source: &str) -> Vec<MachineFixDiagnostic> {
     let index = DocumentIndex::new(URI, source);
     machine_fix_diagnostics(
-        &Projection {
-            index: &index,
-            imports: Default::default(),
-        },
+        &Projection::new(&index, Default::default()),
         &[],
         &standard_descriptor_catalog(),
         &TagScope::default(),
@@ -157,10 +154,7 @@ fn machine_wire_pins_exact_versions_and_marks_review_edits() {
 fn validation_rejection_returns_an_advisory_without_edits() {
     let index = DocumentIndex::new(URI, LOCAL_WRITER);
     let issues = machine_fix_diagnostics(
-        &Projection {
-            index: &index,
-            imports: Default::default(),
-        },
+        &Projection::new(&index, Default::default()),
         &[],
         &standard_descriptor_catalog(),
         &TagScope::default(),
@@ -259,7 +253,7 @@ export component Wrapper(inout active: Bool = state(false)) {
     };
     let without_handler = source.replace("        on change(next) => set active = next\n", "");
     let forwarding = |issue: &fret_tooling::diagnostics::SourceDiagnostic| {
-        issue.code.as_str() == "authoring.missing-inout-forwarding"
+        issue.code().as_str() == "authoring.missing-inout-forwarding"
     };
     assert!(diagnostics(&without_handler).iter().any(forwarding));
     assert!(!diagnostics(source).iter().any(forwarding));
@@ -282,18 +276,15 @@ export component Main() {
     let barrel = DocumentIndex::new("project/index.fret", BARREL);
     let aliased = DocumentIndex::new("project/aliases.fret", ALIASED_BARREL);
     let documents = [
-        Projection {
-            index: &widget,
-            imports: Default::default(),
-        },
-        Projection {
-            index: &barrel,
-            imports: [("./widget.fret".into(), widget.uri().into())].into(),
-        },
-        Projection {
-            index: &aliased,
-            imports: [("./index.fret".into(), barrel.uri().into())].into(),
-        },
+        Projection::new(&widget, Default::default()),
+        Projection::new(
+            &barrel,
+            [("./widget.fret".into(), widget.uri().into())].into(),
+        ),
+        Projection::new(
+            &aliased,
+            [("./index.fret".into(), barrel.uri().into())].into(),
+        ),
     ];
     let catalog = ProjectCatalog::default();
     let tags = catalog.tags();
@@ -309,10 +300,7 @@ export component Main() {
                 .unwrap();
         }
         let drafts = BTreeMap::from([(source.uri().to_owned(), source.clone())]);
-        let mut overlay = SourceOverlay {
-            provider: &mut provider,
-            sources: &drafts,
-        };
+        let mut overlay = SourceOverlay::new(&mut provider, &drafts);
         match load_blueprint(&mut overlay, &AssetUri::new(URI).unwrap()) {
             Ok(LoadOutcome::Ready(blueprint)) => check_blueprint(&blueprint, &mut overlay, tags)
                 .1
@@ -331,10 +319,10 @@ export component Main() {
             .replace("CALL", call);
         let collect = |source: &str| {
             let index = DocumentIndex::new(URI, source);
-            let projection = Projection {
-                index: &index,
-                imports: [(format!("./{import}"), format!("project/{import}"))].into(),
-            };
+            let projection = Projection::new(
+                &index,
+                [(format!("./{import}"), format!("project/{import}"))].into(),
+            );
             machine_fix_diagnostics(
                 &projection,
                 &documents,

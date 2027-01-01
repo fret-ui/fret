@@ -255,7 +255,7 @@ export component Other() {
         fixture
             .install_local_state(&other, &mut other_store)
             .iter()
-            .all(|limit| limit.name == "rows")
+            .all(|limit| limit.name() == "rows")
     );
     let title = other.state_path(None, "title").unwrap();
     assert_eq!(other_store.get(title), Some(&"Unrelated title".into()));
@@ -305,7 +305,7 @@ export component Main() {
         fixture
             .limits
             .iter()
-            .any(|limit| limit.name == "rows" && limit.reason.contains("finite key"))
+            .any(|limit| limit.name() == "rows" && limit.reason().contains("finite key"))
     );
     let mut store = DataStore::new();
     fixture.install_host_data(&mut store);
@@ -345,13 +345,13 @@ export component Main(inout caption: String, heading: String = "Authored heading
         fixture
             .limits
             .iter()
-            .any(|limit| limit.name == "Main::caption" && limit.reason.contains("caller"))
+            .any(|limit| limit.name() == "Main::caption" && limit.reason().contains("caller"))
     );
     assert!(
         fixture
             .limits
             .iter()
-            .any(|limit| limit.name == "rows" && limit.reason.contains("adapter"))
+            .any(|limit| limit.name() == "rows" && limit.reason().contains("adapter"))
     );
     assert!(synthesize(&compiled, "Missing", StressVariant::Dense).is_err());
 
@@ -371,7 +371,7 @@ export component Main(inout caption: String, heading: String = "Authored heading
         fixture.host_data["fret_stress_fixture0.caption"],
         "Sample fret stress fixture0 caption".into()
     );
-    assert!(fixture.limits.iter().all(|limit| limit.name == "rows"));
+    assert!(fixture.limits.iter().all(|limit| limit.name() == "rows"));
 }
 
 #[test]

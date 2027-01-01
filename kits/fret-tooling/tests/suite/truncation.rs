@@ -34,17 +34,15 @@ fn inspect_tree(tree: &mut UiTree, root: fret_core::NodeId) -> Vec<OracleFinding
             .for_root(root, RootSizing::Surface)
             .with_text(&mut text, 1.0),
     );
-    inspect_layout(LayoutInput {
+    inspect_layout(LayoutInput::new(
         tree,
         root,
-        source: None,
-        text: &mut text,
-        text_scale: 1.0,
-        policy: LayoutPolicy::Preview,
-    })
-    .issues
+        &mut text,
+        LayoutPolicy::Preview,
+    ))
+    .into_issues()
     .into_iter()
-    .map(|issue| issue.finding)
+    .map(|issue| issue.into_finding())
     .collect()
 }
 
@@ -67,22 +65,14 @@ export component Main() {{ col(w: 500dp, h: 300dp, font_size: 16px) {{ {body} }}
             .for_root(root, RootSizing::Surface)
             .with_text(&mut text, 1.0),
     );
-    inspect_layout(LayoutInput {
-        tree: &tree,
-        root,
-        source: Some(LayoutSource {
-            store: &store,
-            mount: &mount,
-            blueprint: Some(compiled.documents()),
-            uri: "fixture.fret",
-        }),
-        text: &mut text,
-        text_scale: 1.0,
-        policy: LayoutPolicy::Preview,
-    })
-    .issues
+    inspect_layout(
+        LayoutInput::new(&tree, root, &mut text, LayoutPolicy::Preview).with_source(Some(
+            LayoutSource::new(&store, &mount, Some(compiled.documents()), "fixture.fret"),
+        )),
+    )
+    .into_issues()
     .into_iter()
-    .map(|issue| issue.finding)
+    .map(|issue| issue.into_finding())
     .collect()
 }
 
@@ -110,15 +100,15 @@ fn direct_siblings_use_the_shaped_prefix_and_report_both_source_spans() {
     );
     assert_eq!(findings.len(), 1, "{findings:?}");
     let f = &findings[0];
-    assert_eq!(f.rule_id, SIBLING_TRUNCATION_COLLISION_RULE);
+    assert_eq!(f.rule_id(), SIBLING_TRUNCATION_COLLISION_RULE);
     assert_eq!(
-        (f.verdict, f.status),
+        (f.verdict(), f.status()),
         (OracleVerdict::Fail, OracleStatus::Enforced)
     );
     assert!(
-        matches!(f.measurements, Measurements::Text { .. }),
+        matches!(f.measurements(), Measurements::Text { .. }),
         "v1 measurements must stay Measurements::Text: {:?}",
-        f.measurements
+        f.measurements()
     );
     assert_eq!(
         f.truncation_collision(),
@@ -127,8 +117,8 @@ fn direct_siblings_use_the_shaped_prefix_and_report_both_source_spans() {
             vec!["Power cell A".into(), "Power cell B".into()]
         ))
     );
-    assert_eq!(f.related_spans.len(), 2);
-    assert_ne!(f.related_spans[0].span, f.related_spans[1].span);
+    assert_eq!(f.related_spans().len(), 2);
+    assert_ne!(f.related_spans()[0].span(), f.related_spans()[1].span());
 }
 
 #[test]
@@ -156,9 +146,9 @@ fn v1_oracle_report_round_trips_without_breaking_measurements_enum() {
         }]
     }"#;
     let parsed: OracleReport = serde_json::from_str(legacy_v1).unwrap();
-    assert_eq!(parsed.schema_version, 1);
-    assert_eq!(parsed.findings.len(), 1);
-    assert!(parsed.findings[0].truncation_collision().is_none());
+    assert_eq!(parsed.schema_version(), 1);
+    assert_eq!(parsed.findings().len(), 1);
+    assert!(parsed.findings()[0].truncation_collision().is_none());
     let serialized = serde_json::to_value(&parsed).unwrap();
     assert!(
         serialized["findings"][0]["measurements"]
@@ -708,7 +698,7 @@ fn scaled_clip_and_text_heights_compare_in_the_same_coordinate_space() {
         .unwrap();
     let down_issues = inspect_tree(&mut scaled_down, root);
     assert!(
-        !down_issues.iter().any(|f| f.rule_id == "truncated_text"),
+        !down_issues.iter().any(|f| f.rule_id() == "truncated_text"),
         "uniform 0.5x scaled clip must not false-positive: {down_issues:?}"
     );
 
@@ -762,7 +752,7 @@ fn scaled_clip_and_text_heights_compare_in_the_same_coordinate_space() {
         .unwrap();
     let up_issues = inspect_tree(&mut scaled_up, root);
     assert!(
-        up_issues.iter().any(|f| f.rule_id == "truncated_text"),
+        up_issues.iter().any(|f| f.rule_id() == "truncated_text"),
         "2x scaled text inside 30dp clip must report truncated_text: {up_issues:?}"
     );
 }
@@ -819,7 +809,7 @@ fn cap_alphabetic_max_lines_height_check_uses_retained_trimmed_block_height() {
         .unwrap();
     let issues = inspect_tree(&mut tree, root);
     assert!(
-        !issues.iter().any(|f| f.rule_id == "truncated_text"),
+        !issues.iter().any(|f| f.rule_id() == "truncated_text"),
         "CapAlphabetic trimmed 1-line block ({trimmed_height}) fits {midpoint}: {issues:?}"
     );
 }
@@ -874,17 +864,17 @@ fn drop_targets_and_drop_event_handlers_are_checked_as_interactive_for_zero_exte
     assert!(
         issues
             .iter()
-            .any(|f| f.rule_id == "zero_width" && f.node_id == Some(registered)),
+            .any(|f| f.rule_id() == "zero_width" && f.node_id() == Some(registered)),
         "drop_target with 0 width must fail: {issues:?}"
     );
     assert!(
         issues
             .iter()
-            .any(|f| f.rule_id == "zero_height" && f.node_id == Some(handled)),
+            .any(|f| f.rule_id() == "zero_height" && f.node_id() == Some(handled)),
         "Drop event handler with 0 height must fail: {issues:?}"
     );
     assert!(
-        !issues.iter().any(|f| f.node_id == Some(spacer)),
+        !issues.iter().any(|f| f.node_id() == Some(spacer)),
         "non-interactive spacer should not fail: {issues:?}"
     );
 }
@@ -899,7 +889,7 @@ fn nested_labels_are_compared_across_sibling_controls_and_items() {
         "#
         ));
         assert_eq!(findings.len(), 1, "{role}: {findings:?}");
-        assert!(findings[0].message.contains("Vault Lighting Scene 02"));
+        assert!(findings[0].message().contains("Vault Lighting Scene 02"));
     }
 }
 
@@ -965,7 +955,7 @@ fn clipped_height_is_checked_even_on_an_ellipsized_label() {
             r#"text("Power cell A", w: 65dp, h: {height}dp, truncate: true, max_lines: 1, overflow: .clip)"#
         ));
         assert_eq!(
-            findings.iter().any(|f| f.rule_id == "truncated_text"),
+            findings.iter().any(|f| f.rule_id() == "truncated_text"),
             height == 8,
             "{findings:?}"
         );

@@ -190,7 +190,7 @@ fn verify_and_publish(
                 || batch
                     .files
                     .iter()
-                    .map(|file| file.edits.len())
+                    .map(|file| file.edits().len())
                     .sum::<usize>()
                     > limit
             {
@@ -198,12 +198,12 @@ fn verify_and_publish(
             }
             let mut originals = BTreeMap::new();
             for file in &batch.files {
-                let uri = AssetUri::new(&file.uri)?;
+                let uri = AssetUri::new(file.uri())?;
                 let target = writable_path(&files, &uri)?;
                 let bytes = read_source(files.root(), &target)?;
                 originals.insert(
-                    file.uri.clone(),
-                    Source::new(&file.uri, String::from_utf8(bytes)?),
+                    file.uri().to_owned(),
+                    Source::new(file.uri(), String::from_utf8(bytes)?),
                 );
             }
             (plan_source_edits(&originals, &batch)?, originals, None)
@@ -211,10 +211,10 @@ fn verify_and_publish(
         (None, Some(batch)) => {
             let (snapshot, plan) =
                 patch::plan_for_verification(&files, &mut baseline, &main, &batch)?;
-            let mut drafts = plan.drafts;
-            drafts.retain(|uri, draft| snapshot.sources[uri].version() != draft.version());
+            let mut drafts = plan.into_drafts();
+            drafts.retain(|uri, draft| snapshot.sources()[uri].version() != draft.version());
             let planning = (snapshot.baseline(), baseline.digest(&files));
-            (drafts, snapshot.sources, Some(planning))
+            (drafts, snapshot.into_sources(), Some(planning))
         }
         _ => return Err("supply exactly one of edits or ops".into()),
     };
@@ -260,10 +260,7 @@ fn verify_and_publish(
         };
         let project = entry_files.compile_target(std::slice::from_ref(uri), &drafts)?;
         let mut provider = entry_files.provider()?;
-        let mut overlay = SourceOverlay {
-            provider: &mut *provider,
-            sources: &drafts,
-        };
+        let mut overlay = SourceOverlay::new(&mut *provider, &drafts);
         let mut proposed = ReadSet::new(&mut overlay);
         let preview = if let Some(project) = &project {
             verified_sources.extend(
@@ -386,10 +383,7 @@ impl EntryInputs<'_> {
             return Err(format!("package inputs changed during verification of {uri}").into());
         }
         let mut provider = files.provider()?;
-        let mut overlay = SourceOverlay {
-            provider: &mut *provider,
-            sources: drafts,
-        };
+        let mut overlay = SourceOverlay::new(&mut *provider, drafts);
         let mut current = ReadSet::new(&mut overlay);
         current.replay(&self.reads);
         if current.digest(&files) != self.assets {

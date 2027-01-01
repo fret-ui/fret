@@ -13,21 +13,60 @@ use crate::source::Source;
 /// supplies them after resolving package roots through its asset provider.
 #[derive(Clone, Debug)]
 pub struct Projection<'a> {
+    pub(crate) index: &'a DocumentIndex,
+    pub(crate) imports: BTreeMap<String, String>,
+}
+
+impl<'a> Projection<'a> {
+    /// Adds or replaces the physical resolution of an authored import.
+    pub fn resolve_import(&mut self, path: String, uri: String) {
+        self.imports.insert(path, uri);
+    }
+
+    /// Associates a document revision with its resolved import paths.
+    pub fn new(index: &'a DocumentIndex, imports: BTreeMap<String, String>) -> Self {
+        Self { index, imports }
+    }
+
     /// Indexed revision of the importing document.
-    pub index: &'a DocumentIndex,
+    pub fn index(&self) -> &'a DocumentIndex {
+        self.index
+    }
+
     /// Authored import paths mapped to physical document URIs.
-    pub imports: BTreeMap<String, String>,
+    pub fn imports(&self) -> &BTreeMap<String, String> {
+        &self.imports
+    }
 }
 
 /// Rename edits for one immutable document revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenameDocument {
+    document: String,
+    revision: String,
+    edits: Vec<TextEdit>,
+}
+
+impl RenameDocument {
     /// Physical URI of the affected source.
-    pub document: String,
+    pub fn document(&self) -> &str {
+        &self.document
+    }
+
     /// Source version required to apply these changes.
-    pub revision: String,
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
     /// Replacements for declarations and resolved uses in this file.
-    pub edits: Vec<TextEdit>,
+    pub fn edits(&self) -> &[TextEdit] {
+        &self.edits
+    }
+
+    /// Takes ownership of the edits.
+    pub fn into_edits(self) -> Vec<TextEdit> {
+        self.edits
+    }
 }
 
 /// Reason a rename cannot be planned consistently across projections.

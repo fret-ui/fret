@@ -187,11 +187,11 @@ impl SymbolOffsets {
         let mut names = Vec::new();
         let mut declarations = HashMap::<_, Vec<_>>::new();
         for (index, symbol) in symbols.iter().enumerate() {
-            let span = symbol.span.bytes;
+            let span = symbol.span().bytes;
             let name = span.start..span.end;
-            if !name.contains(&symbol.declaration.bytes.start) {
+            if !name.contains(&symbol.declaration().bytes.start) {
                 declarations
-                    .entry(symbol.declaration.bytes.start)
+                    .entry(symbol.declaration().bytes.start)
                     .or_default()
                     .push(index);
             }
@@ -251,8 +251,8 @@ impl BindingSymbols {
 
     pub(crate) fn declarations(&self, name: ByteSpan) -> Vec<usize> {
         self.at(name.start)
-            .filter(|symbol| symbol.span.bytes == name)
-            .map(|symbol| symbol.declaration.bytes.start)
+            .filter(|symbol| symbol.span().bytes == name)
+            .map(|symbol| symbol.declaration().bytes.start)
             .collect()
     }
 }
@@ -370,11 +370,11 @@ impl Binding {
             return None;
         }
         let mut symbols = index.at(self.fret_offset).filter(|symbol| {
-            self.kind_matches(symbol.kind)
+            self.kind_matches(symbol.kind())
                 && self
                     .fret_name
                     .as_deref()
-                    .is_none_or(|name| symbol.name == name)
+                    .is_none_or(|name| symbol.name() == name)
         });
         let symbol = symbols.next()?;
         symbols.next().is_none().then_some(symbol)
@@ -435,11 +435,11 @@ impl Binding {
             let wire_name = wire_name(index, symbol);
             let wire_value = wire_name.as_ref().and_then(|_| constant_value(line));
             let same_wire_value = wire_value.is_some() && wire_value == wire_name;
-            let derived_name = same_binding_name(name, &symbol.name)
+            let derived_name = same_binding_name(name, symbol.name())
                 || wire_name
                     .as_deref()
                     .is_some_and(|wire| same_binding_name(name, wire));
-            let fret_matches = indexed_name == symbol.name
+            let fret_matches = indexed_name == symbol.name()
                 || wire_name.as_deref() == Some(self.symbol.as_str())
                 || indexed_name == name && (derived_name || same_wire_value);
             let rust_matches = wire_value
@@ -455,21 +455,21 @@ impl Binding {
 }
 
 fn wire_name(index: &DocumentIndex, symbol: &Symbol) -> Option<String> {
-    if !matches!(symbol.kind, SymbolKind::Extern | SymbolKind::Action) {
+    if !matches!(symbol.kind(), SymbolKind::Extern | SymbolKind::Action) {
         return None;
     }
     let declaration = index
         .parse()
         .root()
         .children()
-        .find(|node| bytes(node.range()) == symbol.declaration.bytes)?;
-    let host_name = match symbol.kind {
+        .find(|node| bytes(node.range()) == symbol.declaration().bytes)?;
+    let host_name = match symbol.kind() {
         SymbolKind::Extern => Extern::cast(declaration)?.host_name(),
         SymbolKind::Action => Action::cast(declaration)?.host_name(),
         _ => return None,
     };
     host_name.map_or_else(
-        || Some(symbol.name.clone()),
+        || Some(symbol.name().to_owned()),
         |token| fret_syntax::decode_string_literal(token.text()),
     )
 }
@@ -547,20 +547,20 @@ mod tests {
         let [wide, short] = symbols.document.symbols() else {
             panic!("expected two externs")
         };
-        assert_eq!(wide.name, long);
+        assert_eq!(wide.name(), long);
         assert_eq!(symbols.offsets.names.len(), 2);
-        let name = wide.span.bytes;
-        assert_eq!(symbols.declarations(name), [wide.declaration.bytes.start]);
+        let name = wide.span().bytes;
+        assert_eq!(symbols.declarations(name), [wide.declaration().bytes.start]);
         for offset in [
             name.start,
             name.start + 100,
             name.end - 1,
-            wide.declaration.bytes.start,
+            wide.declaration().bytes.start,
         ] {
             assert_eq!(
                 symbols
                     .at(offset)
-                    .map(|symbol| symbol.name.as_str())
+                    .map(|symbol| symbol.name())
                     .collect::<Vec<_>>(),
                 [long.as_str()]
             );
@@ -568,11 +568,12 @@ mod tests {
         assert!(symbols.at(name.end).next().is_none());
 
         let offset = name.start + 100;
-        let mut overlap = short.clone();
-        overlap.span.bytes = ByteSpan {
+        let mut span = short.span();
+        span.bytes = ByteSpan {
             start: offset,
             end: offset + 5,
         };
+        let overlap = short.clone().with_span(span);
         symbols.offsets = SymbolOffsets::new(source.text(), &[wide.clone(), overlap]);
         let mut binding = Binding {
             fret_uri: "one.fret".into(),
@@ -587,7 +588,7 @@ mod tests {
         assert_eq!(symbols.at(offset).count(), 2);
         assert!(binding.fret_symbol(&symbols).is_none());
         binding.fret_name = Some(long.clone());
-        assert_eq!(binding.fret_symbol(&symbols).unwrap().name, long);
+        assert_eq!(binding.fret_symbol(&symbols).unwrap().name(), long);
 
         let other = BindingSymbols::new(&Source::new(
             "two.fret",
@@ -596,7 +597,7 @@ mod tests {
         assert!(binding.fret_symbol(&other).is_none());
         binding.fret_name = None;
         assert_eq!(
-            binding.fret_symbol(&other).unwrap().name,
+            binding.fret_symbol(&other).unwrap().name(),
             "b".repeat(long.len())
         );
         assert_eq!(other.document.uri(), "two.fret");

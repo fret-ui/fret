@@ -91,10 +91,25 @@ impl StressVariant {
 /// A declaration or host capability that the synthesizer cannot fully exercise.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct StressLimit {
+    name: String,
+    reason: &'static str,
+}
+
+impl StressLimit {
+    /// Explains why a declaration or host input could not be exercised.
+    pub fn new(name: String, reason: &'static str) -> Self {
+        Self { name, reason }
+    }
+
     /// Affected declaration or unavailable host input.
-    pub name: String,
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Reason synthesis could not cover this case.
-    pub reason: &'static str,
+    pub fn reason(&self) -> &'static str {
+        self.reason
+    }
 }
 
 /// Linked values are kept as `UiValue` so nested scalars retain their storage kinds.

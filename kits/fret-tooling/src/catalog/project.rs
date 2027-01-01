@@ -22,16 +22,39 @@ pub const CONTROL_CATALOG_SUFFIX: &str = ".fret-controls.json";
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("{path}: {code}: {message}")]
 pub struct ProjectCatalogError {
-    /// Filesystem location associated with the failure.
-    pub path: PathBuf,
-    /// Diagnostic identifier for tooling clients.
-    pub code: &'static str,
-    /// Explanation of the catalog failure.
-    pub message: String,
+    path: PathBuf,
+    code: &'static str,
+    message: String,
 }
 
 impl ProjectCatalogError {
-    fn new(path: &Path, code: &'static str, message: impl ToString) -> Self {
+    /// Extracts the failure message for an editor response.
+    pub fn into_message(self) -> String {
+        self.message
+    }
+
+    /// Takes ownership of the failing filesystem path.
+    pub fn into_path(self) -> PathBuf {
+        self.path
+    }
+
+    /// Filesystem location associated with the failure.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Diagnostic identifier for tooling clients.
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+
+    /// Explanation of the catalog failure.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// Attributes a catalog error to a filesystem path.
+    pub fn new(path: &Path, code: &'static str, message: impl ToString) -> Self {
         Self {
             path: path.to_owned(),
             code,

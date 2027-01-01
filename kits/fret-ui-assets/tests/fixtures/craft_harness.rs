@@ -338,13 +338,13 @@ pub fn assert_layout_with_truncation_allowlist(
     allowed_truncated: &[&str],
 ) {
     assert_layout_issues(ui, viewport, scale, fixture, |tree, issue| {
-        match issue.kind {
+        match issue.kind() {
             LayoutIssueKind::InvalidRect
             | LayoutIssueKind::ZeroWidth
             | LayoutIssueKind::ZeroHeight
             | LayoutIssueKind::ChildOverflow { .. } => true,
             LayoutIssueKind::TextTruncation => !tree
-                .text_content(issue.node)
+                .text_content(issue.node())
                 .is_some_and(|text| allowed_truncated.contains(&text.as_str())),
             _ => false,
         }
@@ -360,14 +360,14 @@ pub fn assert_layout_with_clip_exceptions(
     expected_clip: impl Fn(&UiTree, NodeId, NodeId, [f32; 4]) -> bool,
 ) {
     assert_layout_issues(ui, viewport, scale, fixture, |tree, issue| {
-        match issue.kind {
+        match issue.kind() {
             LayoutIssueKind::InvalidRect
             | LayoutIssueKind::ZeroWidth
             | LayoutIssueKind::ZeroHeight => true,
             LayoutIssueKind::ChildOverflow { container } => !issue
-                .finding
-                .overflow_px
-                .is_some_and(|overflow| expected_clip(tree, issue.node, container, overflow)),
+                .finding()
+                .overflow_px()
+                .is_some_and(|overflow| expected_clip(tree, issue.node(), container, overflow)),
             _ => false,
         }
     });
@@ -384,29 +384,22 @@ fn assert_layout_issues(
     let root = ui.root();
     let (tree, text) = ui.tree_and_text_cache();
     let inspection = inspect_layout_in_viewport(
-        LayoutInput {
-            tree,
-            root,
-            source: None,
-            text,
-            text_scale: scale,
-            policy: LayoutPolicy::Preview,
-        },
+        LayoutInput::new(tree, root, text, LayoutPolicy::Preview).with_text_scale(scale),
         viewport_rect(viewport),
     );
     let failures: Vec<_> = inspection
-        .issues
+        .issues()
         .iter()
         .filter(|issue| fails(tree, issue))
         .map(|issue| {
             (
-                &issue.kind,
-                issue.node,
-                std::iter::successors(Some(issue.node), |&node| tree.parent(node))
+                issue.kind(),
+                issue.node(),
+                std::iter::successors(Some(issue.node()), |&node| tree.parent(node))
                     .filter_map(|node| tree.key(node).map(|key| (node, key)))
                     .collect::<Vec<_>>(),
-                tree.text_content(issue.node),
-                &issue.finding.measurements,
+                tree.text_content(issue.node()),
+                issue.finding().measurements(),
             )
         })
         .collect();
@@ -620,16 +613,17 @@ pub fn assert_drawlist_text_contrast_with_required(
     let mut needs_review = Vec::<(NodeId, String, Rect, f32, f32)>::new();
 
     for id in ui.tree.node_ids() {
-        let Some(finding) = inspect_text_contrast(TextContrastInput {
-            tree: &ui.tree,
-            node: id,
-            source: None,
-            file_uris: &empty_uris,
-            viewport: viewport_rect,
-            paint: &paint,
-            root_font_size,
-            high_contrast,
-        }) else {
+        let Some(finding) = inspect_text_contrast(
+            TextContrastInput::new(
+                &ui.tree,
+                id,
+                &empty_uris,
+                viewport_rect,
+                &paint,
+                root_font_size,
+            )
+            .with_high_contrast(high_contrast),
+        ) else {
             continue;
         };
         let label = ui
@@ -637,14 +631,14 @@ pub fn assert_drawlist_text_contrast_with_required(
             .text_content(id)
             .map(|t| t.as_str().to_owned())
             .unwrap_or_default();
-        match finding.verdict {
+        match finding.verdict() {
             OracleVerdict::Pass => {
                 checked += 1;
                 verified_labels.insert(label);
             }
             OracleVerdict::Fail => {
                 checked += 1;
-                violations.push(format!("{label:?}: {:?}", finding.measurements));
+                violations.push(format!("{label:?}: {:?}", finding.measurements()));
             }
             OracleVerdict::NeedsReview => {
                 let eff_opacity: f32 = std::iter::successors(Some(id), |&n| ui.tree.parent(n))
@@ -663,8 +657,8 @@ pub fn assert_drawlist_text_contrast_with_required(
                         continue;
                     }
                 }
-                let min_ratio = match finding.measurements {
-                    Measurements::Contrast { min, .. } => min,
+                let min_ratio = match finding.measurements() {
+                    Measurements::Contrast { min, .. } => *min,
                     _ => {
                         if high_contrast {
                             7.0
@@ -673,12 +667,12 @@ pub fn assert_drawlist_text_contrast_with_required(
                         }
                     }
                 };
-                if let Some(bounds) = finding.visual_bounds {
+                if let Some(bounds) = finding.visual_bounds() {
                     needs_review.push((id, label, bounds, min_ratio, eff_opacity));
                 } else {
                     violations.push(format!(
                         "{label:?}: NeedsReview without visual_bounds ({:?})",
-                        finding.measurements
+                        finding.measurements()
                     ));
                 }
             }
@@ -960,7 +954,7 @@ impl<'a> CraftMatrix<'a> {
                         case.viewport,
                         text_scale,
                         &context,
-                        |_, issue| issue.kind == LayoutIssueKind::InvalidRect,
+                        |_, issue| issue.kind() == LayoutIssueKind::InvalidRect,
                     ),
                     Some(LayoutCheck::Clean) => {
                         assert_layout_clean(&mut ui, case.viewport, text_scale, &context)

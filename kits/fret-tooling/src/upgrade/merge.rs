@@ -32,18 +32,44 @@ pub enum ChangeKind {
 /// Semantic address and optional source spans for display. Spans never match sites.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SemanticChange {
+    pub(crate) kind: ChangeKind,
+    pub(crate) address: Vec<String>,
+    pub(crate) before: Option<ByteSpan>,
+    pub(crate) after: Option<ByteSpan>,
+    pub(crate) from_parent: Option<Vec<String>>,
+    pub(crate) to_parent: Option<Vec<String>>,
+}
+
+impl SemanticChange {
     /// Structural operation detected at this address.
-    pub kind: ChangeKind,
+    pub fn kind(&self) -> ChangeKind {
+        self.kind
+    }
+
     /// Semantic path used to identify the affected site.
-    pub address: Vec<String>,
+    pub fn address(&self) -> &[String] {
+        &self.address
+    }
+
     /// Original byte range for display, absent for a new site.
-    pub before: Option<ByteSpan>,
+    pub fn before(&self) -> Option<ByteSpan> {
+        self.before
+    }
+
     /// Revised byte range for display, absent for a removed site.
-    pub after: Option<ByteSpan>,
+    pub fn after(&self) -> Option<ByteSpan> {
+        self.after
+    }
+
     /// Original parent address for a relocation.
-    pub from_parent: Option<Vec<String>>,
+    pub fn from_parent(&self) -> Option<&[String]> {
+        self.from_parent.as_deref()
+    }
+
     /// Destination parent address for a relocation.
-    pub to_parent: Option<Vec<String>>,
+    pub fn to_parent(&self) -> Option<&[String]> {
+        self.to_parent.as_deref()
+    }
 }
 
 /// Reason local and upstream changes require reconciliation.
@@ -69,29 +95,74 @@ pub enum ConflictKind {
 /// Conflict at a semantic address with evidence from each input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpgradeConflict {
+    pub(crate) address: Vec<String>,
+    pub(crate) kind: ConflictKind,
+    pub(crate) base: Option<String>,
+    pub(crate) local: Option<String>,
+    pub(crate) upstream: Option<String>,
+}
+
+impl UpgradeConflict {
     /// Path identifying the affected source site.
-    pub address: Vec<String>,
+    pub fn address(&self) -> &[String] {
+        &self.address
+    }
+
     /// Reason the planner could not combine these changes.
-    pub kind: ConflictKind,
+    pub fn kind(&self) -> ConflictKind {
+        self.kind
+    }
+
     /// Evidence from the common ancestor when available.
-    pub base: Option<String>,
+    pub fn base(&self) -> Option<&str> {
+        self.base.as_deref()
+    }
+
     /// Evidence from the installed document when available.
-    pub local: Option<String>,
+    pub fn local(&self) -> Option<&str> {
+        self.local.as_deref()
+    }
+
     /// Evidence from the incoming revision when available.
-    pub upstream: Option<String>,
+    pub fn upstream(&self) -> Option<&str> {
+        self.upstream.as_deref()
+    }
 }
 
 /// Three-way merge outcome and separate change histories.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeResult {
+    pub(crate) output: String,
+    pub(crate) local_changes: Vec<SemanticChange>,
+    pub(crate) upstream_changes: Vec<SemanticChange>,
+    pub(crate) conflicts: Vec<UpgradeConflict>,
+}
+
+impl MergeResult {
     /// On conflict the exact, unedited local document.
-    pub output: String,
+    pub fn output(&self) -> &str {
+        &self.output
+    }
+
     /// Changes made to the common ancestor by the local author.
-    pub local_changes: Vec<SemanticChange>,
+    pub fn local_changes(&self) -> &[SemanticChange] {
+        &self.local_changes
+    }
+
     /// Changes made to the common ancestor by the registry update.
-    pub upstream_changes: Vec<SemanticChange>,
+    pub fn upstream_changes(&self) -> &[SemanticChange] {
+        &self.upstream_changes
+    }
+
     /// Unresolved differences requiring manual reconciliation.
-    pub conflicts: Vec<UpgradeConflict>,
+    pub fn conflicts(&self) -> &[UpgradeConflict] {
+        &self.conflicts
+    }
+
+    /// Takes ownership of the output.
+    pub fn into_output(self) -> String {
+        self.output
+    }
 }
 
 /// Semantic changes from one strict Fret document to another.

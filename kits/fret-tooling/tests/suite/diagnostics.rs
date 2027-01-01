@@ -106,11 +106,7 @@ fn unambiguous_size_bounds_produce_versioned_edits_for_packages_and_blueprints()
             let start = text.find(from).unwrap();
             assert_eq!(
                 issue.edits,
-                [TextEdit {
-                    start,
-                    end: start + from.len(),
-                    replacement: to.into()
-                }]
+                [TextEdit::new(start, start + from.len(), to.into())]
             );
             let source = Source::new(&issue.uri, &text);
             let fixed = apply_fixes(&source, &diagnostics).unwrap();
@@ -164,11 +160,11 @@ fn diagnostics_keep_the_previous_json_shape_without_optional_fields() {
 #[test]
 fn applicability_and_related_spans_have_stable_wire_values() {
     let mut diagnostic = Diagnostic::unresolved("skin.fret", "unavailable");
-    diagnostic.related_spans.push(RelatedSpan {
-        uri: "library.fret".into(),
-        span: ByteSpan { start: 13, end: 21 },
-        message: "Declared here".into(),
-    });
+    diagnostic.related_spans.push(RelatedSpan::new(
+        "library.fret".into(),
+        ByteSpan { start: 13, end: 21 },
+        "Declared here".into(),
+    ));
     for (applicability, name) in [
         (Applicability::MachineApplicable, "machine_applicable"),
         (Applicability::MaybeIncorrect, "maybe_incorrect"),
@@ -206,7 +202,7 @@ fn diagnostic_spans_are_versioned_and_slice_the_authored_controller_name() {
     let diagnostics = source_diagnostics(&index, catalog.descriptors(), &TagScope::default());
     let issue = diagnostics
         .into_iter()
-        .find(|issue| issue.code.as_str() == "descriptor.unknown-controller")
+        .find(|issue| issue.code().as_str() == "descriptor.unknown-controller")
         .unwrap()
         .into_diagnostic();
     assert_eq!(
@@ -237,17 +233,14 @@ fn publication_keeps_source_errors_with_their_full_diagnostics() {
     assert!(
         diagnostics
             .iter()
-            .any(|item| item.severity == Severity::Warning)
+            .any(|item| item.severity() == Severity::Warning)
     );
     let expected: Vec<_> = diagnostics
         .into_iter()
-        .filter(|item| item.severity == Severity::Error)
+        .filter(|item| item.severity() == Severity::Error)
         .collect();
     assert_eq!(expected.len(), 1);
-    let projection = Projection {
-        index: &index,
-        imports: Default::default(),
-    };
+    let projection = Projection::new(&index, Default::default());
     assert_eq!(
         projection_errors(&projection, &[], catalog.descriptors(), &scope),
         expected
@@ -282,12 +275,12 @@ fn editor_diagnostics_classify_fill_syntax_at_the_conflicting_token() {
             let [issue] = issues.as_slice() else {
                 panic!("{fill}: {issues:#?}");
             };
-            assert_eq!(issue.code.as_str(), code, "{issue:?}");
+            assert_eq!(issue.code().as_str(), code, "{issue:?}");
             if code == "E207" {
                 let first = source.rfind(fill).unwrap() + fill.find(token).unwrap();
-                assert_eq!(issue.related.len(), 1, "{issue:?}");
+                assert_eq!(issue.related().len(), 1, "{issue:?}");
                 assert_eq!(
-                    issue.related[0].span.bytes,
+                    issue.related()[0].span().bytes,
                     ByteSpan {
                         start: first,
                         end: first + token.len()
@@ -296,7 +289,7 @@ fn editor_diagnostics_classify_fill_syntax_at_the_conflicting_token() {
             }
             let offset = source.rfind(fill).unwrap() + fill.rfind(token).unwrap();
             assert_eq!(
-                issue.primary.bytes,
+                issue.primary().bytes,
                 ByteSpan {
                     start: offset,
                     end: offset + token.len()
@@ -313,11 +306,7 @@ fn apply_fixes_skips_edits_that_are_not_machine_applicable() {
     let source = Source::new("skin.fret", "before");
     let mut diagnostic = Diagnostic::unresolved(source.uri(), "replace before");
     diagnostic.version = Some(source.version().to_owned());
-    diagnostic.edits.push(TextEdit {
-        start: 0,
-        end: 6,
-        replacement: "after".into(),
-    });
+    diagnostic.edits.push(TextEdit::new(0, 6, "after".into()));
     for applicability in [
         Applicability::MaybeIncorrect,
         Applicability::HasPlaceholders,

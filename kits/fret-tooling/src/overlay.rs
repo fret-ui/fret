@@ -8,10 +8,25 @@ use crate::Source;
 
 /// An unsaved source layer over a caller-owned asset provider.
 pub struct SourceOverlay<'a> {
+    provider: &'a mut dyn AssetProvider,
+    sources: &'a BTreeMap<String, Source>,
+}
+
+impl<'a> SourceOverlay<'a> {
+    /// Layers unsaved source revisions over the supplied asset provider.
+    pub fn new(provider: &'a mut dyn AssetProvider, sources: &'a BTreeMap<String, Source>) -> Self {
+        Self { provider, sources }
+    }
+
     /// Underlying provider used for package roots and unchanged assets.
-    pub provider: &'a mut dyn AssetProvider,
+    pub fn provider(&self) -> &dyn AssetProvider {
+        self.provider
+    }
+
     /// Unsaved document revisions keyed by logical URI.
-    pub sources: &'a BTreeMap<String, Source>,
+    pub fn sources(&self) -> &'a BTreeMap<String, Source> {
+        self.sources
+    }
 }
 
 impl std::fmt::Debug for SourceOverlay<'_> {

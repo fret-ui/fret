@@ -524,7 +524,7 @@ export component Main() {
     let viewport = fret_render::Rect::new(0.0, 0.0, SIZE.0, SIZE.1);
     assert!(ui.tree.scroll_limit(scroll)[1] > 100.0);
     assert_eq!(
-        inspect_overlay_tail_reachability(&ui.tree, viewport, scroll, tail).verdict,
+        inspect_overlay_tail_reachability(&ui.tree, viewport, scroll, tail).verdict(),
         OracleVerdict::Fail
     );
     let point = center(&ui, scroll);
@@ -537,7 +537,7 @@ export component Main() {
     });
     ui.pump_until_settled().unwrap();
     let finding = inspect_overlay_tail_reachability(&ui.tree, viewport, scroll, tail);
-    assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+    assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
     assert!(press(&mut ui, KeyCode::Escape).consumed);
     ui.pump_until_settled().unwrap();
     assert!(!ui.tree.layers().contains(panel));

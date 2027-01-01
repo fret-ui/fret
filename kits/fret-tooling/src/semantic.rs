@@ -34,16 +34,29 @@ pub struct Span {
 /// Navigable source range pinned to a document revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Location {
-    /// Document containing this range.
-    pub uri: String,
-    /// Content version used to compute the coordinates.
-    pub revision: String,
-    /// Byte range and corresponding editor positions.
-    pub span: Span,
+    pub(crate) uri: String,
+    pub(crate) revision: String,
+    pub(crate) span: Span,
 }
 
 impl Location {
-    pub(crate) fn new(index: &DocumentIndex, span: Span) -> Self {
+    /// Document containing this range.
+    pub fn uri(&self) -> &str {
+        &self.uri
+    }
+
+    /// Content version used to compute the coordinates.
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    /// Byte range and corresponding editor positions.
+    pub fn span(&self) -> Span {
+        self.span
+    }
+
+    /// Pins the span to the indexed document revision.
+    pub fn new(index: &DocumentIndex, span: Span) -> Self {
         Self {
             uri: index.uri().to_owned(),
             revision: index.revision().to_owned(),
@@ -126,36 +139,88 @@ pub enum SymbolKind {
 /// Indexed declaration with lexical scope and authoring metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Symbol {
+    pub(crate) name: String,
+    pub(crate) kind: SymbolKind,
+    pub(crate) span: Span,
+    pub(crate) declaration: Span,
+    pub(crate) scope: ByteSpan,
+    pub(crate) exported: bool,
+    pub(crate) visibility: Visibility,
+    pub(crate) documentation: Option<String>,
+    pub(crate) deprecation: Option<Deprecation>,
+}
+
+impl Symbol {
+    /// Projects the declaration name onto a new source span.
+    pub fn with_span(mut self, span: Span) -> Self {
+        self.span = span;
+        self
+    }
+
     /// Declared spelling used for lookup.
-    pub name: String,
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Namespace and role of the declaration.
-    pub kind: SymbolKind,
+    pub fn kind(&self) -> SymbolKind {
+        self.kind
+    }
+
     /// Range of the declared name.
-    pub span: Span,
+    pub fn span(&self) -> Span {
+        self.span
+    }
+
     /// Range of the enclosing declaration.
-    pub declaration: Span,
+    pub fn declaration(&self) -> Span {
+        self.declaration
+    }
+
     /// Byte interval in which the name is visible.
-    pub scope: ByteSpan,
+    pub fn scope(&self) -> ByteSpan {
+        self.scope
+    }
+
     /// Whether visibility extends beyond the declaring module.
-    pub exported: bool,
+    pub fn exported(&self) -> bool {
+        self.exported
+    }
+
     /// Declared access level including package scope.
-    pub visibility: Visibility,
+    pub fn visibility(&self) -> Visibility {
+        self.visibility
+    }
+
     /// Text collected from leading documentation comments.
-    pub documentation: Option<String>,
+    pub fn documentation(&self) -> Option<&str> {
+        self.documentation.as_deref()
+    }
+
     /// Metadata from a deprecation suffix, if present.
-    pub deprecation: Option<Deprecation>,
+    pub fn deprecation(&self) -> Option<&Deprecation> {
+        self.deprecation.as_ref()
+    }
 }
 
 /// User-facing details of a deprecated declaration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Deprecation {
-    /// Optional migration advice supplied by the author.
-    pub note: Option<String>,
-    /// Version at which the declaration became deprecated.
-    pub since: Option<String>,
+    pub(crate) note: Option<String>,
+    pub(crate) since: Option<String>,
 }
 
 impl Deprecation {
+    /// Optional migration advice supplied by the author.
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    /// Version at which the declaration became deprecated.
+    pub fn since(&self) -> Option<&str> {
+        self.since.as_deref()
+    }
+
     /// Formats the deprecation notice for Markdown hover text.
     pub fn markdown(&self) -> String {
         let mut text = String::from("**Deprecated**");
@@ -242,44 +307,106 @@ pub struct Reference {
 /// Imported module and its contribution to the document scope.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Import {
+    pub(crate) path: String,
+    pub(crate) span: Span,
+    pub(crate) alias: Option<String>,
+    pub(crate) scope: ByteSpan,
+    pub(crate) exported: bool,
+    pub(crate) visibility: Visibility,
+    pub(crate) selection: Option<Vec<ImportSelection>>,
+}
+
+impl Import {
     /// Module path extracted from the import.
-    pub path: String,
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
     /// Source location of the import path.
-    pub span: Span,
+    pub fn span(&self) -> Span {
+        self.span
+    }
+
     /// Local namespace alias when present.
-    pub alias: Option<String>,
+    pub fn alias(&self) -> Option<&str> {
+        self.alias.as_deref()
+    }
+
     /// Byte range in which the import contributes names.
-    pub scope: ByteSpan,
+    pub fn scope(&self) -> ByteSpan {
+        self.scope
+    }
+
     /// Whether the import is re-exported beyond this module.
-    pub exported: bool,
+    pub fn exported(&self) -> bool {
+        self.exported
+    }
+
     /// Access level of the imported surface.
-    pub visibility: Visibility,
+    pub fn visibility(&self) -> Visibility {
+        self.visibility
+    }
+
     /// Explicitly selected names, absent for an unfiltered import.
-    pub selection: Option<Vec<ImportSelection>>,
+    pub fn selection(&self) -> Option<&[ImportSelection]> {
+        self.selection.as_deref()
+    }
 }
 
 /// One name selected from an imported module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportSelection {
+    pub(crate) name: String,
+    pub(crate) span: Span,
+    pub(crate) alias: Option<Span>,
+}
+
+impl ImportSelection {
     /// Spelling in the source module.
-    pub name: String,
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Location of the selected identifier.
-    pub span: Span,
+    pub fn span(&self) -> Span {
+        self.span
+    }
+
     /// Location of the optional local spelling.
-    pub alias: Option<Span>,
+    pub fn alias(&self) -> Option<Span> {
+        self.alias
+    }
 }
 
 /// Indexed syntax construct with an optional identifying name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Construct {
+    pub(crate) kind: SyntaxKind,
+    pub(crate) span: Span,
+    pub(crate) name: Option<String>,
+    pub(crate) name_span: Option<Span>,
+}
+
+impl Construct {
     /// Grammar production represented by the construct.
-    pub kind: SyntaxKind,
+    pub fn kind(&self) -> SyntaxKind {
+        self.kind
+    }
+
     /// Range covering the complete construct.
-    pub span: Span,
+    pub fn span(&self) -> Span {
+        self.span
+    }
+
     /// Identifying spelling when this construct is named.
-    pub name: Option<String>,
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
     /// Location of the identifying spelling.
-    pub name_span: Option<Span>,
+    pub fn name_span(&self) -> Option<Span> {
+        self.name_span
+    }
 }
 
 /// One physical source revision, with CST-derived declarations and references.

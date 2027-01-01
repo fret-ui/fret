@@ -63,12 +63,12 @@ pub(super) fn projection_source(recipe: &Recipe, origin: &Origin) -> CliResult<P
         } => manifest_sha256.clone(),
         Origin::Git { commit, .. } => commit.clone(),
     };
-    Ok(ProjectionSource {
-        package: recipe.id.clone(),
-        version: recipe.version.clone(),
+    Ok(ProjectionSource::new(
+        recipe.id.clone(),
+        recipe.version.clone(),
         revision,
-        entry: recipe.entry.clone(),
-    })
+        recipe.entry.clone(),
+    ))
 }
 
 type Capture = (ProjectionSource, FileTree, String);
@@ -94,8 +94,9 @@ pub(super) fn capture(
             })
             .collect::<CliResult<FileTree>>()?;
         let state = UpgradeState::capture(&lock_bytes, source, &base, &installed)?;
-        lock_bytes = state.lock;
-        for bytes in state.base.into_values().chain([state.snapshot]) {
+        let (_, lock, snapshot, base) = state.into_parts();
+        lock_bytes = lock;
+        for bytes in base.into_values().chain([snapshot]) {
             let digest = sha256(&bytes);
             let path = join(STORE, &digest);
             if writes.contains_key(&path) {
@@ -199,7 +200,7 @@ impl InstalledRegistry {
         {
             let id = &dependency.id;
             let installed = if self.lock.install_projections.contains_key(id) {
-                self.read_import(root, id)?.1.source.version
+                self.read_import(root, id)?.1.source.into_version()
             } else {
                 self.lock
                     .installs
@@ -254,7 +255,7 @@ pub(super) fn read_import(
     root.verify()?;
     let state = NativeUpgradeFs::new(root.path(), package)?.read()?;
     root.verify()?;
-    if state.lock != expected_lock {
+    if state.lock() != expected_lock {
         return Err(UpgradeError::Stale.into());
     }
     let snapshot = state.projection()?;

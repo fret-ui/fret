@@ -180,7 +180,9 @@ fn docs_with_story_projects(
             writeln!(
                 examples,
                 "\n{} ({})\n\n```fret\n{}\n```",
-                story.header.title, snippet.uri, snippet.text
+                story.header.title(),
+                snippet.uri(),
+                snippet.text()
             )?;
         }
     }

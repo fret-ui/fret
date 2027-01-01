@@ -99,7 +99,7 @@ impl<'a> NativeUpgradeFs<'a> {
         source: fret_tooling::upgrade::ProjectionSource,
         base: &FileTree,
     ) -> Result<(), UpgradeError> {
-        if self.package != source.package {
+        if self.package != source.package() {
             return Err(UpgradeError::Integrity(
                 "snapshot package does not match the selected import".into(),
             ));
@@ -110,7 +110,7 @@ impl<'a> NativeUpgradeFs<'a> {
         let files = read_tree(&path)?;
         let state = UpgradeState::capture(&lock, source, base, &files)?;
         self.write_objects(&state)?;
-        let pending = self.stage_lock(&state.lock)?;
+        let pending = self.stage_lock(state.lock())?;
         if self.read_lock()? != lock || read_tree(&path)? != files {
             return Err(UpgradeError::Stale);
         }
@@ -164,16 +164,16 @@ impl<'a> NativeUpgradeFs<'a> {
 
     fn write_objects(&self, state: &UpgradeState) -> Result<(), UpgradeError> {
         let snapshot = state.projection()?;
-        if snapshot.source.package != self.package {
+        if snapshot.source.package() != self.package {
             return Err(UpgradeError::Integrity(
                 "projection package differs from the file store".into(),
             ));
         }
         let store = self.store()?;
-        for (path, bytes) in &state.base {
-            write_object(&store, &snapshot.base_files[path].sha256, bytes)?;
+        for (path, bytes) in state.base() {
+            write_object(&store, snapshot.base_files[path].sha256(), bytes)?;
         }
-        write_object(&store, &sha256(&state.snapshot), &state.snapshot)?;
+        write_object(&store, &sha256(state.snapshot()), state.snapshot())?;
         Ok(())
     }
 
@@ -206,7 +206,7 @@ impl UpgradeFs for NativeUpgradeFs<'_> {
         directory(&store)?;
         let bytes = read_object(&store, address)?;
         let snapshot: ProjectionSnapshot = serde_json::from_slice(&bytes)?;
-        if snapshot.source.package != self.package {
+        if snapshot.source.package() != self.package {
             return Err(UpgradeError::Integrity(
                 "snapshot package does not match the lock".into(),
             ));
@@ -214,23 +214,18 @@ impl UpgradeFs for NativeUpgradeFs<'_> {
         let base = snapshot
             .base_files
             .iter()
-            .map(|(path, file)| Ok((path.clone(), read_object(&store, &file.sha256)?)))
+            .map(|(path, file)| Ok((path.clone(), read_object(&store, file.sha256())?)))
             .collect::<Result<_, UpgradeError>>()?;
         let files = read_tree(&path)?;
         if self.read_lock()? != lock {
             return Err(UpgradeError::Stale);
         }
-        Ok(UpgradeState {
-            files,
-            lock,
-            snapshot: bytes,
-            base,
-        })
+        Ok(UpgradeState::new(files, lock, bytes, base))
     }
 
     fn stage(&mut self, replacement: &UpgradeState) -> io::Result<Self::Stage> {
         let destination = self
-            .import_path(&replacement.lock)
+            .import_path(replacement.lock())
             .map_err(io::Error::other)?;
         let parent = destination
             .parent()
@@ -265,20 +260,20 @@ impl UpgradeFs for NativeUpgradeFs<'_> {
         if &self.read()? != expected {
             return Err(UpgradeError::Stale);
         }
-        if self.read_stage(&stage)? != replacement.files {
+        if self.read_stage(&stage)? != *replacement.files() {
             return Err(UpgradeError::StageMismatch);
         }
-        let destination = self.import_path(&replacement.lock)?;
-        if self.import_path(&expected.lock)? == destination {
+        let destination = self.import_path(replacement.lock())?;
+        if self.import_path(expected.lock())? == destination {
             return Err(UpgradeError::Integrity(
                 "publication must switch import directories".into(),
             ));
         }
         self.write_objects(replacement)?;
-        let pending = self.stage_lock(&replacement.lock)?;
+        let pending = self.stage_lock(replacement.lock())?;
         match fs::symlink_metadata(&destination) {
             Ok(_) => {
-                if read_tree(&destination)? != replacement.files {
+                if read_tree(&destination)? != *replacement.files() {
                     return Err(UpgradeError::Stale);
                 }
             }
@@ -297,7 +292,7 @@ impl UpgradeFs for NativeUpgradeFs<'_> {
         if let Some(precommit) = self.precommit.take() {
             precommit()?;
         }
-        if &self.read()? != expected || read_tree(&destination)? != replacement.files {
+        if &self.read()? != expected || read_tree(&destination)? != *replacement.files() {
             return Err(UpgradeError::Stale);
         }
         self.activate_lock(&pending)?;
@@ -467,12 +462,12 @@ mod tests {
     );
 
     fn source(version: &str) -> ProjectionSource {
-        ProjectionSource {
-            package: PACKAGE.into(),
-            version: version.into(),
-            revision: format!("registry-{version}"),
-            entry: "src/panel.fret".into(),
-        }
+        ProjectionSource::new(
+            PACKAGE.into(),
+            version.into(),
+            format!("registry-{version}"),
+            "src/panel.fret".into(),
+        )
     }
 
     const MANIFEST: &str = r#"[package]
@@ -541,7 +536,7 @@ role = "library"
         assert_eq!(disk.read().unwrap(), before);
         let receipt = apply(&mut disk, &upgrade).unwrap().unwrap();
         let after = disk.read().unwrap();
-        let active = root.join(&read_package_mappings(&after.lock).unwrap()[PACKAGE]);
+        let active = root.join(&read_package_mappings(after.lock()).unwrap()[PACKAGE]);
         assert_ne!(original, active);
         assert_eq!(original.parent(), active.parent());
         assert_eq!(
@@ -551,10 +546,10 @@ role = "library"
         assert!(original.join("empty").is_dir());
         assert_eq!(
             fs::read(active.join("src/panel.fret")).unwrap(),
-            after.files["src/panel.fret"]
+            after.files()["src/panel.fret"]
         );
         assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&after.lock).unwrap()["host_metadata"],
+            serde_json::from_slice::<serde_json::Value>(after.lock()).unwrap()["host_metadata"],
             serde_json::json!({ "keep": true })
         );
 
@@ -563,7 +558,10 @@ role = "library"
         let mut reopened = NativeUpgradeFs::new(&root, PACKAGE).unwrap();
         rollback(&mut reopened, &receipt).unwrap();
         assert_eq!(reopened.read().unwrap(), before);
-        assert_eq!(fs::read(root.join("fret-lock.json")).unwrap(), before.lock);
+        assert_eq!(
+            fs::read(root.join("fret-lock.json")).unwrap(),
+            before.lock()
+        );
         assert!(original.join("empty").is_dir());
         apply(&mut reopened, &upgrade).unwrap().unwrap();
         assert_eq!(reopened.read().unwrap(), after);

@@ -161,19 +161,24 @@ fn number_field_oracle_observes_repeat_deadlines_and_parks_at_maximum() {
     });
     let finding = inspect_number_field_hold_repeat(start, [3.0, 4.0, 5.0], samples);
     assert_eq!(
-        finding.verdict,
+        finding.verdict(),
         OracleVerdict::Pass,
         "{finding:?}, {samples:?}"
     );
     let mut leaking = samples;
-    leaking[2].captures = 1;
+    leaking[2] = NumberFieldRepeatSample::new(
+        samples[2].at_ns(),
+        samples[2].value(),
+        samples[2].demand(),
+        1,
+    );
     assert_eq!(
-        inspect_number_field_hold_repeat(start, [3.0, 4.0, 5.0], leaking).verdict,
+        inspect_number_field_hold_repeat(start, [3.0, 4.0, 5.0], leaking).verdict(),
         OracleVerdict::Fail
     );
     ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, point));
     advance(&mut ui, 400);
-    assert_eq!(repeat_sample(&ui).value, samples[2].value);
+    assert_eq!(repeat_sample(&ui).value(), samples[2].value());
     assert!(ui.take_output().actions.is_empty());
 }
 
@@ -195,7 +200,7 @@ fn number_field_oracle_observes_release_and_blur_before_repeat() {
         let late = repeat_sample(&ui);
         let finding = inspect_number_field_repeat_stopped(before, stopped, late);
         assert_eq!(
-            finding.verdict,
+            finding.verdict(),
             OracleVerdict::Pass,
             "blur={blur}, {finding:?}"
         );
@@ -274,7 +279,7 @@ fn form_oracle_checks_initial_reset_late_receipt_idempotence_and_redaction() {
         ))
     ));
     let edited = sample(&ui, &[]);
-    assert_eq!(edited.value, Some(7.0));
+    assert_eq!(edited.value(), Some(7.0));
 
     assert!(
         ui.base
@@ -302,7 +307,7 @@ fn form_oracle_checks_initial_reset_late_receipt_idempotence_and_redaction() {
     ));
     accept(&mut ui, reset_action, 2.0.into());
     let reset = sample(&ui, &output);
-    assert_eq!(reset.commits, 1);
+    assert_eq!(reset.commits(), 1);
     let late_receipt_accepted =
         ui.base
             .acknowledge_write(&mut ui.tree, &mut ui.store, edit, late_outcome);
@@ -317,32 +322,37 @@ fn form_oracle_checks_initial_reset_late_receipt_idempotence_and_redaction() {
     let output = ui.take_output().actions;
     let second_reset = sample(&ui, &output);
     assert!(output.is_empty());
-    let replay = FormResetReplay {
+    let replay = FormResetReplay::new(
         initial,
         edited,
         reset,
         late_receipt,
         second_reset,
         late_receipt_accepted,
-    };
-    assert_eq!(initial.value, Some(2.0));
+    );
+    assert_eq!(initial.value(), Some(2.0));
     let finding = inspect_form_initial_reset(&replay);
     assert_eq!(
-        finding.verdict,
+        finding.verdict(),
         OracleVerdict::Pass,
         "{finding:?}, {replay:?}"
     );
-    let broken = FormResetReplay {
-        second_reset: FormResetFrame {
-            value: Some(7.0),
-            commits: 1,
-            sensitive_redacted: false,
-            ..second_reset
-        },
-        ..replay
-    };
+    let broken = FormResetReplay::new(
+        initial,
+        edited,
+        reset,
+        late_receipt,
+        FormResetFrame::new(
+            Some(7.0),
+            second_reset.dirty(),
+            second_reset.invalid(),
+            1,
+            false,
+        ),
+        late_receipt_accepted,
+    );
     assert_eq!(
-        inspect_form_initial_reset(&broken).verdict,
+        inspect_form_initial_reset(&broken).verdict(),
         OracleVerdict::Fail
     );
 }

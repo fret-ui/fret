@@ -109,7 +109,7 @@ impl<'a> Emission<'a> {
     ) -> Option<SymbolSite<'doc>> {
         let reference = reference(document, &self.target, ReferenceKind::Action)?;
         let (site, _) = index.resolve_reference(document, reference)?;
-        (site.symbol().kind == SymbolKind::Action).then_some(site)
+        (site.symbol().kind() == SymbolKind::Action).then_some(site)
     }
 
     fn args(&self) -> impl Iterator<Item = ast::Arg> + '_ {
@@ -161,11 +161,11 @@ pub(crate) fn underlying_type<'a>(
             }
             let reference = reference(document, &name, ReferenceKind::Type)?;
             let (alias, _) = index.resolve_reference(document, reference)?;
-            (alias.symbol().kind == SymbolKind::TypeAlias).then_some(alias)
+            (alias.symbol().kind() == SymbolKind::TypeAlias).then_some(alias)
         });
         let Some((next, target)) = alias.and_then(|alias| {
             let declaration = ast::TypeAlias::cast(alias.syntax()?)?;
-            Some((alias.index, declaration.type_expr()?))
+            Some((alias.index(), declaration.type_expr()?))
         }) else {
             break;
         };

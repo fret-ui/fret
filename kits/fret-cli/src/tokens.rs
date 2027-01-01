@@ -173,7 +173,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
         let diagnostic = if let Some(catalog) =
             error.downcast_ref::<fret_tooling::catalog::ProjectCatalogError>()
         {
-            catalog.diagnostic(&catalog.path.to_string_lossy())
+            catalog.diagnostic(&catalog.path().to_string_lossy())
         } else {
             Diagnostic::unresolved(&report.uri, error.to_string())
         };

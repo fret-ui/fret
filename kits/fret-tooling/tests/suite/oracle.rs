@@ -83,18 +83,16 @@ fn gradient_text_needs_review_even_with_a_contrasting_fallback_color() {
         extract_draw_list(&tree, root, &mut text, &mut cache, 1.0, &mut draw);
         let paint =
             TextContrastPaint::capture(&tree, root, &mut text, &draw, 1.0, viewport, Color::WHITE);
-        let finding = inspect_text_contrast(TextContrastInput {
-            tree: &tree,
+        let finding = inspect_text_contrast(TextContrastInput::new(
+            &tree,
             node,
-            source: None,
-            file_uris: &BTreeMap::new(),
+            &BTreeMap::new(),
             viewport,
-            paint: &paint,
-            root_font_size: 16.0,
-            high_contrast: false,
-        })
+            &paint,
+            16.0,
+        ))
         .unwrap();
-        assert_eq!((finding.verdict, finding.status), (verdict, status));
+        assert_eq!((finding.verdict(), finding.status()), (verdict, status));
     }
 }
 
@@ -110,9 +108,9 @@ fn high_contrast_disabled_state_requires_a_visible_change() {
     let mut disabled = enabled;
     disabled[3] = [255, 255, 255, 0];
     let failed = inspect_high_contrast_disabled(&tree, node, 1.0, &enabled, &disabled);
-    assert_eq!(failed.verdict, OracleVerdict::Fail);
-    assert_eq!(failed.status, OracleStatus::Enforced);
-    assert_eq!(failed.node_id, Some(node));
+    assert_eq!(failed.verdict(), OracleVerdict::Fail);
+    assert_eq!(failed.status(), OracleStatus::Enforced);
+    assert_eq!(failed.node_id(), Some(node));
 
     for (index, ink) in [[0, 0, 0, 255], [40, 40, 40, 255], [180, 180, 180, 255]]
         .into_iter()
@@ -121,12 +119,12 @@ fn high_contrast_disabled_state_requires_a_visible_change() {
         let mut disabled = enabled;
         disabled[index] = ink;
         let pass = inspect_high_contrast_disabled(&tree, node, 1.0, &enabled, &disabled);
-        assert_eq!(pass.verdict, OracleVerdict::Pass, "{pass:?}");
+        assert_eq!(pass.verdict(), OracleVerdict::Pass, "{pass:?}");
     }
 
     tree.set_pseudo_state(node, PseudoState::DISABLED, false);
     let failed = inspect_high_contrast_disabled(&tree, node, 1.0, &enabled, &[[0; 4]; 4]);
-    assert_eq!(failed.verdict, OracleVerdict::Fail);
+    assert_eq!(failed.verdict(), OracleVerdict::Fail);
 }
 
 #[test]
@@ -145,9 +143,9 @@ fn high_contrast_disabled_rejects_fading_but_accepts_a_dashed_edge_at_equal_opac
             .apply_property("opacity", &0.5.into())
     );
     let finding = inspect_high_contrast_disabled(&tree, node, 1.0, &enabled, &faded);
-    assert_eq!(finding.verdict, OracleVerdict::Fail);
+    assert_eq!(finding.verdict(), OracleVerdict::Fail);
     assert_eq!(
-        finding.measurements,
+        finding.into_measurements(),
         Measurements::Constraints {
             guards: vec!["disabled_samples_require_equal_opacity".into()],
         }
@@ -158,32 +156,28 @@ fn high_contrast_disabled_rejects_fading_but_accepts_a_dashed_edge_at_equal_opac
     assert!(disabled.apply_property("border-style", &"dashed".into()));
     let dashed = [white, black, white, black, black, white];
     let finding = inspect_high_contrast_disabled(&tree, node, 1.0, &enabled, &dashed);
-    assert_eq!(finding.verdict, OracleVerdict::Pass);
+    assert_eq!(finding.verdict(), OracleVerdict::Pass);
 }
 
 #[test]
 fn mixed_channel_step_checks_both_the_proposal_and_the_host_result() {
-    let mut observation = MixedChannelScrubObservation {
-        initial_values: vec![2.0, 5.0],
-        edited_values: vec![3.0, 6.0],
-        expected_delta: Some(1.0),
-        expected_scale: None,
-        tolerance: 0.0,
-    };
+    let observation =
+        MixedChannelScrubObservation::new(vec![2.0, 5.0], vec![3.0, 6.0], Some(1.0), None, 0.0);
     let delta = EditMode::RelativeDelta(1.0);
     let pass = inspect_mixed_channel_step(&observation, &delta, None, None);
-    assert_eq!(pass.rule_id, "mixed-channel-scrub");
-    assert_eq!(pass.verdict, OracleVerdict::Pass);
+    assert_eq!(pass.rule_id(), "mixed-channel-scrub");
+    assert_eq!(pass.verdict(), OracleVerdict::Pass);
 
     for mode in [EditMode::Absolute(3.0.into()), EditMode::RelativeDelta(2.0)] {
         let failed = inspect_mixed_channel_step(&observation, &mode, None, None);
-        assert_eq!(failed.verdict, OracleVerdict::Fail);
-        assert_eq!(failed.status, OracleStatus::Enforced);
+        assert_eq!(failed.verdict(), OracleVerdict::Fail);
+        assert_eq!(failed.status(), OracleStatus::Enforced);
     }
 
-    observation.edited_values = vec![3.0, 3.0];
+    let observation =
+        MixedChannelScrubObservation::new(vec![2.0, 5.0], vec![3.0, 3.0], Some(1.0), None, 0.0);
     let failed = inspect_mixed_channel_step(&observation, &delta, None, None);
-    assert_eq!(failed.verdict, OracleVerdict::Fail);
+    assert_eq!(failed.verdict(), OracleVerdict::Fail);
 }
 
 #[test]
@@ -193,46 +187,27 @@ fn proportional_lock_checks_pending_truth_and_rolls_back_every_axis_on_rejection
     for axes in 2..=4 {
         let initial = &initial[..axes];
         let preview = &preview[..axes];
-        let observation = ProportionalLockObservation {
-            initial_values: initial,
-            preview_values: preview,
-            accepted_while_pending: initial,
-            displayed_after_rejection: initial,
-            accepted_after_rejection: initial,
-            expected_ratio: 2.0,
-            tolerance: 0.0,
-        };
+        let observation =
+            ProportionalLockObservation::new(initial, preview, initial, initial, initial, 2.0, 0.0);
         let pass = inspect_proportional_lock(&observation, None, None);
-        assert_eq!(pass.rule_id, "mixed-channel-scrub");
-        assert_eq!(pass.verdict, OracleVerdict::Pass, "{axes} axes: {pass:?}");
+        assert_eq!(pass.rule_id(), "mixed-channel-scrub");
+        assert_eq!(pass.verdict(), OracleVerdict::Pass, "{axes} axes: {pass:?}");
 
         let mut partial = initial.to_vec();
         partial[0] = preview[0];
         for broken in [
-            ProportionalLockObservation {
-                preview_values: &partial,
-                ..observation
-            },
-            ProportionalLockObservation {
-                accepted_while_pending: &partial,
-                ..observation
-            },
-            ProportionalLockObservation {
-                displayed_after_rejection: &partial,
-                ..observation
-            },
-            ProportionalLockObservation {
-                accepted_after_rejection: &partial,
-                ..observation
-            },
+            observation.with_preview_values(&partial),
+            observation.with_accepted_while_pending(&partial),
+            observation.with_displayed_after_rejection(&partial),
+            observation.with_accepted_after_rejection(&partial),
         ] {
             let failed = inspect_proportional_lock(&broken, None, None);
             assert_eq!(
-                failed.verdict,
+                failed.verdict(),
                 OracleVerdict::Fail,
                 "{axes} axes: {broken:?}"
             );
-            assert_eq!(failed.status, OracleStatus::Enforced);
+            assert_eq!(failed.status(), OracleStatus::Enforced);
         }
     }
 }
@@ -254,28 +229,35 @@ fn wake_inspection_is_read_only_and_attributes_active_animation() {
     );
     tree.request_anim_frame(node);
     let active = WakeObservation::capture(&tree, root, true, true);
-    assert!(active.sources.iter().any(
-        |item| item.source == WakeSourceKind::RepeatingAnimation && item.node_id == Some(node)
-    ));
+    assert!(
+        active
+            .sources()
+            .iter()
+            .any(|item| item.source() == WakeSourceKind::RepeatingAnimation
+                && item.node_id() == Some(node))
+    );
     assert!(tree.has_anim_frame_request());
     assert_eq!(active, WakeObservation::capture(&tree, root, true, true));
     assert!(tree.take_anim_frame_request());
     tree.request_anim_frame(node);
     let repeated = WakeObservation::capture(&tree, root, true, true);
-    assert_eq!(inspect_idle(&active, repeated).verdict, OracleVerdict::Fail);
+    assert_eq!(
+        inspect_idle(&active, repeated).verdict(),
+        OracleVerdict::Fail
+    );
 
     assert!(tree.pause_animation(node, None));
     assert!(tree.take_anim_frame_request());
     tree.clear_dirty();
     let idle = WakeObservation::capture(&tree, root, false, false);
-    assert!(idle.sources.is_empty(), "{idle:?}");
+    assert!(idle.sources().is_empty(), "{idle:?}");
     let mut report = OracleReport::default();
     inspect_wake_pair(&mut report, active, &idle, idle.clone());
-    assert_eq!(report.verdict, OracleVerdict::Pass);
-    assert!(!report.cannot_satisfy_constraints);
+    assert_eq!(report.verdict(), OracleVerdict::Pass);
+    assert!(!report.cannot_satisfy_constraints());
 
     inspect_wake_pair(&mut report, idle.clone(), &idle, idle.clone());
-    assert!(report.failed() && report.cannot_satisfy_constraints);
+    assert!(report.failed() && report.cannot_satisfy_constraints());
     let serialized = serde_json::to_value(&report).unwrap();
     assert_eq!(serialized["schema_version"], 1);
     assert_eq!(
@@ -308,14 +290,12 @@ fn inspect_contents_fixture(nodes: &str) -> (UiTree, NodeId, LayoutInspection) {
     tree.layout(
         LayoutPass::new(ViewportMetrics::new([80.0, 50.0])).for_root(root, RootSizing::Surface),
     );
-    let result = inspect_layout(LayoutInput {
-        tree: &tree,
+    let result = inspect_layout(LayoutInput::new(
+        &tree,
         root,
-        source: None,
-        text: &mut text,
-        text_scale: 1.0,
-        policy: LayoutPolicy::AllBoxes,
-    });
+        &mut text,
+        LayoutPolicy::AllBoxes,
+    ));
     (tree, root, result)
 }
 
@@ -326,8 +306,8 @@ fn layout_oracle_skips_the_boxless_contents_wrapper() {
     );
     let wrapper = tree.find_by_key(root, "wrapper").unwrap();
     assert!(tree.layout_box_model(wrapper).is_none());
-    assert!(result.nodes.iter().any(|node| node.node == wrapper));
-    assert!(result.issues.is_empty(), "{:#?}", result.issues);
+    assert!(result.nodes().iter().any(|node| node.node() == wrapper));
+    assert!(result.issues().is_empty(), "{:#?}", result.issues());
 }
 
 #[test]
@@ -337,11 +317,11 @@ fn layout_oracle_reports_a_real_zero_size_box() {
     assert_eq!(tree.layout_box_model(empty).unwrap().border.height, 0.0);
     assert!(
         result
-            .issues
+            .issues()
             .iter()
-            .any(|issue| issue.node == empty && issue.kind == LayoutIssueKind::ZeroHeight),
+            .any(|issue| issue.node() == empty && issue.kind() == LayoutIssueKind::ZeroHeight),
         "{:#?}",
-        result.issues
+        result.issues()
     );
 }
 
@@ -354,14 +334,14 @@ fn layout_oracle_reports_a_zero_size_child_inside_contents() {
     let empty = tree.find_by_key(wrapper, "empty").unwrap();
     assert!(tree.layout_box_model(wrapper).is_none());
     assert_eq!(tree.layout_box_model(empty).unwrap().border.height, 0.0);
-    assert!(!result.issues.iter().any(|issue| issue.node == wrapper));
+    assert!(!result.issues().iter().any(|issue| issue.node() == wrapper));
     assert!(
         result
-            .issues
+            .issues()
             .iter()
-            .any(|issue| issue.node == empty && issue.kind == LayoutIssueKind::ZeroHeight),
+            .any(|issue| issue.node() == empty && issue.kind() == LayoutIssueKind::ZeroHeight),
         "{:#?}",
-        result.issues
+        result.issues()
     );
 }
 
@@ -408,22 +388,20 @@ export component Large() { frame @theme(apply: large) { Caption() } }
                 .for_root(root, RootSizing::Surface)
                 .with_text(&mut text, 1.0),
         );
-        let inspection = inspect_layout(LayoutInput {
-            tree: &tree,
+        let inspection = inspect_layout(LayoutInput::new(
+            &tree,
             root,
-            source: None,
-            text: &mut text,
-            text_scale: 1.0,
-            policy: LayoutPolicy::Preview,
-        });
+            &mut text,
+            LayoutPolicy::Preview,
+        ));
         assert_eq!(
-            inspection.issues.iter().any(|issue| {
-                matches!(issue.kind, LayoutIssueKind::TextTruncation)
-                    && issue.finding.verdict == OracleVerdict::Fail
+            inspection.issues().iter().any(|issue| {
+                matches!(issue.kind(), LayoutIssueKind::TextTruncation)
+                    && issue.finding().verdict() == OracleVerdict::Fail
             }),
             truncated,
             "{entry}: {:?}",
-            inspection.issues,
+            inspection.issues(),
         );
     }
 }
@@ -435,18 +413,21 @@ fn persistent_motion_and_layout_feedback_block_idle_without_explicit_requests() 
     tree.clear_dirty();
     let busy = WakeObservation::capture(&tree, root, true, true);
     let feedback = WakeObservation::capture(&tree, root, false, false).with_layout_feedback(true);
-    assert!(busy.sources.is_empty());
+    assert!(busy.sources().is_empty());
     assert!(!feedback.is_quiet());
     assert_eq!(
-        inspect_idle(&busy, busy.clone()).verdict,
+        inspect_idle(&busy, busy.clone()).verdict(),
         OracleVerdict::Fail
     );
     assert_eq!(
-        inspect_idle(&feedback, feedback.clone()).verdict,
+        inspect_idle(&feedback, feedback.clone()).verdict(),
         OracleVerdict::Fail
     );
     let quiet = WakeObservation::capture(&tree, root, false, false);
-    assert_eq!(inspect_idle(&feedback, quiet).verdict, OracleVerdict::Pass);
+    assert_eq!(
+        inspect_idle(&feedback, quiet).verdict(),
+        OracleVerdict::Pass
+    );
 }
 
 #[test]
@@ -466,23 +447,22 @@ fn clipping_a_retained_exit_is_not_a_settled_layout_failure() {
     let viewport = ViewportMetrics::new([60.0, 60.0]);
     tree.layout(LayoutPass::new(viewport).for_root(root, RootSizing::Surface));
     let inspect = |tree: &UiTree| {
-        inspect_layout(LayoutInput {
+        inspect_layout(LayoutInput::new(
             tree,
             root,
-            source: None,
-            text: &mut TextLayoutCache::new(),
-            text_scale: 1.0,
-            policy: LayoutPolicy::AllBoxes,
-        })
-        .issues
+            &mut TextLayoutCache::new(),
+            LayoutPolicy::AllBoxes,
+        ))
+        .into_issues()
         .into_iter()
         .find(|issue| {
-            issue.node == retiring && matches!(issue.kind, LayoutIssueKind::ChildOverflow { .. })
+            issue.node() == retiring
+                && matches!(issue.kind(), LayoutIssueKind::ChildOverflow { .. })
         })
         .unwrap()
-        .finding
+        .into_finding()
     };
-    assert_eq!(inspect(&tree).verdict, OracleVerdict::Fail);
+    assert_eq!(inspect(&tree).verdict(), OracleVerdict::Fail);
     tree.set_exit_animation(
         retiring,
         Some(std::sync::Arc::new(Animation {
@@ -495,12 +475,15 @@ fn clipping_a_retained_exit_is_not_a_settled_layout_failure() {
     tree.clear_dirty();
     let sample = WakeObservation::capture(&tree, root, true, true);
     assert_eq!(
-        inspect_idle(&sample, sample.clone()).verdict,
+        inspect_idle(&sample, sample.clone()).verdict(),
         OracleVerdict::NeedsReview
     );
     let finding = inspect(&tree);
-    assert_eq!(finding.verdict, OracleVerdict::NeedsReview);
-    assert_eq!(finding.coverage_limit, Some(CoverageLimit::UnsettledMotion));
+    assert_eq!(finding.verdict(), OracleVerdict::NeedsReview);
+    assert_eq!(
+        finding.coverage_limit(),
+        Some(CoverageLimit::UnsettledMotion)
+    );
 }
 
 #[test]
@@ -555,7 +538,7 @@ fn double_text_scale_checks_each_equal_sized_label() {
         (None, OracleVerdict::Fail),
     ] {
         let finding = inspect_text_scale(&baseline, &sample(32.0, second_size), 0);
-        assert_eq!(finding.verdict, expected, "{second_size:?}: {finding:?}");
+        assert_eq!(finding.verdict(), expected, "{second_size:?}: {finding:?}");
     }
 }
 
@@ -665,17 +648,17 @@ fn double_text_scale_fails_when_an_ancestor_scrolls_one_label_out_of_view() {
     let (unclipped, first_scaled) = sample(32.0, 0.0);
     assert_ne!(first, first_scaled);
     assert_eq!(
-        inspect_text_scale(&baseline, &unclipped, 0).verdict,
+        inspect_text_scale(&baseline, &unclipped, 0).verdict(),
         OracleVerdict::Pass
     );
     // A conservatively emitted run and a culled run must both fail.
     let clipped_samples = [sample(32.0, 60.0), sample(32.0, 96.0)];
     for (clipped, _) in clipped_samples {
         let finding = inspect_text_scale(&baseline, &clipped, 0);
-        assert_eq!(finding.verdict, OracleVerdict::Fail, "{finding:?}");
-        assert_eq!(finding.node_id, Some(first));
+        assert_eq!(finding.verdict(), OracleVerdict::Fail, "{finding:?}");
+        assert_eq!(finding.node_id(), Some(first));
         assert!(matches!(
-            finding.measurements,
+            finding.into_measurements(),
             Measurements::TextScalePair { physical_ppem, expected_sizes: 2, layout_failures: 0, .. }
                 if physical_ppem == [[12.0, 24.0]]
         ));
@@ -748,20 +731,20 @@ fn scaled_overlay_glyph_coverage_measures_clipped_ink_in_a_reached_item() {
     let (healthy, healthy_tree, healthy_row) = capture(32.0, 40.0);
     let (clipped, clipped_tree, clipped_row) = capture(32.0, 16.0);
     assert_eq!(
-        inspect_text_scale_glyph_coverage(&baseline, &healthy).verdict,
+        inspect_text_scale_glyph_coverage(&baseline, &healthy).verdict(),
         OracleVerdict::Pass
     );
     let finding = inspect_text_scale(&baseline, &clipped, 0);
-    assert_eq!(finding.verdict, OracleVerdict::Fail, "{finding:?}");
-    assert_eq!(finding.rule_id, "text-scale-2x-glyph-coverage");
+    assert_eq!(finding.verdict(), OracleVerdict::Fail, "{finding:?}");
+    assert_eq!(finding.rule_id(), "text-scale-2x-glyph-coverage");
     assert_eq!(
-        inspect_text_scale_overlay_tail_glyphs(&healthy_tree, &healthy, healthy_row).verdict,
+        inspect_text_scale_overlay_tail_glyphs(&healthy_tree, &healthy, healthy_row).verdict(),
         OracleVerdict::Pass
     );
     let tail = inspect_text_scale_overlay_tail_glyphs(&clipped_tree, &clipped, clipped_row);
-    assert_eq!(tail.verdict, OracleVerdict::Fail, "{tail:?}");
+    assert_eq!(tail.verdict(), OracleVerdict::Fail, "{tail:?}");
     assert!(matches!(
-        tail.measurements,
+        tail.into_measurements(),
         Measurements::GlyphCoverage {
             sampled_glyphs: 2,
             clipped_glyphs: 1..=2,
@@ -832,7 +815,7 @@ fn text_scale_2x_accepts_rows_scrolled_below_scrollport_fold_and_rejects_static_
     let scroll_2x = capture(32.0, Overflow::Scroll);
     let scroll_finding = inspect_text_scale(&scroll_1x, &scroll_2x, 0);
     assert_eq!(
-        scroll_finding.verdict,
+        scroll_finding.verdict(),
         OracleVerdict::Pass,
         "below-fold rows in a scrollable container must not fail text-scale-2x: {scroll_finding:?}"
     );
@@ -841,7 +824,7 @@ fn text_scale_2x_accepts_rows_scrolled_below_scrollport_fold_and_rejects_static_
     let clip_2x = capture(32.0, Overflow::Clip);
     let clip_finding = inspect_text_scale(&clip_1x, &clip_2x, 0);
     assert_eq!(
-        clip_finding.verdict,
+        clip_finding.verdict(),
         OracleVerdict::Fail,
         "rows pushed outside a non-scrollable clip container must still fail text-scale-2x: {clip_finding:?}"
     );
@@ -861,31 +844,27 @@ fn modal_exit_detects_a_blocking_layer_and_passes_after_close_or_unmount() {
     layout(&mut tree, &mut text);
     assert!(tree.set_focus_in(root, opener));
     let bounds = tree.visual_bounds(opener).unwrap();
-    let probe = ModalExitProbe {
-        seat: SeatId::PRIMARY,
-        target: opener,
-        point: [bounds.x + 8.0, bounds.y + 8.0],
-    };
+    let probe = ModalExitProbe::new(SeatId::PRIMARY, opener, [bounds.x + 8.0, bounds.y + 8.0]);
     tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
         .unwrap();
     layout(&mut tree, &mut text);
     let stale = inspect_stale_modal_backdrop(&tree, root, modal, probe);
-    assert_eq!(stale.verdict, OracleVerdict::Fail);
+    assert_eq!(stale.verdict(), OracleVerdict::Fail);
     assert!(
-        matches!(stale.measurements, Measurements::Constraints { guards }
+        matches!(stale.into_measurements(), Measurements::Constraints { guards }
         if guards.iter().any(|guard| guard == "modal_focus_scope_remains_active")
         && guards.iter().any(|guard| guard == "backdrop_intercepts_pointer"))
     );
     assert!(tree.close_layer(modal));
     layout(&mut tree, &mut text);
     let closed = inspect_stale_modal_backdrop(&tree, root, modal, probe);
-    assert_eq!(closed.verdict, OracleVerdict::Pass, "{closed:?}");
+    assert_eq!(closed.verdict(), OracleVerdict::Pass, "{closed:?}");
     tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
         .unwrap();
     assert!(tree.remove_subtree(modal));
     layout(&mut tree, &mut text);
     let unmounted = inspect_stale_modal_backdrop(&tree, root, modal, probe);
-    assert_eq!(unmounted.verdict, OracleVerdict::Pass, "{unmounted:?}");
+    assert_eq!(unmounted.verdict(), OracleVerdict::Pass, "{unmounted:?}");
 }
 
 #[test]
@@ -957,15 +936,15 @@ fn validation_frame_checks_error_ink_and_accessibility_through_blur() {
     let fixed = capture(false, false, false, false);
     let pass =
         inspect_validation_persistence(&tree, [valid, focused, blurred, fixed], Some(marker));
-    assert_eq!(pass.verdict, OracleVerdict::Pass, "{pass:?}");
+    assert_eq!(pass.verdict(), OracleVerdict::Pass, "{pass:?}");
     for (blur, reason) in [
         (lost_visual, "invalid_blurred_invalid_paint_mismatch"),
         (lost_relation, "invalid_blurred_error_relation_mismatch"),
     ] {
         let failure = inspect_validation_persistence(&tree, [valid, focused, blur, fixed], None);
-        assert_eq!(failure.verdict, OracleVerdict::Fail, "{failure:?}");
+        assert_eq!(failure.verdict(), OracleVerdict::Fail, "{failure:?}");
         assert!(
-            matches!(failure.measurements, Measurements::Constraints { guards } if guards == [reason])
+            matches!(failure.into_measurements(), Measurements::Constraints { guards } if guards == [reason])
         );
     }
 }
@@ -1038,13 +1017,13 @@ fn focus_within_ring_crosses_ancestor_clip_but_stops_at_surface() {
     );
     let surface = Rect::new(0.0, 0.0, 100.0, 100.0);
     let finding = inspect_focus(&tree, root, surface, &baseline, &paint, Color::BLACK).unwrap();
-    assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
-    assert_eq!(finding.node_id, Some(editor));
+    assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
+    assert_eq!(finding.node_id(), Some(editor));
     let Measurements::Focus {
         indicator_node_id,
         visible_bounds: Some(bounds),
         ..
-    } = finding.measurements
+    } = finding.into_measurements()
     else {
         panic!("expected visible focus bounds");
     };
@@ -1060,7 +1039,7 @@ fn focus_within_ring_crosses_ancestor_clip_but_stops_at_surface() {
         Color::BLACK,
     )
     .unwrap();
-    assert_eq!(clipped.verdict, OracleVerdict::Fail, "{clipped:?}");
+    assert_eq!(clipped.verdict(), OracleVerdict::Fail, "{clipped:?}");
 }
 
 #[test]
@@ -1108,7 +1087,7 @@ fn text_scale_overlay_focus_distinguishes_missing_complete_and_partial_rings() {
         &paint,
         Color::BLACK,
     );
-    assert_eq!(missing.verdict, OracleVerdict::Fail, "{missing:?}");
+    assert_eq!(missing.verdict(), OracleVerdict::Fail, "{missing:?}");
 
     let ring = |clip: Option<Rect>| {
         let mut focused = DrawList::new();
@@ -1147,7 +1126,7 @@ fn text_scale_overlay_focus_distinguishes_missing_complete_and_partial_rings() {
         &paint,
         Color::BLACK,
     );
-    assert_eq!(complete.verdict, OracleVerdict::Pass, "{complete:?}");
+    assert_eq!(complete.verdict(), OracleVerdict::Pass, "{complete:?}");
 
     let partial_draw = ring(Some(Rect::new(
         editor_bounds.x - 1.0,
@@ -1164,14 +1143,14 @@ fn text_scale_overlay_focus_distinguishes_missing_complete_and_partial_rings() {
         &paint,
         Color::BLACK,
     );
-    assert_eq!(partial.verdict, OracleVerdict::Fail, "{partial:?}");
+    assert_eq!(partial.verdict(), OracleVerdict::Fail, "{partial:?}");
 }
 
 #[test]
 fn a_focus_ring_can_change_only_its_negative_offset() {
     let (finding, bounds) = focus_ring_offset_change(0.0, -2.0, 1.0);
-    assert_eq!(finding.verdict, OracleVerdict::Pass);
-    let Measurements::Focus { visible_bounds, .. } = finding.measurements else {
+    assert_eq!(finding.verdict(), OracleVerdict::Pass);
+    let Measurements::Focus { visible_bounds, .. } = finding.into_measurements() else {
         panic!("expected inset ring geometry");
     };
     assert_eq!(visible_bounds, bounds);
@@ -1180,9 +1159,9 @@ fn a_focus_ring_can_change_only_its_negative_offset() {
 #[test]
 fn focus_ring_offsets_that_snap_to_the_same_pixels_do_not_change_paint() {
     let (finding, _) = focus_ring_offset_change(-1.1, -1.2, 1.0);
-    assert_eq!(finding.verdict, OracleVerdict::Fail, "{finding:?}");
+    assert_eq!(finding.verdict(), OracleVerdict::Fail, "{finding:?}");
     let (finding, _) = focus_ring_offset_change(-1.1, -1.2, 4.0);
-    assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+    assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
 }
 
 #[test]
@@ -1262,12 +1241,12 @@ fn focus_ring_offset_changes_physical_pixels_in_a_scaled_local_portal() {
         Color::BLACK,
     )
     .unwrap();
-    assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+    assert_eq!(finding.verdict(), OracleVerdict::Pass, "{finding:?}");
     assert!(
         matches!(
-            finding.measurements,
+            finding.measurements(),
             Measurements::Focus { indicator_node_id: Some(node), visible_bounds: Some(visible), .. }
-                if node == editor && visible == Rect::new(bounds.x - 3.0, bounds.y - 3.0, 86.0, 86.0)
+                if *node == editor && *visible == Rect::new(bounds.x - 3.0, bounds.y - 3.0, 86.0, 86.0)
         ),
         "{finding:?}"
     );
@@ -1323,9 +1302,9 @@ fn app_resting_border_uses_linear_compositing_and_its_own_range() {
         }),
     );
     let finding = inspect_resting_border(&tree, node, Color::TRANSPARENT).unwrap();
-    assert_eq!(finding.verdict, OracleVerdict::Pass);
+    assert_eq!(finding.verdict(), OracleVerdict::Pass);
     assert!(
-        matches!(finding.measurements, Measurements::Contrast { ratio: Some(ratio), .. } if (ratio - 1.5).abs() < 0.001)
+        matches!(finding.into_measurements(), Measurements::Contrast { ratio: Some(ratio), .. } if (ratio - 1.5).abs() < 0.001)
     );
     tree.node_mut(node)
         .unwrap()
@@ -1334,7 +1313,7 @@ fn app_resting_border_uses_linear_compositing_and_its_own_range() {
     assert_eq!(
         inspect_resting_border(&tree, node, Color::TRANSPARENT)
             .unwrap()
-            .verdict,
+            .verdict(),
         OracleVerdict::Fail
     );
 }
@@ -1424,7 +1403,7 @@ fn transparent_proxy_input_attributes_focus_ring_on_overlapping_slot() {
     assert_eq!(
         inspect_focus(&tree, root, surface, &baseline, &paint, Color::BLACK)
             .unwrap()
-            .verdict,
+            .verdict(),
         OracleVerdict::Fail
     );
     assert_eq!(
@@ -1438,7 +1417,7 @@ fn transparent_proxy_input_attributes_focus_ring_on_overlapping_slot() {
             Color::BLACK
         )
         .unwrap()
-        .verdict,
+        .verdict(),
         OracleVerdict::Fail
     );
 
@@ -1456,7 +1435,7 @@ fn transparent_proxy_input_attributes_focus_ring_on_overlapping_slot() {
     assert_eq!(
         inspect_focus(&tree, root, surface, &baseline, &paint, Color::BLACK)
             .unwrap()
-            .verdict,
+            .verdict(),
         OracleVerdict::Fail
     );
 
@@ -1474,12 +1453,12 @@ fn transparent_proxy_input_attributes_focus_ring_on_overlapping_slot() {
     let style_finding =
         inspect_focus(&tree, root, surface, &baseline, &paint, Color::BLACK).unwrap();
     assert_eq!(
-        style_finding.verdict,
+        style_finding.verdict(),
         OracleVerdict::Pass,
         "{style_finding:?}"
     );
     assert!(matches!(
-        style_finding.measurements,
+        style_finding.into_measurements(),
         Measurements::Focus {
             indicator_node_id: Some(id),
             ..
@@ -1496,12 +1475,12 @@ fn transparent_proxy_input_attributes_focus_ring_on_overlapping_slot() {
     )
     .unwrap();
     assert_eq!(
-        draw_finding.verdict,
+        draw_finding.verdict(),
         OracleVerdict::Pass,
         "{draw_finding:?}"
     );
     assert!(matches!(
-        draw_finding.measurements,
+        draw_finding.into_measurements(),
         Measurements::Focus {
             indicator_node_id: Some(id),
             ..

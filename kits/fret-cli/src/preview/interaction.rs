@@ -444,7 +444,7 @@ impl Smoke<'_, '_> {
 
     fn settle(&mut self) -> Result<(), BlueprintError> {
         let settled = self.probe.settle(self.report.fixture.frames)?;
-        if settled.wake.verdict != oracle::OracleVerdict::Pass {
+        if settled.wake.verdict() != oracle::OracleVerdict::Pass {
             self.report.record_oracle(settled.wake);
         }
         let updates = self.bridge.update(
@@ -770,11 +770,7 @@ fn probe_overlay_outside_press(
         probe.runtime.tree,
         root,
         content,
-        oracle::OverlayOutsidePressReplay {
-            opening,
-            after_inside_release,
-            after_outside_down,
-        },
+        oracle::OverlayOutsidePressReplay::new(opening, after_inside_release, after_outside_down),
         route.device,
     ));
     Ok(())
@@ -1047,7 +1043,7 @@ fn probe_overlays(
                 viewport,
                 2,
             ) {
-                if finding.node_id == Some(content) {
+                if finding.node_id() == Some(content) {
                     report.record_oracle(finding);
                 }
             }
@@ -1096,13 +1092,13 @@ fn probe_overlays(
                 .visual_bounds(content)
                 .and_then(|bounds| bounds.intersection(viewport))
                 .is_some_and(|visible| visible.width > 1.0 && visible.height > 1.0);
-            Ok(PreferenceSnapshot {
+            Ok(PreferenceSnapshot::new(
                 preference,
                 overlay_still_open,
                 focus_inside_overlay,
                 visible_in_viewport,
-                wake: settled.idle,
-            })
+                settled.idle,
+            ))
         };
 
         let mut hc_env = orig_env;
@@ -1174,17 +1170,14 @@ fn probe_overlays(
         let dismiss_exit_closed = reopened && !is_overlay_open(probe.runtime.tree, content);
         let dismiss_focus_restored = reopened && focus_restored(probe);
 
-        let replay = InteractiveOverlayReplay {
-            opened,
-            navigated,
-            preference_checks,
-            select_exit_closed,
-            select_receipt_settled,
-            select_focus_restored,
-            dismiss_exit_closed,
-            dismiss_focus_restored,
-            final_idle: final_settled.idle,
-        };
+        let replay =
+            InteractiveOverlayReplay::new(opened, navigated, preference_checks, final_settled.idle)
+                .with_selection(
+                    select_exit_closed,
+                    select_receipt_settled,
+                    select_focus_restored,
+                )
+                .with_dismissal(dismiss_exit_closed, dismiss_focus_restored);
         report.record_oracle(oracle::inspect_interactive_preference_replay(
             &replay,
             Some(probe.runtime.tree),
@@ -1387,13 +1380,8 @@ fn probe_mixed_scrub(
                     .unwrap_or(f64::NAN)
             })
             .collect();
-        let observation = MixedChannelScrubObservation {
-            initial_values,
-            edited_values,
-            expected_delta: None,
-            expected_scale: None,
-            tolerance: 1e-3,
-        };
+        let observation =
+            MixedChannelScrubObservation::new(initial_values, edited_values, None, None, 1e-3);
         report.record_oracle(oracle::inspect_mixed_channel_scrub(
             &observation,
             Some(probe.runtime.tree),

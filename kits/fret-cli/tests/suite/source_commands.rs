@@ -510,7 +510,7 @@ fn naming_warnings(uri: &str, source: &str) -> Vec<Value> {
     let index = DocumentIndex::new(uri, source);
     source_diagnostics(&index, &standard_descriptor_catalog(), &TagScope::default())
         .into_iter()
-        .filter(|item| item.severity == Severity::Warning)
+        .filter(|item| item.severity() == Severity::Warning)
         .map(|item| serde_json::to_value(item.into_diagnostic()).unwrap())
         .collect()
 }

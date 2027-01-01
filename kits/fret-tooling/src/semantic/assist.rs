@@ -48,21 +48,55 @@ pub enum CompletionKind {
 /// Editor suggestion with display and classification metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Completion {
+    label: String,
+    kind: CompletionKind,
+    detail: String,
+}
+
+impl Completion {
     /// Spelling presented in the suggestion list.
-    pub label: String,
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
     /// Role of the proposed candidate.
-    pub kind: CompletionKind,
+    pub fn kind(&self) -> CompletionKind {
+        self.kind
+    }
+
     /// Additional type or usage information.
-    pub detail: String,
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+
+    /// Returns `(label, kind, detail)` without cloning.
+    pub fn into_parts(self) -> (String, CompletionKind, String) {
+        (self.label, self.kind, self.detail)
+    }
 }
 
 /// Contextual documentation for a source occurrence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hover {
+    span: Span,
+    contents: String,
+}
+
+impl Hover {
     /// Range to highlight while showing this hover.
-    pub span: Span,
+    pub fn span(&self) -> Span {
+        self.span
+    }
+
     /// Documentation rendered for the selected source site.
-    pub contents: String,
+    pub fn contents(&self) -> &str {
+        &self.contents
+    }
+
+    /// Takes ownership of the contents.
+    pub fn into_contents(self) -> String {
+        self.contents
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

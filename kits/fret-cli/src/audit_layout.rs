@@ -9,8 +9,7 @@ use std::{
 use fret_tooling::{
     RelatedSpan,
     oracle::{
-        BaselineEvidence, Measurements, OracleFinding, OracleStatus, OracleVerdict,
-        SiblingTruncationCollision,
+        BaselineEvidence, Measurements, OracleStatus, OracleVerdict, SiblingTruncationCollision,
     },
 };
 use serde::Serialize;
@@ -126,7 +125,7 @@ impl Report {
             }
             writeln!(out, " — {}", finding.message)?;
             if let Some(baseline) = &finding.baseline {
-                let label = if baseline.expired {
+                let label = if baseline.expired() {
                     "expired waiver"
                 } else {
                     "waived"
@@ -134,14 +133,19 @@ impl Report {
                 writeln!(
                     out,
                     "  {label} ({}, {}) — {}",
-                    baseline.owner, baseline.expires, baseline.rationale
+                    baseline.owner(),
+                    baseline.expires(),
+                    baseline.rationale()
                 )?;
             }
             for location in &finding.related_spans {
                 writeln!(
                     out,
                     "  {} [{}..{}] {}",
-                    location.uri, location.span.start, location.span.end, location.message
+                    location.uri(),
+                    location.span().start,
+                    location.span().end,
+                    location.message()
                 )?;
             }
             for evidence in &finding.cells {
@@ -279,47 +283,40 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
                 });
             }
             let mut failed = false;
-            for finding in result.oracle.findings {
+            for finding in result.oracle.into_findings() {
                 let Some(rule) = finding.layout_rule_id() else {
                     continue;
                 };
-                if finding.verdict != OracleVerdict::Fail
-                    || finding.status != OracleStatus::Enforced
+                if finding.verdict() != OracleVerdict::Fail
+                    || finding.status() != OracleStatus::Enforced
                 {
                     continue;
                 }
-                let active_waiver = finding
-                    .baseline
-                    .as_ref()
-                    .is_some_and(|entry| !entry.expired);
+                let active_waiver = finding.baseline().is_some_and(|entry| !entry.expired());
                 if !active_waiver {
                     failed = true;
                 }
                 let rule_id = rule.to_owned();
                 let truncation_collision = finding.truncation_collision().cloned();
-                let OracleFinding {
-                    node_key,
-                    node_id,
-                    message,
-                    related_spans,
-                    measurements,
-                    overflow_px,
-                    baseline,
-                    ..
-                } = finding;
+                let node_key = finding.node_key().map(str::to_owned);
+                let node_id = finding.node_id();
+                let verdict = finding.verdict();
+                let status = finding.status();
+                let overflow_px = finding.overflow_px();
+                let (message, related_spans, measurements, baseline) = finding.into_evidence();
                 // Deduplicate by stable rule + participating node/source identity rather than
                 // width-dependent message prose (such as truncated prefixes).
                 let mut source_spans: Vec<_> = related_spans
                     .iter()
-                    .map(|span| (span.uri.clone(), span.span.start, span.span.end))
+                    .map(|span| (span.uri().to_owned(), span.span().start, span.span().end))
                     .collect();
                 source_spans.sort();
                 source_spans.dedup();
                 let key = (rule_id.clone(), node_id, node_key.clone(), source_spans);
                 let group = groups.entry(key).or_insert_with(|| Finding {
                     rule_id,
-                    verdict: finding.verdict,
-                    status: finding.status,
+                    verdict,
+                    status,
                     node_key,
                     node_id,
                     message,
