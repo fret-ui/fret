@@ -63,7 +63,8 @@ fn distribution_contract_and_directory_width() -> Result<(), LoadError> {
     );
     let mask: u64 = SectionKind::ThemePatchTable.bit();
     assert_eq!(mask, 1 << 17);
-    assert_eq!(SUPPORTED_ABI_FEATURES, 2047);
+    assert_eq!(SUPPORTED_ABI_FEATURES, 4095);
+    assert_eq!(ABI_FEAT_SIBLING_WATCH, 1 << 11);
     assert_eq!(ABI_FEAT_GUARDED_FILL, 1 << 9);
     assert_eq!(ABI_FEAT_WIRED_SLOT, 1 << 10);
     assert_eq!(fret_loader::ABI_FEAT_ABSOLUTE_LINE_HEIGHT, 1 << 8);

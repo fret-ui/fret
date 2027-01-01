@@ -779,7 +779,11 @@ fn frozen_inventory_app_links_parts_and_nominal_types() {
                     .guards
                     .iter()
                     .zip(expected)
-                    .filter_map(|(&dag, active)| active.then_some((dag, false)))
+                    .enumerate()
+                    // Only transient guards differ in the disabled bucket.
+                    .filter_map(|(i, (&dag, active))| {
+                        active.then_some((dag, matches!(i, 2..=5 | 8)))
+                    })
                     .collect::<Vec<_>>();
                 assert_eq!(lut.row(rarity + 5 * state, bucket), expected);
             }
@@ -910,7 +914,7 @@ export component App() { row(skin: Highlight) }
     let table = TypeTable::verify(&bundle);
     verify_dags(&bundle, &table);
     let lut = SkinLut::decode_one(&bundle);
-    assert_eq!(lut.mask, 1 | (1 << 14));
+    assert_eq!(lut.mask, 1 | (1 << 4) | (1 << 14));
     assert_eq!(lut.parameters, [(TY_BOOL_ID | NULLABLE_TYPE_BIT, 3)]);
     let [outer, inner, theme, enabled] = lut.guards[..] else {
         panic!("four skin guards expected")
@@ -920,10 +924,15 @@ export component App() { row(skin: Highlight) }
     assert!(lut.row(2, 0).is_empty());
     assert_eq!(lut.row(2, 1), [(outer, false), (theme, true)]);
     assert_eq!(
-        lut.row(2, 2),
+        lut.row(2, 4),
         [(outer, false), (inner, false), (theme, true)]
     );
-    assert_eq!(lut.row(2, 3), lut.row(2, 2));
+    for bucket in [2, 3] {
+        assert!(lut.row(2, bucket).is_empty());
+    }
+    for bucket in [5, 6, 7] {
+        assert_eq!(lut.row(2, bucket), lut.row(2, 4));
+    }
 }
 
 #[test]

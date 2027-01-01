@@ -1478,6 +1478,7 @@ struct MountScratch {
     preview_paint: Vec<fret_core::MotionSampleLease>,
     // Transactional admission takes a shared mount reference. Only checkout of
     // reusable buffers needs synchronization. Accepted plans own their buffers.
+    skin_cascade: Mutex<SmallVec<[style::SkinCascade; 1]>>,
     keyed: ScratchPool<reload::KeyedLoopScratch>,
     window: ScratchPool<reload::VirtualUpdateScratch>,
     scoped_tree: Option<reload::ScopeScratch>,
@@ -1498,12 +1499,13 @@ struct MountScratch {
 }
 
 trait ScratchBuffer: Default {
+    const RETAINED: usize = 2;
     fn clear_on_return(&mut self);
 }
 
-fn recycle_buffer<T>(pool: &Mutex<SmallVec<[T; 1]>>, value: T) {
+fn recycle_buffer<T>(pool: &Mutex<SmallVec<[T; 1]>>, value: T, limit: usize) {
     let mut buffers = pool.lock().unwrap_or_else(PoisonError::into_inner);
-    if buffers.len() < 2 {
+    if buffers.len() < limit {
         buffers.push(value);
     }
 }
@@ -1527,7 +1529,7 @@ impl<T: ScratchBuffer> Drop for LocalScratch<'_, T> {
     fn drop(&mut self) {
         if !std::thread::panicking() {
             self.value.clear_on_return();
-            recycle_buffer(self.pool, std::mem::take(&mut self.value));
+            recycle_buffer(self.pool, std::mem::take(&mut self.value), T::RETAINED);
         }
     }
 }
@@ -1561,7 +1563,7 @@ impl<T: ScratchBuffer> Drop for ScratchLease<T> {
             && let Some(mut buffer) = self.buffer.take()
         {
             buffer.clear_on_return();
-            recycle_buffer(&self.buffers, buffer);
+            recycle_buffer(&self.buffers, buffer, T::RETAINED);
         }
     }
 }

@@ -205,7 +205,7 @@ export component PropertyRow(
     let large_text = $view.text_a11y_scale >= 1.5
 
     col &property(skin: StudioPropertyRowSkin, ...root)
-        state_scope property_row
+        @state_scope(property_row)
         as export part property: Skin<Paint> {
         let show_actions = read_only || overridden || modified || keyed || $env.pointer_coarse || $StudioDensityTokens.density.input >= 40dp
         stack(w: 1fr) @container(axis: .inline) {

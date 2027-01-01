@@ -110,22 +110,22 @@ fn list_index_is_a_second_pattern() {
 }
 
 #[test]
-fn misplaced_fill_and_skin_spread_explain_the_allowed_structure() {
-    for (source, help) in [
-        (
-            "export component Main() { Card { text(\"body\"); fill prefix { row() } } }",
-            "fill { ... }",
-        ),
-        (
-            "skin Panel(on: Bool) { match on { true => { ...Accent }, false => { bg: #fff }, } }",
-            "skin: [cond ? SkinA : SkinB]",
-        ),
-    ] {
-        let mut fs = app_fs("", "");
-        fs.insert_text("app/src/main.fret", format!("@fret(1)\n{source}\n"));
-        let output = compile_package(&fs, "app", None, &CompileOptions::default());
-        expects_help(&output, "E101", help);
-    }
+fn misplaced_fill_explains_the_allowed_structure() {
+    let mut fs = app_fs("", "");
+    fs.insert_text(
+        "app/src/main.fret",
+        r#"@fret(1)
+export component Main() { Card { text("body"); fill prefix { row() } } }"#,
+    );
+    let output = compile_package(&fs, "app", None, &CompileOptions::default());
+    expects_help(&output, "E101", "fill { ... }");
+}
+
+#[test]
+fn match_arms_accept_local_skin_spreads() {
+    clean(&app("skin Accent { bg: #000 }
+skin Panel(flag: Bool) { match flag { true => { ...Accent }, false => { bg: #fff }, } }
+export component Main() { row(skin: Panel(flag: true)) }"));
 }
 
 #[test]
@@ -154,10 +154,10 @@ fn common_authoring_errors_explain_the_repair() {
     );
     expects_help(
         &app(
-            "export component Main() { row { row &peer; row { when &peer.hover { bg: #fff } } } }",
+            "export component Main() { row { if true { row &peer }; row { when &peer.hover { bg: #fff } } } }",
         ),
         "E310",
-        "state_scope",
+        "same portal",
     );
     expects_help(
         &app(r#"export component Main(x: String) { text(t("msg", label: x)) }"#),
@@ -706,6 +706,10 @@ skin Base(tone: Tone, selected: Bool = false) { when selected { opacity: 0.8 } }
     ));
     clean(&derived);
     assert!(derived.fretb.is_some());
+    contains(
+        &app("skin Base {} export component App(flag: Bool) { row(skin: [Base, flag]) }"),
+        "E416",
+    );
     for argument in [
         "Base",
         "Base(typo: .Calm)",
@@ -896,6 +900,36 @@ fn mod_motion_uses_loader_limits_and_counts_distinct_concurrent_tracks() {
         HOST,
         &format!("{prefix}@mod override Host {{ part card {{\n{exclusive}}} }}\n"),
     ));
+    let a = tracks[..3].concat();
+    let b = tracks[3..].concat();
+    let guarded = |body: &str| {
+        patch(
+            HOST,
+            &format!("{prefix}@mod override Host {{ part card {{ {body} }} }}"),
+        )
+    };
+    clean(&guarded(&format!(
+        "when .hover {{{a}}} when .disabled {{{b}}}"
+    )));
+    clean(&patch(
+        HOST,
+        &format!(
+            "{prefix}skin Motion {{let off:Bool=false; let enabled:Bool=!off; when .hover == enabled {{{a}}} when .disabled {{{b}}}}} @mod override Host {{part card {{...Motion}}}}"
+        ),
+    ));
+    clean(&guarded(&format!(
+        "match true {{true=>{{{a}}},false=>{{{b}}}}}"
+    )));
+    contains(
+        &guarded(&format!(
+            "when .checked || .hover {{{a}}} when .disabled {{{b}}}"
+        )),
+        "E613",
+    );
+    contains(
+        &guarded(&format!("match true {{true=>{{{all}}},false=>{{{b}}}}}")),
+        "E613",
+    );
 }
 
 #[test]
@@ -1874,5 +1908,58 @@ export component Main(flag: Bool) {{ Host() {{ fill target {{ Relay() {{ fill ou
         clean(&app(
             &source.replace("=> slot outer", "=> slot outer { row }")
         ));
+    }
+}
+
+#[test]
+fn imported_conditional_skin_spreads_enforce_slot_part_grants() {
+    for skin in ["Direct", "Layer", "Outer"] {
+        let mut fs = app_fs(
+            &format!(
+                r#"import {{ Direct, Layer }} from "./skins.fret"
+skin Outer {{when .hover {{...Layer}}}}
+component Child(...root:Props<Layout>){{row(...root)}}
+component Host(){{row(skin:{skin}){{slot label(part:label)}}}}
+export component App(){{Host(){{fill label {{Child()}}}}}}"#
+            ),
+            "",
+        );
+        module(
+            &mut fs,
+            "app/src/skins.fret",
+            r#"export skin Direct {part label {opacity:0.5}}
+export skin Layer {match true {true=>{...Direct},false=>{}}}"#,
+        );
+        contains(
+            &compile_package(&fs, "app", None, &CompileOptions::default()),
+            "E412",
+        );
+    }
+}
+
+#[test]
+fn sibling_ring_emits_all_watch_providers() {
+    for count in [32, 256, 1024] {
+        let nodes = (0..count)
+            .map(|i| {
+                format!(
+                    "frame &n{i} {{when &n{}.hover {{opacity:0.5}}}}",
+                    (i + 1) % count
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(";");
+        let fs = app_fs(&format!("export component App(){{col {{{nodes}}}}}"), "");
+        // Each sibling read emits both an anchor and a lexical provider.
+        let profile = fret_loader::MountProfile::default()
+            .with(|p| p.admission_limits.max_state_scopes = 2048);
+        let output = compile_package(
+            &fs,
+            "app",
+            None,
+            &CompileOptions::default().with_mount_profile(profile),
+        );
+        clean(&output);
+        assert!(output.fretb.is_some());
     }
 }

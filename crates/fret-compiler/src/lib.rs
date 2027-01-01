@@ -126,7 +126,7 @@ pub enum ModuleSyntaxDiagnostic<'a> {
 impl ModuleSyntaxDiagnostic<'_> {
     /// Contextual parser guidance shared by package and loose-source checks.
     pub fn guidance(&self, parsed: &fret_syntax::Parse) -> Option<(&'static str, &'static str)> {
-        use fret_syntax::{DiagnosticCode as D, SyntaxKind as K};
+        use fret_syntax::DiagnosticCode as D;
         let Self::Parser(d) = self else { return None };
         let tail = parsed.source().get(d.range().start as usize..)?;
         if d.code() == D::UnexpectedToken
@@ -136,19 +136,6 @@ impl ModuleSyntaxDiagnostic<'_> {
             return Some((
                 "a named fill cannot follow bare children",
                 "Wrap the default slot children in `fill { ... }` alongside `fill prefix { ... }`.",
-            ));
-        }
-        if tail.starts_with("...")
-            && parsed.root().descendants().any(|node| {
-                let range = node.range();
-                node.kind() == K::SkinMatch
-                    && range.start <= d.range().start
-                    && d.range().start < range.end
-            })
-        {
-            return Some((
-                "skin spreads are not allowed inside match arms",
-                "Move the spread to the top level of the skin or select a skin at the call site with `skin: [cond ? SkinA : SkinB]`.",
             ));
         }
         None

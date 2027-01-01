@@ -332,8 +332,8 @@ mod tests {
             r#"@fret(1)
 // Card 🦀
 export component Card(inout? active:Bool,inout count:Int=state(/* init */ 1),...root:Props<Control>) wraps headless::Tabs::Trigger {{
- row &card(...root<Layout-pad,/* split */ Paint,Motion>) state_scope panel @item_group @wire(headless::Tabs::Trigger) @theme(patch:{{ $Ui.bg:.transparent,ink:.inherit,nested{{fg:#fff}} }}) {{
- state_scope group;
+ row &card(...root<Layout-pad,/* split */ Paint,Motion>) @state_scope(panel) @item_group @wire(headless::Tabs::Trigger) @theme(patch:{{ $Ui.bg:.transparent,ink:.inherit,nested{{fg:#fff}} }}) {{
+ @state_scope(group);
  export slot @deprecated(note: "old")
  export slot {{title,caption=label}}
  export on {{press,change=updated}}
@@ -343,7 +343,8 @@ export component Card(inout? active:Bool,inout count:Int=state(/* init */ 1),...
  }}
 }}
 component Other(...root: Props<Surface>) {{ row(@item_group,@wire(headless::Tabs::Panel)) }}
-skin A {{ {rules} part label {{ {rules} }} }}
+skin A {{ {rules} part label {{ {rules} when .checked {{...B}} }} }}
+component Styled() {{row(skin:[A,B(flag:true)])}}
 @mod override A {{ part label {{ {rules} }} }}"#
         );
         for line_width in [40, 56, 100] {
@@ -361,7 +362,7 @@ skin A {{ {rules} part label {{ {rules} }} }}
                 "else when scope::Card.focused",
                 "headless::Tabs::Trigger",
                 "caption = label",
-                "state_scope panel",
+                "@state_scope(panel)",
             ] {
                 assert!(formatted.contains(fragment), "{fragment} in {formatted}");
             }

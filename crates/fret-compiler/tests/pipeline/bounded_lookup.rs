@@ -94,7 +94,7 @@ fn emitted_contract_matches_the_instructions_and_layout_grants() {
             ABI_FEAT_CONTROLLER_WIRE_TABLE,
         ),
         (
-            "export component App() { row state_scope panel { col { when scope::panel.hover { opacity: 0.5 } } } }",
+            "export component App() { row @state_scope(panel) { col { when scope::panel.hover { opacity: 0.5 } } } }",
             ABI_FEAT_STATE_SCOPE_TABLE,
         ),
         (

@@ -360,7 +360,7 @@ export component DopeSheet(
                             selected: track.selected,
                             group: track.group,
                         ),
-                    ) state_scope timeline_track_row {
+                    ) @state_scope(timeline_track_row) {
                         TimelineHitTarget(
                             w: 1fr,
                             h: 1fr,

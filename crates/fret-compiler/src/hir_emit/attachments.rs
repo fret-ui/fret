@@ -6,8 +6,8 @@ use super::*;
 pub(super) struct Tables {
     patches: BTreeMap<u64, Patch>,
     protocols: BTreeMap<String, std::sync::Arc<ControllerProtocol>>,
-    reads: BTreeMap<(OwnerId, ExprId), (String, u32)>,
-    anchors: BTreeSet<(OwnerId, String)>,
+    reads: HashMap<(OwnerId, ExprId), (String, u32)>,
+    anchors: std::collections::HashSet<(OwnerId, String)>,
 }
 #[derive(PartialEq)]
 struct Patch {
@@ -26,7 +26,7 @@ impl Patch {
 pub(super) enum Leaf {
     Wire(Option<(WireEdgeKind, u16)>),
     Custom(std::sync::Arc<ControllerProtocol>, u16),
-    Provider(String),
+    Provider(String, bool),
     Consumer(String, u32, bool),
     Patch(u64),
     Linked(u16),
@@ -52,7 +52,7 @@ pub(super) fn read(b: &BodyHir, id: ExprId) -> Option<(String, u32)> {
         return None;
     };
     let mask = sema::lut::pseudo::<u32>(b.text(field)?)?;
-    let name = match sema::component::state_receiver(b, id)? {
+    let name = match b.state_receiver(id)? {
         StateReceiver::Handle(h) => format!("&{}", b.text(h)?),
         StateReceiver::Scope(h) => b.text(h)?.to_owned(),
     };
@@ -127,15 +127,6 @@ impl Owner<'_, '_> {
             for e in sema::rule_branches(b, rule).filter_map(|(e, _)| e) {
                 sema::expr::visit_expr(b, e, |id, _| {
                     if let Some((name, mask)) = read(b, id) {
-                        if b.state_receiver(id).is_none()
-                            && self
-                                .resolver
-                                .universe
-                                .resolve(self.origin.file, "scope")
-                                .is_some()
-                        {
-                            return false;
-                        }
                         if let Some(handle) = name.strip_prefix('&') {
                             if let Some(HirExpr::Field { field, .. }) = b.exprs().get(id)
                                 && self
@@ -183,7 +174,53 @@ impl Owner<'_, '_> {
                 self.leaf(
                     Tag::StateScope,
                     ROM_STATE_SCOPE_PROVIDER,
-                    Leaf::Provider(name),
+                    Leaf::Provider(name, false),
+                )?;
+            }
+        }
+        // A handle outside the ancestor stack needs a private lexical binding.
+        // Keep the verifier's provider on the consuming node, and resolve its
+        // target in the instance after forward declarations and slots mount.
+        if !self.image.attachments.reads.is_empty() {
+            if let Some(h) = self.records.get(idx).ok_or(INVALID)?.handle.as_ref() {
+                self.style.handles.push(format!("&{h}"));
+            }
+            let mut local = BTreeSet::new();
+            let mut work = vec![n.children];
+            while let Some(block) = work.pop() {
+                for &stmt in b.block(block).unwrap_or_default() {
+                    match stmt {
+                        HirStmt::Rule(r) => {
+                            for (condition, effects) in
+                                sema::rule_branches(b, b.rules().get(r).ok_or(INVALID)?)
+                            {
+                                work.push(effects);
+                                if let Some(e) = condition {
+                                    sema::expr::visit_expr(b, e, |id, _| {
+                                        if let Some((name, _)) = self.guard_read(id)
+                                            && name.starts_with('&')
+                                            && !self.style.handles.iter().any(|h| h == name)
+                                        {
+                                            local.insert(name.to_owned());
+                                        }
+                                        false
+                                    });
+                                }
+                            }
+                        }
+                        HirStmt::SkinMatch(_) => work.extend(sema::rule_blocks(b, stmt)),
+                        HirStmt::Control(Control::Scope | Control::Override, inner) => {
+                            work.push(inner)
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            for name in local {
+                self.leaf(
+                    Tag::StateScope,
+                    ROM_STATE_SCOPE_PROVIDER,
+                    Leaf::Provider(name, true),
                 )?;
             }
         }
@@ -201,7 +238,7 @@ impl Owner<'_, '_> {
                 self.leaf(
                     Tag::StateScope,
                     ROM_STATE_SCOPE_PROVIDER,
-                    Leaf::Provider(b.text(k).ok_or(INVALID)?.to_owned()),
+                    Leaf::Provider(b.text(k).ok_or(INVALID)?.to_owned(), false),
                 )?;
             }
         }
@@ -447,8 +484,10 @@ impl Tables {
         }
         let mut scopes = Vec::new();
         let mut uses = Vec::new();
+        let mut exported = HashMap::new();
         for (ordinal, o) in owners.iter_mut().enumerate() {
             let mut nodes = Vec::new();
+            let mut providers = HashMap::<String, Vec<(usize, u16)>>::new();
             for (i, r) in o.records.iter_mut().enumerate() {
                 while nodes.last().is_some_and(|&(_, end)| i >= end) {
                     nodes.pop();
@@ -493,13 +532,23 @@ impl Tables {
                         Leaf::Wire(None)
                     }
                     Leaf::Patch(hash) => Leaf::Linked(*ids.get(&hash).ok_or(INVALID)?),
-                    Leaf::Provider(name) => {
+                    Leaf::Provider(name, sibling) => {
                         let id = short(scopes.len())?;
-                        scopes.push((o.id, node, end, name));
+                        providers.entry(name.clone()).or_default().push((end, id));
+                        if !name.starts_with('&') {
+                            exported.insert(name.clone(), id);
+                        }
+                        scopes.push((o.id, node, end, name, sibling));
                         Leaf::Linked(id)
                     }
                     Leaf::Consumer(name, mask, negated) => {
-                        uses.push((o.id, i, name, mask, negated));
+                        let local = providers.get_mut(&name).and_then(|stack| {
+                            while stack.last().is_some_and(|&(end, _)| end <= i) {
+                                stack.pop();
+                            }
+                            stack.last().map(|&(_, id)| id)
+                        });
+                        uses.push((ordinal, i, name, mask, negated, local));
                         continue;
                     }
                     Leaf::Linked(_) => return Err(INVALID),
@@ -585,21 +634,20 @@ impl Tables {
             return Ok(());
         }
         let mut bindings = BTreeMap::new();
-        for (owner, i, name, mask, negated) in uses {
-            let o = owners.iter_mut().find(|o| o.id == owner).ok_or(INVALID)?;
-            let (id, (source, ..)) = scopes
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, _, _, n))| n == &name)
-                .filter(|(_, (src, node, end, _))| {
-                    (*src != owner && !name.starts_with('&'))
-                        || (*src == owner && *node as usize <= i && i < *end)
-                })
-                .max_by_key(|(_, (src, _, _, _))| *src == owner)
+        for (ordinal, i, name, mask, negated, local) in uses {
+            let o = owners.get_mut(ordinal).ok_or(INVALID)?;
+            let owner = o.id;
+            let id = local
+                .or_else(|| exported.get(&name).copied())
                 .ok_or(INVALID)?;
-            let id = short(id)?;
+            let (source, _, _, _, sibling) = scopes.get(usize::from(id)).ok_or(INVALID)?;
+            if local.is_none() && *source == owner {
+                return Err(INVALID);
+            }
             let r = o.records.get_mut(i).ok_or(INVALID)?;
-            r.flags = if owner == *source {
+            r.flags = if *sibling {
+                ROM_STATE_SCOPE_SIBLING
+            } else if owner == *source {
                 ROM_STATE_SCOPE_CONSUMER
             } else {
                 ROM_STATE_SCOPE_IMPORTED_CONSUMER
@@ -607,12 +655,12 @@ impl Tables {
             r.attachment = Some(Leaf::Linked(id));
             // Address the consumer leaf directly. The verified table sorts by
             // record index, preserving per-node watch order even in a multi-read arm.
-            bindings.insert((owner, count(i)?, id), (mask, negated));
+            bindings.insert((owner, count(i)?, id), (mask, negated, *sibling));
         }
         let n = count(scopes.len())?;
         let mut bytes = Vec::new();
         words(&mut bytes, [n, count(bindings.len())?, 0, 0]);
-        for (id, (owner, node, _, name)) in scopes.into_iter().enumerate() {
+        for (id, (owner, node, _, name, _)) in scopes.into_iter().enumerate() {
             halves(&mut bytes, [short(id)?, owner]);
             words(&mut bytes, [strings.id(&name)?, node]);
             let flags = if name.starts_with('&') {
@@ -622,10 +670,16 @@ impl Tables {
             };
             bytes.extend([flags, 0, 0, 0]);
         }
-        for ((owner, guard, id), (mask, negated)) in bindings {
+        for ((owner, guard, id), (mask, negated, sibling)) in bindings {
             halves(&mut bytes, [id, owner]);
             words(&mut bytes, [guard, mask]);
-            bytes.extend([u8::from(negated) * STATE_SCOPE_BINDING_NEGATED, 0, 0, 0]);
+            bytes.extend([
+                (u8::from(negated) * STATE_SCOPE_BINDING_NEGATED)
+                    | (u8::from(sibling) * STATE_SCOPE_BINDING_SIBLING),
+                0,
+                0,
+                0,
+            ]);
         }
         sections.push(section(SectionKind::StateScopeTable, n, bytes));
         Ok(())

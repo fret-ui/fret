@@ -237,11 +237,9 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
                     .stmts()
                     .iter()
                     .any(|s| matches!(s, HirStmt::StateScope(_) | HirStmt::Wraps(_, Some(_))))
-                    || b.exprs().iter().any(|(id, _)| {
-                        crate::sema::component::state_receiver(b, id).is_some()
-                            && (b.state_receiver(id).is_some()
-                                || u.resolve(file, "scope").is_none())
-                    }))
+                    || b.exprs()
+                        .iter()
+                        .any(|(id, _)| b.state_receiver(id).is_some()))
             {
                 errors.push(CompilerDiagnostic::error(
                     "E507",

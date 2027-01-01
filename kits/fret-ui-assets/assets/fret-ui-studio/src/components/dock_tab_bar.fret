@@ -146,7 +146,7 @@ export component DockTabBar(
                             disabled: tab.disabled,
                             a11y_label: tab.dirty ? f"{tab.label}, {unsaved_label}" : tab.label,
                         )
-                            state_scope dock_tab
+                            @state_scope(dock_tab)
                             @flip(
                                 duration: instant_motion ? 0ms : $StudioTokens.motion.spring_snappy_response,
                                 curve: .spring(

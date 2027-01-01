@@ -217,7 +217,7 @@ component TableSortTrigger(label: String, direction: SortDirection, numeric: Boo
         a11y_label: label,
     )
         @wire(headless::Button::Trigger)
-        state_scope table_sort_head
+        @state_scope(table_sort_head)
         as export part trigger: Skin<Paint, Typography> {
         on press => emit self::activate()
         SortHeading(label: label, direction: direction, numeric: numeric)
@@ -307,7 +307,7 @@ export component TableHead(
                 role: .columnheader,
                 aria_sort: sort_attr,
                 a11y_label: label != "" ? label : null,
-            ) state_scope table_sort_head {
+            ) @state_scope(table_sort_head) {
                 when column_key != null { item_key: column_key }
                 if sortable {
                     TableSortTrigger(label: label, direction: sort_direction, numeric: numeric) {
@@ -337,7 +337,7 @@ export component TableHead(
             }
         } else if sort_direction != .None {
             row(w: 100%, h: 100%, align_y: .center, skin: TableHeadingSkin)
-                state_scope table_sort_head {
+                @state_scope(table_sort_head) {
                 SortHeading(label: label, direction: sort_direction, numeric: numeric)
             }
         } else {
@@ -600,7 +600,7 @@ export component DataTable(
                                     },
                                     a11y_label: column.label,
                                 )
-                                    state_scope table_sort_head
+                                    @state_scope(table_sort_head)
                                     as export part column: Skin<Paint, Typography> {
                                     on click => emit self::sort(column.id)
                                     SortHeading(label: column.label, direction: active_sort)
@@ -616,7 +616,7 @@ export component DataTable(
                                     aria_sort: active_sort == .Ascending ? .ascending : .descending,
                                     a11y_label: column.label,
                                 )
-                                    state_scope table_sort_head
+                                    @state_scope(table_sort_head)
                                     as export part column: Skin<Paint, Typography> {
                                     SortHeading(label: column.label, direction: active_sort)
                                 }

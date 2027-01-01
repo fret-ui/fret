@@ -123,7 +123,7 @@ export component InspectorSection(
         ) {
             row &trigger(skin: DisclosureSkin, a11y_label: label)
                 @wire(headless::Collapsible::Trigger)
-                state_scope inspector_trigger
+                @state_scope(inspector_trigger)
                 as export part trigger: Skin<Layout, Paint> {
                 InspectorChevron(duration: duration)
                 slot leading {

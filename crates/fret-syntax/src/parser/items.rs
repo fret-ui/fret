@@ -572,16 +572,7 @@ impl Parser<'_> {
     }
 
     fn skin_item(&mut self) {
-        if self.kind() == K::Ellipsis {
-            self.node(K::SkinSpread, |p| {
-                p.bump();
-                p.path_ref();
-                if p.kind() == K::LParen {
-                    p.arguments();
-                }
-                p.leaf_end();
-            });
-        } else if self.at("part") {
+        if self.at("part") {
             self.property_or(K::PartSkin, |p| {
                 p.key();
                 p.skin_leaf_body();
@@ -600,6 +591,17 @@ impl Parser<'_> {
     }
 
     pub(super) fn skin_leaf_item(&mut self, owner: Owner) {
+        if self.kind() == K::Ellipsis {
+            self.node(K::SkinSpread, |p| {
+                p.bump();
+                p.path_ref();
+                if p.kind() == K::LParen {
+                    p.arguments();
+                }
+                p.leaf_end();
+            });
+            return;
+        }
         match self.word() {
             "match" if !self.named(&[K::Colon]) => {
                 self.block_match(body::MatchBody::Rules(owner));
@@ -607,7 +609,7 @@ impl Parser<'_> {
             "when" => self.property_or(K::WhenBlock, |p| p.when_tail(owner)),
             "state_scope" if owner == Owner::Mod && !self.named(&[K::Colon]) => {
                 self.node(K::StateScope, |p| {
-                    p.state_scope();
+                    p.reject_bare_state_scope();
                     p.leaf_end();
                 })
             }

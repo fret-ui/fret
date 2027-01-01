@@ -926,7 +926,7 @@ keyframes motion
         "skin A(x: List<Int>) {}",
         "skin A { part a { part b {} } }",
         "@mod override A { color: #fff }",
-        "@mod override A { part a { ...Base } }",
+        "@mod override A { part a { ... } }",
         "keyframes pulse { 25px { opacity: 1 } }",
         "keyframes pulse { 101% {} }",
         "keyframes pulse { 100.000_000_000_000_000_001% {} }",
@@ -1355,6 +1355,7 @@ fn all_builtin_directives_have_typed_payloads() {
         ("@max_depth(5, remaining as rem)", Template, false),
         ("@item_group", Node, false),
         ("@wire(headless::Tabs::Panel)", Node, false),
+        ("@state_scope(panel)", Node, false),
     ];
     assert_eq!(samples.len(), BuiltinDirective::ALL.len());
     for ((source, owner, standalone), kind) in samples.into_iter().zip(BuiltinDirective::ALL) {
@@ -1367,6 +1368,19 @@ fn all_builtin_directives_have_typed_payloads() {
                     .root()
                     .descendants()
                     .any(|node| node.kind() == K::DeprecatedField)
+            );
+        } else if kind == BuiltinDirective::StateScope {
+            assert_eq!(
+                parsed
+                    .root()
+                    .descendants()
+                    .find_map(ast::StateScope::cast)
+                    .unwrap()
+                    .name()
+                    .unwrap()
+                    .syntax()
+                    .text(),
+                "panel"
             );
         } else if kind == BuiltinDirective::MaxDepth {
             let depth = parsed
@@ -1769,7 +1783,7 @@ fn all_builtins_attach_through_the_module_entry_point() {
 @story("sample")
 component Preview(value: Number @deprecated(note: "use energy")) @max_depth(2) {
     grid &board(@scroll_scope) @container(axis: .size) @portal_host(space: .local, clip: .panel, modal: .local)
-        @focus(scope: .trap) @input_seat(.hud) @theme(apply: Game) @item_group @wire(headless::Tabs::Panel) {
+        @focus(scope: .trap) @input_seat(.hud) @theme(apply: Game) @item_group @state_scope(panel) @wire(headless::Tabs::Panel) {
         button &trigger @transition(prop: .opacity, duration: 30ms) @attach_to(&board) @flip(duration: 160ms) {
             @material(glow, params: { value: value })
         }
@@ -1794,6 +1808,8 @@ keymap Preview { @shortcut("Ctrl+S", save) }
             assert!(root.descendants().any(|node| node.kind() == K::DeclSuffix));
         } else if kind == BuiltinDirective::MaxDepth {
             assert!(root.descendants().any(|node| node.kind() == K::MaxDepth));
+        } else if kind == BuiltinDirective::StateScope {
+            assert!(root.descendants().any(|node| node.kind() == K::StateScope));
         } else {
             assert!(directives.contains(&kind), "{kind:?} is missing");
         }

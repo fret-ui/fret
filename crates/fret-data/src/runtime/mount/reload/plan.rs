@@ -387,7 +387,7 @@ impl MountedBundle {
             }
         }
         let mut scopes = 0;
-        for (next, node) in candidate.bundle.nodes.indexed() {
+        for (_, node) in candidate.bundle.nodes.indexed() {
             let kind = staging.kind(node.node).ok_or(rom::INVALID)?;
             let parent_key_changed = node.parent.is_some_and(|parent| key_changed[parent]);
             let key = node.identity.key(mode);
@@ -405,7 +405,6 @@ impl MountedBundle {
             let prior = identity_match.filter(|&index| {
                 let old = &self.bundle.nodes[index];
                 !node_key_changed
-                    && self.compatible_attachments(index, candidate, next, &previous)
                     && old.tag == node.tag
                     && old.defaults.semantics == node.defaults.semantics
                     && old.secret == node.secret
@@ -425,6 +424,12 @@ impl MountedBundle {
                     })
             });
             key_changed.push(node_key_changed);
+            previous.push(prior);
+        }
+        // Validate against a complete identity graph, including forward and cyclic edges.
+        self.validate_survivors(candidate, &mut previous);
+        for (next, node) in candidate.bundle.nodes.indexed() {
+            let prior = previous[next];
             let retained_scope =
                 prior.filter(|&index| self.bundle.nodes[index].theme_scope.is_some());
             let keep_scope = retained_scope.is_some() && node.theme_scope.is_some() && same_schemas;
@@ -507,7 +512,6 @@ impl MountedBundle {
             if let Some(old) = prior {
                 next_by_old.insert(old, next);
             }
-            previous.push(prior);
         }
 
         let retiring_host_attachments = prior_state.ownership().host_attachments(

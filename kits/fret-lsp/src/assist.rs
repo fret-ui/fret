@@ -877,6 +877,11 @@ impl Assist<'_> {
                     );
                     items.push(wire);
                     items.push(item_group);
+                    items.push(Candidate::new(
+                        "@state_scope",
+                        Item::KEYWORD,
+                        "@state_scope(name)",
+                    ));
                 }
                 items.extend(self.general_completions(byte, span));
             } else if let Some(attachment) = ctx(K::DirectiveAttachment)
@@ -1042,25 +1047,19 @@ impl Assist<'_> {
                 .is_some_and(|key| key.text() == "skin")
             && after_operator(binding.syntax(), byte, &[K::Colon])
         {
-            match binding.expression() {
-                Some(Expr::Call(call)) => {
-                    if let Some(choices) = self.skin_arguments(call.syntax(), byte, replace) {
-                        return Some((replace, choices));
-                    }
-                    if call
-                        .name()
-                        .is_some_and(|name| contains(name.syntax(), byte))
-                    {
-                        return Some((
-                            replace,
-                            self.choices(byte, |kind| kind == SymbolKind::Skin),
-                        ));
-                    }
-                }
-                Some(Expr::Name(_)) | None => {
-                    return Some((replace, self.choices(byte, |kind| kind == SymbolKind::Skin)));
-                }
-                _ => {}
+            let operand = ancestors(&root).find(|node| Expr::cast((*node).clone()).is_some());
+            if let Some(call) = ctx(K::CallExpr)
+                && fret_tooling::semantic::skin_expression(call)
+                && let Some(choices) = self.skin_arguments(call, byte, replace)
+            {
+                return Some((replace, choices));
+            }
+            if operand.is_none_or(fret_tooling::semantic::skin_expression) {
+                return Some((replace, self.choices(byte, |kind| kind == SymbolKind::Skin)));
+            }
+            // A condition or argument is an ordinary value expression.
+            if ctx(K::Arg).is_none() && ctx(K::TernaryExpr).is_some() {
+                return Some((replace, self.general_completions(byte, replace)));
             }
         }
         if let Some(spread) = ctx(K::SkinSpread) {
@@ -1742,14 +1741,14 @@ impl Assist<'_> {
             }
             if let Some(scope_decl) = ast::StateScope::cast(site.clone())
                 && let Some(scope_name) = scope_decl.name()
-                && let span = spelling(scope_name.syntax()).1
+                && let span = spelling(site).1
                 && hits(span, byte)
             {
                 let label = path(&scope_name);
                 return Some((
                     span,
                     format!(
-                        "`state_scope {label}`\n\nPublishes this node's pseudo-states to non-portal descendants as `scope::{label}.<state>` (ADR-0029)."
+                        "`@state_scope({label})`\n\nPublishes this node's pseudo-states to non-portal descendants as `scope::{label}.<state>` (ADR-0029)."
                     ),
                 ));
             }
@@ -2034,8 +2033,8 @@ impl Assist<'_> {
                     continue;
                 }
                 let detail = match &owner_tag {
-                    Some(tag) => format!("state_scope {name} on `{tag}`"),
-                    None => format!("state_scope {name}"),
+                    Some(tag) => format!("@state_scope({name}) on `{tag}`"),
+                    None => format!("@state_scope({name})"),
                 };
                 candidates.push(Candidate::new(
                     format!("scope::{name}"),

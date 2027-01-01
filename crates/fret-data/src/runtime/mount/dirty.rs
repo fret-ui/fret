@@ -175,6 +175,16 @@ impl MountedBundle {
         })
     }
 
+    /// Does any reachable selector target the named part?
+    pub(super) fn skin_has_part(&self, dag: u32, name: u32) -> bool {
+        self.skin_owners(self.skin_ids(dag)).any(|(_, owner)| {
+            owner
+                .records
+                .iter()
+                .any(|r| r.tag == fret_loader::RomRecordTag::PartSkin && r.symbol == name)
+        })
+    }
+
     pub(super) fn skin_binds_media(&self, dag: u32) -> bool {
         self.skin_owners(self.skin_ids(dag)).any(|(_, owner)| {
             owner.bindings.iter().any(|binding| {
@@ -1206,19 +1216,30 @@ impl Link<'_> {
             LINKED_PROPERTIES.set(LINKED_PROPERTIES.get() + count);
             for i in 0..count {
                 let prop = &props[dependencies.map_or(i, |indices| usize::from(indices[i]))];
+                let subject = match prop.capture {
+                    super::style::Capture::SkinPart { host, .. } => host,
+                    _ => index,
+                };
                 for guard in &prop.guards {
-                    self.dag(guard.dag, Some(guard.instance), scope, target);
+                    self.dag_at(
+                        guard.dag,
+                        Some(guard.instance),
+                        scope,
+                        Some(subject),
+                        target,
+                    );
                 }
-                self.dag(
+                self.dag_at(
                     prop.binding.dag,
                     Some(node.prop_instance(prop)),
                     scope,
+                    Some(subject),
                     target,
                 );
-                self.property_effects(&mount.bundle.program, prop.binding, index, target);
+                self.property_effects(&mount.bundle.program, prop.binding, subject, target);
                 self.pooled_tokens(prop.binding, Some(node.prop_instance(prop)), scope, target);
                 if prop.binding.key == PropKey::Builtin(BuiltinProp::Skin) {
-                    self.skin_choices(prop.binding.dag, scope, index, target, None);
+                    self.skin_choices(prop.binding.dag, scope, subject, target, None);
                 }
                 if let Some(track) = prop.directive.and_then(|record| {
                     mount.bundle.rom.owners[&mount.bundle.instances[node.prop_instance(prop)].owner]
@@ -1248,6 +1269,9 @@ impl Link<'_> {
                 .into_iter()
                 .flatten()
             {
+                if let Some(reader) = caller.watch_owner {
+                    self.pseudo(reader.node, target, true);
+                }
                 let owner =
                     &mount.bundle.rom.owners[&mount.bundle.instances[caller.instance].owner];
                 for record in &owner.records[caller.record..owner.records[caller.record].end] {

@@ -341,18 +341,18 @@ fn desynced(s: &Styles<'_>) -> bool {
                 if let Some(first) = variants.next()
                     && variants.any(|v| v != first)
                 {
-                    changes.push((live, p.mask))
+                    changes.push((live, p.mask, p.authored_disabled))
                 }
             } else if rest.is_none_or(|v| !v.same(p.val)) {
-                changes.push((live, p.mask))
+                changes.push((live, p.mask, p.authored_disabled))
             }
         }
         changes
     };
     let colors = changes("color");
     let transition = s.transition.map_or(0, |t| t.2);
-    changes("bg").iter().any(|&(x, bg)| {
-        colors.iter().any(|&(y, color)| {
+    changes("bg").iter().any(|&(x, bg, bg_disabled)| {
+        colors.iter().any(|&(y, color, color_disabled)| {
             let common = x & y;
             if common == 0 {
                 return false;
@@ -362,7 +362,12 @@ fn desynced(s: &Styles<'_>) -> bool {
             }
             // Both assignments must change across the same guard boundary. The
             // transition can run on entry or on exit from that region.
-            s.axes.values().any(|&axis| {
+            s.axes.iter().any(|(key, &axis)| {
+                // A transient read becoming unavailable does not make .disabled
+                // an authored common trigger for independent state changes.
+                if key == ".disabled" && !(bg_disabled && color_disabled) {
+                    return false;
+                }
                 let step = axis.trailing_zeros();
                 let flip = |m: u64| ((m & axis) >> step) | ((m & !axis) << step);
                 common & !flip(bg | color) & (transition | flip(transition)) != 0

@@ -34,7 +34,7 @@ component TabStrip(
         orientation: .horizontal,
         activation: .manual,
         keep_lifecycle: .keep,
-    ) state_scope tabs_host {
+    ) @state_scope(tabs_host) {
         on change(next) => emit self::changed(value: next)
         row(...root<A11y, Hit>) @item_group @wire(headless::Tabs::Strip) {
             row(item_key: "a", skin: Chip(tone: .Accent)) @wire(headless::Tabs::Tab) {

@@ -120,7 +120,16 @@ impl Owner<'_, '_> {
     ) -> Result<()> {
         // All LUTs in the section share the header stride.
         let lut_wide = self.image.wide;
-        let dense = guards::dense(t, lut_wide)?;
+        let dense = if self.guards.len() == t.guards.len() {
+            guards::dense(t, lut_wide)?
+        } else {
+            // Inlined guards have no independent axes in the caller's table.
+            guards::Dense {
+                mask: 0,
+                rows: vec![(0..self.guards.len()).map(|i| (i, true)).collect()],
+                entries: vec![0; t.buckets.len()],
+            }
+        };
         let id = *self.image.skins.get(&self.origin).ok_or(INVALID)?;
         let variants = t.axes.iter().product();
         let params = short(t.axes.len())?;

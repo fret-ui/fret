@@ -397,6 +397,8 @@ struct ExprChecker<'a> {
     writable_reads: BTreeSet<ExprId>,
     binding_targets: BTreeMap<usize, BindingTarget>,
     payloads: Payloads,
+    skin_operands: std::collections::HashSet<ExprId>,
+    handle_nodes: std::collections::HashMap<crate::hir::Symbol, NodeId>,
     controller_relays: BTreeSet<String>,
     active_functions: BTreeSet<OwnerId>,
     inferred_values: Option<BTreeMap<OwnerId, TypeId>>,
@@ -464,7 +466,16 @@ impl<'a> ExprChecker<'a> {
             message_fields: BTreeMap::new(),
             writable_reads: BTreeSet::new(),
             binding_targets: BTreeMap::new(),
+            skin_operands: Default::default(),
             payloads: Payloads::default(),
+            handle_nodes: body
+                .nodes()
+                .iter()
+                .filter_map(|(id, n)| match body.exprs().get(n.handle?)? {
+                    HirExpr::HandleRef(h) => Some((*h, id)),
+                    _ => None,
+                })
+                .collect(),
             controller_relays: BTreeSet::new(),
             active_functions: BTreeSet::new(),
             inferred_values: None,

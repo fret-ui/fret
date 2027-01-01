@@ -565,6 +565,24 @@ impl StyleUse {
                         descend(block);
                     }
                 }
+                HirStmt::Control(Control::Spread(_), fields) => {
+                    if let Some(target) =
+                        crate::sema::resolve::spread_owner(u, owner.file, b, fields)
+                        && let Some((_, _, skin)) = u.body(target)
+                    {
+                        let mut mask = 0;
+                        for sk in skin.skins().values() {
+                            crate::sema::resolve::collect_style_block_caps(
+                                u,
+                                target.file,
+                                skin,
+                                sk.effects,
+                                &mut mask,
+                            );
+                        }
+                        self.push("skin spread".into(), mask);
+                    }
+                }
                 HirStmt::Control(Control::Scope, sc) => descend(sc),
                 _ => {}
             }

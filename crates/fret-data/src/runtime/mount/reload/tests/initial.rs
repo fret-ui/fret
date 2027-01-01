@@ -1644,3 +1644,47 @@ export component Main(a: Item, b: Item) { Relay(left: a, right: b) }
     }
     assert_eq!(forwarded, 2);
 }
+
+#[test]
+fn display_and_ordinary_skin_tiers_match() {
+    let bundle=FretBundle::compile_single_module(r#"@fret(1)
+extern readonly items: List<Int>
+skin Feedback {opacity:0.875;when .disabled {opacity:0.25} when .hover {opacity:0.5} when .checked {opacity:0.75}}
+export component Main(){col &table {for n in items key n {frame(skin:Feedback)}}}"#).unwrap();
+    let (mut fast, trace) = traced(false, || View::new(&bundle, &[1, 2], true));
+    let (mut full, oracle) = traced(true, || View::new(&bundle, &[1, 2], true));
+    assert!(oracle.iter().all(|(_, fast)| !*fast));
+    let row = |v: &View| v.tree.children(v.mount.named_node("table").unwrap())[0];
+    let index = fast.mount.node_index(row(&fast)).unwrap();
+    assert!(
+        trace.contains(&(fast.mount.bundle.nodes[index].identity.reload, true)),
+        "{trace:?}"
+    );
+    for bits in 0..8 {
+        for v in [&mut fast, &mut full] {
+            for (i, p) in [
+                PseudoState::HOVERED,
+                PseudoState::CHECKED,
+                PseudoState::DISABLED,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                v.tree.set_pseudo_state(row(v), p, bits & (1 << i) != 0);
+            }
+        }
+        fast.check_incremental(&mut full);
+        assert_eq!(
+            fast.tree.style(row(&fast)).unwrap().opacity,
+            if bits & 4 != 0 {
+                0.25
+            } else if bits & 2 != 0 {
+                0.75
+            } else if bits & 1 != 0 {
+                0.5
+            } else {
+                0.875
+            }
+        );
+    }
+}

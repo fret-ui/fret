@@ -7,32 +7,6 @@ use crate::hir::{
 };
 use std::rc::Rc;
 
-pub(crate) fn state_receiver(b: &BodyHir, id: ExprId) -> Option<StateReceiver> {
-    if let Some(r) = b.state_receiver(id) {
-        return Some(r);
-    }
-    // Accept the dotted nominal spelling alongside scope::Name.state.
-    let HirExpr::Field {
-        base,
-        optional: false,
-        scope_shadowed: false,
-        ..
-    } = *b.exprs().get(id)?
-    else {
-        return None;
-    };
-    let HirExpr::Field {
-        base,
-        field,
-        optional: false,
-        ..
-    } = *b.exprs().get(base)?
-    else {
-        return None;
-    };
-    (body_path_string(b, base).as_deref() == Some("scope")).then_some(StateReceiver::Scope(field))
-}
-
 // Every capability has a residual partition and one atom per explicitly excluded
 // property. This keeps coverage independent of the size of the property catalog.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -51,6 +25,7 @@ enum Walk {
     Merge { alternative: bool },
     Loop,
     Controller(&'static ControllerSpec, Counts),
+    Project(RetainedCardinality),
     CollectFill(String),
     RequireRoles(String, BTreeSet<(u8, u8)>),
     CheckFills(OwnerId),
@@ -135,6 +110,7 @@ impl PropCount {
 
 #[derive(Clone, Default)]
 struct Counts {
+    projections: BTreeMap<String, RetainedCardinality>,
     sites: BTreeMap<Site, (u32, u32)>,
     props: BTreeMap<Site, PropCount>,
 }
@@ -191,6 +167,11 @@ impl Counts {
 
     fn merge(&mut self, other: Self, alternative: bool) {
         if alternative {
+            for (name, count) in &mut self.projections {
+                if !other.projections.contains_key(name) {
+                    *count = count.either(RetainedCardinality::Zero);
+                }
+            }
             for (k, n) in &mut self.sites {
                 if !other.sites.contains_key(k) {
                     n.0 = 0;
@@ -201,6 +182,14 @@ impl Counts {
                     *p = p.merge(PropCount::default(), true);
                 }
             }
+        }
+        for (name, count) in other.projections {
+            let entry = self.projections.entry(name).or_default();
+            *entry = if alternative {
+                entry.either(count)
+            } else {
+                entry.add(count)
+            };
         }
         for (key, (lo, hi)) in other.sites {
             let n = self.sites.entry(key).or_default();
@@ -220,7 +209,7 @@ impl Counts {
 struct Tree {
     portal: Option<NodeId>,
     providers: BTreeSet<String>,
-    ancestors: BTreeSet<crate::hir::Symbol>,
+    branch: Vec<Block>,
     paths: BTreeSet<WirePath>,
     controller: Option<&'static ControllerSpec>,
     slot_controllers: BTreeSet<u8>,
@@ -292,6 +281,13 @@ fn fill_name(b: &BodyHir, stmt: HirStmt) -> Option<&str> {
     }
 }
 
+struct HandleSite {
+    portal: Option<NodeId>,
+    component: Option<OwnerId>,
+    node: Option<NodeId>,
+    unique_root: bool,
+    branch: Vec<Block>,
+}
 struct Check<'a, 'b> {
     r: &'b mut HirResolver<'a>,
     owner: OwnerId,
@@ -305,8 +301,8 @@ struct Check<'a, 'b> {
     body_exclusions: BTreeSet<String>,
     grant: Counts,
     scopes: ScopeContract,
-    handles: BTreeMap<String, (Option<NodeId>, Option<OwnerId>)>,
-    reads: Vec<(ExprId, StateReceiver, Option<NodeId>, bool)>,
+    handles: std::collections::HashMap<String, HandleSite>,
+    reads: Vec<(ExprId, StateReceiver, Option<NodeId>, Vec<Block>)>,
     has_reads: bool,
 }
 impl Check<'_, '_> {
@@ -354,7 +350,7 @@ impl Check<'_, '_> {
             self.r.error_owner(
                 self.owner,
                 "E310",
-                format!("state_scope {name} crosses @portal"),
+                format!("@state_scope({name}) crosses @portal"),
             );
         } else {
             self.scopes.required.insert(name.to_owned());
@@ -366,13 +362,10 @@ impl Check<'_, '_> {
         }
         let b = self.b;
         crate::sema::expr::visit_expr(b, e, |id, _| {
-            match state_receiver(b, id) {
-                Some(StateReceiver::Scope(_))
-                    if b.state_receiver(id).is_none()
-                        && self.r.universe.resolve(self.owner.file, "scope").is_some() => {}
+            match b.state_receiver(id) {
                 Some(StateReceiver::Scope(s)) => self.need(b.text(s).unwrap_or_default(), t),
-                Some(r @ StateReceiver::Handle(h)) => {
-                    self.reads.push((id, r, t.portal, t.ancestors.contains(&h)))
+                Some(r @ StateReceiver::Handle(_)) => {
+                    self.reads.push((id, r, t.portal, t.branch.clone()))
                 }
                 _ => {}
             }
@@ -445,6 +438,9 @@ impl Check<'_, '_> {
                 }
                 Walk::Loop => {
                     let loop_counts = counts.last_mut().expect("loop path counts");
+                    for count in loop_counts.projections.values_mut() {
+                        *count = count.repeated(RetainedCardinality::ManyOrUnknown);
+                    }
                     for bounds in loop_counts.sites.values_mut() {
                         bounds.0 = 0;
                         bounds.1 = u32::MAX;
@@ -475,6 +471,16 @@ impl Check<'_, '_> {
                                 format!("fill {name} requires @wire role {}", spec.nominal),
                             );
                         }
+                    }
+                }
+                Walk::Project(times) => {
+                    for count in counts
+                        .last_mut()
+                        .expect("projected path counts")
+                        .projections
+                        .values_mut()
+                    {
+                        *count = count.repeated(times);
                     }
                 }
                 Walk::CollectFill(name) => {
@@ -528,6 +534,10 @@ impl Check<'_, '_> {
                 }
                 Walk::SlotFallback(slot_name) => {
                     let fallback = counts.last_mut().expect("slot fallback counts");
+                    // Supplying the outer slot suppresses its entire fallback.
+                    for count in fallback.projections.values_mut() {
+                        *count = count.either(RetainedCardinality::Zero);
+                    }
                     let mut roles = BTreeMap::new();
                     fallback.sites.retain(|k, v| {
                         let (lo, hi) = *v;
@@ -577,6 +587,28 @@ impl Check<'_, '_> {
             ) {
                 filled.fill = t.fill;
             } else if let Some(name) = fill_name(b, stmt) {
+                let slot = c.slots.get(name);
+                let mut times = slot.map_or(RetainedCardinality::ANY, |slot| slot.projections);
+                let guard = match stmt {
+                    HirStmt::Control(Control::Fill(_), block) => Some(block),
+                    HirStmt::Forward(id) => b.forwards().get(id).map(|f| f.payload),
+                    _ => None,
+                };
+                if guard.is_some_and(|block| {
+                    b.block(block)
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|s| matches!(s, HirStmt::Expr(_)))
+                }) {
+                    times = times.either(RetainedCardinality::Zero);
+                }
+                if times != RetainedCardinality::ONE || slot.is_some_and(|slot| slot.repeatable) {
+                    filled.branch.extend(match stmt {
+                        HirStmt::Control(Control::Fill(_), body) => Some(body),
+                        _ => b.nodes().get(n).map(|call| call.children),
+                    });
+                    pending.push(Walk::Project(times));
+                }
                 if filled.fill(c, name, n) {
                     pending.push(Walk::CollectFill(name.into()));
                 }
@@ -629,6 +661,8 @@ impl Check<'_, '_> {
                 return;
             }
             HirStmt::Control(Control::For, inner) => {
+                let mut t = t;
+                Rc::make_mut(&mut t).branch.push(inner);
                 pending.push(Walk::Loop);
                 pending.push(Walk::Block(inner, t));
                 return;
@@ -644,8 +678,38 @@ impl Check<'_, '_> {
                 if let Some(slot) = b.slots().get(id) {
                     let sname = slot.name.and_then(|k| b.text(k)).unwrap_or_default();
                     self.slot(sname, &t);
+                    for &stmt in b.block(slot.contract).unwrap_or_default() {
+                        let HirStmt::Control(Control::Payload(true), args) = stmt else {
+                            continue;
+                        };
+                        for &arg in b.block(args).unwrap_or_default() {
+                            let HirStmt::Control(Control::Payload(false), fields) = arg else {
+                                continue;
+                            };
+                            let items = b.block(fields).unwrap_or_default();
+                            if !items.iter().any(|s|matches!(*s,HirStmt::Label(k)|HirStmt::Binder(k) if b.text(k)==Some("handle"))) {continue}
+                            for &item in items {
+                                if let HirStmt::Expr(e) = item
+                                    && let Some(HirExpr::HandleRef(h)) = b.exprs().get(e)
+                                    && let Some(name) = b.text(*h)
+                                {
+                                    self.handles.insert(
+                                        name.into(),
+                                        HandleSite {
+                                            portal: t.portal,
+                                            component: None,
+                                            node: None,
+                                            unique_root: true,
+                                            branch: t.branch.clone(),
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
                     let mut c = Counts::default();
                     c.add(Site::Slot(sname.into()));
+                    c.projections.insert(sname.into(), RetainedCardinality::One);
                     let mut t = t;
                     if let Some(path) = self
                         .slot_contracts
@@ -669,6 +733,7 @@ impl Check<'_, '_> {
                     result.push(c);
                     pending.push(Walk::Merge { alternative: false });
                     pending.push(Walk::SlotFallback(sname.to_owned()));
+                    Rc::make_mut(&mut t).branch.push(slot.contract);
                     pending.push(Walk::Block(slot.contract, t));
                     return;
                 }
@@ -709,9 +774,14 @@ impl Check<'_, '_> {
                         self.slot(sname, &t);
                         let mut c = Counts::default();
                         c.add(Site::Slot(sname.into()));
+                        c.projections.insert(sname.into(), RetainedCardinality::One);
                         result.push(c);
                         pending.push(Walk::Merge { alternative: false });
                         pending.push(Walk::SlotFallback(sname.to_owned()));
+                    }
+                    let mut t = t;
+                    if f.kind == ForwardKind::Slot {
+                        Rc::make_mut(&mut t).branch.push(f.payload);
                     }
                     pending.push(Walk::Block(f.payload, t));
                     return;
@@ -785,7 +855,9 @@ impl Check<'_, '_> {
                 }
                 _ => continue,
             };
-            pending.push(Walk::Block(arm, Rc::clone(&tree)));
+            let mut branch = tree.clone();
+            Rc::make_mut(&mut branch).branch.push(arm);
+            pending.push(Walk::Block(arm, branch));
             if condition {
                 condition = false;
                 pending.push(Walk::Discard);
@@ -818,10 +890,40 @@ impl Check<'_, '_> {
             t.portal(id);
         }
         if let Some(HirExpr::HandleRef(s)) = node.handle.and_then(|e| b.exprs().get(e)) {
-            t.ancestors.insert(*s);
             self.handles.insert(
                 b.text(*s).unwrap_or_default().into(),
-                (t.portal, c.map(|c| c.owner)),
+                HandleSite {
+                    portal: t.portal,
+                    component: c.map(|c| c.owner),
+                    node: Some(id),
+                    unique_root: c.map_or_else(
+                        || {
+                            !self
+                                .r
+                                .universe
+                                .resolve(self.owner.file, &tag)
+                                .is_some_and(|sym| sym.kind == ItemKind::Component)
+                        },
+                        |contract| {
+                            if contract.root_slot.is_some() {
+                                let Some(scope) = self.r.universe.scope(self.owner.file) else {
+                                    return false;
+                                };
+                                let flow = HirFlow {
+                                    body: b,
+                                    scope,
+                                    universe: self.r.universe,
+                                    slot_exact: &BTreeMap::new(),
+                                };
+                                return flow.flow::<RetainedCardinality>(FlowTask::Stmt(
+                                    HirStmt::Node(id),
+                                )) == RetainedCardinality::ONE;
+                            }
+                            contract.retained_roots == RetainedCardinality::ONE
+                        },
+                    ),
+                    branch: t.branch.clone(),
+                },
             );
         }
         let root_wire = self.root_wire.filter(|_| self.root == Some(id));
@@ -862,7 +964,7 @@ impl Check<'_, '_> {
                     t.providers.insert(n.to_owned());
                     if !local_providers.insert(n) {
                         self.r
-                            .error_at(self.owner, id, "E207", "duplicate active state_scope");
+                            .error_at(self.owner, id, "E207", "duplicate active @state_scope");
                     }
                     self.scopes.provided.insert(n.into());
                 }
@@ -1255,7 +1357,11 @@ pub(super) fn validate<'a>(
     exclusive_roots: &'a BTreeSet<NodeId>,
     wraps: Option<&WrappedControllerSummary>,
     (slot_wires, slot_contracts): (&BTreeMap<NodeId, String>, &BTreeMap<String, SlotAcc>),
-) -> (BTreeSet<String>, ScopeContract) {
+) -> (
+    BTreeSet<String>,
+    ScopeContract,
+    BTreeMap<String, RetainedCardinality>,
+) {
     let mut tree = Tree::default();
     if let Some(w) = wraps {
         if r.universe.protocol(owner.file, &w.path).is_some() {
@@ -1328,7 +1434,7 @@ pub(super) fn validate<'a>(
         has_reads: b
             .exprs()
             .iter()
-            .any(|(id, _)| state_receiver(b, id).is_some()),
+            .any(|(id, _)| b.state_receiver(id).is_some()),
     };
     if let Some(caps) = b.params().values().iter().find_map(|p| p.caps) {
         check.grant = check.caps(caps, false);
@@ -1397,7 +1503,8 @@ pub(super) fn validate<'a>(
             format!("missing root partition {missing:?} on a control-flow path"),
         );
     }
-    for (e, receiver, portal, ancestor) in check.reads {
+    let mut private_handles = None;
+    for (e, receiver, portal, branch) in check.reads {
         let StateReceiver::Handle(s) = receiver else {
             continue;
         };
@@ -1406,16 +1513,17 @@ pub(super) fn validate<'a>(
         };
         let k = b.text(*field).unwrap_or_default();
         let target = check.handles.get(b.text(s).unwrap_or_default());
-        if target.is_some_and(|(_, o)| {
-            o.and_then(|o| check.r.universe.component_contract(o))
+        if target.is_some_and(|site| {
+            site.component
+                .and_then(|o| check.r.universe.component_contract(o))
                 .is_some_and(|c| c.outputs.contains_key(k))
         }) {
             continue;
         }
-        if b.nodes().iter().any(|(id, n)| {
-            if n.handle.and_then(|e| b.exprs().get(e)) != Some(&HirExpr::HandleRef(s)) {
+        if target.and_then(|site| site.node).is_some_and(|id| {
+            let Some(n) = b.nodes().get(id) else {
                 return false;
-            }
+            };
             let tag = nominal_name(b, n.tag).unwrap_or_default();
             let controller = wraps
                 .filter(|_| root == Some(id))
@@ -1432,14 +1540,71 @@ pub(super) fn validate<'a>(
             continue;
         }
         if target.is_none() {
-            check.r.error_at_with_help(owner, e, "E202", format!("unknown state handle `&{}`", b.text(s).unwrap_or_default()), Some("Declare the handle on an ancestor, e.g. `row &group { ... }`, before reading `&group.hover`."));
-        } else if crate::sema::lut::pseudo::<u32>(k).is_some() {
-            if !ancestor || target.is_some_and(|(p, _)| *p != portal) {
+            let name = b.text(s).unwrap_or_default();
+            let private = private_handles
+                .get_or_insert_with(|| {
+                    let mut names = std::collections::HashSet::new();
+                    let mut visited = std::collections::HashSet::new();
+                    for node in b.nodes().values() {
+                        let Some(tag) = nominal_name(b, node.tag) else {
+                            continue;
+                        };
+                        let Some(child) = check
+                            .r
+                            .universe
+                            .resolve(owner.file, &tag)
+                            .filter(|s| s.kind == ItemKind::Component)
+                        else {
+                            continue;
+                        };
+                        if visited.insert(child.owner)
+                            && let Some((_, _, body)) = check.r.universe.body(child.owner)
+                        {
+                            names.extend(body.nodes().values().iter().filter_map(|node| {
+                                let HirExpr::HandleRef(h) = body.exprs().get(node.handle?)? else {
+                                    return None;
+                                };
+                                body.text(*h)
+                            }));
+                        }
+                    }
+                    names
+                })
+                .contains(name);
+            if private {
                 check.r.error_at_with_help(
                     owner,
                     e,
                     "E310",
-                    "state handle requires an ancestor in the same portal", Some("Sibling handles cannot supply pseudo states. Read an ancestor handle or declare `state_scope group` on a common ancestor and use `scope::group.hover` in the same portal."),
+                    format!("state handle &{name} is private to another component"),
+                    Some("Use a local slot handle or a shared @state_scope(name)."),
+                );
+            } else {
+                check.r.error_at_with_help(
+                    owner,
+                    e,
+                    "E202",
+                    format!("unknown state handle &{name}"),
+                    Some("Declare the handle on a sibling or ancestor in the same component."),
+                );
+            }
+        } else if crate::sema::lut::pseudo::<u32>(k).is_some() {
+            if target.is_some_and(|site| !site.unique_root) {
+                check.r.error_at_with_help(
+                    owner,
+                    e,
+                    "E310",
+                    "state handle requires exactly one component root",
+                    Some("Wrap the component body in one unconditional entity node."),
+                );
+            } else if target
+                .is_some_and(|site| site.portal != portal || !branch.starts_with(&site.branch))
+            {
+                check.r.error_at_with_help(
+                    owner,
+                    e,
+                    "E310",
+                    "state handle is outside this portal, branch or iteration", Some("Declare the handle on an unconditional sibling or ancestor in the same portal."),
                 );
             }
         } else {
@@ -1460,5 +1625,5 @@ pub(super) fn validate<'a>(
         })
         .cloned()
         .collect();
-    (excluded, check.scopes)
+    (excluded, check.scopes, counts.projections)
 }

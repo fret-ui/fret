@@ -790,6 +790,8 @@ impl ExprChecker<'_> {
             && let Some(ty) = self.controller_enum_type(key, e, env)
         {
             return ty;
+        } else if property == Some(BuiltinProp::Skin) {
+            self.check_skin_prop_expr(e, env)
         } else if matches!(native, Some(Native::Scalar | Native::ScalarOr(_))) {
             self.check_expr(e, env, None)
         } else if property == Some(BuiltinProp::BoxShadow) {

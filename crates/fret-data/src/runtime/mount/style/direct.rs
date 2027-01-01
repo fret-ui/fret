@@ -11,6 +11,11 @@ use crate::patch::TagSpec;
 pub(in crate::runtime::mount) enum Capture {
     #[default]
     Plain,
+    /// Inherited skin selector restricted to this part symbol.
+    SkinPart {
+        symbol: u32,
+        host: usize,
+    },
     Vec2,
     Degrees,
     Keyword,

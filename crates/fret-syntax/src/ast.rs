@@ -173,7 +173,7 @@ views!(
     VirtualOpt,
     Provide,
     Consume,
-    /// `"state_scope" SymId` as a node attachment or a node head item.
+    /// `@state_scope(name)` as a node attachment or a node head item.
     /// A tag named `state_scope` remains contextual.
     StateScope,
     On,

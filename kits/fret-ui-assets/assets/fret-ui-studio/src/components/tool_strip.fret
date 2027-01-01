@@ -674,7 +674,7 @@ export component ToolStrip(
                 @item_group
                 as export part tools: Skin<Layout> {
                 for item, index in tools key item.id {
-                    row(w: .fit) state_scope studio_tool_slot {
+                    row(w: .fit) @state_scope(studio_tool_slot) {
                         ToolGroupItem(
                             item: item,
                             binding: index < len(bindings) ? bindings[index] : {},
@@ -710,7 +710,7 @@ export component ToolStrip(
                         when container.w < 320dp { display: .none }
                     }
                     for item, index in tools key item.id {
-                        row(w: .fit) state_scope studio_tool_slot {
+                        row(w: .fit) @state_scope(studio_tool_slot) {
                             when overflow && index >= priority_count {
                                 when container.w < 320dp { display: .none }
                             }

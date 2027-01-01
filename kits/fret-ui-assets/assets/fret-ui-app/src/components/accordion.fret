@@ -247,7 +247,7 @@ export(package) component AccordionTriggerRow<K>(
             a11y_label: attached ? null : (label != "" ? label : null),
         )
             @wire(headless::Accordion::Trigger)
-            state_scope disclosure_trigger
+            @state_scope(disclosure_trigger)
             as export part trigger: Skin<Paint, Typography> {
             slot {
                 if !attached {
@@ -356,7 +356,7 @@ export component CollapsibleTrigger(
         disabled: resolved_disabled,
         a11y_label: attached ? null : label,
         ...root,
-    ) state_scope disclosure_trigger as export part trigger: Skin<Paint, Typography> {
+    ) @state_scope(disclosure_trigger) as export part trigger: Skin<Paint, Typography> {
         slot {
             if !attached {
                 text(label, w: clamp(0dp, .fit, 1fr), overflow_wrap: .anywhere)

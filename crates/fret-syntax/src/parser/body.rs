@@ -129,14 +129,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn scope_head(&self) -> bool {
-        self.at("state_scope") && self.scope_name(self.peek(1))
-    }
-
-    fn scope_name(&self, token: LexToken) -> bool {
-        token.kind == K::Ident && id(self.text(token))
-    }
-
     fn node_header_continues(&self) -> bool {
         let mut tokens = self
             .tokens
@@ -146,24 +138,22 @@ impl<'a> Parser<'a> {
             .filter(|&token| self.visible(token));
         tokens.next().is_some_and(|token| match token.kind {
             K::At | K::LBrace => true,
-            K::Ident => match self.text(token) {
-                "as" => true,
-                "state_scope" => tokens.next().is_some_and(|name| self.scope_name(name)),
-                _ => false,
-            },
+            K::Ident => self.text(token) == "as",
             _ => false,
         })
-    }
-
-    pub(super) fn state_scope(&mut self) {
-        self.bump();
-        self.symbol(id);
     }
 
     fn retained_node(&mut self) {
         let start = self.peek(0).range.start;
         self.path_ref();
         let tag = &self.source[start as usize..self.previous.max(start) as usize];
+        if tag == "state_scope" && self.kind() == K::Ident && id(self.word()) && !self.at("as") {
+            self.error(
+                D::UnexpectedToken,
+                "replace state_scope name with @state_scope(name)",
+            );
+            self.bump();
+        }
         if self.kind() == K::Amp {
             self.reference();
         }
@@ -191,7 +181,7 @@ impl<'a> Parser<'a> {
             } else if self.at("as") {
                 self.node(K::PartSpec, Self::part_spec);
             } else if self.at("state_scope") {
-                self.node(K::StateScope, Self::state_scope);
+                self.reject_bare_state_scope();
             } else {
                 break;
             }
@@ -293,7 +283,6 @@ impl<'a> Parser<'a> {
         }
         let owner = Owner::NodeHead;
         if self.kind() == K::At
-            || self.scope_head()
             || matches!(
                 self.word(),
                 "on" | "when" | "override" | "export" | "fill" | "command_context"
@@ -317,10 +306,6 @@ impl<'a> Parser<'a> {
                 }),
                 "export" => self.node_export(),
                 "fill" => self.node(K::FillSlot, Self::fill_slot),
-                "state_scope" => self.node(K::StateScope, |p| {
-                    p.state_scope();
-                    p.leaf_end();
-                }),
                 "command_context" => self.node(K::CommandContext, |p| {
                     p.bump();
                     p.block(Self::context_item);
@@ -653,7 +638,10 @@ impl<'a> Parser<'a> {
 
     fn match_item(&mut self, kind: &mut MatchBody, has_undecided_inner: &mut bool) {
         if *kind == MatchBody::Undecided {
-            if self.named(&[K::Colon]) || self.at("when") || self.kind() == K::At {
+            if self.named(&[K::Colon])
+                || self.at("when")
+                || matches!(self.kind(), K::At | K::Ellipsis)
+            {
                 *kind = MatchBody::Rules(Owner::NodeWhen);
             } else if self.at("match") {
                 *kind = self.block_match(MatchBody::Undecided);

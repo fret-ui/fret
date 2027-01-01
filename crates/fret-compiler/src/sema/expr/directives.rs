@@ -1,10 +1,10 @@
 //! Static attachment validation uses the same keyword table as the loader.
 use super::domains::number;
 use super::*;
-use crate::hir::{AttachmentKind, BinaryOp, UnaryOp};
+use crate::hir::AttachmentKind;
 use crate::sema::{self, ConstValue as V};
 
-fn is_constant_discrete_arg(
+pub(super) fn is_constant_discrete_arg(
     universe: &SemaUniverse<'_>,
     file: crate::query::FileId,
     body: &BodyHir,
@@ -868,20 +868,21 @@ impl<'a> Effects<'a> {
     }
 }
 impl ExprChecker<'_> {
-    pub(super) fn check_skin_args(&mut self, e: ExprId, env: &LocalEnv) {
+    pub(super) fn check_skin_args(&mut self, e: ExprId, env: &LocalEnv) -> Option<OwnerId> {
         let b = self.body;
         let head = match b.exprs().get(e) {
             Some(HirExpr::Call { callee, .. }) => *callee,
-            Some(HirExpr::Literal(Literal::Null)) => return,
+            Some(HirExpr::Literal(Literal::Null)) => return None,
             _ => e,
         };
-        let Some(sym) = body_path_string(b, head)
-            .and_then(|n| self.universe.resolve(self.owner.file, &n))
+        let name = body_path_string(b, head);
+        let Some(sym) = name
+            .as_deref()
+            .filter(|n| !env.locals.contains_key(*n))
+            .and_then(|n| self.universe.resolve(self.owner.file, n))
             .filter(|s| s.kind == ItemKind::Skin)
         else {
-            if matches!(b.exprs().get(e), Some(HirExpr::Literal(_))) {
-                self.push_error(self.expr_span(e), "E416", "expected a skin");
-            } else if let Some(name) = body_path_string(b, head)
+            if let Some(name) = name
                 && !env.locals.contains_key(&name)
                 && self.universe.resolve(self.owner.file, &name).is_none()
             {
@@ -890,12 +891,12 @@ impl ExprChecker<'_> {
                     "E416",
                     format!("unknown skin `{name}`"),
                 );
+            } else {
+                self.expr_error(e, "E416", "expected a skin or null in the skin list");
             }
-            return;
+            return None;
         };
-        let Some((_, _, skin)) = self.universe.body(sym.owner) else {
-            return;
-        };
+        let (_, _, skin) = self.universe.body(sym.owner)?;
         // Calls bind and check their arguments in the expression walk. Bare
         // references still need the required-parameter check.
         if head == e {
@@ -907,6 +908,7 @@ impl ExprChecker<'_> {
                 skin.params().values(),
             );
         }
+        Some(sym.owner)
     }
     pub(super) fn check_static_styles(&mut self) {
         let b = self.body;
@@ -920,6 +922,26 @@ impl ExprChecker<'_> {
                     "E205",
                     "mask conflicts with an explicit blend_mode",
                 );
+            }
+        }
+        let mut local_names = BTreeSet::new();
+        for param in b.params().values() {
+            if let Some(name) = b.text(param.name) {
+                local_names.insert(name);
+            }
+        }
+        for stmt in b.stmts() {
+            if let HirStmt::Binder(sym) = *stmt
+                && let Some(name) = b.text(sym)
+            {
+                local_names.insert(name);
+            }
+        }
+        for pat in b.patterns().values() {
+            if let HirPattern::Bind(sym) = *pat
+                && let Some(name) = b.text(sym)
+            {
+                local_names.insert(name);
             }
         }
         for (id, n) in b.nodes().iter() {
@@ -948,26 +970,6 @@ impl ExprChecker<'_> {
             if fx.flips > 0 && fx.choreography {
                 self.resolver
                     .error_at(self.owner, id, "E212", "@flip conflicts with choreography");
-            }
-            let mut local_names = BTreeSet::new();
-            for param in b.params().values() {
-                if let Some(name) = b.text(param.name) {
-                    local_names.insert(name);
-                }
-            }
-            for stmt in b.stmts() {
-                if let HirStmt::Binder(sym) = *stmt
-                    && let Some(name) = b.text(sym)
-                {
-                    local_names.insert(name);
-                }
-            }
-            for pat in b.patterns().values() {
-                if let HirPattern::Bind(sym) = *pat
-                    && let Some(name) = b.text(sym)
-                {
-                    local_names.insert(name);
-                }
             }
             let mut unshared_variants = 1usize;
             let mut shared_axes = BTreeMap::<(String, TypeId), usize>::new();
@@ -1154,55 +1156,37 @@ impl ExprChecker<'_> {
     }
 }
 
-/// Evaluate a HIR `when` guard under a pseudo-state bitset for Mod track peak computation.
-fn eval_mod_when(b: &BodyHir, e: ExprId, bucket: u32) -> Option<bool> {
-    crate::hir::worklist::fold_ops(
-        b,
-        e,
-        |expr| match expr {
-            HirExpr::Literal(Literal::Bool(v)) => Some(v),
-            HirExpr::DotMember {
-                name,
-                has_argument_list: false,
-                ..
-            } => {
-                let bit = sema::lut::pseudo::<u32>(b.text(name)?)?;
-                Some(bucket & bit != 0)
+// Select at most five distinct tracks with compatible match arms. Depth is
+// bounded by the admission limit, independent of HIR nesting depth.
+type ArmPath = Vec<(usize, usize)>;
+fn compatible_peak(tracks: &[Vec<&ArmPath>], selected: &mut ArmPath, limit: u8) -> u8 {
+    let mut best = 0;
+    for (i, sites) in tracks.iter().enumerate() {
+        if tracks.len() - i <= usize::from(best) {
+            break;
+        }
+        for site in sites {
+            if site
+                .iter()
+                .any(|(group, arm)| selected.iter().any(|(g, a)| g == group && a != arm))
+            {
+                continue;
             }
-            _ => None,
-        },
-        |op, value| (op == UnaryOp::Not).then_some(!value),
-        |_, _| false,
-        |op, left, right| match op {
-            BinaryOp::And if left == Some(false) || right == Some(false) => Some(false),
-            BinaryOp::Or if left == Some(true) || right == Some(true) => Some(true),
-            BinaryOp::And => Some(left? && right?),
-            BinaryOp::Or => Some(left? || right?),
-            BinaryOp::Equal => Some(left? == right?),
-            BinaryOp::NotEqual => Some(left? != right?),
-            _ => None,
-        },
-    )
-}
-
-fn collect_when_mask(b: &BodyHir, e: ExprId, mask: &mut u32) {
-    let mut work = vec![e];
-    while let Some(e) = work.pop() {
-        match b.exprs().get(e).copied() {
-            Some(HirExpr::DotMember {
-                name,
-                has_argument_list: false,
-                ..
-            }) => {
-                if let Some(bit) = b.text(name).and_then(sema::lut::pseudo::<u32>) {
-                    *mask |= bit;
-                }
+            let mark = selected.len();
+            selected.extend_from_slice(site);
+            let peak = if limit == 1 {
+                1
+            } else {
+                1 + compatible_peak(&tracks[i + 1..], selected, limit - 1)
+            };
+            selected.truncate(mark);
+            best = best.max(peak);
+            if best == limit {
+                return best;
             }
-            Some(HirExpr::Unary { expr, .. } | HirExpr::Group(expr)) => work.push(expr),
-            Some(HirExpr::Binary { lhs, rhs, .. }) => work.extend([rhs, lhs]),
-            _ => {}
         }
     }
+    best
 }
 
 /// Compute peak distinct concurrent motion tracks in a Mod part body.
@@ -1214,125 +1198,199 @@ pub(crate) fn hir_mod_track_peak(
 ) -> Result<u8, ()> {
     use fret_syntax::BuiltinDirective as D;
     const LIMIT: u8 = 4;
-    type Guard = (ExprId, bool);
-    type TrackSites = BTreeMap<(bool, String), Vec<Vec<Guard>>>;
+    type Guard = (usize, bool);
+    type TrackSites = BTreeMap<(bool, String), Vec<(Vec<Guard>, ArmPath)>>;
     struct TrackWalk<'r, 'u> {
         guards: Vec<Guard>,
+        predicates: Vec<sema::lut::MotionGuard>,
+        cascade: sema::lut::Cascade,
+        lets: sema::lut::LetEnv,
+        mask: u32,
+        choices: ArmPath,
+        next_choice: usize,
         resolver: &'r mut HirResolver<'u>,
         tracks: TrackSites,
+        active: BTreeSet<OwnerId>,
+        expanded: BTreeSet<(OwnerId, Vec<Guard>, ArmPath)>,
     }
+    let universe = resolver.universe;
     let mut state = TrackWalk {
         guards: Vec::new(),
+        predicates: Vec::new(),
+        cascade: Default::default(),
+        lets: Vec::new(),
+        mask: 0,
+        choices: Vec::new(),
+        next_choice: 0,
         resolver,
         tracks: TrackSites::new(),
+        active: BTreeSet::new(),
+        expanded: BTreeSet::new(),
     };
-    crate::hir::worklist::run(&mut state, block, async |mut frame, block| {
-        for &stmt in b.block(block).unwrap_or_default() {
-            match stmt {
-                HirStmt::Attach(id) => {
-                    let Some(a) = b.attachments().get(id) else {
-                        continue;
-                    };
-                    let track_key = match a.kind {
-                        AttachmentKind::Directive(D::Transition) => a
-                            .args
-                            .get(b.args())
-                            .unwrap_or_default()
-                            .iter()
-                            .find_map(|arg| match *arg {
-                                HirArg::Named(k, e) if b.text(k) == Some("prop") => {
-                                    sema::dot_member_name(b, e).map(|p| (false, format!(".{p}")))
-                                }
-                                _ => None,
-                            }),
-                        AttachmentKind::Directive(D::Animation) => a
-                            .args
-                            .get(b.args())
-                            .unwrap_or_default()
-                            .iter()
-                            .find_map(|arg| match *arg {
-                                HirArg::Named(k, e) if b.text(k) == Some("track") => {
-                                    if let Some(name) = frame
-                                        .resolver
-                                        .eval_const_expr(origin, b, e, &BTreeMap::new(), None)
-                                        .and_then(V::into_string)
-                                        && !name.is_empty()
-                                    {
-                                        Some((true, name))
-                                    } else {
-                                        None
-                                    }
-                                }
-                                _ => None,
-                            }),
-                        _ => continue,
-                    };
-                    let guards = frame.guards.clone();
-                    frame
-                        .tracks
-                        .entry(track_key.ok_or(())?)
-                        .or_default()
-                        .push(guards);
-                }
-                HirStmt::Rule(id) => {
-                    if let Some(rule) = b.rules().get(id) {
-                        let outer = frame.guards.len();
-                        for (condition, effects) in sema::rule_branches(b, rule) {
-                            if let Some(c) = condition {
-                                frame.guards.push((c, true));
-                            }
-                            frame.child(effects).await?;
-                            if let Some(c) = condition {
-                                frame.guards.pop();
-                                frame.guards.push((c, false));
-                            }
-                        }
-                        frame.guards.truncate(outer);
-                    }
-                }
-                HirStmt::SkinMatch(_) => {
-                    for arm in sema::rule_blocks(b, stmt) {
-                        frame.child(arm).await?;
-                    }
-                }
-                HirStmt::Control(_, inner) => {
-                    frame.child(inner).await?;
-                }
-                _ => {}
-            }
+    let body = |id| {
+        if id == origin {
+            Some(b)
+        } else {
+            universe.body(id).map(|(_, _, b)| b)
         }
-        Ok(())
-    })?;
-    let tracks = state.tracks;
-    if tracks.is_empty() {
+    };
+    crate::hir::worklist::run(
+        &mut state,
+        (origin, block),
+        async |mut frame, (origin, block)| {
+            let b = body(origin).ok_or(())?;
+            let mark = frame.lets.len();
+            for &stmt in b.block(block).unwrap_or_default() {
+                match stmt {
+                    HirStmt::Attach(id) => {
+                        let Some(a) = b.attachments().get(id) else {
+                            continue;
+                        };
+                        let track_key = match a.kind {
+                            AttachmentKind::Directive(D::Transition) => a
+                                .args
+                                .get(b.args())
+                                .unwrap_or_default()
+                                .iter()
+                                .find_map(|arg| match *arg {
+                                    HirArg::Named(k, e) if b.text(k) == Some("prop") => {
+                                        sema::dot_member_name(b, e)
+                                            .map(|p| (false, format!(".{p}")))
+                                    }
+                                    _ => None,
+                                }),
+                            AttachmentKind::Directive(D::Animation) => a
+                                .args
+                                .get(b.args())
+                                .unwrap_or_default()
+                                .iter()
+                                .find_map(|arg| match *arg {
+                                    HirArg::Named(k, e) if b.text(k) == Some("track") => {
+                                        if let Some(name) = frame
+                                            .resolver
+                                            .eval_const_expr(origin, b, e, &BTreeMap::new(), None)
+                                            .and_then(V::into_string)
+                                            && !name.is_empty()
+                                        {
+                                            Some((true, name))
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                    _ => None,
+                                }),
+                            _ => continue,
+                        };
+                        let guards = (frame.guards.clone(), frame.choices.clone());
+                        frame
+                            .tracks
+                            .entry(track_key.ok_or(())?)
+                            .or_default()
+                            .push(guards);
+                    }
+                    HirStmt::Declare(Declaration::Let, binding) => {
+                        frame.lets.extend(sema::lut::let_binding(b, binding));
+                    }
+                    HirStmt::Rule(id) => {
+                        if let Some(rule) = b.rules().get(id) {
+                            let outer = frame.guards.len();
+                            let parent = frame.cascade;
+                            for (condition, effects) in sema::rule_branches(b, rule) {
+                                if let Some(expr) = condition {
+                                    let mut guard = sema::lut::MotionGuard {
+                                        owner: origin,
+                                        expr,
+                                        lets: frame.lets.clone(),
+                                        cascade: parent,
+                                    };
+                                    let mask = guard.collect(frame.resolver, b);
+                                    frame.mask |= mask;
+                                    frame.cascade = guard.cascade;
+                                    let index = frame.predicates.len();
+                                    frame.predicates.push(guard);
+                                    frame.guards.push((index, true));
+                                }
+                                frame.child((origin, effects)).await?;
+                                frame.cascade = parent;
+                                if condition.is_some() {
+                                    frame.guards.last_mut().ok_or(())?.1 = false;
+                                }
+                            }
+                            frame.guards.truncate(outer);
+                        }
+                    }
+                    HirStmt::SkinMatch(_) => {
+                        let group = frame.next_choice;
+                        frame.next_choice += 1;
+                        for (index, arm) in sema::rule_blocks(b, stmt).into_iter().enumerate() {
+                            frame.choices.push((group, index));
+                            frame.child((origin, arm)).await?;
+                            frame.choices.pop();
+                        }
+                    }
+                    HirStmt::Control(Control::Spread(_), fields) => {
+                        let target = sema::resolve::spread_owner(universe, origin.file, b, fields)
+                            .ok_or(())?;
+                        if !frame.active.insert(target) {
+                            return Err(());
+                        }
+                        let context = (target, frame.guards.clone(), frame.choices.clone());
+                        if !frame.expanded.insert(context) {
+                            frame.active.remove(&target);
+                            continue;
+                        }
+                        let skin = body(target).ok_or(())?;
+                        let saved = std::mem::take(&mut frame.lets);
+                        for declaration in skin.skins().values() {
+                            frame.child((target, declaration.effects)).await?;
+                        }
+                        frame.lets = saved;
+                        frame.active.remove(&target);
+                    }
+                    HirStmt::Control(Control::Part, _) if !frame.active.is_empty() => {}
+                    HirStmt::Control(_, inner) => {
+                        frame.child((origin, inner)).await?;
+                    }
+                    _ => {}
+                }
+            }
+            frame.lets.truncate(mark);
+            Ok(())
+        },
+    )?;
+    if state.tracks.is_empty() {
         return Ok(0);
     }
-    let mut mask = 0u32;
-    for sites in tracks.values() {
-        for cs in sites {
-            for &(c, _) in cs {
-                collect_when_mask(b, c, &mut mask);
-            }
-        }
-    }
-    let mut peak = 0u8;
-    let mut bucket = mask;
+    // A nonempty ROM table requires a nonzero reservation even for dead guards.
+    let mut peak = 1;
+    let mut bucket = state.mask;
+    let mut values = Vec::new();
     loop {
-        let active = tracks
+        values.clear();
+        for guard in &state.predicates {
+            values.push(guard.evaluate(state.resolver, body(guard.owner).ok_or(())?, bucket, None));
+        }
+        let active: Vec<_> = state
+            .tracks
             .values()
-            .filter(|sites| {
-                sites.iter().any(|cs| {
-                    cs.iter()
-                        .all(|&(c, positive)| eval_mod_when(b, c, bucket) != Some(!positive))
-                })
+            .filter_map(|sites| {
+                let paths: Vec<_> = sites
+                    .iter()
+                    .filter(|(conditions, _)| {
+                        conditions
+                            .iter()
+                            .all(|&(i, positive)| values[i] != Some(!positive))
+                    })
+                    .map(|(_, path)| path)
+                    .collect();
+                (!paths.is_empty()).then_some(paths)
             })
-            .take(usize::from(LIMIT) + 1)
-            .count();
-        peak = peak.max(u8::try_from(active).unwrap_or(LIMIT + 1));
-        if peak > LIMIT || active == tracks.len() || bucket == 0 {
+            .collect();
+        peak = peak.max(compatible_peak(&active, &mut Vec::new(), LIMIT + 1));
+        if peak > LIMIT || usize::from(peak) == state.tracks.len() || bucket == 0 {
             break;
         }
-        bucket = (bucket - 1) & mask;
+        bucket = (bucket - 1) & state.mask;
     }
     Ok(peak)
 }

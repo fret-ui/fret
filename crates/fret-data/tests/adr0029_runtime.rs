@@ -42,7 +42,7 @@ tokens Palette { accent: Color = #ff0000 }
 export component Main() {
     col &group(color: #ffffff, radius: 12px) {
         frame &first(bg: $Palette.accent, radius: 4px) {
-            when .hover { opacity: 0.25 }
+            when .disabled { opacity: 0.25 }
         }
         text &last("caption", color: #123456) { when .hover { color: #654321 } }
     }
@@ -156,7 +156,9 @@ export component Main() {
     let ops = 16 + word(dags, 0) * 16 + word(dags, descriptor) * 8;
     assert_eq!(short(dags, descriptor + 4), 1);
     assert_eq!(dags[ops], abi::OP_LOAD_PSEUDO_STATE);
-    assert_eq!(short(dags, ops + 2), abi::PseudoStateMask::HOVERED as u16);
+    // Start from a single ungated load and construct the original one-op hover fixture.
+    assert_eq!(short(dags, ops + 2), abi::PseudoStateMask::DISABLED as u16);
+    dags[ops + 2..ops + 4].copy_from_slice(&(abi::PseudoStateMask::HOVERED as u16).to_le_bytes());
     assert_eq!(short(dags, ops + 6), 0);
     dags[ops + 6..ops + 8].copy_from_slice(&1u16.to_le_bytes());
     let mut wires = vec![0; abi::WIRE_TABLE_HEADER_LEN];

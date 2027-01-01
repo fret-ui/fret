@@ -216,7 +216,7 @@ impl<'d, 'a: 'd>
                     return binding.clone();
                 }
                 if let Some(p) = probe
-                    && let Some(pos) = p.lets.iter().rposition(|(n, _, _)| n == name)
+                    && let Some(pos) = crate::sema::lut::resolve_let(&p.lets, name)
                 {
                     let (_, annotation, init) = p.lets[pos];
                     let hint = annotation.and_then(|t| {

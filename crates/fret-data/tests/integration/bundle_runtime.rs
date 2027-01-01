@@ -1521,6 +1521,282 @@ export component ModHost() { Items() { export part card = item } }
         Ok(tree.style(node).ok_or(BAD_FIXTURE)?.opacity)
     }
 
+    #[test]
+    fn atomic_guard_reference_matrix() -> Result<(), BundleError> {
+        use fret_core::PseudoState as P;
+        // Independent interpreter. Each nested guard inherits the receivers
+        // explicitly inspected by its parents, including under negation.
+        enum Guard<'a> {
+            Read(usize, P),
+            Not(&'a Guard<'a>),
+            And(&'a Guard<'a>, &'a Guard<'a>),
+            Or(&'a Guard<'a>, &'a Guard<'a>),
+            Nested(&'a Guard<'a>, &'a Guard<'a>),
+        }
+        use Guard::*;
+        impl Guard<'_> {
+            fn explicit(&self) -> usize {
+                match self {
+                    Read(i, k) if *k == P::DISABLED => 1 << i,
+                    Read(..) => 0,
+                    Not(x) | Nested(x, _) => x.explicit(),
+                    And(x, y) | Or(x, y) => x.explicit() | y.explicit(),
+                }
+            }
+            fn eval(&self, states: &[P], outer: usize) -> bool {
+                let explicit = outer | self.explicit();
+                let read = |g: &Guard<'_>| g.eval(states, explicit);
+                match self {
+                    Read(i, k) => {
+                        states[*i].contains(*k)
+                            && (!k.intersects(
+                                P::HOVERED
+                                    | P::ACTIVE
+                                    | P::FOCUSED
+                                    | P::FOCUS_VISIBLE
+                                    | P::FOCUS_WITHIN
+                                    | P::FOCUS_VISIBLE_WITHIN
+                                    | P::DRAG_OVER
+                                    | P::DRAGGING
+                                    | P::RESIZING,
+                            ) || explicit & (1 << i) != 0
+                                || !states[*i].contains(P::DISABLED))
+                    }
+                    Not(x) => !read(x),
+                    And(x, y) | Nested(x, y) => read(x) && read(y),
+                    Or(x, y) => read(x) || read(y),
+                }
+            }
+        }
+        let (hover, checked, disabled) = (
+            Read(0, P::HOVERED),
+            Read(0, P::CHECKED),
+            Read(0, P::DISABLED),
+        );
+        let enabled = Not(&disabled);
+        // The winning declaration is the last active writer in the highest tier.
+        let winner = |states: &[P], rules: &[(&Guard<'_>, u8, f32)], rest: f32| {
+            rules
+                .iter()
+                .filter(|(guard, _, _)| guard.eval(states, 0))
+                .max_by_key(|(_, tier, _)| *tier)
+                .map_or(rest, |(_, _, value)| *value)
+        };
+        let competition = "when .disabled {opacity:0.25} when .hover {opacity:0.625} when .checked {opacity:0.75}";
+        let source = format!(
+            "@fret(1)\nskin Feedback {{{competition}}} export component Main(){{col {{frame &a(skin:Feedback);frame &b {{{competition}}}}}}}"
+        );
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut m = FretBundle::compile_single_module(&source)?.mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            Default::default(),
+        )?;
+        for bits in 0..8 {
+            let mut state = P::empty();
+            let nodes = ["a", "b"].map(|name| m.named_node(name).unwrap());
+            for (i, p) in [P::DISABLED, P::HOVERED, P::CHECKED]
+                .into_iter()
+                .enumerate()
+            {
+                let on = bits & (1 << i) != 0;
+                state.set(p, on);
+                for node in nodes {
+                    tree.set_pseudo_state(node, p, on);
+                }
+            }
+            m.flush(&mut tree, &mut store)?;
+            let expected = winner(
+                &[state],
+                &[
+                    (&disabled, 2, 0.25),
+                    (&hover, 1, 0.625),
+                    (&checked, 1, 0.75),
+                ],
+                1.,
+            );
+            for node in nodes {
+                assert_eq!(tree.style(node).unwrap().opacity, expected, "{bits}");
+            }
+        }
+        for (expr, guard) in [
+            (".hover || .checked", Or(&hover, &checked)),
+            (".hover && .checked", And(&hover, &checked)),
+            (".disabled && .hover", And(&disabled, &hover)),
+            ("!.disabled && .hover", And(&enabled, &hover)),
+            ("!.hover", Not(&hover)),
+            (".hover == false", Not(&hover)),
+            (".hover == true || .checked", Or(&hover, &checked)),
+            ("!(.hover || .checked)", Not(&Or(&hover, &checked))),
+            (".disabled {when .hover", Nested(&disabled, &hover)),
+        ] {
+            let end = if matches!(guard, Nested(..)) { "}" } else { "" };
+            let rule = format!("when {expr} {{opacity:0.5}}{end}");
+            let host = MOD_HOST
+                .replace(
+                    "export component ModHost",
+                    &format!("skin Surface {{{rule}}} export component ModHost"),
+                )
+                .replace(
+                    "row &badge(opacity: 0.875) as export part badge: Skin<Paint, Typography>",
+                    &format!("row &inline {{{rule}}} row &skin_node(skin:Surface)"),
+                );
+            let profile = MountProfile::default();
+            let patch = format!("@mod override ModHost {{part card {{{rule}}}}}");
+            let archive = ModArchive::from_fretpak(&mod_pack_for(&host, &patch, None)?, &profile)?;
+            let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+            let mut mount = mod_mount_host(&host, &mut tree, &mut store, profile)?;
+            mount.mount_mod(&archive, &mut tree, &mut store)?;
+            let nodes = ["skin_node", "inline", "card"].map(|n| mount.named_node(n).unwrap());
+            for bits in 0..8 {
+                let mut state = P::empty();
+                for (n, kind) in [P::DISABLED, P::HOVERED, P::CHECKED]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let on = bits & (1 << n) != 0;
+                    state.set(kind, on);
+                    for node in nodes {
+                        tree.set_pseudo_state(node, kind, on);
+                    }
+                }
+                mount.flush(&mut tree, &mut store)?;
+                for (node, rest) in nodes.into_iter().zip([1., 1., 0.875]) {
+                    assert_eq!(
+                        tree.style(node).unwrap().opacity,
+                        winner(&[state], &[(&guard, 1, 0.5)], rest),
+                        "{expr} {state:?} {node:?}"
+                    );
+                }
+            }
+        }
+        // Scope and handle projections are bound to component instances.
+        // Exercise all receiver combinations independently of the self flags.
+        let source = r#"@fret(1)
+export component Main() { col {
+    frame &handle { when &trigger.hover || .checked { opacity:0.5 } }
+    col &card @state_scope(card) {
+        frame &scope_read { when scope::card.hover || .selected { opacity:0.5 } }
+    }
+    frame &trigger
+    frame &local { when .disabled && &trigger.hover { opacity:0.5 } }
+    frame &same { when &trigger.disabled { when &trigger.hover { opacity:0.5 } } }
+}}"#;
+        let bundle = FretBundle::compile_single_module(source)?;
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut mount = bundle.mount("Main", &mut tree, &mut store, Default::default())?;
+        let target = Read(1, P::HOVERED);
+        let card = Read(2, P::HOVERED);
+        let remote_disabled = Read(1, P::DISABLED);
+        let selected = Read(0, P::SELECTED);
+        let cases = [
+            ("handle", Or(&target, &checked)),
+            ("scope_read", Or(&card, &selected)),
+            ("local", And(&disabled, &target)),
+            ("same", Nested(&remote_disabled, &target)),
+        ]
+        .map(|(name, guard)| (mount.named_node(name).unwrap(), guard));
+        for bits in 0..128 {
+            let mut states = [P::empty(); 3];
+            for (bit, (receiver, kind)) in [
+                (0, P::DISABLED),
+                (0, P::CHECKED),
+                (0, P::SELECTED),
+                (1, P::DISABLED),
+                (1, P::HOVERED),
+                (2, P::DISABLED),
+                (2, P::HOVERED),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let active = bits & (1 << bit) != 0;
+                states[receiver].set(kind, active);
+                if receiver == 0 {
+                    for (node, _) in &cases {
+                        tree.set_pseudo_state(*node, kind, active);
+                    }
+                } else {
+                    tree.set_pseudo_state(
+                        mount
+                            .named_node(if receiver == 1 { "trigger" } else { "card" })
+                            .unwrap(),
+                        kind,
+                        active,
+                    );
+                }
+            }
+            mount.flush(&mut tree, &mut store)?;
+            for (node, guard) in &cases {
+                assert_eq!(
+                    tree.style(*node).unwrap().opacity,
+                    if guard.eval(&states, 0) { 0.5 } else { 1. },
+                    "{node:?} {states:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mod_transition_spread_matches_direct_playback() -> Result<(), BundleError> {
+        let body = "@transition(prop: .opacity, duration: 200ms, curve: .linear); when .hover {opacity:0.25}";
+        for (patch, total) in [
+            (format!("@mod override ModHost {{part card {{{body}}}}}"), 1),
+            (
+                format!("skin Fade {{{body}}} @mod override ModHost {{part card {{...Fade}}}}"),
+                2,
+            ),
+        ] {
+            let profile = MountProfile::default();
+            let archive = mod_archive(&patch, &profile)?;
+            // Admission also counts the standalone skin's track. The override
+            // itself must encode one live track and exactly one track record.
+            assert_eq!(archive.bundle().admission().concurrent_anim_tracks, total);
+            let section = SafeBytes::new(
+                archive
+                    .bundle()
+                    .section(SectionKind::ModOverrides)
+                    .ok_or(BAD_FIXTURE)?,
+            );
+            assert_eq!(section.u32_le(0), Some(1));
+            assert_eq!(section.u8_at(16 + 17), Some(1));
+            assert_eq!(section.u32_le(16 + 28), Some(1));
+            let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+            let mut mount = mod_mount_host(MOD_HOST, &mut tree, &mut store, profile)?;
+            mount.mount_mod(&archive, &mut tree, &mut store)?;
+            mount.flush(&mut tree, &mut store)?;
+            let card = mount.named_node("card").ok_or(BAD_FIXTURE)?;
+            tree.set_pseudo_state(card, fret_core::PseudoState::HOVERED, true);
+            mount.flush(&mut tree, &mut store)?;
+            assert!(tree.tick_animations(0.1));
+            assert_eq!(mod_opacity(&tree, &mount, "card")?, 0.5625);
+            assert!(tree.tick_animations(0.1));
+            assert_eq!(mod_opacity(&tree, &mount, "card")?, 0.25);
+        }
+        Ok(())
+    }
+    #[test]
+    fn mod_spreads_inherit_guard_and_part_grant() -> Result<(), BundleError> {
+        let patch = "skin Accent {when .hover {opacity:0.5}} @mod override ModHost {part card {when .disabled {...Accent}}}";
+        let profile = MountProfile::default();
+        let archive = mod_archive(patch, &profile)?;
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut mount = mod_mount_host(MOD_HOST, &mut tree, &mut store, profile)?;
+        mount.mount_mod(&archive, &mut tree, &mut store)?;
+        let node = mount.named_node("card").unwrap();
+        tree.set_pseudo_state(node, fret_core::PseudoState::HOVERED, true);
+        mount.flush(&mut tree, &mut store)?;
+        assert_eq!(mod_opacity(&tree, &mount, "card")?, 0.875);
+        tree.set_pseudo_state(node, fret_core::PseudoState::DISABLED, true);
+        mount.flush(&mut tree, &mut store)?;
+        assert_eq!(mod_opacity(&tree, &mount, "card")?, 0.5);
+        let error = mod_pack(&patch.replace("opacity:0.5", "font_size:20dp"), None).unwrap_err();
+        assert!(format!("{error:?}").contains("E412"), "{error:?}");
+        Ok(())
+    }
+
     fn mod_mount_prior(
         mount: &mut MountedBundle,
         tree: &mut UiTree,

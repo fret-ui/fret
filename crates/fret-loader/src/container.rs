@@ -41,6 +41,8 @@ pub const ABI_FEAT_ABSOLUTE_LINE_HEIGHT: u64 = 1 << 8;
 pub const ABI_FEAT_GUARDED_FILL: u64 = 1 << 9;
 /// Slot argument records may require a nominal controller role.
 pub const ABI_FEAT_WIRED_SLOT: u64 = 1 << 10;
+/// Requires lexical sibling pseudo-state bindings within a component instance.
+pub const ABI_FEAT_SIBLING_WATCH: u64 = 1 << 11;
 /// Union of all distribution features understood by this reader.
 pub const SUPPORTED_ABI_FEATURES: u64 = ABI_FEAT_HDR_COLOR
     | ABI_FEAT_CONTROLLER_WIRE_TABLE
@@ -52,7 +54,8 @@ pub const SUPPORTED_ABI_FEATURES: u64 = ABI_FEAT_HDR_COLOR
     | ABI_FEAT_HAS_SLOT_OP
     | ABI_FEAT_ABSOLUTE_LINE_HEIGHT
     | ABI_FEAT_GUARDED_FILL
-    | ABI_FEAT_WIRED_SLOT;
+    | ABI_FEAT_WIRED_SLOT
+    | ABI_FEAT_SIBLING_WATCH;
 
 /// Portable reader requirements encoded in bytes 48 through 63 of the header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -732,7 +735,11 @@ pub fn verify_fretb_envelope_for_role(
     {
         return Err(LoadError::InvalidHeaderOrDigest);
     }
-    if template_summary.imported_scope_count != 0 || custom_count != 0 {
+    let siblings = template_summary.features & ABI_FEAT_SIBLING_WATCH != 0;
+    if siblings != seen_scope_table.is_some_and(|table| table.has_sibling_watches()) {
+        return Err(LoadError::InvalidHeaderOrDigest);
+    }
+    if siblings || template_summary.imported_scope_count != 0 || custom_count != 0 {
         let (rom_sec, component_count) =
             template_section.ok_or(LoadError::InvalidHeaderOrDigest)?;
         crate::rom_abi::verify_template_references(

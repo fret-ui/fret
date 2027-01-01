@@ -197,7 +197,11 @@ impl<'a> ExprChecker<'a> {
                 self.expr_error(expr_id, "E205", "pure functions cannot read host bindings");
             }
             return match sym.kind {
-                ItemKind::Skin | ItemKind::Tokens | ItemKind::Theme | ItemKind::Keyframes => {
+                ItemKind::Skin => {
+                    self.check_skin_operand(expr_id);
+                    self.prim(PrimitiveType::U64)
+                }
+                ItemKind::Tokens | ItemKind::Theme | ItemKind::Keyframes => {
                     self.prim(PrimitiveType::U64)
                 }
                 ItemKind::Const
@@ -530,20 +534,34 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         env: &ExprScope<'e>,
     ) -> TypeId {
         let member = self.body.text(field_sym).unwrap_or_default();
-        if let Some(receiver) = crate::sema::component::state_receiver(self.body, expr_id)
-            && (self.body.state_receiver(expr_id).is_some()
-                || (!env.locals.contains_key("scope")
-                    && self.universe.resolve(self.owner.file, "scope").is_none()))
+        if !env.locals.contains_key("scope")
+            && self.universe.resolve(self.owner.file, "scope").is_none()
+            && crate::sema::lut::pseudo::<u32>(member).is_some()
+            && let Some(HirExpr::Field {
+                base: root,
+                field,
+                optional: false,
+                ..
+            }) = self.body.exprs().get(base)
+            && body_path_string(self.body, *root).as_deref() == Some("scope")
         {
+            let name = self.body.text(*field).unwrap_or_default();
+            self.expr_error(
+                expr_id,
+                "E310",
+                format!("use scope::{name}.{member} for a state scope read"),
+            );
+            return TypeId::ERROR;
+        }
+        if let Some(receiver) = self.body.state_receiver(expr_id) {
             if let crate::hir::StateReceiver::Handle(h) = receiver
-                && self.body.nodes().values().iter().any(|n| {
-                    n.handle.and_then(|e| self.body.exprs().get(e)) == Some(&HirExpr::HandleRef(h))
-                        && nominal_name(self.body, n.tag).is_some_and(|tag| {
-                            self.universe
-                                .control(self.owner.file, &tag)
-                                .is_some_and(|c| c.outputs.iter().any(|o| o.key == member))
-                        })
-                })
+                && self
+                    .handle_nodes
+                    .get(&h)
+                    .and_then(|id| self.body.nodes().get(*id))
+                    .and_then(|n| nominal_name(self.body, n.tag))
+                    .and_then(|tag| self.universe.control(self.owner.file, &tag))
+                    .is_some_and(|c| c.outputs.iter().any(|o| o.key == member))
             {
                 return self.controller_output(h, member, env);
             }

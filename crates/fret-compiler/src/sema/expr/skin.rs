@@ -143,9 +143,7 @@ impl<'a> ExprChecker<'a> {
                             !fret_loader::PseudoStateMask::allowed_in_container(mask, wide);
                     }
                 }
-                HirExpr::Field { .. }
-                    if crate::sema::component::state_receiver(self.body, id).is_some() =>
-                {
+                HirExpr::Field { .. } if self.body.state_receiver(id).is_some() => {
                     guard.restrict_hud_scale = true;
                     guard.style_guard.interactive = true;
                 }
@@ -154,6 +152,18 @@ impl<'a> ExprChecker<'a> {
             false
         });
         guard
+    }
+
+    // Only selector leaves can resolve a skin symbol in a value expression.
+    // Spread heads are resolved separately by check_skin_spread.
+    pub(super) fn check_skin_operand(&mut self, id: ExprId) {
+        if !self.skin_operands.contains(&id) {
+            self.expr_error(
+                id,
+                "E416",
+                "skins are static symbols and cannot be used as runtime values",
+            );
+        }
     }
 
     pub(super) fn check_skin_spread(&mut self, block: Block, env: &LocalEnv) {
@@ -200,8 +210,28 @@ impl<'a> ExprChecker<'a> {
             target.index(),
             BindingTarget::Declaration(owner, ItemKind::Skin),
         );
+        let locals = env.locals.keys().map(String::as_str).collect();
         for (e, expected) in self.skin_arguments(target, args, owner, skin) {
-            if matches!(body.exprs().get(e), Some(HirExpr::TokenRef(..))) {
+            let parameter = body.root().kind == ItemKind::Skin
+                && matches!(body.exprs().get(unwrap_group(body,e)),Some(HirExpr::Ident(id)) if body.text(*id).and_then(|n|env.locals.get(n)).is_some_and(|v|v.is_param));
+            let is_enum = expected.is_some_and(|ty| {
+                let types=&self.resolver.types;
+                matches!(types.get(types.strip_option(ty)),TypeKind::Nominal(d) if matches!(d.kind,NominalKind::Enum|NominalKind::PreludeEnum))
+            });
+            if !parameter
+                && !super::directives::is_constant_discrete_arg(
+                    self.universe,
+                    self.owner.file,
+                    body,
+                    e,
+                    is_enum,
+                    &locals,
+                )
+                && (provenance::any(body, e, env, |_, expr| {
+                    matches!(expr,HirExpr::DotMember {name,..}
+                    if body.text(name).is_some_and(|n|crate::sema::lut::pseudo::<u32>(n).is_some() || matches!(n,"high_contrast"|"reduced_motion"|"rtl")))
+                }) || self.immutable_constant(e, env).is_none())
+            {
                 self.expr_error(
                     e,
                     "E416",
@@ -289,6 +319,15 @@ impl<'a> ExprChecker<'a> {
                     }
                     frame.prim(PrimitiveType::U64)
                 }
+                HirExpr::Binary {
+                    op: crate::hir::BinaryOp::Coalesce,
+                    lhs,
+                    rhs,
+                } => {
+                    frame.child(lhs).await;
+                    frame.child(rhs).await;
+                    frame.prim(PrimitiveType::U64)
+                }
                 HirExpr::Ternary {
                     cond,
                     then_expr,
@@ -302,19 +341,15 @@ impl<'a> ExprChecker<'a> {
                     frame.prim(PrimitiveType::U64)
                 }
                 _ => {
-                    frame.check_skin_args(eid, env);
-                    let head = match frame.body.exprs().get(eid) {
-                        Some(HirExpr::Call { callee, .. }) => *callee,
-                        _ => eid,
-                    };
-                    if let Some(owner) = body_path_string(frame.body, head)
-                        .and_then(|name| frame.universe.resolve(frame.owner.file, &name))
-                        .filter(|sym| sym.kind == ItemKind::Skin)
-                        .map(|sym| sym.owner)
-                    {
-                        frame.check_expanded_guard(eid, owner, env);
+                    let leaves = super::domains::branches(frame.body, eid);
+                    frame.skin_operands.extend(leaves.iter().copied());
+                    let ty = frame.check_expr(eid, env, None);
+                    for leaf in leaves {
+                        if let Some(owner) = frame.check_skin_args(leaf, env) {
+                            frame.check_expanded_guard(leaf, owner, env);
+                        }
                     }
-                    frame.check_expr(eid, env, None)
+                    ty
                 }
             }
         })
