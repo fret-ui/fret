@@ -718,11 +718,12 @@ impl MeasuredExtentIndex {
         self.fenwick.clear();
         self.fenwick.resize(n + 1, 0.0);
         for (index, block) in self.blocks.iter().enumerate() {
-            let mut i = index + 1;
-            let delta = block.sum_delta;
-            while i <= n {
-                self.fenwick[i] += delta;
-                i += i.isolate_lowest_one();
+            // Earlier children have already contributed their full subtrees.
+            let i = index + 1;
+            self.fenwick[i] += block.sum_delta;
+            let parent = i + i.isolate_lowest_one();
+            if parent <= n {
+                self.fenwick[parent] += self.fenwick[i];
             }
         }
     }
@@ -804,6 +805,42 @@ mod tests {
             index.index_at_offset(f64::from(estimate), total + 10.0, count),
             (count, total)
         );
+    }
+
+    #[test]
+    fn rebuilt_prefixes_match_naive_sums_after_random_updates_and_evictions() {
+        let mut index = MeasuredExtentIndex::default();
+        let mut expected = vec![0.0; 4096];
+        let mut seed = 17_u32;
+        for round in 0..12 {
+            for _ in 0..1200 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let row = (seed >> 20) as usize;
+                let size = 8.0 + (seed % 128) as f32 * 0.5;
+                expected[row] = f64::from(size - 32.0);
+                index.upsert(row, ValueKey::U64(row as u64), size, 32.0);
+            }
+            let center = round * 317;
+            index
+                .evict_farthest::<()>(
+                    700,
+                    center..center + 1,
+                    |_| false,
+                    |row| Ok(row as f64 * 32.0),
+                    center as f64 * 32.0,
+                )
+                .unwrap();
+            assert_eq!(index.len(), 700);
+            index.rebuild_fenwick();
+            let mut sum = 0.0;
+            for (row, delta) in expected.iter_mut().enumerate() {
+                if index.get(row).is_none() {
+                    *delta = 0.0;
+                }
+                sum += *delta;
+                assert_eq!(index.prefix_delta(row + 1), sum);
+            }
+        }
     }
 
     #[test]

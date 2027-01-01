@@ -2,6 +2,39 @@
 
 use super::*;
 
+// Only installed for a traced redraw. Preserve the application's profiler and
+// accumulate both texture synchronization and draw preparation spans.
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+struct StartupProfiler {
+    trace: std::sync::Arc<crate::session::StartupTrace>,
+    delegate: std::sync::Arc<std::sync::Mutex<Option<Box<dyn ProfilerSink>>>>,
+    stack: Vec<Instant>,
+}
+
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+impl ProfilerSink for StartupProfiler {
+    fn enter(&mut self, span: ProfileSpan) {
+        if let Some(sink) = self.delegate.lock().unwrap().as_mut() {
+            sink.enter(span);
+        }
+        self.stack.push(Instant::now());
+    }
+
+    fn exit(&mut self, span: ProfileSpan) {
+        if let Some(start) = self.stack.pop() {
+            let elapsed = start.elapsed();
+            match span {
+                ProfileSpan::Layout => self.trace.phases().layout += elapsed,
+                ProfileSpan::Prepare => self.trace.phases().prepare += elapsed,
+                _ => {}
+            }
+        }
+        if let Some(sink) = self.delegate.lock().unwrap().as_mut() {
+            sink.exit(span);
+        }
+    }
+}
+
 #[cfg(any(
     test,
     feature = "external-driver",
@@ -251,8 +284,20 @@ impl<A: HostApp> Driver<A> {
                 .flatten()
         });
         let mut commands = Vec::new();
+        let delegate = self.session.driver.startup.as_ref().map(|trace| {
+            let delegate = std::sync::Arc::new(std::sync::Mutex::new(self.session.profiler.take()));
+            self.session.profiler = Some(Box::new(StartupProfiler {
+                trace: trace.clone(),
+                delegate: delegate.clone(),
+                stack: Vec::new(),
+            }));
+            delegate
+        });
         let result =
             self.redraw_admitted(event_loop, id, (software, admitted_surface), &mut commands);
+        if let Some(delegate) = delegate {
+            self.session.profiler = delegate.lock().unwrap().take();
+        }
         if let Some((ui, _)) = admitted_surface.and_then(|id| self.session.surfaces.get_mut(&id)) {
             ui.close_frame_epoch();
             #[cfg(feature = "devtools")]

@@ -589,6 +589,27 @@ pub(super) struct ScrollGeometry {
     origin: [f64; 2],
 }
 
+impl ScrollGeometry {
+    fn include(&mut self, geometry: &WindowGeometry) {
+        if let Some(sample) = geometry.sample
+            && sample.origin != [0.0; 2]
+        {
+            self.origin = sample.origin;
+        }
+        for (total, size) in self.extent.iter_mut().zip(geometry.scroll_extent) {
+            *total = total.max(size);
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct PreparedReading {
+    anchor: Option<PendingAnchor>,
+    reading: [Option<SavedReading>; 2],
+    sampled_at: [f64; 2],
+}
+
+#[derive(Clone)]
 struct PendingAnchor {
     scroll: [f64; 2],
     target: [f64; 2],
@@ -876,49 +897,29 @@ impl WindowGeometry {
         self.order_revision = order_revision;
     }
 
-    pub(super) fn reanchor_for_band_change(
-        &mut self,
+    // Stage both directions of the key lookup. Publishing a row permutation must
+    // never consult the provider after retiring the old occupants and leases.
+    pub(super) fn prepare_reading(
+        &self,
+        prior: &VirtualWindow,
         old: &VirtualAdapterSnapshot,
-        old_admitted: &AdmittedWindow,
-        next: &VirtualAdapterSnapshot,
-        next_admitted: &AdmittedWindow,
-        budget: WindowBudget,
+        next: WindowTracks<'_>,
         view: ReadingView<f32, WindowScroll>,
-    ) -> Result<(), BundleError> {
-        if self.sample.is_none() && self.anchor.is_none() {
-            return Ok(());
-        }
-        let view = ReadingView {
-            scroll: view
-                .axes
-                .offset
-                .unwrap_or_else(|| view.scroll.map(f64::from)),
-            axes: view.axes.mapping,
-            layout: view.layout,
-        };
-        let old_tracks = WindowTracks {
-            snapshot: old,
-            admitted: old_admitted,
-            budget,
-        };
-        let next_tracks = WindowTracks {
-            snapshot: next,
-            admitted: next_admitted,
-            budget,
-        };
-        let reading = if let Some(anchor) = self
-            .anchor
-            .as_ref()
-            .filter(|anchor| anchor.scroll == view.scroll)
-        {
-            anchor.reading.clone()
-        } else if self.reading_scroll == Some(view.scroll) {
-            self.reading.clone()
+        reanchor: bool,
+    ) -> Result<PreparedReading, BundleError> {
+        let view = view.precise();
+        let anchor = if reanchor && (self.sample.is_some() || self.anchor.is_some()) {
+            self.restored_anchor(prior, old, next, view)?
         } else {
-            self.sample_reading(old_tracks, view, false)?
+            self.anchor.clone()
         };
-        self.anchor = self.resolve_reading(next_tracks, view, &reading)?;
-        Ok(())
+        let sampled_at = Self::reading_offset(anchor.as_ref(), view);
+        let reading = self.sample_at(next, view.axes, sampled_at, true)?;
+        Ok(PreparedReading {
+            anchor,
+            reading,
+            sampled_at,
+        })
     }
 
     pub(super) fn reset_feedback_budget(&mut self) {
@@ -1142,14 +1143,18 @@ impl WindowGeometry {
             }
             self.sample = geometry.sample;
         }
-        let view = ReadingView {
-            scroll: view
-                .axes
-                .offset
-                .unwrap_or_else(|| view.scroll.map(f64::from)),
-            axes: view.axes.mapping,
-            layout: view.layout,
-        };
+        self.anchor = self.restored_anchor(prior, old, next, view.precise())?;
+        Ok(())
+    }
+
+    fn restored_anchor(
+        &self,
+        prior: &VirtualWindow,
+        old: &VirtualAdapterSnapshot,
+        next: WindowTracks<'_>,
+        view: ReadingView,
+    ) -> Result<Option<PendingAnchor>, BundleError> {
+        let geometry = &prior.geometry;
         let fallback;
         let reading = if let Some(anchor) = geometry
             .anchor
@@ -1165,8 +1170,7 @@ impl WindowGeometry {
             fallback = geometry.sample_reading(prior.tracks(old), view, false)?;
             &fallback
         };
-        self.anchor = self.resolve_reading(next, view, reading)?;
-        Ok(())
+        self.resolve_reading(next, view, reading)
     }
 
     fn inline_sign(&self) -> f64 {
@@ -1187,14 +1191,26 @@ impl WindowGeometry {
         view: ReadingView,
         lookup_unrealized: bool,
     ) -> Result<[Option<SavedReading>; 2], BundleError> {
-        let scroll = self
-            .anchor
-            .as_ref()
+        let scroll = Self::reading_offset(self.anchor.as_ref(), view);
+        self.sample_at(tracks, view.axes, scroll, lookup_unrealized)
+    }
+
+    fn reading_offset(anchor: Option<&PendingAnchor>, view: ReadingView) -> [f64; 2] {
+        anchor
             .filter(|anchor| anchor.scroll == view.scroll)
-            .map_or(view.scroll, |anchor| anchor.target);
+            .map_or(view.scroll, |anchor| anchor.target)
+    }
+
+    fn sample_at(
+        &self,
+        tracks: WindowTracks<'_>,
+        axes: [Option<VirtualAxis>; 2],
+        scroll: [f64; 2],
+        lookup_unrealized: bool,
+    ) -> Result<[Option<SavedReading>; 2], BundleError> {
         let mut reading = [None, None];
         let signs = [self.inline_sign(), 1.0];
-        for (component, axis) in view.axes.into_iter().enumerate() {
+        for (component, axis) in axes.into_iter().enumerate() {
             let Some(axis) = axis else { continue };
             let scroll = scroll[component] * signs[component];
             if scroll <= 0.0 {
@@ -1305,6 +1321,19 @@ pub(super) struct ReadingView<Coordinate = f64, Axes = [Option<VirtualAxis>; 2]>
     pub(super) scroll: [Coordinate; 2],
     pub(super) axes: Axes,
     pub(super) layout: u64,
+}
+
+impl ReadingView<f32, WindowScroll> {
+    fn precise(self) -> ReadingView {
+        ReadingView {
+            scroll: self
+                .axes
+                .offset
+                .unwrap_or_else(|| self.scroll.map(f64::from)),
+            axes: self.axes.mapping,
+            layout: self.layout,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1761,7 +1790,17 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Result<bool, BundleError> {
-        self.project_virtual_geometry(tree, store, |_| None)
+        self.project_virtual_geometry(tree, store, |_| None, None)
+    }
+
+    pub(super) fn publish_virtual_geometry(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        adapter: &str,
+        readings: &mut [PreparedReading],
+    ) -> Result<bool, BundleError> {
+        self.project_virtual_geometry(tree, store, |_| None, Some((adapter, readings)))
     }
 
     pub(super) fn prepare_virtual_reload(
@@ -1771,9 +1810,12 @@ impl MountedBundle {
         store: &DataStore,
         retained: impl Fn(usize) -> Option<NodeId>,
     ) -> Result<(), BundleError> {
-        self.project_virtual_geometry(staging, store, |index| {
-            retained(index).map(|node| (tree, node))
-        })?;
+        self.project_virtual_geometry(
+            staging,
+            store,
+            |index| retained(index).map(|node| (tree, node)),
+            None,
+        )?;
         Ok(())
     }
 
@@ -1795,6 +1837,7 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
         retained_viewport: impl Fn(usize) -> Option<(&'a UiTree, NodeId)>,
+        mut publication: Option<(&str, &mut [PreparedReading])>,
     ) -> Result<bool, BundleError> {
         let mut released = false;
         for scroll in self.bundle.lifecycle.tables.virtual_scrolls.values_mut() {
@@ -1840,6 +1883,24 @@ impl MountedBundle {
                     continue;
                 };
                 let parent = self.bundle.nodes[parent_index].node;
+                let mut prepared = if let Some((id, readings)) = &mut publication {
+                    if adapter.as_str() != *id {
+                        // The reversible flush already projected all other adapters.
+                        if let Some(scroll) = self
+                            .bundle
+                            .lifecycle
+                            .tables
+                            .virtual_scrolls
+                            .get_mut(&parent)
+                        {
+                            scroll.include(&window.geometry);
+                        }
+                        continue;
+                    }
+                    Some(std::mem::take(&mut readings[ordinal]))
+                } else {
+                    None
+                };
                 let retained = retained_viewport(parent_index);
                 let (viewport, viewport_node) = retained.unwrap_or((&*tree, parent));
                 let scroll = if retained.is_some() {
@@ -1905,6 +1966,9 @@ impl MountedBundle {
                         geometry.measured.clear();
                     }
                 }
+                if let Some(prepared) = &mut prepared {
+                    geometry.anchor = prepared.anchor.take();
+                }
                 let anchor_matches_scroll = |pending: &PendingAnchor| -> bool {
                     if viewport.local_bounds(viewport_node).is_none() {
                         pending.scroll == sample.scroll
@@ -1929,7 +1993,8 @@ impl MountedBundle {
                     }
                 }
                 let constraints_changed = geometry.constraints.as_ref() != Some(&constraints);
-                if constraints_changed
+                if prepared.is_none()
+                    && constraints_changed
                     && geometry
                         .constraints
                         .as_ref()
@@ -1960,7 +2025,10 @@ impl MountedBundle {
                 }
                 let sample_changed = constraints_changed || geometry.sample != Some(sample);
                 let mut mutated_geometry = false;
-                if (sample_changed || revision_changed)
+                // During publication the bounds still belong to the outgoing rows.
+                // Only a fresh layout can supply measurements for their replacements.
+                if prepared.is_none()
+                    && (sample_changed || revision_changed)
                     && let Some(component) =
                         axes.iter().position(|axis| *axis == Some(VirtualAxis::Row))
                 {
@@ -2154,7 +2222,18 @@ impl MountedBundle {
                     || mutated_geometry
                     || geometry.sample != Some(sample)
                 {
-                    geometry.reading = geometry.sample_reading(tracks, view, true)?;
+                    geometry.reading = if let Some(prepared) = prepared {
+                        let actual = WindowGeometry::reading_offset(geometry.anchor.as_ref(), view);
+                        if actual == prepared.sampled_at {
+                            prepared.reading
+                        } else {
+                            // A competing scroll writer or a clamp can reject compensation.
+                            // Only admitted keys are available at this different offset.
+                            geometry.sample_reading(tracks, view, false)?
+                        }
+                    } else {
+                        geometry.sample_reading(tracks, view, true)?
+                    };
                     geometry.reading_scroll = Some(view.scroll);
                     if axes != [None; 2]
                         && let Entry::Vacant(entry) =
@@ -2196,13 +2275,7 @@ impl MountedBundle {
                     .virtual_scrolls
                     .get_mut(&parent)
                 {
-                    if sample.origin != [0.0; 2] {
-                        scroll.origin = sample.origin;
-                    }
-                    for (total, size) in scroll.extent.iter_mut().zip(window.geometry.scroll_extent)
-                    {
-                        *total = total.max(size);
-                    }
+                    scroll.include(&window.geometry);
                 }
             }
         }

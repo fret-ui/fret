@@ -1564,6 +1564,18 @@ impl UiTree {
         Ok(self.insert_node(Some(parent), kind, style))
     }
 
+    /// Reserves first-use state for a virtual window's physical nodes and row roots.
+    #[doc(hidden)]
+    pub fn reserve_virtual_recycling(&mut self, nodes: usize, roots: usize, has_keys: bool) {
+        self.reserve_command_scopes(roots);
+        self.occupants.reserve_recycling(nodes);
+        if has_keys {
+            // Row keys are already indexed. Leave room to rehash in place as
+            // replacing them accumulates tombstones at a constant live count.
+            self.keyed_nodes.reserve(self.keyed_nodes.len());
+        }
+    }
+
     /// Resolves a key only when exactly one live node in this lexical subtree matches.
     pub fn find_unique_by_key(&self, root: NodeId, key: &str) -> Option<NodeId> {
         let mut matches = self

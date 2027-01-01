@@ -93,6 +93,14 @@ impl Default for OccupantTable {
 }
 
 impl OccupantTable {
+    pub(crate) fn reserve_recycling(&mut self, nodes: usize) {
+        self.by_node.reserve(nodes);
+        // Physical slots stay put, but each rebind replaces a reverse lookup key.
+        // Keep the reverse index sparse enough to reclaim tombstones in place.
+        self.by_semantics_id
+            .reserve(self.by_semantics_id.len() + 2 * nodes);
+    }
+
     #[cfg(debug_assertions)]
     pub(crate) fn retired(&self, id: NodeId) -> bool {
         !self.by_node.contains_key(&id)
