@@ -65,13 +65,25 @@ impl SyncWork {
         // Sparse edits can have arbitrarily deep lexical and layout paths.
         // Preserve the paths just used, independently of the dirty-node count.
         let path_capacity = capacity.max(self.sparse.len());
+        // Sparse edits span both stores. Bulk passes must release their
+        // order immediately, before the next allocation-free small edit.
+        let order_capacity = if self.dense.len() <= WARM_SCRATCH_CAPACITY {
+            capacity.max(self.order.len())
+        } else {
+            path_capacity
+        };
+        // A scoped pass will stage the remaining surfaces' slots again.
+        let mut dense_capacity = capacity.saturating_mul(2);
+        if !self.all_in_scope {
+            dense_capacity = dense_capacity.max(self.dense.len());
+        }
         self.sparse.clear();
         self.order.clear();
         self.dense.clear();
-        self.dense.shrink_to(capacity.saturating_mul(2));
+        self.dense.shrink_to(dense_capacity);
         self.sparse
             .shrink_to(path_capacity.max(WARM_SCRATCH_CAPACITY * 2));
-        self.order.shrink_to(path_capacity);
+        self.order.shrink_to(order_capacity);
     }
 
     fn facts(&self, node: NodeId) -> Facts {
@@ -237,7 +249,9 @@ impl LayoutState {
         if slots != 0 {
             batch.dense.resize(slots, Facts::default());
         }
-        batch.order.reserve(self.pending.len());
+        if scope.all_roots {
+            batch.order.reserve(self.pending.len());
+        }
         #[cfg(test)]
         {
             batch.lookups = 0;
@@ -269,10 +283,6 @@ impl LayoutState {
         refresh.clear();
         // Bucket a bulk remount by arena index to visit adjacent rows together.
         // The sparse tail still scales with the edit, even after a large removal.
-        if dense {
-            stack.reserve(self.pending.len());
-            self.changed.reserve(self.pending.len());
-        }
         for (&id, &work) in &self.pending {
             let index = calc::node_index(id) as usize;
             let slot = batch.facts_mut(id);
@@ -291,6 +301,13 @@ impl LayoutState {
                     batch.all_in_scope = false;
                 }
             }
+        }
+        // Ordered paths include clean ancestors. Only pending nodes are
+        // candidates for both the style stack and post-layout queue here.
+        let scheduled = batch.order.len().min(self.pending.len());
+        if scheduled >= WARM_SCRATCH_CAPACITY {
+            stack.reserve(scheduled);
+            self.changed.reserve(scheduled);
         }
         // Display changes must settle before a parent propagates cell placement.
         for &id in &batch.order {
@@ -834,6 +851,81 @@ mod tests {
         for count in [33, 63, 64, 65] {
             check_warm_edits(&mut tree, &leaves[..count]);
         }
+    }
+
+    #[test]
+    fn sparse_viewport_paths_keep_their_order_capacity() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, sized(800., 600.));
+        let mut leaf = root;
+        for _ in 0..48 {
+            let mut parent = root;
+            for _ in 0..2 {
+                parent = tree
+                    .spawn_child(parent, NodeKind::Box, sized(12., 10.))
+                    .unwrap();
+            }
+            leaf = tree
+                .spawn_child(
+                    parent,
+                    NodeKind::Box,
+                    sized(1., 10.).with(|s| s.width = Length::Vw(1.)),
+                )
+                .unwrap();
+        }
+        let mut resize = |width| {
+            tree.layout(LayoutPass::new(ViewportMetrics::new([width, 600.])));
+            tree.clear_dirty();
+            assert_eq!(tree.layout.relative.len(), 48);
+            assert_eq!(tree.len(), 145);
+            assert_eq!(tree.local_bounds(leaf).unwrap().width, width / 100.);
+        };
+        for width in [800., 900., 800., 900.] {
+            resize(width);
+        }
+        let counts = allocation_counter::measure(|| {
+            for width in [800., 900., 800., 900.] {
+                resize(width);
+            }
+        });
+        assert_eq!((counts.count_total, counts.bytes_total), (0, 0));
+    }
+
+    #[test]
+    fn scoped_leaf_edits_ignore_other_pending_surface_reservations() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, sized(800., 600.));
+        let leaf = tree
+            .spawn_child(root, NodeKind::Box, sized(2., 20.))
+            .unwrap();
+        let other = tree.spawn(NodeKind::Box, sized(800., 600.));
+        for _ in 1..200 {
+            tree.spawn_child(other, NodeKind::Box, sized(2., 20.))
+                .unwrap();
+        }
+        let mut frame = |width| {
+            tree.node_mut(leaf)
+                .unwrap()
+                .edit_style(|s| s.width = Length::Px(width))
+                .unwrap();
+            tree.layout(
+                LayoutPass::new(ViewportMetrics::new([800., 600.]))
+                    .for_root(root, RootSizing::Surface),
+            );
+            tree.clear_dirty();
+            assert_eq!(tree.local_bounds(leaf).unwrap().width, width);
+            assert_eq!(tree.layout.pending.len(), 200);
+            assert!(tree.node_layout_pending(other));
+        };
+        for width in [3., 4., 3., 4.] {
+            frame(width);
+        }
+        let counts = allocation_counter::measure(|| {
+            for width in [3., 4., 3., 4.] {
+                frame(width);
+            }
+        });
+        assert_eq!((counts.count_total, counts.bytes_total), (0, 0));
     }
 
     #[test]

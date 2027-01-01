@@ -119,6 +119,12 @@ impl LayoutState {
         };
     }
 
+    // Eager resolution can turn viewport, safe-area and rem lengths into
+    // pixels. The dependency map also records inherited text metrics.
+    pub(crate) fn has_relative_units(&self, id: NodeId) -> bool {
+        !self.relative.is_empty() && self.relative.contains_key(&id)
+    }
+
     pub(crate) fn stable_band_insets(&self, id: NodeId) -> bool {
         self.styles
             .style(self.nodes[id].style)

@@ -511,6 +511,120 @@ fn overflowing_lines_above_clip_survive_fixed_manual_and_flex_shrunk_heights() {
     }
 }
 
+fn relative_ink_resize(kind: NodeKind, widths: [f32; 2], scroll: f32) -> DrawList {
+    use crate::{
+        layout::JustifyContent,
+        runtime::{InkSlotId, LayoutNodeFlags, MetricField, TextMetrics},
+    };
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Percent(100.);
+            s.height = Length::Px(60.);
+            s.flex_direction = FlexDirection::Column;
+            s.overflow_y = Overflow::Scroll;
+        }),
+    );
+    for _ in 0..BAND_THRESHOLD {
+        tree.spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Percent(100.);
+                s.height = Length::Px(20.);
+                s.flex_shrink = 0.;
+                s.flex_direction = FlexDirection::Row;
+                s.justify_content = JustifyContent::END;
+            }),
+        )
+        .unwrap();
+    }
+    let row = tree.children(root)[0];
+    let text = matches!(kind, NodeKind::Text(_));
+    let width = if text { 100. } else { 20. };
+    let leaf = tree
+        .spawn_child(
+            row,
+            kind,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(width);
+                s.height = Length::Px(20.);
+                s.flex_shrink = 0.;
+                s.text_color = Color::WHITE;
+                if !text {
+                    s.padding.start = Length::Vw(10.);
+                }
+            }),
+        )
+        .unwrap();
+    if text {
+        assert!(tree.set_node_typography(
+            row,
+            TextMetrics {
+                font_size: MetricField::Literal(Length::Vw(5.)),
+                ..TextMetrics::default()
+            },
+            InkSlotId::default(),
+            LayoutNodeFlags::OVERRIDE_FONT_SIZE
+        ));
+    }
+    let mut frame = CheckedFrame::default();
+    frame.text.register_font_bytes(font_test_data::AHEM);
+    for (pass, viewport) in widths.into_iter().enumerate() {
+        tree.layout(
+            LayoutPass::new(ViewportMetrics::new([viewport, 60.]))
+                .for_surface(UiSurface::Offscreen {
+                    width: viewport,
+                    height: 60.,
+                    scale_factor: 1.,
+                })
+                .with_text(&mut frame.text, 1.),
+        );
+        assert_eq!(
+            tree.local_bounds(leaf),
+            Some(Rect::new(viewport - width, 0., width, 20.))
+        );
+        if pass == 0 {
+            assert!(tree.set_scroll_offset(root, [0., scroll]));
+        }
+        frame.draw(&tree, root);
+        let order = &frame.cache.orders[&(tree.id(), root)];
+        let mut cold = ClipChildBands::default();
+        cold.refresh(&tree, root, &order.nodes, 1., frame.text.font_scope());
+        let bands = &order.bands.groups[&root].intervals;
+        assert_eq!(*bands, cold.groups[&root].intervals);
+        assert_eq!(
+            bands.window(scroll - 2., scroll + 62.).contains(&0),
+            pass == 1
+        );
+        if pass == 0 {
+            assert!(order.bands.local.contains_key(&row));
+        }
+    }
+    frame.out
+}
+
+#[test]
+fn relative_ink_stroke_enters_clip_after_horizontal_translation() {
+    use fret_render::{Icon, IconPath, IconStyle};
+    let icon = Icon::new([IconPath::new("M0 10H10", IconStyle::Stroke { width: 10. })])
+        .with_view_box(Rect::new(0., 0., 10., 10.));
+    let out = relative_ink_resize(NodeKind::Icon(icon), [180., 40.], 24.);
+    assert_eq!(out.icons().len(), 1);
+}
+
+#[test]
+fn relative_ink_inherited_font_enters_clip_after_horizontal_translation() {
+    let out = relative_ink_resize(NodeKind::Text("A\nB\nC\nD".into()), [200., 600.], 100.);
+    assert!(
+        out.commands()
+            .iter()
+            .any(|cmd| matches!(cmd, DrawCmd::GlyphRun { .. }))
+    );
+    assert!(!out.glyphs().is_empty());
+}
+
 #[test]
 fn fitted_stroke_enters_clip_in_logical_pixels() {
     use fret_render::{Icon, IconPath, IconStyle};

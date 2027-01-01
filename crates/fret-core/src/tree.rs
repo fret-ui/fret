@@ -2982,13 +2982,11 @@ impl UiTree {
                 || !self.stable_horizontal_band(id, old.width != new.width))
         {
             self.invalidate_hit_band_path(parent);
-            // A percentage inset can change ink on a translated row even
-            // when both dimensions still match its local key.
-            self.invalidate_paint_band_path(if self.layout.stable_band_insets(id) {
-                parent
-            } else {
-                id
-            });
+            // Relative insets and inherited text metrics can change ink on
+            // the row itself while both dimensions still match its key.
+            let invalidate_self =
+                !self.layout.stable_band_insets(id) || self.layout.has_relative_units(id);
+            self.invalidate_paint_band_path(if invalidate_self { id } else { parent });
         }
         self.advance_paint_revision(id);
     }

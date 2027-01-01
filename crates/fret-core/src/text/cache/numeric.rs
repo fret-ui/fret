@@ -69,7 +69,7 @@ pub(super) struct NumericProfiles {
 
 impl Profile {
     fn heap_bytes(&self) -> usize {
-        let style = super::measured::style_bytes(&self.style) - size_of::<TextStyle>();
+        let style = super::measured::style_heap_bytes(&self.style);
         let ProfileData::Ready(glyphs) = &self.data else {
             return style;
         };
@@ -550,19 +550,27 @@ impl NumericProfiles {
 
     fn admit(&mut self, profile: Profile) -> Option<()> {
         let bytes = profile.heap_bytes();
-        if bytes + self.entries.capacity().max(1) * size_of::<Profile>() > self.budget {
+        let slot = size_of::<Profile>();
+        if bytes + slot > self.budget {
             return None;
         }
-        let mut used = self.used_bytes() + bytes;
+        // Evict by live cost first. Unused slots from lightweight proofs
+        // must not prevent a counter from upgrading to a glyph table.
+        let mut heap = bytes + self.entries.iter().map(Profile::heap_bytes).sum::<usize>();
         while self.entries.len() == MAX_PROFILES
-            || used > self.budget
-            || (self.entries.len() == self.entries.capacity()
-                && used + size_of::<Profile>() > self.budget)
+            || heap + (self.entries.len() + 1) * slot > self.budget
         {
-            used -= self.entries.pop_back()?.heap_bytes();
+            heap -= self.entries.pop_back()?.heap_bytes();
+        }
+        if heap + self.entries.capacity() * slot > self.budget {
+            self.entries.shrink_to(self.entries.len() + 1);
         }
         self.entries.reserve_exact(1);
+        if heap + self.entries.capacity() * slot > self.budget {
+            return None;
+        }
         self.entries.push_front(profile);
+        debug_assert!(self.used_bytes() <= self.budget);
         Some(())
     }
 
@@ -692,6 +700,100 @@ mod tests {
                 (profiles.probes, profiles.used_bytes(), profiles.budget()),
                 (0, 0, 0)
             );
+        }
+    }
+
+    #[test]
+    fn monospaced_history_leaves_room_for_a_ready_counter() {
+        let mut cache = TextLayoutCache::with_budget(64 * 1024);
+        cache.register_font_bytes(font_test_data::AHEM);
+        let style = TextStyle::default().with(|s| s.font_family = "Ahem".into());
+        let key = key();
+        let mut glyphs = Vec::new();
+        let mut prepare = |cache: &mut TextLayoutCache, label: &str, size| {
+            cache.shaper.prepare_numeric(
+                key,
+                label,
+                style.resolved(size),
+                1.,
+                (AvailableSpace::MaxContent, false),
+                &mut glyphs,
+            )
+        };
+        for size in 10..18 {
+            assert!(prepare(&mut cache, "Label", size as f32).is_none());
+        }
+        let profiles = &cache.shaper.numeric_profiles;
+        assert_eq!(profiles.budget(), 4096);
+        assert!(
+            profiles.entries.capacity() * size_of::<Profile>() + size_of::<[Glyph; 128]>()
+                > profiles.budget()
+        );
+        assert!(
+            profiles
+                .entries
+                .iter()
+                .all(|p| matches!(p.data, ProfileData::Monospaced))
+        );
+        assert!(
+            profiles
+                .entries
+                .iter()
+                .any(|p| p.style.font_size == Length::Px(14.))
+        );
+        assert!(prepare(&mut cache, "42", 14.).is_some());
+        let profiles = &cache.shaper.numeric_profiles;
+        assert!(matches!(profiles.entries[0].data, ProfileData::Ready(_)));
+        assert!(profiles.used_bytes() <= profiles.budget());
+        let probes = profiles.probes;
+        let counts = allocation_counter::measure(|| {
+            for label in ["43", "44", "45"] {
+                assert!(prepare(&mut cache, label, 14.).is_some());
+            }
+        });
+        assert_eq!((counts.count_total, counts.bytes_total), (0, 0));
+        assert_eq!(cache.shaper.numeric_profiles.probes, probes);
+    }
+
+    #[test]
+    fn numeric_style_charges_each_heap_string_at_its_own_alignment() {
+        use std::alloc::Layout;
+        for (family, locale) in [(3, 2), (25, 2), (3, 29), (25, 29)] {
+            let style = TextStyle::default().with(|s| {
+                s.font_family = "f".repeat(family).into();
+                s.locale = Some("x".repeat(locale).into());
+            });
+            let arc = Layout::new::<[usize; 2]>();
+            let string = |len| {
+                if len < 24 {
+                    0
+                } else {
+                    arc.extend(Layout::array::<u8>(len).unwrap())
+                        .unwrap()
+                        .0
+                        .pad_to_align()
+                        .size()
+                }
+            };
+            let heap = string(family) + string(locale);
+            assert_eq!(
+                super::super::measured::style_bytes(&style),
+                size_of::<TextStyle>() + arc.size() + heap
+            );
+            let candidate = || Profile {
+                style: style.clone(),
+                repertoire: DIGITS,
+                scale: 1.,
+                data: ProfileData::Unavailable,
+            };
+            let exact = size_of::<Profile>() + heap;
+            // Isolate the admission boundary below the public minimum partition.
+            let mut profiles = NumericProfiles::new(4096);
+            profiles.budget = exact - 1;
+            assert_eq!(profiles.admit(candidate()), None);
+            profiles.budget = exact;
+            assert_eq!(profiles.admit(candidate()), Some(()));
+            assert_eq!(profiles.used_bytes(), exact);
         }
     }
 

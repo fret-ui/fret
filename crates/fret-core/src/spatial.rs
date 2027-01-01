@@ -1241,7 +1241,8 @@ impl UiTree {
     }
 
     pub(crate) fn stable_horizontal_band(&self, id: NodeId, resized: bool) -> bool {
-        self.layout.stable_band_insets(id)
+        !self.layout.has_relative_units(id)
+            && self.layout.stable_band_insets(id)
             && !self.dynamic_band_node(id)
             && !self.styles.hit_slops.contains_key(id)
             && !self.styles.clip_axes(id).contains(&true)
