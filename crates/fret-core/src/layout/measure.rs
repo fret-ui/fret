@@ -92,9 +92,18 @@ impl LeafSources<'_> {
             {
                 space.height = SolverSpace::MaxContent;
             }
+            // Native text measures the available content width. Cache the natural
+            // advance across equivalent probes and restore the known size below.
+            let width_override = known.width.filter(|&w| {
+                plain && known.height.is_none() && space.width == SolverSpace::Definite(w)
+            });
+            let mut known = known;
+            if width_override.is_some() {
+                known.width = None;
+            }
             let bits = [known.width, known.height].map(|value| value.map(f32::to_bits));
             let key = (id, bits, [space.width, space.height].map(space_key));
-            let ((size, line), margin) = *measures.entry(key).or_insert_with(|| {
+            let ((mut size, line), margin) = *measures.entry(key).or_insert_with(|| {
                 // Keep the unconstrained content measurement, never a stretched
                 // border box. Taffy still computes padding and clamps each probe.
                 let authored = TextStyle::defaulted(self.styles.get(id));
@@ -178,6 +187,9 @@ impl LeafSources<'_> {
                 });
                 (measured, margin)
             });
+            if let Some(width) = width_override {
+                size.width = width;
+            }
             measured_ink = margin.map(|margin| (known.width, space.width, margin));
             first_line = line;
             size.map(|extent| node::solver_length(extent, true))
@@ -297,9 +309,10 @@ pub(super) fn text_leaf_measure<'a>(
                 if valid {
                     lines.insert(id, natural);
                 }
-                if !valid
-                    || matches!(width, AvailableSpace::Definite(w) if w < natural.0.width)
-                    || known.width.is_some_and(|w| w < natural.0.width)
+                if width != AvailableSpace::MaxContent
+                    && (!valid
+                        || matches!(width, AvailableSpace::Definite(w) if w < natural.0.width)
+                        || known.width.is_some_and(|w| w < natural.0.width))
                 {
                     probe(width)
                 } else {

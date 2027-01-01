@@ -651,6 +651,7 @@ pub(super) fn publish_layout(
     let mut bounds_changed = false;
     let revision = tree.layout.next_geometry_revision();
     let mut last_surface = None;
+    let mut invalidated = None;
     for id in changed.drain(..) {
         let previous_scroll = if tree.layout.overlay_scroll_geometry.is_empty() {
             None
@@ -682,7 +683,8 @@ pub(super) fn publish_layout(
         }
         // Solver and virtual-slot updates publish natural boxes through one shared reveal transform.
         let bounds = tree.natural_to_display_bounds(id, bounds);
-        let geometry_changed = tree.write_local_bounds_in_layout(id, bounds, true);
+        let geometry_changed =
+            tree.write_local_bounds_in_layout(id, bounds, true, &mut invalidated);
         if geometry_changed {
             tree.refresh_relative_keyframes(id);
         }

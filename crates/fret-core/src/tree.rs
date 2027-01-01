@@ -2975,20 +2975,29 @@ impl UiTree {
         self.advance_paint_revision(id);
     }
 
-    pub(crate) fn mark_layout_paint(&mut self, id: NodeId, old: Rect, new: Rect) {
-        if let Some(parent) = self.parent(id)
-            && (old.y != new.y
-                || old.height != new.height
-                || !self.stable_horizontal_band(id, old.width != new.width))
-        {
-            self.invalidate_hit_band_path(parent);
-            // Relative insets and inherited text metrics can change ink on
-            // the row itself while both dimensions still match its key.
-            let invalidate_self =
-                !self.layout.stable_band_insets(id) || self.layout.has_relative_units(id);
-            self.invalidate_paint_band_path(if invalidate_self { id } else { parent });
-        }
+    pub(crate) fn mark_layout_paint(
+        &mut self,
+        id: NodeId,
+        old: Rect,
+        new: Rect,
+        invalidated: &mut Option<(NodeId, u64)>,
+    ) {
         self.advance_paint_revision(id);
+        let Some(parent) = self.parent(id) else {
+            return;
+        };
+        let stable_units = self.stable_band_units(id);
+        if !stable_units
+            || old.y != new.y
+            || old.height != new.height
+            || !self.stable_horizontal_band(id, old.width != new.width)
+        {
+            let previous = invalidated.replace((parent, self.paint_mutation_rev));
+            let stop = previous
+                .filter(|&(_, rev)| rev == self.paint_mutation_rev)
+                .map(|(node, _)| node);
+            self.invalidate_layout_bands(parent, (!stable_units).then_some(id), stop);
+        }
     }
 
     fn advance_paint_revision(&mut self, id: NodeId) {
