@@ -35,8 +35,10 @@ pub use gradient::{
 };
 pub use painter::{CanvasCmd, CanvasTriangle, Painter2D, Stroke};
 pub use panner::{
-    AxisTick, AxisTicks, AxisTransform, GridAxis, GridLine, GridTick, MAX_GRID_LINES, SnapGrid,
-    VelocityTracker, ViewGrid, ViewPanner, ViewportPhysicsConfig,
+    AxisTick, AxisTicks, AxisTransform, GridAxis, GridLine, GridTick, MAX_GRID_LINES,
+    MagneticSnap1D, SnapGrid, VelocityTracker, ViewGrid, ViewPanner, ViewportGesture,
+    ViewportGesturePolicy, ViewportPhysicsConfig, decode_viewport_gesture, pane_contains,
+    pane_local_point,
 };
 pub use path::{
     FlattenedEdge, PathBuilder, PathHit, PathSample, VectorPath, flatten_arc, flatten_cubic,

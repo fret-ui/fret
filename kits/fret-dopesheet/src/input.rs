@@ -11,6 +11,7 @@ use dopesheet::{
     model::{CurveKey, TimelineDoc, TrackKind},
     transaction::{CommitKind, CommitSummary},
 };
+use fret_canvas::pane_local_point;
 use fret_core::{
     CursorIcon, InputEvent, KeyCode, Modifiers, NavDirection, OccupantId, PointerButton, PointerId,
     SeatId, UiTree, behaviors::Interaction,
@@ -414,15 +415,6 @@ fn keys(m: Modifiers, extra: Modifiers) -> Keys {
     }
 }
 
-fn local(pane: Rect, [x, y]: [f32; 2]) -> Option<(f32, f32)> {
-    let point = (x - pane.x, y - pane.y);
-    (pane.width.is_finite()
-        && pane.height.is_finite()
-        && (0.0..pane.width).contains(&point.0)
-        && (0.0..pane.height).contains(&point.1))
-    .then_some(point)
-}
-
 struct PaneAccess {
     editable: bool,
 }
@@ -508,16 +500,17 @@ fn route(
         }
     }
     let (width, height) = s.viewport().canvas_px;
-    let Some(pointer_px) = local(pane, point) else {
+    let Some([x, y]) = pane_local_point(pane, point) else {
         return blur(s);
     };
-    if pointer_px.0 >= width
-        || pointer_px.1 >= height
-        || clip.is_some_and(|rect| local(rect, point).is_none())
+    if x >= width
+        || y >= height
+        || clip.is_some_and(|rect| pane_local_point(rect, point).is_none())
         || s.capture.is_some_and(|c| c.layout != layout)
     {
         return blur(s);
     }
+    let pointer_px = (x, y);
     let mut modifiers = keys(m, Modifiers::default());
     match *event {
         InputEvent::PointerDown {

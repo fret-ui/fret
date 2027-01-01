@@ -33,7 +33,16 @@ impl SnapGrid {
 
     /// Rounds one coordinate to the nearest grid line, including undisplayed lines.
     pub fn snap(self, value: f64) -> f64 {
-        let snapped = (value / self.step).round() * self.step;
+        Self::snap_interval(value, self.step)
+    }
+
+    /// Rounds to an origin-aligned interval, with halfway cases rounded away from zero.
+    /// Nonpositive or nonfinite steps and unrepresentable results leave `value` unchanged.
+    pub fn snap_interval(value: f64, step: f64) -> f64 {
+        if !step.is_finite() || step <= 0.0 {
+            return value;
+        }
+        let snapped = (value / step).round() * step;
         if snapped.is_finite() {
             normalize_zero(snapped)
         } else {
