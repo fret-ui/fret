@@ -1,10 +1,14 @@
 use std::{
     hash::{Hash, Hasher},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
 };
 
 use rustc_hash::FxHasher;
 
+use super::measured::{BreakUnits, Metrics};
 use super::{Length, ResolvedTextStyle, TextLayout, TextStyle, hash_resolved_style, layout_bytes};
 
 const MAX_SLOTS: usize = 2048;
@@ -12,6 +16,7 @@ const EMPTY: u16 = u16::MAX;
 const MAX_KEY_BYTES: usize = 4 * 1024;
 const SLOT_BYTES: usize = size_of::<Option<SharedLine>>() + size_of::<u16>();
 const MAX_SLOT_BYTES: usize = 96 * 1024;
+const UNIT_COUNTER_BYTES: usize = 2 * size_of::<usize>() + size_of::<AtomicUsize>();
 
 pub(super) struct SharedShape {
     pub(super) layout: Arc<TextLayout>,
@@ -24,8 +29,9 @@ pub(super) struct SharedShape {
 }
 
 pub(super) struct SharedLine {
+    pub(super) units: Option<Arc<BreakUnits>>,
     pub(super) shape: Option<SharedShape>,
-    pub(super) metrics: super::measured::Metrics,
+    pub(super) metrics: Metrics,
     scale: f32,
     pub(super) canonical: Option<f32>,
     bucket: u16,
@@ -50,6 +56,7 @@ pub(super) struct ShortLayouts {
     shape_hand: usize,
     shape_bytes: usize,
     measurement_bytes: usize,
+    unit_bytes: Option<Arc<AtomicUsize>>,
     heads: Vec<u16>,
 }
 
@@ -75,6 +82,7 @@ impl ShortLayouts {
             shape_hand: 0,
             shape_bytes: 0,
             measurement_bytes: 0,
+            unit_bytes: None,
             heads: Vec::new(),
         }
     }
@@ -84,7 +92,12 @@ impl ShortLayouts {
     }
 
     fn payload_budget(&self) -> usize {
-        self.total_budget - self.slot_count * SLOT_BYTES
+        self.total_budget
+            - self.slot_count * SLOT_BYTES
+            - self
+                .unit_bytes
+                .as_ref()
+                .map_or(0, |bytes| UNIT_COUNTER_BYTES + bytes.load(Relaxed))
     }
 
     fn entry_limit(&self) -> usize {
@@ -342,6 +355,44 @@ impl ShortLayouts {
         }
     }
 
+    // Reserve only spare capacity. Unique paragraphs beyond the shared
+    // working set retain their projection in the node LRU instead.
+    pub(super) fn publish_paragraph(
+        &mut self,
+        home: Option<usize>,
+        input: super::MeasureInput<'_>,
+        metrics: Metrics,
+        units: Option<BreakUnits>,
+    ) -> Option<Arc<BreakUnits>> {
+        let Some(home) = home else {
+            return units.map(Arc::new);
+        };
+        let i = self
+            .index(home, input.text, input.style, input.scale)
+            .unwrap_or_else(|| self.admit(home, input.text, input.style, input.scale));
+        let budget = self.payload_budget();
+        let limit = self.entry_limit();
+        let line = self.slots[i].as_mut()?;
+        line.touched = true;
+        line.metrics = metrics;
+        let mut units = units?;
+        let bytes = units.bytes()
+            + if self.unit_bytes.is_none() {
+                UNIT_COUNTER_BYTES
+            } else {
+                0
+            };
+        // Preserve room for any already admitted key, even if all shared
+        // projections stay pinned by nodes through a full clock rotation.
+        if bytes > budget - self.used_bytes.max(limit) {
+            return Some(Arc::new(units));
+        }
+        units.charge_shared(self.unit_bytes.get_or_insert_with(Default::default));
+        let units = Arc::new(units);
+        line.units = Some(Arc::clone(&units));
+        Some(units)
+    }
+
     pub(super) fn measure(
         &mut self,
         home: usize,
@@ -388,6 +439,7 @@ impl ShortLayouts {
             }
         };
         self.slots[slot] = Some(SharedLine {
+            units: None,
             shape: None,
             bucket: home as u16,
             next: std::mem::replace(&mut self.heads[home], slot as u16),

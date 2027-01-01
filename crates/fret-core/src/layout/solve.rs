@@ -798,6 +798,8 @@ pub(super) struct LayoutCaches {
     #[cfg(test)]
     resized_rows: usize,
     #[cfg(test)]
+    placed_columns: usize,
+    #[cfg(test)]
     probes: usize,
     #[cfg(test)]
     text_misses: usize,
@@ -1267,6 +1269,7 @@ type CompletedRequests = FxHashMap<TaffyId, SmallVec<[(LayoutRequest, LayoutOutp
 
 #[derive(Default)]
 pub(super) struct LayoutWork {
+    natural_body: Option<(TaffyId, f32)>,
     depth: u8,
     deferred: Option<LayoutRequest>,
     completed: CompletedRequests,
@@ -2400,6 +2403,7 @@ mod single_line {
                 cross: self.cross,
                 margin: self.margin,
                 definite_height: self.definite_height,
+                body_height: None,
                 basis: self.basis,
                 grow: self.grow,
                 minimum: self.minimum,
@@ -2986,6 +2990,63 @@ mod single_line {
             output
         }
 
+        // The row already measured the leaf at this exact border-box width.
+        // Eliminate distribution only when the fixed header and natural body
+        // leave exactly zero space to redistribute. The header's block size
+        // is independent of width, but its inline size and overflow may change.
+        fn place_natural(
+            &self,
+            tree: &mut Solve<'_>,
+            id: TaffyId,
+            known: Size<Option<f32>>,
+            body_height: f32,
+        ) -> Option<LayoutOutput> {
+            let width = known.width?;
+            let height = known.height?;
+            let &[header, body] = tree.children(id) else {
+                return None;
+            };
+            let head = tree.outer_style(header);
+            let header_height = head.size.height.into_option()?;
+            if self.scroll
+                || self.inset != Edges::ZERO
+                || self.line.axis.row
+                || self.min.height.is_some_and(|min| width < min)
+                || self.max.height.is_some_and(|max| width > max)
+                || !head.size.width.is_auto()
+                || !head.min_size.width.is_auto()
+                || !head.max_size.width.is_auto()
+                || !tree.outer_style(body).proofs.zero_insets
+                || header_height + body_height + self.gap != height
+            {
+                return None;
+            }
+            // A start-aligned header in an authored column is fit-content.
+            // Keep its ordinary cross probe (or cache hit) and final layout.
+            let mut head = self.line.item(tree, header);
+            self.line.cross(tree, &mut head, height, Some(width));
+            let leaf = Column {
+                id: taffy_id(body),
+                main: body_height,
+                cross: width,
+                margin: 0.,
+                definite_height: self.line.definite_main,
+                body_height: None,
+                basis: body_height,
+                grow: 0.,
+                minimum: body_height,
+                maximum: None,
+                hypothetical: body_height,
+                rigid: true,
+            };
+            let items = [head.column(), leaf].into_iter();
+            #[cfg(test)]
+            {
+                tree.caches.placed_columns += 1;
+            }
+            Some(self.place(tree, items, Size { width, height }, 0., width, None))
+        }
+
         fn place(
             &self,
             tree: &mut Solve<'_>,
@@ -3139,6 +3200,9 @@ mod single_line {
                     _ if reverse_cross => remaining,
                     _ => 0.,
                 };
+                // Scope the proof to this final request. Cache hits and
+                // deferred solves must not leak it to another container.
+                tree.work.natural_body = i.body_height.map(|height| (i.id, height));
                 let mut result = tree.compute_child_layout(
                     i.id,
                     LayoutInput {
@@ -3159,6 +3223,7 @@ mod single_line {
                         vertical_margins_are_collapsible: taffy::Line::FALSE,
                     },
                 );
+                tree.work.natural_body = None;
                 let main = if reverse_main {
                     cursor - offset - edges.right - result.size.width
                 } else {
@@ -3361,6 +3426,13 @@ mod single_line {
             scroll: s.overflow.x.is_scroll_container() || s.overflow.y.is_scroll_container(),
             suppress: s.contain.suppresses_baseline(),
         };
+        if let Some((column, body_height)) = tree.work.natural_body
+            && column == id
+            && input.run_mode == RunMode::PerformLayout
+            && let Some(output) = container.place_natural(tree, id, known, body_height)
+        {
+            return Some(output);
+        }
         if axis.row
             && let Some(mut plan) = tree.caches.rows.get_mut(node).map(std::mem::take)
         {
@@ -4052,6 +4124,8 @@ impl crate::UiTree {
 
 #[cfg(test)]
 mod flex_parity {
+    mod messages;
+
     use crate::{
         NodeKind, NodeStyle, UiTree,
         layout::{

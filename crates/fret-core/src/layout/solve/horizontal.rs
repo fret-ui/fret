@@ -9,6 +9,7 @@ pub(super) struct Column {
     pub(super) cross: f32,
     pub(super) margin: f32,
     pub(super) definite_height: bool,
+    pub(super) body_height: Option<f32>,
     pub(super) basis: f32,
     pub(super) grow: f32,
     pub(super) minimum: f32,
@@ -93,20 +94,23 @@ fn natural_column(tree: &Solve<'_>, id: NodeId) -> bool {
                     matches!(tree.kinds[child], NodeKind::Text(_))
                         && tree.children(taffy_id(child)).is_empty()
                         && item.size.height.is_auto()
-                        && item.size.width.is_auto()
+                        // Fret uses border boxes. With zero margins a full
+                        // percentage and a stretched auto width have the same
+                        // definite inline constraint, including in RTL.
+                        && (item.size.width == Dimension::percent(1.).into()
+                            || item.size.width.is_auto() && matches!(
+                                item.align_self.unwrap_or(s.align_items),
+                                Align::NORMAL | Align::STRETCH
+                            ))
                         && item.min_size.width.is_auto()
                         && item.max_size.width.is_auto()
-                        && matches!(
-                            item.align_self.unwrap_or(s.align_items),
-                            Align::NORMAL | Align::STRETCH
-                        )
                 } else {
                     item.size.height.into_option().is_some() && item.proofs.zero_insets
                 }
         })
 }
 
-fn natural_height(tree: &mut Solve<'_>, i: Column) -> Option<f32> {
+fn natural_height(tree: &mut Solve<'_>, i: &mut Column) -> Option<f32> {
     let s = tree.outer_style(node_id(i.id));
     let children = tree.children(i.id);
     let (leaf, width, headers, gaps, padding) =
@@ -156,6 +160,7 @@ fn natural_height(tree: &mut Solve<'_>, i: Column) -> Option<f32> {
     if leaf != i.id {
         let edges = tree.nodes[node_id(leaf)].measured;
         height = height.max(basis_insets(edges.padding, edges.border).height);
+        i.body_height = Some(height);
     }
     Some(headers + height + gaps + padding)
 }
@@ -345,7 +350,7 @@ impl Plan {
                 .iter_mut()
                 .filter(|i| i.grow > 0.)
             {
-                i.cross = natural_height(tree, *i)?;
+                i.cross = natural_height(tree, i)?;
                 let m = tree.nodes[node_id(i.id)].measured.margin;
                 height = height.max(i.cross + (m.top + m.bottom));
             }
