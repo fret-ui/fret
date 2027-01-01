@@ -7,6 +7,7 @@ use fret_a11y::{Accessibility, ActionResult, GraftTarget};
 use fret_core::text::TextLayoutCache;
 use fret_core::{NodeId, NodeKind, NodeStyle, UiTree};
 
+mod budget;
 mod focus;
 mod lifecycle;
 mod semantics;

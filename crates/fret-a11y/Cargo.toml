@@ -18,6 +18,7 @@ exclude = ["/tests/"]
 workspace = true
 
 [dependencies]
+rustc-hash = { workspace = true }
 accesskit = { workspace = true }
 fret-core = { workspace = true }
 
