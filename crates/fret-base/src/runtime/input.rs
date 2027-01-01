@@ -275,6 +275,7 @@ impl BaseRuntime {
         store: &DataStore,
         mount: &fret_data::runtime::MountedBundle,
         delta: &fret_data::patch::MountDelta,
+        spawned: &[NodeId],
     ) {
         let instance = mount.root_instance();
         let root = mount.root();
@@ -282,7 +283,7 @@ impl BaseRuntime {
             self.seat_scopes.remove(&instance);
         } else {
             let mut changed = !delta.removed.is_empty()
-                || !delta.spawned.is_empty()
+                || !spawned.is_empty()
                 || !delta.props_changed.is_empty()
                 || !delta.sessions_reset.is_empty();
             if let Some(scopes) = self.seat_scopes.get_mut(&instance) {
@@ -291,8 +292,7 @@ impl BaseRuntime {
                 }
             }
             for node in std::iter::once(root).chain(
-                delta
-                    .spawned
+                spawned
                     .iter()
                     .chain(&delta.props_changed)
                     .chain(&delta.sessions_reset)
