@@ -10,6 +10,7 @@ const MAX_SAMPLE: f32 = u16::MAX as f32;
 #[derive(Debug, Default)]
 pub(crate) struct Blur {
     horizontal: Vec<Sample>,
+    row_quant: Vec<Sample>,
     vertical: Vec<Sum>,
 }
 
@@ -27,14 +28,22 @@ impl Blur {
         let radius = radius as i64;
         let kernel = 2 * radius as u64 + 1;
         self.horizontal.resize(width * sample.height(), [0; 4]);
-        let x_range = (canvas.x0, canvas.x1 - 1);
+        let x_range = (sample.x0, sample.x1 - 1);
+        let reciprocal = BoxAverage::new(kernel);
+        self.row_quant.resize(sample.width(), [0; 4]);
         for (y, row) in (sample.y0..sample.y1).zip(self.horizontal.chunks_exact_mut(width)) {
-            let get = |x| {
-                pixels[canvas.index(x, y)].map(|value| (unit(value) * MAX_SAMPLE).round() as u16)
-            };
+            let start = canvas.index(sample.x0, y);
+            for (dst, src) in self
+                .row_quant
+                .iter_mut()
+                .zip(&pixels[start..start + sample.width()])
+            {
+                *dst = src.map(|value| (unit(value) * MAX_SAMPLE).round() as u16);
+            }
+            let get = |x| self.row_quant[(x - sample.x0) as usize];
             let mut sum = start_sum(output.x0, radius, x_range, get);
             for (x, pixel) in (output.x0..output.x1).zip(row) {
-                *pixel = sum.map(|value| ((value + kernel / 2) / kernel) as u16);
+                *pixel = sum.map(|value| reciprocal.round(value));
                 step(&mut sum, x, radius, x_range, get);
             }
         }
@@ -54,6 +63,27 @@ impl Blur {
                 step(sum, y, radius, y_range, |y| get(column, y));
             }
         }
+    }
+}
+
+// The radius is bounded by a u32 viewport side. Thus d < 2^33 and
+// n = sum + d/2 < 2^49. Rounding the reciprocal up adds less than
+// n/2^82 < 1/d to n/d, never enough to reach the next integer. The
+// entire product fits in 99 bits, even at the largest legal radius.
+struct BoxAverage {
+    multiplier: u128,
+    bias: u64,
+}
+impl BoxAverage {
+    fn new(kernel: u64) -> Self {
+        Self {
+            multiplier: (1u128 << 82).div_ceil(u128::from(kernel)),
+            bias: kernel / 2,
+        }
+    }
+    #[inline]
+    fn round(&self, sum: u64) -> u16 {
+        ((u128::from(sum + self.bias) * self.multiplier) >> 82) as u16
     }
 }
 
@@ -103,23 +133,48 @@ impl LayerFilters {
     ) -> Result<(), crate::CpuRenderError> {
         if let Some(plan) = fret_render::LayerBlur::new(effect.blur, scale_factor) {
             let filtered = gaussian(&mut self.pass, pixels, size, plan, false)?;
-            for (index, pixel) in pixels.iter_mut().enumerate() {
-                *pixel = filtered.sample_reduced(center(index, size));
-            }
+            filtered.expand(pixels, size);
         }
         if let Some(shadow) = effect.drop_shadow {
             crate::raster::reserve_vec(&mut self.silhouette, pixels.len())?;
             self.silhouette.resize(pixels.len(), [0.0; 4]);
             if let Some(plan) = fret_render::LayerBlur::new(shadow.blur, scale_factor) {
                 let filtered = gaussian(&mut self.pass, pixels, size, plan, true)?;
-                for (index, pixel) in self.silhouette.iter_mut().enumerate() {
-                    *pixel = filtered.sample_reduced(center(index, size));
-                }
+                filtered.expand(&mut self.silhouette, size);
             } else {
                 self.silhouette.copy_from_slice(pixels);
             }
             let offset = shadow.offset.map(|value| value * scale_factor);
             let tint = crate::pixel::premultiply(shadow.color);
+            // An integral translation samples just one alpha per pixel.
+            if size.into_iter().all(|v| v < 1 << 23)
+                && offset
+                    .into_iter()
+                    .all(|v| v.fract() == 0.0 && v.abs() < (1 << 23) as f32)
+            {
+                let [dx, dy] = offset.map(|v| v as isize);
+                let [width, height] = size;
+                let overlap = width.saturating_sub(dx.unsigned_abs());
+                if overlap == 0 {
+                    return Ok(());
+                }
+                let src_x = (-dx).max(0) as usize;
+                let dst_x = dx.max(0) as usize;
+                for (y, row) in pixels.chunks_exact_mut(width).enumerate() {
+                    let sy = (y as isize - dy) as usize;
+                    if sy >= height {
+                        continue;
+                    }
+                    let start = sy * width + src_x;
+                    for (p, s) in row[dst_x..]
+                        .iter_mut()
+                        .zip(&self.silhouette[start..start + overlap])
+                    {
+                        *p = crate::pixel::src_over(*p, crate::pixel::scale(tint, s[3]));
+                    }
+                }
+                return Ok(());
+            }
             for (index, pixel) in pixels.iter_mut().enumerate() {
                 let center = center(index, size);
                 let shifted = std::array::from_fn(|axis| center[axis] - offset[axis]);
@@ -145,11 +200,27 @@ struct Filtered<'a> {
 }
 
 impl Filtered<'_> {
-    fn sample_reduced(&self, center: [f32; 2]) -> Pixel {
-        let point = std::array::from_fn(|axis| {
-            (center[axis] / self.stride).clamp(0.5, self.size[axis] as f32 - 0.5)
-        });
-        bilinear(point, |point| load(self.pixels, self.size, point))
+    fn expand(&self, out: &mut [Pixel], [width, height]: [usize; 2]) {
+        use crate::pixel::lerp;
+        if self.stride == 1.0 && width.max(height) < 1 << 23 {
+            out.copy_from_slice(self.pixels);
+            return;
+        }
+        let [w, h] = self.size;
+        let axis = |i: usize, side: usize| {
+            let p = ((i as f32 + 0.5) / self.stride).clamp(0.5, side as f32 - 0.5) - 0.5;
+            let a = (p as usize).min(side - 1);
+            (a, (a + 1).min(side - 1), p - p.floor())
+        };
+        for (y, row) in out.chunks_exact_mut(width).enumerate() {
+            let (a, b, v) = axis(y, h);
+            let top = &self.pixels[a * w..(a + 1) * w];
+            let bottom = &self.pixels[b * w..(b + 1) * w];
+            for (x, pixel) in row.iter_mut().enumerate() {
+                let (i, j, u) = axis(x, w);
+                *pixel = lerp(lerp(top[i], top[j], u), lerp(bottom[i], bottom[j], u), v);
+            }
+        }
     }
 }
 
@@ -185,10 +256,7 @@ fn bilinear([x, y]: [f32; 2], sample: impl Fn([isize; 2]) -> Pixel) -> Pixel {
     )
 }
 
-fn karis([r, g, b, a]: Pixel, alpha_only: bool) -> f32 {
-    if alpha_only {
-        return 1.0;
-    }
+fn karis([r, g, b, a]: Pixel) -> f32 {
     let divisor = a.max(1e-6);
     let luma = (0.2126 * (r / divisor) + 0.7152 * (g / divisor) + 0.0722 * (b / divisor)).max(0.0);
     let t = unit(luma - 1.0);
@@ -221,6 +289,7 @@ fn gaussian<'a>(
     use crate::pixel::scale;
     let [mut first, mut second] = pass.each_mut();
     let mut source = input;
+    let simple = alpha_only || input.iter().all(|&[r, g, b, a]| r <= a && g <= a && b <= a);
     for _ in 0..plan.reductions() {
         let reduced = size.map(|side| side.div_ceil(2));
         filter_pass(first, reduced, |[x, y]| {
@@ -234,7 +303,7 @@ fn gaussian<'a>(
             let mut weights = 0.0;
             for tap in taps {
                 let sample = load(source, size, tap);
-                let weight = karis(sample, alpha_only);
+                let weight = if simple { 1.0 } else { karis(sample) };
                 weights += weight;
                 for (total, channel) in sum.iter_mut().zip(sample) {
                     *total += channel * weight;
@@ -248,25 +317,92 @@ fn gaussian<'a>(
     }
     let sigma = plan.sigma();
     let radius = (3.0 * sigma).ceil() as isize;
-    let kernel = |source: &[Pixel], [x, y]: [isize; 2], [dx, dy]: [isize; 2]| {
-        let mut sum = [0.0; 4];
-        let mut weights = 0.0;
-        for i in -radius..=radius {
-            let sample = load(source, size, [x + i * dx, y + i * dy]);
-            let n = i as f32 / sigma;
-            let weight = (-0.5 * n * n).exp() * karis(sample, alpha_only);
-            weights += weight;
-            for (total, channel) in sum.iter_mut().zip(sample) {
-                *total += channel * weight;
+    // LayerBlur halves sigma until it is at most 4, so each side needs at most 12 taps.
+    const MAX_TAPS: usize = 2 * 3 * 4 + 1;
+    let mut taps = [0.0; MAX_TAPS];
+    let weights = &mut taps[..(2 * radius + 1) as usize];
+    for (weight, i) in weights.iter_mut().zip(-radius..=radius) {
+        let n = i as f32 / sigma;
+        *weight = (-0.5 * n * n).exp();
+    }
+    if simple {
+        // Factor out normalization to preserve the shader's rounding order.
+        let norm = weights.iter().copied().sum::<f32>().recip();
+        convolve(first, source, size, weights, norm, true)?;
+        convolve(second, first, size, weights, norm, false)?;
+    } else {
+        let kernel = |source: &[Pixel], [x, y]: [isize; 2], [dx, dy]: [isize; 2]| {
+            let mut sum = [0.0; 4];
+            let mut total = 0.0;
+            for (i, &base) in (-radius..=radius).zip(weights.iter()) {
+                let sample = load(source, size, [x + i * dx, y + i * dy]);
+                let weight = base * karis(sample);
+                total += weight;
+                accumulate(&mut sum, sample, weight);
             }
-        }
-        scale(sum, weights.recip())
-    };
-    filter_pass(first, size, |point| kernel(source, point, [1, 0]))?;
-    filter_pass(second, size, |point| kernel(first, point, [0, 1]))?;
+            scale(sum, total.recip())
+        };
+        filter_pass(first, size, |point| kernel(source, point, [1, 0]))?;
+        filter_pass(second, size, |point| kernel(first, point, [0, 1]))?;
+    }
     Ok(Filtered {
         pixels: second,
         size,
         stride: plan.stride() as f32,
     })
 }
+
+#[inline]
+fn accumulate(sum: &mut Pixel, sample: Pixel, weight: f32) {
+    for (total, channel) in sum.iter_mut().zip(sample) {
+        *total += channel * weight;
+    }
+}
+
+// Traverse one tap at a time within a row. Clip each shifted slice once,
+// leaving the zero extension outside the slice and no bounds tests per tap.
+fn convolve(
+    out: &mut Vec<Pixel>,
+    src: &[Pixel],
+    [width, height]: [usize; 2],
+    weights: &[f32],
+    norm: f32,
+    horizontal: bool,
+) -> Result<(), crate::CpuRenderError> {
+    crate::raster::reserve_vec(out, src.len())?;
+    out.clear();
+    out.resize(src.len(), [0.0; 4]);
+    let r = weights.len() / 2;
+    for (y, row) in out.chunks_exact_mut(width).enumerate() {
+        for (tap, &weight) in weights.iter().enumerate() {
+            let (from, to) = if horizontal {
+                let offset = tap.abs_diff(r);
+                if offset >= width {
+                    continue;
+                }
+                // Positive offset samples to the right of the destination.
+                let start = y * width + tap.saturating_sub(r);
+                (
+                    &src[start..start + width - offset],
+                    &mut row[r.saturating_sub(tap)..],
+                )
+            } else {
+                let sy = (y + tap).wrapping_sub(r);
+                if sy >= height {
+                    continue;
+                }
+                (&src[sy * width..(sy + 1) * width], &mut row[..])
+            };
+            for (&sample, sum) in from.iter().zip(to) {
+                accumulate(sum, sample, weight);
+            }
+        }
+        for p in row {
+            *p = crate::pixel::scale(*p, norm);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

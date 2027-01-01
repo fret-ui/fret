@@ -21,6 +21,7 @@ pub(crate) use mask::PlacedMask;
 
 use crate::quad::PreparedGradient;
 
+#[derive(Debug)]
 pub(crate) struct GlyphGradient {
     bounds: Rect,
     gradient: PreparedGradient,
@@ -63,7 +64,10 @@ impl GlyphGradient {
 
 const DEFAULT_MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FONT_KEYS: usize = 4096;
-const ENTRY_OVERHEAD: usize = size_of::<(MaskKey, Entry)>() + 2 * size_of::<usize>();
+const NONE: u32 = u32::MAX;
+// Keep the original fixed per-mask budget charge independent of slot layout.
+const ENTRY_OVERHEAD: usize =
+    size_of::<(MaskKey, Option<PlacedMask>, [Option<MaskKey>; 2])>() + 2 * size_of::<usize>();
 const MAX_CLIPPED_INK: usize = 256;
 pub(super) const CLIPPED_INK_ENTRY_BYTES: usize =
     size_of::<(MaskKey, Rect)>() + 2 * size_of::<usize>();
@@ -108,13 +112,14 @@ enum MaskKey {
     Icon(IconId, [u32; 2]),
 }
 
-struct Entry {
+struct Slot {
+    key: MaskKey,
     mask: Option<PlacedMask>,
-    older: Option<MaskKey>,
-    newer: Option<MaskKey>,
+    older: u32,
+    newer: u32,
 }
 
-impl Entry {
+impl Slot {
     fn bytes(mask: Option<&PlacedMask>) -> usize {
         ENTRY_OVERHEAD + mask.map_or(0, PlacedMask::sample_bytes)
     }
@@ -125,10 +130,12 @@ impl Entry {
 /// The default budget is 8 MiB. A frame can retain a shared reference to a mask
 /// after eviction, so prepared draws remain valid even with a very small budget.
 pub struct CpuGlyphCache {
-    entries: FxHashMap<MaskKey, Entry>,
+    slots: Vec<Slot>,
+    free: Vec<u32>,
+    index: FxHashMap<MaskKey, u32>,
     clipped_ink: FxHashMap<MaskKey, Rect>,
-    oldest: Option<MaskKey>,
-    newest: Option<MaskKey>,
+    oldest: u32,
+    newest: u32,
     max_bytes: usize,
     mask_bytes: usize,
     rasterizer: GlyphRasterizer,
@@ -147,7 +154,7 @@ pub struct CpuGlyphCache {
 impl fmt::Debug for CpuGlyphCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CpuGlyphCache")
-            .field("entries", &self.entries.len())
+            .field("entries", &self.index.len())
             .field("max_bytes", &self.max_bytes)
             .field("resident_bytes", &self.resident_bytes())
             .finish_non_exhaustive()
@@ -164,10 +171,12 @@ impl CpuGlyphCache {
     /// Creates a cache with a resident byte budget. A zero budget disables caching.
     pub fn new(max_bytes: usize) -> Self {
         Self {
-            entries: FxHashMap::default(),
+            slots: Vec::new(),
+            free: Vec::new(),
+            index: FxHashMap::default(),
             clipped_ink: FxHashMap::default(),
-            oldest: None,
-            newest: None,
+            oldest: NONE,
+            newest: NONE,
             max_bytes,
             mask_bytes: 0,
             rasterizer: GlyphRasterizer::default(),
@@ -197,12 +206,30 @@ impl CpuGlyphCache {
         if max_bytes < self.max_bytes {
             self.trim_to(max_bytes);
             if max_bytes == 0 {
+                self.last_font = None;
                 self.font_keys.clear();
                 self.font_order.clear();
                 self.font_keys.shrink_to_fit();
                 self.font_order.shrink_to_fit();
             }
-            self.entries.shrink_to_fit();
+            // Budget changes are cold. Repack live slots in recency order
+            // so a formerly large cache releases its backing storage too.
+            if !self.free.is_empty() {
+                let mut slots = std::mem::take(&mut self.slots);
+                self.free = Vec::new();
+                self.slots.reserve_exact(self.index.len());
+                self.index.clear();
+                let mut id = self.oldest;
+                self.oldest = NONE;
+                self.newest = NONE;
+                self.mask_bytes = 0;
+                while id != NONE {
+                    let slot = &mut slots[id as usize];
+                    self.store(slot.key, slot.mask.take());
+                    id = slot.newer;
+                }
+            }
+            self.index.shrink_to_fit();
             self.clipped_ink.shrink_to_fit();
         }
         self.max_bytes = max_bytes;
@@ -216,10 +243,12 @@ impl CpuGlyphCache {
 
     /// Drops cached masks and forgets cached font identities.
     pub fn clear(&mut self) {
-        self.entries = FxHashMap::default();
+        self.slots = Vec::new();
+        self.free = Vec::new();
+        self.index = FxHashMap::default();
         self.clipped_ink = FxHashMap::default();
-        self.oldest = None;
-        self.newest = None;
+        self.oldest = NONE;
+        self.newest = NONE;
         self.mask_bytes = 0;
         self.rasterizer = GlyphRasterizer::default();
         self.font_keys.clear();
@@ -375,8 +404,8 @@ impl CpuGlyphCache {
                 projected.variant.unhinted(),
                 BakedGlyphRepresentation::Coverage,
             );
-            if self.entries.get(&key).is_some_and(|entry| {
-                entry
+            if self.index.get(&key).is_some_and(|&id| {
+                self.slots[id as usize]
                     .mask
                     .as_ref()
                     .is_some_and(|mask| mask.has_native_color(false))
@@ -414,6 +443,9 @@ impl CpuGlyphCache {
         let mask = {
             // Hinted outlines and skewed strokes can extend beyond the unhinted probe.
             if let Some(replay) = &replay
+                // The outline excludes distance-field padding, which is part of
+                // the layer crop even where the tile is transparent.
+                && representation == BakedGlyphRepresentation::Coverage
                 && known_ink.is_none()
                 && !placement.variant.hint_mode()
                 && (placement.variant.stroke_q4() == 0 || source.skew_degrees().is_none())
@@ -460,22 +492,19 @@ impl CpuGlyphCache {
                         .map(|(_, _, key)| key)
                 })
                 .unwrap_or_else(|| fret_render::FontInstanceKey::from_font_source(&source));
-            self.last_font = Some((scope, font_id, instance));
+            self.last_font = (self.max_bytes != 0).then_some((scope, font_id, instance));
             let mask = self
                 .rasterizer
                 .bake_glyph_with_key(&source, instance, variant.glyph().glyph_id, recipe)
                 .map_err(|_| GlyphError::InvalidFont(font_id))?
                 .map(PlacedMask::from_baked);
             if mask.as_ref().is_some_and(|mask| mask.hint_independent) {
-                if let Some(resident) = self
-                    .entries
-                    .get_mut(&unhinted)
-                    .and_then(|entry| entry.mask.as_mut())
+                if let Some(&id) = self.index.get(&unhinted)
+                    && let Some(resident) = self.slots[id as usize].mask.as_mut()
                 {
                     resident.hint_independent = true;
                     return Ok(self
-                        .cached(unhinted, |mask| needed(placement, mask))
-                        .flatten()
+                        .touch(id, |mask| needed(placement, mask))
                         .and_then(|mask| mask.place_glyph(placement)));
                 }
                 self.store(unhinted, mask.clone());
@@ -497,14 +526,18 @@ impl CpuGlyphCache {
         let key = font.key(placement.variant, representation);
         let unhinted = font.key(placement.variant.unhinted(), representation);
         let needed = |mask: Option<&PlacedMask>| needed(placement, mask);
-        let mask = self.cached(key, needed).or_else(|| {
-            self.entries
-                .get(&unhinted)
-                .and_then(|entry| entry.mask.as_ref())
-                .is_some_and(|mask| mask.hint_independent)
-                .then(|| self.cached(unhinted, needed))
-                .flatten()
+        let id = self.index.get(&key).copied().or_else(|| {
+            if key == unhinted {
+                return None;
+            }
+            let &id = self.index.get(&unhinted)?;
+            self.slots[id as usize]
+                .mask
+                .as_ref()?
+                .hint_independent
+                .then_some(id)
         })?;
+        let mask = self.touch(id, needed);
         Some(mask.and_then(|mask| mask.place_glyph(placement)))
     }
 
@@ -543,37 +576,54 @@ impl CpuGlyphCache {
         key: MaskKey,
         needed: impl FnOnce(Option<&PlacedMask>) -> bool,
     ) -> Option<Option<PlacedMask>> {
-        let entry = self.entries.get(&key)?;
-        if !needed(entry.mask.as_ref()) {
-            return Some(None);
+        let &id = self.index.get(&key)?;
+        Some(self.touch(id, needed))
+    }
+
+    fn touch(
+        &mut self,
+        id: u32,
+        needed: impl FnOnce(Option<&PlacedMask>) -> bool,
+    ) -> Option<PlacedMask> {
+        let slot = &self.slots[id as usize];
+        if !needed(slot.mask.as_ref()) {
+            return None;
         }
-        let mask = entry.mask.clone();
-        if entry.newer.is_some() {
-            let (older, newer) = (entry.older, entry.newer);
-            self.unlink(older, newer);
-            let older = self.append_newest(key);
-            let entry = self.entries.get_mut(&key)?;
-            entry.older = older;
-            entry.newer = None;
+        if id != self.newest {
+            self.unlink(id);
+            self.append_newest(id);
         }
-        Some(mask)
+        self.slots[id as usize].mask.clone()
     }
 
     fn store(&mut self, key: MaskKey, mask: Option<PlacedMask>) {
-        let bytes = Entry::bytes(mask.as_ref());
+        let bytes = Slot::bytes(mask.as_ref());
         let Some(remaining) = self.max_bytes.checked_sub(bytes) else {
             return;
         };
+        if let Some(id) = self.index.remove(&key) {
+            self.recycle(id);
+        }
         self.trim_to(remaining);
-        let older = self.append_newest(key);
-        self.entries.insert(
+        let slot = Slot {
             key,
-            Entry {
-                mask,
-                older,
-                newer: None,
-            },
-        );
+            mask,
+            older: NONE,
+            newer: NONE,
+        };
+        let id = if let Some(id) = self.free.pop() {
+            self.slots[id as usize] = slot;
+            id
+        } else {
+            if self.slots.len() >= NONE as usize {
+                return;
+            }
+            let id = self.slots.len() as u32;
+            self.slots.push(slot);
+            id
+        };
+        self.index.insert(key, id);
+        self.append_newest(id);
         self.mask_bytes += bytes;
     }
 
@@ -582,36 +632,42 @@ impl CpuGlyphCache {
             self.clipped_ink.clear();
         }
         while self.mask_bytes > bytes {
-            let Some(entry) = self.oldest.and_then(|key| self.entries.remove(&key)) else {
-                self.clear();
-                return;
-            };
-            self.unlink(entry.older, entry.newer);
-            self.mask_bytes -= Entry::bytes(entry.mask.as_ref());
+            let id = self.oldest;
+            self.index.remove(&self.slots[id as usize].key);
+            self.recycle(id);
         }
     }
 
-    fn append_newest(&mut self, key: MaskKey) -> Option<MaskKey> {
-        let older = self.newest.replace(key);
-        if let Some(entry) = older.and_then(|older| self.entries.get_mut(&older)) {
-            entry.newer = Some(key);
-            older
-        } else {
-            self.oldest = Some(key);
-            None
-        }
+    fn recycle(&mut self, id: u32) {
+        self.unlink(id);
+        let mask = self.slots[id as usize].mask.take();
+        self.mask_bytes -= Slot::bytes(mask.as_ref());
+        self.free.push(id);
     }
 
-    fn unlink(&mut self, older: Option<MaskKey>, newer: Option<MaskKey>) {
-        if let Some(entry) = older.and_then(|key| self.entries.get_mut(&key)) {
-            entry.newer = newer;
+    fn append_newest(&mut self, id: u32) {
+        let older = self.newest;
+        if older == NONE {
+            self.oldest = id;
         } else {
+            self.slots[older as usize].newer = id;
+        }
+        self.slots[id as usize].older = older;
+        self.slots[id as usize].newer = NONE;
+        self.newest = id;
+    }
+
+    fn unlink(&mut self, id: u32) {
+        let Slot { older, newer, .. } = self.slots[id as usize];
+        if older == NONE {
             self.oldest = newer;
-        }
-        if let Some(entry) = newer.and_then(|key| self.entries.get_mut(&key)) {
-            entry.older = older;
         } else {
+            self.slots[older as usize].newer = newer;
+        }
+        if newer == NONE {
             self.newest = older;
+        } else {
+            self.slots[newer as usize].older = older;
         }
     }
 }

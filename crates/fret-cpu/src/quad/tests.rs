@@ -1,12 +1,24 @@
+use fret_render::Color;
 use fret_render::{
     Affine2d, BoxShadow, ClipPolygon, Corners, Gradient, GradientColorSpace, GradientStop,
     QuadDecoration, QuadPaint,
 };
+use std::f32::consts::FRAC_PI_2;
 
 use super::{
-    BackgroundClip, BorderStyle, BorderWidths, CLEAR, ClipBox, Color, DrawCmd, DrawList, FRAC_PI_2,
-    Footprint, Pixel, PixelSnap, Quad, Rect, clip_coverage,
+    BackgroundClip, BorderStyle, BorderWidths, CLEAR, ClipBox, DrawCmd, DrawList, Footprint, Pixel,
+    PixelSnap, Rect,
 };
+
+fn clip_coverage(
+    contour: fret_render::ClipContour<'_>,
+    point: [f32; 2],
+    footprint: Footprint,
+) -> f32 {
+    let mut planes = Vec::new();
+    crate::clip::ClipGeometry::new(contour, footprint, &mut planes)
+        .coverage(point, footprint, &planes)
+}
 
 const IDENTITY: Footprint = [[1.0, 0.0], [0.0, 1.0]];
 const RED: Color = Color::from_linear(1.0, 0.0, 0.0, 1.0);
@@ -36,8 +48,32 @@ fn add_quad(
     list.push_quad(bounds, fill, widths, opacity, paint);
 }
 
-fn last_quad(list: &DrawList) -> Quad {
-    Quad::new(
+struct TestQuad(super::Quad, Vec<super::QuadStyle>);
+
+impl TestQuad {
+    fn new(
+        list: &DrawList,
+        cmd: &DrawCmd,
+        snap: Option<PixelSnap>,
+        footprint: Footprint,
+        visible: impl FnOnce(Rect) -> bool,
+    ) -> Option<Self> {
+        let mut styles = Vec::new();
+        let quad = super::Quad::new(list, cmd, snap, footprint, visible, &mut styles)?;
+        Some(Self(quad, styles))
+    }
+
+    fn bounds(&self) -> Rect {
+        self.0.bounds()
+    }
+    fn paint(&self, point: [f32; 2], clip: f32) -> Pixel {
+        self.0
+            .paint_clipped(self.0.style(&self.1), point, clip, 1.0)
+    }
+}
+
+fn last_quad(list: &DrawList) -> TestQuad {
+    TestQuad::new(
         list,
         list.commands().last().unwrap(),
         None,
@@ -58,7 +94,7 @@ fn simple_axis_aligned_quads_snap_and_use_half_open_edges() {
         QuadPaint::default(),
     );
     let snap = PixelSnap::new(2.0, Affine2d::IDENTITY).unwrap();
-    let quad = Quad::new(
+    let quad = TestQuad::new(
         &list,
         &list.commands()[0],
         Some(snap),
@@ -84,7 +120,7 @@ fn plain_rectangles_under_rotation_still_antialias() {
         QuadPaint::default(),
     );
     let footprint = [[0.8, 0.6], [-0.6, 0.8]];
-    let quad = Quad::new(&list, &list.commands()[0], None, footprint, |_| true).unwrap();
+    let quad = TestQuad::new(&list, &list.commands()[0], None, footprint, |_| true).unwrap();
     assert_pixel(quad.paint([-0.25, 5.0], 1.0), [0.25; 4]);
     assert_pixel(quad.paint([0.25, 5.0], 1.0), [0.75; 4]);
 }
@@ -173,7 +209,7 @@ fn snapped_hairline_border_and_padding_share_the_same_edges() {
             .with(|decoration| decoration.background_clip = BackgroundClip::PaddingBox),
         1.0,
     );
-    let quad = Quad::new(&list, &list.commands()[0], Some(snap), footprint, |_| true).unwrap();
+    let quad = TestQuad::new(&list, &list.commands()[0], Some(snap), footprint, |_| true).unwrap();
     let clip =
         ClipBox::padding_box(bounds, Corners::default(), widths, [true; 2]).resolve(Some(snap));
     assert_pixel(quad.paint([0.25, 4.25], 1.0), RED.to_array());
@@ -251,7 +287,7 @@ fn focus_ring_snaps_to_one_pixel_and_skips_ancestor_coverage() {
     );
     let pixel = 1.0 / 1.5;
     let snap = PixelSnap::new(1.5, Affine2d::IDENTITY).unwrap();
-    let quad = Quad::new(
+    let quad = TestQuad::new(
         &list,
         &list.commands()[0],
         Some(snap),
@@ -452,7 +488,7 @@ fn hard_inset_spread_covers_whole_pixels_at_fractional_dpi() {
             }),
             1.0,
         );
-        let quad = Quad::new(
+        let quad = TestQuad::new(
             &list,
             &list.commands()[0],
             PixelSnap::new(scale, Affine2d::IDENTITY),
@@ -604,7 +640,7 @@ fn invalid_quad_geometry_and_opacity_do_not_paint() {
     };
     let bounds = Rect::new(0.0, 0.0, 16.0, 16.0);
     assert!(
-        Quad::new(
+        TestQuad::new(
             &list,
             &command(
                 Rect {
@@ -619,6 +655,6 @@ fn invalid_quad_geometry_and_opacity_do_not_paint() {
         )
         .is_none()
     );
-    let quad = Quad::new(&list, &command(bounds, f32::NAN), None, IDENTITY, |_| true).unwrap();
+    let quad = TestQuad::new(&list, &command(bounds, f32::NAN), None, IDENTITY, |_| true).unwrap();
     assert_eq!(quad.paint([8.0; 2], 1.0), CLEAR);
 }

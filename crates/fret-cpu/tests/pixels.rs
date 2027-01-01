@@ -1229,3 +1229,69 @@ fn spatial_filter_partial_replay_matches_a_full_repaint_without_allocating() {
         }
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn warmed_bands_preserve_disjoint_bgra_damage_and_padding_without_allocating() {
+    let mut list = DrawList::new();
+    quad(
+        &mut list,
+        Rect::new(0.0, 0.0, 700.0, 500.0),
+        Color::from_srgb8(38, 44, 58, 255),
+    );
+    list.push_transform_with_snap(
+        Affine2d::from_cols([1.0, 0.09], [-0.06, 1.0], [24.3, -11.2]).matrix(),
+        fret_render::SnapMode::Preserve,
+    );
+    list.push_quad(
+        Rect::new(1.0, 7.25, 490.0, 275.5),
+        Color::from_srgb8(140, 65, 233, 160),
+        BorderWidths::all(1.25),
+        1.0,
+        QuadPaint::default().with(|p| {
+            p.corners = Corners::all(18.0);
+            p.border_color = RED;
+        }),
+    );
+    list.push(DrawCmd::PopTransform);
+    let stride = 800 * 4 + 17;
+    let mut pixels = vec![67; stride * 523 - 17];
+    let mut full = pixels.clone();
+    let mut renderer = CpuUiRenderer::new();
+    let paint = |renderer: &mut CpuUiRenderer, buf: &mut [u8], damage| {
+        renderer
+            .render(
+                &list,
+                CpuTarget::new(buf, 800, 523, stride, CpuPixelFormat::Bgra8Srgb, 1.25),
+                damage,
+                &font_resolver(|_| None),
+            )
+            .unwrap()
+    };
+    paint(&mut renderer, &mut full, DamageRegion::FULL);
+    renderer.set_threads(4);
+    let mut damage = DamageRegion::from(Rect::new(8.0, 8.0, 288.0, 400.0));
+    damage.add(Rect::new(340.0, 8.0, 288.0, 400.0));
+    for dirty in [DamageRegion::FULL, damage] {
+        let stats = paint(&mut renderer, &mut pixels, dirty);
+        pixels.fill(67);
+        let allocations = allocation_counter::measure(|| {
+            assert_eq!(paint(&mut renderer, &mut pixels, dirty), stats)
+        });
+        assert_eq!(allocations.count_total, 0, "{allocations:?}");
+        for (i, &v) in pixels.iter().enumerate() {
+            let (x, y) = ((i % stride) / 4, i / stride);
+            let inside =
+                (10..510).contains(&y) && ((10..370).contains(&x) || (425..785).contains(&x));
+            assert_eq!(
+                v,
+                if dirty.is_full() || inside {
+                    full[i]
+                } else {
+                    67
+                },
+                "{x} {y}"
+            );
+        }
+    }
+}

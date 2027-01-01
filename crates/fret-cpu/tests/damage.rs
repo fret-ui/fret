@@ -488,3 +488,152 @@ fn warmed_incremental_frame_allocates_nothing() {
         assert!(median < Duration::from_millis(1), "median {median:?}");
     }
 }
+
+#[test]
+fn blinking_cursor_never_samples_the_distant_shadow_layer() {
+    use fret_cpu::{CpuMaterialHook, CpuMaterialSample};
+    use fret_render::{BlendMode, DropShadow, LayerEffect, MaterialId, font_resolver};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct Toast(Arc<AtomicUsize>);
+    impl CpuMaterialHook for Toast {
+        fn supports(&self, _: MaterialId) -> bool {
+            true
+        }
+        fn sample(&self, _: CpuMaterialSample<'_>) -> Color {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Color::WHITE
+        }
+    }
+    let samples = Arc::new(AtomicUsize::new(0));
+    let mut renderer = CpuUiRenderer::new();
+    renderer.set_material_hook(Some(Box::new(Toast(samples.clone()))));
+    let mut list = DrawList::new();
+    let bounds = Rect::new(650.0, 20.0, 100.0, 56.0);
+    let effect = list.push_layer_effect(LayerEffect::default().with_drop_shadow(DropShadow::new(
+        [0.0, 8.0],
+        8.0,
+        Color::BLACK,
+    )));
+    list.push(DrawCmd::PushLayer {
+        bounds,
+        opacity: 1.0,
+        blend_mode: BlendMode::SrcOver,
+        effect: Some(effect),
+    });
+    list.push_material(bounds, MaterialId(1), &[], 1.0, 4);
+    list.push(DrawCmd::PopLayer);
+    let fonts = font_resolver(|_| None);
+    let mut pixels = vec![0; PIXELS * 4];
+    let mut full = pixels.clone();
+    frame(
+        &mut renderer,
+        &list,
+        &fonts,
+        &mut pixels,
+        DamageRegion::FULL,
+    );
+    let cursor = Rect::new(16.0, 524.0, 2.0, 18.0);
+    list.push_quad(
+        cursor,
+        Color::WHITE,
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    frame(&mut renderer, &list, &fonts, &mut full, DamageRegion::FULL);
+    assert!(samples.swap(0, Ordering::Relaxed) > 0);
+    let stats = frame(&mut renderer, &list, &fonts, &mut pixels, cursor.into());
+    assert_eq!(stats.pixels_touched, 36);
+    assert_eq!(stats.commands_drawn, 1);
+    assert_eq!(samples.load(Ordering::Relaxed), 0);
+    assert!(pixels == full);
+    let allocations = allocation_counter::measure(|| {
+        frame(&mut renderer, &list, &fonts, &mut pixels, cursor.into());
+    });
+    assert_eq!(allocations.count_total, 0, "{allocations:?}");
+}
+
+#[test]
+fn shadow_halo_and_chained_backdrops_match_full_and_banded_replay() {
+    use fret_render::{BlendMode, DropShadow, LayerEffect, font_resolver};
+    let mut list = DrawList::new();
+    let quad = |list: &mut DrawList, bounds, color| {
+        list.push_quad(bounds, color, Default::default(), 1.0, Default::default());
+    };
+    let glass = |list: &mut DrawList, bounds, radius| {
+        list.push(DrawCmd::BackdropBlur {
+            bounds,
+            corners: Corners::all(4.0),
+            radius,
+            opacity: 1.0,
+            saturation: 1.2,
+        })
+    };
+    quad(
+        &mut list,
+        Rect::new(0.0, 0.0, 800.0, 600.0),
+        Color::from_srgb8(40, 58, 83, 255),
+    );
+    quad(
+        &mut list,
+        Rect::new(324.0, 220.0, 10.0, 160.0),
+        Color::WHITE,
+    );
+    glass(&mut list, Rect::new(330.0, 244.0, 68.0, 120.0), 13.0);
+    let caster = Rect::new(350.0, 268.0, 80.0, 64.0);
+    for filter in [
+        LayerEffect::default().with_drop_shadow(DropShadow::new([22.5, 4.0], 6.0, Color::BLACK)),
+        LayerEffect::default().with_blur(4.5),
+    ] {
+        let id = list.push_layer_effect(filter);
+        list.push(DrawCmd::PushLayer {
+            bounds: caster,
+            opacity: 0.9,
+            blend_mode: BlendMode::SrcOver,
+            effect: Some(id),
+        });
+    }
+    glass(&mut list, caster, 14.0);
+    quad(
+        &mut list,
+        Rect::new(370.0, 274.0, 60.0, 52.0),
+        Color::from_srgb8(250, 140, 60, 239),
+    );
+    list.extend_commands([DrawCmd::PopLayer, DrawCmd::PopLayer]);
+    glass(&mut list, Rect::new(450.0, 260.0, 24.0, 80.0), 12.0);
+    glass(&mut list, Rect::new(468.0, 270.0, 44.0, 60.0), 15.0);
+    let mut renderer = CpuUiRenderer::new();
+    let fonts = font_resolver(|_| None);
+    let mut full = vec![0; PIXELS * 4];
+    frame(&mut renderer, &list, &fonts, &mut full, DamageRegion::FULL);
+    let mut damage = DamageRegion::from(Rect::new(441.0, 294.0, 4.0, 14.0));
+    damage.add(Rect::new(473.0, 297.0, 3.0, 6.0));
+    damage.add(Rect::new(351.0, 303.0, 5.0, 4.0));
+    let mut partial = full.clone();
+    for rect in damage.iter() {
+        for y in rect.y as usize..(rect.y + rect.height) as usize {
+            let start = 4 * (y * WIDTH as usize + rect.x as usize);
+            partial[start..start + 4 * rect.width as usize].fill(0);
+        }
+    }
+    let stats = frame(&mut renderer, &list, &fonts, &mut partial, damage);
+    assert_eq!(stats.pixels_touched, 94);
+    assert!(partial == full);
+    renderer.set_threads(4);
+    for damage in [
+        DamageRegion::FULL,
+        Rect::new(80.0, 40.0, 640.0, 520.0).into(),
+    ] {
+        partial.clone_from(&full);
+        for y in 40..560 {
+            let start = (y * WIDTH as usize + 80) * 4;
+            partial[start..start + 640 * 4].fill(0);
+        }
+        frame(&mut renderer, &list, &fonts, &mut partial, damage);
+        assert!(partial == full);
+    }
+}

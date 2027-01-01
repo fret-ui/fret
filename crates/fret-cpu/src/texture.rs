@@ -1,14 +1,10 @@
-use std::sync::OnceLock;
-
 use fret_render::{
     BgImagePaint, Color, GpuBgImagePayload, Rect, TextureFit, TexturePaint, TextureSampling,
     UvRect, linear_region_uv, map_bg_image_local_to_uv, map_sprite_local_to_uv, nearest_region_uv,
 };
 
 use crate::CpuRenderError;
-use crate::pixel::{Pixel, lerp, linear_to_srgb, premultiply, quantize, srgb_to_linear, unit};
-
-static SRGB_DECODING: OnceLock<[f32; 256]> = OnceLock::new();
+use crate::pixel::{Pixel, SRGB8_TO_LINEAR, lerp, linear_to_srgb, premultiply, quantize, unit};
 
 /// How texels contribute to a sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -76,7 +72,7 @@ impl CpuTexture {
         if width == 0 || height == 0 || len != Some(bytes.len()) {
             return Err(CpuRenderError::InvalidTexture);
         }
-        let decode = decoding();
+        let decode = &*SRGB8_TO_LINEAR;
         let texels = bytes
             .as_chunks::<4>()
             .0
@@ -126,7 +122,7 @@ impl CpuTexture {
             };
             value * extent
         });
-        let decode = decoding();
+        let decode = &*SRGB8_TO_LINEAR;
         let texel = |coords: [i64; 2]| {
             let [x, y] = std::array::from_fn(|axis| {
                 let extent = i64::from(self.size[axis]);
@@ -157,10 +153,6 @@ impl CpuTexture {
         let row = |y| lerp(texel([left, y]), texel([left + 1, y]), dx);
         lerp(row(top), row(top + 1), dy)
     }
-}
-
-fn decoding() -> &'static [f32; 256] {
-    SRGB_DECODING.get_or_init(|| std::array::from_fn(|i| srgb_to_linear(i as f32 / 255.0)))
 }
 
 pub(crate) struct Sprite<'a> {
@@ -239,5 +231,38 @@ impl Sprite<'_> {
         );
         let opacity = unit(paint.opacity());
         std::array::from_fn(|i| texel[i] * payload.tint_rgba[i] * opacity)
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::*;
+    use crate::pixel::{filter, rgba8};
+    use fret_render::ColorMatrix;
+
+    #[test]
+    fn sprite_upload_matches_gpu_for_every_channel_and_alpha() {
+        let input: Vec<_> = (0..=255u8)
+            .flat_map(|a| (0..=255u8).flat_map(move |s| [s, s, s, a]))
+            .collect();
+        let texture = CpuTexture::from_rgba8(256, 256, &input).unwrap();
+        for (&[s, _, _, a], actual) in input.as_chunks::<4>().0.iter().zip(texture.texels) {
+            let linear = Color::from_srgb8(s, 0, 0, 255).r * (f32::from(a) / 255.0);
+            let code = quantize(linear_to_srgb(linear));
+            assert_eq!(actual, [code, code, code, a], "s={s} a={a}");
+        }
+    }
+
+    #[test]
+    fn contrast_amplifies_upload_rounding() {
+        let texture = CpuTexture::from_rgba8(1, 1, &[183, 0, 0, 188]).unwrap();
+        let alpha = 188.0 / 255.0;
+        let code = quantize(linear_to_srgb(SRGB8_TO_LINEAR[183] * alpha));
+        let expected = [SRGB8_TO_LINEAR[code as usize], 0.0, 0.0, alpha];
+        let contrast = |pixel| rgba8(filter(pixel, &ColorMatrix::contrast(4.0), 1.0));
+        assert_eq!(
+            contrast(texture.sample([0.5; 2], texture.sampler)),
+            contrast(expected)
+        );
     }
 }
