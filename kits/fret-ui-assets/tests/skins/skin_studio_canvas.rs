@@ -249,7 +249,7 @@ export component Fixture() {
         true,
     )
     .unwrap();
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     let [UiAction::Trigger { payload, .. }] = actions.as_slice() else {
         panic!("expected one view mode request, got {actions:?}");
     };

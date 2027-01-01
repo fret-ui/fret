@@ -16,10 +16,7 @@ use crate::matrix::{
 /// A compatible source edit preserves an active scrub; window blur rolls it back.
 /// A fixture may bind the value to a host path. Absolute commits receive a matching receipt.
 pub fn run_scrubber_contract(session: &mut MatrixSession<'_>) -> Result<(), StepError> {
-    let scrubber = ScrubberDriver {
-        input: "scrubber.input",
-        handle: "scrubber.handle",
-    };
+    let scrubber = ScrubberDriver::new("scrubber.handle", "scrubber.input");
     let initial = scrubber.value(session)?;
     let output_start = session.output().actions.len();
     scrubber.increase_with_interrupt(session)?;
@@ -37,7 +34,7 @@ pub fn run_scrubber_contract(session: &mut MatrixSession<'_>) -> Result<(), Step
         format!("scrubbing did not increase the value: {initial} -> {current}")
     })?;
     if session.accesskit().is_some() {
-        let input = session.node(scrubber.input)?;
+        let input = session.node(scrubber.input())?;
         require(
             session.accesskit_node(input).is_some_and(|node| {
                 node.role() == Role::SpinButton && node.data().numeric_value() == Some(current)
@@ -97,8 +94,8 @@ fn accept_numeric_commit(session: &mut MatrixSession<'_>, start: usize) -> Resul
 /// Verifies single-selection navigation and AccessKit Tree/TreeItem roles on a mounted `tree_view`.
 /// Maps `tree.root`, `tree.first`, and `tree.second`.
 pub fn run_tree_view_contract(session: &mut MatrixSession<'_>) -> Result<(), StepError> {
-    let tree = TreeViewDriver { root: "tree.root" };
-    let root = session.node(tree.root)?;
+    let tree = TreeViewDriver::new("tree.root");
+    let root = session.node(tree.root())?;
     if session.accesskit().is_some() {
         require(
             session
@@ -112,7 +109,7 @@ pub fn run_tree_view_contract(session: &mut MatrixSession<'_>) -> Result<(), Ste
     check_tree_row_selected(session, "tree.first", true)?;
     check_tree_row_selected(session, "tree.second", false)?;
     session.interrupt()?;
-    require(session.node(tree.root)? == root, || {
+    require(session.node(tree.root())? == root, || {
         "tree view lost its retained root across checkpoint".into()
     })?;
     if !matches!(
@@ -155,21 +152,18 @@ fn check_tree_row_selected(
 /// so multi-channel selections with distinct initial values preserve their delta rather than collapsing.
 /// Maps `scrubber.handle` and `scrubber.input`.
 pub fn run_relative_scrubber_contract(session: &mut MatrixSession<'_>) -> Result<(), StepError> {
-    let scrubber = ScrubberDriver {
-        handle: "scrubber.handle",
-        input: "scrubber.input",
-    };
+    let scrubber = ScrubberDriver::new("scrubber.handle", "scrubber.input");
     let initial = scrubber.value(session)?;
     let output_start = session.output().actions.len();
     if session.modality() == Modality::Keyboard {
-        let input = session.node(scrubber.input)?;
+        let input = session.node(scrubber.input())?;
         session.step_and_audit("focus scrubber input", |ui| {
             require(ui.tree.set_focus_in(ui.root(), input), || {
                 "could not focus scrubber input".into()
             })
         })?;
         session.interrupt()?;
-        let input = session.node(scrubber.input)?;
+        let input = session.node(scrubber.input())?;
         session.step_and_audit("type relative +=5", |ui| {
             let _ = ui.tree.set_focus_in(ui.root(), input);
             let end = ui

@@ -3225,108 +3225,6 @@ EXISTING_LITERAL_SEAMS = {
     "crates/fret-wgpu/src/staging.rs": {
         "FrameRingUpload": "encoder : & ' a mut wgpu :: CommandEncoder, ring : & ' a mut StagingRing",
     },
-    "kits/fret-test/src/driver.rs": {
-        "MotionSettlement": "settled : bool, reasons : Vec < WakeReason >",
-        "SurfaceState": (
-            "epoch : u64, capture_id : CaptureId, tree : SurfaceTree, frame : crate :: golden :: CpuCapture, "
-            "motion : MotionSettlement"
-        ),
-        "SurfaceTree": "capture_id : CaptureId, focused : Option < ElementToken >, elements : Vec < SurfaceElement >",
-    },
-    "kits/fret-test/src/golden.rs": {
-        "CpuCapture": "image : RgbaImage, stats : CpuFrameStats",
-        "GoldenTolerance": "max_channel_delta : u8, max_differing_pixels : usize",
-    },
-    "kits/fret-test/src/layout_anomalies.rs": {
-        "LayoutAnomaly": "node : NodeId, kind : LayoutAnomalyKind",
-    },
-    "kits/fret-test/src/lib.rs": {
-        "Budget": (
-            "spawned : Option < usize >, layout_passes : Option < usize >, allocations : Option < u64 >, "
-            "draw_calls : Option < u32 >, uploaded_bytes : Option < u64 >"
-        ),
-        "Frame": (
-            "elapsed : Duration, stats : CoreFrameStats, repainted : bool, motion_busy : bool, wake : "
-            "fret_core :: WakeDemand"
-        ),
-        "Output": "actions : Vec < UiAction >, cues : Vec < UiCue >, confirmations : Vec < ConfirmationRequest >",
-    },
-    "kits/fret-test/src/matrix/drivers/collection.rs": {
-        "CarouselDriver": "previous : & ' a str, next : & ' a str",
-        "CollectionDriver": "list : & ' a str, trigger : Option < & ' a str >",
-    },
-    "kits/fret-test/src/matrix/drivers/form.rs": {
-        "FormDriver": "trigger : & ' a str",
-    },
-    "kits/fret-test/src/matrix/drivers/game.rs": {
-        "InputCaptureDriver": "trigger : & ' a str",
-        "MultiSeatDriver": "primary : SeatId, secondary : SeatId",
-        "SlotTransferDriver": "source : & ' a str, dest : & ' a str",
-        "TypewriterDriver": "advance : & ' a str",
-    },
-    "kits/fret-test/src/matrix/drivers/menu.rs": {
-        "MenuDriver": "trigger : & ' a str",
-    },
-    "kits/fret-test/src/matrix/drivers/overlay.rs": {
-        "OverlayDriver": "trigger : & ' a str, panel : & ' a str, close : & ' a str",
-    },
-    "kits/fret-test/src/matrix/drivers/studio.rs": {
-        "ScrubberDriver": "handle : & ' a str, input : & ' a str",
-        "TreeViewDriver": "root : & ' a str",
-    },
-    "kits/fret-test/src/matrix/mod.rs": {
-        "MatrixConfig": "modalities : & ' a [ Modality ], perturbations : & ' a [ Perturbation ], oracles : StepOracles",
-        "MatrixFailure": (
-            "case : String, skin : SkinVariant, modality : Modality, perturbation : Perturbation, step_index "
-            ": usize, step : String, source : Box < StepError >"
-        ),
-        "StepOracles": "mask : OracleMask, frame_step : Duration, frame_budget : usize",
-    },
-    "kits/fret-test/src/matrix/pages.rs": {
-        "PageCoverage": "oracle : PageOracle, probes : usize",
-    },
-    "kits/fret-test/src/reports.rs": {
-        "FrameSteps": "last : Frame, work : WorkCounts",
-        "JUnitCase": "name : & ' a str, duration : Duration, failure : Option < & ' a str >",
-        "WorkCounts": (
-            "bindings_evaluated : Option < usize >, style_recomputes : Option < usize >, layout_passes : "
-            "usize, text_shapes : Option < usize >, paint_extractions : usize, draw_cmds : usize, "
-            "warm_heap_allocs : Option < u64 >"
-        ),
-    },
-    "kits/fret-test/src/stateful/mod.rs": {
-        "Observations": (
-            "checked_frames : usize, preserved_list_anchors : usize, offscreen_list_pin : bool, "
-            "pending_offscreen_focus : usize, cancelled_offscreen_focus : usize, revealed_offscreen_focus : "
-            "usize, ime_preedit : bool, ime_row_reuse : bool, ime_cancelled : bool, ime_committed : bool, "
-            "awaiting_receipt : bool, immediate_receipts : usize, delayed_receipts : usize, rejected_receipts "
-            ": usize, stale_receipt_during_edit : bool, rejected_patches : usize, rejected_patch_with_preedit "
-            ": bool, overlay_anchor_retirements : usize, overlay_anchor_width_resizes : usize, "
-            "clipped_anchors : usize, detached_anchors : usize, removal_storm : bool, gesture_storms : usize, "
-            "gesture_winners : usize, edit_begins : usize, edit_commits : usize, edit_cancels : usize, "
-            "retired_edit_occupants : usize, seat_storms : usize, seat_disconnects : usize, "
-            "drag_reload_escapes : usize, virtual_filter_cycles : usize, preference_toggles : usize, "
-            "preference_toggles_with_overlay : usize, ime_external_replaces : usize, accesskit_actions : "
-            "usize, caption_updates : usize, pin_submissions : usize, tab_selections : usize, "
-            "hold_completions : usize, hold_cancellations : usize, virtual_accesskit_reveals : usize, "
-            "palette_pending_reveals : usize, palette_query_reranks : usize, palette_reconciled_reveals : "
-            "usize, palette_blocked_enters : usize, palette_executions : usize, tree_drag_invalidations : "
-            "usize, tree_drag_slot_reuses : usize, tree_drag_stale_samples : usize, "
-            "tree_drag_concurrent_seats : usize, tree_drag_drops : usize, menu_corridor_wheels : usize, "
-            "menu_hover_switches : usize, menu_context_reopens : usize, menu_reloads : usize, "
-            "hover_warm_reopens : usize, hover_seat_retirements : usize, toast_swipe_dismissals : usize, "
-            "toast_slot_reuses : usize, toast_timer_resumes : usize, gesture_nest_carousel_wins : usize, "
-            "gesture_nest_drawer_wins : usize, gesture_nest_scroll_wins : usize, gesture_nest_cancels : "
-            "usize, form_validation_receipts : usize, form_submit_acks : usize, form_submit_rejections : "
-            "usize, form_submit_retirements : usize, range_commits : usize, range_cancels : usize, "
-            "game_seat_retirements : usize, game_slot_transfers : usize, game_radial_selections : usize, "
-            "game_capture_bindings : usize"
-        ),
-    },
-    "kits/fret-test/src/tape.rs": {
-        "TapeEntry": "at : Duration, delta : TapeDelta",
-        "TapeReplay": "frames : usize, final_image : Option < RgbaImage >",
-    },
 }
 
 # These snapshots require live node identities or GPU handles.
@@ -3346,7 +3244,8 @@ DEFAULT_SEAMS = ("Options", "Config", "Settings", "Decoration", "Tokens", "Limit
                  "Capabilities", "Policy", "Snapshot", "Descriptor", "QuadPaint",
                  "TexturePaint", "DecorationView", "Params", "Style", "Timing",
                  "FormatSpec", "Constraint", "Labels", "StaticMetrics", "Sampler",
-                 "Stroke", "StrokeDash", "ParticleInit", "GridSection", "SourceEditBatch")
+                 "Stroke", "StrokeDash", "ParticleInit", "GridSection", "SourceEditBatch",
+                 "Budget", "GoldenTolerance", "MatrixConfig", "StepOracles", "ViewportGesturePolicy")
 
 
 def check_public_structs(
@@ -3357,7 +3256,7 @@ def check_public_structs(
 ) -> None:
     for label, count, ceiling in (
         ("fixed ABI", sum(map(len, FIXED_RECORDS.values())), 118),
-        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 221),
+        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 191),
         ("non-defaultable", len(NON_DEFAULTABLE), 2),
     ):
         if count > ceiling:

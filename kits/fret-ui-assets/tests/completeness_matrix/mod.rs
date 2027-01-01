@@ -386,7 +386,7 @@ fn target_paint_signature(ui: &FretTester, target: NodeId) -> NodePaintSignature
 }
 
 pub(crate) fn drained_action_names(ui: &mut FretTester) -> Vec<(String, Option<String>)> {
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     actions
         .into_iter()
         .filter_map(|action| match action {
@@ -821,7 +821,7 @@ pub(crate) fn assert_wake_parked(ui: &mut FretTester, context: &str) {
     );
     let prev = WakeObservation::capture(&ui.tree, root, false, false);
     let frame = ui.pump(Duration::from_millis(50)).unwrap();
-    let idle = WakeObservation::capture(&ui.tree, root, frame.repainted, false);
+    let idle = WakeObservation::capture(&ui.tree, root, frame.repainted(), false);
     let finding = inspect_idle(&prev, idle);
     assert_eq!(
         finding.verdict(),
@@ -970,7 +970,7 @@ pub(crate) fn maybe_save_proof_png(ui: &mut FretTester, filename: &str) {
     std::fs::create_dir_all(dir).unwrap();
     ui.pump(Duration::ZERO).unwrap();
     let capture = CpuGoldenRenderer::default().capture(ui).unwrap();
-    save_capture(&capture.image, &dir.join(filename));
+    save_capture(capture.image(), &dir.join(filename));
 }
 
 pub(crate) fn find_button(ui: &FretTester, label: &str) -> NodeId {

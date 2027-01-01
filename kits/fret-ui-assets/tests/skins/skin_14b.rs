@@ -455,7 +455,7 @@ export component Scene() {
     assert!(!ui.tree.set_focus_in(ui.root(), keyed(&ui, "covered")));
     ui.click(&Finder::Key("outside"), true).unwrap();
     assert!(
-        matches!(ui.take_output().actions.as_slice(), [fret_core::UiAction::Trigger { action, .. }]
+        matches!(ui.take_output().actions(), [fret_core::UiAction::Trigger { action, .. }]
         if ui.store.action_interner().resolve(*action) == Some("outside"))
     );
 }

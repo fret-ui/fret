@@ -64,7 +64,7 @@ pub(super) fn capture(ui: &mut FretTester, name: &str) {
         fret_test::golden::CpuGoldenRenderer::default()
             .capture(ui)
             .unwrap()
-            .image
+            .image()
             .save_png(&std::path::Path::new(&directory).join(name))
             .unwrap();
     }

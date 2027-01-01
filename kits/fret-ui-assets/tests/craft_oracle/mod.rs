@@ -40,10 +40,10 @@ fn key_down(ui: &mut FretTester, key: KeyCode) {
 fn assert_action(ui: &mut FretTester, name: &str, value: Option<UiValue>) {
     let output = ui.take_output();
     assert!(
-        matches!(output.actions.as_slice(), [UiAction::Trigger { action, payload, .. }]
+        matches!(output.actions(), [UiAction::Trigger { action, payload, .. }]
             if ui.store.action_interner().resolve(*action) == Some(name) && *payload == value),
         "expected {name} {value:?}, got {:?}",
-        output.actions
+        output.actions()
     );
 }
 

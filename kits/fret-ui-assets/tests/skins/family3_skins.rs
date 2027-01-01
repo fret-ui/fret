@@ -419,7 +419,7 @@ button &next(key: "next", a11y_label: "Next", w: 100px, h: 24px)
         let root = ui.root();
         assert!(ui.tree.set_focus_for_seat(root, SeatId::PRIMARY, trigger));
         key(&mut ui, KeyCode::Enter);
-        assert_eq!(ui.take_output().actions.len(), 1);
+        assert_eq!(ui.take_output().actions().len(), 1);
         assert!(!ui.tree.layers().contains(content));
         set(&mut ui, "shown", UiValue::Bool(true));
         pump(&mut ui, 150);
@@ -441,9 +441,9 @@ button &next(key: "next", a11y_label: "Next", w: 100px, h: 24px)
         pump(&mut ui, 0);
         let output = ui.take_output();
         assert!(
-            matches!(&output.actions[..], [UiAction::Trigger { source, .. }] if *source == content),
+            matches!(output.actions(), [UiAction::Trigger { source, .. }] if *source == content),
             "{dismiss:?}: {:?}",
-            output.actions
+            output.actions()
         );
         assert!(ui.tree.layers().contains(content));
         if dismiss == KeyCode::Tab {
@@ -454,7 +454,7 @@ button &next(key: "next", a11y_label: "Next", w: 100px, h: 24px)
         pump(&mut ui, 200);
         pump(&mut ui, 200);
         assert!(!ui.tree.layers().contains(content));
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
         if dismiss == KeyCode::Tab {
             assert_eq!(ui.tree.focused(), focus);
         }
@@ -500,7 +500,7 @@ Dialog(open <=> shown, show_cancel: true, request_dismiss: {request_dismiss}, re
         let output = ui.take_output();
         let count = |name| {
             output
-                .actions
+                .actions()
                 .iter()
                 .filter(|action| {
                     matches!(action, UiAction::Trigger { action, .. }
@@ -583,7 +583,7 @@ Dialog(open: shown, request_close: false, request_dismiss: false) {
     }
     pump(&mut ui, 180);
     let output = ui.take_output();
-    let closed = output.actions.iter().filter(|action| {
+    let closed = output.actions().iter().filter(|action| {
         matches!(action, UiAction::Trigger { action, .. }
             if ui.store.action_interner().resolve(*action) == Some("closed"))
     });
@@ -824,7 +824,7 @@ scroll_view &scroller(key: "scroller", w: 280px, h: 120px, axis: .y) {
     assert!(ui.tree.set_scroll_offset(scroll, [0.0, 20.0]));
     set(&mut ui, "shown", UiValue::Bool(true));
     let frame = ui.pump_until_settled().unwrap();
-    assert!(!frame.motion_busy);
+    assert!(!frame.motion_busy());
     let id = controller(&ui, "popover");
     assert!(ui.base.overlay_state(&ui.tree, id).unwrap().presented);
 }
@@ -1281,7 +1281,7 @@ stack(w: 100%, h: 1fr) {
         ui.dispatch(phase.at(PointerId::Mouse, point));
     }
     assert!(
-        matches!(ui.take_output().actions.as_slice(), [UiAction::Trigger { source, action, .. }]
+        matches!(ui.take_output().actions(), [UiAction::Trigger { source, action, .. }]
         if *source == underlying && ui.store.action_interner().resolve(*action) == Some("closed"))
     );
 }

@@ -50,7 +50,7 @@ fn split_pane_container_switches_toolbar_and_inspector_and_settles() {
             assert!(inspector.y >= curve.y + curve.height);
             assert!(time.y >= title.y + title.height);
         }
-        let image = cpu.capture(scene.tester()).unwrap().image;
+        let image = cpu.capture(scene.tester()).unwrap().into_image();
         assert_eq!(image.size(), [width, HEIGHT]);
         let color = [31, 38, 51, 255];
         assert_eq!(

@@ -281,7 +281,7 @@ export component Scene() {
     ui.pump_until_settled().unwrap();
     ui.tree.admit_anim_frame_requests(ui.root());
     assert_eq!(
-        ui.pump(Duration::from_millis(16)).unwrap().wake,
+        ui.pump(Duration::from_millis(16)).unwrap().wake(),
         WakeDemand::Parked
     );
 }

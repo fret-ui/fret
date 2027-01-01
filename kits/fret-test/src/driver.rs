@@ -97,37 +97,138 @@ impl SurfaceElement {
 /// Retained elements of a single presentation in AccessKit tree order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurfaceTree {
+    capture_id: CaptureId,
+    focused: Option<ElementToken>,
+    elements: Vec<SurfaceElement>,
+}
+
+impl SurfaceTree {
+    /// Groups the elements and focus handle belonging to one capture.
+    pub fn new(
+        capture_id: CaptureId,
+        focused: Option<ElementToken>,
+        elements: Vec<SurfaceElement>,
+    ) -> Self {
+        Self {
+            capture_id,
+            focused,
+            elements,
+        }
+    }
+
     /// Lease identifying this semantic projection.
-    pub capture_id: CaptureId,
+    pub fn capture_id(&self) -> CaptureId {
+        self.capture_id
+    }
+
     /// Handle of the element holding focus, if exposed.
-    pub focused: Option<ElementToken>,
+    pub fn focused(&self) -> Option<ElementToken> {
+        self.focused
+    }
+
     /// Elements in AccessKit tree order.
-    pub elements: Vec<SurfaceElement>,
+    pub fn elements(&self) -> &[SurfaceElement] {
+        &self.elements
+    }
+
+    /// Takes ownership of the elements.
+    pub fn into_elements(self) -> Vec<SurfaceElement> {
+        self.elements
+    }
 }
 
 /// Pixels, semantics and wake state observed at the same presentation.
 #[cfg(feature = "cpu-golden")]
 #[derive(Debug)]
 pub struct SurfaceState {
-    /// Sequence number of the captured presentation.
-    pub epoch: u64,
-    /// Single-use lease for input against this presentation.
-    pub capture_id: CaptureId,
+    tree: SurfaceTree,
+    frame: crate::golden::CpuCapture,
+    motion: MotionSettlement,
+}
+
+#[cfg(feature = "cpu-golden")]
+impl SurfaceState {
+    /// Combines the semantic projection, pixels and motion of one presentation.
+    pub fn new(
+        tree: SurfaceTree,
+        frame: crate::golden::CpuCapture,
+        motion: MotionSettlement,
+    ) -> Self {
+        Self {
+            tree,
+            frame,
+            motion,
+        }
+    }
+
     /// Semantic projection corresponding to the captured pixels.
-    pub tree: SurfaceTree,
+    pub fn tree(&self) -> &SurfaceTree {
+        &self.tree
+    }
+
     /// CPU rendering of the surface at this epoch.
-    pub frame: crate::golden::CpuCapture,
+    pub fn frame(&self) -> &crate::golden::CpuCapture {
+        &self.frame
+    }
+
     /// Pending wake activity at the observation boundary.
-    pub motion: MotionSettlement,
+    pub fn motion(&self) -> &MotionSettlement {
+        &self.motion
+    }
+
+    /// Sequence number of the captured presentation.
+    pub fn epoch(&self) -> u64 {
+        self.capture_id().epoch()
+    }
+
+    /// Single-use lease for input against this presentation.
+    pub fn capture_id(&self) -> CaptureId {
+        self.tree.capture_id()
+    }
+
+    /// Separates the semantic projection, pixels and motion without copying them.
+    pub fn into_parts(self) -> (SurfaceTree, crate::golden::CpuCapture, MotionSettlement) {
+        (self.tree, self.frame, self.motion)
+    }
+
+    /// Takes the semantic projection, dropping the pixels and wake state.
+    pub fn into_tree(self) -> SurfaceTree {
+        self.tree
+    }
+
+    /// Takes the rendered frame, dropping the semantic projection and wake state.
+    pub fn into_frame(self) -> crate::golden::CpuCapture {
+        self.frame
+    }
 }
 
 /// Remaining work at the observation boundary. Reasons also cover scheduled wakeups.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MotionSettlement {
+    settled: bool,
+    reasons: Vec<WakeReason>,
+}
+
+impl MotionSettlement {
+    /// Records whether the surface is parked and its distinct wake reasons.
+    pub fn new(settled: bool, reasons: Vec<WakeReason>) -> Self {
+        Self { settled, reasons }
+    }
+
     /// Whether the surface is parked.
-    pub settled: bool,
+    pub fn settled(&self) -> bool {
+        self.settled
+    }
+
     /// Distinct wake reasons from scheduled sources and leases.
-    pub reasons: Vec<WakeReason>,
+    pub fn reasons(&self) -> &[WakeReason] {
+        &self.reasons
+    }
+
+    /// Takes ownership of the reasons.
+    pub fn into_reasons(self) -> Vec<WakeReason> {
+        self.reasons
+    }
 }
 
 /// Accessibility operation requested on a captured element.
@@ -233,14 +334,7 @@ impl FretTester {
         self.pump(Duration::ZERO)?;
         let frame = renderer.capture(self)?;
         let tree = self.capture_semantics()?;
-        let capture_id = tree.capture_id;
-        Ok(SurfaceState {
-            epoch: capture_id.epoch(),
-            capture_id,
-            tree,
-            frame,
-            motion: self.motion_settlement(),
-        })
+        Ok(SurfaceState::new(tree, frame, self.motion_settlement()))
     }
 
     /// Observes the current surface with the same token protocol as a pixel capture.
@@ -253,10 +347,7 @@ impl FretTester {
     pub fn motion_settlement(&self) -> MotionSettlement {
         let now = self.tree.frame_monotonic_ns();
         let Some(snapshot) = self.tree.surface_wake_snapshot(self.root, now) else {
-            return MotionSettlement {
-                settled: true,
-                reasons: Vec::new(),
-            };
+            return MotionSettlement::new(true, Vec::new());
         };
         let mut reasons: Vec<_> = snapshot
             .sources
@@ -271,10 +362,7 @@ impl FretTester {
             .collect();
         reasons.sort_unstable();
         reasons.dedup();
-        MotionSettlement {
-            settled: snapshot.wake.demand == WakeDemand::Parked,
-            reasons,
-        }
+        MotionSettlement::new(snapshot.wake.demand == WakeDemand::Parked, reasons)
     }
 
     fn capture_semantics(&mut self) -> Result<SurfaceTree, TestError> {
@@ -391,14 +479,7 @@ impl FretTester {
             element.active_descendant =
                 descendant.and_then(|address| tokens.get(&address).copied());
         }
-        Ok((
-            SurfaceTree {
-                capture_id,
-                focused,
-                elements,
-            },
-            targets,
-        ))
+        Ok((SurfaceTree::new(capture_id, focused, elements), targets))
     }
 
     fn driver_part(&self, node: NodeId) -> Option<(String, &'static str)> {

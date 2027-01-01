@@ -339,10 +339,7 @@ fn gpu_diff_parity() {
     ] {
         let (pixels, stats) = scene.cpu();
         scene.verify(&pixels);
-        let cpu = CpuCapture {
-            image: RgbaImage::from_rgba8(scene.size, pixels).unwrap(),
-            stats,
-        };
+        let cpu = CpuCapture::new(RgbaImage::from_rgba8(scene.size, pixels).unwrap(), stats);
         let gpu = renderer
             .capture_draw_list_with_resolver(&scene.list, scene.size, 1., &scene.cache)
             .unwrap();
@@ -355,10 +352,7 @@ fn gpu_diff_parity() {
         gpu.assert_cpu_parity(
             scene.name,
             &cpu,
-            GoldenTolerance {
-                max_channel_delta: 24,
-                max_differing_pixels: scene.size[0] as usize * scene.size[1] as usize / 100,
-            },
+            GoldenTolerance::new(24, scene.size[0] as usize * scene.size[1] as usize / 100),
         )
         .unwrap();
     }

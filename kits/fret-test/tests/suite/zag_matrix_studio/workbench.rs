@@ -18,7 +18,7 @@ use crate::{package_fixtures::part, paint_probe};
 
 fn commit(ui: &mut FretTester, path: &str) -> UiAction {
     let path = ui.store.path(path);
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     let mut commits = actions.iter().filter(|action| {
         matches!(
             action,
@@ -77,7 +77,7 @@ col(disabled: disabled) {
     assert!(ui.tree.pointer_capture(PointerId::Mouse).is_none());
     up(&mut ui, point);
     tick(&mut ui);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     let disabled = ui.store.path("disabled");
     assert!(ui.store.set(disabled, false.into()));
     tick(&mut ui);
@@ -197,7 +197,7 @@ LogConsole(
     up(&mut ui, end);
     tick(&mut ui);
     assert_eq!(ui.tree.copy_selection(ui.root()), Some("Mesh imported"));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 fn apply_preferences(ui: &mut FretTester, scale: f32, high_contrast: bool) {
@@ -292,13 +292,13 @@ PropertyInspector(
     let luminance = |color: Color| color.r * 0.2126 + color.g * 0.7152 + color.b * 0.0722;
     assert_eq!(active.border_color.a, 1.0);
     assert!((luminance(active.border_color) + 0.05) / (luminance(panel) + 0.05) >= 3.0);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     #[cfg(feature = "cpu-golden")]
     paint_probe::capture(&mut ui, "workbench-inspector-hc-active-vs-selected.png");
     press(&mut ui, KeyCode::Escape);
     ui.pump_until_settled().unwrap();
     assert_eq!(ui.tree.focused(), Some(trigger));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -322,7 +322,7 @@ LogConsole(rows: rows, empty_label: "No matching log entries") {
         let output = ui.take_output();
         assert!(
             matches!(
-                output.actions.as_slice(),
+                output.actions(),
                 [UiAction::Trigger { action, payload: Some(payload), .. }]
                     if ui.store.action_interner().resolve(*action) == Some("studio.search-logs")
                         && payload.as_str() == Some(query)
@@ -350,7 +350,7 @@ LogConsole(rows: rows, empty_label: "No matching log entries") {
     assert!(painted_text(&ui, "Mesh imported").is_none());
     assert!(painted_text(&ui, "No matching log entries").is_none());
     assert!(AccessFrame::read(&ui).bridge.published_id(empty).is_none());
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 fn log_rows(query: &str) -> UiValue {
@@ -419,17 +419,17 @@ state query: String = ""
     tick(&mut ui);
     assert!(ui.tree.pseudo_state(row).contains(PseudoState::ACTIVE));
     assert_ne!(ui.tree.style(row).unwrap().background, resting);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     up(&mut ui, point);
     tick(&mut ui);
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert!(
         matches!(actions.as_slice(), [UiAction::Trigger { action: executed, seat: SeatId::PRIMARY, .. }] if *executed == action),
         "{actions:?}"
     );
     ui.pump_until_settled().unwrap();
     assert_eq!(ui.tree.focused(), Some(trigger));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -504,7 +504,7 @@ ToolStrip(active_key: active, tools: [
     let idle_color = ui.tree.style(rotate).unwrap().background;
     assert_ne!(active_color, idle_color);
     let actions = |ui: &mut FretTester, key| {
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         assert!(
             matches!(actions.as_slice(), [UiAction::Trigger { action, payload: Some(value), seat: SeatId::PRIMARY, .. }]
             if ui.store.action_interner().resolve(*action) == Some("studio.tool") && *value == UiValue::U64(key)),
@@ -537,7 +537,7 @@ ToolStrip(active_key: active, tools: [
     ui.pump_until_settled().unwrap();
     assert_eq!(ui.tree.style(rotate).unwrap().background, active_color);
     assert_eq!(ui.tree.style(move_tool).unwrap().background, idle_color);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -604,7 +604,7 @@ DockTabBar(
     assert_ne!(hit, Some(marker));
     let close_button = labelled_role(&ui, "Close Animation", Some(SemanticsRole::Button));
     click(&mut ui, close_button);
-    assert!(ui.take_output().actions.iter().any(|action| matches!(action,
+    assert!(ui.take_output().actions().iter().any(|action| matches!(action,
         UiAction::Trigger { action, .. } if ui.store.action_interner().resolve(*action) == Some("close_tab"))));
     tick(&mut ui);
     let native = AccessFrame::read(&ui);
@@ -776,7 +776,7 @@ action close_tab(RowKey)"#,
                 tick(&mut ui);
                 click(&mut ui, action);
                 assert!(
-                    matches!(ui.take_output().actions.as_slice(),[UiAction::Trigger{action,payload:Some(UiValue::U64(2)),..}] if ui.store.action_interner().resolve(*action)==Some("close_tab"))
+                    matches!(ui.take_output().actions(),[UiAction::Trigger{action,payload:Some(UiValue::U64(2)),..}] if ui.store.action_interner().resolve(*action)==Some("close_tab"))
                 );
             }
         }
@@ -958,7 +958,7 @@ export component Main() {{
                 renderer
                     .capture(&ui)
                     .unwrap()
-                    .image
+                    .image()
                     .save_png(&dir.join(format!("{theme}-ToolStrip-{ms:03}ms.png")))
                     .unwrap();
             }
@@ -1038,7 +1038,7 @@ export component Main() {{
                         renderer
                             .capture(&ui)
                             .unwrap()
-                            .image
+                            .image()
                             .save_png(&dir.join(format!("{theme}-ToggleButton-{step}-000ms.png")))
                             .unwrap();
                     }
@@ -1116,7 +1116,7 @@ export component Main() {{
                         renderer
                             .capture(&ui)
                             .unwrap()
-                            .image
+                            .image()
                             .save_png(&dir.join(format!("{theme}-DevToolsToggle-{step}-000ms.png")))
                             .unwrap();
                     }

@@ -36,7 +36,7 @@ fn capture_overlay(ui: &FretTester, name: &str) {
         fret_test::golden::CpuGoldenRenderer::default()
             .capture(ui)
             .unwrap()
-            .image
+            .image()
             .save_png(&std::path::Path::new(&dir).join(name))
             .unwrap();
     }
@@ -137,7 +137,7 @@ export component Scene() {{
             },
         );
         ui.click(&Finder::Key("outside"), true).unwrap();
-        assert!(ui.take_output().actions.iter().any(|action| matches!(action,
+        assert!(ui.take_output().actions().iter().any(|action| matches!(action,
             UiAction::Trigger { action, .. } if ui.store.action_interner().resolve(*action) == Some("outside")
         )));
     }
@@ -381,7 +381,7 @@ export component Scene() {{
             ui.pump(Duration::ZERO).unwrap();
             inside(&ui, last, viewport);
             key(&mut ui, KeyCode::Enter);
-            let actions = ui.take_output().actions;
+            let actions = ui.take_output().into_actions();
             assert!(actions.iter().any(|action| matches!(action,
                 UiAction::SetPath { path, mode: EditMode::Absolute(value), phase: EditPhase::Commit, .. }
                 if *path == chosen && *value == expected)), "{component} {height}: {actions:?}");
@@ -700,7 +700,7 @@ export component Scene() {
     ui.click(&Finder::Id(cancel), true).unwrap();
     ui.pump(Duration::ZERO).unwrap();
     assert!(
-        ui.take_output().actions.iter().any(|action| matches!(
+        ui.take_output().actions().iter().any(|action| matches!(
             action,
             UiAction::Trigger { action, .. }
                 if ui.store.action_interner().resolve(*action) == Some("closed")
@@ -756,7 +756,7 @@ export component Scene() {
     );
     ui.click(&Finder::Id(undo), true).unwrap();
     assert!(
-        ui.take_output().actions.iter().any(|action| matches!(
+        ui.take_output().actions().iter().any(|action| matches!(
             action,
             UiAction::Trigger { action, .. }
                 if ui.store.action_interner().resolve(*action) == Some("undone")
@@ -765,7 +765,7 @@ export component Scene() {
     );
     ui.click(&Finder::Id(close), true).unwrap();
     assert!(
-        ui.take_output().actions.iter().any(|action| matches!(
+        ui.take_output().actions().iter().any(|action| matches!(
             action,
             UiAction::Trigger { action, .. }
                 if ui.store.action_interner().resolve(*action) == Some("dismissed")

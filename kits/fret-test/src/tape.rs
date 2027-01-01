@@ -68,10 +68,30 @@ impl std::fmt::Debug for DeterministicTape {
 /// One change on the injected replay timeline.
 #[derive(Debug, Clone)]
 pub struct TapeEntry {
+    at: Duration,
+    delta: TapeDelta,
+}
+
+impl TapeEntry {
+    /// Places a replay operation at the supplied test time.
+    pub fn new(at: Duration, delta: TapeDelta) -> Self {
+        Self { at, delta }
+    }
+
     /// Elapsed test time at the recording boundary.
-    pub at: Duration,
+    pub fn at(&self) -> Duration {
+        self.at
+    }
+
     /// Operation to reproduce at this position.
-    pub delta: TapeDelta,
+    pub fn delta(&self) -> &TapeDelta {
+        &self.delta
+    }
+
+    /// Takes the recorded operation.
+    pub fn into_delta(self) -> TapeDelta {
+        self.delta
+    }
 }
 
 /// Input, public data write or frame checkpoint recorded for replay.
@@ -98,10 +118,33 @@ pub enum TapeDelta {
 /// Verified software rendering results from a completed replay.
 #[derive(Debug)]
 pub struct TapeReplay {
+    frames: usize,
+    final_image: Option<RgbaImage>,
+}
+
+impl TapeReplay {
+    /// Records the verified frame count and last rendered image.
+    pub fn new(frames: usize, final_image: Option<RgbaImage>) -> Self {
+        Self {
+            frames,
+            final_image,
+        }
+    }
+
     /// Number of frame checkpoints verified.
-    pub frames: usize,
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+
     /// Last rendered image, absent for a tape with no frames.
-    pub final_image: Option<RgbaImage>,
+    pub fn final_image(&self) -> Option<&RgbaImage> {
+        self.final_image.as_ref()
+    }
+
+    /// Takes the final image if the tape rendered a frame.
+    pub fn into_final_image(self) -> Option<RgbaImage> {
+        self.final_image
+    }
 }
 
 /// Drives a public reproduction. Private editor text and external file paths are discarded
@@ -287,7 +330,7 @@ impl TapeRecorder {
     /// Advances the clock, captures CPU pixels and records their fingerprint.
     pub fn pump(&mut self, dt: Duration) -> Result<(Frame, RgbaImage), TapeError> {
         let frame = self.ui.pump(dt)?;
-        let image = self.renderer.capture(&self.ui)?.image;
+        let image = self.renderer.capture(&self.ui)?.into_image();
         self.push(TapeDelta::Frame {
             dt,
             pixel_fingerprint: fingerprint(&image),
@@ -301,10 +344,9 @@ impl TapeRecorder {
     }
 
     fn push(&mut self, delta: TapeDelta) {
-        self.tape.entries.push(TapeEntry {
-            at: self.ui.elapsed(),
-            delta,
-        });
+        self.tape
+            .entries
+            .push(TapeEntry::new(self.ui.elapsed(), delta));
     }
 }
 
@@ -344,7 +386,7 @@ impl DeterministicTape {
                     pixel_fingerprint,
                 } => {
                     ui.pump(*dt)?;
-                    let image = renderer.capture(&ui)?.image;
+                    let image = renderer.capture(&ui)?.into_image();
                     frames += 1;
                     if fingerprint(&image) != *pixel_fingerprint {
                         return Err(TapeError::Pixels {
@@ -356,10 +398,7 @@ impl DeterministicTape {
                 }
             }
         }
-        Ok(TapeReplay {
-            frames,
-            final_image,
-        })
+        Ok(TapeReplay::new(frames, final_image))
     }
 }
 

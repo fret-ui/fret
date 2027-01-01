@@ -99,7 +99,8 @@ export component Main() {
             // Check live layout immediately and the entire tree after teardown.
             for issue in ui.check_layout_anomalies() {
                 assert!(
-                    ui.tree.is_exiting_snapshot(issue.node) && !ui.tree.is_available(issue.node),
+                    ui.tree.is_exiting_snapshot(issue.node())
+                        && !ui.tree.is_available(issue.node()),
                     "{section} at {size:?}: {issue:?}"
                 );
             }
@@ -109,12 +110,18 @@ export component Main() {
                 .check_layout_anomalies()
                 .into_iter()
                 .map(|anomaly| {
-                    let node = snapshot.nodes().iter().find(|node| node.id == anomaly.node);
+                    let node = snapshot
+                        .nodes()
+                        .iter()
+                        .find(|node| node.id == anomaly.node());
                     let source = ui.mounted().and_then(|mount| {
-                        Some((mount.tag(anomaly.node)?, mount.source_span(anomaly.node)?))
+                        Some((
+                            mount.tag(anomaly.node())?,
+                            mount.source_span(anomaly.node())?,
+                        ))
                     });
                     let ancestry: Vec<_> =
-                        std::iter::successors(Some(anomaly.node), |&node| ui.tree.parent(node))
+                        std::iter::successors(Some(anomaly.node()), |&node| ui.tree.parent(node))
                             .take(5)
                             .map(|node| {
                                 (ui.tree.key(node), ui.tree.kind(node), ui.tree.bounds(node))
@@ -123,7 +130,7 @@ export component Main() {
                     (
                         ancestry,
                         node.and_then(|node| node.semantics.label.as_deref()),
-                        anomaly.kind,
+                        anomaly.kind(),
                         source,
                     )
                 })
@@ -210,7 +217,7 @@ export component Main() {
             .any(|command| matches!(command, DrawCmd::BackdropBlur { .. }))
     );
     assert!(ui.store.set(open, false.into()));
-    assert!(!ui.pump(Duration::ZERO).unwrap().motion_busy);
+    assert!(!ui.pump(Duration::ZERO).unwrap().motion_busy());
     assert_eq!(ui.tree.surface_layers(root).count(), 0);
 }
 
@@ -261,7 +268,7 @@ fn app_gallery_keyboard_switches_sections_and_projects_modal_focus() {
         })
         .consumed
     );
-    assert!(ui.take_output().actions.iter().any(|action| matches!(action, fret_core::UiAction::Trigger { source, action, .. }
+    assert!(ui.take_output().actions().iter().any(|action| matches!(action, fret_core::UiAction::Trigger { source, action, .. }
         if *source == trigger && ui.store.action_interner().resolve(*action) == Some("gallery.export"))));
     assert!(ui.store.set(open, true.into()));
     ui.pump(Duration::from_millis(200)).unwrap();
@@ -311,7 +318,7 @@ fn app_gallery_keyboard_switches_sections_and_projects_modal_focus() {
         ui.with_mount(|tree, store, base, _| base.dismiss_attempt(tree, store, attempt))
             .unwrap()
     );
-    assert!(ui.take_output().actions.iter().any(
+    assert!(ui.take_output().actions().iter().any(
         |action| matches!(action, fret_core::UiAction::Trigger { action, .. }
         if ui.store.action_interner().resolve(*action) == Some("gallery.export.cancel"))
     ));

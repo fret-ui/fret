@@ -57,7 +57,7 @@ export component Main() {
     ui.pump(Duration::ZERO).unwrap();
     let output = ui.take_output();
     assert!(
-        matches!(output.actions.as_slice(), [UiAction::Trigger { action, payload: Some(UiValue::U64(5)), .. }]
+        matches!(output.actions(), [UiAction::Trigger { action, payload: Some(UiValue::U64(5)), .. }]
             if ui.store.action_interner().resolve(*action) == Some("choose"))
     );
 }

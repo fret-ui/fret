@@ -858,7 +858,7 @@ row(gap: 16px) {
     let wheels = ["Primary wheel", "Secondary wheel"].map(|label| radial_wheel(&ui, label));
     let paths = ["seat0", "seat1"].map(|name| ui.store.path(name));
     let capture = |ui: &mut FretTester, seat, wheel, selection| {
-        let [write] = ui.take_output().actions.try_into().unwrap();
+        let [write] = ui.take_output().into_actions().try_into().unwrap();
         assert!(
             matches!(&write, UiAction::Trigger { payload: Some(value), source, seat: actual_seat, .. }
             if *source == wheel && *actual_seat == seat && value.as_str() == Some(selection))
@@ -945,10 +945,9 @@ fn assert_hud_cue_profile(item_type: &str, call: &str, event: &str, label: &str)
             } else {
                 click(&mut ui, target);
             }
-            let mut output = ui.take_output();
+            let (actions, mut cues, _) = ui.take_output().into_parts();
             if radial {
-                let write = output
-                    .actions
+                let write = actions
                     .iter()
                     .find(|action| matches!(action, UiAction::Trigger { .. }))
                     .unwrap();
@@ -963,11 +962,11 @@ fn assert_hud_cue_profile(item_type: &str, call: &str, event: &str, label: &str)
                         revision
                     }
                 ));
-                output.cues.extend(ui.take_output().cues);
+                cues.extend(ui.take_output().into_cues());
             }
             if configured {
-                let [cue] = output.cues.as_slice() else {
-                    panic!("{label} gamepad={gamepad}: {:?}", output.cues);
+                let [cue] = cues.as_slice() else {
+                    panic!("{label} gamepad={gamepad}: {:?}", cues);
                 };
                 assert_eq!(cue.cue.0.as_str(), CUE_ID);
                 assert_eq!(cue.haptic, fret_core::input::HapticKind::Light);
@@ -981,7 +980,7 @@ fn assert_hud_cue_profile(item_type: &str, call: &str, event: &str, label: &str)
                     }
                 );
             } else {
-                assert!(output.cues.is_empty());
+                assert!(cues.is_empty());
             }
         }
     }

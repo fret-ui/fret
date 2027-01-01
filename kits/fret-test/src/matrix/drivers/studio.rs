@@ -7,13 +7,26 @@ use crate::matrix::{MatrixSession, Modality, StepError};
 /// Adjusts a DragNumber through its scrub handle or numeric editor.
 #[derive(Clone, Copy, Debug)]
 pub struct ScrubberDriver<'a> {
-    /// Endpoint of the pointer scrub handle.
-    pub handle: &'a str,
-    /// Endpoint of the numeric editor.
-    pub input: &'a str,
+    handle: &'a str,
+    input: &'a str,
 }
 
-impl ScrubberDriver<'_> {
+impl<'a> ScrubberDriver<'a> {
+    /// Creates a driver for the specified fixture endpoints.
+    pub fn new(handle: &'a str, input: &'a str) -> Self {
+        Self { handle, input }
+    }
+
+    /// Endpoint of the pointer scrub handle.
+    pub fn handle(&self) -> &'a str {
+        self.handle
+    }
+
+    /// Endpoint of the numeric editor.
+    pub fn input(&self) -> &'a str {
+        self.input
+    }
+
     /// Reads the numeric value exposed by the control.
     pub fn value(self, session: &MatrixSession<'_>) -> Result<f64, StepError> {
         let node = session.node(self.input)?;
@@ -81,11 +94,20 @@ impl ScrubberDriver<'_> {
 /// Drives tree view focus and item selection across pointer, keyboard, gamepad, and AccessKit.
 #[derive(Clone, Copy, Debug)]
 pub struct TreeViewDriver<'a> {
-    /// Endpoint of the tree view controller.
-    pub root: &'a str,
+    root: &'a str,
 }
 
-impl TreeViewDriver<'_> {
+impl<'a> TreeViewDriver<'a> {
+    /// Creates a driver for the specified fixture endpoint.
+    pub fn new(root: &'a str) -> Self {
+        Self { root }
+    }
+
+    /// Endpoint of the tree view controller.
+    pub fn root(&self) -> &'a str {
+        self.root
+    }
+
     /// Enters the tree with the current input modality.
     pub fn enter(self, session: &mut MatrixSession<'_>) -> Result<(), StepError> {
         if matches!(

@@ -450,7 +450,7 @@ fn mount_story_mode(module: Arc<CompiledModule>, story: &Story<'_>, mode: SweepM
 
 fn apply_story_output(ui: &mut FretTester, story: &Story<'_>, output: Output) {
     let fixture = story.header.fixture();
-    for action in output.actions {
+    for action in output.into_actions() {
         match action {
             UiAction::Trigger {
                 action: action_id,

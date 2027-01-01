@@ -223,7 +223,7 @@ export component MinimalPicker() {
             let hit = ui.tree.hit_test(ui.root(), point(ui, button));
             assert_eq!(hit, Some(button), "{body}: {target} at {bounds:?}");
             click(ui, button);
-            let actions = ui.take_output().actions;
+            let actions = ui.take_output().into_actions();
             assert!(
                 actions.iter().any(|action| ui
                     .with_mount(|tree, store, _, mount| {
@@ -353,7 +353,7 @@ fn short_color_popover_scrolls_to_the_final_saved_swatch() {
     assert_ne!(ui.tree.scroll_offset(panel), [0.0; 2]);
     let _ = ui.take_output();
     click(&mut ui, swatch);
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert!(actions.iter().any(|action| {
         ui.with_mount(|tree, store, _, mount| {
             picker.handle_action(tree, store, mount, action).unwrap()
@@ -867,7 +867,7 @@ fn mounted_hdr_picker_routes_per_target_channels_and_retires_stale_gestures() {
     let hex_tab = track(&ui, "hex_tab");
     click(&mut ui, hex_tab);
     let mut opened_hex = false;
-    for action in ui.take_output().actions {
+    for action in ui.take_output().into_actions() {
         opened_hex |= ui
             .with_mount(|tree, store, _, mount| {
                 picker.handle_action(tree, store, mount, &action).unwrap()

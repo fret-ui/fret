@@ -282,8 +282,8 @@ fn million_rows_keep_reconciliation_and_nearby_navigation_window_bounded() {
         let frame = ui.pump(Duration::ZERO).unwrap();
         table.settle_focus(&mut ui.tree);
         assert!(changes <= 30, "{changes} changes");
-        assert!(frame.stats.live_nodes <= 32, "{:?}", frame.stats);
-        assert!(frame.stats.spawned <= 32 && frame.stats.removed <= 32);
+        assert!(frame.stats().live_nodes <= 32, "{:?}", frame.stats());
+        assert!(frame.stats().spawned <= 32 && frame.stats().removed <= 32);
         let first = index.to_string();
         let second = (index + 1).to_string();
         let token = table.row_slot_token(&row(&first)).unwrap();
@@ -316,8 +316,8 @@ fn million_rows_keep_reconciliation_and_nearby_navigation_window_bounded() {
             .unwrap();
         let frame = ui.pump(Duration::ZERO).unwrap();
         table.settle_focus(&mut ui.tree);
-        assert_eq!(frame.stats.spawned, 0);
-        assert_eq!(frame.stats.removed, 0);
+        assert_eq!(frame.stats().spawned, 0);
+        assert_eq!(frame.stats().removed, 0);
         assert_eq!(ui.tree.focused(), table.row_node(&row(&second)));
         assert_eq!(table.table.row_selection().len(), 2);
         assert!(table.table.row_selection().contains(first.as_str()));

@@ -520,7 +520,7 @@ fn compound_select_and_combobox_visual_and_runtime_parity() {
             ui.tree.admit_anim_frame_requests(ui.root());
             let idle = ui.pump(Duration::from_millis(16)).unwrap();
             assert_eq!(
-                idle.wake,
+                idle.wake(),
                 WakeDemand::Parked,
                 "settled compound Select/Combobox must park; wake sources: {:?}",
                 ui.tree
@@ -528,9 +528,9 @@ fn compound_select_and_combobox_visual_and_runtime_parity() {
             );
             for _ in 0..4 {
                 let frame = ui.pump(Duration::from_millis(16)).unwrap();
-                assert_eq!(frame.wake, WakeDemand::Parked);
+                assert_eq!(frame.wake(), WakeDemand::Parked);
                 assert!(
-                    !frame.repainted,
+                    !frame.repainted(),
                     "parked compound Select/Combobox must not repaint"
                 );
             }

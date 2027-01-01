@@ -139,7 +139,7 @@ fn option_checkmarks_follow_the_receipt_before_host_readback() {
         .unwrap();
         let output = ui.take_output();
         let write = output
-            .actions
+            .actions()
             .iter()
             .find(|action| {
                 matches!(action, UiAction::SetPath {
@@ -361,7 +361,7 @@ fn select_falls_back_when_the_controlled_key_is_disabled_or_removed() {
         );
         key(&mut ui, KeyCode::Escape, Modifiers::default());
         assert_eq!(ui.tree.focused(), Some(trigger));
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
         ui.pump(Duration::from_millis(120)).unwrap();
     }
     open_select(&mut ui);
@@ -585,7 +585,7 @@ fn combobox_filters_once_and_keyboard_selects_the_first_enabled_match() {
     key(&mut ui, KeyCode::Enter, Modifiers::default());
     assert!(ui.tree.layers().contains(popup));
     assert!(!ui.tree.pseudo_state(popup).contains(PseudoState::EXITING));
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     let host_edits: Vec<_> = actions
         .iter()
         .filter(|action| matches!(action, UiAction::SetPath { path, .. } if *path == chosen))
@@ -617,7 +617,7 @@ fn combobox_filters_once_and_keyboard_selects_the_first_enabled_match() {
         Some(high)
     );
     key(&mut ui, KeyCode::Enter, Modifiers::default());
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     let commit = actions
         .iter()
         .find(|action| {

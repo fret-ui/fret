@@ -12,7 +12,10 @@ fn capture(ui: &FretTester, name: &str) {
     if let Some(dir) = std::env::var_os("FRET_P47_PNG_DIR") {
         let dir = PathBuf::from(dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let image = CpuGoldenRenderer::default().capture(ui).unwrap().image;
+        let image = CpuGoldenRenderer::default()
+            .capture(ui)
+            .unwrap()
+            .into_image();
         save_capture(&image, &dir.join(name));
     }
 }
@@ -140,10 +143,15 @@ export component Scene() {{
                     "surface.input",
                     "surface.overlay",
                 ] {
-                    let ratio = crate::craft_harness::contrast_over(color("Studio", "border.control"), color("Studio", bg));
+                    let ratio = crate::craft_harness::contrast_over(
+                        color("Studio", "border.control"),
+                        color("Studio", bg),
+                    );
                     if matches!(studio, "studio_dark" | "studio_light") {
                         assert!((1.12..=2.2).contains(&ratio), "{studio} on {bg}: {ratio}");
-                    } else { assert!(ratio >= 3.0, "{studio} on {bg}: {ratio}"); }
+                    } else {
+                        assert!(ratio >= 3.0, "{studio} on {bg}: {ratio}");
+                    }
                 }
                 for fg in ["text.primary", "text.secondary"] {
                     check(fg, "surface.hover", 4.5);
@@ -334,7 +342,13 @@ export component Scene() {{
 #[test]
 fn gutter_placement_reserves_track_inset_without_overlap_in_app_and_studio() {
     for (name, package, vp_key, track_key, expected_track) in [
-        ("ScrollArea", "app", "scroll_area_viewport", "scroll_area_track", 10.0),
+        (
+            "ScrollArea",
+            "app",
+            "scroll_area_viewport",
+            "scroll_area_track",
+            10.0,
+        ),
         (
             "StudioScrollArea",
             "studio",

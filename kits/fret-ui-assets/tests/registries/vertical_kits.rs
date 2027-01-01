@@ -575,9 +575,9 @@ export component Main() {
         live.node(viewport).data().active_descendant(),
         Some(live.id(third))
     );
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     send_key(&mut ui, &mut grids, KeyCode::Space, Modifiers::default());
-    let [begin, proposal]: [UiAction; 2] = ui.take_output().actions.try_into().unwrap();
+    let [begin, proposal]: [UiAction; 2] = ui.take_output().into_actions().try_into().unwrap();
     assert!(matches!(
         (&begin, &proposal),
         (

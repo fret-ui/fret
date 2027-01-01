@@ -145,7 +145,7 @@ pub fn run_context_menu_contract(session: &mut MatrixSession<'_>) -> Result<(), 
             "context menu lost its layer across the checkpoint".into()
         })?;
     }
-    MenuDriver { trigger }.choose(session, choice)?;
+    MenuDriver::new(trigger).choose(session, choice)?;
     require(presented(session, panel)?.is_none(), || {
         "context menu stayed open after choice".into()
     })?;
@@ -191,12 +191,8 @@ fn open_context(session: &mut MatrixSession<'_>, trigger: &str) -> Result<(), St
 
 /// Opens the nonmodal `overlay.panel`, then activates `overlay.close` and checks focus return.
 pub fn run_popover_contract(session: &mut MatrixSession<'_>) -> Result<(), StepError> {
-    let overlay = OverlayDriver {
-        trigger: "overlay.trigger",
-        panel: "overlay.panel",
-        close: "overlay.close",
-    };
-    let opener = session.node(overlay.trigger)?;
+    let overlay = OverlayDriver::new("overlay.trigger", "overlay.panel", "overlay.close");
+    let opener = session.node(overlay.trigger())?;
     require(overlay.presented_panel(session)?.is_none(), || {
         "popover started open".into()
     })?;

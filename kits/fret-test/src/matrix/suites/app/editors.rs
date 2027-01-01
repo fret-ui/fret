@@ -122,16 +122,12 @@ pub fn run_pin_input_contract(session: &mut MatrixSession<'_>) -> Result<(), Ste
 /// Switches two single-selection sections and collapses the selected one again.
 /// Maps `accordion.first`, `accordion.second`, `accordion.panel_first`, `accordion.panel_second`.
 pub fn run_accordion_contract(session: &mut MatrixSession<'_>) -> Result<(), StepError> {
-    let first = FormDriver {
-        trigger: "accordion.first",
-    };
-    let second = FormDriver {
-        trigger: "accordion.second",
-    };
+    let first = FormDriver::new("accordion.first");
+    let second = FormDriver::new("accordion.second");
     let check = |session: &MatrixSession<'_>, expanded: [bool; 2]| {
         for (trigger, panel, expected) in [
-            (first.trigger, "accordion.panel_first", expanded[0]),
-            (second.trigger, "accordion.panel_second", expanded[1]),
+            (first.trigger(), "accordion.panel_first", expanded[0]),
+            (second.trigger(), "accordion.panel_second", expanded[1]),
         ] {
             let node = session.node(trigger)?;
             let panel = session.node(panel)?;

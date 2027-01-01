@@ -338,7 +338,7 @@ export component Fixture() {{
                 );
             }
         };
-        check_pixels("CPU", &cpu_painted.image, &cpu_blank.image);
+        check_pixels("CPU", cpu_painted.image(), cpu_blank.image());
         gpu_only! {
             let blank = crate::capture_gpu(&ui, raster_size).unwrap();
             check_pixels("GPU", &painted.image, &blank.image);

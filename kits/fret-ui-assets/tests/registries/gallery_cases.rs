@@ -312,7 +312,7 @@ frame &reload_scroll(key: "reload_scroll", inset_end: 16px, offset_y: 16px, anch
             assert_eq!(after.file_id, before.file_id);
             assert_eq!(after.start, before.start + "// Reloaded\n".len());
         }
-        assert!(tester.take_output().actions.is_empty());
+        assert!(tester.take_output().actions().is_empty());
         check_a11y_invariants(&tester.snapshot()).unwrap();
         tester.check_retained_paint().unwrap();
     }
@@ -571,6 +571,9 @@ fn app_gallery_floating_toast_does_not_shift_viewport_layout() {
         let capture = fret_test::golden::CpuGoldenRenderer::default()
             .capture(&tester)
             .unwrap();
-        capture.image.save_png(std::path::Path::new(&path)).unwrap();
+        capture
+            .image()
+            .save_png(std::path::Path::new(&path))
+            .unwrap();
     }
 }

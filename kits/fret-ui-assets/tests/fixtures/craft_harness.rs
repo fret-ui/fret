@@ -700,7 +700,7 @@ pub fn assert_drawlist_text_contrast_with_required(
         let rendered = CpuGoldenRenderer::default()
             .capture_backdrop(ui)
             .unwrap()
-            .image;
+            .into_image();
         let [img_w, img_h] = rendered.size();
         for (id, label, bounds, min_ratio, eff_opacity) in needs_review {
             // Only evaluate NeedsReview nodes that actually emitted visible glyphs inside an
@@ -821,7 +821,7 @@ pub fn capture_fixture(ui: &mut FretTester, name: &str) {
         let image = fret_test::golden::CpuGoldenRenderer::default()
             .capture(ui)
             .unwrap()
-            .image;
+            .into_image();
         save_capture(&image, &path);
     }
 }

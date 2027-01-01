@@ -20,7 +20,7 @@ fn parked(ui: &mut FretTester) {
     ui.pump_until_settled().unwrap();
     for _ in 0..2 {
         assert_eq!(
-            ui.pump(Duration::from_millis(16)).unwrap().wake,
+            ui.pump(Duration::from_millis(16)).unwrap().wake(),
             WakeDemand::Parked
         );
     }
@@ -382,7 +382,7 @@ fn aura_exit_reflows_and_parks() {
     let path = reduced.store.path("removed");
     assert!(reduced.store.set(path, true.into()));
     let result = reduced.pump(Duration::ZERO).unwrap();
-    assert_eq!(result.wake, WakeDemand::Parked);
+    assert_eq!(result.wake(), WakeDemand::Parked);
     assert!(
         !reduced
             .tree

@@ -360,7 +360,7 @@ fn click_point(ui: &mut FretTester, point: [f32; 2]) -> Vec<UiAction> {
     ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, point));
     pump_frame(ui, Duration::from_millis(16));
     pump_frame(ui, Duration::from_millis(16));
-    ui.take_output().actions
+    ui.take_output().into_actions()
 }
 
 fn sample_luminance(capture: &Capture, x: u32, y: u32) -> f32 {
@@ -1073,7 +1073,7 @@ export component Main() {
         PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, [oh[0], oh[1] - 140.0]),
     );
     pump_frame(&mut ui, Duration::from_millis(16));
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert!(
         actions.iter().any(|action| matches!(
             action,

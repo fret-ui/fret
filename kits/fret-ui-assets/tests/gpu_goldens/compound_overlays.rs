@@ -912,13 +912,13 @@ fn compound_overlays_visual_and_runtime_parity() {
         );
         assert!(ui.tree.layer_surface(alert_content).is_none());
         assert!(
-            output.actions.iter().any(|action| matches!(
+            output.actions().iter().any(|action| matches!(
                 action,
                 UiAction::Trigger { action, .. }
                     if ui.store.action_interner().resolve(*action) == Some("p74.alert_confirmed")
             )),
             "{slug}: AlertDialogAction must emit p74.alert_confirmed, got {:?}",
-            output.actions
+            output.actions()
         );
 
         // 2b. Compound AlertDialog (.Default ~512dp, start-aligned header, right-aligned footer).
@@ -995,14 +995,14 @@ fn compound_overlays_visual_and_runtime_parity() {
         );
         assert!(ui.tree.layer_surface(alert_def_content).is_none());
         assert!(
-            def_output.actions.iter().any(|action| matches!(
+            def_output.actions().iter().any(|action| matches!(
                 action,
                 UiAction::Trigger { action, .. }
                     if ui.store.action_interner().resolve(*action)
                         == Some("p74.alert_default_confirmed")
             )),
             "{slug}: AlertDialog(.Default) action must emit p74.alert_default_confirmed, got {:?}",
-            def_output.actions
+            def_output.actions()
         );
 
         // 3. Compound Sheet (side: .End inherited from SheetRoot).
@@ -1102,7 +1102,7 @@ fn compound_overlays_visual_and_runtime_parity() {
             ui.tree.admit_anim_frame_requests(ui.root());
             let idle = ui.pump(Duration::from_millis(16)).unwrap();
             assert_eq!(
-                idle.wake,
+                idle.wake(),
                 WakeDemand::Parked,
                 "settled compound overlays must park; wake sources: {:?}",
                 ui.tree
@@ -1110,9 +1110,9 @@ fn compound_overlays_visual_and_runtime_parity() {
             );
             for _ in 0..4 {
                 let frame = ui.pump(Duration::from_millis(16)).unwrap();
-                assert_eq!(frame.wake, WakeDemand::Parked);
+                assert_eq!(frame.wake(), WakeDemand::Parked);
                 assert!(
-                    !frame.repainted,
+                    !frame.repainted(),
                     "parked compound overlays must not repaint"
                 );
             }

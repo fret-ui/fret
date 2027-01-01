@@ -867,7 +867,7 @@ Button(label: "Save these changes", loading: pending, variant: .Outline) {
             .navigate_focus_for_seat(ui.root(), SeatId::PRIMARY, button)
     );
     assert!(ui.store.set(pending, true.into()));
-    assert!(ui.pump(Duration::from_millis(150)).unwrap().motion_busy);
+    assert!(ui.pump(Duration::from_millis(150)).unwrap().motion_busy());
     assert_eq!((ui.tree.bounds(button), ui.tree.bounds(caption)), initial);
     assert_eq!(ui.tree.focused(), Some(button));
     assert_eq!(ui.tree.state_attr(button, "data-loading"), Some("true"));
@@ -898,21 +898,21 @@ Button(label: "Save these changes", loading: pending, variant: .Outline) {
     });
     let point = press(&mut ui, button);
     release(&mut ui, point);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 
     let mut environment = surface_environment([500.0, 630.0]);
     environment.reduced_motion = Some(true);
     publish_environment(&mut ui, environment);
-    assert!(!ui.pump(Duration::from_millis(150)).unwrap().motion_busy);
+    assert!(!ui.pump(Duration::from_millis(150)).unwrap().motion_busy());
     assert!(ui.store.set(pending, false.into()));
-    assert!(!ui.pump(Duration::from_millis(150)).unwrap().motion_busy);
+    assert!(!ui.pump(Duration::from_millis(150)).unwrap().motion_busy());
     assert_eq!(ui.tree.children(button), [content]);
     assert_eq!(ui.tree.children(content), content_children);
     assert_eq!(style(&ui, content).opacity, 1.0);
     assert_eq!((ui.tree.bounds(button), ui.tree.bounds(caption)), initial);
     ui.click(&Finder::Id(button), true).unwrap();
     assert!(matches!(
-        ui.take_output().actions.as_slice(),
+        ui.take_output().actions(),
         [UiAction::Trigger { .. }]
     ));
 }
@@ -1013,7 +1013,7 @@ extern readonly checked: Bool
         ui.click(&Finder::Role(role).and(Finder::Label(label)), true)
             .unwrap();
         settle(&mut ui);
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         let [UiAction::Trigger { payload, .. }] = actions.as_slice() else {
             panic!("{body}: {actions:?}");
         };

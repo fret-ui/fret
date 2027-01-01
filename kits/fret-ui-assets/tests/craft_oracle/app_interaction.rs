@@ -189,7 +189,7 @@ export component Scene() {
             "{overlay} body pan failed"
         );
         assert_eq!(required_bounds(&ui, panel), panel_bounds);
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
 
         let trackpad = |ui: &mut FretTester, point, phase, delta| {
             ui.dispatch(InputEvent::TrackpadScroll {
@@ -223,7 +223,7 @@ export component Scene() {
                 offset,
                 "{overlay} leaked retired momentum"
             );
-            assert!(ui.take_output().actions.is_empty());
+            assert!(ui.take_output().actions().is_empty());
         }
         trackpad(&mut ui, behind, ScrollPhase::Started, 24.0);
         trackpad(&mut ui, behind, ScrollPhase::Moved, 48.0);
@@ -346,12 +346,12 @@ export component Scene() {
     assert!(!ui.dispatch(InputEvent::TextCommit("late".into())).consumed);
     ui.pump(Duration::ZERO).unwrap();
     assert_eq!(read(&ui), "host replacement");
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 
     key_down(&mut ui, KeyCode::End);
     key_down(&mut ui, KeyCode::Enter);
     assert_eq!(read(&ui), "host replacement\n");
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert!(
         ui.dispatch(InputEvent::ImePreedit {
             text: "new line".into(),
@@ -369,7 +369,7 @@ export component Scene() {
         ShortcutPlatform::Control.primary_modifiers(),
     );
     ui.pump(Duration::ZERO).unwrap();
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert_eq!(actions.iter().filter(|action| matches!(action,
         UiAction::Trigger { action, .. } if ui.store.action_interner().resolve(*action) == Some("notes.submit")
     )).count(), 1);
@@ -389,7 +389,7 @@ export component Scene() {
     let commit = |ui: &mut FretTester, expected: UiValue, source| {
         let writes: Vec<_> = ui
             .take_output()
-            .actions
+            .into_actions()
             .into_iter()
             .filter(|action| {
                 matches!(
@@ -430,7 +430,7 @@ export component Scene() {
     );
 
     key_down(&mut ui, KeyCode::Arrow(NavDirection::Right));
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     assert!(ui.store.set(selection, 2u64.into()));
     let revision = ui.store.revision(selection).unwrap();
     assert!(ui.acknowledge_base_write(

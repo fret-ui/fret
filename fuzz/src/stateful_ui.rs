@@ -501,7 +501,7 @@ pub fn audit_draw_list_geometry(list: &DrawList) -> (usize, usize) {
 
 fn count_action(ui: &mut FretTester, name: &str) -> usize {
     ui.take_output()
-        .actions
+        .actions()
         .iter()
         .filter(|action| {
             matches!(action, UiAction::Trigger { action, .. }
@@ -601,7 +601,7 @@ impl ChaosHarness {
         for _ in 0..96 {
             let frame = self.pump_and_audit(STEP, "quiescence settle");
             let _ = self.ui.take_output();
-            if !frame.motion_busy && frame.wake == WakeDemand::Parked {
+            if !frame.motion_busy() && frame.wake() == WakeDemand::Parked {
                 parked = true;
                 break;
             }
@@ -623,11 +623,11 @@ impl ChaosHarness {
                 "spurious DataStore value_revision advance during idle frame {idle_idx}: {baseline_rev} -> {rev_after}"
             );
             assert!(
-                !frame.motion_busy,
+                !frame.motion_busy(),
                 "motion_busy became true during idle frame {idle_idx}"
             );
             assert_eq!(
-                frame.wake,
+                frame.wake(),
                 WakeDemand::Parked,
                 "WakeDemand left Parked during idle frame {idle_idx}: {:?}",
                 self.ui

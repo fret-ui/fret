@@ -59,17 +59,30 @@ impl RadialDriver {
 /// Sends input to either seat using the same gamepad routing as a single-seat session.
 #[derive(Clone, Copy, Debug)]
 pub struct MultiSeatDriver {
-    /// First independent gamepad input seat.
-    pub primary: SeatId,
-    /// Second independent gamepad input seat.
-    pub secondary: SeatId,
+    primary: SeatId,
+    secondary: SeatId,
 }
 
 impl MultiSeatDriver {
+    /// Routes gamepad input for the specified pair of seats.
+    pub fn new(primary: SeatId, secondary: SeatId) -> Self {
+        Self { primary, secondary }
+    }
+
+    /// First independent gamepad input seat.
+    pub fn primary(&self) -> SeatId {
+        self.primary
+    }
+
+    /// Second independent gamepad input seat.
+    pub fn secondary(&self) -> SeatId {
+        self.secondary
+    }
+
     /// Extracts the two seat IDs from a multi-seat session.
     pub fn for_session(session: &MatrixSession<'_>) -> Result<Self, StepError> {
         if let Modality::MultiSeat { primary, secondary } = session.modality() {
-            Ok(Self { primary, secondary })
+            Ok(Self::new(primary, secondary))
         } else {
             Err(StepError::contract(
                 "seat focus contract requires MultiSeat input",
@@ -101,13 +114,26 @@ impl MultiSeatDriver {
 /// Drives unified `slot_transfer` pickup, move, and drop across pointer, keyboard, and gamepad.
 #[derive(Clone, Copy, Debug)]
 pub struct SlotTransferDriver<'a> {
-    /// Inventory endpoint to pick up from.
-    pub source: &'a str,
-    /// Inventory endpoint receiving the transfer.
-    pub dest: &'a str,
+    source: &'a str,
+    dest: &'a str,
 }
 
-impl SlotTransferDriver<'_> {
+impl<'a> SlotTransferDriver<'a> {
+    /// Creates a driver for the specified fixture endpoints.
+    pub fn new(source: &'a str, dest: &'a str) -> Self {
+        Self { source, dest }
+    }
+
+    /// Inventory endpoint to pick up from.
+    pub fn source(&self) -> &'a str {
+        self.source
+    }
+
+    /// Inventory endpoint receiving the transfer.
+    pub fn dest(&self) -> &'a str {
+        self.dest
+    }
+
     /// Starts pickup using the active input route.
     pub fn begin_transfer(
         self,
@@ -165,11 +191,20 @@ impl SlotTransferDriver<'_> {
 /// Drives `input_capture` arming and chord/button/gamepad capture interception.
 #[derive(Clone, Copy, Debug)]
 pub struct InputCaptureDriver<'a> {
-    /// Endpoint that arms input capture.
-    pub trigger: &'a str,
+    trigger: &'a str,
 }
 
-impl InputCaptureDriver<'_> {
+impl<'a> InputCaptureDriver<'a> {
+    /// Creates a driver for the specified fixture endpoint.
+    pub fn new(trigger: &'a str) -> Self {
+        Self { trigger }
+    }
+
+    /// Endpoint that arms input capture.
+    pub fn trigger(&self) -> &'a str {
+        self.trigger
+    }
+
     /// Activates the control to begin listening for a binding.
     pub fn arm(self, session: &mut MatrixSession<'_>) -> Result<(), StepError> {
         activate(session, self.trigger)
@@ -223,11 +258,20 @@ impl InputCaptureDriver<'_> {
 /// Drives `typewriter` fast-complete and dialogue advance across modalities.
 #[derive(Clone, Copy, Debug)]
 pub struct TypewriterDriver<'a> {
-    /// Endpoint for fast completion or dialogue advance.
-    pub advance: &'a str,
+    advance: &'a str,
 }
 
-impl TypewriterDriver<'_> {
+impl<'a> TypewriterDriver<'a> {
+    /// Creates a driver for the specified fixture endpoint.
+    pub fn new(advance: &'a str) -> Self {
+        Self { advance }
+    }
+
+    /// Endpoint for fast completion or dialogue advance.
+    pub fn advance(&self) -> &'a str {
+        self.advance
+    }
+
     /// Activates the typewriter’s advance control.
     pub fn trigger(self, session: &mut MatrixSession<'_>) -> Result<(), StepError> {
         activate(session, self.advance)

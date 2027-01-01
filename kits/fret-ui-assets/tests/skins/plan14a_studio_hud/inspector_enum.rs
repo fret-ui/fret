@@ -172,7 +172,7 @@ fn official_inspector_enum_paints_selection_separately_from_navigation_and_host_
     assert_selection(&ui, opaque, additive);
     assert_eq!(ui.tree.style(additive).unwrap().background, opaque_active);
     assert_ne!(ui.tree.style(opaque).unwrap().background, opaque_active);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     cpu_preview::write(&ui, "studio-inspector-enum-selection-and-active");
 
     let request = |ui: &mut FretTester| {
@@ -270,7 +270,7 @@ fn official_inspector_enum_paints_selection_separately_from_navigation_and_host_
     assert_selection(&ui, additive, additive);
     key(&mut ui, KeyCode::Arrow(NavDirection::Up));
     assert_selection(&ui, additive, opaque);
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -409,7 +409,7 @@ export component MinimalInspector() {
     );
     assert!(ui.tree.layers().paint_order().next().is_some());
     key(&mut ui, KeyCode::Enter);
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     let valid = actions.iter().find(|action| matches!(action,
         UiAction::SetPath { path, mode: EditMode::Absolute(value), phase: EditPhase::Commit, .. }
             if *path == write_path && value.as_str() == Some("Opaque")

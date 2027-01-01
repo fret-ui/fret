@@ -255,7 +255,7 @@ export component Fixture() {
         let cell = Rect::new(index as f32 * 20.0, 0.0, 20.0, 20.0);
         let icon_box = Rect::new(cell.x + 2.0, 2.0, 16.0, 16.0);
         let ink = capture
-            .image
+            .image()
             .ink_bounds(cell, [0, 0, 0, 255], 0)
             .unwrap_or_else(|| panic!("{name} rasterized without ink"));
         assert_eq!(ink.intersection(icon_box), Some(ink), "{name} overflowed");
@@ -301,9 +301,12 @@ export component Fixture() {
     ui.store.publish_icon_svg("brand/logo", br#"<svg viewBox="0 0 24 24"><path d="M3 3H22L18 8H3Z"/><path d="M3 11H16L12 16H8V21H3Z"/></svg>"#).unwrap();
     ui.pump(Duration::ZERO).unwrap();
     let capture = CpuGoldenRenderer::default().capture(&ui).unwrap();
-    assert_eq!(capture.image.size(), [672, 96]);
+    assert_eq!(capture.image().size(), [672, 96]);
     if let Some(path) = std::env::var_os("FRET_CAPTURE_P42_ICONS_PNG") {
-        capture.image.save_png(std::path::Path::new(&path)).unwrap();
+        capture
+            .image()
+            .save_png(std::path::Path::new(&path))
+            .unwrap();
     }
     assert_eq!(ui.draw_list().icons().len(), glyphs.len());
     for (index, (name, tint)) in glyphs.into_iter().enumerate() {
@@ -328,7 +331,7 @@ export component Fixture() {
         let mut tinted = 0;
         for y in 0..96 {
             for x in x..x + 96 {
-                let [r, g, b, a] = capture.image.pixel(x, y).unwrap();
+                let [r, g, b, a] = capture.image().pixel(x, y).unwrap();
                 if a == 255
                     && [r, g, b]
                         .into_iter()

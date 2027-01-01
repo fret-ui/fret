@@ -991,7 +991,7 @@ fn assert_parked(ui: &mut FretTester, context: &str) {
     ui.tree.admit_anim_frame_requests(ui.root());
     let idle = ui.pump(Duration::from_millis(16)).unwrap();
     assert_eq!(
-        idle.wake,
+        idle.wake(),
         WakeDemand::Parked,
         "{context}: settled scene must park; wake sources: {:?}",
         ui.tree
@@ -1000,11 +1000,14 @@ fn assert_parked(ui: &mut FretTester, context: &str) {
     for _ in 0..4 {
         let frame = ui.pump(Duration::from_millis(16)).unwrap();
         assert_eq!(
-            frame.wake,
+            frame.wake(),
             WakeDemand::Parked,
             "{context}: parked scene woke unexpectedly"
         );
-        assert!(!frame.repainted, "{context}: parked scene must not repaint");
+        assert!(
+            !frame.repainted(),
+            "{context}: parked scene must not repaint"
+        );
     }
 }
 

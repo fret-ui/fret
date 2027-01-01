@@ -221,7 +221,7 @@ impl PlayInEditor {
                 )
             })
             .unwrap();
-        assert!(ui.pump(Duration::ZERO).unwrap().stats.layout_passes > 0);
+        assert!(ui.pump(Duration::ZERO).unwrap().stats().layout_passes > 0);
         let mut document = Graph::new();
         for (x, y, d) in [
             (64., 68., PortDirection::Out),
@@ -690,8 +690,8 @@ fn telemetry_at_120_hz_preserves_layout_and_the_active_graph_view() {
                 .project_resource(&mut play.ui.tree, meter.project())
         );
         let frame = play.ui.pump(dt).unwrap();
-        assert!(frame.repainted, "telemetry must repaint on frame {step}");
-        assert_eq!(frame.stats.layout_passes, 0, "telemetry frame {step}");
+        assert!(frame.repainted(), "telemetry must repaint on frame {step}");
+        assert_eq!(frame.stats().layout_passes, 0, "telemetry frame {step}");
         assert_eq!(play.ui.tree.bounds(ghost), Some(ghost_bounds));
         assert_eq!(play.ui.tree.bounds(play.owners[2]), Some(viewport));
 

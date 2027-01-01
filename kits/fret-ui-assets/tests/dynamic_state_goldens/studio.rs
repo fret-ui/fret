@@ -89,10 +89,7 @@ export component Scene() {
     assert_gpu_and_cpu_parity(
         "dynamic_studio_unfocused_outliner",
         &mut ui,
-        GoldenTolerance {
-            max_channel_delta: 4,
-            max_differing_pixels: 1000,
-        },
+        GoldenTolerance::new(4, 1000),
     );
 }
 
@@ -204,10 +201,7 @@ export component Scene() {
     assert_gpu_and_cpu_parity(
         "dynamic_studio_asset_drop",
         &mut ui,
-        GoldenTolerance {
-            max_channel_delta: 4,
-            max_differing_pixels: 1000,
-        },
+        GoldenTolerance::new(4, 1000),
     );
     ui.dispatch(InputEvent::PointerCancel {
         id: PointerId::Mouse,
@@ -660,10 +654,7 @@ export component Scene() {
     let studio_img = assert_gpu_and_cpu_parity(
         "dynamic_studio_mixed_xyz",
         &mut studio,
-        GoldenTolerance {
-            max_channel_delta: 4,
-            max_differing_pixels: 950,
-        },
+        GoldenTolerance::new(4, 950),
     );
     assert_eq!(studio_img.size(), [420, 110]);
 
@@ -697,10 +688,7 @@ export component Scene() {
     let err_img = assert_gpu_and_cpu_parity(
         "dynamic_field_validation_error",
         &mut err_ui,
-        GoldenTolerance {
-            max_channel_delta: 4,
-            max_differing_pixels: 950,
-        },
+        GoldenTolerance::new(4, 950),
     );
     assert_eq!(err_img.size(), [360, 120]);
 }

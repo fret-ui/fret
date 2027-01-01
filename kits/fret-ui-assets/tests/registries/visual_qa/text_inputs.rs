@@ -159,9 +159,9 @@ fn visual_qa_password_input_zero_plaintext_audit() {
         assert_password_accesskit(&ui, input, label, description, SENTINEL);
     }
 
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     key(&mut ui, KeyCode::Enter, Modifiers::default());
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert!(
         matches!(actions.as_slice(), [UiAction::Trigger { source, action, payload: None, .. }]
         if *source == input && ui.store.action_interner().resolve(*action) == Some("login.submit"))

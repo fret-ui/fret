@@ -58,7 +58,7 @@ pub fn source(uri: &str) -> &'static str {
 #[cfg(feature = "surface-audit")]
 pub fn open_plugin_palette(ui: &mut fret_test::FretTester) {
     use fret_data::UiValue;
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     let [
         fret_core::UiAction::Trigger {
             action,

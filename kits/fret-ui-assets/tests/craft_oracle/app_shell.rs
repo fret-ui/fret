@@ -44,7 +44,7 @@ fn sidebar_retains_focus_and_the_host_width_through_rail_mode() {
         );
         key_down(&mut ui, KeyCode::Arrow(grow));
         ui.pump(Duration::ZERO).unwrap();
-        let [begin, commit] = ui.take_output().actions.try_into().unwrap();
+        let [begin, commit] = ui.take_output().into_actions().try_into().unwrap();
         let expected: UiValue = 212.0.into();
         let initial: UiValue = 204.0.into();
         assert!(matches!(&begin, UiAction::SetPath {
@@ -162,7 +162,7 @@ fn resizable_shell_keeps_hairlines_readable_and_panes_disjoint() {
                 let sample_y = (bounds.y + 6.0) as u32;
                 let sample_x = bounds.x.round() as u32;
                 let mut sample = |ui: &fret_test::FretTester| {
-                    let image = renderer.capture(ui).unwrap().image;
+                    let image = renderer.capture(ui).unwrap().into_image();
                     [sample_x - 3, sample_x, sample_x + 3]
                         .map(|x| image.pixel(x, sample_y).unwrap())
                 };

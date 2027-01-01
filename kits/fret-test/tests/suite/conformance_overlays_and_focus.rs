@@ -481,7 +481,7 @@ export component Main() {
     ui.pump(FRAME).unwrap();
     let output = ui.take_output();
     assert!(
-        !output.actions.is_empty(),
+        !output.actions().is_empty(),
         "controlled dialog must notify host of close attempt"
     );
     assert!(

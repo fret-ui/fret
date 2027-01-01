@@ -111,7 +111,7 @@ WorkbenchColorPicker(color: #26a, label: "Material tint", read_only: locked, row
         let trigger = labelled_role(&ui, "Material tint", Some(SemanticsRole::Button));
         assert!(AccessFrame::read(&ui).node(trigger).is_disabled());
         click(&mut ui, trigger);
-        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.take_output().actions().is_empty());
         let panel = keyed(&ui, "color-picker-panel");
         assert!(!ui.tree.layers().contains(panel));
 
@@ -121,7 +121,7 @@ WorkbenchColorPicker(color: #26a, label: "Material tint", read_only: locked, row
         let native = AccessFrame::read(&ui);
         assert!(!native.node(trigger).is_disabled());
         click(&mut ui, trigger);
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         assert!(
             matches!(actions.as_slice(), [UiAction::Trigger { action, payload, seat: SeatId::PRIMARY, .. }]
             if ui.store.action_interner().resolve(*action) == Some("color.show")
@@ -203,7 +203,7 @@ fn hdr_hex_error_is_related_to_the_focused_editor_and_escape_rolls_back_the_draf
     assert_eq!(native.node(hex).value(), Some("#FF8844"));
     assert!(native.node(hex).error_message().is_none());
     assert!(native.bridge.published_id(error).is_none());
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
     let hdr = picker_view(None, true);
     let path = ui.store.path("picker_view");
     for blur in [false, true] {
@@ -222,13 +222,13 @@ fn hdr_hex_error_is_related_to_the_focused_editor_and_escape_rolls_back_the_draf
         // Cancel the editor before retiring the popup. Blur alone preserves an Enter draft.
         assert!(ui.tree.set_focus_in(root, hex));
         press(&mut ui, KeyCode::Escape);
-        let mut actions = ui.take_output().actions;
+        let mut actions = ui.take_output().into_actions();
         let shown = ui.store.path("popup_open");
         let reason = if actions.is_empty() {
             // The first Escape belonged to the editor. Dismiss the layer separately.
             assert_eq!(ui.tree.text_edit(hex).unwrap().draft(), "#FF8844");
             press(&mut ui, KeyCode::Escape);
-            actions = ui.take_output().actions;
+            actions = ui.take_output().into_actions();
             fret_core::ChangeReason::Escape
         } else if blur {
             fret_core::ChangeReason::Blur
@@ -256,10 +256,10 @@ fn hdr_hex_error_is_related_to_the_focused_editor_and_escape_rolls_back_the_draf
         assert_eq!(ui.store.get(path), Some(&hdr));
         assert_eq!(AccessFrame::read(&ui).node(hex).value(), Some("#FF8844"));
         assert!(AccessFrame::read(&ui).node(hex).error_message().is_none());
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         assert!(actions.is_empty(), "{blur} {actions:?}");
     }
-    assert!(ui.take_output().actions.is_empty());
+    assert!(ui.take_output().actions().is_empty());
 }
 
 #[test]
@@ -368,7 +368,7 @@ ColorPickerPopover(
         let _ = ui.take_output();
         replace_text(ui, editor, text);
         press(ui, KeyCode::Enter);
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         actions
             .iter()
             .find_map(|action| match action {
@@ -422,7 +422,7 @@ ColorPickerPopover(
     let _ = sdr.take_output();
     replace_text(&mut sdr, red, "4.25");
     press(&mut sdr, KeyCode::Enter);
-    let actions = sdr.take_output().actions;
+    let actions = sdr.take_output().into_actions();
     let emitted = actions.iter().find_map(|action| match action {
         UiAction::Trigger {
             action,
@@ -515,7 +515,7 @@ WorkbenchColorPicker(
 
     let sky = labelled_role(&ui, "Sky", Some(SemanticsRole::Button));
     click(&mut ui, sky);
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     let names: Vec<_> = actions
         .iter()
         .filter_map(|action| match action {

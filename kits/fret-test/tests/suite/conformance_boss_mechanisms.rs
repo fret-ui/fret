@@ -702,7 +702,7 @@ export component Main() {
     );
     ui.pump(FRAME).unwrap();
 
-    let preview_actions = ui.take_output().actions;
+    let preview_actions = ui.take_output().into_actions();
     let deltas: Vec<_> = preview_actions
         .iter()
         .filter_map(|action| match action {
@@ -755,7 +755,7 @@ export component Main() {
 
     let commit = ui
         .take_output()
-        .actions
+        .into_actions()
         .into_iter()
         .find(|action| {
             matches!(

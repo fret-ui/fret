@@ -599,7 +599,7 @@ export component Main() {
         ui.pump(FRAME).unwrap();
         let out = ui.take_output();
         let commit = out
-            .actions
+            .into_actions()
             .into_iter()
             .find(|action| {
                 matches!(
@@ -650,7 +650,7 @@ export component Main() {
     ui.pump(FRAME).unwrap();
     press_key(&mut ui, KeyCode::Enter);
     ui.pump(FRAME).unwrap();
-    let ime_actions = ui.take_output().actions;
+    let ime_actions = ui.take_output().into_actions();
     assert!(
         !ime_actions.iter().any(|action| matches!(
             action,
@@ -851,7 +851,7 @@ export component Main() {
     let _ = ui.take_output();
     press_key(&mut ui, KeyCode::Enter);
     ui.pump(FRAME).unwrap();
-    let actions = ui.take_output().actions;
+    let actions = ui.take_output().into_actions();
     assert_ne!(
         ui.base.state(combo_id).unwrap().accepted_value(),
         &UiValue::from(500_u64),

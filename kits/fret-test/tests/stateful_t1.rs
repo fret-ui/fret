@@ -76,9 +76,9 @@ fn replay_seed(bytes: &[u8], actor: fn(u8) -> UiOp, modes: &[u8]) -> Observation
         );
     }
     let observed = run_ops(&ops);
-    assert!(observed.checked_frames > ops.len());
-    assert!(observed.seat_storms > 0);
-    assert!(observed.preference_toggles > 0);
+    assert!(observed.checked_frames() > ops.len());
+    assert!(observed.seat_storms() > 0);
+    assert!(observed.preference_toggles() > 0);
     observed
 }
 
@@ -89,10 +89,10 @@ fn menu_seed_checks_corridors_context_receipts_and_reload() {
         UiOp::MenuChaos,
         &[0, 1, 2, 3],
     );
-    assert_eq!(observed.menu_hover_switches, 1);
-    assert_eq!(observed.menu_corridor_wheels, 1);
-    assert_eq!(observed.menu_context_reopens, 1);
-    assert_eq!(observed.menu_reloads, 1);
+    assert_eq!(observed.menu_hover_switches(), 1);
+    assert_eq!(observed.menu_corridor_wheels(), 1);
+    assert_eq!(observed.menu_context_reopens(), 1);
+    assert_eq!(observed.menu_reloads(), 1);
 }
 
 #[test]
@@ -102,11 +102,11 @@ fn hover_toast_seed_checks_deadlines_and_reused_toast_slots() {
         UiOp::HoverToastChaos,
         &[0, 1, 2, 3],
     );
-    assert_eq!(observed.hover_seat_retirements, 1);
-    assert_eq!(observed.hover_warm_reopens, 1);
-    assert_eq!(observed.toast_timer_resumes, 1);
-    assert_eq!(observed.toast_swipe_dismissals, 1);
-    assert_eq!(observed.toast_slot_reuses, 1);
+    assert_eq!(observed.hover_seat_retirements(), 1);
+    assert_eq!(observed.hover_warm_reopens(), 1);
+    assert_eq!(observed.toast_timer_resumes(), 1);
+    assert_eq!(observed.toast_swipe_dismissals(), 1);
+    assert_eq!(observed.toast_slot_reuses(), 1);
 }
 
 #[test]
@@ -116,10 +116,10 @@ fn gesture_seed_checks_arbitration_and_retirement_of_winners() {
         UiOp::GestureNestChaos,
         &[0, 225, 34, 67, 236, 141, 254, 95],
     );
-    assert_eq!(observed.gesture_nest_carousel_wins, 6);
-    assert_eq!(observed.gesture_nest_drawer_wins, 4);
-    assert_eq!(observed.gesture_nest_scroll_wins, 2);
-    assert_eq!(observed.gesture_nest_cancels, 4);
+    assert_eq!(observed.gesture_nest_carousel_wins(), 6);
+    assert_eq!(observed.gesture_nest_drawer_wins(), 4);
+    assert_eq!(observed.gesture_nest_scroll_wins(), 2);
+    assert_eq!(observed.gesture_nest_cancels(), 4);
 }
 
 #[test]
@@ -129,12 +129,12 @@ fn form_range_seed_checks_write_receipts_and_slider_bounds() {
         UiOp::FormRangeChaos,
         &[0, 9, 6, 15],
     );
-    assert_eq!(observed.form_validation_receipts, 8);
-    assert_eq!(observed.form_submit_acks, 1);
-    assert_eq!(observed.form_submit_rejections, 1);
-    assert_eq!(observed.form_submit_retirements, 2);
-    assert_eq!(observed.range_commits, 12);
-    assert_eq!(observed.range_cancels, 4);
+    assert_eq!(observed.form_validation_receipts(), 8);
+    assert_eq!(observed.form_submit_acks(), 1);
+    assert_eq!(observed.form_submit_rejections(), 1);
+    assert_eq!(observed.form_submit_retirements(), 2);
+    assert_eq!(observed.range_commits(), 12);
+    assert_eq!(observed.range_cancels(), 4);
 }
 
 #[test]
@@ -144,10 +144,10 @@ fn game_seed_retires_and_reuses_the_seat_without_crossing_mouse_sequences() {
         UiOp::GameSeatChaos,
         &[0, 1, 6, 7],
     );
-    assert_eq!(observed.game_seat_retirements, 8);
-    assert_eq!(observed.game_slot_transfers, 4);
-    assert_eq!(observed.game_radial_selections, 4);
-    assert_eq!(observed.game_capture_bindings, 4);
+    assert_eq!(observed.game_seat_retirements(), 8);
+    assert_eq!(observed.game_slot_transfers(), 4);
+    assert_eq!(observed.game_radial_selections(), 4);
+    assert_eq!(observed.game_capture_bindings(), 4);
 }
 
 #[test]

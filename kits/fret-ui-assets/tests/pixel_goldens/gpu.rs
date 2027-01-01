@@ -13,10 +13,7 @@ use fret_test::{
 
 use crate::{capture_gpu, pixel_fixture::fixture};
 
-const SOLID: GoldenTolerance = GoldenTolerance {
-    max_channel_delta: 2,
-    max_differing_pixels: 0,
-};
+const SOLID: GoldenTolerance = GoldenTolerance::new(2, 0);
 
 #[test]
 fn gpu_backdrop_mask_and_sdf_quad() {
@@ -118,10 +115,7 @@ export component Scene() {
                 ([47, 16], [187, 187, 187, 255]),
                 ([48, 16], [187, 187, 187, 255]),
             ],
-            GoldenTolerance {
-                max_channel_delta: 28,
-                max_differing_pixels: 0,
-            },
+            GoldenTolerance::new(28, 0),
         )
         .unwrap();
 }
@@ -261,16 +255,13 @@ export component Scene() {
     ui.pump(Duration::ZERO).unwrap();
     assert_eq!(ui.draw_list().glyphs().len(), 2);
     let cpu = CpuGoldenRenderer::default().capture(&ui).unwrap();
-    let gpu = capture_gpu(&ui, cpu.image.size()).unwrap();
+    let gpu = capture_gpu(&ui, cpu.image().size()).unwrap();
     gpu.assert_cpu_parity(
         "fractional-dpi-quads-clip-and-text",
         &cpu,
-        GoldenTolerance {
-            // Covers SDF, clip, and GPU glyph gamma-darkening edges (~157 edge pixels on Metal at 1.25x).
-            // Flat interior pixels still require zero outliers and channel delta <= 2.
-            max_channel_delta: 4,
-            max_differing_pixels: 180,
-        },
+        // Covers SDF, clip, and GPU glyph gamma-darkening edges (~157 edge pixels on Metal at 1.25x).
+        // Flat interior pixels still require zero outliers and channel delta <= 2.
+        GoldenTolerance::new(4, 180),
     )
     .unwrap();
 }

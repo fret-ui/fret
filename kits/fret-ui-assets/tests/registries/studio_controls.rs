@@ -61,7 +61,7 @@ fn studio_scrub_routes_edits_through_the_real_numeric_control() {
         tester.store.get(exposure).and_then(UiValue::as_f64),
         Some(7.0)
     );
-    assert!(tester.take_output().actions.is_empty());
+    assert!(tester.take_output().actions().is_empty());
     check_a11y_invariants(&tester.snapshot()).unwrap();
 }
 
@@ -359,7 +359,7 @@ InspectorSection(label: "Controlled", expanded <=> inspector_expanded) {
             .semantic_flags(local)
             .contains(SemanticsFlags::EXPANDED)
     );
-    assert!(tester.take_output().actions.is_empty());
+    assert!(tester.take_output().actions().is_empty());
 
     tester
         .click(
@@ -482,7 +482,7 @@ fn studio_vec3_writes_vector_channels_and_forwards_property_actions() {
         key(&mut tester, KeyCode::Arrow(NavDirection::Up));
         let output = tester.take_output();
         assert!(
-            output.actions.iter().any(|action| matches!(action,
+            output.actions().iter().any(|action| matches!(action,
                 UiAction::SetPath { path, channel: Some(target), phase: EditPhase::Commit, .. }
                     if *path == position && *target == channel
             )),
@@ -548,7 +548,7 @@ fn studio_vec3_writes_vector_channels_and_forwards_property_actions() {
         tester.pump(Duration::ZERO).unwrap();
         tester.click(&target, true).unwrap();
         let output = tester.take_output();
-        assert_trigger(&tester, &output.actions, button, action);
+        assert_trigger(&tester, output.actions(), button, action);
     }
 }
 
@@ -738,7 +738,7 @@ SplitPanel(key: "split", value <=> split_ratio, label: "Resize views", reset_rat
     );
     assert!(tester.tree.set_focus_in(tester.root(), divider));
     key(&mut tester, KeyCode::Arrow(NavDirection::Right));
-    assert!(tester.take_output().actions.iter().any(|action| matches!(action,
+    assert!(tester.take_output().actions().iter().any(|action| matches!(action,
         UiAction::SetPath { path, mode: EditMode::Absolute(UiValue::F64(value)), phase: EditPhase::Commit, .. }
             if *path == ratio && (*value - 0.3).abs() < 1e-6
     )));
@@ -823,12 +823,12 @@ ToggleButton(key: "toggle_button", label: "Snap orbit", icon: $Icons.pin, checke
     }
     tester.click(&Finder::Label("Reset camera"), true).unwrap();
     let output = tester.take_output();
-    assert_trigger(&tester, &output.actions, reset, "camera.reset");
+    assert_trigger(&tester, output.actions(), reset, "camera.reset");
     let segment = package_fixtures::part(&tester, "segment");
     let segment_target = Finder::Label("Assets").and(Finder::Role(SemanticsRole::Link));
     tester.click(&segment_target, true).unwrap();
     let output = tester.take_output();
-    assert!(matches!(output.actions.as_slice(),
+    assert!(matches!(output.actions(),
         [UiAction::Trigger { source, action, payload: Some(id), .. }]
             if *source == segment && tester.store.action_interner().resolve(*action) == Some("asset.folder")
                 && id.as_u64() == Some(1)
@@ -882,7 +882,7 @@ fn studio_toggle_button_click_action_accompanies_each_activation() {
                 numeric: None,
             })),
         }
-        let actions = ui.take_output().actions;
+        let actions = ui.take_output().into_actions();
         let clicks: Vec<_> = actions
             .iter()
             .filter(|action| matches!(action, UiAction::Trigger { .. }))
