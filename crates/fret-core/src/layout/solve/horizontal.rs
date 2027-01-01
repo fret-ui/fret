@@ -162,7 +162,8 @@ fn natural_height(tree: &mut Solve<'_>, i: &mut Column) -> Option<f32> {
         height = height.max(basis_insets(edges.padding, edges.border).height);
         i.body_height = Some(height);
     }
-    Some(headers + height + gaps + padding)
+    // Match the cold child output before the row distributes cross space.
+    Some(solver_length(headers + height + gaps + padding, true))
 }
 
 impl Plan {

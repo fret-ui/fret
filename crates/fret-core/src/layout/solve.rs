@@ -4240,6 +4240,44 @@ mod flex_parity {
     }
 
     #[test]
+    fn natural_column_clamps_the_sum_before_cross_alignment() {
+        for align in [AlignItems::END, AlignItems::CENTER] {
+            resize_oracle(
+                || {
+                    let (mut tree, row) = auto_row(false, 36.);
+                    let avatar = tree.children(row)[0];
+                    let column = tree.children(row)[1];
+                    for id in [avatar, column] {
+                        tree.node_mut(id)
+                            .unwrap()
+                            .edit_style(|s| s.align_self = Some(align))
+                            .unwrap();
+                    }
+                    tree.node_mut(column)
+                        .unwrap()
+                        .edit_style(|s| s.gap = Length::Px(6e11))
+                        .unwrap();
+                    tree.spawn_child(
+                        column,
+                        NodeKind::Box,
+                        NodeStyle::default().with(|s| s.height = Length::Px(6e11)),
+                    )
+                    .unwrap();
+                    tree.spawn_child(
+                        column,
+                        NodeKind::Text("wrapped text".into()),
+                        NodeStyle::default().with(|s| s.width = Length::Percent(100.)),
+                    )
+                    .unwrap();
+                    (tree, row)
+                },
+                [640., 641., 1200., 640.].map(|width| [width, 800.]),
+                |tree, row, _, _| assert_eq!(tree.layout.nodes[row].measured.size.height, 1e12),
+            );
+        }
+    }
+
+    #[test]
     fn stretched_auto_row_preserves_outer_inset_floor() {
         for height in [8., 12., 24.] {
             resize_oracle(

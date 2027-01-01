@@ -2098,7 +2098,10 @@ impl TextLayoutCache {
             database: db,
             entries: Entries::new(shared_budget),
             placeholders: Entries::new(placeholder_bytes),
-            measured: Entries::new(measure_cap.saturating_sub(MEASURE_SCRATCH_BUDGET)),
+            measured: Entries::new(measure_cap.saturating_sub(MEASURE_SCRATCH_BUDGET))
+                .with_resident_limit(
+                    shared_budget - (shared_budget / 8).min(4 * MEASURE_SCRATCH_BUDGET),
+                ),
             measure_scratch: None,
             caret_edges: Vec::new(),
             overlay_active_marks: Vec::new(),
@@ -2159,7 +2162,7 @@ impl TextLayoutCache {
         });
         let reserved = self
             .measured
-            .used_bytes()
+            .resident_bytes()
             .saturating_add(scratch)
             .saturating_add(self.shaper.templates.bytes())
             .saturating_add(self.caret_edges.capacity() * size_of::<carets::Edges>());
@@ -2167,6 +2170,7 @@ impl TextLayoutCache {
     }
 
     fn sync_entry_budget(&mut self) {
+        self.measured.settle_loan();
         self.entries.set_budget(self.entry_budget());
     }
 
@@ -3267,7 +3271,8 @@ impl TextLayoutCache {
         let mut previous = self.measured.get_mut(key);
         let mut metrics = measured::Metrics::default();
         if let Some(entry) = previous.as_deref_mut().filter(|entry| entry.matches(input)) {
-            metrics = entry.metrics;
+            metrics = *entry.metrics;
+            let had_units = entry.units.is_some();
             if let Some(size) = metrics.get(available_width, input.scale).or_else(|| {
                 entry.reflow(
                     paragraph_width?,
@@ -3276,6 +3281,9 @@ impl TextLayoutCache {
                     available_width,
                 )
             }) {
+                if !had_units && entry.units.is_some() {
+                    self.measured.projection_added();
+                }
                 self.entries.discard_transient();
                 self.measured.touch(key);
                 return Some(size);
@@ -3350,7 +3358,8 @@ impl TextLayoutCache {
                     || input.style.alignment != Alignment::Start
                     || self.entries.get(key).is_some()
                 {
-                    MeasuredEntry::store(&mut self.measured, key, input, metrics, changing_misses);
+                    let units = shared.units.clone();
+                    self.store_paragraph(key, input, metrics, changing_misses, units);
                     self.sync_entry_budget();
                 }
                 return Some(size);
@@ -3475,6 +3484,7 @@ impl TextLayoutCache {
         let stored = shared_only
             || MeasuredEntry::store(&mut self.measured, key, input, metrics, changing_misses);
         if resident {
+            self.measured.settle_loan();
             self.entries.finish_probe(key, self.entry_budget());
         } else if !stored {
             // Rejected probes keep their normal shape and alternate line layout.

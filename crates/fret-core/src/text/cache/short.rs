@@ -355,8 +355,9 @@ impl ShortLayouts {
         }
     }
 
-    // Reserve only spare capacity. Unique paragraphs beyond the shared
-    // working set retain their projection in the node LRU instead.
+    // A shared projection needs room for both its key and its break data.
+    // Prefer retiring older metrics to stranding a just-admitted key without
+    // the projection a sibling will need after this slot rotates.
     pub(super) fn publish_paragraph(
         &mut self,
         home: Option<usize>,
@@ -384,12 +385,24 @@ impl ShortLayouts {
             };
         // Preserve room for any already admitted key, even if all shared
         // projections stay pinned by nodes through a full clock rotation.
-        if bytes > budget - self.used_bytes.max(limit) {
+        if bytes > budget - limit {
             return Some(Arc::new(units));
+        }
+        let remaining = budget - bytes;
+        self.trim_shapes(remaining);
+        while self.used_bytes > remaining {
+            let candidate = self.hand;
+            self.hand = (self.hand + 1) & (self.slot_count - 1);
+            if candidate != i
+                && let Some(line) = &mut self.slots[candidate]
+                && !std::mem::take(&mut line.touched)
+            {
+                self.remove(candidate);
+            }
         }
         units.charge_shared(self.unit_bytes.get_or_insert_with(Default::default));
         let units = Arc::new(units);
-        line.units = Some(Arc::clone(&units));
+        self.slots[i].as_mut()?.units = Some(Arc::clone(&units));
         Some(units)
     }
 
