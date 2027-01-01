@@ -21,6 +21,44 @@ impl HostApp for App {
 }
 
 #[test]
+fn accessibility_opt_out_preserves_window_preferences() {
+    let mut environment = HostEnvironment {
+        theme: Some(Theme::Dark),
+        locale: Some("ar".into()),
+        safe_area: Edges {
+            top: 24.0,
+            ..Default::default()
+        },
+        breakpoints: Breakpoints::default().with(|bp| bp.md = 720.0),
+        ..Default::default()
+    };
+    let expected = environment.clone();
+    environment.high_contrast = true;
+    environment.reduced_motion = true;
+    environment.reduced_transparency = true;
+    environment.text_scale_factor = 2.0;
+    assert_eq!(environment.ignore_system_accessibility(), &expected);
+    assert_eq!(environment, expected);
+}
+
+#[test]
+fn fixed_appearance_changes_only_theme_and_chains_with_accessibility() {
+    let mut environment = HostEnvironment {
+        high_contrast: true,
+        ..Default::default()
+    };
+    let mut expected = environment.clone();
+    expected.theme = Some(Theme::Light);
+    assert_eq!(environment.set_fixed_appearance(Theme::Light), &expected);
+    environment
+        .ignore_system_accessibility()
+        .set_fixed_appearance(Theme::Dark);
+    expected.theme = Some(Theme::Dark);
+    expected.high_contrast = false;
+    assert_eq!(environment, expected);
+}
+
+#[test]
 fn a_native_theme_observation_updates_the_cached_theme_without_an_event() {
     let mut environment = HostEnvironment {
         theme: Some(Theme::Dark),

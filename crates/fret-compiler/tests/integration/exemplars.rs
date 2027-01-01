@@ -65,8 +65,8 @@ export struct InspectorModel {
 }
 "#;
 
-const STUDIO_CONTROLS: &str = r#"@fret(1)
-export component Accordion(title: String, open: Bool) {
+pub(super) const STUDIO_CONTROLS: &str = r#"@fret(1)
+export component Accordion(title: String, inout open: Bool) {
     col {
         text(title)
         if open {

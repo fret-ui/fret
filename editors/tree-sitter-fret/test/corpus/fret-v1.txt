@@ -3729,8 +3729,8 @@ tokens Ui as state_scope { bg: Color = #fff }
 component Scoped() {
     row(state_scope: true)
         @theme(patch: { $state_scope.bg: #000, state_scope::Ui.bg: #111 }, apply: light,)
-        state_scope panel {
-        state_scope inner
+        @state_scope(panel) {
+        @state_scope(inner)
     }
 }
 
@@ -3812,5 +3812,291 @@ Repeated theme apply after patch is invalid
 ==================
 @fret(1)
 component Bad() { row @theme(apply: light, patch: {}, apply: dark) }
+
+---
+
+==================
+Local skin spreads in parts and guarded style rules
+==================
+@fret(1)
+skin Panel {
+    part label { ...Base }
+    when .hover { ...Accent(strong: true) }
+}
+component Styled(active: Bool) {
+    row {
+        when .pressed { ...Accent }
+        match active {
+            true => { ...Base },
+            false => { ...Muted },
+        }
+    }
+}
+
+---
+
+(source_file
+  (revision_header)
+  (skin_declaration
+    name: (type_identifier)
+    (skin_body
+      (part_skin
+        name: (identifier)
+        (skin_leaf_body
+          (skin_spread
+            skin: (path
+              (type_identifier)))))
+      (when_block
+        condition: (dot_variant
+          name: (identifier))
+        (skin_leaf_body
+          (skin_spread
+            skin: (path
+              (type_identifier))
+            (arguments
+              (named_argument
+                name: (identifier)
+                value: (boolean))))))))
+  (component_declaration
+    name: (type_identifier)
+    (component_parameters
+      (component_parameter
+        name: (identifier)
+        type: (type
+          (named_type
+            (name
+              (type_identifier))))))
+    (component_body
+      (node
+        tag: (path
+          (identifier))
+        (node_body
+          (when_block
+            condition: (dot_variant
+              name: (identifier))
+            (skin_leaf_body
+              (skin_spread
+                skin: (path
+                  (type_identifier)))))
+          (skin_match
+            value: (path_expression
+              (path
+                (identifier)))
+            (pattern
+              (boolean))
+            (skin_leaf_body
+              (skin_spread
+                skin: (path
+                  (type_identifier))))
+            (pattern
+              (boolean))
+            (skin_leaf_body
+              (skin_spread
+                skin: (path
+                  (type_identifier))))))))))
+
+==================
+Custom wire attachments and wired slot roles
+==================
+@fret(1)
+component Graph() wraps studio_ctl::BezierGraph {
+    row @wire(studio_ctl::BezierGraph::Canvas,) {
+        col(@wire(studio_ctl::BezierGraph::Toolbar))
+        slot viewport(wire: headless::ScrollArea::Viewport)
+    }
+}
+
+---
+
+(source_file
+  (revision_header)
+  (component_declaration
+    name: (type_identifier)
+    (component_parameters)
+    (wraps_clause
+      controller: (path
+        (identifier)
+        (type_identifier)))
+    (component_body
+      (node
+        tag: (path
+          (identifier))
+        (directive_attachment
+          role: (controller_role
+            (identifier)
+            (type_identifier)
+            (type_identifier)))
+        (node_body
+          (node
+            tag: (path
+              (identifier))
+            (actuals
+              (directive_attachment
+                role: (controller_role
+                  (identifier)
+                  (type_identifier)
+                  (type_identifier)))))
+          (slot
+            name: (identifier)
+            (slot_parameters
+              (slot_parameter
+                role: (controller_role
+                  (identifier)
+                  (type_identifier)
+                  (type_identifier))))))))))
+
+==================
+Guarded fill body and slot relay
+==================
+@fret(1)
+component Wrapper(show: Bool) {
+    Panel {
+        fill header when show { text("Title") }
+        fill footer when show => slot actions
+    }
+}
+
+---
+
+(source_file
+  (revision_header)
+  (component_declaration
+    name: (type_identifier)
+    (component_parameters
+      (component_parameter
+        name: (identifier)
+        type: (type
+          (named_type
+            (name
+              (type_identifier))))))
+    (component_body
+      (node
+        tag: (path
+          (type_identifier))
+        (node_body
+          (fill_slot
+            name: (identifier)
+            condition: (path_expression
+              (path
+                (identifier)))
+            (body
+              (node
+                tag: (path
+                  (identifier))
+                (actuals
+                  (string)))))
+          (fill_slot
+            name: (identifier)
+            condition: (path_expression
+              (path
+                (identifier)))
+            forward: (identifier)))))))
+
+==================
+Relative and qualified theme patch targets
+==================
+@fret(1)
+component Patched() {
+    row @theme(patch: { surface.bg: #111, "ink": #222, $Ui.bg: #333, pkg::Ui.bg: #444 })
+}
+
+---
+
+(source_file
+  (revision_header)
+  (component_declaration
+    name: (type_identifier)
+    (component_parameters)
+    (component_body
+      (node
+        tag: (path
+          (identifier))
+        (directive_attachment
+          (arguments
+            (named_argument
+              name: (identifier)
+              value: (theme_patch
+                (theme_patch_entry
+                  target: (token_path
+                    key: (identifier)
+                    key: (identifier))
+                  value: (color))
+                (theme_patch_entry
+                  target: (token_path
+                    key: (string))
+                  value: (color))
+                (theme_patch_entry
+                  target: (token_query
+                    (token_path
+                      schema: (type_identifier)
+                      key: (identifier)))
+                  value: (color))
+                (theme_patch_entry
+                  target: (token_path
+                    namespace: (identifier)
+                    schema: (type_identifier)
+                    key: (identifier))
+                  value: (color))))))))))
+
+==================
+Bare state scope attachment is invalid
+:error
+==================
+@fret(1)
+component Bad() { row state_scope panel }
+
+---
+
+==================
+State scope requires a name
+:error
+==================
+@fret(1)
+component Bad() { row @state_scope() }
+
+---
+
+==================
+Local spread requires a skin path
+:error
+==================
+@fret(1)
+skin Bad { when .hover { ... } }
+
+---
+
+==================
+Wire requires a controller role
+:error
+==================
+@fret(1)
+component Bad() { row @wire(studio_ctl::BezierGraph) }
+
+---
+
+==================
+Wired slot requires a controller role
+:error
+==================
+@fret(1)
+component Bad() { slot viewport(wire: headless::ScrollArea) }
+
+---
+
+==================
+Fill guard requires a condition
+:error
+==================
+@fret(1)
+component Bad() { Panel { fill header when {} } }
+
+---
+
+==================
+Relative theme patch cannot start with a type identifier
+:error
+==================
+@fret(1)
+component Bad() { row @theme(patch: { Ui.bg: #fff }) }
 
 ---

@@ -26,7 +26,7 @@ Avoid React/HTML-style wrapper stacks (`div` inside `div`). Extra wrapper nodes 
 
 - **Use `w: 1fr` (or `clamp(min, 1fr, max)`) for flexible / truncating children** inside `row` and `grid`. In Fret's Taffy projection, `1fr` natively maps to a zero-minimum flexible track (`minmax(0, 1fr)`), so text with `truncate: true` shrinks cleanly without overflowing its parent. Avoid combining `truncate: true` with inline margins that squeeze siblings (`truncate_with_inline_margin`).
 - **Keep icons, badges, keycap hints, dividers, and headers at explicit `dp` or `.fit`** so long sibling labels never crush them.
-- **Never put `.fill` or `1fr` directly inside a `.fit` container without a minimum** (`empty_stretch_in_fit`), and **never put `scroll_view` inside an unconstrained `.fit` parent** (`unbounded_scroll_viewport`).
+- **Never put `1fr` directly inside a `.fit` container without a minimum** (`empty_stretch_in_fit`), and **never put `scroll_view` inside an unconstrained `.fit` parent** (`unbounded_scroll_viewport`).
 - **Bound popup lists elastically**: attach both `@portal(to: &host)` and `@anchor_to(&trigger, placement: .bottom_start, collision: .flip_shift)` to the overlay node (`@anchor_to` requires co-located `@portal` per `E310`). Because `.flip_shift` handles collision placement without constraining height on its own, give the popup or its inner `scroll_view` a definite/clamped height bound (e.g., `h: clamp(0dp, .fit, 320dp)` on the container with a bounded inner `scroll_view`) so short lists hug their content and long lists scroll internally to the last enabled item.
 - **Never overconstrain `aspect_ratio`**: when setting `aspect_ratio`, leave the derived axis at `.auto` (`aspect_ratio_overconstrained`). Fret locks both axes deterministically so `aspect_ratio` never reverse-inflates its parent.
 - **Use `split_scope` + `w: .split_lead` for aligned Studio inspectors**: configure an outer panel with `split_scope: { ratio: lead_ratio, min: 120dp, max: 320dp }` and mark label columns `w: .split_lead` instead of hardcoding magic label widths. Always supply both `min` and `max` (`split_scope_unbounded_lead`).
@@ -138,17 +138,19 @@ export component InspectorCard() {
 
 ---
 
-## 2. CVA `match` Skins, 3-Tier Cascade, `state_scope`, `@theme(patch:)` & Motion Discipline
+For `grid_lanes` the stacking axis supplies intrinsic space. It is X for `.row`, Y for `.col` and X for `.normal` only when rows alone are declared. Resolve `flow` to a row or column before reasoning about main-axis sizing.
+
+## 2. CVA `match` Skins, 3-Tier Cascade, `@state_scope`, `@theme(patch:)` & Motion Discipline
 
 ### Pure-Static Skins, CVA `match` & 3-Tier Layer 3 Precedence
-Fret has **zero CSS selectors, zero cascade layers, and zero `@style-facts`**. Every visual rule evaluates in `O(1)` against one node:
+Each visual atom reads a single bound source in `O(1)`.
 
 - Factor reusable visual styles into `export skin Name(variant: MyEnum = .Default) { ... }` using exhaustive CVA `match` (including tuple variants like `match (tone, size) { ... }`, `E213` on missing arms) and `when` / `else when` / `else` ladders compiled into flat static ROM LUTs (`<= 64` discrete variants, `<= 512` specialized entries after constant-false pruning).
 - Express state changes over the **widened 24-bit `u32` `PseudoStateMask`** (including `.first_item` / `.last_item` from `@item_group`) plus `.rtl`, `.high_contrast`, and `.reduced_motion`:
-  - **Tier 3.1**: Regular model and transient interactive states (`.hover`, `.pressed`, `.focused`, `.focus_visible`, `.dragging`, `.drop_target`, etc.) — automatically gated with `auto_disabled_gate` (`&& !.disabled`) whenever `.disabled` is not named, while structural `.rtl`/`.first_item`/`.last_item` rules stay ungated;
+  - **Tier 3.1** gates transient atoms against their source unless explicitly testing that source’s disabled bit. Persistent model and structural states remain visible.
   - **Tier 3.2**: Explicit `.disabled` rules (including `when .disabled && .focus_visible` for focusable `aria-disabled` controls such as loading buttons or roving disabled items);
   - **Tier 3.3**: Accessibility preference overrides (`.high_contrast`, `.reduced_motion`).
-- Read parent/enclosing states explicitly with intra-component `&handle.<state>` or cross-component same-tree `state_scope <name>` (`when scope::<name>.hover`) without collapsing parent hover and self hover; crossing `@portal` emits `E310`.
+- Read parent/enclosing states explicitly with intra-component `&handle.<state>` or cross-component same-tree `@state_scope(panel)` (`when scope::panel.hover`) without collapsing parent hover and self hover; crossing `@portal` emits `E310`.
 - Never mirror transient visual state (`hovered`, `focused`, animation progress) into `extern` / `DataStore`.
 
 ### State-Indicator Preservation, Focus-Ring Integrity & Tactile Motion
@@ -169,7 +171,7 @@ Fret has **zero CSS selectors, zero cascade layers, and zero `@style-facts`**. E
 ## 3. 50-Controller `@wire`, Three-State `inout`, Symmetric Forwarding, Sensitive Inputs & Mod/ABI Hygiene
 
 ### Headless Controllers, `@wire` Separation & Typed Prelude Enums
-- **Single source of truth & nominal `@wire` separation**: bind headless controller roots with `wraps headless::<Controller>`, exported compound sub-primitives with `wraps headless::<Controller>::<Role>`, and internal nodes with `@wire(headless::<Controller>::<Role>)` (`2 B` ROM `WireAttachment` across all 50 built-in controllers, `0 B/node` RAM). Reserve `as [export] part` strictly for visual skinning and `@mod override` — runtime controllers never inspect visual `part` names. When a caller overrides a slot fallback that carried `@wire` (for example `fill viewport` in `ScrollArea`), re-attach explicit `@wire(headless::ScrollArea::Viewport)` on the replacement node; cross-component `slot_controllers` checks reject mismatched wires inside slot fills with `E205`.
+- **Single source of truth & nominal `@wire` separation**: bind headless controller roots with `wraps headless::<Controller>`, exported compound sub-primitives with `wraps headless::<Controller>::<Role>`, and internal nodes with `@wire(headless::<Controller>::<Role>)` (`2 B` ROM `WireAttachment` across all 50 built-in controllers, `0 B/node` RAM). Reserve `as [export] part` strictly for visual skinning and `@mod override` — runtime controllers never inspect visual `part` names. When a caller overrides a slot whose only wire came from fallback-local `@wire` (for example `fill viewport` in `ScrollArea`), re-attach explicit `@wire(headless::ScrollArea::Viewport)` on the replacement node; cross-component `slot_controllers` checks reject mismatched wires inside slot fills with `E205`.
 - **Typed Prelude enums**: pass closed Prelude dot-enums (`.horizontal`, `.vertical`, `.always`, `.hover`, `.scrolling`, `.push`, `.manual`, `.automatic`, `.keep`, `.release`, `.destroy`, `.single`, `.multiple`, `.modal`, `.inline`, `.embedded`, etc.) to built-in headless controller props; legacy string literals emit `E205`.
 - **Three-state `inout` ownership**:
   - `inout x: T` — required controlled port (`<=> PlaceExpr` only; `= expr` emits `E414`);
@@ -271,7 +273,7 @@ fn option_aria(label: String, chosen: Bool) -> String {
 component OptionButton(item: OptionItem, tone: PillTone, chosen: Bool) wraps headless::Button {
     event choose()
     row(
-        w: .fill,
+        w: 1fr,
         align_y: .center,
         skin: OptionRowSkin(tone: tone, chosen: chosen),
         disabled: item.disabled,
@@ -329,7 +331,7 @@ export component OptionStack(
 ```
 
 ### Package Manifests (`fret.toml`), `[lints]` & Mod Compatibility
-- Root every package with exact lowercase `fret.toml` (`role = "library" | "app" | "mod"`). Libraries cannot export public `extern`/`action` bindings (`E109`); Mods cannot declare `@wire`, `state_scope`, `@item_group`, `@theme(patch:)`, `0x0F..=0x11` sections, or escape `MountProfile` budgets (`E507` / `E610`).
+- Root every package with exact lowercase `fret.toml` (`role = "library" | "app" | "mod"`). Libraries cannot export public `extern`/`action` bindings (`E109`); Mods cannot declare `@wire`, `@state_scope`, `@item_group`, `@theme(patch:)`, `0x0F..=0x11` sections, or escape `MountProfile` budgets (`E507` / `E610`).
 - Configure team-wide rules via `[workspace.lints]` and per-package overrides in `[lints]` (`allow | warn | deny | forbid`, optional `priority`). Hard errors `E1xx`–`E6xx` can never be weakened.
 - Treat `as export part <name>: Skin<...>` and exported `tokens` (including `DiscreteEnum` token schemas) as public Mod ABI, checked before release by `fret_compiler::diff_app_abi` (`fret semver-check`):
   - `mod_breaking_part_removed`: removing or renaming an `export part` (at mount, any Mod that actually overrides that removed part degrades via `W601` graceful skip).
@@ -345,10 +347,10 @@ export component OptionStack(
 | Writing CSS selectors, `style (.cls)`, `layer`, or `@style-facts` | Legacy CSS syntax does not exist in `@fret(1)` | Use pure-static `skin` with CVA `match` + 3-tier `when`/`else when` + `@theme` | `E101` |
 | Relying on `as part` for headless controller wiring or passing string headless enums | Controller behavior is strictly decoupled from visual `as export part`; built-in headless enums are typed Prelude dot-enums | Use `@wire(headless::<Controller>::<Role>)` / `wraps headless::<Controller>::<Role>` and Prelude dot-enums (`.horizontal`, `.automatic`, `.always`) | `E205` |
 | Writing bare `inout x: T = default` or initializing `inout?` | Bare `inout = expr` is forbidden; `inout?` is a zero-slot pure relay | Use `inout x: T` (required `<=>`), `inout? x: T` (zero-slot relay `<=>?`), or `inout x: T = state(expr)` (explicit local state) | `E414` |
-| Crossing `@portal` with `state_scope` or reading peer handles | `state_scope` and `&handle.<state>` bind in `O(1)` strictly within the same non-portal ancestor tree | Declare `state_scope <name>` on a non-portal ancestor inside the same tree | `E310` |
+| Portal crossing or ambiguous peer | An ancestor scope stops at a portal. A sibling must exist exactly once in the same component and portal. | Pass explicit state across boundaries. |
 | Using `visible: false` / `display: .none` when only hiding from screen readers (or vice versa) | `visible: false` hides painting; screen-reader hiding is orthogonal | Use `a11y: .decorative` (default on `icon` without `a11y_label`) for visible chrome; use `visible: false` / `display: .none` to hide visuals | Spec §3.2 |
 | Combining `min-width` / `width` / `max-width` or `flex-direction` | `@fret(1)` has single-slot `w`/`h` and explicit topology primitives | Pick `row`/`col`/`flow`/`grid`/`grid_lanes`/`stack`/`frame` and single-slot `w: clamp(min, val, max)` or `w: 1fr` | `E101`, `layout` lints |
-| Putting `1fr`/`.fill` or `scroll_view` directly inside `.fit` | Unconstrained parent collapses or yields zero scroll range | Give the parent a definite or clamped axis (`h: clamp(0dp, .fit, 320dp)` or `h: 1fr`) | `empty_stretch_in_fit`, `unbounded_scroll_viewport` |
+| Putting `1fr`/`scroll_view` directly inside `.fit` | Unconstrained parent collapses or yields zero scroll range | Give the parent a definite or clamped axis (`h: clamp(0dp, .fit, 320dp)` or `h: 1fr`) | `empty_stretch_in_fit`, `unbounded_scroll_viewport` |
 | Echoing a password in a label | Plain text bypasses editor redaction | Bind a `String` to a `secret: true` editor and protect the backing host path | Check clipboard, semantics and Inspector output |
 | Publishing duplicate interactive roles on wrapper + wrapped control | Causes double announcements and duplicate Tab stops | Use `wraps headless::<Control>` + `@wire(...)`, avoid redundant `role`, and keep one focus owner | `redundant_accessible_role` |
 | Dynamic gradients inside `for` loops or long `phase: .exit` animations | Exhausts `dynamic_gradient_slots` or holds detached exiting snapshots too long | Hoist static token/skin gradients and keep exit tracks brisk (`<= 260ms` UX target; lint warns `> 500ms` total) | `hot_list_dynamic_gradient`, `exit_snapshot_long_duration` |

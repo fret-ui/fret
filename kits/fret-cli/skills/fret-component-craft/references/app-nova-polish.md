@@ -44,7 +44,7 @@ Desktop fine-pointer defaults (`1rem = 16dp`, 1× text scale, base `--radius: 0.
 4. **Paint-domain `.concentric` radii & pure `@item_group` everywhere.**
    - Use paint-domain `radius: .concentric` / `.parent_radius` (and logical edge-pair radii `radius_start`/`radius_end`/`radius_top`/`radius_bottom`) instead of manual `radius - pad` subtraction.
    - For joined `ButtonGroup`, `ToggleGroup`, and segmented `PinInput` strips, attach pure `@item_group` and style structural `.first_item` / `.last_item` corners cleanly across Light, Dark, High Contrast, LTR, RTL, horizontal, and vertical orientations (structural `.first_item`/`.last_item` rules stay exempt from `auto_disabled_gate`).
-   - If `@item_group`, `.concentric`, `&handle.<state>`, `state_scope`, or `Reveal` exposes a compiler or runtime bug, **escalate and fix the engine/compiler** rather than falling back to `-1px` hacks.
+   - If `@item_group`, `.concentric`, `&handle.<state>`, `@state_scope`, or `Reveal` exposes a compiler or runtime bug, **escalate and fix the engine/compiler** rather than falling back to `-1px` hacks.
 5. **Exemplar `@fret(1)` Wiring Hygiene.**
    - Every compound Root with optional controlled state (`default_*`) MUST use zero-slot `inout?` (`<=>?`), NEVER `inout x: T = state(...)` (`T1`).
    - Forward every headless event (`export on { ... }`, `T2`) and default-bearing slot (`export slot` / `fill => slot`, `T3`).

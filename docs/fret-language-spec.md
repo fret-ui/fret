@@ -1,6 +1,6 @@
 # Fret Core Language and Layout Specification (`@fret(1)` / `v1.0-final`)
 
-> **Status**: `v1.0-final` (**Frozen**; 100% self-contained, comprising the complete typed zero-`Trees` EBNF grammar, three full production exemplars, a zero-`unsafe`/zero-panic Rust core blueprint verified line-by-line against `taffy 0.16.1`, and four normative appendices). This frozen specification defines the single canonical `@fret(1)` language and layout contract ([ADR-0028](adr/0028-arena-ir-compiler-and-query-engine.md), [ADR-0029](adr/0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md)): three-state `inout` ownership (`inout`, `inout?`, `= state(...)`), explicit `export slot` / `export on` / `export part` forwarding, `Props<Control>` / `Props<Surface>` + disjoint `...root<...>` partitioning, typed Prelude headless enums, CVA `match` + `else when` + 3-tier Layer 3 cascade with decoupled `auto_disabled_gate`, `&handle.<state>` / same-tree `state_scope`, pure `@item_group` + single-pass `16 B` `.concentric` / `.parent_radius` paint derivation, 50-controller `2 B` `@wire` / `wraps headless::<Controller>::<Role>` strictly separated from visual/Mod `as export part`, rendered-host `8 B` `NodeTypographySlots` + `SlotSurfaceContract` + `.inherit`/`.transparent` + safe leaf defaults, pure-static `@theme(patch:)` alongside `0 B/node` `ThemeScopePool(u16)`, single-pass `@portal` + `@anchor_to`, sensitive editor redaction, and zero-trust `@mod` sandboxing. Companion binary ABI: [Package Manifest, Binary Container ABI & Mod Evolution Specification](fret-pkg-abi-spec.md) (`v1.0-final`).
+> **Frozen for v0.1.0.** The `@fret(1)` contract covers source syntax, layout proofs, typed ports, styling and controller roles. See [the package and binary ABI](fret-pkg-abi-spec.md), [the compiler architecture](adr/0028-arena-ir-compiler-and-query-engine.md) and [controller wiring](adr/0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md).
 
 ---
 
@@ -33,10 +33,10 @@
 | **`WHITESPACE` & Comment Trivia** | **Horizontal whitespace**: `U+0020` (`' '`) and `U+0009` (`'\t'`) act solely as separator trivia and never produce `Newline`. **Line terminators**: `LF` (`U+000A`) or `CRLF` (`U+000D U+000A`) produce `Newline` trivia. **Line comments**: `//[^\r\n]*` (do not consume trailing `LF`/`CRLF`; `///` is retained as doc-comment trivia attached to the following declaration for LSP/doc generation). **Nested block comments**: `/* ... */` support arbitrary nesting (as in Rust/Swift); single-line block comments equal horizontal whitespace, whereas **multi-line block comments containing a physical `LF`/`CRLF` emit `HardNL` under `nl_mode == Hard`** (ignored under `nl_mode == Soft`, as in Swift/Go). Unterminated `/*` at EOF is a hard lexical error **`E105_UNTERMINATED_COMMENT`**. Strings `S`, raw strings `r#"..."#`, and `FMT_TEXT` do not trigger comment lexing; comment bodies remain subject to `§1.1` encoding and Bidi rules. |
 | **`V` (Property Keys / Field Names / Token Keys, Excluding 3 Literals)** | Matches `(?:_[a-z0-9]+|[a-z][a-z0-9]*)(?:_[a-z0-9]+)*` **excluding lone `_` and the 3 boolean/null literal keywords `true`, `false`, `null`** (no consecutive `__`, no adjacent whitespace, naturally allows `_idx`/`_0`; strictly `snake_case` everywhere—`kebab-case` is permanently retired). Prevents `struct S { null: Int }`, `foo.true`, or `.false` from polluting C99/C++20/Rust/C# `fret-bindgen`. Key-value keys and post-dot members accept full `V` (e.g., `icon(fill: #fff)`, `anchor: .fill`, `prop: .fill`); public `export` items, contract parameters, and struct fields forbid leading `_`. |
 | `T` (Types / Components / Skins / Token Schemas / Enum Cases) | `[A-Z][A-Za-z0-9]*` (strict `PascalCase`, following Rust RFC 430 acronym conventions). |
-| **`BindableV` (Further Excluding 19 Structural Reserved Words → 22 Total Reserved Words)** | Excludes these **19 structural reserved words** from `V`: `let`, `if`, `else`, `match`, `for`, `in`, `when`, `as`, `part`, `export`, `override`, `slot`, `fill`, `on`, `set`, `emit`, `provide`, `consume`, `command_context` (22 closed reserved words total with `true`, `false`, `null`). All other declaration headers (`state`, `state_scope`, `event`, `out`, `action`, `extern`, `computed`, `tokens`, `theme`, `extends`, `from`, `to`, `at`, `key`, `wraps`, `using`, `write_intent`) are positional contextual keywords (`write_intent` is contextually reserved after `emit` and cannot name an `action` or component `event`). **Identifier split**: symbol paths use **`SymId = BindableV \| T`** (disjoint from all 22 reserved words); dot members/enums use **`MemberId = V \| T`** (preserving `.fill` etc., excluding `.true`/`.false`/`.null`). |
+| **`BindableV` (Further Excluding 19 Structural Reserved Words → 22 Total Reserved Words)** | Excludes these **19 structural reserved words** from `V`: `let`, `if`, `else`, `match`, `for`, `in`, `when`, `as`, `part`, `export`, `override`, `slot`, `fill`, `on`, `set`, `emit`, `provide`, `consume`, `command_context` (22 closed reserved words total with `true`, `false`, `null`). All other declaration headers (`state`, `event`, `out`, `action`, `extern`, `computed`, `tokens`, `theme`, `extends`, `from`, `to`, `at`, `key`, `wraps`, `using`, `write_intent`) are positional contextual keywords (`write_intent` is contextually reserved after `emit` and cannot name an `action` or component `event`). **Identifier split**: symbol paths use **`SymId = BindableV \| T`** (disjoint from all 22 reserved words); dot members/enums use **`MemberId = V \| T`** (preserving `.fill` etc., excluding `.true`/`.false`/`.null`). |
 | `TOKEN_QUERY` | `$` immediately followed (no whitespace) by `TokenPath` (whose `{ "." V \| "[" S "]" }` suffixes do not cross `HardNL`): supports built-in read-only host tables **`$view.*` (`TokenSchemaId(0)`, 9 slots including root viewport `$view.is_rtl`)** and **`$env.*` (`TokenSchemaId(1)`, 9 slots)**, user short handles `$st.surface.base`, schema names `$StudioTokens.surface.base`, namespace-qualified `$pkg::StudioTokens.surface.base`, and single-schema module aliases `$hud.panel` (auto-resolving when a module exports a single `tokens` table; multi-table modules write `$hud::GameTokens.panel`). Within a token group, bare `V` and string `S` keys normalize identically (`sm` ≡ `"sm"`; duplicate keys error; empty `""` -> `E413`). Link-time lowering produces flat untagged 16 B-aligned coordinates `(TokenSchemaId(u8), TokenSlotId(u16))`. |
 | `HANDLE` | `&` immediately adjacent to `BindableV` (100% uniform across declaration, port reads, `choreography`, portals, `slot` `handle:`, and focus navigation—eliminating `#cafe`/`#facade` hex-color collisions). |
-| `DOT_ENUM` | Leading `.` + `MemberId` + optional argument list in `Primary`/`Case`: e.g., `.fit`, `.fill`, `.split_lead`, `.hud`, `.top`, `.baseline`, `.wait_exit`, `.overlap(40ms)`, `.cubic_bezier(0.2, 0.0, 0.0, 1.0)`, `.Strong`, `.Message(msg)`, property selectors `.opacity`/`.fill`, and `when` pseudo-states `.hover`/`.rtl`. Bare `fit` is retired; floats require leading zero; spread is `...`—100% LL(1). |
+| `DOT_ENUM` | Leading `.` + `MemberId` + optional argument list in `Primary`/`Case`: e.g., `.fit`, `.split_lead`, `.hud`, `.top`, `.baseline`, `.wait_exit`, `.overlap(40ms)`, `.cubic_bezier(0.2, 0.0, 0.0, 1.0)`, `.Strong`, `.Message(msg)`, property selectors `.opacity`/`.fill`, and `when` pseudo-states `.hover`/`.rtl`. Bare `fit` is retired; floats require leading zero; spread is `...`—100% LL(1). |
 | **Four Scalar Tiers & `UINT` / `NUM` / `UNIT` (Whole-Word Boundary)** | **`UINT = [0-9](?:_?[0-9])*`**; **`NUM = UINT ( "." UINT )?`** (**no trailing bare dot like `0.`**, guaranteeing `pair.0.name` always lexes as `UINT("0")` + `"."` + `V("name")`). Four scalar types: **`Int`** (`i64`, promotes to `Number` with possible rounding beyond ±2^53 as specified in Appendix C), **`u64`** (exact 64-bit handle/mask, integer `UINT` + `u64` only, `- <u64>` is a compile error, never implicitly converts to float), **`Number`** (`f64`), and **`Ratio`** (nominal `[0.0, 1.0]` type that **widens losslessly one-way to `Number`** for dimensional/math operations while forbidding implicit reverse conversion from bare `Number` or bare integer `1`; accepts `0`, `0.0..=1.0`, `0%..=100%`, `Ratio` expressions, and `ratio(x)`). **16 closed unit suffixes** (`%` plus 15 alphanumeric suffixes: `px` `dp` `rem` `vw` `vh` `vmin` `vmax` `fr` `x` `ms` `s` `deg` `rad` `turn` `u64`): when `NUM` is immediately followed by `[A-Za-z_]`, the lexer scans the maximal `[0-9A-Za-z_]+` run; anything not exactly matching those 15 suffixes (or `u64` attached to a decimal `NUM`) emits hard lexical error **`E104_UNKNOWN_NUMERIC_UNIT`** (preventing `100sec` → `100s` + `ec` or `1e5` → `1` + `e5`). Exact integer `0` widens to zero length/duration/angle/`Ratio` `0.0`. Unconstrained `N%` without expected type context (e.g., `let x = 50%`) emits **`E214_AMBIGUOUS_PERCENT_LITERAL`**. |
 | **Three-Track Length Units** | **`px`**: logical hairline pixels (`1px` borders); **`dp`**: UI/resolution density scaling (`1dp = 1px * $view.hud_scale`, desktop default `1.0`); **`rem`**: typography & accessibility scaling (`1rem = root_font_size * $view.hud_scale * $view.text_a11y_scale`, ensuring WCAG 1.4.4 200% text scaling never explodes HUD chrome). |
 | `COLOR` (Whole-Word Boundary) | After `#`, scan the maximal `[0-9A-Za-z_]+` run; **must be exactly 3, 4, 6, or 8 ASCII hex digits** (sRGB with linear alpha), else hard lexical error **`E103_INVALID_COLOR_LITERAL`** (preventing `#12345` or `#ff00gg` from silently splitting into `#ff00` + `gg`). HDR linear colors use `linear_rgba(...)`/`oklch(...)`. |
@@ -140,6 +140,13 @@ Theme          = "theme" BindableV [ Contrast ] "for" PathRef [ Contrast ] [ "ex
                  { [ NL ] DeclSuffix | Contrast } [ NL ] B(ThemeField) Done ;
 Contrast       = [ NL ] "@" "high_contrast" ;  (* at most once per Theme, no payload *)
 ThemeField     = TokenKey ([ NL ] B(ThemeField) Done | "=" Expr End) ;
+ThemeArg       = "apply" ":" Expr | "patch" ":" ThemePatch ;
+ThemePatch     = BraceList(ThemePatchEntry) ;
+ThemePatchEntry = PatchTarget ( ":" Expr | ThemePatch ) ;
+PatchTarget    = "$" TokenPath
+               | BindableV "::" { BindableV "::" } SymId { "." V | "[" S "]" }
+               | TokenKey { "." V | "[" S "]" } ;
+(* At most one apply and one patch. Groups inherit their key prefix. Only names can qualify a schema. *)
 
 Extern         = "extern" [ "readonly" ] BindableV ":" Type [ "=" S ] { [ NL ] DeclSuffix } End ;
 Action         = "action" BindableV "(" [ PayloadDecl ] ")" [ "=" S ] { [ NL ] DeclSuffix } End ;
@@ -150,11 +157,18 @@ PureAlias      = "let" LetPat [ ":" Type ] "=" Expr End ; (* top-level in role =
 
 (* === 3. Pure static-scope skins (no state/extern, no nested part) & zero-trust Mod overrides === *)
 Skin           = "skin" T [ "(" [ L(SkinParam) ] ")" ] { [ NL ] DeclSuffix } [ NL ] SkinBody Done ;
-SkinParam      = BindableV ":" ( Name | "KeyedTable" TypeArgs ) [ "?" ] [ "=" Expr ] { [ NL ] DeclSuffix } ;
+SkinParam      = BindableV ":" Name [ TypeArgs ] [ "?" ] [ "=" Expr ] { [ NL ] DeclSuffix } ;
 SkinBody       = B(SkinItem) ;
-SkinItem       = "..." PathRef [ "(" [ L(Arg) ] ")" ] End | PartSkin | SkinLeafItem ;
+SkinItem       = PartSkin | SkinLeafItem ;
+SkinSpread     = "..." PathRef [ "(" [ L(Arg) ] ")" ] End ;
+SkinExpr       = PathRef [ "(" [ L(Arg) ] ")" ] ;
+SkinBinding    = "skin" ":" SkinValue ;
+(* Parse as Expr with normal Pratt precedence, then statically check every result leaf.
+   A non-null leaf must resolve to a named skin or skin application. A null branch contributes no skin. *)
+SkinValue      = SkinExpr | "null" | "(" SkinValue ")" | "[" [ L(SkinValue) ] "]"
+               | Expr "?" SkinValue ":" SkinValue | SkinValue "??" SkinValue ;
 SkinLeafBody   = B(SkinLeafItem) ;
-SkinLeafItem   = SkinProp | WhenBlock(SkinLeafItem) | SkinMatch(SkinLeafItem) | Let | SkinDirective ;
+SkinLeafItem   = SkinSpread | SkinProp | WhenBlock(SkinLeafItem) | SkinMatch(SkinLeafItem) | Let | SkinDirective ;
 SkinProp       = V ":" Expr End ;
 PartSkin       = "part" V [ NL ] SkinLeafBody Done ;
 SkinDirective  = Directive ;                             (* statically permits only @transition / @animation[no Emit] / authorized @material -> E504/E505 *)
@@ -195,25 +209,26 @@ MaxDepthAttr   = "@" "max_depth" "(" UINT [ "," "remaining" "as" BindableV ] ")"
    1) `inout x: T`                  = required controlled port (<=> only; `= Expr` -> E414);
    2) `inout? x: T`                 = zero-slot optional relay (<=>?; `= Expr` -> E414; Bool? never coerces to Bool);
    3) `inout x: T = state(Expr)`    = explicit local uncontrolled backing slot (bare `inout x: T = Expr` -> E414).
-   `Props<...>` accepts individual capabilities plus standard aliases `Surface` and `Control`, and optional exclusions `Layout - pad`. *)
+   `Props<...>` accepts Placement, BoxLayout, LayoutShared and other capabilities plus standard aliases `Surface` and `Control`, and optional exclusions `Layout - pad`. *)
 CapSlice       = T { "-" V } ;
 CompParam      = "inout" ( "?" BindableV ":" Type
                          | BindableV ":" Type [ "=" "state" "(" Expr ")" ] ) { [ NL ] DeclSuffix }
                | BindableV ":" Type [ "=" Expr ] { [ NL ] DeclSuffix }
                | "..." "root" ":" "Props" AngleList(CapSlice) ;
-(* `wraps headless::<Controller>` (root) or `wraps headless::<Controller>::<Role>` (exported compound sub-primitive) *)
+(* wraps Namespace::Controller [::Role] selects a built-in or registered ControllerProtocol. *)
 WrapsClause    = "wraps" PathRef ;
 CompItem       = Event | Out | State | Computed | Choreo | Provide | Consume | Let | BodyItem ;
 Event          = "event" BindableV "(" [ PayloadDecl ] ")" { [ NL ] DeclSuffix } End ;
 Out            = "out" BindableV ":" Type { [ NL ] DeclSuffix } ValueBody ;
 
-BodyItem       = Node | Let | IfNode | MatchNode | ForNode | SlotDecl | Provide | Consume ;
+BodyItem       = CommonItem | MatchNode ;
+CommonItem     = Node | Let | IfNode | ForNode | SlotDecl | Provide | Consume ;
 Node           = PathRef [ Handle ] [ PropList ] { [ NL ] NodeAttach } ([ NL ] NodeBody Done | End) ;
 Handle         = "&" BindableV ;
 PropList       = "(" [ L(PropItem) ] ")" ;
 (* At most 1 positional Expr at index 0, permitted only on built-in leaf primitives text/rich_text/icon/image/spacer; components emit E408.
    `...root` or disjoint, path-complete `...root<CapSlice, ...>` partitions cover declared Props<...> capabilities cleanly. *)
-PropItem       = "..." "root" [ AngleList(CapSlice) ] | V Binding | Expr | ScrollScope | Flip | ItemGroup | WireAttach ;
+PropItem       = "..." "root" [ AngleList(CapSlice) ] | SkinBinding | (V - "skin") Binding | Expr | ScrollScope | Flip | ItemGroup | WireAttach ;
 (* <=> requires static Writable<T> PlaceExpr; <=>? binds only optional inout? or local = state(...) (binding required inout emits E407);
    HIR strips leading right-associative ?? spine of MaybeWritable<T> PlaceExpr before normal Null-coalescing typecheck on terminal Expr<T>;
    trailing ?? after an unconditionally Writable<T> emits dead-branch E407 *)
@@ -224,14 +239,19 @@ PlaceExpr      = [ SymId "::" { SymId "::" } ] BindableV { "." (V | UINT) | "[" 
 (* Channel-existence coalescing in write_intent only; every non-final item must be MaybeWritable<T> (dead ?? after Writable -> E407) *)
 ChannelTarget  = PlaceExpr { "??" PlaceExpr } ;
 
-NodeAttach     = Flip | ItemGroup | WireAttach | StateScopeAttach | Suffix | ScrollScope
+NodeAttach     = "@" ( NodeDirectiveTail | FlipTail )
                | "as" [ "export" ] "part" PartSpec ;
 ScrollScope    = "@" "scroll_scope" [ "(" ")" ] ;
 ItemGroup      = "@" "item_group" ;
-WireAttach     = "@" "wire" "(" "headless" "::" T "::" T ")" ;
-StateScopeAttach = "state_scope" BindableV ;
-(* Named built-in forms take precedence over generic Suffix parsing; @flip is node-attachment-only. *)
-Flip           = "@" "flip" "(" L(FlipArg) ")" ;
+NodeDirective  = "@" NodeDirectiveTail ;
+NodeDirectiveTail = "state_scope" "(" SymId ")" | "wire" "(" ControllerRole [ "," ] ")"
+                  | "theme" "(" L(ThemeArg) ")" | "item_group" | "scroll_scope" [ "(" ")" ]
+                  | V [ "(" [ L(Arg) ] ")" ] ; (* other node directive names only, excluding flip *)
+ControllerRole = BindableV "::" T "::" T ;
+WireAttach     = "@" "wire" "(" ControllerRole [ "," ] ")" ;
+(* @flip is node-attachment-only. *)
+Flip           = "@" FlipTail ;
+FlipTail       = "flip" "(" L(FlipArg) ")" ;
 FlipArg        = ( "key" ":" Expr ) | ( "duration" ":" Expr )
                | ( "curve" ":" Expr ) | ( "mode" ":" DotEnum ) ;
 (* duration is required exactly once. key, curve, and mode are optional and may occur at most once. *)
@@ -242,11 +262,14 @@ PartSpec       = V [ "=" V ] [ ":" "Skin" AngleList(T) ] { [ NL ] DeclSuffix } ;
 
 NodeBody       = B(NodeItem) ;
 (* Let/Provide/Consume may precede NodeHeadItem; all NodeHeadItem entries must precede the first structural child (Node/If/Match/For/SlotDecl) *)
-NodeItem       = NodeHeadItem | BodyItem ;
-NodeHeadItem   = On | StateScopeDecl | WhenBlock(NodeWhenItem) | SkinMatch(NodeWhenItem)
-               | OverridePart | ExportPartFwd | ExportSlotFwd | ExportOnFwd | FillSlot | CommandContext | Directive ;
-StateScopeDecl = "state_scope" BindableV End ;
-NodeWhenItem   = Let | SkinProp | WhenBlock(NodeWhenItem) | SkinMatch(NodeWhenItem) | SkinDirective ;
+NodeItem       = NodeHeadItem | CommonItem | NodeMatch ;
+NodeMatch      = "match" MatchScrutinee { [ NL ] Suffix } [ NL ]
+                 B(ArmPattern "=>" { [ NL ] Suffix } [ NL ] B(MatchItem) Done [ "," ]) Done ;
+MatchItem      = CommonItem | NodeMatch | SkinSpread | SkinProp | WhenBlock(NodeWhenItem) | SkinDirective ;
+(* A uniform rule match is a head item. A structural match starts child content. *)
+NodeHeadItem   = On | WhenBlock(NodeWhenItem)
+               | OverridePart | ExportPartFwd | ExportSlotFwd | ExportOnFwd | FillSlot | CommandContext | NodeDirective End ;
+NodeWhenItem   = Let | SkinSpread | SkinProp | WhenBlock(NodeWhenItem) | SkinMatch(NodeWhenItem) | SkinDirective ;
 (* Overrides only callee public export part V; properties/motion subset of Caps(V) (E412); forbids container.* *)
 OverridePart   = "override" "part" V [ NL ] SkinLeafBody Done ;
 (* Single or grouped forwarding (wildcard * forbidden); omitting = inner forwards same-name part;
@@ -260,25 +283,27 @@ ExportSlotFwd  = "export" "slot" ( BraceList(ExportSlotItem) Done | [ ExportSlot
 ExportOnItem   = V [ "=" V ] { [ NL ] DeclSuffix } ;
 ExportOnFwd    = "export" "on" ( BraceList(ExportOnItem) Done | ExportOnItem End ) ;
 (* True slot delegation `fill [inner] => slot [outer]` preserves inner fallback when outer omits `outer`, with optional custom fallback override *)
-FillSlot       = "fill" [ V ] [ "(" L(FillArg) ")" ]
-                 ( "=>" "slot" [ V ] [ "(" L(SlotDeclArg) ")" ] Finish(BodyItem)
+SlotName       = V - "when" ;                          (* when introduces a guard even on an unnamed fill *)
+FillSlot       = "fill" [ SlotName ] [ "(" L(FillArg) ")" ] [ "when" ExprNoRecord ]
+                 ( "=>" "slot" [ SlotName ] [ "(" L(SlotDeclArg) ")" ] Finish(BodyItem)
                  | Finish(BodyItem) ) ;
 (* A fill without parentheses binds zero fields. Named binders may select a non-empty subset.
-   Positional binders and fills with relay: true require full payload arity. Empty () and duplicate field keys emit E410.
+   Positional binders require full payload arity. Empty () and duplicate field keys emit E410.
    Mixing named and positional binders emits E101. Binding distinct fields to the same local name emits E207. *)
-FillArg        = "_" | BindableV [ ":" (LocalBind | "true") ] ; (* "true" legal only when key is "relay" *)
+FillArg        = "_" | BindableV [ ":" LocalBind ] ;
 CommandContext = "command_context" [ NL ] B(ContextItem) Done ;
 ContextItem    = V ":" Expr End | "mask" V End ;
 
 (* Non-mutually-exclusive branches forbid duplicate slot names/anonymous slots; mutually-exclusive same-name slots require identical signatures;
-   unknown/duplicate fills emit E410_INVALID_SLOT_CONTRACT; anchor:true / handle / part slots require exact single root Node (min==1 && max==1 -> E410, child subject to E412) *)
-SlotDecl       = "slot" [ V ] [ "(" L(SlotDeclArg) ")" ] { [ NL ] DeclSuffix } Finish(BodyItem) ;
-SlotDeclArg    = ("anchor" ":" "true") | ("handle" ":" Handle) | ("part" ":" V) | BindableV ":" Expr ;
+   unknown/duplicate fills emit E410_INVALID_SLOT_CONTRACT; anchor:true / handle / part / wire slots require exact single root Node (min==1 && max==1 -> E410, child subject to E412) *)
+SlotDecl       = "slot" [ SlotName ] [ "(" L(SlotDeclArg) ")" ] { [ NL ] DeclSuffix } Finish(BodyItem) ;
+SlotDeclArg    = "part" ":" V | BindableV ":" Expr ;
+(* Reserved keys specialize the expression: anchor: true, handle: Handle, wire: ControllerRole. *)
 
 (* === 6. Control flow, typed @virtual & type-sound context === *)
 IfCond         = "let" Pattern "=" ExprNoRecord | ExprNoRecord ;
 IfNode         = "if" IfCond { [ NL ] Suffix } [ NL ] B(BodyItem) [ NL "else" (IfNode | [ NL ] B(BodyItem) Done) ] Done ;
-MatchNode      = "match" MatchScrutinee { [ NL ] Suffix } [ NL ] B(ArmPattern "=>" { [ NL ] Suffix } [ NL ] B(BodyItem) Done) Done ;
+MatchNode      = "match" MatchScrutinee { [ NL ] Suffix } [ NL ] B(ArmPattern "=>" { [ NL ] Suffix } [ NL ] B(BodyItem) Done [ "," ]) Done ;
 MatchScrutinee = ExprNoRecord ;
 ForNode        = "for" LetPat [ "," LetPat ] "in" ForSource { [ NL ] Suffix } [ NL ] B(BodyItem) Done ;
 ForSource      = "@" "virtual" "(" Expr [ "," L(VirtualOpt) ] ")"
@@ -314,7 +339,7 @@ PatArg         = "..." | V ":" Pattern | Pattern ;
 (* Tracks balanced {}/()/[] depth after "{" (allowing nested strings); recognizes FMT_PRECISION only at depth 0 with no open ternary ? *)
 Fmt            = FMT_OPEN { FMT_TEXT | FMT_ESCAPE | "{" Expr [ FMT_PRECISION ] "}" } FMT_CLOSE ;
 (* Directives take parenthesized arguments. The argument-free @scroll_scope may omit parentheses. *)
-Suffix         = "@" V [ "(" [ L(Arg) ] ")" ] ;
+Suffix         = "@" V [ "(" [ L(Arg) ] ")" ] ; (* Generic directives exclude specialized forms above. *)
 DeclSuffix     = "@" "deprecated" "(" L(DeprecatedField) ")" ;
 DeprecatedField = ("note" | "since" | "replace_with") ":" S ;
 Directive      = Suffix End ;
@@ -350,15 +375,15 @@ RecordField    = "..." Expr | V ":" Expr ;                         (* strictly e
 | 30 | `??` | Right-associative, lazy, **pure `Null` coalescing (LHS must be nullable `U?`)** |
 | 10 | `? Expr : Expr` | Right-associative (`allow_record = false` propagates through unparenthesized `then`/`else` branches so `IfNode` blocks are never misparsed as records) |
 
-- **`match` Static Exhaustiveness Gate (`E213_NON_EXHAUSTIVE_MATCH`)**: `MatchValue`, `MatchNode`, and `MatchHandler` all enforce compile-time exhaustiveness. `Bool`, same-package `enum`, nullable `T?`, and tuples thereof support structural exhaustiveness; infinite or open-domain types (`Int`, `u64`, `Number`, `Ratio`, `String`, `Length`, `List`, `Struct`, and cross-package non-exhaustive `enum`) require a `_` or top-level variable catch-all arm.
+- **`match` Static Exhaustiveness Gate (`E213_NON_EXHAUSTIVE_MATCH`)**: `MatchValue`, `MatchNode`, `MatchHandler` and `SkinMatch` all enforce compile-time exhaustiveness. `Bool`, same-package `enum`, nullable `T?`, and tuples thereof support structural exhaustiveness; infinite or open-domain types (`Int`, `u64`, `Number`, `Ratio`, `String`, `Length`, `List`, `Struct`, and cross-package non-exhaustive `enum`) require a `_` or top-level variable catch-all arm. All use `match scrutinee { pattern => ... }` and the same arm patterns. Value arms return expressions. Node, handler and style arms retain their own body grammar and effects. Within a node body, all non-neutral arms of one match must uniformly contain style rules or structural children. Empty arms and local lets are neutral. A structural suffix fixes the kind to structural. For an entirely neutral node-body match, a comma selects rules and no comma selects structural content. Never mix the two kinds.
 - **`if let` Refutability and Generic Unwrapping**: Conditions must be refutable (irrefutable emits **`E206_IRREFUTABLE_IF_LET`**): (1) a top-level bare `BindableV` (bare `_` forbidden) requires RHS `T?`, tests `!= null`, and binds **`NonNull(T)`** (under `(T?)? ≡ T?`, generic instantiation `T = U?` remains assignable to `T`); (2) enum variants, literals, or tuples with refutable elements require non-null structural matching.
 - **`on` Handler Transactional Read-Your-Own-Writes & Deterministic Non-Property `Fault` Isolation**:
   - Within a single `on` block, `set x = v` updates the transaction staging slot immediately so subsequent `let`/`if`/`match`/`set`/`emit` and any `computed` reading `x` observe the new value; dirtying and host `Action` dispatch commit atomically on handler exit.
   - **Deterministic non-property `Fault` semantics**: `IfCond`/`WhenBlock` `Fault` evaluates as `false`; `MatchNode`/`MatchHandler` scrutinee `Fault` matches no arm (`MatchValue` propagates a single-slot `Fault` falling back to the enclosing property's resting default); `ForSource` list `Fault` yields `[]`; a `Fault` while evaluating `set` or `emit` inside `on` aborts only that single operation (no corrupted state write, no malformed `ActionWirePayload` dispatched) and logs a diagnostic `Fault`.
 
 ### 1.4 Lookahead Certificate
-1. **Strictly LL(1) across all core blocks, top-level declarations, skins, parenthesized directives, and control flow**: `NodeBody`, `NodeItem`, `SkinBody`, `ModOverride`, `Suffix`/`Directive` (unified `Suffix End`), `TokenField`/`ThemeField`, `Record`, `FillArg`, `SlotDeclArg`, `CompParam`, `Provide` (`:`/`<=>`/`<=>?`), `Out`/`Computed` (`@deprecated` vs `=`/`{`), `LetPat`, `IfCond`, `ExportDecl`, `Emit`, `Choreo`/`EdgeState`/`Track` (`duration`/`curve`/`phase`/`reduced_motion`/`at` vs `play`/`transition`), `slot` vs `fill`, and `PathRef` (`SymId` disjoint from the 22 reserved words) all have pairwise-disjoint FIRST sets. Cross-line continuation on `Node` headers (`{ @, as, { }`) and non-node declarations (`@deprecated`) is uniquely decided by single-token lookahead across `NL`.
-2. **Bounded LL(2) isolated to exactly 9 single-step `peek(1)` points (zero backtracking)**:
+1. **LL(1) node bodies.** `@state_scope(name)` can attach to a retained node or appear before its first structural child. Dispatch `@` once and select the directive by name. A bare identifier starts a node path, so `NodeBody` needs no contextual two-token scope test. Parse a node-body `match` through one production, classifying its arms by their first non-neutral item. The directive adds no reserved word. Only `scope::name.state` reads the named ancestor. Cross-line continuation on node headers is decided by the next non-newline token (`@`, `as` or `{`). `SkinParam` consumes `Name` once before optional type arguments. Semantic checks restrict generic skin imports to `KeyedTable<K, V>`.
+2. **Bounded lookahead.** In an undecided `match` arm, a leading `...Skin` or a property key followed by `:` selects style rules. Other dispatch points use a single `peek(1)` without backtracking.
    - **6 key-value / binding dispatches**: `PropList` (`V` followed by `:`/`<=>`/`<=>?`), `Arg` (`V` followed by `:`), `PatArg` (`V` followed by `:`; `"..."` is LL(1)), `BindField` (`V` followed by `:`; `"..."`/`"_"` are LL(1)), `PayloadDecl` (`V` followed by `:` distinguishing named fields vs single payload type), `ContextItem` (`V` followed by `:` distinguishing `mask: expr` vs `mask cmd_name`);
    - **1 pattern-path dispatch**: `Case` (`SymId` followed by `::` distinguishing `VariantName` vs `LocalBind`);
    - **1 component-body contextual header dispatch**: `CompItem` (5 contextual keywords `state`/`computed`/`event`/`out`/`choreography` followed by `peek(1) == BindableV` vs `Node`);
@@ -378,13 +403,13 @@ RecordField    = "..." Expr | V ":" Expr ;                         (* strictly e
   - Logical writing direction is formally named **`direction: .ltr | .rtl`** (completely decoupled from `flow`'s axis `dir: .row | .col`; governed by `Layout` capability). The root default comes from `ViewportMetrics.direction` (exposed via Fret's own thin `Direction { Ltr, Rtl }` enum with zero `taffy::*` leakage) and inherits via `NodeFlags::IS_RTL` along the **lexical ownership subtree** (naturally covering mounted `@portal` overlays while allowing local `direction: .ltr` islands for code, file paths, or numbers inside RTL UIs).
   - `taffy 0.16.1` natively embeds `pub direction: taffy::Direction` inside `taffy::Style` across Flexbox and Grid, **but Taffy does not inherit `Style.direction` from parent to child during layout**. Consequently, whenever `direction` is inherited or toggled dynamically, the runtime walks all lexical descendants without an explicit `direction` override and updates in place:
     1. Each descendant's internal `out.direction`;
-    2. Physical left/right edge mapping (`padding`/`margin`/`border`/`bg_image.slice` left/right, and `offset_x` in `finalize_child_placement` driven by `parent_is_rtl`);
+    2. Physical left/right edge mapping (`pad`/`margin`/`border`/`bg_image.slice` left/right, and `offset_inline` in `finalize_child_placement` driven by `parent_is_rtl`);
     3. Logical-to-physical corner radius mapping (`radius_top_start`/`radius_top_end`/`radius_bottom_start`/`radius_bottom_end` → physical corners);
     4. Re-shaping affected Parley BiDi text leaves and calling `clear_taffy_cache_to_root` on each affected node (stepping through `display: .contents` and following `@portal_host` physical layout parents to the layout root).
   - **Never** stack `RowReverse`, manually flip `Start <-> End`, or post-mirror multi-column `grid` containers.
 - **Frozen closed `DisplayMode` and `OverflowMode` enums (both under `Layout` capability)**:
   - **`display: DisplayMode = { .auto, .none, .contents }`** (default `.auto`): `.auto` participates in layout using the tag's inherent topology (never exposing `.flex`/`.grid` so `stack`/`frame`'s 1×1 Grid backing never leaks, while enabling responsive column reveal via `when container.w >= 800dp { display: .auto }`); `.none` toggles dynamically (transitioning `.none -> .auto` must reproject against the effective parent's latest `(topology, x_stretch, y_stretch)` and clear cache); `.contents` is strictly a compile-time constant (forbidden inside `skin`/`when`/`@mod`; authoring box/paint props on `.contents` emits `W305_BOX_PROPS_ON_CONTENTS`).
-  - **`overflow` / `overflow_x` / `overflow_y: OverflowMode = { .visible, .clip }`** (`slots(overflow) = {overflow_x, overflow_y}`, default `.visible`; owned by `Layout` so `@mod` under `Paint` cannot remove host clipping; writing `.scroll` on non-`scroll_view` containers is statically forbidden to prevent bypassing headless scroll controllers and `E_UNBOUNDED_FR`).
+  - **`overflow` / `overflow_x` / `overflow_y: OverflowMode = { .visible, .clip }`** (`slots(overflow) = {overflow_x, overflow_y}`, default `.visible`; owned by `Layout` so `@mod` under `Paint` cannot remove host clipping; writing `.scroll` on non-`scroll_view` containers is statically forbidden to prevent bypassing headless scroll controllers and `unbounded_fr_in_intrinsic_flex`).
 - **Aspect ratio `aspect_ratio: Number?` (under `Layout` capability)**:
   - Maps directly to `taffy::Style.aspect_ratio: Option<f32>` (`w / h`, supporting 3D Studio 16:9 camera previews `render_slot(w: 1fr, aspect_ratio: 16.0 / 9.0)` and asset thumbnails).
   - Statically rejects `<= 0.0` or non-finite constants (`E205`); runtime `<= 0.0` or non-finite values trigger a single-slot `Fault` falling back to `None`.
@@ -411,8 +436,8 @@ RecordField    = "..." Expr | V ":" Expr ;                         (* strictly e
 | `col` | `Display::Flex(Column)` + `direction` | `Auto` | **Permanently no `dir`**; `align_x: CrossAlign` (no `.baseline`), `align_y: MainDistribute`; baseline `align_items = Start`; supports `split_scope`; `wrap` accepts `Bool` or `.nowrap \| .wrap \| .wrap_reverse \| .balance \| .balance_reverse` (supplies `Intrinsic` on the cross axis) and optional `min_lines: Int` (`0..=64`). |
 | `flow` | `Display::Flex(dir)` + `direction` | `Auto` | `dir: .row \| .col` (node-local and local `when container...` only; forbidden in external `skin`); axis-fixed `{align*}` and flow-relative `{distribute, cross_stretch}` are mutually exclusive (`E_OVERLAPPING_SLOT`); direct child `spacer(len)` and `self_cross_align` store as flow-relative slots; axis flip reprojects self then children; `wrap` accepts `Bool` or `.nowrap \| .wrap \| .wrap_reverse \| .balance \| .balance_reverse` (supplies `Intrinsic` on cross axis) and optional `min_lines: Int` (`0..=64`). |
 | `grid` | `Display::Grid` + `direction` | `Auto` | `align_x`/`align_y`: `{ .start, .center, .end, .stretch }`; baseline `align_items = justify_items = Start`; **closed track algebra**: `TrackSize = Length \| .fit \| Nfr \| fit_content(NonPercentLength) \| minmax(TrackMin, TrackMax)` where `TrackMin = Length \| .fit`, `TrackMax = Length \| .fit \| Nfr` (forbids `minmax(1fr, ...)`; bare `Nfr` → `minmax(0px, Nfr)`, `.fit` → `minmax(max-content, max-content)`); `repeat(n \| .auto_fill \| .auto_fit, track)` static `n`, total expanded tracks per axis, and compile-time positive integer child placement props **`grid_col`, `grid_row`, `col_span`, `row_span`** are statically bounded to **`1..=64`** (exceeding emits **`E309_GRID_TRACK_BUDGET_EXCEEDED`**). |
-| `grid_lanes` | `Display::GridLanes` + `direction` | `Auto` | CSS Grid Lanes (masonry) container sharing `grid`'s track algebra and `1..=64` track/placement budget (`grid_col`, `grid_row`, `col_span`, `row_span`), plus `repeat(.auto_fill \| .auto_fit, ...)` including intrinsic tracks (`.fit`); supports `dir: .normal \| .row \| .col \| .column` (default `.normal`: row tracks when only `rows` is specified, else column tracks), `dense: Bool` (hole backfilling), and `fit_tolerance: Length \| .infinite` (tie threshold, default `0dp`). |
-| `stack` | `Display::Grid` (1×1) + `direction` | `Auto` | **Always locks `justify_content = align_content = Stretch`**, baseline `justify_items = align_items = Start`. `single_cell_track` returns 3 static const slices (`0 B`): (1) non-`%` fixed length / `SplitLead`, `aspect_ratio`-derived `Auto` from perpendicular Extrinsic axis, or under **Extrinsic parent axis**: `%` length / `Fr` / `ClampFr` / stretched `Auto` → **`FR1_TRACK_SLICE`**; (2) under **Intrinsic parent axis**: `%` length / `Fr` / `ClampFr` / stretched `Auto`, plus `ShrinkableFit` / capped `BoundedFit` → **`CLAMPED_FIT_TRACK_SLICE`**; (3) unstretched `Auto` / `Fit` / `FlexFit` / uncapped `BoundedFit` → **`AUTO_TRACK_SLICE`**. Active children lock to `line(1)` and support 9-point + 4-edge + `.fill` anchors plus parent logical-axis `offset_x`/`offset_y`. |
+| `grid_lanes` | `Display::GridLanes` + `direction` | `Auto` | CSS Grid Lanes (masonry) container sharing `grid`'s track algebra and `1..=64` track/placement budget (`grid_col`, `grid_row`, `col_span`, `row_span`), plus `repeat(.auto_fill \| .auto_fit, ...)` including intrinsic tracks (`.fit`); supports `dir: .normal \| .row \| .col` (default `.normal`: row tracks when only `rows` is specified, else column tracks), `dense: Bool` (hole backfilling), and `fit_tolerance: Length \| .infinite` (tie threshold, default `0dp`). |
+| `stack` | `Display::Grid` (1×1) + `direction` | `Auto` | **Always locks `justify_content = align_content = Stretch`**, baseline `justify_items = align_items = Start`. `single_cell_track` returns 3 static const slices (`0 B`): (1) non-`%` fixed length / `SplitLead`, `aspect_ratio`-derived `Auto` from perpendicular Extrinsic axis, or under **Extrinsic parent axis**: `%` length / `Fr` / `ClampFr` / stretched `Auto` → **`FR1_TRACK_SLICE`**; (2) under **Intrinsic parent axis**: `%` length / `Fr` / `ClampFr` / stretched `Auto`, plus `ShrinkableFit` / capped `BoundedFit` → **`CLAMPED_FIT_TRACK_SLICE`**; (3) unstretched `Auto` / `Fit` / `FlexFit` / uncapped `BoundedFit` → **`AUTO_TRACK_SLICE`**. Active children lock to `line(1)` and support 9-point + 4-edge + `anchor: .fill` anchors plus parent logical-axis `offset_inline`/`offset_block`. |
 | `frame` | `Display::Grid` (1×1) + `direction` | `Auto` | **Compile-time recursive cardinality enforces `max_flow_children <= 1`** (`E301`: single-root `Node` = `(1, 1)` [`@portal` = `(0, 0)`], `If`/`Match` takes branch `(min, max)` [missing `else` gives `min = 0`], `display: .contents`/multi-root helpers sum, `For` = `(0, ∞)` always emits `E301`, `SlotDecl` checks via DAG 2-bit `slot_cardinality` at call site); shares the three-state parent-axis-aware static slices and orthogonal projection kernel with `stack`. |
 
 #### Child Self-Alignment and Built-In Helper / Leaf Primitive Contracts
@@ -433,6 +458,7 @@ RecordField    = "..." Expr | V ":" Expr ;                         (* strictly e
 ### 2.2 Single-Slot `Size` Law, Segmented Atomic-Slot Partial Order, Motion/Material Keys, and Closed `Size` Algebra
 
 - **Single-Slot `Size` Law (no separate `min_w`/`max_w`/`min_h`/`max_h` properties)**:
+  - Use `1fr` for a share of available space. `anchor: .fill` stretches on the overlay plane. Use `pad` for all four insets. There is no `padding` alias. Placement uses logical `offset_inline` (positive toward inline end, mirrored in RTL) and `offset_block` (positive downward). Shadow records on `box_shadow` and `text_shadow` keep physical `offset_x` and `offset_y`.
   - Each axis has exactly one atomic slot `w` / `h` (`slots(size) = {w, h}`, stored in one `4 B` `CompactAxisSizing(u32)` in `§7`). All bounds live in **`clamp(min, val, max)`** on `w`/`h`/`size` (eliminating CSS's bug where a base skin's `min-height: 44px` silently overrides a caller's `h: 28dp`; writing `min_w`/`max_w`/`min_h`/`max_h` emits a compile error with a one-click Quick-Fix to `w: clamp(120dp, .fit, .unbounded)`).
 - **Intra-segment strict-subset checking vs cross-spread atomic-slot override (including composite slots and directive keys)**:
   - Every property `P` owns a non-empty atomic slot bitset `slots(P)`:
@@ -461,12 +487,14 @@ RecordField    = "..." Expr | V ":" Expr ;                         (* strictly e
   - **Intrinsic**: non-`aspect_ratio`-derived `Auto`, `Fit`, `BoundedFit`, `ShrinkableFit`, `FlexFit`, and `%` `Length`/`ClampLength`/`Fr`/`ClampFr` under an **Intrinsic** parent axis.
   - **Multi-line wrapped Flex cross axis**: `row`/`col`/`flow` with `wrap: true` always supplies **`Intrinsic`** to children on its cross axis (preventing two-pass wrap-breakpoint oscillation); only `wrap: false` propagates cross-axis Extrinsicity.
   - **Conservative proof for mixed-track `grid`**: a single explicit track is `Extrinsic` iff it is a non-`%` `Length`, a `%` `Length`/`Nfr` under an Extrinsic parent axis, or `minmax(TrackMin, TrackMax)` free of `.fit` (with `%`/`Nfr` satisfying parent Extrinsicity); `.fit` and `fit_content(...)` are always `Intrinsic`. An Extrinsic `grid` supplies `Extrinsic` on an axis iff either (1) **all explicit tracks on that axis are Extrinsic** and the child cannot land on an implicit `auto` track, or (2) compile-time placement (`grid_col`/`grid_row`/`col_span`/`row_span`, or a static index with no preceding `if`/`match`/`for`) proves every spanned track is Extrinsic; otherwise conservatively **`Intrinsic`**.
+  - **`grid_lanes` proof.** The stacking axis always supplies `Intrinsic` to children, even with a definite container size, because lengths along a lane accumulate from its items. For `dir: .row` it is X, for `dir: .col` it is Y. For `.normal` or omitted `dir`, it is X iff `rows:` is present and `cols:` absent, otherwise Y. Apply the grid track proof only on the perpendicular axis.
+  - Resolve `flow` to `Row` or `Col` from the active direction before projection. A static proof spanning multiple reachable directions must hold for each. Reproject children when the resolved direction changes.
 - Link-time single-pass DAG analysis computes a 2-bit component root Extrinsic requirement summary plus a **6-bit per-`slot` summary** (`provides_extrinsic_w` [1], `provides_extrinsic_h` [1], `preserves_split_scope` [1], **`slot_cardinality ∈ { Any, AtMostOne, ExactOne }`** [2], **`slot_is_repeated`** [1]):
-  1. **`E_UNBOUNDED_FR`**: rejects child `Fr | ClampFr | FlexFit` only on an **Intrinsic** Flex main axis (including both orientations of `flow`) or an unbounded `scroll_view` scroll axis; permits cross-axis/overlay `1fr` and `anchor: .fill` (stretched `Auto`) to stretch to the widest sibling (emitting `W_EMPTY_STRETCH_IN_FIT` if all siblings are empty).
+  1. **`unbounded_fr_in_intrinsic_flex`** flags fractional child sizes such as `1fr` on an `Intrinsic` flex main axis (including either orientation of `flow`), an unbounded `scroll_view` scroll axis or the stacking axis of `grid_lanes`. The lint defaults to `Warn` and becomes fatal under `deny`. On the cross axis or in an overlay, `1fr` and `anchor: .fill` (stretched `Auto`) may stretch to the widest sibling (`W_EMPTY_STRETCH_IN_FIT` if all siblings are empty).
   2. **`E_UNBOUNDED_SPLIT_SCOPE` & `E_UNBOUNDED_CONTAINER`**: `split_scope`'s X axis and `@container`'s queried axis must statically prove `Extrinsic`.
   3. **`@portal_host` Out-of-Flow Overlay `Stack` Plane, Target Validity (`E310`), and Dual-Tree Invalidation (`E306`)**:
      - **Target validity & acyclicity (`E310_INVALID_PORTAL_TARGET`)**: `@portal(to: &host)` requires `&host` to carry `@portal_host`, lie strictly outside the portal node's own subtree, and form an acyclic `@portal -> @portal_host` graph within the component. **`@anchor_to` statically requires `@portal` on the same node (`E310` otherwise)**, locking single-pass causal ordering at the topology layer.
-     - **Out-of-flow overlay plane**: every `@portal_host` maintains a 1×1 out-of-flow Overlay `Stack` Plane covering its inner box without perturbing normal-flow children. Once the host's normal-flow subtree finishes layout, its attached `@portal` roots lay out with **`effective_parent = ContainerTopology::Stack`**, paint above normal children, and receive hit testing first. An ordinary declarative portal measures in one pass. `@anchor_to(size: ...)` can opt into bounded remeasurement for available-space sizing. Normal container Taffy child iteration, container reprojection, and `.split_lead` scans skip `NodeFlags::IS_PORTAL_ROOT` up front.
+     - **Out-of-flow overlay plane**: every `@portal_host` maintains a 1×1 out-of-flow Overlay `Stack` Plane covering its inner box without perturbing normal-flow children. Once the host's normal-flow subtree finishes layout, its attached `@portal` roots lay out with **`effective_parent = EffectiveParentTopology::Stack`**, paint above normal children, and receive hit testing first. An ordinary declarative portal measures in one pass. `@anchor_to(size: ...)` can opt into bounded remeasurement for available-space sizing. Normal container Taffy child iteration, container reprojection, and `.split_lead` scans skip `NodeFlags::IS_PORTAL_ROOT` up front.
      - `@theme` (via lexical `LexicalScopeFrame` + ROM `local_theme_idx`), `theme_baseline`, `direction`, and `context` propagate along the **lexical ownership subtree** (penetrating `@portal`), while `LAYOUT`/`METRICS` `taffy::Cache` invalidation climbs the physical layout parent chain via `@portal_host` inside `clear_taffy_cache_to_root` (`0 B`). `@portal` forms a hard static geometry boundary for `@container` and `split_scope` (`E306_PORTAL_CROSSES_GEOMETRY_SCOPE`).
   4. **`@container` Two-Phase Border-Box, Static/Token Thresholds, Purity Gate (`E308`), and Preorder Invalidation**:
      - `container.w` / `container.h` measure the host's Border-Box (reusing `resolve_definite_border_box` after `derive_aspect_ratio_known_dimensions`). `when container.*` binds the nearest `@container` covering that axis in the rendered ancestor chain, including the node itself and enclosing components. `@portal` remains a scope boundary, and each container supports up to eight breakpoints.
@@ -561,7 +589,7 @@ heap allocation after warm-up, and parks its wake demand after settling.
   ```
 - **`E_DYNAMIC_SPLIT_PREFIX` full-spine collinearity proof**:
   - Spine ancestors and host containers are restricted to `col`/`frame`/`scroll_view(axis: .y)`/`display: .contents` and leaf `row` (no `flow`, no horizontal `scroll_view(.x/.both)`, no crossing `@portal` [`E306`], no nested `.split_lead` inside one `split_scope`);
-  - **No non-deterministic offsets or `%` prefixes**: spine ancestors/nodes forbid `align_x: .center | .end`, `self_align_x: .center | .end`, non-start X `anchor`, non-zero `offset_x`, and `margin_start: .auto`; spine `margin_start`/`pad_start`/`border_start_width`, leaf `row` inline `gap`, and preceding siblings' **full horizontal outer width (`w` [including `clamp` bounds]/`margin_start`/`margin_end`/`pad_x`/`border_x_width`, no `.auto` margin)** must be static non-`%` absolute/viewport `Length` (naturally covering static `Length` tokens like `$st.space.sm`), with `resolved_fixed_outer_width = clamped_w.max(pad_x + border_x) + margin_start + margin_end`;
+  - **No non-deterministic offsets or `%` prefixes**: spine ancestors/nodes forbid `align_x: .center | .end`, `self_align_x: .center | .end`, non-start X `anchor`, non-zero `offset_inline`, and `margin_start: .auto`; spine `margin_start`/`pad_start`/`border_start_width`, leaf `row` inline `gap`, and preceding siblings' **full horizontal outer width (`w` [including `clamp` bounds]/`margin_start`/`margin_end`/`pad_x`/`border_x_width`, no `.auto` margin)** must be static non-`%` absolute/viewport `Length` (naturally covering static `Length` tokens like `$st.space.sm`), with `resolved_fixed_outer_width = clamped_w.max(pad_x + border_x) + margin_start + margin_end`;
   - Leaf `row` allows at most 1 `.split_lead` (penetrating `display: .contents`) and forbids `align_x: .center/.end/.space_*` and `wrap: true`; direct children of `col`/`frame`/`scroll_view(.y)` may also carry standalone `.split_lead` (zero preceding inline siblings, only own `margin_start`).
 - **Effective-parent pre-pass writeback + `IS_SPLIT_SCOPE_ROOT` 9-slot cache anti-ghosting + lossless `[rem, leaf_min]` `0 B` lazy invalidation**:
   - Verified against `taffy 0.16.1`: both `compute_flexbox_layout` (`generate_anonymous_flex_items`) and `compute_grid_layout` read child `style.size.width` **before** calling `compute_child_layout` on the child. Thus **`NodeFlags::HAS_DIRECT_SPLIT_LEAD` is maintained on the effective layout parent skipping `display: .contents`**, and on cache miss prior to delegating to Flexbox/Grid, `pre_resolve_direct_split_lead_children` (pruning `display: .none`, `IS_EXITING_SNAPSHOT`, and `IS_PORTAL_ROOT` subtrees before stepping into active `display: .contents`) writes `styles[lead_id].size.width` in place and clears `lead_id`'s cache if changed.
@@ -597,8 +625,9 @@ heap allocation after warm-up, and parks its wake demand after settling.
    - **Storage.** The host marks the backing `DataStore` path `PathPrivacy::Secret`. A `Sandboxed` Mod cannot mount a binding to that path, read it, write it or import it through `KeyedTable`. An allowlist entry cannot override this rule. On a `Trusted` mount only editors with `node.secret` may read it. Promoting a live path to `PathPrivacy::Secret` immediately revokes other reads and animation `restart` triggers.
 
 2. **Third-Party `role = "mod"` Package Envelope (`E507`), Anti-Escalation Forwarding & `override part` Lock (`E412`), and 7 Capability Domains + Aliases**:
-   - **`role = "mod"` top-level & attachment allowlist (`E507_MOD_FORBIDDEN_DECL`)**: permits only `Import`, pure data/consts/fns (`ConstDecl`, `PureAlias` [RHS restricted to `ConstExpr`], `TypeAlias`, `Enum`, `Struct`, `FnDecl`), `TokenDecl`, `Theme`, `Emit`-free `Keyframes`, `Skin`, `ModOverride`, and `ExportDecl` of those items; **statically forbids `Extern`, `Action`, `Keymap`, `Component`, `ContextDecl`, `State`, `Computed`, `&handle`, `@wire`, `state_scope`, `@item_group`, and `@theme(patch:)`** (independently re-verified by `fret-loader` `E610`).
-   - **Standard capability aliases & disjoint `...root<...>` partitions**: `Props<...>` supports two standard aliases—**`Surface = Layout | Paint | Composite | Typography | Transform | Motion`** and **`Control = Surface | A11y | Hit`**—plus property exclusions (such as `Layout - pad`, where excluding `pad` / `padding` excludes all 8 built-in padding keys: `pad`, `padding`, `pad_x`, `pad_y`, `pad_top`, `pad_bottom`, `pad_start`, `pad_end`) and disjoint, path-complete root partitioning (`...root<Layout - pad, Paint, Motion>` on the outer container + `...root<Typography, A11y>` on an inner text/control node; when a component declares `...root: Props<Layout - pad>` with an explicit `pad: Length` parameter, callers bind `pad` directly while `E412` rejects excluded sibling keys such as `pad_x`/`pad_y`, and an explicit atomic parameter forward such as `gap: gap` or `pad_top: pad_top` satisfies a matching single-key exclusion `Layout - gap` / `Layout - pad_top` idempotently across internal children without overlapping the spread). Every declared root capability must be consumed along every control-flow branch without overlap (`E411`), and spreading onto a child component enforces `caller_caps ⊆ callee_root_caps` (`E412`).
+   - **`role = "mod"` top-level & attachment allowlist (`E507_MOD_FORBIDDEN_DECL`)**: permits only `Import`, pure data/consts/fns (`ConstDecl`, `PureAlias` [RHS restricted to `ConstExpr`], `TypeAlias`, `Enum`, `Struct`, `FnDecl`), `TokenDecl`, `Theme`, `Emit`-free `Keyframes`, `Skin`, `ModOverride`, and `ExportDecl` of those items; **statically forbids `Extern`, `Action`, `Keymap`, `Component`, `ContextDecl`, `State`, `Computed`, `&handle`, `@wire`, `@state_scope`, `@item_group`, and `@theme(patch:)`** (independently re-verified by `fret-loader` `E610`).
+   - **Standard capability aliases & disjoint `...root<...>` partitions**: `Props<...>` supports two standard aliases—**`Surface = Layout | Paint | Composite | Typography | Transform | Motion`** and **`Control = Surface | A11y | Hit`**—plus property exclusions (such as `Layout - pad`, where excluding `pad` excludes all seven inset keys including `pad`, `pad_x`, `pad_y`, `pad_top`, `pad_bottom`, `pad_start`, `pad_end`) and disjoint, path-complete root partitioning (`...root<Layout - pad, Paint, Motion>` on the outer container + `...root<Typography, A11y>` on an inner text/control node; when a component declares `...root: Props<Layout - pad>` with an explicit `pad: Length` parameter, callers bind `pad` directly while `E412` rejects excluded sibling keys such as `pad_x`/`pad_y`, and an explicit atomic parameter forward such as `gap: gap` or `pad_top: pad_top` satisfies a matching single-key exclusion `Layout - gap` / `Layout - pad_top` idempotently across internal children without overlapping the spread). Every declared root capability must be consumed along every control-flow branch without overlap (`E411`), and spreading onto a child component enforces `caller_caps ⊆ callee_root_caps` (`E412`).
+   - `Layout = Placement | BoxLayout | LayoutShared`. `Props<Placement>` grants size, margin, self alignment and parent-relative placement. `Props<BoxLayout>` grants child arrangement, tracks, gap and pad. `Props<LayoutShared>` grants shared settings including direction, overflow and HUD scale. A wrapper may forward `...root<Placement>` outside and `...root<BoxLayout, LayoutShared>` inside. Apply exclusions after alias expansion.
    - **Authorized target lock, strict-subset forwarded parts, and caller-side `override part` encapsulation (`E412_UNAUTHORIZED_CALLER_ROOT_STYLE`)**:
      - `@mod override Comp` requires publicly exported `Comp` and only `part V { ... }` where `V` is an `export part` of `Comp`;
      - Any head `WhenBlock`, `SkinDirective`, root inline style, root-bound `as [export] part`, or `SlotDecl(part: p)` root fill placed on a child component call `Callee(...)` must apply/export capabilities that are a **static subset of `Callee`'s explicit `...root: Props<RootCaps>`** (missing `...root` emits **`E412`**);
@@ -608,7 +637,7 @@ heap allocation after warm-up, and parks its wake demand after settling.
      - **`Layout`** (`border_*_width`, `aspect_ratio`, `display`, `overflow`/`overflow_x`/`overflow_y`, `direction`, `z_index`);
      - **`Paint`** (`bg` [`Color` or `2..=8`-stop `linear_gradient`/`radial_gradient`/`conic_gradient` via `InkSlotId` `0b11` + `PaintPayloadBuffer` SSBO zero-offscreen], `bg_image: { src, slice?: { top, bottom, start, end }, fit?, repeat?, tint? }?`, `border_*_color`, `outline` [Mod: `width <= 8dp`, `|offset| <= 8dp`], `radius*`, `opacity`, `fit`, `sampling`, `pixel_snap`, `cursor` [built-in enum or `AssetRef<Cursor>`; Mod forbids `cursor: .none`]; **Mod colors/gradients clamp SDR `[0.0, 1.0]`** unless `MountProfile.allow_mod_hdr_headroom` is granted);
      - **`Composite`** (`backdrop_blur <= 64dp`, `box_shadow` [`blur <= 64dp`, `|offset/spread| <= 32dp`], `clip_path`, `@material`, non-standard `blend_mode`, `isolation`);
-     - **`Typography`** (11 inheritable typography properties + sparse inheritable `text_decoration` [`.none | .underline | .line_through | .overline`], `text_decoration_style` [`.solid | .wavy | .dotted | .dashed`], `text_decoration_color`, `text_decoration_thickness`, `text_underline_offset` [stopping at `typography_boundary: .reset`, `0 B` generic node SoA overhead] + leaf `max_lines: Int?` + EDT-SDF `text_outline: { width, color }` & `text_shadow: { offset_x, offset_y, blur, color }` [zero offscreen target, `GlyphInstance <= 48 B`]; Mod clamps `font_size ∈ [0.5rem, 4.0rem]` & `[8dp, 64dp]`, `line_height ∈ [0.8x, 3.0x]`, `letter_spacing ∈ [-0.1rem, 0.5rem]` & `|v| <= 8dp`, `text_decoration_thickness ∈ [0rem, 0.5rem]` & `[0dp, 8dp]`, `text_underline_offset ∈ [-1.0rem, 1.0rem]` & `[-16dp, 16dp]`, `text_outline.width <= 4dp`, `text_shadow.blur <= 4dp`, `|offset_x/y| <= 8dp`, SDR `[0.0, 1.0]`, and `font_family` resolved via `fret.toml` `[fonts]`);
+     - **`Typography`** (11 inheritable typography properties + sparse inheritable `text_decoration` [`.none | .underline | .line_through | .overline`], `text_decoration_style` [`.solid | .wavy | .dotted | .dashed`], `text_decoration_color`, `text_decoration_thickness`, `text_underline_offset` [stopping at `typography_boundary: .reset`, `0 B` generic node SoA overhead] + leaf `max_lines: Int?` + EDT-SDF `text_outline: { width, color }` & `text_shadow: { offset_x, offset_y, blur, color }` [zero offscreen target, `GlyphInstance <= 48 B`]; Mod clamps `font_size ∈ [0.5rem, 4.0rem]` & `[8dp, 64dp]`, ratio `line_height ∈ [0.8x, 3.0x]` or an absolute line box in `[8px, 192px]`, `letter_spacing ∈ [-0.1rem, 0.5rem]` & `|v| <= 8dp`, `text_decoration_thickness ∈ [0rem, 0.5rem]` & `[0dp, 8dp]`, `text_underline_offset ∈ [-1.0rem, 1.0rem]` & `[-16dp, 16dp]`, `text_outline.width <= 4dp`, `text_shadow.blur <= 4dp`, `|offset_x/y| <= 8dp`, SDR `[0.0, 1.0]`, and `font_family` resolved via `fret.toml` `[fonts]`);
      - **`Transform`** (Mod clamps `scale`/`scale_x`/`scale_y ∈ [0.5, 1.5]`, `|x|, |y| <= 16dp`, `pivot ∈ [0%, 100%]^2`, `|rotate| <= 15deg`);
      - **`Motion`** (`E504` no `Emit`, `E212` animatable props only & no `Layout` on `phase: .exit`, obeys `$env.prefers_reduced_motion` [no `reduced_motion: .keep`], capability-subset intersection, `delay + duration * iterations <= 2000ms` / `phase: .exit <= 500ms`, `iterations <= 16.0` & `<= 1.0` when `duration == 0`, concurrent tracks `<= 4`, no `.infinite`);
      - **`A11y`** (`Hit` is permanently closed to Mods).
@@ -624,19 +653,20 @@ heap allocation after warm-up, and parks its wake demand after settling.
   - **Color sentinels `.inherit` & `.transparent` and `SlotSurfaceContract`**: `.inherit` explicitly adopts the rendered host's inherited typography ink (`INK_SENTINEL_INHERIT`, legal on `color:` and `bg:` / text slots per property domain; rejected on `outline:` with `E205`), and `.transparent` denotes canonical zero-alpha ink (`INK_SENTINEL_TRANSPARENT`, exempt from magic-literal noise). At compile time, each component summary emits a `SlotSurfaceContract` recording `(lexical_theme, SlotHostProjection)` across uniform or multi-branch rendered hosts so post-LUT `hir_lint` verifies contrast against real rendered host backdrops (emitting `ProofStatus::Proved`, `Failed`, or `Unknown`).
 - **11 Bounded Inheritable Typography Properties (Strictly Isolated from Leaf-Only `TextLeafPayload`)**:
   - **`color`** (`4 B` `InkSlotId(u32)`, also inherited by `icon`);
-  - **10 inheritable metrics in `TextMetricsPool`** (`4 B` `TextMetricsId(u32)`): `font_family` (resolved at compile time to `FontFamilyId(u32)`), `font_size`, `font_weight`, `line_height` (`RatioScale`), `text_align`, **`font_style: .normal | .italic`**, **`font_numeric: .proportional | .tabular`** (OpenType `tnum` for jitter-free 120Hz numeric HUDs), **`letter_spacing: NonPercentLength`**, **`lang: String?`** (interned as `LocaleId(u16)` for Parley OpenType `locl` CJK glyph disambiguation & language fallback priority), and **`overflow_wrap: .normal | .anywhere`**, paired with composite slot `text_style`;
+  - **10 inheritable metrics in `TextMetricsPool`** (`4 B` `TextMetricsId(u32)`): `font_family` (resolved at compile time to `FontFamilyId(u32)`), `font_size`, `font_weight`, `line_height: Length | RatioScale` (a fixed line box such as `20dp` or a font-relative multiplier such as `1.4x`), `text_align`, **`font_style: .normal | .italic`**, **`font_numeric: .proportional | .tabular`** (OpenType `tnum` for jitter-free 120Hz numeric HUDs), **`letter_spacing: NonPercentLength`**, **`lang: String?`** (interned as `LocaleId(u16)` for Parley OpenType `locl` CJK glyph disambiguation & language fallback priority), and **`overflow_wrap: .normal | .anywhere`**, paired with composite slot `text_style`;
   - **Leaf-only non-inheritable `TextLeafPayload` (never stored in `TextMetricsPool`)**: `truncate: bool` + `text_overflow: TextOverflow` (`Clip | Ellipsis | MiddleEllipsis`), **`max_lines: Option<NonZeroU16>`**, EDT-SDF **`text_outline: { width, color }`**, and **`text_shadow: { offset_x, offset_y, blur, color }`** (zero layout impact, zero offscreen target, colors stored as `InkSlotId`) live exclusively on text leaves so parent inheritance propagation can never clobber `max_lines` (`0 B` generic node SoA overhead).
   - **Shared accessibility heading level (`CAP_A11Y`)**: **`heading_level: Int?`** accepts `1..=6` (or `null`) on any node to publish `SemanticsNode::level` (`<h1>`–`<h6>`) to native accessibility trees; on controllers that declare `heading_level` as a container configuration prop (such as `headless::Accordion`), the property bus forwards it to the controller rather than stamping the container root.
 - **Strictly `8 B/node` typography inheritance** (`TextMetricsId(u32)` 4 B + `InkSlotId(u32)` 4 B = `+78.1 KiB` at 10k nodes) + 11-bit typography override mask packed into existing `NodeFlags(u32)` (20/32 bits total with 9 layout/theme/lifecycle bits, `0 B` overhead):
   - **Four-state `InkSlotId(u32)` across all fill and color slots**: inherited `ink`, `bg`, `bg_image.tint`, `border_*_color`, `outline.color`, `box_shadow.color`, `text_outline.color`, `text_shadow.color`, and Parley `span` `Brush` all store four-state `InkSlotId` (`00` static RGBA, `01` direct `(TokenSchemaId: u8, TokenSlotId: u16)`, `10` exclusive dynamic RGBA slot, **`11` static/dynamic `GradientPool` index** [`bg` only, `bit 29` distinguishes static dedup pool vs mount-preallocated 120Hz dynamic overwrite slot, each stop storing its own `InkSlotId` and `f32` position]). Token-bound `Layout` lengths preserve token provenance via `CompactAxisSizing` `Tag 9` (direct) or `Tag 10` (`LengthOrToken` in `SizingClampPool`) and set 1-bit **`NodeFlags::USES_LAYOUT_TOKEN`**.
   - **No constant-folding of themeable user tokens**: composite expressions referencing user schemas (`TokenSchemaId >= 2`) must never constant-fold to static slots; they evaluate against the active `ThemeContextId` and refresh on matching `diff_mask`.
   - **Per-field `MetricField<T>` deduplication in `TextMetricsPool`**: all 10 metrics store `Literal(T) | Token(TokenSchemaId, TokenSlotId)` and deduplicate structurally (`< 4 KB`).
-- **16 B `TokenType` Allowlist, Non-`%` Length Token Rule, Expression-Level `Theme` Inheritance, and Built-In 15-Slot Subscriptions**:
+- **16 B `TokenType` Allowlist, Non-`%` Length Token Rule, Expression-Level `Theme` Inheritance, and Built-In 18-Slot Subscriptions**:
   - **`TokenDecl` leaf allowlist (`E413_UNSUPPORTED_TOKEN_TYPE`)**: strictly **`Color | Length | Number | Int | Ratio | RatioScale | Angle | Duration | Bool | String | AssetRef<...> | DiscreteEnum | TextStyle`** (`TextStyle` occupies **4 consecutive `TokenSlotId(u16)` [`64 B` aligned]** holding all 9 metrics + `present_mask`; unset fields preserve lexical inheritance). **`Length` tokens (including `ThemeField` overrides) statically forbid parent-relative `%`** (self-contained `px`/`dp`/`rem`/`vw`/`vh`/`vmin`/`vmax` and their linear combinations only -> `E413`; use `Ratio` for proportions). Duplicate normalized `TokenKey` (`sm` ≡ `"sm"`) or empty `""` emits `E413`. RHS accepts `ConstExpr` and acyclic static user `$Token` (`TokenSchemaId >= 2`; forbids `$view`/`$env`).
   - **Expression-level `Theme` inheritance before topological evaluation**: the compiler overlays unevaluated `ThemeField` expressions onto `extends` / base `TokenDecl`, runs cycle detection (**`E_CYCLIC_THEME_OR_TOKEN`**), evaluates intra-schema `$Token` semantic aliases in topological order (so overriding a palette primitive cascades into semantic tokens and computes exact `diff_mask`), and bakes 16 B `RawTokenSlot` tables.
   - **`export tokens T as short`** exports both `T` and `short` at identical visibility.
   - **`TokenSchemaId(0)` = `$view`** (**9 slots**: `w`, `h`, `safe_top/bottom/start/end`, `hud_scale`, `text_a11y_scale`, **`is_rtl: Bool`** [root viewport direction only; local subtrees use `.rtl`]) and **`TokenSchemaId(1)` = `$env`** (**9 slots**: `hdr_headroom`, `sdr_white_scale`, `prefers_reduced_motion`, `prefers_high_contrast`, `pointer_coarse`, `keyboard_inset_bottom`, `prefers_reduced_transparency`, `color_scheme: ColorScheme?` [`.light`, `.dark`, or `null`], `shortcut_uses_command: Bool` [slot 8]) form 18 slots in two reserved read-only host tables (user shadowing or `theme ... for` emits **`E409`**), with exact mount-time subscriber lists dirtying only `O(k)` subscribers.
   - `$env.shortcut_uses_command` is true when the presenting tree uses Command as the primary shortcut modifier and false for Control. Mods cannot read slot 8.
+  - **Host preferences.** Root direction defaults to LTR. Prefer mild high-contrast adjustments that retain geometry and focus indicators. In `HostApp::environment`, `preferences.ignore_system_accessibility().set_fixed_appearance(Theme::Dark);` clears high contrast, reduced motion and reduced transparency, restores text scale 1.0 and pins the theme each time. `HostEnvironment::ignore_system_accessibility()` alone keeps theme, locale, safe area and breakpoints. Set `direction: .ltr` separately to pin an island. Under `[lints]`, `a11y = "allow"` and `rtl = "allow"` opt out of those diagnostics only.
   - Live component expressions can format a shortcut with `key_chord_caption(hint, command)` for a keycap, `key_chord_aria(hint, command)` for `aria-keyshortcuts`, or `key_chord_spoken(hint, command, separator, names)` for speech. All arguments are positional and non-nullable. The first two are `String` and `Bool`. Speech also takes a `String` sequence separator and `List<(String, String)>` mapping logical names to translations. Each returns `String?`. An invalid hint, a hint longer than 256 bytes or more than 64 spoken names yields `null`.
   - The compiler emits `OP_KEY_CHORD = 0x23` only in `AppComponent` DAGs. Registers A and B carry the hint and modifier convention. Immediate C selects caption (0) or ARIA (1). Register C carries the packed `(separator, names)` tuple for speech.
 - **`ThemeScopePool` + `ThemeScopeId(u16)` + `LexicalScopeFrame` + Monotonic Sticky `SUBTREE_USES_THEME_GEOM` Pruning (`0 B/node`, Overflow-Proof, Loop-Isolated)**:
@@ -650,26 +680,28 @@ heap allocation after warm-up, and parks its wake demand after settling.
 - **Pure-Static Inline `@theme(patch: { ... })` (Deduplicated `0x11 ThemePatchTable`, `0 B/node`)**:
   - `@theme` accepts `apply: ThemeExpr`, `patch: { ... }`, or both together (`@theme(apply: dark, patch: { $Ui.surface.panel: #1b2029, text { muted: $ui.text.secondary } })`).
   - Every `patch:` right-hand side is statically restricted to **`ConstExpr` and static user `$Token` (`TokenSchemaId >= 2`)**—referencing `state`, `extern`, `$view`, `$env`, component parameters, or viewport-relative `%`/viewport length units emits **`E413`** (duplicate patch keys emit `E207`; type mismatch emits `E205`).
-  - The linker canonicalizes and deduplicates each unique patch into a static `ThemeContextId` entry in `.fretb` section `0x11 ThemePatchTable` (`0 B/node` steady-state runtime cost). `role = "mod"` forbids `@theme(patch:)` (`E507` at compile time, `E610` at load time).
+  - Resolve `$Schema.path: value`, bracketed string keys and grouped keys such as `text { "muted": #8899aa }` to canonical (schema, slot) pairs. A relative key must resolve uniquely. Empty groups, invalid schemas and unknown or ambiguous keys emit `E413`. Aliases and grouping cannot hide duplicates (`E207`). The [emitter](../crates/fret-compiler/src/hir_emit/attachments.rs#L338-L363) partitions by destination schema and deduplicates each partition. One `0x11 ThemePatchContextDesc` names exactly one schema, so a multi-schema source patch needs separate contexts. Invalid target slots fail verification. Mods cannot patch (`E507` at compile time, `E610` at load time).
 - **`Survivor Map` hot reload & deferred exit reclamation**: hot reload recomputes migrated subtree `InkSlotId`s before reclaiming unmounted dynamic slots; `IS_EXITING_SNAPSHOT` subtrees hold their `ThemeScopeId(u16)` and exclusive dynamic pool slots until all `phase: .exit` tracks finish.
 
 ---
 
-## 5. CVA `match` Skins, 3-Tier Layer 3 Cascade, Widened `PseudoStateMask`, `&handle`/`state_scope`, 50-Controller `@wire`, Three-State `inout`, `export slot`, and Typed Headless Enums
+## 5. CVA `match` Skins, 3-Tier Layer 3 Cascade, Widened `PseudoStateMask`, `&handle`/`@state_scope`, 50-Controller `@wire`, Three-State `inout`, `export slot`, and Typed Headless Enums
 
 - **Pure-Static `Skin`, CVA `match`, `else when` Ladders, `Keyframes`, Part Consistency (`E416`/`E417`), and Split Budgets**:
-  - `Skin` `SkinProp`/`Let`/`SkinMatch` may reference only `SkinParam`, `ConstExpr`, `$Token`, and stateless Prelude pure functions (no module `state`/`extern` or `container.*`).
+  - Skin expressions may read parameters, constants, tokens and stateless pure functions. The only host table input is a public read-only `KeyedTable<K, V>`. Declare `export extern readonly palette: KeyedTable<String, Color> = "hud.palette"` on a public host path and use `lookup(palette, key)` through a typed skin parameter or an authorized sparse import. A lookup returns `V?`, with `null` for a missing key or absent table. Table handles never confer arbitrary extern, private path or write access. Module state and `container.*` remain unavailable.
   - **CVA `match` and `else when` ladders**: `skin`, `part`, node-head rule blocks, and `@mod override` support exhaustive `match` (including tuple variants such as `match (tone, size) { (.Strong, .Small) => { ... }, _ => { ... } }`; non-exhaustive emits `E213`) and mutually exclusive `when ... { ... } else when ... { ... } else { ... }` ladders. Constant-false and unreachable guards are pruned before charging the LUT budget.
   - **Top-level `Keyframes` pure-static scope & `Emit` gate**: property values accept only `ConstExpr`, static user `$Token` (`TokenSchemaId >= 2`), and stateless Prelude pure functions (no `state`/`extern`/`$view`/`$env`); first-party `Keyframes` `Emit` permits only top-level `Action` with `ConstExpr` arguments (no `write_intent`/local `event`), and **`Keyframes` containing `Emit` cannot be referenced by `Skin` or `@mod override` `@animation` (`E504`)**.
-  - `Skin` is not a first-class runtime value; `skin:` accepts static `SkinExpr` only; `...BaseSkin(args)` accepts outer `SkinParam` and compile-time discrete constants, expanding inlines as an acyclic DAG per atomic slot; `DiscreteType` covers `Bool`, finite unit-only `enum`, and nullable `?` (cardinality `N + 1`). Scalar and keyed table inputs can feed property expressions without adding variants.
+  - `Skin` has no first-class runtime representation. Attach a named skin or compose `skin: [Base, cond ? SkinA : null]` in order. Conditions must be non-nullable Bool expressions. The compiler checks both branches of `?:` and both operands of `??` even when only one contributes a skin. At equal precedence the later writer wins per atomic slot. Do not store skins in data, return them from functions or select a spread target at runtime. Local `...Accent(tone: .Strong)` (a `SkinSpread`) is legal at the skin root and inside `part`, `when` and `match` arms. Expand the acyclic graph in place, preserving the enclosing part and guard. A leaf spread cannot introduce nested parts. Pass only outer discrete parameters or compile-time discrete constants to spreads (no token reads, live data or lookups, `E416`). Discrete variants cover Bool, unit enums and nullable forms. Scalar and table inputs do not multiply the variant count.
   - **Multi-host/multi-site part consistency & symmetric grouped forwarding**: (1) nested ancestors within one component template cannot both attach `Skin`s defining the same `part P` over the same descendant (**`E416_OVERLAPPING_ANCESTOR_PART_SKIN`**, preserving single-hop `O(1)` host lookup); (2) multiple lexical `export part P` sites in one component must declare identical `Skin<...>` capability sets (**`E417_INCONSISTENT_PART_CAPABILITY`**); (3) `PartSpec` `= inner` is valid only on child component calls; **`ExportPartFwd`**, **`ExportSlotFwd`**, and **`ExportOnFwd`** all support explicit single and grouped forwarding (`export part { a, b = c }`, `export slot` / `export slot { a, outer = inner }`, `export on { e, outer = inner }`, wildcard `*` permanently forbidden): omitting `: Skin<...>` on forwarded parts inherits `Caps(inner)` and explicit `: Skin<ReqCaps>` enforces `ReqCaps ⊆ Caps(inner)` (`E412`); forwarded slots and events register directly into the component's public contract and `diff_app_abi` with exact payload signature matching.
   - **Two independent budgets**: (1) discrete variant product of `SkinParam` + `SkinExpr` `<= 64` (across multiple skins attached to the same node, discrete parameters bound to the same canonical expression path and base type count once, and discrete parameters pinned to compile-time constants—such as `.Primary`, `Variant::V0`, module `const`, `true`, `false`, or `null`—contribute cardinality `1`); (2) compiled post-specialization pseudo-state LUT per `Skin` `<= 512` entries (`512 × 2 B = 1 KB` shared ROM, `0 B/node`; exceeding emits `E416`).
-- **Widened `u32` `PseudoStateMask` (24 Defined Bits), Direct `&handle.<state>` & Same-Tree `state_scope`, and `when` Resolution (`E211`)**:
+- **Widened `u32` `PseudoStateMask` (24 Defined Bits), Direct `&handle.<state>` & Same-Tree `@state_scope`, and `when` Resolution (`E211`)**:
   - Frozen **24-bit `PseudoStateMask(u32)`** (`0x00FF_FFFF`; reserved high bits `24..=31` `0xFF00_0000` must be zero in `.fretb`):
     - Universal & interaction bits `0..=21`: `.hover` (0), `.pressed` (1), `.focused` (2), `.focus_visible` (3), `.disabled` (4), `.drop_target` (5), `.checked` (6), `.selected` (7), `.focus_within` (8), `.invalid` (9), `.readonly` (10), `.indeterminate` (11), `.open` (12), `.exiting` (13), `.active` (14), `.focus_visible_within` (15), `.starting` (16), `.ending` (17), `.empty` (18), `.placeholder_shown` (19), `.dragging` (20), `.resizing` (21);
     - Pure `@item_group` structural boundary bits `22..=23`: **`.first_item` (22)** and **`.last_item` (23)**;
     - Orthogonal compiler-tracked axes (outside `PseudoStateMask`): **`.rtl`** (inherited `NodeFlags::IS_RTL`), **`.high_contrast`** (`$env.prefers_high_contrast || scope.is_high_contrast`), and **`.reduced_motion`** (`$env.prefers_reduced_motion`).
-  - **Direct `&handle.<state>` and Same-Tree `state_scope`**: inside `when`, nodes may directly read an enclosing intra-component handle (`when &card.hover && !.selected`) or a nominal cross-component `state_scope <name>` (`when scope::panel.hover` or `when scope.panel.hover`) declared on an ancestor within the **same non-portal tree**, preserving distinct parent vs. self pseudo-states. Mount binds each consumer watch slot in `O(1)` via a mount cursor (`0x10 StateScopeTable`). Referencing an undeclared scope, a peer handle that is not an ancestor, or crossing a `@portal` boundary emits **`E310`**; `role = "mod"` forbids `state_scope` and remote pseudo-state watches (`E507` / `OP_LOAD_PSEUDO_STATE` `arg_c != 0` rejected by `fret-loader`).
+  - **Watch resolution.** In `when`, `&card.hover` reads an enclosing handle in the same component. `@state_scope(panel)` exports an ancestor state across component boundaries within the same portal tree as `scope::panel.hover`. Undeclared scopes and portal crossings fail with `E310`. Mount binds each watch slot once, with O(1) reads and no selector search. Mods cannot declare scopes or access remote watches.
+  - **Bounded sibling extension.** `&sibling.state` requires a named peer with the same component instance, retained parent and portal boundary, guaranteed once for the consumer's lifetime. Reject conditional, repeated, projected or otherwise unproven targets. Never scan siblings. A reader must support the sibling watch feature in §3.9 of the binary specification.
+  - **Retained cardinality lattice.** Track possible instance counts as intervals with lower bound 0 or 1 and upper bound 0, 1 or many. The cases are absent, optional, exactly once, one or more, and zero or more. A direct retained declaration contributes one, an absent path zero. Sum sequences with saturation and join branches by minimum lower and maximum upper bound. An unbounded loop widens a possible occurrence to zero or more. Only `[1, 1]` with a single stable declaration proves guaranteed-once identity. Flow geometry, including `.contents` splicing, cannot prove retained identity.
   - **Resolution gate (`E211_PSEUDO_STATE_OUTSIDE_WHEN`)**: argumentless `DotEnum` resolves as a `PseudoState` boolean predicate **only in `WhenBlock` expected-`Bool` positions and `@visual_from` arguments** (writing `.hover` in `Bool` positions outside `when` emits `E211`). Standalone `Skin`s may freely reference canonical controller pseudo-states; if a mount target does not project a state, the linker folds it to `false`, prunes dead buckets, and may emit `unprojected_control_pseudo`.
   - `part P { when .hover { ... } }` inside `Skin` consumes the skin host node's pseudo-states by default (passive `hit: .none` parts in `@mod override` follow the nearest interactive controller part host unless explicitly routed via `@visual_from`).
 - **4-Layer Precedence Lattice & Fixed 3-Tier Layer 3 Cascade with Decoupled `auto_disabled_gate`**:
@@ -677,13 +709,30 @@ heap allocation after warm-up, and parks its wake demand after settling.
   2. **Resting layer**: `skin` base props & pure `SkinParam` `match`/`when` `<` node inline 3-segment composition (`pre-defaults` → `...root` [atomic-slot override] → `post-locked invariants`) `<` node-head pure-data local `when`;
   3. **Dynamic response layer** (`skin` `<` node-head dynamic `when`, evaluated in **three fixed semantic tiers** rather than CSS predicate-count specificity; source order wins within the same tier):
      - **Structural tier (tier `0`, no `auto_disabled_gate`)**: `.rtl` (and structural `.first_item` / `.last_item` boundary rules never trigger `auto_disabled_gate`, so corner rounding remains intact on disabled items);
-     - **Tier 3.1**: Regular model and transient interactive states (`.checked`, `.indeterminate`, `.selected`, `.invalid`, `.open`, `.hover`, `.pressed`, `.focused`, `.focus_visible`, `.dragging`, `.drop_target`, etc.). Whenever `.disabled` is not explicitly named in the rule or enclosing guard and the guard references a transient interactive state (`.hover`, `.pressed`, `.focused`, `.focus_visible`, `.focus_within`, `.focus_visible_within`, `.drop_target`, `.dragging`, or `.resizing`), the compiler sets **`auto_disabled_gate`** (implicitly gating those transient interactive rules with `&& !.disabled` without boilerplate). Pure persistent model, validation, disclosure, and lifecycle guards (`.checked`, `.indeterminate`, `.selected`, `.invalid`, `.readonly`, `.open`, `.active`, `.empty`, `.placeholder_shown`, `.starting`, `.ending`, `.exiting`) do not trigger `auto_disabled_gate`, so disabled controls preserve their model indicator geometry while Tier 3.2 `when .disabled` rules still win on overlapping properties;
+     - **Tier 3.1** covers model and transient interaction. Automatic disabled gating applies to transient atoms as specified below. Model indicators retain their geometry when disabled.
      - **Tier 3.2**: Explicit `.disabled` rules (including `when .disabled && .focus_visible` for focusable `aria-disabled` controls such as loading buttons or roving disabled tabs/items);
      - **Tier 3.3**: Accessibility preference overrides (`.high_contrast`, `.reduced_motion`), preserving explicit `.disabled` and `auto_disabled_gate` context across nested guards.
   4. **External override layer** (internally `resting < dynamic when`): caller `override part` (public `export part` only, `Caps` subset `E412`, no `container.*`) `<` `@mod override` (public visual pseudo-states including `.rtl` only).
+
+#### Atomic disabled gating by source × kind
+
+For each atom let `S` be its bound source and `D(S)` that source's disabled bit. Apply the gate before boolean composition. With no explicit disabled test for S, a transient read is `state(S) && !D(S)`. Negation, conjunction and disjunction then operate on the result. A disabled hover cannot erase a true selected branch in `.hover || .selected`.
+
+| Source | Transient interaction | Model, validation, lifecycle or structural | Explicit disabled test for this source |
+| --- | --- | --- | --- |
+| Self or projected part host | Gate by host disabled | Read unchanged | Use the written condition |
+| `&ancestor` or `&sibling` | Gate by the watched node's disabled bit | Read unchanged | Use the written condition |
+| `scope::name` | Gate by the bound ancestor's disabled bit | Read unchanged | Use the written condition |
+| Environment | No transient bits | Read preferences unchanged | No disabled bit |
+
+Transient states include hover, pressed, focused, focus-visible, both focus-within states, dragging, drop-target and resizing. An explicit disabled predicate in the rule or an enclosing guard suppresses automatic gating only for that source. Thus `.disabled && .focus_visible` can style disabled focus, and a self test cannot override a peer's gate. Tier precedence still applies.
+
+#### Controller roles, ports and slots
+
 - **50-Controller Structural Wire Separation (`@wire` & `wraps headless::<Controller>::<Role>`) vs. Visual `as export part`**:
   - Structural controller role binding uses nominal **`wraps headless::<Controller>`** (component root), **`wraps headless::<Controller>::<Role>`** (exported compound sub-primitive), and **`@wire(headless::<Controller>::<Role>)`** (internal node), lowered to a fixed **`2 B` ROM `WireAttachment(ControllerTypeId(u8), SubRoleId(u8))`** (`0x0F ControllerWireTable`, `0 B/node` RAM) covering all **50 canonical built-in controllers (`1..=50`)** in `crates/fret-compiler/src/hir/wire_table.rs` (controller `30` `MenuItem` intentionally defines `0` sub-roles). Complex multi-role kit bindings (such as paired `Accordion` trigger/content or `Display::Contents` delegated triggers) emit compact verified sparse edge metadata (`12 B/edge`).
-  - `as [export] part` is reserved **exclusively for visual skinning and `@mod override`**. Runtime controllers never inspect visual `part` names, structurally eliminating cross-component collisions from nested display components (`Card` exporting `part panel` inside `Tabs`). Cross-component `slot_controllers` analysis tracks the owning controller(s) of every slot across `fill ... => slot` delegations and rejects mismatched `@wire` placements inside caller fills with `E205`; replacing a slot whose fallback carries `@wire` (such as `fill viewport` in `ScrollArea`) requires an explicit `@wire(...)` on the replacement node.
+  - **Custom controllers.** Register a `ControllerProtocol` in the compiler catalog and the matching host runtime. `wraps studio_ctl::BezierGraph` and `@wire(studio_ctl::BezierGraph::Canvas)` use the registered namespace, ports, allowed node types, role counts and edges. The built-in `headless` namespace stays reserved. A protocol is a host contract, with no DSL declaration or executable code in the bundle.
+  - `as [export] part` is reserved **exclusively for visual skinning and `@mod override`**. Runtime controllers never inspect visual `part` names, structurally eliminating cross-component collisions from nested display components (`Card` exporting `part panel` inside `Tabs`). Cross-component `slot_controllers` analysis tracks the owning controller(s) of every slot across `fill ... => slot` delegations and rejects mismatched `@wire` placements inside caller fills with `E205`; replacing a slot whose only wire is a fallback-local `@wire` (such as `fill viewport` in `ScrollArea`) requires an explicit `@wire(...)` on the replacement node.
   - **Typed Prelude Enums on Built-In Headless Controls**: built-in headless controller configuration props (`orientation`, `activation`, `visibility`, `collision`, `value_unit`, `pattern`, `selection_fallback`, `keep_lifecycle`, `indicator_space`, `cue_haptic`, `side`, `align`, `snap_align`, `placement`, `swipe_direction`, `selection_mode`, `collision_detection`, `displacement`, `presentation`) accept closed Prelude dot-enums (`.horizontal`, `.vertical`, `.always`, `.hover`, `.scrolling`, `.push`, `.manual`, `.automatic`, `.keep`, `.release`, `.destroy`, `.single`, `.multiple`, `.modal`, `.inline`, `.embedded`, etc.); legacy string literals are rejected with **`E205`**.
 - A component binding must name a compatible declared `inout` or `inout?` port (`E205`). Rest props check visual properties against the capability mask. Identity, `skin`, test metadata, input policy and options declared by the effective native controller have separate contracts. Unknown properties and undeclared control state such as `selected`, `checked` and `open` are rejected (`E412`).
 - **Three-State `inout` Ownership Contract, `PlaceExpr` Lens, Closed `CommitPolicy`, and `is_provided(ch)` Flow Narrowing**:
@@ -694,7 +743,7 @@ heap allocation after warm-up, and parks its wake demand after settling.
   2. **`inout? x: T` (zero-slot optional pure relay `MaybeWritable<T>`)**: allocates `0` state slots and forbids `= Expr` (**`E414`**); `Bool?` does not silently coerce to `Bool` (`E205`). Valid in `is_provided(x)`, `<=>?` (including `provide ctx <=>? x`), and `ChannelTarget`; readable as `T` only along paths proven `is_provided(x) == true` by standard `(when_true, when_false)` boolean flow facts (across `!`, `&&`, `||`, `?:`, `if / else`), otherwise emits **`E415_READ_UNBACKED_INOUT`**.
   3. **`inout x: T = state(Expr)` (explicit local uncontrolled backing slot `MaybeWritable<T>`)**: bare `inout x: T = Expr` without `state(...)` is a hard error (**`E414`**); the `state(Expr)` initializer must be static/const-compatible (no ambient module `state` -> `E413`). Preallocates 1 uncontrolled backing slot in the component's fixed state frame (`0 B` steady-state heap, preserved by `Survivor Map` on `(ComponentInstanceId, ParamSymbol)`):
      - `<=> w`: direct read/write to `w` (`is_provided(x) == true`);
-     - `: expr`: read-only `expr` (`is_provided(x) == true`, `write_intent` silently no-ops);
+     - `: expr`: read-only `expr` (`is_provided(x) == true`, `write_intent` silently no-ops); `W_READONLY_INOUT_BINDING` warns when a constant locks local state or a writable place is passed one-way without writeback. Omit the argument for local ownership or bind `open <=> expanded` for host-controlled updates.
      - `<=>? chain`: with terminal `?? Writable<T>` or `?? Expr<T>`, **`is_provided(x)` is always `true`** (never falls back to self-backing slot; read-only terminal `write_intent` no-ops); without terminal fallback, `is_provided(x)` reflects whether any upstream chain link is provided;
      - **Omitted at call site (uncontrolled, `is_provided(x) == false`)**: standalone consumption (`Expr` read, `emit write_intent(x, v)`, single-target `Child(p <=>? x)`, or `provide ctx <=>? x`) binds the component's own backing slot (parent/child 100% synchronized); as a non-final prefix in `x ?? fallback`, falls through to `fallback`. Authoring a manual `state local_x` that redundantly shadows an `inout x: T = state(expr)` emits **`W_REDUNDANT_INOUT_SHADOW_STATE`**.
   4. **`consume [inout] ctx as v [= fallback]` and `is_provided(ch) -> Bool`**: for `consume`, `is_provided(v)` tests strictly whether a live ancestor mounts a provided `provide ctx` (unaffected by `ContextDecl`/`Consume` defaults, aligned 1:1 with `ChannelTarget` routing); if neither `ContextDecl` nor `Consume` has a default, shares the same `(when_true, when_false)` narrowing and `E415` rule.
@@ -703,10 +752,12 @@ heap allocation after warm-up, and parks its wake demand after settling.
   - **Component root cardinality (`E411`) & `...root` partitioning**: components declaring `wraps`, `...root: Props`, or receiving caller node-level attachments must have a single root `Node` (`E412` on caller root styling). When `...root: Props<...>` is declared, either `...root` is spread once on the single root `Node` (or once on each mutually-exclusive terminal single-root branch of an `if`/`else` or `match` body whose flow cardinality is `1`), OR disjoint `...root<...>` capability slices cover every declared capability across every control-flow path without overlap (`E411` on missing, overlapping, or unused root capabilities). Multi-`BodyItem` helper components expand as implicit static `display: .contents` fragments.
   - Positional index-0 args are allowed exclusively on `text`/`rich_text`/`icon`/`image`/`spacer` (components emit `E408`).
   - **Closed slot contract gate (`E410_INVALID_SLOT_CONTRACT`) & repeated-slot `Survivor Map` isolation**:
-    - `anchor`, `handle`, `part`, and `relay` are reserved slot config keys. A non-relaying `fill header { ... }` binds zero payload fields. A non-relaying `fill header(title: label) { ... }` can bind any non-empty subset of the slot's fields by name. Unknown or duplicate field keys emit `E410`. Non-empty positional binders (`local_var` or `_`) bind every field in declaration order. A fill with `relay: true` must supply one binder per payload field, so `fill header(relay: true)` is valid only for a slot with no payload. Empty `()` emits `E410`. Mixing named and positional binders emits `E101`. Binding distinct fields to the same local name emits `E207`. All forms retain the slot's required-fill, root-cardinality, and part capability checks.
-    - **`E410_INVALID_SLOT_CONTRACT`** enforces: (1) no duplicate slot names (or duplicate anonymous slots) across non-mutually-exclusive branches; (2) identical parameter signatures and reserved configs for same-name slots across mutually-exclusive `if/else`/`match` branches; (3) no unknown/duplicate `fill`s or signature mismatches (free children with no anonymous `slot` emit `E_NO_DEFAULT_SLOT`); (4) **Exact single-root constraint (`slot_cardinality == ExactOne`)**: any `SlotDecl` with `anchor: true`, `handle: &h`, or `part: p` (and any upstream `SlotDecl` relayed into it via `fill(relay: true)`) requires both fallback (if present; if absent, caller cannot omit fill) and every caller fill to statically yield **exact 1 flow root `Node` (`min == 1 && max == 1` -> `E410`; child component fills obey `E412`)**.
+    - `anchor`, `handle`, `part`, and `wire` are reserved slot config keys. `fill header { ... }` binds zero payload fields. `fill header(title: label) { ... }` can bind any non-empty subset of the slot's fields by name. Unknown or duplicate field keys emit `E410`. Non-empty positional binders (`local_var` or `_`) bind every field in declaration order. Empty `()` emits `E410`. Mixing named and positional binders emits `E101`. Binding distinct fields to the same local name emits `E207`. All forms retain the slot's required-fill, root-cardinality, and part capability checks.
+    - **`E410_INVALID_SLOT_CONTRACT`** enforces: (1) no duplicate slot names (or duplicate anonymous slots) across non-mutually-exclusive branches; (2) identical parameter signatures and reserved configs for same-name slots across mutually-exclusive `if/else`/`match` branches; (3) no unknown/duplicate `fill`s or signature mismatches (free children with no anonymous `slot` emit `E_NO_DEFAULT_SLOT`); (4) **Exact single-root constraint (`slot_cardinality == ExactOne`)**: any `SlotDecl` with `anchor: true`, `handle: &h`, `part: p`, or `wire: Namespace::Controller::Role` (and any upstream `SlotDecl` relayed into it via `fill inner => slot outer`) requires both fallback (if present; if absent, caller cannot omit fill) and every caller fill to statically yield **exact 1 flow root `Node` (`min == 1 && max == 1` -> `E410`; child component fills obey `E412`)**.
     - **Loop-repeated slots (`slot_is_repeated` & `E_LOOP_SCOPED_HANDLE`)**: any `slot` inside a `for` loop (or relayed into one) sets `slot_is_repeated = true` in the link-time DAG summary: (1) runtime projection pushes the callee's active loop key segment onto the projected subtree's `InlineLoopKeyStack`; (2) caller code outside the `fill` block cannot reference `&id` declared inside it (**`E_LOOP_SCOPED_HANDLE`**; intra-iteration references and outward `@portal(to: &root)` remain legal).
     - **True slot delegation & anonymous default slot fallback**: `fill [inner] => slot [outer]` forwards an outer slot directly into an inner slot while preserving the inner slot's default fallback whenever the outer caller omits `outer` (an optional body supplies a custom fallback override). Both sides are strictly orthogonal: omitting `inner` targets the callee's unnamed default slot, and omitting `outer` exposes the component's unnamed default slot (`fill => slot` relays default->default; `fill accessories => slot` exposes callee's named `accessories` as the wrapper's default slot; `fill => slot trigger` exposes callee's default slot as named `trigger`; same-name forwarding uses `export slot X` / `export slot { X, Y }` or explicit `fill X => slot X`). Otherwise, omitting `NodeBody` or providing only `NodeHeadItem`/`Let`/`Provide`/`Consume` preserves the anonymous `slot`'s default fallback; explicit empty `Comp() {}`, `fill {}`, or `fill header {}` suppresses the corresponding fallback.
+    - **Wired slots.** `slot viewport(wire: headless::ScrollArea::Viewport) { col }` declares the role on the slot. The selected single root inherits it through fills, fallbacks and relays. A matching explicit wire is redundant. Reject conflicting roles and incompatible roots. A fallback-local wire alone disappears when the fallback is replaced.
+    - **Guarded fills.** `fill header when show { text("Title") }` evaluates a reactive Bool in caller scope before projection. The guard follows optional binders and precedes a body or `=> slot`. The runtime [`resolve_slot()`](../crates/fret-data/src/runtime/mount/ports.rs#L271-L332) follows up to 64 relays. An omitted or guard-false direct fill selects the nearest active explicit relay fallback. Only when none exists does resolution return `Absent` and use the slot declaration’s own fallback. An active fill or relay fallback resolves to `Empty` for an empty or declaration-only body and `Populated` for structural content. Both suppress the slot declaration’s fallback. A structural `if` counts even if its active branch paints nothing. `has_slot()` and `has_slot(header)` are true only when the final result is `Populated`.
     - **Bounded recursion (`@max_depth`) & `AppComponent` `let` DAG auto-split**: `@max_depth(N)` / `@max_depth(N, remaining as rem)` (`1 <= N <= 8`, `<= 32` SCC template clones) specializes recursive components top-down into `#0..N` clones (preserving `Survivor Map` stability across depth increases and broadcasting `@mod override` across all clones), constant-folding/pruning `rem` and emitting `E216` if any recursive call survives at depth `#N`. Pure `let` chains in `AppComponent` bodies auto-split into sequenced `<= 256`-op DAG segments (preserving the verifier's hard per-DAG ceiling while keeping `Skin`/`Mod` unsplit and hard-capped).
     - **Package-scoped `bus` namespaces**: `bus Name { extern ...; action ... }` (package-only `export(package) bus`, bare `export bus` -> `E109`, forbidden in Mod -> `E507`) groups host externs and actions under qualified `Name::member` `PlaceExpr` paths (writing `Name.member` emits a quick-fix to `Name::member`), flattening byte-identically into `0x0A` using derived `"<snake_case(Name)>.<member>"` keys unless overridden by explicit `= "key"` aliases (`E207` on collision).
   - `for ... key` requires non-null `RowKey | Int | u64 | String | DiscreteEnum` (duplicate runtime keys emit `W_DUPLICATE_LOOP_KEY` disambiguated by `(key, dup_ordinal)`).
@@ -801,6 +852,8 @@ export component StudioWorkbench(is_compact: Bool = false, is_light: Bool = fals
     state pane_ratio: Ratio = 0.24
     state label_split: Ratio = 0.34
     state selected_id: RowKey? = null
+    state material_open: Bool = true
+    state clearcoat_open: Bool = true
 
     col &workspace(bg: $st.surface.base, text_style: $st.type.body_md, color: $st.text.primary, size: 1fr, gap: $st.space.sm)
         @theme(apply: is_light ? light : StudioTokens) {
@@ -835,9 +888,9 @@ export component StudioWorkbench(is_compact: Bool = false, is_light: Bool = fals
                 scroll_view &inspector_scroll(size: 1fr, pad: $st.space.md) {
                     if let target = active_node {
                         col(w: 1fr, h: .fit, gap: $st.space.sm, split_scope: { ratio: label_split, min: 96dp, max: 220dp }) {
-                            Accordion(title: target.name, open: true) {
+                            Accordion(title: target.name, open <=> material_open) {
                                 PropertyRow(label: "Roughness", value <=> inspector.roughness)
-                                Accordion(title: "Clearcoat", open: true) {
+                                Accordion(title: "Clearcoat", open <=> clearcoat_open) {
                                     PropertyRow(label: "Coat Weight", value <=> inspector.coat_weight)
                                 }
                             }
@@ -1030,7 +1083,7 @@ export component PhantomHud() {
             a11y: .decorative,
         )
 
-        col &ult_bar(anchor: .bottom_center, offset_y: -12dp, w: clamp(220dp, 18rem, 420dp), gap: 6dp) {
+        col &ult_bar(anchor: .bottom_center, offset_block: -12dp, w: clamp(220dp, 18rem, 420dp), gap: 6dp) {
             ProgressBar(value: ult_energy_max > 0.0 ? ratio(ult_energy / ult_energy_max) : 0, w: 1fr, h: 8dp)
             rich_text(
                 t("hud.hold", args: { ability: "Rift" }, inline: { key: input_prompt(ultimate, seat: .hud) }),
@@ -1085,6 +1138,8 @@ export component PhantomHud() {
 > - `NodeFlags(u32)` absorbs all 9 layout/theme/lifecycle bits + 11 typography override bits (`20/32 bits`, `0 B` overhead).
 
 ### 7.2 Core Blueprint
+
+Projection accepts only `EffectiveParentTopology`. Resolve `Flow` to `Row` or `Col` before entering the kernel, skip transparent layout parents, and use `Stack` for the portal overlay plane. The enum below describes the resolved cases only.
 
 ```rust
 use core::num::NonZeroU32;
@@ -1343,7 +1398,7 @@ impl RawTokenSlot {
     #[inline] pub const fn flag_bool(self) -> bool { self.0[0] != 0 }
 }
 
-// === 2. CompactAxisSizing + ContainerTopology + Three-State Static Track Slices + Orthogonal Projection ===
+// === 2. CompactAxisSizing + EffectiveParentTopology + Three-State Static Track Slices + Orthogonal Projection ===
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CompactAxisSizing(pub u32);
 
@@ -1397,13 +1452,12 @@ impl CompactAxisSizing {
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-// Seven public containers.
-pub enum ContainerTopology {
+// Projection receives the resolved parent. Collapse flow before entering this kernel.
+pub enum EffectiveParentTopology {
     #[default]
     Frame = 0, // 1x1 Display::Grid (<= 1 flow child; justify/align_content locked Stretch)
     Row = 1,   // row / scroll_view(.x)
     Col = 2,   // col / scroll_view(.y)
-    Flow = 3,  // flow, with a node-local axis
     Grid = 4,  // grid / scroll_view(.both)
     Stack = 5, // stack / hud_layer / @portal_host overlay plane (1x1 Display::Grid; Stretch)
     GridLanes = 6, // grid_lanes, masonry track packing
@@ -1477,7 +1531,7 @@ pub fn project_node_axes_to_taffy(
     aspect_ratio: Option<f32>,
     derived_x_by_aspect_ratio: bool,
     derived_y_by_aspect_ratio: bool,
-    effective_parent: ContainerTopology,
+    effective_parent: EffectiveParentTopology,
     parent_x_is_stretch: bool,
     parent_y_is_stretch: bool,
     explicit_self_align_x: Option<taffy::AlignSelf>,
@@ -1493,7 +1547,7 @@ pub fn project_node_axes_to_taffy(
     out.flex_basis = taffy::Dimension::AUTO;
     out.justify_self = explicit_self_align_x;
     out.align_self = match effective_parent {
-        ContainerTopology::Col => explicit_self_align_x,
+        EffectiveParentTopology::Col => explicit_self_align_x,
         _ => explicit_self_align_y,
     };
     project_axis_to_taffy(true, sizing_x, derived_x_by_aspect_ratio, effective_parent, parent_x_is_stretch, explicit_self_align_x, split_lead_px, &resolve_len, out);
@@ -1504,7 +1558,7 @@ pub fn project_axis_to_taffy(
     axis_is_x: bool,
     sizing: AxisSizing,
     derived_extrinsic_by_aspect_ratio: bool,
-    effective_parent: ContainerTopology,
+    effective_parent: EffectiveParentTopology,
     parent_axis_is_stretch: bool,
     explicit_self_align: Option<taffy::AlignSelf>,
     split_lead_px: Option<f32>,
@@ -1513,10 +1567,10 @@ pub fn project_axis_to_taffy(
 ) {
     let is_flex_main = matches!(
         (effective_parent, axis_is_x),
-        (ContainerTopology::Row, true) | (ContainerTopology::Col, false)
+        (EffectiveParentTopology::Row, true) | (EffectiveParentTopology::Col, false)
     );
     let is_grid_like_x = axis_is_x
-        && matches!(effective_parent, ContainerTopology::Frame | ContainerTopology::Stack | ContainerTopology::Grid | ContainerTopology::GridLanes);
+        && matches!(effective_parent, EffectiveParentTopology::Frame | EffectiveParentTopology::Stack | EffectiveParentTopology::Grid | EffectiveParentTopology::GridLanes);
 
     let set_dim = |s: &mut taffy::Style, min: taffy::Dimension, sz: taffy::Dimension, max: taffy::Dimension| {
         if axis_is_x {
@@ -1607,7 +1661,7 @@ pub fn project_axis_to_taffy(
 pub fn reproject_container_children_in_place(
     tree: &mut UiTree,
     container_node: NodeId,
-    new_topology: ContainerTopology,
+    new_topology: EffectiveParentTopology,
     new_x_stretch: bool,
     new_y_stretch: bool,
 ) {
@@ -1679,24 +1733,24 @@ pub fn clear_taffy_cache_to_root(tree: &mut UiTree, start: NodeId) {
 }
 
 pub fn finalize_child_placement(
-    effective_parent: ContainerTopology,
+    effective_parent: EffectiveParentTopology,
     parent_direction: Direction,
-    offset_x: Option<taffy::LengthPercentageAuto>,
-    offset_y: Option<taffy::LengthPercentageAuto>,
+    offset_inline: Option<taffy::LengthPercentageAuto>,
+    offset_block: Option<taffy::LengthPercentageAuto>,
     out: &mut taffy::Style,
 ) {
-    if matches!(effective_parent, ContainerTopology::Stack | ContainerTopology::Frame) {
+    if matches!(effective_parent, EffectiveParentTopology::Stack | EffectiveParentTopology::Frame) {
         out.grid_row = taffy::helpers::line(1);
         out.grid_column = taffy::helpers::line(1);
         out.position = taffy::Position::Static;
         out.inset = taffy::Rect::auto();
-        if offset_x.is_some() || offset_y.is_some() {
+        if offset_inline.is_some() || offset_block.is_some() {
             out.position = taffy::Position::Relative;
-            if let Some(ox) = offset_x {
-                // taffy 0.16.1 grid/alignment.rs:546 relative_offset: Rtl uses -inset.right, Ltr uses +inset.left
+            if let Some(ox) = offset_inline {
+                // The inline inset follows the resolved parent direction.
                 if parent_direction.is_rtl() { out.inset.right = ox; } else { out.inset.left = ox; }
             }
-            if let Some(oy) = offset_y {
+            if let Some(oy) = offset_block {
                 out.inset.top = oy;
             }
         }
@@ -1771,14 +1825,14 @@ pub fn sync_child_split_cache(tree: &mut UiTree, node: NodeId, effective_frame: 
 pub fn pre_resolve_direct_split_lead_children(
     tree: &mut UiTree,
     container_id: NodeId,
-    container_topology: ContainerTopology,
+    container_topology: EffectiveParentTopology,
     container_content_frame: Option<SplitScopeFrame>,
 ) {
     let Some(frame) = container_content_frame else { return; };
     if !tree.flags(container_id).contains(NodeFlags::HAS_DIRECT_SPLIT_LEAD) {
         return;
     }
-    let inline_gap = if container_topology == ContainerTopology::Row { tree.resolved_fixed_inline_gap(container_id) } else { 0.0 };
+    let inline_gap = if container_topology == EffectiveParentTopology::Row { tree.resolved_fixed_inline_gap(container_id) } else { 0.0 };
     let mut prior_row_acc = 0.0f32;
     let mut prior_visible_count = 0u32;
 
@@ -1793,7 +1847,7 @@ pub fn pre_resolve_direct_split_lead_children(
             }
         } else if tree.flags(node).contains(NodeFlags::IS_SPLIT_LEAD) {
             let lead_margin_start = tree.resolved_fixed_margin_start(node);
-            let offset = if container_topology == ContainerTopology::Row {
+            let offset = if container_topology == EffectiveParentTopology::Row {
                 prior_row_acc + (prior_visible_count as f32) * inline_gap + lead_margin_start
             } else {
                 lead_margin_start
@@ -1803,10 +1857,10 @@ pub fn pre_resolve_direct_split_lead_children(
                 tree.taffy_style_mut(node).size.width = target_dim;
                 let _ = tree.taffy_cache_mut(node).clear();
             }
-            if container_topology == ContainerTopology::Row {
+            if container_topology == EffectiveParentTopology::Row {
                 return;
             }
-        } else if container_topology == ContainerTopology::Row {
+        } else if container_topology == EffectiveParentTopology::Row {
             prior_row_acc += tree.resolved_fixed_outer_width(node);
             prior_visible_count += 1;
         }
@@ -1901,7 +1955,8 @@ pub struct NodeTypographySlots {
 | `@anchor_to` | **Only nodes also carrying `@portal` (`E310` otherwise)** | Positional `target: Handle \| DomainAnchorExpr`. Forbids cross-loop/cross-repeated-`fill` handles (`E_LOOP_SCOPED_HANDLE`). Optional `placement`, `collision`, `gap`, `cross_offset`, `margin`, `size`, `fallback`, `limit_shift`, `hide_when_clipped`, `behind`, and `offscreen` follow the placement contract below. |
 | `@attach_to` | Behavioral decorator node | Positional `target: Handle`; optional `route: .context \| .hover \| ...`; legal within the same loop / repeated `fill` iteration. |
 | `@visual_from` | Retained child node | Positional `target: Handle` + 1 or more `PseudoState` channels (e.g., `.hover`, `.open`); explicitly subscribes to target node pseudo-states in the same component. |
-| `@wire` | Retained node inside `wraps` or exported compound sub-part | Positional `headless::<Controller>::<Role>` across all 50 canonical built-in controllers (`0x0F ControllerWireTable`, `2 B` ROM `WireAttachment`, `0 B/node` RAM). Strictly separated from visual/Mod `as [export] part`. Forbidden in `skin` and `@mod` (`E507`). |
+| `@state_scope` | Retained node attachment or head | `@state_scope(panel)` binds `scope::panel.hover` for descendants in the same portal tree. Forbidden in Mods. |
+| `@wire` | Retained node inside `wraps` or exported compound sub-part | Registered `namespace::Controller::Role` or built-in `headless::<Controller>::<Role>` across all 50 canonical built-in controllers (`0x0F ControllerWireTable`, `2 B` ROM `WireAttachment`, `0 B/node` RAM). Strictly separated from visual/Mod `as [export] part`. Forbidden in `skin` and `@mod` (`E507`). |
 | `@item_group` | Retained container node | No arguments. Maintains structural `.first_item` (bit 22) and `.last_item` (bit 23) on direct visible flow children in `O(1)` with zero implicit negative margins or z-index mutations. Forbidden on leaf nodes (`E505`) and in `skin`/`@mod` (`E507`). |
 | `@high_contrast` | Theme header | Bare, at most once. Contributes to `.high_contrast` through lexical theme selection. |
 | `@max_depth` | Component header (`AppComponent` only) | Positional `N: UINT` (`1 <= N <= 8`, `<= 32` SCC clones); optional `remaining as rem` binds remaining depth `Int`. Constant-folded top-down `#0..N` clones preserve `Survivor Map` across depth increases, broadcast `@mod override` across all clones, and emit `E216` if an unpruned recursive call survives at `#N`. |
@@ -1945,7 +2000,7 @@ pub struct NodeTypographySlots {
 ### Appendix B: Standard Prelude Bounded `O(1)` Zero-Panic Pure Functions
 
 - **Named Prelude enums & typed headless controller enums**: `AnchorSide`, `AnchorAlign`, `Placement`, `Orientation`, and `ColorScheme` (`.light`, `.dark`) are globally available in component and controller signatures alongside the closed headless controller keyword enums (`Activation`, `Visibility`, `Collision`, `ValueUnit`, `Pattern`, `SelectionFallback`, `KeepLifecycle`, `IndicatorSpace`, `CueHaptic`, `SwipeDirection`, `SelectionMode`, `CollisionDetection`, `Displacement`, `Presentation`). Legacy string literals on built-in headless controller enum props are rejected with **`E205`**. Controller geometry such as gaps, offsets, and margins uses `Length` with units (for example `8dp`). Counts and indices remain integral.
-- **Channel & slot presence**: **`is_provided(ch) -> Bool`** (accepts any `inout` parameter or `consume [inout]` binding; returns `Bool` for channel presence; narrows unbacked reads via standard `(when_true, when_false)` boolean flow facts) and **`has_slot()` / `has_slot(slot_name) -> Bool`** (`AppComponent`-only; validates that the enclosing component declares the default or named slot directly or via `fill ... => slot ...`; returns `Bool` indicating whether the caller supplied a non-empty fill—following `fill ... => slot ...` relays recursively up to depth 64 and returning `false` for omitted fills or explicit empty/declaration-only fills; lowered to `OP_HAS_SLOT = 0x25`).
+- **Channel & slot presence**: **`is_provided(ch) -> Bool`** (accepts any `inout` parameter or `consume [inout]` binding; returns `Bool` for channel presence; narrows unbacked reads via standard `(when_true, when_false)` boolean flow facts) and **`has_slot()` / `has_slot(slot_name) -> Bool`** (`AppComponent`-only; validates that the enclosing component declares the default or named slot directly or via `fill ... => slot ...`; returns `true` only for a final `Populated` result after resolving up to 64 relays, including any selected relay fallback (§5); lowered to `OP_HAS_SLOT = 0x25`).
 - **Polymorphic math, clamping & ratio conversion**:
   - **`min(a, b)`**, **`max(a, b)`**, **`clamp(min, val, max)`** (CSS visual order across `T ∈ { Int, Number, Ratio, NonPercentLength, Angle, Duration }` and `Size`; zero-panic `css_clamp` with `min`-wins; wrong order emits **`E215_INVALID_CLAMP_ORDER`**);
   - **`abs(x)`** (`{ Int, Number, NonPercentLength, Angle, Duration }`), `round(x)`, `floor(x)`, `ceil(x)`;
@@ -1961,7 +2016,7 @@ pub struct NodeTypographySlots {
   - **`rich(spans: List<RichSpan>) -> RichText`** and **`span(text: String, font_family?, font_size?, font_weight?, font_style?, font_numeric?, letter_spacing?, lang?, color?) -> RichSpan`** (shares Parley inline pipeline with `t(...)`, uses `InkSlotId` as Parley `Brush`, marks `SUBTREE_USES_THEME_GEOM` on metrics/font token spans, rejects nullable `String?`);
   - **`t(key, args?, inline?)`**, `input_prompt(action, seat?)`.
 - **Keyed lookup**. `lookup(table, key)` accepts `KeyedTable<K, V>` or `KeyedTable<K, V>?` and returns `V?`. A null table or absent key produces `null`. The key must exactly match a non-null `Int`, `U64` (`u64` or `RowKey`), `String` or unit enum. Invalid types emit `E205`. The host supplies the index. Lookups take expected constant time in the number of entries and are available in components, skins and Mod overrides. Mods may import exported read-only tables only from public host paths. Inside `@virtual`, `virtual_linear_lookup` warns on `find_key` and `contains`.
-- **Bounded `AppComponent` lookups (`OP_BOUNDED_LOOKUP`, `<= 256` elements)**: **`find_key(list, field, key) -> Elem?`** and **`contains(list, key) -> Bool`** are `AppComponent`-only (`E610` in `Skin`/`Mod`), require a non-null discrete key, and evaluate in bounded linear scan capped at `256` elements (lists with `len > 256` return a single-slot VM `Fault`). Headless `Combobox` additionally projects an `O(1)` read-only **`selected_labels: List<String?>?`** output to avoid nested DOM loops over selected tags.
+- **Bounded `AppComponent` lookups (`OP_BOUNDED_LOOKUP = 0x26`, `<= 256` elements)**: **`find_key(list, field, key) -> Elem?`** and **`contains(list, key) -> Bool`** are `AppComponent`-only (`E611` in `AppSkin` and `E610` in Mods), require a non-null discrete key, and evaluate in bounded linear scan capped at `256` elements (lists with `len > 256` return a single-slot VM `Fault`). Headless `Combobox` additionally projects an `O(1)` read-only **`selected_labels: List<String?>?`** output to avoid nested DOM loops over selected tags.
 - **Layout & tracks**: `repeat(n, track)` (`1..=64` -> `E309`), `minmax(min: TrackMin, max: TrackMax)` (forbids `minmax(1fr, ...)`), `fit_content(len: NonPercentLength)`, `flex_fit(n)` (Flex main axis only -> `E302`, clamps `< 0`/non-finite to `0.0`), `fr(n)` (clamps `< 0`/non-finite to `0.0`), `pct(n)` (`pct(50.0) == 50%`).
 
 ### Appendix C: Four Scalar Tiers and Dimensional Type Algebra
