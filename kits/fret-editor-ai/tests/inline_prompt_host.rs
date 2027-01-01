@@ -67,9 +67,9 @@ fn prompt_ime_survives_scroll_and_escape_returns_focus() {
         selection_utf16: None,
     });
     let before = s.tree.ime_query(s.root, &mut s.cache).unwrap();
-    assert!(before.marked_range_utf16.is_some());
+    assert!(before.marked_range_utf16().is_some());
     let epoch = s.tree.text_ime_epoch(draft).unwrap();
-    let point = [before.cursor_area.x, before.cursor_area.y];
+    let point = [before.cursor_area().x, before.cursor_area().y];
     let y = s.view.scroll_offset().1;
     let wheel = InputEvent::Wheel {
         id: PointerId::Mouse,
@@ -82,8 +82,8 @@ fn prompt_ime_survives_scroll_and_escape_returns_focus() {
     assert_eq!(s.view.scroll_offset().1, y + 16.);
     s.sync();
     let after = s.tree.ime_query(s.root, &mut s.cache).unwrap();
-    assert_eq!(before.cursor_area.y - 16., after.cursor_area.y);
-    assert_eq!(after.marked_range_utf16, before.marked_range_utf16);
+    assert_eq!(before.cursor_area().y - 16., after.cursor_area().y);
+    assert_eq!(after.marked_range_utf16(), before.marked_range_utf16());
     assert_eq!(s.tree.text_ime_epoch(draft), Some(epoch));
     let escape = KeyStroke::logical(KeyCode::Escape, Default::default());
     let down = InputEvent::KeyDown {

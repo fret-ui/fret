@@ -113,8 +113,7 @@ export component Scene() {{
 }}"#,
         case.theme
     );
-    let mut viewport = ViewportMetrics::new(case.size.map(|n| n as f32));
-    viewport.safe_area = case.safe_area;
+    let viewport = ViewportMetrics::new(case.size.map(|n| n as f32)).with_safe_area(case.safe_area);
     let mut store = DataStore::new();
     let mut strip = AuraStrip::new(2, 2.);
     for key in 1..=20u64 {

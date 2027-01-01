@@ -723,9 +723,8 @@ impl DockMetrics {
     pub(in crate::session) fn style(self) -> ResolvedTextStyle<'static> {
         static STYLE: std::sync::LazyLock<fret_core::text::TextStyle> =
             std::sync::LazyLock::new(Default::default);
-        ResolvedTextStyle {
-            font_size: 13. * self.factor(),
-            ..self.tab_style(&STYLE)
-        }
+        let mut style = self.tab_style(&STYLE);
+        style.font_size = 13. * self.factor();
+        style
     }
 }

@@ -135,7 +135,7 @@ impl Scene {
                     base.sync_layout_with_text(tree, text);
                 },
                 |_, frame, allow| {
-                    let pending = input.needs_layout(frame.tree, frame.text);
+                    let pending = frame.needs_layout(input);
                     assert!(!pending || allow, "controller geometry did not settle");
                     Ok::<_, std::convert::Infallible>(pending)
                 },

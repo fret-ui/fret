@@ -1,6 +1,6 @@
 use fret_core::{
     Direction,
-    text::{ResolvedTextStyle, TextLayoutCache, TextStyle},
+    text::{TextLayoutCache, TextStyle},
 };
 use fret_dockspace::{
     TabLabelMeasurer, TabTextNodes,
@@ -55,10 +55,8 @@ fn title_style_font_revision_and_scale_reshape_the_same_node() {
     assert!(wider > width);
     assert_eq!(text.drain_reshapes().0.collect::<Vec<_>>(), [node_key]);
 
-    let large = ResolvedTextStyle {
-        font_size: 24.0,
-        ..style
-    };
+    let mut large = style;
+    large.font_size = 24.0;
     assert!(TabLabelMeasurer::new(&mut text, &mut nodes, large, 1.0).tab_width(&member) > wider);
     assert_eq!(text.drain_reshapes().0.collect::<Vec<_>>(), [node_key]);
 

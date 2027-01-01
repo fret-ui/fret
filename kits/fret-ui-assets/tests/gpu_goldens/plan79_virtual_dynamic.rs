@@ -280,7 +280,7 @@ fn mount_compiled_scene(
     let mut ui = FretTester::mount_compiled(
         module,
         "Scene",
-        viewport.size.into(),
+        viewport.size().into(),
         store,
         MountOptions::default().with(|options| {
             options.track_changes = true;
@@ -309,7 +309,7 @@ fn pump_to_parked(ui: &mut FretTester) -> WakeDemand {
 fn bundle_icon_ids(module: &CompiledModule) -> Vec<u32> {
     let bundle = module.bundle().expect("compiled bundle");
     let ids: Vec<u32> = (0..bundle.asset_count())
-        .filter(|&id| bundle.asset(id).is_some_and(|asset| asset.kind == 1))
+        .filter(|&id| bundle.asset(id).is_some_and(|asset| asset.kind() == 1))
         .collect();
     assert!(
         !ids.is_empty(),

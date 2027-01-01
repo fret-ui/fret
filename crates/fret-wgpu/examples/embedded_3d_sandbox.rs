@@ -2205,7 +2205,7 @@ export component SandboxHud() {
             let delivered: Vec<_> = input
                 .cues
                 .iter()
-                .map(|cue| (cue.seat, cue.cue.0.as_ref(), cue.trigger, cue.param))
+                .map(|cue| (cue.seat(), cue.cue().0.as_ref(), cue.trigger(), cue.param()))
                 .collect();
             assert_eq!(
                 delivered,

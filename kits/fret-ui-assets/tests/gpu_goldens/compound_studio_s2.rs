@@ -101,7 +101,7 @@ export component Scene() {{
     let mut ui = FretTester::mount_compiled(
         module,
         "Scene",
-        viewport.size.into(),
+        viewport.size().into(),
         store,
         MountOptions::default().with(|options| {
             options.track_changes = true;

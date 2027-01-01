@@ -50,6 +50,7 @@ use std::collections::HashMap;
 
 /// Device-scoped resources for a session. The tree, store and draw lists stay with the host.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct SurfaceRuntime {
     /// Retained texture data available for replay after renderer changes.
     pub uploads: TextureUploads,

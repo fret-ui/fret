@@ -537,7 +537,6 @@ impl Session {
         let Some(mount) = self.mount.as_mut() else {
             return Ok(SurfaceFrameResult::new(
                 false,
-                false,
                 fret_core::WakeDemand::Parked,
             ));
         };

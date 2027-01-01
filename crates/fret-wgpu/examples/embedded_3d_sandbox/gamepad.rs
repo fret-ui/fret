@@ -385,7 +385,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             cues.iter()
-                .map(|cue| (cue.seat, cue.source, cue.trigger, cue.haptic))
+                .map(|cue| (cue.seat(), cue.source(), cue.trigger(), cue.haptic()))
                 .collect::<Vec<_>>(),
             [
                 (SECOND, c, CueTrigger::Focus, Heavy),
@@ -399,13 +399,13 @@ mod tests {
                 (SECOND, c, CueTrigger::Cancel, HapticKind::None),
             ]
         );
-        assert_eq!(cues[0].source_kind, ChangeSource::Programmatic);
+        assert_eq!(cues[0].source_kind(), ChangeSource::Programmatic);
         assert!(
             cues[1..]
                 .iter()
-                .all(|cue| cue.source_kind == ChangeSource::Gamepad)
+                .all(|cue| cue.source_kind() == ChangeSource::Gamepad)
         );
-        assert!(cues.iter().all(|cue| cue.param == Some(0.75)));
+        assert!(cues.iter().all(|cue| cue.param() == Some(0.75)));
         assert_eq!(
             pads.rumbles(0.0).collect::<Vec<_>>(),
             [(XBOX, Light), (PLAYSTATION, Heavy)]

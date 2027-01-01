@@ -21,12 +21,12 @@ pub(crate) const fn decode_calc_handle(bits: u32) -> Option<(bool, usize)> {
 }
 
 /// Returns zero for a non-finite value and preserves any finite value.
-pub fn finite_or_zero(value: f32) -> f32 {
+pub const fn finite_or_zero(value: f32) -> f32 {
     if value.is_finite() { value } else { 0.0 }
 }
 
 /// Returns a finite non-negative value, replacing negative and non-finite values with zero.
-pub fn finite_non_negative(value: f32) -> f32 {
+pub const fn finite_non_negative(value: f32) -> f32 {
     finite_or_zero(value).max(0.0)
 }
 

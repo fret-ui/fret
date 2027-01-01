@@ -123,6 +123,7 @@ data_records! {
         pub(crate) exported: bool,
     }
     /// Lowered declarations and their source provenance before mounting.
+    #[non_exhaustive]
     [Clone, PartialEq, Default] pub struct UiBlueprint {
         /// Root declarations of the loaded module graph.
         pub declarations: Vec<BlueprintNode>,

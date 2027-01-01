@@ -1319,7 +1319,7 @@ fn compound_popovers_light_dark_high_contrast_capture_and_anatomy() {
             .arrow
             .expect("TooltipContent must resolve arrow geometry");
         assert_eq!(
-            tooltip_arrow_layout.edge,
+            tooltip_arrow_layout.edge(),
             PlacementSide::Below,
             "{slug}: top-anchored TooltipArrow must sit on the bottom edge"
         );
@@ -1348,7 +1348,7 @@ fn compound_popovers_light_dark_high_contrast_capture_and_anatomy() {
             &tip_capture,
             tooltip_rect,
             tooltip_arrow_rect,
-            tooltip_arrow_layout.edge,
+            tooltip_arrow_layout.edge(),
             120,
             4.5,
             &format!("{slug} TooltipContent protruding arrow"),
@@ -1476,7 +1476,7 @@ fn compound_popover_anchor_positions_against_anchor_not_trigger() {
             .arrow
             .expect("PopoverContent with PopoverArrow must resolve arrow layout");
         assert_eq!(
-            arrow_layout.edge,
+            arrow_layout.edge(),
             PlacementSide::Above,
             "{label}: bottom-anchored PopoverArrow must sit on the top edge"
         );
@@ -1504,7 +1504,7 @@ fn compound_popover_anchor_positions_against_anchor_not_trigger() {
             &capture,
             panel_rect,
             arrow_rect,
-            arrow_layout.edge,
+            arrow_layout.edge(),
             20,
             1.2,
             &format!("{label} protruding PopoverArrow"),

@@ -72,6 +72,11 @@ mod compiler {}
 /// let _ = fret::core::input::DropTarget { ..Default::default() };
 /// ```
 ///
+/// ```
+/// use fret::core::{Direction, text::{ResolvedTextStyle, TextStyle}};
+/// assert_eq!(ResolvedTextStyle::default(), TextStyle::default().resolve(Direction::Ltr, None, 16.));
+/// ```
+///
 /// Downstream literals cannot assume a fixed set of configuration fields.
 ///
 /// ```compile_fail,E0639
@@ -302,4 +307,24 @@ mod data {}
 /// ```compile_fail,E0639
 /// let _ = fret::data::expr::LocalizationProfile { ..Default::default() };
 /// ```
+///
+/// ```
+/// let _ = fret::data::blueprint::UiBlueprint::default();
+/// ```
+///
+/// ```compile_fail,E0639
+/// let _ = fret::data::blueprint::UiBlueprint { ..Default::default() };
+/// ```
 mod data_records {}
+
+#[cfg(feature = "driver")]
+/// The runtime remains extensible even without a GPU backend.
+///
+/// ```
+/// let _ = fret::driver::surface::SurfaceRuntime::default();
+/// ```
+///
+/// ```compile_fail,E0639
+/// let _ = fret::driver::surface::SurfaceRuntime { ..Default::default() };
+/// ```
+mod driver {}

@@ -224,12 +224,14 @@ pub struct AuthoredEdit {
 
 impl AuthoredEdit {
     /// Changes the phase while preserving transaction identity and payload.
+    #[must_use]
     pub fn with_phase(mut self, phase: EditPhase) -> Self {
         self.phase = phase;
         self
     }
 
     /// Replaces the proposed value or cumulative change for this event.
+    #[must_use]
     pub fn with_mode(mut self, mode: EditMode) -> Self {
         self.mode = mode;
         self
@@ -658,25 +660,20 @@ impl SurfaceFrameLayout<'_> {
 /// Update and extraction status for a completed surface frame.
 pub struct SurfaceFrameResult {
     repainted: bool,
-    motion_busy: bool,
     wake: fret_core::WakeDemand,
 }
 
 impl SurfaceFrameResult {
-    /// Records extraction, motion and wake demand after a frame.
-    pub const fn new(repainted: bool, motion_busy: bool, wake: fret_core::WakeDemand) -> Self {
-        Self {
-            repainted,
-            motion_busy,
-            wake,
-        }
+    /// Records extraction and scheduling demand after a frame.
+    pub const fn new(repainted: bool, wake: fret_core::WakeDemand) -> Self {
+        Self { repainted, wake }
     }
 
     crate::macros::accessors! {
         /// Whether the frame rebuilt its draw list.
         pub [const] fn repainted(&self) -> bool = self.repainted;
         /// Whether the surface needs continuous frames.
-        pub [const] fn motion_busy(&self) -> bool = self.motion_busy;
+        pub [const] fn motion_busy(&self) -> bool = matches!(self.wake, fret_core::WakeDemand::ContinuousFrame);
         /// Complete scheduling demand, including a future one-shot deadline.
         pub [const] fn wake(&self) -> fret_core::WakeDemand = self.wake;
     }
@@ -694,6 +691,7 @@ pub struct SurfaceFrame<'a> {
     text: &'a mut TextLayoutCache,
     paint_cache: &'a mut PaintCache,
     draw_list: &'a mut DrawList,
+    targets_changed: bool,
 }
 
 impl<'a> SurfaceFrame<'a> {
@@ -711,6 +709,7 @@ impl<'a> SurfaceFrame<'a> {
             text,
             paint_cache,
             draw_list,
+            targets_changed: false,
         }
     }
 
@@ -737,7 +736,7 @@ impl<'a> SurfaceFrame<'a> {
         pub fn draw_list_mut(&mut self) -> &mut DrawList = self.draw_list;
     }
 
-    /// Redirects extraction to another cache and its matching draw list.
+    /// Redirects extraction and rebuilds the destination even if its font scope matches.
     #[must_use]
     pub const fn with_render_targets(
         mut self,
@@ -746,6 +745,7 @@ impl<'a> SurfaceFrame<'a> {
     ) -> Self {
         self.paint_cache = paint_cache;
         self.draw_list = draw_list;
+        self.targets_changed = true;
         self
     }
 
@@ -780,6 +780,7 @@ impl<'a> SurfaceFrame<'a> {
             text,
             paint_cache,
             draw_list,
+            targets_changed: _,
         } = self;
         (tree, store, text, paint_cache, draw_list)
     }
@@ -988,7 +989,7 @@ impl SurfaceFrame<'_> {
             &mut dyn FnMut(Option<&mut dyn PaintOverlay>) -> SurfaceFrameResult,
         ) -> SurfaceFrameResult,
     ) -> Result<SurfaceFrameResult, E> {
-        use fret_core::{FrameStage, WakeDemand};
+        use fret_core::FrameStage;
 
         self.tree.begin_style_reconciliation();
         self.store.advance_frame(self.tree, input);
@@ -1015,7 +1016,8 @@ impl SurfaceFrame<'_> {
             } else {
                 self.tree.surface_wake_demand(input.root, now)
             };
-            let repainted = input.force_extract
+            let repainted = self.targets_changed
+                || input.force_extract
                 || self.tree.has_dirty_surface_visuals(input.root)
                 || self.draw_list.font_scope() != self.text.font_scope();
             if !repainted {
@@ -1048,11 +1050,7 @@ impl SurfaceFrame<'_> {
                 self.tree
                     .flush_diagnostics(epoch, FrameStage::ProjectionAndPresent);
             }
-            SurfaceFrameResult {
-                repainted,
-                motion_busy: wake.demand() == WakeDemand::ContinuousFrame,
-                wake: wake.demand(),
-            }
+            SurfaceFrameResult::new(repainted, wake.demand())
         }))
     }
 
@@ -1082,6 +1080,7 @@ impl SurfaceFrame<'_> {
             text,
             paint_cache,
             draw_list,
+            targets_changed,
         } = self;
         tree.try_with_deferred_pointer_hover(|tree| {
             layout(context, input, tree, text);
@@ -1099,6 +1098,7 @@ impl SurfaceFrame<'_> {
                             text,
                             paint_cache,
                             draw_list,
+                            targets_changed: *targets_changed,
                         },
                         allow,
                     )
@@ -1115,6 +1115,7 @@ impl SurfaceFrame<'_> {
             text: self.text,
             paint_cache: self.paint_cache,
             draw_list: self.draw_list,
+            targets_changed: self.targets_changed,
         }
     }
 }
@@ -1174,4 +1175,72 @@ fn settle_layout_feedback<T, E>(
     }
     store.settle_focus_requests(tree, Some(input.root));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fret_core::{NodeStyle, WakeDemand, layout::Length};
+    use fret_render::Color;
+
+    #[test]
+    fn only_continuous_wake_requires_motion_frames() {
+        for (wake, busy) in [
+            (WakeDemand::Parked, false),
+            (WakeDemand::ContinuousFrame, true),
+            (WakeDemand::OneShotDeadline { deadline_ns: 42 }, false),
+        ] {
+            let result = SurfaceFrameResult::new(true, wake);
+            assert_eq!(result.motion_busy(), busy);
+            let other = if busy {
+                WakeDemand::Parked
+            } else {
+                WakeDemand::ContinuousFrame
+            };
+            assert_eq!(SurfaceFrameResult::new(true, other).with_wake(wake), result);
+        }
+    }
+
+    #[test]
+    fn returning_to_an_older_render_target_rebuilds_its_commands() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Percent(100.);
+                style.height = Length::Percent(100.);
+            }),
+        );
+        let input = SurfaceFrameInput::new(root, ViewportMetrics::new([100., 80.]), 1., 0.);
+        let mut store = DataStore::new();
+        let mut text = TextLayoutCache::new();
+        let (mut cache_a, mut a) = (PaintCache::new(), DrawList::new());
+        let (mut cache_b, mut b) = (PaintCache::new(), DrawList::new());
+        SurfaceFrame::new(&mut tree, &mut store, &mut text, &mut cache_a, &mut a)
+            .step(input, [], |_| {})
+            .unwrap();
+        assert!(a.commands().is_empty());
+        tree.node_mut(root)
+            .unwrap()
+            .set_background(Color::WHITE)
+            .unwrap();
+        SurfaceFrame::new(&mut tree, &mut store, &mut text, &mut cache_a, &mut a)
+            .with_render_targets(&mut cache_b, &mut b)
+            .step(input, [], |_| {})
+            .unwrap();
+        assert!(!b.commands().is_empty());
+        assert_eq!(a.font_scope(), b.font_scope());
+        let result = SurfaceFrame::new(&mut tree, &mut store, &mut text, &mut cache_b, &mut b)
+            .with_render_targets(&mut cache_a, &mut a)
+            .step(input, [], |_| {})
+            .unwrap();
+        assert!(result.repainted());
+        assert_eq!(a.commands(), b.commands());
+        assert!(
+            !SurfaceFrame::new(&mut tree, &mut store, &mut text, &mut cache_a, &mut a)
+                .step(input, [], |_| {})
+                .unwrap()
+                .repainted()
+        );
+    }
 }

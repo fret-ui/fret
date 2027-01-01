@@ -1168,7 +1168,7 @@ pub(super) fn semantic_flush_modal_retires_ime_in_the_same_wait(
             runtime: &mut UiSurfaceRuntime<'_>,
         ) -> Result<(), BlueprintError> {
             if id == UTILITY && std::mem::take(&mut self.open_modal) {
-                let tree = &mut runtime.frame.tree;
+                let tree = runtime.frame.tree_mut();
                 let layer = tree.spawn(NodeKind::Box, NodeStyle::default());
                 tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
                     self.modal_root,

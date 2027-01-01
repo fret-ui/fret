@@ -2102,6 +2102,61 @@ impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } 
 """}, errors)
         self.assertEqual(errors, ["crates/fret-new/src/lib.rs:2: NewConfig needs Default for downstream configuration"])
 
+    def test_only_unconditional_private_fields_prevent_downstream_literals(self):
+        path = check_boundaries.ROOT / "crates/fret-new/src/lib.rs"
+        errors = []
+        check_boundaries.check_public_structs({path: '''
+pub struct Optional { pub visible: bool, #[cfg(feature = "backend")] hidden: () }
+pub struct Restricted(#[cfg(unix)] pub(crate) u8, pub u32);
+pub struct Always { pub visible: bool, #[cfg(not(test))] hidden: () }
+pub struct Mixed { #[cfg(feature = "source")] hidden: (), pub visible: bool, private: () }
+'''}, errors)
+        self.assertEqual([e.split(": ")[1].split()[0] for e in errors], ["Optional", "Restricted"])
+
+    def test_record_macro_transcribers_require_literal_protection(self):
+        for file, name in (("text/mod.rs", "ResolvedTextStyle"),
+                           ("layout/query.rs", "ContainerQueryLayout")):
+            with self.subTest(name=name):
+                path = check_boundaries.ROOT / "crates/fret-core/src" / file
+                source = path.read_text(encoding="utf-8")
+                mutated = re.sub(r"#\[non_exhaustive\]\s+(?=pub struct " + name + r"\b)", "", source)
+                errors = []
+                check_boundaries.check_public_structs({path: mutated}, errors)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(f"{name} needs a private field", errors[0])
+
+    def test_record_macros_distinguish_matchers_from_repeated_output(self):
+        path = check_boundaries.ROOT / "crates/fret-new/src/lib.rs"
+        source = '''
+macro_rules! descriptor_records {
+    ($(pub struct $name:ident { $($field:ident: $ty:ty,)* })*) => {
+        $(pub struct $name { $($field: $ty,)* })*
+    };
+    (pub struct Input { pub field: u8 }) => { pub struct Opaque { internal: bool } };
+}
+'''
+        errors = []
+        check_boundaries.check_public_structs({path: source}, errors)
+        self.assertEqual(errors, [])
+        mutated = source.replace("$($field: $ty,)", "$(pub $field: $ty,)")
+        check_boundaries.check_public_structs({path: mutated}, errors)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("descriptor_records!($name) needs a private field", errors[0])
+
+    def test_removing_configuration_defaults_is_rejected(self):
+        for file, name, before, after in (
+            ("environment.rs", "Breakpoints", "impl Default for Breakpoints", "impl Other for Breakpoints"),
+            ("patch/mod.rs", "PatchImpactReport", "[Default, Clone, PartialEq, Eq, Serialize] pub struct PatchImpactReport",
+             "[Clone, PartialEq, Eq, Serialize] pub struct PatchImpactReport"),
+        ):
+            with self.subTest(name=name):
+                path = check_boundaries.ROOT / "crates/fret-data/src" / file
+                source = path.read_text(encoding="utf-8").replace(before, after)
+                errors = []
+                check_boundaries.check_public_structs({path: source}, errors)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(f"{name} needs Default", errors[0])
+
     def test_value_exemption_is_path_and_shape_specific(self):
         path = check_boundaries.ROOT / "crates/fret-render/src/types.rs"
         rect = "pub struct Rect { pub x: f32, pub y: f32, pub width: f32, pub height: f32 }"
@@ -2186,9 +2241,10 @@ impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } 
         self.assertFalse(any(path.startswith("crates/fret-core/")
                              for path in check_boundaries.EXISTING_LITERAL_SEAMS))
 
-    def test_drop_target_default_rule_matches_the_exact_type_name(self):
+    def test_default_rules_match_individual_type_names_exactly(self):
         path = check_boundaries.ROOT / "kits/fret-rich-editor/src/authoring.rs"
-        source = "#[non_exhaustive] pub struct BlockDropTarget { pub index: usize }"
+        source = "\n".join(f"#[non_exhaustive] pub struct {name} {{ pub index: usize }}"
+                           for name in ("BlockDropTarget", "CustomAnimation", "MenuPlacement"))
         errors = []
         check_boundaries.check_public_structs({path: source}, errors)
         self.assertEqual(errors, [])
@@ -2199,7 +2255,7 @@ impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } 
             "FocusRecovery", "FocusScope", "NavNeighbors", "PresentationUpdate",
             "Animation", "Placement", "ContainerQueryScope", "TextureResource",
             "AspectRatioSizing", "ControlSemantics", "TextShadow", "TextStroke",
-            "ThemedBackground", "DropTarget",
+            "ThemedBackground", "DropTarget", "GestureSlop", "SpringSpec", "ResolvedTextStyle",
         ):
             with self.subTest(name=name):
                 errors = []
@@ -2217,7 +2273,8 @@ impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } 
         self.assertEqual(check_boundaries.EXISTING_LITERAL_SEAMS, {})
 
     def test_data_configuration_defaults(self):
-        for name in ("GpuAdmissionBudget", "LocalizationProfile"):
+        for name in ("GpuAdmissionBudget", "LocalizationProfile", "UiBlueprint", "PatchImpactReport",
+                     "Breakpoints", "SurfaceRuntime", "SandboxRenderQuota"):
             with self.subTest(name=name):
                 self.assertIn(name, check_boundaries.DEFAULT_SEAMS)
                 path = check_boundaries.ROOT / "crates/fret-data/src/lib.rs"

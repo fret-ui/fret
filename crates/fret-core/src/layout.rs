@@ -352,43 +352,40 @@ impl ViewportMetrics {
         self.root_font_size
     }
 
-    /// Sets the size.
+    /// Sets the size, replacing negative or non-finite extents with zero.
     #[must_use]
-    pub const fn with_size(mut self, size: [f32; 2]) -> Self {
-        self.size = size;
+    pub const fn with_size(mut self, [width, height]: [f32; 2]) -> Self {
+        self.size = [finite_non_negative(width), finite_non_negative(height)];
         self
     }
 
-    /// Sets the logical insets on the four viewport edges.
+    /// Sets logical insets, replacing negative or non-finite values with zero.
     #[must_use]
     pub const fn with_safe_area(mut self, safe_area: Edges<f32>) -> Self {
-        self.safe_area = safe_area;
+        self.safe_area = Edges {
+            left: finite_non_negative(safe_area.left),
+            right: finite_non_negative(safe_area.right),
+            top: finite_non_negative(safe_area.top),
+            bottom: finite_non_negative(safe_area.bottom),
+        };
         self
     }
 
-    /// Sets the logical pixel size used to resolve `rem`.
+    /// Sets the logical pixel size used to resolve `rem`, falling back to the default root font.
     #[must_use]
     pub const fn with_root_font_size(mut self, root_font_size: f32) -> Self {
-        self.root_font_size = root_font_size;
-        self
-    }
-
-    pub(crate) fn sanitized(self) -> Self {
-        let root_font_size = if self.root_font_size.is_finite() && self.root_font_size > 0.0 {
-            self.root_font_size
+        self.root_font_size = if root_font_size.is_finite() && root_font_size > 0.0 {
+            root_font_size
         } else {
             DEFAULT_ROOT_FONT_SIZE
         };
-        Self {
-            size: self.size.map(finite_non_negative),
-            safe_area: Edges {
-                left: finite_non_negative(self.safe_area.left),
-                right: finite_non_negative(self.safe_area.right),
-                top: finite_non_negative(self.safe_area.top),
-                bottom: finite_non_negative(self.safe_area.bottom),
-            },
-            root_font_size,
-        }
+        self
+    }
+
+    fn normalized(self) -> Self {
+        self.with_size(self.size)
+            .with_safe_area(self.safe_area)
+            .with_root_font_size(self.root_font_size)
     }
 }
 
@@ -527,27 +524,6 @@ impl From<SurfaceMapping> for ViewportMetrics {
             root_font_size: DEFAULT_ROOT_FONT_SIZE,
         }
         .normalized()
-    }
-}
-
-impl ViewportMetrics {
-    fn normalized(self) -> Self {
-        let extent = |value: f32| {
-            if value.is_finite() {
-                value.max(0.0)
-            } else {
-                0.0
-            }
-        };
-        Self {
-            size: self.size.map(extent),
-            safe_area: self.safe_area.map(extent),
-            root_font_size: if self.root_font_size.is_finite() && self.root_font_size > 0.0 {
-                self.root_font_size
-            } else {
-                DEFAULT_ROOT_FONT_SIZE
-            },
-        }
     }
 }
 

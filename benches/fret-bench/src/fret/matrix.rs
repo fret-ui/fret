@@ -322,9 +322,9 @@ export component Main() {
     let NodeKind::RichText(rich) = tree.kind(prompt).unwrap() else {
         panic!("missing rich prompt")
     };
-    assert_eq!(rich.text.matches('\u{fffc}').count(), 1);
-    assert_eq!(rich.inline_boxes.len(), 1);
-    let slot = rich.inline_boxes[0].id;
+    assert_eq!(rich.text().matches('\u{fffc}').count(), 1);
+    assert_eq!(rich.inline_boxes().len(), 1);
+    let slot = rich.inline_boxes()[0].id;
     assert!(tree.set_rich_token_visual(
         prompt,
         slot,

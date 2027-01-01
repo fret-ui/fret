@@ -616,9 +616,9 @@ impl crate::session::driver::Driver<()> {
             ) -> Result<(), fret_data::BlueprintError> {
                 if let Some(node) = self.replacement.take() {
                     let frame = &mut runtime.frame;
-                    self.previous = Some(frame.tree.text_edit(node).unwrap().draft().into());
+                    self.previous = Some(frame.tree().text_edit(node).unwrap().draft().into());
                     frame
-                        .tree
+                        .tree_mut()
                         .set_text_authoritative(node, "gamma delta")
                         .unwrap();
                 }

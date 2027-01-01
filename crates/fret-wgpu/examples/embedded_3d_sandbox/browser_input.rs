@@ -169,39 +169,39 @@ pub struct BrowserCue {
 impl BrowserCue {
     #[wasm_bindgen(getter)]
     pub fn source(&self) -> u64 {
-        self.cue.source.semantics_id()
+        self.cue.source().semantics_id()
     }
     #[wasm_bindgen(getter)]
     pub fn seat(&self) -> u32 {
-        self.cue.seat.0
+        self.cue.seat().0
     }
     #[wasm_bindgen(getter)]
     pub fn id(&self) -> String {
-        self.cue.cue.0.to_string()
+        self.cue.cue().0.to_string()
     }
     #[wasm_bindgen(getter)]
     pub fn trigger(&self) -> String {
-        format!("{:?}", self.cue.trigger)
+        format!("{:?}", self.cue.trigger())
     }
     #[wasm_bindgen(getter)]
     pub fn source_kind(&self) -> String {
-        format!("{:?}", self.cue.source_kind)
+        format!("{:?}", self.cue.source_kind())
     }
     #[wasm_bindgen(getter)]
     pub fn haptic(&self) -> String {
-        format!("{:?}", self.cue.haptic)
+        format!("{:?}", self.cue.haptic())
     }
     #[wasm_bindgen(getter)]
     pub fn param(&self) -> Option<f32> {
-        self.cue.param
+        self.cue.param()
     }
     #[wasm_bindgen(getter)]
     pub fn screen_x(&self) -> f32 {
-        self.cue.screen_pos[0]
+        self.cue.screen_pos()[0]
     }
     #[wasm_bindgen(getter)]
     pub fn screen_y(&self) -> f32 {
-        self.cue.screen_pos[1]
+        self.cue.screen_pos()[1]
     }
 }
 

@@ -105,9 +105,9 @@ fn check_app(s: &mut Scene) -> f32 {
         for &node in texts {
             let b = s.visible_box(node);
             let metrics = s.output.text.full_text_metrics(&s.tree, node).unwrap();
-            let [width, height] = metrics.size;
+            let [width, height] = metrics.size();
             assert!(
-                metrics.lines == 1
+                metrics.lines() == 1
                     && width > 0.
                     && width < panel.width
                     && width <= b.width + 0.01
@@ -269,7 +269,7 @@ fn startup(bytes: &[u8], trace: &mut ChromeTraceRecorder) -> Report {
         })
     });
     let (s, gpu) = state.as_mut().unwrap();
-    let wake = |ns| s.tree.surface_wake_demand(s.mount.root(), ns).demand;
+    let wake = |ns| s.tree.surface_wake_demand(s.mount.root(), ns).demand();
     assert_eq!(wake(0), WakeDemand::Parked);
     let cpu = ProcessTime::now();
     let start = Instant::now();

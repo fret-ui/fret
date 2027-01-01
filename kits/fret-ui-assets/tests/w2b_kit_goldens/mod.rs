@@ -686,7 +686,7 @@ export component Scene() {
     );
     let bundle = compiled.bundle().cloned().expect("compiled FretBundle");
     let tex = TextureId(77);
-    let textures = [(bundle.asset(0).expect("sprite image asset").digest, tex)];
+    let textures = [(bundle.asset(0).expect("sprite image asset").digest(), tex)];
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let mounted = bundle

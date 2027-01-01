@@ -17,7 +17,7 @@ impl Sheet {
         ui.pump(std::time::Duration::ZERO).unwrap();
         let pixels = ui
             .viewport()
-            .size
+            .size()
             .map(|v| (v * ui.scale_factor()).round() as u32);
         let capture = self
             .renderer

@@ -910,7 +910,7 @@ pub(super) fn idle_flush_semantics_command_never_acquires_or_submits(
             if std::mem::take(&mut self.publish_status) {
                 runtime
                     .frame
-                    .tree
+                    .tree_mut()
                     .node_mut(self.status)
                     .unwrap()
                     .set_semantics(Some(SemanticsNode::default().with(|node| {

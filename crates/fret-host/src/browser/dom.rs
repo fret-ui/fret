@@ -211,7 +211,7 @@ impl BrowserDom {
         let mut children: HashMap<&AriaId, Vec<String>> = HashMap::new();
         for node in dom_patch::order(&projection) {
             if let Some(element) = self.element_for(&node.id) {
-                nodes_by_target.insert(node.target.node, element.id());
+                nodes_by_target.insert(node.target.node(), element.id());
                 if let Some(parent) = &node.parent {
                     children.entry(parent).or_default().push(element.id());
                 }
@@ -219,7 +219,7 @@ impl BrowserDom {
         }
         self.nodes.retain(|_, item| {
             let live = nodes_by_target
-                .get(&item.target.occupant().node)
+                .get(&item.target.occupant().node())
                 .is_some_and(|id| *id == item.element.id());
             if !live {
                 item.element.remove();

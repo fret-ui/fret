@@ -2572,7 +2572,9 @@ struct StartupPhases {
     shader_module_count: usize,
     pipeline_count: usize,
     target_format: Option<String>,
+    #[cfg(feature = "backend-wgpu")]
     renderer_start: Option<Instant>,
+    #[cfg(feature = "backend-wgpu")]
     submit_start: Option<Instant>,
 }
 

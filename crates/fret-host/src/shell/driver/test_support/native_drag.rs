@@ -674,7 +674,7 @@ impl crate::session::driver::Driver<()> {
 
             fn unhandled_action(&mut self, id: SurfaceId, action: UiAction) {
                 if let UiAction::DragDrop { payload, .. } = action {
-                    assert_eq!(payload.handles.as_slice(), [42]);
+                    assert_eq!(payload.handles().as_slice(), [42]);
                     self.drops.push(id);
                 }
             }

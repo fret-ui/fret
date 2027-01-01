@@ -191,11 +191,11 @@ fn advance_steps(ui: &mut FretTester, mut total: Duration) -> WakeDemand {
 
 fn wake_demand(ui: &FretTester) -> WakeDemand {
     let now_ns = ui.tree.frame_monotonic_ns();
-    let tree_wake = ui.tree.surface_wake_demand(ui.root(), now_ns).demand;
+    let tree_wake = ui.tree.surface_wake_demand(ui.root(), now_ns).demand();
     let timer_wake = ui
         .base
         .surface_timer_wake_demand(&ui.tree, ui.root(), now_ns)
-        .demand;
+        .demand();
     tree_wake.combine(timer_wake)
 }
 
@@ -287,11 +287,11 @@ fn assert_parked_zero_alloc(
             let _ = ui.tree.tick_animations(0.016);
             let now_ns = ui.tree.frame_monotonic_ns();
             let tree_parked =
-                ui.tree.surface_wake_demand(root, now_ns).demand == WakeDemand::Parked;
+                ui.tree.surface_wake_demand(root, now_ns).demand() == WakeDemand::Parked;
             let timer_parked = ui
                 .base
                 .surface_timer_wake_demand(&ui.tree, root, now_ns)
-                .demand
+                .demand()
                 == WakeDemand::Parked;
             let (tree, text) = ui.tree_and_text_cache();
             extract_draw_list_unobserved(tree, root, text, &mut cache, scale, &mut list);

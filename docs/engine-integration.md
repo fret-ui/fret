@@ -251,8 +251,9 @@ payload kind and handle. Route `UiAction::SetPath` to the data or ECS attribute 
 
 External widget controllers can advertise actions on `SemanticsNode`. The native bridge
 validates each request against the active interaction scope and node capabilities. Implement
-`HostApp::handle_semantic_action` to claim a `SemanticActionRequest { target, action, numeric }`
-for activation, numeric editing, expansion, or collapse. Return `true` after handling it.
+`HostApp::handle_semantic_action` to handle a `SemanticActionRequest`. Read `target()` and
+`semantics_id()` to identify the node, `action()` to choose the operation, and `numeric()`
+for an optional numeric value. Return `true` after handling the request.
 Returning `false` lets the built-in controller try the request. Native string edits go to the
 core text editor. [External widget tests](../kits/fret-test/tests/external_widget.rs)
 

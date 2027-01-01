@@ -331,11 +331,11 @@ fn pump_frame(ui: &mut FretTester, dt: Duration) {
 
 fn wake_demand(ui: &FretTester) -> WakeDemand {
     let now_ns = ui.tree.frame_monotonic_ns();
-    let tree_wake = ui.tree.surface_wake_demand(ui.root(), now_ns).demand;
+    let tree_wake = ui.tree.surface_wake_demand(ui.root(), now_ns).demand();
     let timer_wake = ui
         .base
         .surface_timer_wake_demand(&ui.tree, ui.root(), now_ns)
-        .demand;
+        .demand();
     tree_wake.combine(timer_wake)
 }
 

@@ -1872,7 +1872,7 @@ fn compound_carousel_autoplay_pause_on_hover_and_toggle_resume() {
     let timer_wake = ui
         .base
         .surface_timer_wake_demand(&ui.tree, ui.root(), ui.tree.frame_monotonic_ns())
-        .demand;
+        .demand();
     assert!(
         matches!(timer_wake, WakeDemand::OneShotDeadline { .. }),
         "resuming at last page with wrap: true must schedule wrap deadline, got {timer_wake:?}"

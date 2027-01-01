@@ -13,6 +13,34 @@ use taffy::compute_leaf_layout;
 use taffy::prelude::length;
 
 #[test]
+fn viewport_builders_normalize_invalid_dimensions_and_font_sizes() {
+    let metrics = ViewportMetrics::new([10., 20.])
+        .with_size([f32::NAN, -1.])
+        .with_safe_area(Edges {
+            left: -2.,
+            right: f32::INFINITY,
+            top: f32::NAN,
+            bottom: 3.,
+        });
+    assert_eq!(metrics.size(), [0., 0.]);
+    assert_eq!(
+        metrics.safe_area(),
+        Edges {
+            bottom: 3.,
+            ..Default::default()
+        }
+    );
+    for invalid in [0., -1., f32::NAN, f32::INFINITY] {
+        assert_eq!(
+            metrics
+                .with_root_font_size(24.)
+                .with_root_font_size(invalid),
+            metrics
+        );
+    }
+}
+
+#[test]
 fn auto_width_column_item_only_contains_edits_when_stretched() {
     for (align, own, auto_margin, stretched) in [
         (AlignItems::START, None, false, false),

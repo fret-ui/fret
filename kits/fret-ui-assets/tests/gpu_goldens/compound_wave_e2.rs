@@ -2270,9 +2270,9 @@ export component Main() {
     let tex = TextureId(901);
     let avatar_asset = (0..bundle.asset_count())
         .filter_map(|i| bundle.asset(i))
-        .find(|asset| bundle.string(asset.path_id) == Some("assets/avatar_green.png"))
+        .find(|asset| bundle.string(asset.path_id()) == Some("assets/avatar_green.png"))
         .expect("avatar_green.png asset digest in bundle");
-    let textures = [(avatar_asset.digest, tex)];
+    let textures = [(avatar_asset.digest(), tex)];
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let mount = bundle

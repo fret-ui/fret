@@ -138,7 +138,7 @@ export component Scene() {
             .unwrap()
             .numeric
             .unwrap()
-            .value,
+            .value(),
         20.0
     );
     let track_row = ui.tree.children(health)[1];
@@ -533,7 +533,12 @@ export component Scene() {
         Finder::Role(SemanticsRole::ProgressIndicator).within(Finder::Label("Mina")),
     );
     assert_eq!(
-        ui.tree.semantic_node(medic).unwrap().numeric.unwrap().value,
+        ui.tree
+            .semantic_node(medic)
+            .unwrap()
+            .numeric
+            .unwrap()
+            .value(),
         0.0
     );
     find(&ui, Finder::Label("Muted"));

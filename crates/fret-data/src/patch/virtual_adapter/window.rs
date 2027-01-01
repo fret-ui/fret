@@ -483,19 +483,6 @@ impl<T> VirtualCell<T> {
     crate::macros::refinements! {
         fn with_value(value: T);
     }
-
-    /// Returns row and column keys, both indices, the region and the owned value.
-    pub fn into_parts(self) -> (ValueKey, ValueKey, i64, i64, VirtualRegion, T) {
-        let Self {
-            row_key,
-            col_key,
-            row_index,
-            col_index,
-            region,
-            value,
-        } = self;
-        (row_key, col_key, row_index, col_index, region, value)
-    }
 }
 
 /// Sparse row or cell values for a revision. Supply values for every required intersection and
@@ -538,24 +525,6 @@ impl VirtualWindowItem {
         [const] fn with_column(column: Option<usize>);
         fn with_fields(fields: Vec<super::VirtualFieldSource>);
         fn with_value(value: UiValue);
-    }
-
-    /// Returns the row, optional column, value and field projections.
-    pub fn into_parts(
-        self,
-    ) -> (
-        usize,
-        Option<usize>,
-        UiValue,
-        Vec<super::VirtualFieldSource>,
-    ) {
-        let Self {
-            row,
-            column,
-            value,
-            fields,
-        } = self;
-        (row, column, value, fields)
     }
 }
 

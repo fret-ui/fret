@@ -1,7 +1,7 @@
 use fret_core::{
     Direction, NodeKind, NodeStyle, UiTree,
     layout::{AvailableSpace, Length},
-    text::{ResolvedTextStyle, TextLayoutCache, TextOverflow, TextStyle},
+    text::{TextLayoutCache, TextOverflow, TextStyle},
 };
 
 #[test]
@@ -25,11 +25,9 @@ fn single_line_ellipsis_reports_zero_min_content_and_truncates_definite_width() 
         style.max_lines = NonZeroU32::new(1);
         style.overflow_wrap = OverflowWrap::Anywhere;
     });
-    let resolved = ResolvedTextStyle {
-        font_size: 16.0,
-        direction: style.direction,
-        ..style.resolve(Direction::Ltr, None, 16.0)
-    };
+    let mut resolved = style.resolve(Direction::Ltr, None, 16.0);
+    resolved.font_size = 16.0;
+    resolved.direction = style.direction;
     let key = (tree.id(), id);
 
     let min = cache.measure_intrinsic(key, sample, resolved, AvailableSpace::MinContent, 1.0);

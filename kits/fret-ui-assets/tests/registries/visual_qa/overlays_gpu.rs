@@ -161,7 +161,7 @@ Menu(show_arrow: true, safe_corridor: true, trigger_label: "Actions", items: [
                         "{kind}-{name}: extra space below the last line, panel {panel:?}, text {text:?}"
                     );
                 }
-                let (axis, edge, offset) = match arrow.edge {
+                let (axis, edge, offset) = match arrow.edge() {
                     PlacementSide::Above => (1, panel.y, -2.0),
                     PlacementSide::Below => (1, panel.y + panel.height, 2.0),
                     PlacementSide::Left => (0, panel.x, -2.0),

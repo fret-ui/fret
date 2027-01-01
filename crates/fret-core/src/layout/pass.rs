@@ -330,7 +330,7 @@ impl UiTree {
             mut measure,
             ..
         } = pass;
-        let metrics = metrics.sanitized();
+        let metrics = metrics.normalized();
         if let Some((root, sizing)) = root
             && (self.layout.is_exiting(root) || self.set_root_sizing(root, sizing).is_err())
         {

@@ -483,7 +483,7 @@ fn cpu_damage_uses_only_the_current_retained_frame() {
     let first = step(&mut ui, &mut text);
     assert!(super::super::cpu_frame_damage(&ui, first, false).is_full());
     let idle = step(&mut ui, &mut text);
-    assert!(!idle.repainted);
+    assert!(!idle.repainted());
     assert!(super::super::cpu_frame_damage(&ui, idle, false).is_empty());
     assert!(super::super::cpu_frame_damage(&ui, idle, true).is_full());
 
@@ -564,7 +564,7 @@ fn cpu_presenter_repaints_an_unchanged_root_when_returning_to_it() {
         )
         .unwrap();
         if index == 2 {
-            assert!(result.repainted);
+            assert!(result.repainted());
             assert!(ui.paint_cache.damage_region().is_empty());
         }
         let stats = presenter.present(PresentFrame {

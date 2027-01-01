@@ -478,6 +478,7 @@ macro_rules! text_styles {
         }
         /// Shaping inputs with borrowed strings, resolved direction, and logical pixel size.
         #[derive(Debug, Clone, Copy, PartialEq)]
+        #[non_exhaustive]
         pub struct ResolvedTextStyle<$borrow> {
             $($(#[$doc])* pub $field: text_styles!(@type $ty $(=> $borrowed)?),)+
         }
@@ -672,6 +673,12 @@ impl TextStyle {
             locale: self.locale.as_ref().or(locale),
             ..self.resolved(positive_or(font_size, 0.0))
         }
+    }
+}
+
+impl Default for ResolvedTextStyle<'_> {
+    fn default() -> Self {
+        DEFAULT_TEXT_STYLE.resolve(Direction::Ltr, None, DEFAULT_ROOT_FONT_SIZE)
     }
 }
 

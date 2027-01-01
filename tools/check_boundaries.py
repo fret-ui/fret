@@ -2216,7 +2216,7 @@ def public_record_fields(tokens, groups, body, macro):
     fields = []
     pos = body + 1
     while pos < groups[body]:
-        pos, _, enabled = production_attrs(tokens, groups, pos)
+        pos, attrs, enabled = production_attrs(tokens, groups, pos)
         end = rust_decl_end(tokens, groups, pos, {",", "}", ")", ";"})
         if end > groups[body]:
             return ""
@@ -2227,6 +2227,11 @@ def public_record_fields(tokens, groups, body, macro):
                     ["(", "crate"], ["(", "self"], ["(", "super"], ["(", "in"]):
                 pos += 1
             elif macro not in {"record", "fields_with_defaults"}:
+                # Only a private field present in every production build blocks literals.
+                if any(attr[:2] == ["cfg", "("] and production_cfg(attr[2:-1]) is None
+                       for attr in attrs):
+                    pos = end + 1
+                    continue
                 return ""
             type_end = rust_decl_end(tokens, groups, pos, {"="}) if macro == "fields_with_defaults" else end
             fields.append(" ".join(tokens[pos:type_end]))
@@ -2234,8 +2239,38 @@ def public_record_fields(tokens, groups, body, macro):
     return ", ".join(fields)
 
 
-def production_records(source):
-    lexed = list(rust_tokens(source))
+def record_templates(lexed, tokens, groups, body):
+    """Read transcribers, never matchers. Keep one copy of each repeated field or item."""
+    def expand(start, end):
+        i = start
+        while i < end:
+            if tokens[i:i + 2] == ["$", "("] and i + 1 in groups:
+                close = groups[i + 1]
+                yield from expand(i + 2, close)
+                i = close + 1
+                if i < end and tokens[i] not in ("*", "+", "?"):
+                    yield lexed[i]  # separator
+                    i += 1
+            else:
+                yield lexed[i]
+            i += 1
+
+    i = body + 1
+    while i < groups[body]:
+        if i in groups:
+            arrow = groups[i] + 1
+            if tokens[arrow:arrow + 2] == ["=", ">"] and arrow + 2 in groups:
+                close = groups[arrow + 2]
+                if any(token in {"struct", "Default"} for token in tokens[arrow + 3:close]):
+                    yield list(expand(arrow + 3, close))
+                i = close + 1
+                continue
+        i += 1
+
+
+def production_records(source, lexed=None, template=None):
+    if lexed is None:
+        lexed = list(rust_tokens(source))
     tokens = [token for token, _ in lexed]
     groups = rust_groups(tokens)
     records, defaults, excluded = [], set(), []
@@ -2280,13 +2315,24 @@ def production_records(source):
                     body = rust_decl_end(tokens, groups, body + 1, {"{", ";"})
                 if enabled and kind == "impl":
                     for j in range(head + 1, body - 2):
-                        if tokens[j:j + 2] == ["Default", "for"]:
+                        if tokens[j:j + 2] == ["Default", "for"] and tokens[j + 2] != "$":
                             defaults.add((*module, tokens[j + 2]))
-                elif enabled and public and body in groups and tokens[head + 1] != "$":
+                elif enabled and public and body in groups:
+                    name = tokens[head + 1]
                     fields = public_record_fields(tokens, groups, body, macro)
+                    if name == "$":
+                        name = f"{template}!(${tokens[head + 2]})"
+                        # The call site supplies the concrete name and attributes.
+                        if template == "fields_with_defaults" and any(a[:1] == ["$"] for a in attrs):
+                            fields = ""
+                        # Fixed coordinate and identity newtypes, only in their single-field forms.
+                        if tokens[body] == "(" and (template, fields) in {
+                            ("coordinate", "usize"), ("identity", "u64"), ("identifier", "NonZeroU64"),
+                        }:
+                            fields = ""
                     if fields:
                         line = source.count("\n", 0, lexed[i][1]) + 1
-                        records.append(((*module, tokens[head + 1]), fields, attrs, line))
+                        records.append(((*module, name), fields, attrs, line))
                 i = groups.get(body, body) + 1
             elif tokens[head + 1:head + 2] == ["!"] and head + 2 in groups:
                 body = head + 2
@@ -2294,6 +2340,12 @@ def production_records(source):
                     visit(body + 1, groups[body], module, kind)
                 i = groups[body] + 1
             elif kind == "macro_rules" and head + 3 in groups:
+                if enabled:
+                    for arm in record_templates(lexed, tokens, groups, head + 3):
+                        items, impls, _ = production_records(source, arm, tokens[head + 2])
+                        records.extend(((*module, *name), fields, attrs, line)
+                                       for name, fields, attrs, line in items)
+                        defaults.update((*module, *name) for name in impls)
                 i = groups[head + 3] + 1
             else:
                 i = groups.get(i, i) + 1
@@ -2636,14 +2688,16 @@ DEFAULT_SEAM_SUFFIXES = (
     "FormatSpec", "Constraint", "Labels", "StaticMetrics", "Sampler",
     "Stroke", "StrokeDash", "ParticleInit", "GridSection", "SourceEditBatch",
     "Budget", "GoldenTolerance", "MatrixConfig", "StepOracles", "ViewportGesturePolicy",
-    "FocusRecovery", "FocusScope", "NavNeighbors", "PresentationUpdate",
-    "Animation", "Placement", "ContainerQueryScope", "TextureResource",
-    "AspectRatioSizing", "ControlSemantics", "TextShadow", "TextStroke", "ThemedBackground",
 )
 # Match individual names exactly so unrelated records such as BlockDropTarget stay independent.
 DEFAULT_SEAMS = (
     *DEFAULT_SEAM_SUFFIXES, "DropTarget", "ControlMetadata",
     "LocalizationProfile", "GpuAdmissionBudget",
+    "FocusRecovery", "FocusScope", "NavNeighbors", "PresentationUpdate",
+    "Animation", "Placement", "ContainerQueryScope", "TextureResource",
+    "AspectRatioSizing", "ControlSemantics", "TextShadow", "TextStroke", "ThemedBackground",
+    "PatchImpactReport", "Breakpoints", "GestureSlop", "SpringSpec", "SandboxRenderQuota",
+    "UiBlueprint", "SurfaceRuntime", "ResolvedTextStyle", "ContainerQueryLayout",
 )
 
 

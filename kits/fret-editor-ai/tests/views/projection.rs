@@ -774,7 +774,7 @@ fn synthetic_only_line_keeps_accesskit_caret_without_exporting_preview() {
             f.view.visit_a11y_runs(&mut |r| {
                 assert!(!r.text().contains("preview"));
                 if r.run_key() == selection.focus.0 {
-                    assert_eq!(r.run().bytes, at..at);
+                    assert_eq!(r.run().bytes(), at..at);
                     assert!(r.text().is_empty());
                     found = true;
                 }
@@ -1138,7 +1138,7 @@ fn wrapped_synthetic_caret_and_accessibility_share_affinity_and_visual_row() {
                 check(projection.runs()[0].bounds);
                 let mut count = 0;
                 f.view.visit_a11y_runs(&mut |r| {
-                    check(r.run().bounds);
+                    check(r.run().bounds());
                     count += 1;
                 });
                 assert_eq!(count, 1);

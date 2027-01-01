@@ -50,7 +50,7 @@ struct Transform {
 }
 
 let mut model = Transform { scale: 1.0, mode: Mode::Local, id: 42, history: vec![] };
-assert_eq!(model.schema().fields.len(), 3);
+assert_eq!(model.schema().fields().len(), 3);
 assert!(model.set_field("transform.scale", UiValue::F64(2.0)));
 assert!(model.set_field("mode", UiValue::Str("World space".into())));
 assert!(!model.set_field("id", UiValue::I64(0)));

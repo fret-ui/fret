@@ -431,24 +431,6 @@ impl ReloadEvidence {
         [const] fn with_instance(instance: Option<InstanceId>);
         [const] fn with_ordinal(ordinal: Option<usize>);
     }
-
-    /// Returns the matching key, handle, instance and sibling ordinal.
-    pub fn into_parts(
-        self,
-    ) -> (
-        Option<SmolStr>,
-        Option<SmolStr>,
-        Option<InstanceId>,
-        Option<usize>,
-    ) {
-        let Self {
-            key,
-            handle,
-            instance,
-            ordinal,
-        } = self;
-        (key, handle, instance, ordinal)
-    }
 }
 
 impl ReloadResources {
@@ -494,42 +476,6 @@ impl ReloadResources {
         [const] fn with_host_children(host_children: ReloadDecision);
         [const] fn with_presence(presence: ReloadDecision);
         [const] fn with_event_route(event_route: ReloadDecision);
-    }
-
-    /// Returns decisions for retained state, editor, IME, focus, capture,
-    /// host children, presence and the event route.
-    pub fn into_parts(
-        self,
-    ) -> (
-        ReloadDecision,
-        ReloadDecision,
-        ReloadDecision,
-        ReloadDecision,
-        ReloadDecision,
-        ReloadDecision,
-        ReloadDecision,
-        ReloadDecision,
-    ) {
-        let Self {
-            retained_state,
-            editor,
-            ime,
-            focus,
-            capture,
-            host_children,
-            presence,
-            event_route,
-        } = self;
-        (
-            retained_state,
-            editor,
-            ime,
-            focus,
-            capture,
-            host_children,
-            presence,
-            event_route,
-        )
     }
 }
 
@@ -577,43 +523,12 @@ impl ReloadSurvivor {
         fn with_evidence(evidence: ReloadEvidence);
         [const] fn with_decision(decision: ReloadDecision);
     }
-
-    /// Returns both identities, both source sites, evidence, the node decision and resource decisions.
-    pub fn into_parts(
-        self,
-    ) -> (
-        NodeId,
-        Option<NodeId>,
-        Span,
-        Option<Span>,
-        ReloadEvidence,
-        ReloadDecision,
-        ReloadResources,
-    ) {
-        let Self {
-            previous,
-            current,
-            site,
-            current_site,
-            evidence,
-            decision,
-            resources,
-        } = self;
-        (
-            previous,
-            current,
-            site,
-            current_site,
-            evidence,
-            decision,
-            resources,
-        )
-    }
 }
 
 data_records! {
     /// Source-level properties and widget parts for an authored tag.
     #[non_exhaustive]
+    #[must_use]
     [Clone, Copy] pub struct TagSpec {
         /// Registered tag spelling.
         pub tag: &'static str,

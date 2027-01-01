@@ -122,6 +122,7 @@ impl CommandDescriptor {
     }
 
     /// Documents a controller-owned shortcut without registering another input route.
+    #[must_use]
     pub fn with_shortcut_hint(mut self, hint: impl Into<SmolStr>) -> Self {
         self.shortcut_hint = Some(hint.into());
         self
@@ -133,6 +134,7 @@ impl CommandDescriptor {
     }
 
     /// Sets the icon key used by command surfaces.
+    #[must_use]
     pub fn with_icon(mut self, icon: impl Into<SmolStr>) -> Self {
         self.icon = Some(icon.into());
         self
@@ -144,6 +146,7 @@ impl CommandDescriptor {
     }
 
     /// Sets the display category for menus and palettes.
+    #[must_use]
     pub fn with_category(mut self, category: impl Into<SmolStr>) -> Self {
         self.category = Some(category.into());
         self
@@ -155,6 +158,7 @@ impl CommandDescriptor {
     }
 
     /// Computes checked state from the same resolved arguments as availability.
+    #[must_use]
     pub fn with_checked(
         mut self,
         checked: impl Fn(&UiTree, &CommandContext, Option<&UiValue>) -> bool + Send + Sync + 'static,
@@ -164,6 +168,7 @@ impl CommandDescriptor {
     }
 
     /// Evaluates the command against its opening context and the arguments it will receive.
+    #[must_use]
     pub fn with_enablement(
         self,
         enabled: impl Fn(&UiTree, &CommandContext, Option<&UiValue>) -> bool + Send + Sync + 'static,
@@ -178,6 +183,7 @@ impl CommandDescriptor {
     }
 
     /// Supplies the availability check run after validating context and resolving arguments.
+    #[must_use]
     pub fn with_availability(
         mut self,
         evaluate: impl Fn(&UiTree, &CommandContext, Option<&UiValue>) -> CommandAvailability
@@ -190,12 +196,14 @@ impl CommandDescriptor {
     }
 
     /// Sets the undo metadata carried with successful invocations.
+    #[must_use]
     pub fn with_undo_policy(mut self, undo_policy: UndoPolicy) -> Self {
         self.undo_policy = undo_policy;
         self
     }
 
     /// Supplies context-dependent arguments when the caller or shortcut has no explicit value.
+    #[must_use]
     pub fn with_argument_resolver(
         mut self,
         resolve: impl Fn(&UiTree, &CommandContext) -> Option<UiValue> + Send + Sync + 'static,

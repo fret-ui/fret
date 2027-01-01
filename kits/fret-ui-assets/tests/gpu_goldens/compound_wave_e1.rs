@@ -1085,11 +1085,11 @@ fn compound_wave_e1_interactive_filtering_subpages_table_sort_and_zero_alloc() {
             let _ = ui.tree.tick_animations(0.016);
             let now_ns = ui.tree.frame_monotonic_ns();
             let tree_parked =
-                ui.tree.surface_wake_demand(root, now_ns).demand == WakeDemand::Parked;
+                ui.tree.surface_wake_demand(root, now_ns).demand() == WakeDemand::Parked;
             let timer_parked = ui
                 .base
                 .surface_timer_wake_demand(&ui.tree, root, now_ns)
-                .demand
+                .demand()
                 == WakeDemand::Parked;
             let (tree, text) = ui.tree_and_text_cache();
             extract_draw_list_unobserved(tree, root, text, &mut cache, scale, &mut list);

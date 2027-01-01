@@ -581,7 +581,7 @@ fn motion(ui: &HostedSurface) -> (bool, Vec<String>) {
     let mut settled = ui
         .controls
         .surface_timer_wake_demand(&ui.tree, ui.root, now)
-        .demand
+        .demand()
         == WakeDemand::Parked
         && ui.tree.key_chord_deadline().is_none()
         && !ui.store.has_pending_publication(&ui.tree)
@@ -970,20 +970,20 @@ impl ExternalDriverExecutor {
 }
 
 fn routing_block(entry: &RoutingTraceEntry) -> Option<DriverInputBlock> {
-    let block = match entry.reason {
+    let block = match entry.reason() {
         RoutingReason::ModalTrap => DriverInputBlock::FocusTrap,
         RoutingReason::Ineligible => DriverInputBlock::Disabled,
         RoutingReason::Capture => DriverInputBlock::Capture,
         RoutingReason::OverlayBoundary => DriverInputBlock::Overlay,
         RoutingReason::PointerFilter => DriverInputBlock::PointerFilter,
         RoutingReason::WindowInactive => DriverInputBlock::WindowInactive,
-        _ if entry.event == RoutingEvent::Pointer
-            && entry.gesture_owner.is_some()
-            && entry.gesture_owner != entry.hit_target =>
+        _ if entry.event() == RoutingEvent::Pointer
+            && entry.gesture_owner().is_some()
+            && entry.gesture_owner() != entry.hit_target() =>
         {
             DriverInputBlock::Capture
         }
-        RoutingReason::NoTarget if entry.final_target.is_none() => DriverInputBlock::HitNone,
+        RoutingReason::NoTarget if entry.final_target().is_none() => DriverInputBlock::HitNone,
         _ => return None,
     };
     Some(block)
