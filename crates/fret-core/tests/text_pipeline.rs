@@ -1051,3 +1051,181 @@ fn paragraph_modulation_uses_visual_clusters_and_reuses_draw_storage() {
         Err(ParagraphPaintError::FontScopeMismatch)
     );
 }
+
+#[test]
+fn variable_font_paint_bounds_enclose_baked_glyphs_and_stay_incremental() {
+    use fret_core::paint::{PaintBoundsCache, PaintDamagePath, extract_draw_list_with_damage};
+    use fret_render::raster::{BakedGlyphRepresentation, GlyphBakeRecipe, GlyphRasterizer};
+
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(include_bytes!(
+        "../../../registries/fret-ui-app/fonts/InterVariable.ttf"
+    ));
+    let mut bounds_cache = PaintBoundsCache::default();
+    let mut rasterizer = GlyphRasterizer::default();
+
+    let cases = [
+        (15.0, FontWeight::NORMAL, FontStyle::Normal),
+        (32.0, FontWeight::BOLD, FontStyle::Normal),
+        (24.0, FontWeight::BLACK, FontStyle::Oblique(Some(14.0))),
+        (18.0, FontWeight::LIGHT, FontStyle::Italic),
+    ];
+    for (size_px, weight, slant) in cases {
+        let style = TextStyle::default().with(|s| {
+            s.font_size = Length::Px(size_px);
+            s.font_weight = weight;
+            s.font_style = slant;
+        });
+        let paragraph = shape(&mut cache, "AgjpqW 0123", style);
+        let mut list = DrawList::new();
+        paragraph
+            .emit_draw_list([12.0, 20.0], Color::BLACK, &mut list)
+            .unwrap();
+        let glyph_cmd = list
+            .commands()
+            .iter()
+            .find(|cmd| matches!(cmd, DrawCmd::GlyphRun { .. }))
+            .expect("variable text emits a GlyphRun");
+        assert!(
+            list.glyphs().iter().any(|g| {
+                cache
+                    .font(g.key.font_id)
+                    .is_some_and(|f| f.normalized_coords.iter().any(|&c| c != 0))
+            }),
+            "case ({size_px}, {weight:?}, {slant:?}) must exercise non-default variable coordinates"
+        );
+
+        let local = bounds_cache
+            .local_bounds(&list, glyph_cmd, &cache, 1.0)
+            .expect("variable monochrome outline font must produce conservative bounds");
+        assert!(local.width > 0.0 && local.height > 0.0);
+
+        // Warm lookups must incur zero heap allocations.
+        assert_eq!(
+            allocation_counter::measure(|| {
+                assert_eq!(
+                    bounds_cache.local_bounds(&list, glyph_cmd, &cache, 1.0),
+                    Some(local)
+                );
+            })
+            .count_total,
+            0
+        );
+
+        for glyph in list.glyphs() {
+            let source = cache.resolve_font(glyph.key.font_id).unwrap();
+            let recipe =
+                GlyphBakeRecipe::new(BakedGlyphRepresentation::Coverage, glyph.key.size_px_q4);
+            if let Some(baked) = rasterizer
+                .bake_glyph(&source, glyph.key.glyph_id, recipe)
+                .unwrap()
+            {
+                let b = baked.bounds;
+                let gx0 = glyph.x + b.x;
+                let gy0 = glyph.y + b.y;
+                let gx1 = gx0 + b.width;
+                let gy1 = gy0 + b.height;
+                assert!(
+                    gx0 >= local.x
+                        && gy0 >= local.y
+                        && gx1 <= local.x + local.width
+                        && gy1 <= local.y + local.height,
+                    "glyph {:?} baked box [{gx0}, {gy0}, {gx1}, {gy1}] escaped conservative bounds {local:?}",
+                    glyph.key
+                );
+            }
+        }
+    }
+
+    // Space-only variable runs have empty ink and must not fall back to full damage.
+    let spaces = shape(
+        &mut cache,
+        "   ",
+        TextStyle::default().with(|s| s.font_size = Length::Px(24.0)),
+    );
+    let mut space_list = DrawList::new();
+    spaces
+        .emit_draw_list([0.0, 0.0], Color::BLACK, &mut space_list)
+        .unwrap();
+    for cmd in space_list.commands() {
+        if matches!(cmd, DrawCmd::GlyphRun { .. }) {
+            assert_eq!(
+                bounds_cache.local_bounds(&space_list, cmd, &cache, 1.0),
+                Some(Rect::default())
+            );
+        }
+    }
+
+    // End-to-end PaintDamage must remain incremental when editing variable-font text.
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(640.0);
+            s.height = Length::Px(480.0);
+        }),
+    );
+    let text_style = TextStyle::default().with(|s| {
+        s.font_size = Length::Px(16.0);
+        s.font_weight = FontWeight::MEDIUM;
+    });
+    let line_a = tree
+        .spawn_child(
+            root,
+            NodeKind::Text("Heading line".into()),
+            NodeStyle::default(),
+        )
+        .unwrap();
+    tree.node_mut(line_a)
+        .unwrap()
+        .set_text_style(Some(text_style.clone()))
+        .unwrap();
+    let line_b = tree
+        .spawn_child(
+            root,
+            NodeKind::Text("Body paragraph".into()),
+            NodeStyle::default(),
+        )
+        .unwrap();
+    tree.node_mut(line_b)
+        .unwrap()
+        .set_text_style(Some(text_style))
+        .unwrap();
+
+    let mut paint_cache = PaintCache::new();
+    let mut draw_list = DrawList::new();
+    let vp = ViewportMetrics::new([640.0, 480.0]);
+
+    tree.layout(LayoutPass::new(vp).with_text(&mut cache, 1.0));
+    tree.clear_dirty();
+    extract_draw_list_with_damage(
+        &tree,
+        root,
+        &mut cache,
+        &mut paint_cache,
+        1.0,
+        &mut draw_list,
+    );
+
+    tree.set_text_authoritative(line_b, "Body paragraph edited")
+        .unwrap();
+    tree.layout(LayoutPass::new(vp).with_text(&mut cache, 1.0));
+    tree.clear_dirty();
+    let damage = extract_draw_list_with_damage(
+        &tree,
+        root,
+        &mut cache,
+        &mut paint_cache,
+        1.0,
+        &mut draw_list,
+    );
+    assert_eq!(
+        paint_cache.last_stats().damage,
+        PaintDamagePath::Incremental
+    );
+    let damage_area = damage.area();
+    assert!(
+        damage_area > 0.0 && damage_area < 640.0 * 480.0 * 0.5,
+        "expected tight incremental damage for variable-font edit, got area={damage_area}"
+    );
+}
