@@ -1,0 +1,305 @@
+#![forbid(unsafe_code)]
+
+use std::time::Instant;
+
+use fret_a11y::{Accessibility, GraftTarget, accesskit::TreeId};
+use fret_bench::accessibility::Consumer;
+use fret_bench::fret_support::{layout_with_text, spawn_child, text_cache};
+use fret_core::{
+    NodeId, NodeKind, NodeStyle, UiTree,
+    layout::{FlexDirection, Length, Overflow},
+    semantics::{SemanticsActions, SemanticsFlags, SemanticsNode, SemanticsRole},
+};
+use serde::Serialize;
+
+const SECTIONS: usize = 13;
+const ITEMS_PER_SECTION: usize = 1_000; // 13 * 1000 * 3 = 39,000 nodes (+ root + sections)
+
+#[derive(Serialize)]
+struct A11yBenchRow {
+    scenario: &'static str,
+    ui_nodes: usize,
+    wall_ms: f64,
+    allocations: u64,
+    updates: usize,
+    emitted_nodes: usize,
+    consumer_peak_nodes: usize,
+}
+
+struct RowNodes {
+    button: NodeId,
+    label: NodeId,
+}
+
+struct FixtureScene {
+    tree: UiTree,
+    root: NodeId,
+    sections: Vec<NodeId>,
+    items: Vec<RowNodes>,
+}
+
+fn main() {
+    let FixtureScene {
+        mut tree,
+        root,
+        sections,
+        mut items,
+    } = build_39k_tree();
+    let mut text = text_cache();
+    layout_with_text(&mut tree, &mut text, (1280.0, 720.0));
+    let ui_nodes = tree.len();
+    let target = GraftTarget::new(TreeId::ROOT, 1.0);
+
+    let mut rows = Vec::new();
+
+    // 1. Idle off: mutate one node with A11y inactive.
+    {
+        let mut bridge = Accessibility::default();
+        let target_label = items[0].label;
+        let mut wall_ms = 0.0;
+        let mut count = 0usize;
+        let alloc = allocation_counter::measure(|| {
+            let start = Instant::now();
+            tree.set_text_authoritative(target_label, "Idle off tick")
+                .unwrap();
+            let updates = bridge.update(&tree, root, &mut text, target);
+            count = updates.len();
+            wall_ms = start.elapsed().as_secs_f64() * 1000.0;
+        });
+        rows.push(A11yBenchRow {
+            scenario: "A11y-39k-IdleOff",
+            ui_nodes,
+            wall_ms: round3(wall_ms),
+            allocations: alloc.count_total,
+            updates: count,
+            emitted_nodes: 0,
+            consumer_peak_nodes: 0,
+        });
+    }
+
+    // 2. Initial activation (39k UI nodes -> ~51k AccessKit nodes).
+    let mut bridge = Accessibility::default();
+    let mut consumer = Consumer::default();
+    bridge.set_active(true);
+    {
+        let mut emitted = 0usize;
+        let mut count = 0usize;
+        let mut wall_ms = 0.0;
+        let alloc = allocation_counter::measure(|| {
+            let start = Instant::now();
+            let updates = bridge.update(&tree, root, &mut text, target);
+            count = updates.len();
+            for u in updates {
+                emitted += u.nodes.len();
+                consumer.apply(u);
+            }
+            wall_ms = start.elapsed().as_secs_f64() * 1000.0;
+        });
+        rows.push(A11yBenchRow {
+            scenario: "A11y-39k-InitialActivate",
+            ui_nodes,
+            wall_ms: round3(wall_ms),
+            allocations: alloc.count_total,
+            updates: count,
+            emitted_nodes: emitted,
+            consumer_peak_nodes: consumer.peak_nodes,
+        });
+    }
+
+    // 3. Steady scroll transform tick (small incremental update).
+    {
+        let scroll_section = sections[0];
+        let mut emitted = 0usize;
+        let mut count = 0usize;
+        let mut wall_ms = 0.0;
+        let alloc = allocation_counter::measure(|| {
+            let start = Instant::now();
+            let _ = tree.set_scroll_offset(scroll_section, [0.0, 48.0]);
+            let updates = bridge.update(&tree, root, &mut text, target);
+            count = updates.len();
+            for u in updates {
+                emitted += u.nodes.len();
+                consumer.apply(u);
+            }
+            wall_ms = start.elapsed().as_secs_f64() * 1000.0;
+        });
+        rows.push(A11yBenchRow {
+            scenario: "A11y-39k-ScrollSteady",
+            ui_nodes,
+            wall_ms: round3(wall_ms),
+            allocations: alloc.count_total,
+            updates: count,
+            emitted_nodes: emitted,
+            consumer_peak_nodes: consumer.peak_nodes,
+        });
+    }
+
+    // 4. Tab switch: remove 1 section (3,000 nodes) + mount 1 fresh section (3,000 nodes) = 6,000 structural ops.
+    {
+        let tab_host = sections[SECTIONS - 1];
+        let removed_count = tree.remove_children(tab_host).unwrap();
+        assert_eq!(removed_count, ITEMS_PER_SECTION);
+        let mut fresh = Vec::with_capacity(ITEMS_PER_SECTION);
+        for i in 0..ITEMS_PER_SECTION {
+            fresh.push(spawn_row(&mut tree, tab_host, 900_000 + i));
+        }
+        items.truncate((SECTIONS - 1) * ITEMS_PER_SECTION);
+        items.extend(fresh);
+        layout_with_text(&mut tree, &mut text, (1280.0, 720.0));
+
+        let mut emitted = 0usize;
+        let mut count = 0usize;
+        let mut wall_ms = 0.0;
+        let alloc = allocation_counter::measure(|| {
+            let start = Instant::now();
+            let updates = bridge.update(&tree, root, &mut text, target);
+            count = updates.len();
+            for u in updates {
+                emitted += u.nodes.len();
+                consumer.apply(u);
+            }
+            wall_ms = start.elapsed().as_secs_f64() * 1000.0;
+        });
+        rows.push(A11yBenchRow {
+            scenario: "A11y-39k-TabSwitch-6k",
+            ui_nodes: tree.len(),
+            wall_ms: round3(wall_ms),
+            allocations: alloc.count_total,
+            updates: count,
+            emitted_nodes: emitted,
+            consumer_peak_nodes: consumer.peak_nodes,
+        });
+    }
+
+    // 5. 10k burst mutations (>4,096 old cap, <65,536 new cap).
+    {
+        for i in 0..10_000usize {
+            let btn = items[i % items.len()].button;
+            set_button_semantics(&mut tree, btn, format!("Burst item {i}"));
+        }
+        let mut emitted = 0usize;
+        let mut count = 0usize;
+        let mut wall_ms = 0.0;
+        let alloc = allocation_counter::measure(|| {
+            let start = Instant::now();
+            let updates = bridge.update(&tree, root, &mut text, target);
+            count = updates.len();
+            for u in updates {
+                emitted += u.nodes.len();
+                consumer.apply(u);
+            }
+            wall_ms = start.elapsed().as_secs_f64() * 1000.0;
+        });
+        rows.push(A11yBenchRow {
+            scenario: "A11y-39k-Burst-10k",
+            ui_nodes: tree.len(),
+            wall_ms: round3(wall_ms),
+            allocations: alloc.count_total,
+            updates: count,
+            emitted_nodes: emitted,
+            consumer_peak_nodes: consumer.peak_nodes,
+        });
+    }
+
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&rows).expect("serialize a11y bench")
+    );
+}
+
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
+fn set_button_semantics(tree: &mut UiTree, id: NodeId, label: String) {
+    tree.node_mut(id)
+        .unwrap()
+        .set_semantics(Some(SemanticsNode::default().with(|s| {
+            s.role = SemanticsRole::Button;
+            s.flags = SemanticsFlags::FOCUSABLE;
+            s.actions = SemanticsActions::ACTIVATE | SemanticsActions::FOCUS;
+            s.label = Some(label.into());
+        })))
+        .unwrap();
+}
+
+fn spawn_row(tree: &mut UiTree, parent: NodeId, idx: usize) -> RowNodes {
+    let row = spawn_child(
+        tree,
+        parent,
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(1200.0);
+            s.height = Length::Px(28.0);
+        }),
+    );
+    tree.node_mut(row)
+        .unwrap()
+        .set_semantics(Some(
+            SemanticsNode::default().with(|s| s.role = SemanticsRole::ListItem),
+        ))
+        .unwrap();
+
+    let button = spawn_child(
+        tree,
+        row,
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(80.0);
+            s.height = Length::Px(24.0);
+        }),
+    );
+    set_button_semantics(tree, button, format!("Action {idx}"));
+
+    let label = spawn_child(
+        tree,
+        row,
+        NodeKind::Text(format!("Row {idx}").into()),
+        NodeStyle::default(),
+    );
+    RowNodes { button, label }
+}
+
+fn build_39k_tree() -> FixtureScene {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(1280.0);
+            s.height = Length::Px(720.0);
+            s.flex_direction = FlexDirection::Column;
+        }),
+    );
+    let mut sections = Vec::with_capacity(SECTIONS);
+    let mut items = Vec::with_capacity(SECTIONS * ITEMS_PER_SECTION);
+    for s in 0..SECTIONS {
+        let section = spawn_child(
+            &mut tree,
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|st| {
+                st.width = Length::Px(1280.0);
+                st.height = Length::Px(54.0);
+                st.flex_direction = FlexDirection::Column;
+                st.overflow_y = Overflow::Scroll;
+            }),
+        );
+        tree.node_mut(section)
+            .unwrap()
+            .set_semantics(Some(SemanticsNode::default().with(|sem| {
+                sem.role = SemanticsRole::List;
+                sem.label = Some(format!("Section {s}").into());
+            })))
+            .unwrap();
+        sections.push(section);
+        for i in 0..ITEMS_PER_SECTION {
+            items.push(spawn_row(&mut tree, section, s * ITEMS_PER_SECTION + i));
+        }
+    }
+    FixtureScene {
+        tree,
+        root,
+        sections,
+        items,
+    }
+}
