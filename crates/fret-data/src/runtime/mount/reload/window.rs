@@ -6,8 +6,8 @@ use super::super::{
     build::{SiteIdentity, VirtualRow, VirtualWindow, site_identity, virtual_row_identity},
     rom, style, tree_error,
     virtual_window::{
-        AdmitWindowScratch, EditPin, EditPins, Occupant, Placement, ReadingView, WindowGeometry,
-        WindowTracks, admit_window_into, occupant_value,
+        AdmitWindowScratch, EditPin, EditPins, Occupant, Placement, PreparedReading, ReadingView,
+        WindowGeometry, WindowTracks, admit_window_into, occupant_value,
     },
 };
 use super::commit::retire_subtree;
@@ -37,6 +37,7 @@ pub(crate) struct VirtualUpdateScratch {
     owned_nodes: FxHashSet<NodeId>,
     old_rows: Vec<Option<VirtualRow>>,
     windows: Vec<WindowUpdate>,
+    readings: Vec<PreparedReading>,
     writes: Vec<(usize, u16, UiValue)>,
     orders: Vec<OrderPlan>,
     recycled: Vec<RecycledRow>,
@@ -54,6 +55,7 @@ impl super::super::ScratchBuffer for VirtualUpdateScratch {
         self.edit_pins.clear();
         self.admit_scratch.admission.clear_keys();
         self.occupants.clear();
+        self.readings.clear();
         self.previous.clear();
         self.old_rows.clear();
         self.undo.clear();
@@ -177,7 +179,6 @@ enum GeometryUpdate {
     ReuseInPlace {
         revision: crate::patch::VirtualRevision,
         order_revision: Option<u64>,
-        reanchor: bool,
     },
     Replace(Box<WindowGeometry>),
 }
@@ -576,32 +577,43 @@ impl MountedBundle {
                     }
                 }
             }
-            update.geometry = if old.same_order_and_provider_sizes(next) {
-                GeometryUpdate::ReuseInPlace {
-                    revision: super::super::adapter_revision(next),
-                    order_revision: next.order_revision(),
-                    reanchor: !old.same_sticky_bands(next),
+            let reuse = old.same_order_and_provider_sizes(next);
+            let mut replacement = (!reuse).then(Box::<WindowGeometry>::default);
+            let reading = if let Some(parent) = window.parent {
+                let parent = self.bundle.nodes[parent].node;
+                let tracks = WindowTracks {
+                    snapshot: next,
+                    admitted: &update.admitted,
+                    budget: window.budget,
+                };
+                let view = ReadingView {
+                    scroll: tree.scroll_offset(parent),
+                    axes: window.scroll_axes(&self.bundle.nodes, tree),
+                    layout: tree.surface_geometry_revision(parent),
+                };
+                if let Some(geometry) = &mut replacement {
+                    geometry.restore_from(window, old, tracks, view)?;
                 }
-            } else {
-                let mut geometry = WindowGeometry::default();
-                if let Some(parent) = window.parent {
-                    let parent = self.bundle.nodes[parent].node;
-                    geometry.restore_from(
+                replacement
+                    .as_deref()
+                    .unwrap_or(&window.geometry)
+                    .prepare_reading(
                         window,
                         old,
-                        WindowTracks {
-                            snapshot: next,
-                            admitted: &update.admitted,
-                            budget: window.budget,
-                        },
-                        ReadingView {
-                            scroll: tree.scroll_offset(parent),
-                            axes: window.scroll_axes(&self.bundle.nodes, tree),
-                            layout: tree.surface_geometry_revision(parent),
-                        },
-                    )?;
-                }
-                GeometryUpdate::Replace(Box::new(geometry))
+                        tracks,
+                        view,
+                        reuse && !old.same_sticky_bands(next),
+                    )?
+            } else {
+                PreparedReading::default()
+            };
+            scratch.readings.push(reading);
+            update.geometry = match replacement {
+                Some(geometry) => GeometryUpdate::Replace(geometry),
+                None => GeometryUpdate::ReuseInPlace {
+                    revision: super::super::adapter_revision(next),
+                    order_revision: next.order_revision(),
+                },
             };
             scratch.windows.push(update);
         }
@@ -1008,6 +1020,28 @@ impl MountedBundle {
             self.rollback_virtual_update(tree, store, scratch)?;
             return Err(error);
         }
+        // A one-row slide can take an entire window to touch every physical slot.
+        // Warm their sparse lifecycle indexes together on the first rebind.
+        if !scratch.recycled.is_empty()
+            && let Some(windows) = self.bundle.virtual_windows.get_mut(&id)
+        {
+            let mut nodes = 0;
+            let mut roots = 0;
+            let mut has_keys = false;
+            for window in windows.iter_mut().filter(|w| !w.recycling_reserved) {
+                for row in &window.rows {
+                    for node in self.bundle.nodes.range(row.nodes.clone()) {
+                        nodes += 1;
+                        roots += usize::from(node.parent == window.parent);
+                        has_keys |= tree.key(node.node).is_some();
+                    }
+                }
+                window.recycling_reserved = true;
+            }
+            if nodes != 0 {
+                tree.reserve_virtual_recycling(nodes, roots, has_keys);
+            }
+        }
         tree.reset_virtual_subtrees(
             scratch
                 .recycled
@@ -1048,15 +1082,7 @@ impl MountedBundle {
             }
         }
         // Swap adapters into self before recycling row leases so leases bind to the new revision.
-        // Keep `old_snapshot` cloned (Arc bump = 0 B) in case sticky band reanchor needs it.
-        let old_snapshot = self.host.virtual_adapters.get(&id).cloned();
         self.publish_staged_adapters()?;
-        let next_snapshot = self
-            .host
-            .virtual_adapters
-            .get(&id)
-            .cloned()
-            .ok_or(rom::INVALID)?;
         if let Some(windows) = self.bundle.virtual_windows.get_mut(&id) {
             for (ordinal, (window, mut update)) in windows
                 .iter_mut()
@@ -1137,26 +1163,7 @@ impl MountedBundle {
                     GeometryUpdate::ReuseInPlace {
                         revision,
                         order_revision,
-                        reanchor,
                     } => {
-                        if reanchor
-                            && let Some(old_snap) = &old_snapshot
-                            && let Some(parent_idx) = window.parent
-                        {
-                            let parent = self.bundle.nodes[parent_idx].node;
-                            window.geometry.reanchor_for_band_change(
-                                old_snap,
-                                &window.admitted,
-                                &next_snapshot,
-                                &update.admitted,
-                                window.budget,
-                                ReadingView {
-                                    scroll: tree.scroll_offset(parent),
-                                    axes: window.scroll_axes(&self.bundle.nodes, tree),
-                                    layout: tree.surface_geometry_revision(parent),
-                                },
-                            )?;
-                        }
                         window
                             .geometry
                             .adopt_scroll_revision(revision, order_revision);
@@ -1180,9 +1187,11 @@ impl MountedBundle {
         if let Some(rev_slot) = self.bundle.virtual_revisions.get_mut(&id) {
             *rev_slot = Some(next_rev);
         } else {
-            self.bundle.virtual_revisions.insert(id, Some(next_rev));
+            self.bundle
+                .virtual_revisions
+                .insert(id.clone(), Some(next_rev));
         }
-        if self.refresh_virtual_geometry(tree, store)? {
+        if self.publish_virtual_geometry(tree, store, &id, &mut scratch.readings)? {
             self.refresh_dirty(tree, store)?;
         }
         for order in &scratch.orders {
@@ -1401,4 +1410,339 @@ export component Main() {
         .unwrap();
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.style(node).unwrap().opacity, 0.25);
+}
+
+#[cfg(all(test, feature = "source"))]
+mod publication_tests {
+    use super::*;
+    use crate::{
+        ValueKey,
+        patch::{
+            VirtualAdapterError, VirtualAxis, VirtualAxisSize, VirtualAxisWindow, VirtualKeyOracle,
+            VirtualRevision, VirtualWindowItem, VirtualWindowSnapshot,
+        },
+        runtime::{BundleMountOptions, FretBundle},
+    };
+    use fret_core::layout::{LayoutPass, ViewportMetrics};
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+    #[derive(Debug)]
+    struct Keys {
+        revision: VirtualRevision,
+        fail_at: Option<usize>,
+        fail_reverse: Option<usize>,
+        closed: AtomicBool,
+    }
+
+    impl Keys {
+        fn new(revision: u64) -> Self {
+            Self {
+                revision: VirtualRevision {
+                    generation: 1,
+                    revision,
+                },
+                fail_at: None,
+                fail_reverse: None,
+                closed: false.into(),
+            }
+        }
+    }
+
+    impl VirtualKeyOracle for Keys {
+        fn revision(&self) -> VirtualRevision {
+            self.revision
+        }
+        fn key_at(
+            &self,
+            _: VirtualRevision,
+            _: VirtualAxis,
+            index: usize,
+        ) -> Result<Option<ValueKey>, VirtualAdapterError> {
+            assert!(!self.closed.load(Relaxed), "key_at during publish");
+            if self.fail_at == Some(index) {
+                return Err(VirtualAdapterError::InvalidKey);
+            }
+            Ok(Some(ValueKey::U64(index as u64)))
+        }
+        fn index_of(
+            &self,
+            _: VirtualRevision,
+            _: VirtualAxis,
+            key: &ValueKey,
+        ) -> Result<Option<usize>, VirtualAdapterError> {
+            assert!(!self.closed.load(Relaxed), "index_of during publish");
+            let ValueKey::U64(index) = key else {
+                return Ok(None);
+            };
+            if self.fail_reverse == Some(*index as usize) {
+                return Err(VirtualAdapterError::InvalidKey);
+            }
+            Ok(Some(*index as usize))
+        }
+    }
+
+    fn item(row: usize) -> VirtualWindowItem {
+        VirtualWindowItem {
+            row,
+            column: None,
+            value: UiValue::I64(row as i64),
+            fields: vec![],
+        }
+    }
+
+    fn snapshot(
+        keys: Arc<Keys>,
+        visible: Range<usize>,
+        sticky: Vec<usize>,
+        sizes: VirtualAxisSize,
+    ) -> VirtualWindowSnapshot {
+        let items = visible.clone().chain(sticky.iter().copied()).map(item);
+        VirtualWindowSnapshot::new(
+            keys.revision(),
+            keys,
+            VirtualAxisWindow {
+                count: 100_000,
+                visible,
+                sticky: sticky.clone(),
+                pinned: vec![],
+                sizes,
+            },
+            None,
+            items,
+        )
+        .unwrap()
+        .with_order_revision(1)
+    }
+
+    fn mount(snapshot: VirtualWindowSnapshot) -> (UiTree, DataStore, MountedBundle, NodeId) {
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+export component Main() {
+    stack(@scroll_scope, w: 120px, h: 60px) {
+        scroll_view &list(w: 120px, h: 60px) {
+            for item in @virtual(rows, extent: 20px, capacity: 32, overscan: 0) {
+                row(key: f"{item}", h: 20px)
+            }
+        }
+        frame &indicator(w: 10px, h: 10px, opacity: scroll.progress_y)
+    }
+}
+"#,
+        )
+        .unwrap();
+        let mut adapters = VirtualAdapters::default();
+        adapters.insert("rows", snapshot).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut mounted = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_virtual_adapters(&adapters),
+            )
+            .unwrap();
+        let list = mounted.named_node("list").unwrap();
+        tree.layout(layout());
+        assert!(tree.set_scroll_offset(list, [0., 200.]));
+        mounted.flush(&mut tree, &mut store).unwrap();
+        tree.layout(layout());
+        (tree, store, mounted, list)
+    }
+
+    fn layout() -> LayoutPass<'static> {
+        LayoutPass::new(ViewportMetrics::new([120., 60.]))
+    }
+
+    fn rejects_before_publish(sticky: bool) {
+        let (mut tree, mut store, mut mounted, list) = mount(snapshot(
+            Arc::new(Keys::new(1)),
+            9..13,
+            vec![],
+            VirtualAxisSize::Fixed(20.),
+        ));
+        let indicator = mounted.named_node("indicator").unwrap();
+        let progress = tree.scroll_progress(list);
+        assert!(progress[1] > 0.);
+        assert_eq!(tree.style(indicator).unwrap().opacity, progress[1]);
+        let children = tree.children(list).to_vec();
+        let ids = children
+            .iter()
+            .map(|&node| tree.occupant_id(node).unwrap())
+            .collect::<Vec<_>>();
+        let window = &mounted.bundle.virtual_windows["rows"][0];
+        let version = window.geometry.geometry_version();
+        let rows = window
+            .rows
+            .iter()
+            .map(|row| (row.occupant.clone(), row.lease.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(rows[2].1.key(), &VirtualItemKey::Row(ValueKey::U64(11)));
+        let mut keys = Keys::new(2);
+        let (visible, band) = if sticky {
+            // Row 10 is the old reading anchor and is absent from admission.
+            keys.fail_reverse = Some(10);
+            (11..14, vec![0])
+        } else {
+            keys.fail_at = Some(9);
+            (10..14, vec![])
+        };
+        let next = snapshot(Arc::new(keys), visible, band, VirtualAxisSize::Fixed(20.))
+            .with_persisted_keys([rows[2].1.clone()]);
+        let error = mounted
+            .set_virtual_adapter(&mut tree, &mut store, "rows", next)
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                BundleError::VirtualAdapter(VirtualAdapterError::InvalidKey)
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            mounted.bundle.virtual_revisions["rows"],
+            Some(Keys::new(1).revision())
+        );
+        assert_eq!(
+            mounted
+                .host
+                .virtual_adapters
+                .get("rows")
+                .unwrap()
+                .revision(),
+            1
+        );
+        assert_eq!(tree.children(list), children);
+        assert!(ids.iter().all(|id| id.is_live_in(&tree)));
+        let window = &mounted.bundle.virtual_windows["rows"][0];
+        assert_eq!(window.geometry.geometry_version(), version);
+        assert_eq!(window.rows.len(), rows.len());
+        for (row, (old, lease)) in window.rows.iter().zip(rows) {
+            assert!(row.occupant == old);
+            assert_eq!(row.lease.key(), lease.key());
+            assert!(
+                mounted
+                    .host
+                    .virtual_adapters
+                    .contains_key_lease("rows", &lease)
+            );
+            assert!(
+                mounted
+                    .host
+                    .virtual_adapters
+                    .contains_key_lease("rows", &row.lease)
+            );
+        }
+        assert_eq!(tree.scroll_offset_f64(list), [0., 200.]);
+        assert_eq!(tree.scroll_progress(list), progress);
+        assert_eq!(tree.style(indicator).unwrap().opacity, progress[1]);
+    }
+
+    #[test]
+    fn failed_neighbor_lookup_preserves_live_window() {
+        rejects_before_publish(false);
+    }
+
+    #[test]
+    fn failed_sticky_reanchor_preserves_live_window() {
+        rejects_before_publish(true);
+    }
+
+    #[test]
+    fn publication_consumes_prepared_keys_without_calling_the_oracle() {
+        let (mut tree, mut store, mut mounted, list) = mount(snapshot(
+            Arc::new(Keys::new(1)),
+            9..13,
+            vec![],
+            VirtualAxisSize::Fixed(20.),
+        ));
+        let keys = Arc::new(Keys::new(2));
+        mounted
+            .stage_virtual_adapter(
+                "rows",
+                snapshot(keys.clone(), 11..14, vec![0], VirtualAxisSize::Fixed(20.)),
+            )
+            .unwrap();
+        let plan = mounted
+            .prepare_bundle_structure(
+                &mut tree,
+                &mut store,
+                Some(mounted.requested_adapters()),
+                None,
+                Default::default(),
+            )
+            .unwrap();
+        let Some(super::super::PreparedBundleUpdate::Window(window)) = &plan else {
+            panic!("expected a retained update")
+        };
+        assert!(window.reuses_geometry());
+        keys.closed.store(true, Relaxed);
+        mounted.publish_update(&mut tree, &mut store, plan).unwrap();
+        assert_eq!(tree.scroll_offset_f64(list), [0., 180.]);
+    }
+
+    #[test]
+    fn nonempty_variable_slides_bound_payload_and_reuse_mount_storage() {
+        let base = snapshot(
+            Arc::new(Keys::new(1)),
+            9..41,
+            vec![],
+            VirtualAxisSize::Estimated {
+                estimate: 18.,
+                measured: (0..20_000).map(|row| (row, 20.)).collect(),
+            },
+        );
+        let (mut tree, mut store, mut mounted, list) = mount(base.clone());
+        let mut delta = mounted.take_control_delta();
+        // Cross both first-use growth of sparse slot state and repeated key churn.
+        for start in 10..10 + 1024 {
+            tree.begin_frame();
+            if start > 10 {
+                assert!(tree.set_scroll_offset(list, [0., start as f32 * 20.]));
+            }
+            let keys = Arc::new(Keys::new(start as u64));
+            let range = start..start + 32;
+            let mut next = None;
+            let payload = allocation_counter::measure(|| {
+                next = Some(
+                    base.with_viewport(
+                        keys.revision(),
+                        keys,
+                        range.clone(),
+                        None,
+                        range.clone().rev().map(item),
+                    )
+                    .unwrap(),
+                );
+            });
+            let next = next.unwrap();
+            assert_eq!(payload.count_total, 1, "{payload:?}");
+            for row in range {
+                assert_eq!(
+                    next.item(row, None).unwrap().value,
+                    UiValue::I64(row as i64)
+                );
+            }
+            let published = allocation_counter::measure(|| {
+                mounted
+                    .set_virtual_adapter(&mut tree, &mut store, "rows", next)
+                    .unwrap()
+            });
+            if start >= 18 {
+                assert_eq!(published.bytes_total, 0, "{start}: {published:?}");
+            }
+            let rows = &mounted.bundle.virtual_windows["rows"][0].rows;
+            assert_eq!(rows.len(), 32);
+            assert_eq!(rows[0].occupant.row, start);
+            assert_eq!(tree.find_by_key(list, &(start - 1).to_string()), None);
+            assert_eq!(
+                tree.find_unique_by_key(list, &(start + 31).to_string()),
+                tree.children(list).last().copied()
+            );
+            mounted.drain_control_changes(&mut delta);
+            tree.layout(layout());
+            mounted.flush(&mut tree, &mut store).unwrap();
+            tree.layout(layout());
+        }
+    }
 }

@@ -494,7 +494,7 @@ pub struct SharedGpuContext {
 
 /// Optional synchronous notifications for measuring native GPU startup in the host.
 /// Callbacks run on the calling thread and must not re-enter the runtime.
-pub trait GpuStartupObserver: std::fmt::Debug + Send + Sync {
+pub trait GpuStartupObserver: std::fmt::Debug + Send + Sync + std::panic::RefUnwindSafe {
     /// The device is available and renderer construction is about to begin.
     fn renderer_started(&self);
     /// The first window command buffer is ready for queue submission.
@@ -508,6 +508,12 @@ pub trait GpuStartupObserver: std::fmt::Debug + Send + Sync {
 pub struct WindowSubmissions {
     count: u64,
     pub(super) startup: Option<Arc<dyn GpuStartupObserver>>,
+}
+
+#[test]
+fn window_submissions_remain_unwind_safe() {
+    fn assert_unwind_safe<T: std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+    assert_unwind_safe::<WindowSubmissions>();
 }
 
 impl WindowSubmissions {
@@ -795,7 +801,7 @@ mod error_scope_tests {
     use super::*;
 
     // `--features wgpu/noop` runs these tests without a physical adapter.
-    fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    fn adapter() -> Option<(wgpu::Instance, wgpu::Adapter)> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         let noop = wgpu::Instance::enabled_backend_features().contains(wgpu::Backends::NOOP);
         if noop {
@@ -808,7 +814,69 @@ mod error_scope_tests {
             eprintln!("Skipping scope test because no headless GPU adapter is available");
             return None;
         };
+        Some((instance, adapter))
+    }
+
+    fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let (_, adapter) = adapter()?;
         Some(pollster::block_on(adapter.request_device(&Default::default())).unwrap())
+    }
+
+    #[derive(Debug, Default)]
+    struct StartupEvents(AtomicU8);
+
+    impl GpuStartupObserver for StartupEvents {
+        fn renderer_started(&self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+        fn submit_started(&self) {
+            self.0.fetch_add(2, Ordering::Relaxed);
+        }
+        fn submit_finished(&self) {
+            self.0.fetch_add(4, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn startup_observer_survives_failed_install_and_recovery_until_first_submit() {
+        let Some((instance, adapter)) = adapter() else {
+            return;
+        };
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let config = SharedGpuConfig::new(instance, adapter, device, queue, Arc::default());
+        let mut runtime =
+            super::super::SurfaceRuntime::with_gpu(GpuOwnership::external(config).unwrap());
+        let events = Arc::new(StartupEvents::default());
+        runtime.observe_gpu_startup(events.clone());
+        let GpuOwnership::External { startup, .. } = &mut runtime.gpu_ownership else {
+            unreachable!()
+        };
+        let config = startup.take().unwrap();
+        assert!(runtime.ensure_gpu(None, false).is_err());
+        runtime.gpu_ownership = GpuOwnership::external(*config).unwrap();
+        assert!(runtime.ensure_gpu(None, false).unwrap());
+        assert_eq!(events.0.load(Ordering::Relaxed), 1);
+        runtime.release_gpu(true);
+        let GpuOwnership::External {
+            startup: Some(config),
+            ..
+        } = &runtime.gpu_ownership
+        else {
+            unreachable!()
+        };
+        runtime.install_gpu(SharedGpuContext::from_shared(config).unwrap().unwrap());
+        for _ in 0..2 {
+            let gpu = runtime.gpu.as_mut().unwrap();
+            let buffer = gpu
+                .device
+                .create_command_encoder(&Default::default())
+                .finish();
+            gpu.submissions.submit(&gpu.queue, buffer);
+            assert_eq!(events.0.load(Ordering::Relaxed), 7);
+        }
+        runtime.release_gpu(false);
+        assert!(runtime.startup.is_none());
     }
 
     #[test]

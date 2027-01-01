@@ -20,10 +20,13 @@ pub(super) struct SessionFonts {
     scale: f32,
     #[cfg(feature = "system-fonts")]
     warmup: std::cell::Cell<Option<Warmup>>,
+    #[cfg(feature = "system-fonts")]
+    sync_trace: std::cell::Cell<Option<Arc<StartupTrace>>>,
 }
 
 #[cfg(feature = "system-fonts")]
 struct Warmup {
+    cancel: fonttide::CancellationToken,
     trace: Option<Arc<StartupTrace>>,
     density: Option<std::sync::mpsc::Sender<f32>>,
     worker: std::thread::JoinHandle<()>,
@@ -33,6 +36,20 @@ struct Warmup {
 #[cfg(feature = "system-fonts")]
 impl Warmup {
     fn start(trace: Option<&Arc<StartupTrace>>) -> Option<Self> {
+        Self::spawn(trace, |cancel, density| system::discover(cancel, density))
+    }
+
+    fn spawn(
+        trace: Option<&Arc<StartupTrace>>,
+        discover: impl FnOnce(
+            &fonttide::CancellationToken,
+            &mut dyn FnMut() -> Option<f32>,
+        ) -> Option<(FontCache, f32)>
+        + Send
+        + 'static,
+    ) -> Option<Self> {
+        let cancel = fonttide::CancellationToken::new();
+        let control = cancel.clone();
         let observer = trace.cloned();
         let (density, receiver) = std::sync::mpsc::channel();
         let (result_tx, ready) = std::sync::mpsc::channel();
@@ -41,7 +58,7 @@ impl Warmup {
             .spawn(move || {
                 let start = observer.as_ref().map(|_| Instant::now());
                 let mut idle = std::time::Duration::ZERO;
-                let result = system::discover(|| {
+                let result = discover(&control, &mut || {
                     let wait = observer.as_ref().map(|_| Instant::now());
                     let scale = receiver.recv().ok();
                     if let Some(wait) = wait {
@@ -58,6 +75,7 @@ impl Warmup {
             })
             .ok()?;
         Some(Self {
+            cancel,
             trace: trace.cloned(),
             density: Some(density),
             ready,
@@ -77,6 +95,7 @@ impl Drop for SessionFonts {
     fn drop(&mut self) {
         if let Some(warmup) = self.warmup.take() {
             // A session may close without ever opening a window or requesting text.
+            warmup.cancel.cancel();
             drop(warmup.density);
             crate::worker::join_worker(warmup.worker);
         }
@@ -87,6 +106,20 @@ struct FontCache {
     text: TextLayoutCache,
     #[cfg(feature = "system-fonts")]
     platform: system::PlatformFonts,
+}
+
+impl FontCache {
+    fn explicit(supplied: Option<Box<TextLayoutCache>>) -> Self {
+        #[cfg(feature = "bundled-fonts")]
+        let fallback = TextLayoutCache::with_bundled_fonts;
+        #[cfg(not(feature = "bundled-fonts"))]
+        let fallback = TextLayoutCache::new;
+        Self {
+            text: supplied.map_or_else(fallback, |text| *text),
+            #[cfg(feature = "system-fonts")]
+            platform: system::PlatformFonts::Disabled,
+        }
+    }
 }
 
 impl SessionFonts {
@@ -100,35 +133,38 @@ impl SessionFonts {
         supplied: Option<Box<TextLayoutCache>>,
         trace: Option<&Arc<StartupTrace>>,
     ) -> Self {
+        #[cfg(feature = "system-fonts")]
+        if supplied.is_none() && policy == FontPolicy::SystemFallback {
+            return Self::system(trace, Warmup::start);
+        }
+        #[cfg(not(feature = "system-fonts"))]
+        let _ = policy;
         let start = trace.map(|_| Instant::now());
-        let cache = if supplied.is_none()
-            && cfg!(feature = "system-fonts")
-            && policy == FontPolicy::SystemFallback
-        {
-            std::cell::OnceCell::new()
-        } else {
-            #[cfg(feature = "bundled-fonts")]
-            let fallback = TextLayoutCache::with_bundled_fonts;
-            #[cfg(not(feature = "bundled-fonts"))]
-            let fallback = TextLayoutCache::new;
-            std::cell::OnceCell::from(FontCache {
-                text: supplied.map_or_else(fallback, |text| *text),
-                #[cfg(feature = "system-fonts")]
-                platform: system::PlatformFonts::Disabled,
-            })
-        };
+        let cache = std::cell::OnceCell::from(FontCache::explicit(supplied));
         if let (Some(trace), Some(start)) = (trace, start) {
             trace.phases().fonts = start.elapsed();
         }
         Self {
-            #[cfg(feature = "system-fonts")]
-            warmup: std::cell::Cell::new(if cache.get().is_none() {
-                Warmup::start(trace)
-            } else {
-                None
-            }),
             cache,
             #[cfg(feature = "system-fonts")]
+            warmup: Default::default(),
+            #[cfg(feature = "system-fonts")]
+            sync_trace: Default::default(),
+            #[cfg(feature = "system-fonts")]
+            scale: 1.0,
+        }
+    }
+
+    #[cfg(feature = "system-fonts")]
+    fn system(
+        trace: Option<&Arc<StartupTrace>>,
+        spawn: impl FnOnce(Option<&Arc<StartupTrace>>) -> Option<Warmup>,
+    ) -> Self {
+        let warmup = spawn(trace);
+        Self {
+            cache: Default::default(),
+            sync_trace: std::cell::Cell::new(trace.filter(|_| warmup.is_none()).cloned()),
+            warmup: std::cell::Cell::new(warmup),
             scale: 1.0,
         }
     }
@@ -156,22 +192,34 @@ impl SessionFonts {
             if let Some(mut warmup) = self.warmup.take() {
                 warmup.select(self.scale);
                 let start = warmup.trace.as_ref().map(|_| Instant::now());
-                let result = warmup
-                    .worker
-                    .join()
-                    .ok()
-                    .and_then(|()| warmup.ready.try_recv().ok());
+                let result = warmup.worker.join();
                 if let (Some(trace), Some(start)) = (warmup.trace, start) {
                     trace.phases().font_wait = start.elapsed();
                 }
-                if let Some((mut cache, initial)) = result {
-                    if initial != self.scale {
-                        system::apply_display_scale(&mut cache, self.scale);
-                    }
-                    return cache;
+                // A failed native backend must never be retried on the UI thread.
+                let (Ok(()), Ok((mut cache, initial))) = (result, warmup.ready.try_recv()) else {
+                    return FontCache::explicit(None);
+                };
+                if initial != self.scale {
+                    system::apply_display_scale(&mut cache, self.scale);
                 }
+                return cache;
             }
-            system::text_cache(self.scale)
+            // Only a failed spawn reaches synchronous system discovery.
+            let trace = self.sync_trace.take();
+            let start = trace.as_ref().map(|_| Instant::now());
+            let cache = std::panic::catch_unwind({
+                let scale = self.scale;
+                move || system::text_cache(scale)
+            })
+            .unwrap_or_else(|_| FontCache::explicit(None));
+            if let (Some(trace), Some(start)) = (trace, start) {
+                let elapsed = start.elapsed();
+                let mut phases = trace.phases();
+                phases.fonts = elapsed;
+                phases.font_wait = elapsed;
+            }
+            cache
         });
         #[cfg(not(feature = "system-fonts"))]
         self.cache
@@ -240,10 +288,18 @@ mod system {
     }
 
     pub(super) fn text_cache(scale: f32) -> FontCache {
-        discover(|| Some(scale)).expect("synchronous density").0
+        discover(&fonttide::CancellationToken::new(), || Some(scale))
+            .expect("synchronous density")
+            .0
     }
 
-    pub(super) fn discover(density: impl FnOnce() -> Option<f32>) -> Option<(FontCache, f32)> {
+    pub(super) fn discover(
+        control: &fonttide::CancellationToken,
+        density: impl FnOnce() -> Option<f32>,
+    ) -> Option<(FontCache, f32)> {
+        if control.is_cancelled() {
+            return None;
+        }
         // Preserve installed family names and the platform's broader script fallbacks.
         let mut cache = pending_cache(TextLayoutCache::with_system_fonts());
         #[cfg(feature = "bundled-fonts")]
@@ -252,24 +308,37 @@ mod system {
             .register_font_blob(Blob::new(std::sync::Arc::new(ttf_noto_sans::REGULAR)));
         // Platform selection complements Fontique's path-backed family lookup. Open
         // both before waiting for the primary DPI, then register only at that density.
-        let platform = PlatformCatalog::open(&NoopCheckpoint);
+        if control.is_cancelled() {
+            return None;
+        }
+        let platform = PlatformCatalog::open(control);
+        if control.is_cancelled() {
+            return None;
+        }
         let scale = density()?;
+        if control.is_cancelled() {
+            return None;
+        }
         if let Ok(platform) = platform {
             let preset = CjkFallbackPreset::for_current_platform_scale(scale);
-            let _ = install_catalog(&mut cache, platform, preset, platform_registry);
+            let _ = install_catalog(&mut cache, platform, preset, control, |platform| {
+                build_registry(platform, control)
+            });
         }
-        Some((cache, scale))
+        (!control.is_cancelled()).then_some((cache, scale))
     }
 
     fn install_catalog(
         cache: &mut FontCache,
         catalog: PlatformCatalog,
         preset: CjkFallbackPreset,
+        control: &dyn fonttide::Checkpoint,
         build: impl FnOnce(&PlatformCatalog) -> Result<FontRegistry, fonttide::Error>,
     ) -> Result<(), fonttide::Error> {
         let catalog = catalog.with_display_density(preset.density());
         let registry = build(&catalog)?;
-        let sources = install_platform_faces(&mut cache.text, &registry, preset);
+        control.check(fonttide::Stage::Admission)?;
+        let sources = install_platform_faces(&mut cache.text, &registry, preset, control);
         cache.platform = PlatformFonts::Ready {
             font_namespace: cache.text.font_namespace(),
             catalog,
@@ -279,6 +348,13 @@ mod system {
     }
 
     fn platform_registry(platform: &PlatformCatalog) -> Result<FontRegistry, fonttide::Error> {
+        build_registry(platform, &NoopCheckpoint)
+    }
+
+    fn build_registry(
+        platform: &PlatformCatalog,
+        control: &dyn fonttide::Checkpoint,
+    ) -> Result<FontRegistry, fonttide::Error> {
         // Large installed collections can serve through Fontique's existing path-backed sources.
         let limits = FontLimits {
             max_bytes: 32 * 1024 * 1024,
@@ -287,7 +363,7 @@ mod system {
         let catalog = Catalog::builder()
             .with_limits(limits)
             .with_platform(platform.clone())
-            .build(&NoopCheckpoint)?;
+            .build(control)?;
         Ok(FontRegistry::new(catalog)
             .with_resident_eviction_policy(ResidentEvictionPolicy::EvictLru))
     }
@@ -302,14 +378,15 @@ mod system {
         text: &mut TextLayoutCache,
         registry: &FontRegistry,
         preset: CjkFallbackPreset,
+        control: &dyn fonttide::Checkpoint,
     ) -> Sources {
         let fonts = text.font_collection_mut();
         // Every window shares these generic families regardless of its locale.
         let mut sources = Sources::new();
         let mut primary = |generic| {
             let query = generic_query(generic, None);
-            lazy_family(fonts, registry, &query, None).or_else(|| {
-                let resolved = registry.resolve(&query, &NoopCheckpoint).ok().flatten()?;
+            lazy_family(fonts, registry, &query, None, control).or_else(|| {
+                let resolved = registry.resolve(&query, control).ok().flatten()?;
                 family_for_face(fonts, &mut sources, &resolved.face)
             })
         };
@@ -329,7 +406,14 @@ mod system {
             let query = id
                 .and_then(|id| fonts.family_name(id))
                 .map(|name| FontQuery::new([name]));
-            fallback_family(fonts, registry, &mut sources, query.as_ref(), sample)
+            fallback_family(
+                fonts,
+                registry,
+                &mut sources,
+                query.as_ref(),
+                sample,
+                control,
+            )
         };
         let han_id = neutral_fallback(neutral, "一");
         let emoji_id = neutral_fallback(emoji, "👩‍💻").or_else(|| neutral_fallback(emoji, "😀"));
@@ -341,7 +425,7 @@ mod system {
         if let Some(id) = emoji_id {
             prefer_generic(fonts, GenericFamily::Emoji, id);
         }
-        install_regional(text, registry, &mut sources, preset);
+        install_regional(text, registry, &mut sources, preset, control);
         sources
     }
 
@@ -374,8 +458,9 @@ mod system {
         registry: &FontRegistry,
         query: &FontQuery,
         sample: Option<&str>,
+        control: &dyn fonttide::Checkpoint,
     ) -> Option<FamilyId> {
-        let face: LocatedFace = registry.locate(query, &NoopCheckpoint).ok().flatten()?;
+        let face: LocatedFace = registry.locate(query, control).ok().flatten()?;
         let path = face.provenance().path()?;
         let family = face
             .metadata()
@@ -389,7 +474,7 @@ mod system {
                 })
             })?;
         if let Some(sample) = sample
-            && !face.covers_cluster(sample, &NoopCheckpoint).ok()?
+            && !face.covers_cluster(sample, control).ok()?
         {
             return None;
         }
@@ -402,18 +487,18 @@ mod system {
         sources: &mut Sources,
         font: Option<&FontQuery>,
         sample: &str,
+        control: &dyn fonttide::Checkpoint,
     ) -> Option<FamilyId> {
-        if let Some(id) = font.and_then(|query| lazy_family(fonts, registry, query, Some(sample))) {
+        if let Some(id) =
+            font.and_then(|query| lazy_family(fonts, registry, query, Some(sample), control))
+        {
             return Some(id);
         }
         let query = ClusterQuery {
             font,
             ..ClusterQuery::new(sample)
         };
-        let resolved = registry
-            .resolve_fallback(&query, &NoopCheckpoint)
-            .ok()
-            .flatten()?;
+        let resolved = registry.resolve_fallback(&query, control).ok().flatten()?;
         family_for_face(fonts, sources, &resolved.face)
     }
 
@@ -458,7 +543,13 @@ mod system {
                 return Ok(false);
             }
             PlatformFonts::Retryable { .. } => {
-                install_catalog(cache, PlatformCatalog::open(control)?, preset, build)?;
+                install_catalog(
+                    cache,
+                    PlatformCatalog::open(control)?,
+                    preset,
+                    control,
+                    build,
+                )?;
             }
             PlatformFonts::Ready {
                 catalog, sources, ..
@@ -473,7 +564,7 @@ mod system {
                 if changed {
                     sources.clear();
                 }
-                install_regional(&mut cache.text, &registry, sources, preset);
+                install_regional(&mut cache.text, &registry, sources, preset, control);
                 *catalog = next;
             }
         }
@@ -485,11 +576,12 @@ mod system {
         registry: &FontRegistry,
         sources: &mut Sources,
         preset: CjkFallbackPreset,
+        control: &dyn fonttide::Checkpoint,
     ) {
         let fonts = text.font_collection_mut();
         let regional = REGIONS.map(|(locale, language, script)| {
             let query = regional_query(language, script, preset);
-            let family = fallback_family(fonts, registry, sources, Some(&query), "一")
+            let family = fallback_family(fonts, registry, sources, Some(&query), "一", control)
                 .and_then(|id| fonts.family(id));
             (locale, family)
         });
@@ -559,6 +651,96 @@ mod system {
             platform_registry(
                 &PlatformCatalog::open(&NoopCheckpoint)?.with_display_density(density),
             )
+        }
+
+        #[test]
+        fn worker_panic_disables_the_backend_without_a_main_thread_retry() {
+            use std::sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            };
+            let calls = Arc::new(AtomicUsize::new(0));
+            let worker_calls = calls.clone();
+            let mut fonts = SessionFonts::system(None, |trace| {
+                super::super::Warmup::spawn(trace, move |_, _| {
+                    worker_calls.fetch_add(1, Ordering::Relaxed);
+                    panic!("native font service failed")
+                })
+            });
+            assert!(fonts.warmup.get_mut().is_some());
+            assert!(matches!(fonts.get().platform, PlatformFonts::Disabled));
+            assert!(!fonts.apply_display_scale(2.0));
+            assert_eq!(fonts.has_fonts(), cfg!(feature = "bundled-fonts"));
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+        }
+
+        #[test]
+        fn failed_spawn_times_synchronous_discovery_once() {
+            let trace = super::super::StartupTrace::enabled(true).unwrap();
+            let mut fonts = SessionFonts::system(Some(&trace), |_| None);
+            assert!(!fonts.apply_display_scale(2.0));
+            assert_eq!(density(fonts.get()), DisplayDensity::High);
+            let elapsed = trace.phases().fonts;
+            assert!(!elapsed.is_zero());
+            assert_eq!(fonts.font_scope(), fonts.get().text.font_scope());
+            assert_eq!(trace.phases().font_wait, elapsed);
+        }
+
+        #[test]
+        fn dropping_before_density_or_during_discovery_cancels_the_worker() {
+            use fonttide::{Checkpoint, Stage};
+            use std::sync::mpsc;
+            for waiting_for_density in [true, false] {
+                let (entered, running) = mpsc::channel();
+                let (done, stopped) = mpsc::channel();
+                let fonts = SessionFonts::system(None, |trace| {
+                    super::super::Warmup::spawn(trace, move |control, density| {
+                        if !waiting_for_density {
+                            assert_eq!(density(), Some(2.0));
+                        }
+                        entered.send(()).unwrap();
+                        if waiting_for_density {
+                            assert_eq!(density(), None);
+                        } else {
+                            while control.check(Stage::Admission).is_ok() {
+                                std::thread::yield_now();
+                            }
+                        }
+                        done.send(control.is_cancelled()).unwrap();
+                        None
+                    })
+                });
+                if !waiting_for_density {
+                    fonts.select_initial_density(2.0);
+                }
+                running.recv().unwrap();
+                drop(fonts);
+                assert!(stopped.try_recv().unwrap());
+            }
+        }
+
+        #[test]
+        fn shutdown_of_a_stalled_native_call_is_bounded() {
+            use crate::worker::SHUTDOWN_TIMEOUT;
+            use std::sync::mpsc;
+            let (entered, running) = mpsc::channel();
+            let (release, stalled) = mpsc::channel();
+            let (finished, stopped) = mpsc::channel();
+            let fonts = SessionFonts::system(None, |trace| {
+                super::super::Warmup::spawn(trace, move |control, _| {
+                    entered.send(()).unwrap();
+                    let released = stalled.recv_timeout(SHUTDOWN_TIMEOUT * 10).is_ok();
+                    finished.send(released && control.is_cancelled()).unwrap();
+                    None
+                })
+            });
+            running.recv().unwrap();
+            let start = std::time::Instant::now();
+            drop(fonts);
+            let elapsed = start.elapsed();
+            release.send(()).unwrap();
+            assert!(stopped.recv_timeout(SHUTDOWN_TIMEOUT * 4).unwrap());
+            assert!(elapsed < SHUTDOWN_TIMEOUT * 4, "{elapsed:?}");
         }
 
         #[test]
@@ -636,7 +818,13 @@ mod system {
                     let preset = CjkFallbackPreset::for_current_platform_scale(scale);
                     let registry = registry_for_density(expected_density).unwrap();
                     let mut expected = TextLayoutCache::with_system_fonts();
-                    install_regional(&mut expected, &registry, &mut Sources::new(), preset);
+                    install_regional(
+                        &mut expected,
+                        &registry,
+                        &mut Sources::new(),
+                        preset,
+                        &NoopCheckpoint,
+                    );
                     for (locale, _, _) in REGIONS {
                         assert_eq!(
                             text.fallback_families(locale).next(),
@@ -789,10 +977,17 @@ mod system {
             let before = registry.resident_font_bytes();
             let query = generic_query(NativeGeneric::SystemUi, None);
             let fonts = cache.font_collection_mut();
-            if let Some(id) = lazy_family(fonts, &registry, &query, Some("A")) {
+            if let Some(id) = lazy_family(fonts, &registry, &query, Some("A"), &NoopCheckpoint) {
                 let mut sources = Sources::new();
                 assert_eq!(
-                    fallback_family(fonts, &registry, &mut sources, Some(&query), "A"),
+                    fallback_family(
+                        fonts,
+                        &registry,
+                        &mut sources,
+                        Some(&query),
+                        "A",
+                        &NoopCheckpoint
+                    ),
                     Some(id)
                 );
                 assert!(sources.is_empty());
@@ -817,6 +1012,7 @@ mod system {
                 &mut cache,
                 &registry,
                 CjkFallbackPreset::for_current_platform(),
+                &NoopCheckpoint,
             );
             for locale in [None, Some("ja-JP")] {
                 assert!(
@@ -908,6 +1104,7 @@ mod system {
                 &mut cache,
                 &registry,
                 CjkFallbackPreset::for_current_platform(),
+                &NoopCheckpoint,
             );
             let fonts = cache.font_collection_mut();
             let mut sources = Sources::new();
@@ -920,7 +1117,14 @@ mod system {
                 let script = CjkScript::from_language(language).unwrap();
                 let query =
                     regional_query(language, script, CjkFallbackPreset::for_current_platform());
-                let family = fallback_family(fonts, &registry, &mut sources, Some(&query), sample)?;
+                let family = fallback_family(
+                    fonts,
+                    &registry,
+                    &mut sources,
+                    Some(&query),
+                    sample,
+                    &NoopCheckpoint,
+                )?;
                 fonts.family(family)
             });
             // A font registered by the application can also cover Han in the shared stack.

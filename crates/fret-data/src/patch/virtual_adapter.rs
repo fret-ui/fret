@@ -529,6 +529,27 @@ struct LeasePool {
     free_proofs: Vec<Arc<()>>,
 }
 
+impl LeasePool {
+    fn proof(&mut self, key: &VirtualItemKey) -> Arc<()> {
+        if let Some(proof) = self.active.get(key).and_then(Weak::upgrade) {
+            return proof;
+        }
+        // External pins have no release callback. Sweep at the growth threshold,
+        // then size the reservation from live proofs with room for recycling.
+        let threshold = |len: usize| (len + 1).saturating_mul(2).max(16);
+        if self.active.capacity() < threshold(self.active.len()) {
+            self.active.retain(|_, proof| proof.strong_count() != 0);
+            let len = self.active.len();
+            if self.active.capacity() < threshold(len) {
+                self.active.reserve(threshold(len).saturating_mul(2) - len);
+            }
+        }
+        let proof = self.free_proofs.pop().unwrap_or_else(|| Arc::new(()));
+        self.active.insert(key.clone(), Arc::downgrade(&proof));
+        proof
+    }
+}
+
 #[derive(Clone, Debug)]
 struct AdapterEntry {
     revision: VirtualRevision,
@@ -695,23 +716,7 @@ impl VirtualAdapters {
     ) -> Option<VirtualKeyLease> {
         let entry = self.entries.get(id)?;
         let mut pool = entry.leases.lock().unwrap_or_else(PoisonError::into_inner);
-        let proof = pool
-            .active
-            .get(&key)
-            .and_then(Weak::upgrade)
-            .unwrap_or_else(|| {
-                let proof = pool.free_proofs.pop().unwrap_or_else(|| Arc::new(()));
-                // Keep load factor well below 50% so steady-state delete+insert cycles
-                // rehash in-place without reallocating.
-                let len = pool.active.len();
-                let needed = len.saturating_add(1);
-                if pool.active.capacity() < needed.saturating_mul(2).max(16) {
-                    let target = needed.saturating_mul(4).max(32);
-                    pool.active.reserve(target - len);
-                }
-                pool.active.insert(key.clone(), Arc::downgrade(&proof));
-                proof
-            });
+        let proof = pool.proof(&key);
         Some(VirtualKeyLease {
             generation: entry.revision.generation,
             key,
@@ -751,21 +756,7 @@ impl VirtualAdapters {
         let entry = self.entries.get(id)?;
         let mut pool = entry.leases.lock().unwrap_or_else(PoisonError::into_inner);
         Self::release_proof(&mut pool, entry.revision.generation, old_lease);
-        let proof = pool
-            .active
-            .get(&new_key)
-            .and_then(Weak::upgrade)
-            .unwrap_or_else(|| {
-                let proof = pool.free_proofs.pop().unwrap_or_else(|| Arc::new(()));
-                let len = pool.active.len();
-                let needed = len.saturating_add(1);
-                if pool.active.capacity() < needed.saturating_mul(2).max(16) {
-                    let target = needed.saturating_mul(4).max(32);
-                    pool.active.reserve(target - len);
-                }
-                pool.active.insert(new_key.clone(), Arc::downgrade(&proof));
-                proof
-            });
+        let proof = pool.proof(&new_key);
         Some(VirtualKeyLease {
             generation: entry.revision.generation,
             key: new_key,

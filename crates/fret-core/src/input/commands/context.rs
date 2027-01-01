@@ -593,6 +593,10 @@ impl UiTree {
         })
     }
 
+    pub(crate) fn reserve_command_scopes(&mut self, additional: usize) {
+        self.input.keymap.commands.scopes.reserve(additional);
+    }
+
     pub(crate) fn invalidate_command_scope(&mut self, node: NodeId) {
         if self.kind(node).is_some()
             && let Some(entry) = self.input.keymap.commands.scopes.entry(node)

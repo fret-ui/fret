@@ -2570,6 +2570,16 @@ struct StartupPhases {
 }
 
 impl StartupTrace {
+    fn from_env(value: Option<&std::ffi::OsStr>) -> Option<Arc<Self>> {
+        Self::enabled(value.and_then(std::ffi::OsStr::to_str).is_some_and(|s| {
+            let s = s.trim();
+            !s.is_empty()
+                && !["0", "false", "off"]
+                    .iter()
+                    .any(|flag| s.eq_ignore_ascii_case(flag))
+        }))
+    }
+
     fn enabled(enabled: bool) -> Option<Arc<Self>> {
         enabled.then(|| {
             Arc::new(Self {
@@ -2628,6 +2638,13 @@ impl crate::surface::GpuStartupObserver for StartupTrace {
 #[test]
 fn startup_trace_is_opt_in_and_consumed_only_by_first_present() {
     assert!(StartupTrace::enabled(false).is_none());
+    assert!(StartupTrace::from_env(None).is_none());
+    for value in ["", " ", "0", "FALSE", "FaLsE", "off", " Off "] {
+        assert!(StartupTrace::from_env(Some(value.as_ref())).is_none());
+    }
+    for value in ["1", "True", "ON"] {
+        assert!(StartupTrace::from_env(Some(value.as_ref())).is_some());
+    }
     let mut driver = SessionDriver {
         core: HostSessionDriver::default(),
         startup: StartupTrace::enabled(true),
@@ -3038,7 +3055,7 @@ impl HostSession {
             #[cfg(feature = "backend-wgpu")] gpu_ownership: GpuOwnership,
         ) -> Self = {
             let primary = primary.into();
-            let startup = StartupTrace::enabled(std::env::var_os("FRET_STARTUP_TRACE").is_some());
+            let startup = StartupTrace::from_env(std::env::var_os("FRET_STARTUP_TRACE").as_deref());
             let text = fonts::SessionFonts::with_trace(policy, text, startup.as_ref());
             #[cfg(feature = "backend-wgpu")]
             let rendering = if config.backend == HostBackend::Cpu {

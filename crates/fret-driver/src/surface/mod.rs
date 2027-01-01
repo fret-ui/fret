@@ -73,7 +73,7 @@ pub struct SurfaceRuntime {
     pub recovery_observer: Option<std::sync::Arc<DeviceErrorState>>,
     #[cfg(feature = "backend-wgpu")]
     attachments: HashMap<SurfaceId, WindowGpu>,
-    #[cfg(all(feature = "backend-wgpu", not(target_arch = "wasm32")))]
+    #[cfg(feature = "backend-wgpu")]
     startup: Option<std::sync::Arc<dyn GpuStartupObserver>>,
     /// Optional Vello layer cache scoped to the current device.
     #[cfg(feature = "vello")]
@@ -105,7 +105,15 @@ impl SurfaceRuntime {
     }
 
     /// Publishes a device generation and validates future retained uploads against its limits.
-    pub fn install_gpu(&mut self, gpu: SharedGpuContext) {
+    pub fn install_gpu(&mut self, mut gpu: SharedGpuContext) {
+        // Direct replacements can bypass ensure_gpu during device recovery.
+        if let Some(observer) = self
+            .startup
+            .take()
+            .or_else(|| self.gpu.as_mut()?.submissions.startup.take())
+        {
+            gpu.submissions.startup = Some(observer);
+        }
         self.uploads
             .set_gpu_limit(Some(gpu.device.limits().max_texture_dimension_2d));
         self.gpu = Some(gpu);
@@ -130,20 +138,20 @@ impl SurfaceRuntime {
         if self.gpu_suspended || self.gpu.is_some() || self.lost_gpu().is_some() {
             return Ok(false);
         }
-        let observer = self.startup.take();
-        let mut gpu = match &mut self.gpu_ownership {
+        let observer = self.startup.as_deref();
+        let gpu = match &mut self.gpu_ownership {
             GpuOwnership::Owned(requirements) => SharedGpuContext::request_observed(
                 instance,
                 surface,
                 requirements,
                 prefer_hardware,
-                observer.as_deref(),
+                observer,
             )?,
             GpuOwnership::External { startup, .. } => {
                 let config = startup
                     .as_ref()
                     .ok_or_else(|| gpu_error("engine startup GPU is unavailable"))?;
-                if let Some(observer) = &observer {
+                if let Some(observer) = observer {
                     observer.renderer_started();
                 }
                 let Some(gpu) = SharedGpuContext::from_shared(config)? else {
@@ -153,7 +161,6 @@ impl SurfaceRuntime {
                 gpu
             }
         };
-        gpu.submissions.startup = observer;
         self.install_gpu(gpu);
         Ok(true)
     }
@@ -184,7 +191,11 @@ impl SurfaceRuntime {
         {
             self.vectors = None;
         }
-        self.gpu = None;
+        if let Some(gpu) = self.gpu.take()
+            && self.startup.is_none()
+        {
+            self.startup = gpu.submissions.startup;
+        }
         self.instance = None;
         if !preserve_external_device
             || !matches!(&self.gpu_ownership, GpuOwnership::External { .. })
