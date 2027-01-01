@@ -472,7 +472,7 @@ impl<'a> Read<'_, 'a> {
             };
             match collection {
                 Collection::TextStyle(style, image, _) => {
-                    if style.present_mask & (1 << ordinal) == 0 {
+                    if style.present_mask() & (1 << ordinal) == 0 {
                         return Err(VmFault::Bounds);
                     }
                     // Same sparse ordinals as the compiler's canonical TextStyle record.
@@ -480,14 +480,14 @@ impl<'a> Read<'_, 'a> {
                     let input = match ordinal {
                         0 => Input::Text(
                             image
-                                .font_family(style.font_family_id)
+                                .font_family(style.font_family_id())
                                 .ok_or(VmFault::Bounds)?,
                         ),
                         1 | 6 if expected.id == TY_LENGTH_ID => {
                             let parts = if ordinal == 1 {
-                                style.font_size_parts
+                                style.font_size_parts()
                             } else {
-                                style.letter_spacing_parts
+                                style.letter_spacing_parts()
                             };
                             let length =
                                 LengthValue::from_pool(image, parts).ok_or(VmFault::Bounds)?;
@@ -496,22 +496,22 @@ impl<'a> Read<'_, 'a> {
                                 Payload::Length(self.scope.length(length)?),
                             ));
                         }
-                        2 => Input::Bits(u64::from(style.font_weight)),
-                        3 => {
-                            Input::Bits(f64::from(f32::from_bits(style.line_height_bits)).to_bits())
-                        }
-                        4 => keyword(if style.font_style == 0 {
+                        2 => Input::Bits(u64::from(style.font_weight())),
+                        3 => Input::Bits(
+                            f64::from(f32::from_bits(style.line_height_bits())).to_bits(),
+                        ),
+                        4 => keyword(if style.font_style() == 0 {
                             "normal"
                         } else {
                             "italic"
                         }),
-                        5 => keyword(if style.font_numeric == 0 {
+                        5 => keyword(if style.font_numeric() == 0 {
                             "proportional"
                         } else {
                             "tabular"
                         }),
-                        7 => Input::Text(image.locale(style.locale_id).ok_or(VmFault::Bounds)?),
-                        8 => keyword(if style.overflow_wrap == 0 {
+                        7 => Input::Text(image.locale(style.locale_id()).ok_or(VmFault::Bounds)?),
+                        8 => keyword(if style.overflow_wrap() == 0 {
                             "normal"
                         } else {
                             "anywhere"
@@ -645,6 +645,39 @@ fn assign_slot<'a>(value: ValSlot<'a>, expected: Type) -> VmResult<ValSlot<'a>> 
     })
 }
 
+/// An exact scalar result that owns no register, frame, or scratch references.
+/// Only the checked literal programs in a single image may share these slots.
+pub(in crate::runtime) struct Literal(ValSlot<'static>);
+
+impl fmt::Debug for Literal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Literal").field(&self.0.ty.id).finish()
+    }
+}
+
+impl Literal {
+    pub(in crate::runtime) fn bind<'a>(
+        &self,
+        bundle: &'a FretBundle,
+        inputs: &'a dyn VmInputs,
+    ) -> ValueRef<'a> {
+        let scope = Scope {
+            bundle,
+            inputs,
+            is_mod: false,
+            mod_hdr: false,
+        };
+        ValueRef::new(
+            Read {
+                scope,
+                slots: &[],
+                pieces: &[],
+            },
+            self.0,
+        )
+    }
+}
+
 /// A view of a checked value, tied to the registers and borrowed input scope.
 /// Public accessors expose only public scalar content or public outer structure.
 #[derive(Clone, Copy)]
@@ -664,6 +697,24 @@ impl fmt::Debug for ValueRef<'_> {
 impl<'a> ValueRef<'a> {
     pub(super) fn new(read: Read<'a, 'a>, slot: ValSlot<'a>) -> Self {
         Self { read, slot }
+    }
+
+    pub(in crate::runtime) fn literal(self) -> Option<Literal> {
+        use Payload::*;
+        let payload = match self.payload()? {
+            Bool(x) => Bool(x),
+            Int(x) => Int(x),
+            Uint(x) => Uint(x),
+            Float(x) => Float(x),
+            Color(x) => Color(x),
+            Length(LengthValue::Unit(unit, x)) => Length(LengthValue::Unit(unit, x)),
+            Size(SizeAtom::Length(LengthValue::Unit(unit, x))) => {
+                Size(SizeAtom::Length(LengthValue::Unit(unit, x)))
+            }
+            Size(SizeAtom::Fr(x)) => Size(SizeAtom::Fr(x)),
+            _ => return None,
+        };
+        Some(Literal(ValSlot::new(self.slot.ty, payload)))
     }
 
     pub(in crate::runtime) fn ty(self) -> u16 {

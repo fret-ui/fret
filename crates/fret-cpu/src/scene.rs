@@ -732,7 +732,7 @@ fn validate_paint(list: &DrawList, command: &DrawCmd) -> Result<(), CpuRenderErr
             || (matches!(command, DrawCmd::Sprite { .. })
                 && list.texture_bg_image(id).is_some_and(|image| {
                     list.paint_payloads()
-                        .and_then(|rows| rows.bg_image(image.index))
+                        .and_then(|rows| rows.bg_image(image.index()))
                         .is_none()
                 })) =>
         {

@@ -18,20 +18,15 @@ pub(super) fn bitmap_face(
     let mut ebdt = BeBuffer::new().push(0x0002_0000_u32);
     for glyph in glyphs {
         assert_eq!(glyph.key.size_px_q4, u16::from(ppem) * 16);
-        let variant = GlyphVariant {
-            glyph: glyph.key,
-            stroke_q4: 0,
-            subpixel_x: 0,
-            hint_mode: false,
-        };
+        let variant = GlyphVariant::new(glyph.key, 0, 0, false);
         let bitmap = rasterizer
             .scale(scope, font, variant, 512)
             .unwrap()
             .render_into(&mut image)
             .unwrap();
-        assert!(bitmap.outline);
-        assert_eq!(image.content, RasterContent::Mask);
-        let placement = image.placement;
+        assert!(bitmap.outline());
+        assert_eq!(image.content(), RasterContent::Mask);
+        let placement = image.placement();
         let width = u8::try_from(placement.width).unwrap();
         let height = u8::try_from(placement.height).unwrap();
         let left = i8::try_from(placement.left).unwrap();
@@ -41,7 +36,7 @@ pub(super) fn bitmap_face(
             .extend([height, width])
             .extend([left, top])
             .push(width)
-            .extend(image.data.iter().copied());
+            .extend(image.data().iter().copied());
         offsets.push(ebdt.len() as u32 - 4);
     }
 

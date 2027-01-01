@@ -566,17 +566,16 @@ impl Image {
                                     .map_err(|_| CAP)?,
                             ),
                         };
-                        let desc = ActionDesc {
-                            key_hash: 0,
-                            payload_layout_hash: ty.map_or(0, |t| self.types.abi_hash(t)),
-                            action_id: 0,
-                            payload_byte_size: ty
-                                .and_then(|t| {
-                                    crate::model::wire_layout::wire_layout(&self.types, t, 0)
-                                })
-                                .map_or(0, |v| v.0),
-                            flags: 0,
-                        };
+                        let desc = ActionDesc::new(
+                            0,
+                            ty.map_or(0, |t| self.types.abi_hash(t)),
+                            0,
+                            ty.and_then(|t| {
+                                crate::model::wire_layout::wire_layout(&self.types, t, 0)
+                            })
+                            .map_or(0, |v| v.0),
+                            0,
+                        );
                         if let Some(ty) = ty {
                             self.bus.action_types.insert(m.host_key.clone(), ty);
                         }
@@ -807,12 +806,7 @@ impl Image {
                 .or_default()
                 .insert(
                     (identity, protocol_hash),
-                    ControlWrapDesc {
-                        controller_tag_hash: 0,
-                        protocol_hash,
-                        tag_id: 0,
-                        flags: 0,
-                    },
+                    ControlWrapDesc::new(0, protocol_hash, 0, 0),
                 );
         }
         self.layouts(i, r, origin, b)?;

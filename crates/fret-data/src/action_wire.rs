@@ -187,10 +187,10 @@ impl<'a> ActionWireSchema<'a> {
             .find(|node| node.name().ok() == Some(action))
         else {
             let descriptor = descriptor.ok_or(ActionWireError::UnknownAction)?;
-            if descriptor.flags != 0 {
+            if descriptor.flags() != 0 {
                 return Err(ActionWireError::InvalidValue);
             }
-            if descriptor.payload_layout_hash != 0 {
+            if descriptor.payload_layout_hash() != 0 {
                 return Err(ActionWireError::SchemaUnavailable);
             }
             return Ok(Self {
@@ -201,7 +201,8 @@ impl<'a> ActionWireSchema<'a> {
         let graph = module.type_graph();
         let payload = graph.declaration_type(declaration.span);
         if let Some(descriptor) = descriptor
-            && (descriptor.flags != 0 || (descriptor.payload_layout_hash != 0 && payload.is_none()))
+            && (descriptor.flags() != 0
+                || (descriptor.payload_layout_hash() != 0 && payload.is_none()))
         {
             return Err(ActionWireError::InvalidValue);
         }

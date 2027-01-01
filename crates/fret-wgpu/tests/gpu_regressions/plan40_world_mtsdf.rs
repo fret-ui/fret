@@ -63,13 +63,7 @@ fn camera(density: f32) -> Matrix {
 }
 
 fn source(data: &[u8]) -> FontSource<'_> {
-    FontSource {
-        data,
-        index: 0,
-        normalized_coords: &[],
-        embolden: false,
-        skew_degrees: None,
-    }
+    FontSource::new(data, 0, &[], false, None)
 }
 
 fn glyph(data: &[u8], id: u32, ch: char, ppem: u16, x: f32, y: f32) -> PositionedGlyph {
@@ -292,12 +286,7 @@ fn world_mtsdf_preserves_sharp_latin_and_cjk_corners_at_six_times_zoom() {
     let mut raster = RasterImage::new();
     for glyph in cjk {
         let font = fonts.resolve_font(glyph.key.font_id).unwrap();
-        let variant = GlyphVariant {
-            glyph: glyph.key,
-            stroke_q4: 0,
-            subpixel_x: 0,
-            hint_mode: false,
-        };
+        let variant = GlyphVariant::new(glyph.key, 0, 0, false);
         rasterizer
             .scale(list.font_scope(), font, variant, 512)
             .unwrap()
@@ -305,7 +294,7 @@ fn world_mtsdf_preserves_sharp_latin_and_cjk_corners_at_six_times_zoom() {
             .unwrap();
         assert!(
             raster
-                .data
+                .data()
                 .as_chunks::<4>()
                 .0
                 .iter()
@@ -315,7 +304,7 @@ fn world_mtsdf_preserves_sharp_latin_and_cjk_corners_at_six_times_zoom() {
 
     let top_corners = |glyph: PositionedGlyph| {
         let font = fonts.resolve_font(glyph.key.font_id).unwrap();
-        let face = FontRef::from_index(font.data, font.index).unwrap();
+        let face = FontRef::from_index(font.data(), font.index()).unwrap();
         let bounds = face
             .glyph_metrics(Size::new(48.0), LocationRef::default())
             .bounds(GlyphId::from(glyph.key.glyph_id))
@@ -700,10 +689,7 @@ fn mtsdf_uses_analytic_stroke_and_retains_bold_and_bitmap_fallbacks() {
     let emoji = font_test_data::CBDT;
     let fonts = font_resolver(|id| match id {
         0 => Some(source(LATIN)),
-        1 => Some(FontSource {
-            embolden: true,
-            ..source(LATIN)
-        }),
+        1 => Some(source(LATIN).with_embolden(true)),
         2 => Some(source(emoji)),
         3 => Some(source(font_test_data::EMBEDDED_BITMAPS)),
         _ => None,

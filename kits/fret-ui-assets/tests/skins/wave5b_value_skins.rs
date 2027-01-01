@@ -372,10 +372,10 @@ SegmentedControl(
                 );
                 assert_eq!(
                     decoration.shadows.iter().any(|mark| {
-                        mark.inset
-                            && mark.spread >= 2.0
-                            && mark.color.a == 1.0
-                            && color_contrast(mark.color, painted.background) >= 3.0
+                        mark.inset()
+                            && mark.spread() >= 2.0
+                            && mark.color().a == 1.0
+                            && color_contrast(mark.color(), painted.background) >= 3.0
                     }),
                     is_checked && hc,
                     "{palette}/{node:?}"
@@ -811,9 +811,9 @@ ToggleGroup(selected <=> selected, items: [
                     assert_eq!(
                         style.decoration.is_some_and(|decoration| {
                             decoration.shadows.iter().any(|mark| {
-                                mark.inset
-                                    && mark.spread >= 2.0
-                                    && color_contrast(mark.color, style.background) >= 3.0
+                                mark.inset()
+                                    && mark.spread() >= 2.0
+                                    && color_contrast(mark.color(), style.background) >= 3.0
                             })
                         }),
                         checked,

@@ -987,10 +987,7 @@ fn form_blur_reset_and_disabled_draft_use_current_membership() {
     assert!(!ui.base.resolve_field_validation(
         &mut ui.tree,
         validation,
-        Err(WriteRejection {
-            code: "late".into(),
-            message: "Late result".into()
-        })
+        Err(WriteRejection::new("late".into(), "Late result".into()))
     ));
     for key in ["field", "group", "form"] {
         for attr in ["data-dirty", "data-touched", "data-validating"] {
@@ -1034,10 +1031,10 @@ fn host_rejection_after_number_blur_blocks_submit_and_recovers_focus() {
         &mut ui.tree,
         &mut ui.store,
         key,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "locked".into(),
-            message: "The number is locked".into(),
-        })
+        WriteOutcome::Rejected(WriteRejection::new(
+            "locked".into(),
+            "The number is locked".into()
+        ))
     ));
     assert!(!ui.tree.is_text_editing(ui.node("entry")));
     assert!(ui.state("number").edit_key().is_none());
@@ -1581,10 +1578,10 @@ export component Main() {
         &mut ui.tree,
         &mut ui.store,
         key,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "locked".into(),
-            message: "The range is locked".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new(
+            "locked".into(),
+            "The range is locked".into()
+        )),
     ));
     assert_eq!(ui.tree.focused(), Some(ui.node("low")));
     assert_eq!(ui.state("slider").accepted_value(), &initial);

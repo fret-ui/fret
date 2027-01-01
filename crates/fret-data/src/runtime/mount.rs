@@ -650,9 +650,9 @@ impl HostBus {
                 .extern_paths
                 .iter()
                 .filter_map(|&path| Some((path, store.resolve_path(path)?)))
-                .find(|(_, name)| blake3_64(name.as_bytes()) == descriptor.key_hash);
+                .find(|(_, name)| blake3_64(name.as_bytes()) == descriptor.key_hash());
             if let Some((path, name)) = explicitly_bound {
-                let read_only = descriptor.flags & EXTERN_FLAG_READONLY != 0;
+                let read_only = descriptor.flags() & EXTERN_FLAG_READONLY != 0;
                 if let Some(sandbox) = sandbox {
                     let span = SourceSpan::default();
                     sandbox
@@ -662,7 +662,7 @@ impl HostBus {
                         sandbox.check_value(value).map_err(BundleError::Sandbox)?;
                     }
                 }
-                let slot = u16::try_from(descriptor.slot_id).map_err(|_| QUOTA)?;
+                let slot = u16::try_from(descriptor.slot_id()).map_err(|_| QUOTA)?;
                 let (_, ty) = externs.remove(&slot).ok_or(INVALID)?;
                 let contract = crate::store::Extern {
                     read_only,
@@ -670,7 +670,7 @@ impl HostBus {
                         bundle: bundle.clone(),
                         record_fields: Arc::clone(record_fields),
                         ty,
-                        hash: descriptor.type_layout_hash,
+                        hash: descriptor.type_layout_hash(),
                     },
                 };
                 let replacing = previous
@@ -691,7 +691,7 @@ impl HostBus {
         for name in opts.actions {
             let hash = blake3_64(name.as_bytes());
             let desc = (0..bus.header.action_count as usize)
-                .find_map(|i| bus.action(i).filter(|desc| desc.key_hash == hash));
+                .find_map(|i| bus.action(i).filter(|desc| desc.key_hash() == hash));
             if let Some(desc) = desc {
                 let qualified = match sandbox {
                     Some(sandbox) => sandbox
@@ -700,12 +700,12 @@ impl HostBus {
                     None => SmolStr::new(*name),
                 };
                 let id = store.action_interner_mut().intern(&qualified);
-                bound.actions.insert(desc.action_id, id);
+                bound.actions.insert(desc.action_id(), id);
                 bound.action_keys.insert(SmolStr::new(*name), id);
                 if let Some(prompt) = sandbox.and_then(|sandbox| sandbox.confirmation(&qualified)) {
                     bound.action_prompts.insert(id, prompt.into());
                 }
-                if desc.payload_byte_size == 0 {
+                if desc.payload_byte_size() == 0 {
                     bound.marker_actions.insert(hash, id);
                 }
             }
@@ -730,7 +730,7 @@ impl HostBus {
             }
         }
         for port in bundle.entry_descriptors(owner, entry)? {
-            if port.port_kind == EntryPortKind::Out {
+            if port.port_kind() == EntryPortKind::Out {
                 let output = owner
                     .children(0)
                     .filter(|(_, body)| body.tag == rom::COMPONENT_BODY)
@@ -740,11 +740,11 @@ impl HostBus {
                     .find(|binding| {
                         bundle
                             .string(binding.name)
-                            .is_some_and(|name| blake3_64(name.as_bytes()) == port.port_name_hash)
+                            .is_some_and(|name| blake3_64(name.as_bytes()) == port.port_name_hash())
                     })
                     .and_then(|binding| binding.slot)
                     .ok_or(INVALID)?;
-                bound.outputs.insert(port.port_id, output);
+                bound.outputs.insert(port.port_id(), output);
             }
             bound.ports.push(port);
         }
@@ -1143,6 +1143,7 @@ struct Retained {
     host_container: bool,
     registered_tag: Option<std::num::NonZeroU32>,
     direct: style::DirectPlan,
+    initial: Option<Arc<style::InitialPlan>>,
     positional: bool,
     keyed_row: bool,
     structural_branch: bool,
@@ -1402,19 +1403,20 @@ struct MountedImage {
     lifecycle: NodeLifecycle,
     instances: Slots<Instance>,
     port_schedule: ports::Schedule,
-    secret_targets: BTreeSet<WriteTarget>,
+    secret_targets: BTreeMap<WriteTarget, usize>,
     cold_secrets: BTreeMap<WriteTarget, ColdSecret>,
     structural_reads: BTreeSet<WriteTarget>,
     structural_theme_schemas: [u64; 4],
     structural_paths: BTreeSet<PathId>,
     has_structure: bool,
-    branches: Vec<build::Branch>,
-    scopes: Vec<build::StructureScope>,
-    sparse_scopes: bool,
+    branches: Slots<build::Branch>,
+    scopes: Slots<build::StructureScope>,
+    boundaries: build::Boundaries,
+    free: build::Members,
     dormant_children: FxHashSet<u64>,
     loop_reads: BTreeSet<WriteTarget>,
     loop_revisions: BTreeMap<PathId, Option<u64>>,
-    loop_dags: Vec<build::LoopRead>,
+    loop_dags: Slots<build::LoopRead>,
     structure_environment: Option<SurfaceEnvironment>,
     structure_direction: fret_core::Direction,
     virtual_sources: Arc<BTreeMap<u16, build::VirtualSource>>,
@@ -1426,6 +1428,7 @@ struct MountedImage {
     parked_frames: FxHashSet<usize>,
     structural_virtual_rows: BTreeSet<usize>,
     virtual_budgets: BTreeMap<usize, BTreeMap<SmolStr, crate::patch::WindowBudget>>,
+    // Physical roots survive parking. Inspection gates access through live_node_index.
     virtual_row_roots: BTreeMap<usize, build::VirtualRowRoot>,
     structure_generation: u64,
     root_style: RootStyle,
@@ -1451,6 +1454,8 @@ struct MountScratch {
     updating_theme: bool,
     updating_environment: bool,
     children_dirty: bool,
+    // Only present on intermediate candidates. Their controller anatomy is incomplete.
+    deferred_parts: Vec<usize>,
     staged_text_hashes: SmallVec<[(NodeId, u64); 4]>,
     property_scratch: Vec<inspection::PropertySample>,
     preview_paint: Vec<fret_core::MotionSampleLease>,
@@ -1469,6 +1474,8 @@ struct MountScratch {
     token_readbacks: token_readback::Readbacks,
     branch_probe: ports::BranchProbe,
     last_flush_nodes: usize,
+    #[cfg(test)]
+    full_projections: usize,
     #[cfg(test)]
     direct_nodes: usize,
 }
@@ -1824,7 +1831,7 @@ impl FretBundle {
             )?;
             Arc::new(pools)
         };
-        let end = pools::advance(base, pools.counts)?;
+        let end = base.checked_advance(pools.counts)?;
         let schema_count = pools.schema_count;
         let virtual_sources = if let Some(prior) = same_image {
             Arc::clone(&prior.bundle.virtual_sources)
@@ -1945,7 +1952,22 @@ impl FretBundle {
                 return Ok(build::InstantiationOutcome::Complete);
             }
             mounted.install_shortcuts(tree, store)?;
-            mounted.refresh(tree, store)?;
+            let defer_display = prior.is_some_and(|(old, r)| {
+                !r.mode.replaces_image()
+                    && !r.window_only
+                    && old.host.mods.is_empty()
+                    && mounted.bundle.sandbox.is_none()
+                    && mounted.bundle.virtual_windows.is_empty()
+                    && mounted.bundle.lifecycle.structure.portal_sites.is_empty()
+                    && mounted
+                        .bundle
+                        .lifecycle
+                        .structure
+                        .decorator_sites
+                        .is_empty()
+                    && !mounted.bundle.program.reads_containers()
+            });
+            mounted.refresh_candidate(tree, store, defer_display)?;
             mounted.refresh_virtual_geometry(tree, store)?;
             mounted.link_choreography(tree, store)?;
             mounted.install_layout_scopes(tree, store, previous)?;
@@ -2158,19 +2180,20 @@ impl FretBundle {
                 lifecycle: Default::default(),
                 instances: Slots::default(),
                 port_schedule: ports::Schedule::default(),
-                secret_targets: BTreeSet::new(),
+                secret_targets: BTreeMap::new(),
                 cold_secrets: BTreeMap::new(),
                 structural_reads: BTreeSet::new(),
                 structural_theme_schemas: [0; 4],
                 structural_paths: BTreeSet::new(),
                 has_structure: false,
-                branches: Vec::new(),
-                scopes: Vec::new(),
-                sparse_scopes: false,
+                branches: Slots::default(),
+                scopes: Slots::default(),
+                boundaries: Default::default(),
+                free: Default::default(),
                 dormant_children,
                 loop_reads: BTreeSet::new(),
                 loop_revisions: BTreeMap::new(),
-                loop_dags: Vec::new(),
+                loop_dags: Slots::default(),
                 structure_environment: environment,
                 structure_direction: tree.root_direction(),
                 virtual_revisions: virtual_sources
@@ -2261,24 +2284,58 @@ impl MountedBundle {
     }
     /// Resolves an admitted host action by its public key.
     pub fn host_action(&self, name: &str) -> Option<fret_core::ActionId> {
-        self.action(self.bundle.program.action_descriptor(name)?.action_id)
+        self.action(self.bundle.program.action_descriptor(name)?.action_id())
     }
 
     fn max_mount_nodes(&self) -> usize {
         self.host.inputs.effective_max_mount_nodes
     }
 
-    pub(super) fn staging_sandbox_max_mount_nodes(&self) -> usize {
-        mount_node_limit(self.host.inputs.max_mount_nodes, None).min(MAX_SANDBOX_MOUNT_NODES)
+    pub(super) fn staging_node_limit(&self, deferred_admission: bool) -> usize {
+        let admitted = self.max_mount_nodes();
+        if !deferred_admission || admitted == 0 {
+            return admitted;
+        }
+        // Deferred admission settles controller-owned dormancy (such as nested
+        // `keep_lifecycle: .destroy` panels) before enforcing the final budget
+        // in `admit_reconciliation`. Keep a bounded staging ceiling against DoS.
+        let floor = if self.bundle.sandbox.is_some() {
+            mount_node_limit(self.host.inputs.max_mount_nodes, None).min(MAX_SANDBOX_MOUNT_NODES)
+        } else {
+            DEFAULT_MAX_MOUNT_NODES
+        };
+        admitted.max(floor)
     }
 
-    fn check_mount_nodes(&self, attempted: usize) -> Result<(), BundleError> {
-        let limit = self.max_mount_nodes();
+    pub(super) fn check_mount_nodes(&self, attempted: usize) -> Result<(), BundleError> {
+        self.check_mount_nodes_with_limit(attempted, self.max_mount_nodes())
+    }
+
+    pub(super) fn check_mount_nodes_with_limit(
+        &self,
+        attempted: usize,
+        limit: usize,
+    ) -> Result<(), BundleError> {
         if attempted > limit {
             // Keep policy violations visible to sandbox validation and rollback callers.
             self.check_sandbox_limit(SandboxLimit::Nodes, attempted)?;
         }
         MountLimitResource::Nodes.check(attempted, limit)
+    }
+
+    pub(super) fn check_mount_frames(&self, attempted: usize) -> Result<(), BundleError> {
+        self.check_mount_frames_with_limit(attempted, self.max_mount_nodes())
+    }
+
+    pub(super) fn check_mount_frames_with_limit(
+        &self,
+        attempted: usize,
+        limit: usize,
+    ) -> Result<(), BundleError> {
+        if attempted > limit {
+            self.check_sandbox_limit(SandboxLimit::Nodes, attempted)?;
+        }
+        MountLimitResource::Frames.check(attempted, limit)
     }
 
     /// Returns the effective capability policy of this App mount.
@@ -2869,13 +2926,13 @@ impl MountedBundle {
             .bus
             .externs
             .values()
-            .find_map(|external| (external.descriptor.key_hash == hash).then_some(external.path))
+            .find_map(|external| (external.descriptor.key_hash() == hash).then_some(external.path))
     }
 
     /// Returns the writeback path for a bound, public, writable extern.
     pub fn writeback_channel(&self, id: u16) -> Option<PathId> {
         let external = self.bundle.bus.externs.get(&id)?;
-        (external.descriptor.flags == 0).then_some(external.path)
+        (external.descriptor.flags() == 0).then_some(external.path)
     }
 
     /// Resolves an admitted host action ID from the binary action table.
@@ -3777,7 +3834,7 @@ impl MountedBundle {
             .checked_add(pools.schema_count)
             .filter(|&n| n <= 254)
             .ok_or(QUOTA)?;
-        let end = pools::advance(self.bundle.end, pools.counts)?;
+        let end = self.bundle.end.checked_advance(pools.counts)?;
         // The candidate's ROM views are private until this point. Publishing a single
         // layer and its watermark commits all pool coordinates together.
         let id = tree.register_mod_runtime(ModFrameUsage::default().with(|options| {
@@ -3979,7 +4036,7 @@ impl MountedBundle {
             layer.base = self.bundle.end;
             layer.previous_usage = self.bundle.usage;
             layer.previous_schema_count = self.bundle.schema_count;
-            self.bundle.end = pools::advance(self.bundle.end, layer.counts)?;
+            self.bundle.end = self.bundle.end.checked_advance(layer.counts)?;
             self.bundle.schema_count += layer.pools.schema_count;
             self.bundle.usage = check_mod_admission_and_semver(
                 self.bundle.program.admission().pkg_semver,

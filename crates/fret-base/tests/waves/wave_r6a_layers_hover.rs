@@ -483,8 +483,7 @@ export component Row() wraps headless::TreeView::Item {
         &[],
     );
     let id = scene.control("tree");
-    let mut child = TreeRow::new("child", "Child");
-    child.parent = Some("branch".into());
+    let child = TreeRow::new("child", "Child").with_parent(Some("branch".into()));
     scene
         .base
         .set_tree_view_rows(

@@ -51,18 +51,13 @@ export component Main() {
         panic!("{:?}", output.material_shaders);
     };
     assert_eq!(
-        [
-            ink.name.as_str(),
-            spectrum.name.as_str(),
-            transform.name.as_str(),
-            wash.name.as_str()
-        ],
+        [ink.name(), spectrum.name(), transform.name(), wash.name()],
         ["ink", "spectrum", "transform", "wash"]
     );
-    assert_eq!(ink.params, wash.params);
-    assert_eq!(ink.sites, wash.sites);
+    assert_eq!(ink.params(), wash.params());
+    assert_eq!(ink.sites(), wash.sites());
     assert_eq!(
-        ink.params
+        ink.params()
             .iter()
             .map(|p| (p.name.as_str(), &p.ty, p.nullable, p.has_default))
             .collect::<Vec<_>>(),
@@ -91,13 +86,18 @@ export component Main() {
     ] {
         assert_eq!(
             shader
-                .params
+                .params()
                 .iter()
                 .map(|p| (p.name.as_str(), p.ty.clone()))
                 .collect::<Vec<_>>(),
             expected
         );
-        assert!(shader.params.iter().all(|p| !p.nullable && !p.has_default));
+        assert!(
+            shader
+                .params()
+                .iter()
+                .all(|p| !p.nullable && !p.has_default)
+        );
     }
     assert!(output.asset_paths["app"].contains("grain.png"));
 }
@@ -130,41 +130,42 @@ export component Main() {{
             let layout = (0..bus.header.material_count as usize)
                 .find_map(|index| {
                     bus.material(index).filter(|layout| {
-                        layout.material_name_hash == blake3_64(shader.name.as_bytes())
+                        layout.material_name_hash == blake3_64(shader.name().as_bytes())
                     })
                 })
                 .unwrap();
-            assert_eq!(shader.param_schema_hash, layout.param_schema_hash);
-            assert_eq!(shader.byte_size, layout.byte_size);
+            assert_eq!(shader.param_schema_hash(), layout.param_schema_hash);
+            assert_eq!(shader.byte_size(), layout.byte_size);
             assert_eq!(
-                snapshot.materials.as_ref().unwrap()[&shader.name],
+                snapshot.materials.as_ref().unwrap()[shader.name()],
                 shader.abi()
             );
         }
-        assert_eq!(output.material_shaders[1].param_schema_hash, 0);
-        assert_eq!(output.material_shaders[1].byte_size, 0);
+        assert_eq!(output.material_shaders[1].param_schema_hash(), 0);
+        assert_eq!(output.material_shaders[1].byte_size(), 0);
         output
     };
     let old = compile("axis: (1.0, 2.0), gain: 0.9");
     let old_snapshot = old.abi_snapshot.as_ref().unwrap();
     assert_eq!(
-        old.material_shaders[0].params[0].wire_type,
+        old.material_shaders[0].params()[0].wire_type,
         "(Number, Number)"
     );
-    assert_eq!(old.material_shaders[0].byte_size, 32);
+    assert_eq!(old.material_shaders[0].byte_size(), 32);
     let diff =
         |new: &AbiSnapshot| diff_app_abi(old_snapshot, new, &Default::default(), "app/fret.toml");
-    let mut hashes = std::collections::BTreeSet::from([old.material_shaders[0].param_schema_hash]);
+    let mut hashes =
+        std::collections::BTreeSet::from([old.material_shaders[0].param_schema_hash()]);
     for (axis, wire_type) in [
         ("(1, 2)", "(Int, Int)"),
         ("{ x: 1.0, y: 2.0 }", "{x: Number, y: Number}"),
     ] {
         let new = compile(&format!("axis: {axis}, gain: 0.9"));
         let shader = &new.material_shaders[0];
-        assert_eq!(shader.params[0].ty, ParamType::Vec2);
-        assert_eq!(shader.params[0].wire_type, wire_type);
-        assert_eq!(shader.byte_size, 32);
-        assert!(hashes.insert(shader.param_schema_hash));
+        assert_eq!(shader.params()[0].ty, ParamType::Vec2);
+        assert_eq!(shader.params()[0].wire_type, wire_type);
+        assert_eq!(shader.byte_size(), 32);
+        assert!(hashes.insert(shader.param_schema_hash()));
         let diagnostics = diff(new.abi_snapshot.as_ref().unwrap());
         assert_eq!(diagnostics.len(), 2);
         assert_eq!(diagnostics[0].code, "app_material_abi_changed");
@@ -175,8 +176,8 @@ export component Main() {{
         let new = compile(params);
         assert_eq!(new.material_shaders[0].abi(), old.material_shaders[0].abi());
         assert_eq!(
-            new.material_shaders[0].params,
-            old.material_shaders[0].params
+            new.material_shaders[0].params(),
+            old.material_shaders[0].params()
         );
         assert!(diff(new.abi_snapshot.as_ref().unwrap()).is_empty());
     }
@@ -203,9 +204,9 @@ export component Main() {{ frame @material("glow", params: {{ settings: settings
         let [shader] = output.material_shaders.as_slice() else {
             panic!("{:?}", output.material_shaders);
         };
-        assert!(hashes.insert(shader.param_schema_hash));
+        assert!(hashes.insert(shader.param_schema_hash()));
         assert_eq!(
-            shader.params[0].wire_type,
+            shader.params()[0].wire_type,
             format!("app::Settings {{mode: {wire_type}}}")
         );
     }
@@ -251,22 +252,17 @@ export component Widget() {
     let [hover, shared] = plain.material_shaders.as_slice() else {
         panic!("{:?}", plain.material_shaders)
     };
-    assert_eq!(
-        (hover.name.as_str(), shared.name.as_str()),
-        ("hover-glow", "shared")
-    );
+    assert_eq!((hover.name(), shared.name()), ("hover-glow", "shared"));
     assert_eq!(*hover, library.material_shaders[0]);
-    assert_eq!(hover.sites.len(), 1);
+    assert_eq!(hover.sites().len(), 1);
     assert_eq!(
-        shared
-            .sites
-            .iter()
-            .map(|s| s.path.as_str())
-            .collect::<Vec<_>>(),
+        shared.sites().iter().map(|s| s.path()).collect::<Vec<_>>(),
         ["app/main.fret", "widgets/src/widget.fret"]
     );
-    let site = shared.sites.last().unwrap();
-    assert!(widget[site.span.0 as usize..site.span.1 as usize].starts_with("@material(\"shared\""));
+    let site = shared.sites().last().unwrap();
+    assert!(
+        widget[site.span().0 as usize..site.span().1 as usize].starts_with("@material(\"shared\"")
+    );
 
     files.insert_text(
         "widgets/src/widget.fret",
@@ -309,16 +305,16 @@ const highlight: Params = {a: #102030, z: 0.5}
     let [shader] = output.material_shaders.as_slice() else {
         panic!("{:?}", output.material_shaders)
     };
-    assert_eq!(shader.name, "highlight");
+    assert_eq!(shader.name(), "highlight");
     assert_eq!(
         shader
-            .params
+            .params()
             .iter()
             .map(|p| (p.name.as_str(), &p.ty))
             .collect::<Vec<_>>(),
         [("a", &ParamType::Color), ("z", &ParamType::Number)]
     );
-    assert_eq!(shader.sites.first().unwrap().path, "patch/main.fret");
+    assert_eq!(shader.sites().first().unwrap().path(), "patch/main.fret");
 }
 
 #[test]
@@ -352,13 +348,13 @@ export component Card<T>(value: T) {
     let [glow, outline] = library.material_shaders.as_slice() else {
         panic!("{:?}", library.material_shaders);
     };
-    assert_eq!(glow.name, "glow");
-    assert!(glow.params.is_empty());
-    assert_eq!(outline.name, "outline");
-    assert_eq!(outline.params[0].ty, ParamType::Number);
+    assert_eq!(glow.name(), "glow");
+    assert!(glow.params().is_empty());
+    assert_eq!(outline.name(), "outline");
+    assert_eq!(outline.params()[0].ty, ParamType::Number);
     assert_eq!(app.material_shaders[..2], library.material_shaders);
-    assert_eq!(app.material_shaders[2].name, "specialized");
-    assert_eq!(app.material_shaders[2].params[0].ty, ParamType::Number);
+    assert_eq!(app.material_shaders[2].name(), "specialized");
+    assert_eq!(app.material_shaders[2].params()[0].ty, ParamType::Number);
 
     files.insert_text("cards/index.fret", format!("{generic}\nexport component Other() {{ frame @material(\"outline\", params: {{width: #102030}}) }}"));
     let conflict = compile_package(&files, "cards", None, &options);
@@ -403,7 +399,7 @@ export component Main() {
         output
             .material_shaders
             .iter()
-            .map(|shader| (shader.name.as_str(), shader.sites.len()))
+            .map(|shader| (shader.name(), shader.sites().len()))
             .collect::<Vec<_>>(),
         [("ink", 2), ("wash", 2)]
     );

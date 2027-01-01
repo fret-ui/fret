@@ -15,6 +15,7 @@ use crate::{
 
 /// Independent diagnostic layers enabled for the inspected surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OverlayToggles {
     /// Outline the selected element's box regions.
     pub box_model: bool,
@@ -40,12 +41,35 @@ impl Default for OverlayToggles {
 /// Host-provided location and cause of a renderer batch boundary.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BatchTrace {
+    pub(crate) rect: Rect,
+    pub(crate) instance_start: u32,
+    pub(crate) reason: BatchBreakReason,
+}
+
+impl BatchTrace {
+    /// Marks a renderer batch break and its affected bounds.
+    pub const fn new(rect: Rect, instance_start: u32, reason: BatchBreakReason) -> Self {
+        Self {
+            rect,
+            instance_start,
+            reason,
+        }
+    }
+
     /// Logical bounds to highlight on the inspected surface.
-    pub rect: Rect,
+    pub const fn rect(&self) -> Rect {
+        self.rect
+    }
+
     /// Index of the first instance in the new batch.
-    pub instance_start: u32,
+    pub const fn instance_start(&self) -> u32 {
+        self.instance_start
+    }
+
     /// Renderer state or ordering constraint that forced the break.
-    pub reason: BatchBreakReason,
+    pub const fn reason(&self) -> BatchBreakReason {
+        self.reason
+    }
 }
 
 /// Meaning of an overlay mark and any diagnostic evidence associated with it.
@@ -99,14 +123,47 @@ impl OverlayKind {
 /// A mark in the inspected surface's logical coordinates, with its current skin tint.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OverlayDescriptor {
+    pub(crate) node: Option<NodeId>,
+    pub(crate) kind: OverlayKind,
+    pub(crate) rect: Rect,
+    pub(crate) color: Option<Color>,
+}
+
+impl OverlayDescriptor {
+    /// Describes one overlay mark in logical coordinates.
+    pub const fn new(
+        node: Option<NodeId>,
+        kind: OverlayKind,
+        rect: Rect,
+        color: Option<Color>,
+    ) -> Self {
+        Self {
+            node,
+            kind,
+            rect,
+            color,
+        }
+    }
+
     /// Subject node when the mark can be tied to one element.
-    pub node: Option<NodeId>,
+    pub const fn node(&self) -> Option<NodeId> {
+        self.node
+    }
+
     /// Diagnostic category and associated details for this mark.
-    pub kind: OverlayKind,
+    pub const fn kind(&self) -> OverlayKind {
+        self.kind
+    }
+
     /// Bounds in logical coordinates of the inspected surface.
-    pub rect: Rect,
+    pub const fn rect(&self) -> Rect {
+        self.rect
+    }
+
     /// Tint resolved from the current skin when available.
-    pub color: Option<Color>,
+    pub const fn color(&self) -> Option<Color> {
+        self.color
+    }
 }
 
 #[derive(Default)]

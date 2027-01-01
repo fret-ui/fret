@@ -475,10 +475,10 @@ fn rejecting_the_radio_loser_keeps_the_previous_selection_after_the_winner_recei
         &mut scene.tree,
         &mut scene.store,
         loser,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "veto".into(),
-            message: "Keep this item selected".into()
-        })
+        WriteOutcome::Rejected(WriteRejection::new(
+            "veto".into(),
+            "Keep this item selected".into()
+        ))
     ));
     scene.flush();
     assert_eq!(
@@ -1140,10 +1140,10 @@ fn a_rejected_drawer_swipe_recovers_the_current_opening_for_retry() {
                 revision,
             }
         } else {
-            WriteOutcome::Rejected(WriteRejection {
-                code: "veto".into(),
-                message: "Keep the drawer open".into(),
-            })
+            WriteOutcome::Rejected(WriteRejection::new(
+                "veto".into(),
+                "Keep the drawer open".into(),
+            ))
         };
         assert!(
             scene

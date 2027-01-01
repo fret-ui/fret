@@ -311,7 +311,7 @@ impl StudioWorkbench {
         let channel = channel.and_then(|index| VectorChannel::from_index(index as usize));
         self.document
             .edit(|sink| self.inspector.write_field(path, channel, value, sink))
-            .map_err(|issue| error(issue.message))?;
+            .map_err(|issue| error(issue.message()))?;
         self.refresh();
         Ok(())
     }

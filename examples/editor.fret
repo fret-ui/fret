@@ -225,7 +225,7 @@ export component EditorWorkspace() {
                     trigger_key: "palette-open",
                     query <=> editor_palette_query,
                     commands: editor_palette_rows,
-                ) {
+                ) @theme(apply: studio::compact) {
                     on open => emit editor_palette_open()
                     on close => emit editor_palette_close()
                     on select(key) => emit editor_palette_select(key)

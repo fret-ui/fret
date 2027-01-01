@@ -82,7 +82,7 @@ fn downstream_diagnostics() {
             negative.push((mode.strip_prefix("compile_fail,").unwrap(), body));
         }
     }
-    assert_eq!(negative.len(), 15);
+    assert_eq!(negative.len(), 20);
     assert!(!positive.is_empty());
     let (dirs, libs) = artifacts();
     // A response file keeps Windows command lines below the process limit.

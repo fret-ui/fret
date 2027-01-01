@@ -607,15 +607,119 @@ impl RawLintEntry {
     }
 }
 
+// Parse once per clause using the same grammar for admission and matching.
+// A wildcard is equality on the specified prefix (zero components for `*`).
+pub(crate) fn parse_version_clause(clause: &str) -> Option<(&str, SemVer, usize)> {
+    let clause = clause.trim();
+    if clause == "*" {
+        return Some(("=", [0; 3], 0));
+    }
+    let end = clause.find(|ch: char| !matches!(ch, '<' | '>' | '=' | '^' | '~'))?;
+    let (op, spelling) = clause.split_at(end);
+    if !matches!(op, "" | "=" | "<" | ">" | "<=" | ">=" | "^" | "~") {
+        return None;
+    }
+    let spelling = spelling.trim();
+    let prefix = spelling
+        .strip_suffix(".*")
+        .or_else(|| spelling.strip_suffix(".x"));
+    let value = prefix.unwrap_or(spelling);
+    let components = value.split('.').count();
+    let base = if components == 1 {
+        [value.parse().ok()?, 0, 0]
+    } else {
+        parse_semver(value)?
+    };
+    if prefix.is_some() {
+        return (matches!(op, "" | "=") && components < 3).then_some(("=", base, components));
+    }
+    Some((op, base, components))
+}
+
 /// Validated dependency entry from `[dependencies]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DependencySpec {
+    pub(crate) version: Option<String>,
+    pub(crate) path: Option<String>,
+    pub(crate) workspace: bool,
+}
+
+impl DependencySpec {
+    /// Creates a version requirement, returning `None` for unsupported SemVer syntax.
+    pub fn from_version(version: impl Into<String>) -> Option<Self> {
+        Self::checked(Some(version.into()), None, false).ok()
+    }
+
+    /// Creates a relative dependency path. Resolution checks containment and
+    /// symlinks against the supplied workspace or package filesystem.
+    pub fn from_path(path: impl Into<String>) -> Option<Self> {
+        Self::checked(None, Some(path.into()), false).ok()
+    }
+
+    /// Inherits the named dependency from the enclosing workspace.
+    pub const fn from_workspace() -> Self {
+        Self {
+            version: None,
+            path: None,
+            workspace: true,
+        }
+    }
+
+    /// Sets a version constraint on a direct dependency. Returns `None` for an
+    /// inherited dependency or a malformed requirement.
+    pub fn with_version(self, version: impl Into<String>) -> Option<Self> {
+        Self::checked(Some(version.into()), self.path, self.workspace).ok()
+    }
+
+    fn checked(
+        version: Option<String>,
+        path: Option<String>,
+        workspace: bool,
+    ) -> Result<Self, (&'static str, &'static str)> {
+        if workspace {
+            return (version.is_none() && path.is_none())
+                .then_some(Self::from_workspace())
+                .ok_or((
+                    "E608",
+                    "workspace inheritance cannot override version or path",
+                ));
+        }
+        if version.is_none() && path.is_none() {
+            return Err(("E608", "expected a version, path or workspace inheritance"));
+        }
+        if version.as_deref().is_some_and(|v| {
+            v.split(',')
+                .any(|clause| parse_version_clause(clause).is_none())
+        }) {
+            return Err(("E609", "invalid dependency version requirement"));
+        }
+        if path
+            .as_deref()
+            .is_some_and(|p| p.trim().is_empty() || p.starts_with('/') || !valid_path(p))
+        {
+            return Err(("E604", "invalid relative dependency path"));
+        }
+        Ok(Self {
+            version,
+            path,
+            workspace,
+        })
+    }
+
     /// Optional SemVer requirement string.
-    pub version: Option<String>,
+    pub fn version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+
     /// Optional workspace/package-relative path.
-    pub path: Option<String>,
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
     /// Whether inherited from `[workspace.dependencies]`.
-    pub workspace: bool,
+    pub const fn workspace(&self) -> bool {
+        self.workspace
+    }
 }
 
 /// One validated font file entry in `[fonts.families]`, atomically pairing path and face index.
@@ -682,39 +786,76 @@ impl FontFamilySpec {
 /// Validated `[assets.cursors.<name>]` entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CursorAssetSpec {
+    pub(crate) file: String,
+    pub(crate) hotspot: [u32; 2],
+}
+
+impl CursorAssetSpec {
     /// Contained cursor image path inside package root.
-    pub file: String,
+    pub fn file(&self) -> &str {
+        &self.file
+    }
+
     /// `[x, y]` cursor hotspot in logical pixels.
-    pub hotspot: [u32; 2],
+    pub const fn hotspot(&self) -> [u32; 2] {
+        self.hotspot
+    }
 }
 
 /// Validated `[i18n]` contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct I18nSpec {
+    pub(crate) canonical: String,
+    pub(crate) locales: Vec<String>,
+}
+
+impl I18nSpec {
     /// Contained canonical `.ftl` file path.
-    pub canonical: String,
+    pub fn canonical(&self) -> &str {
+        &self.canonical
+    }
+
     /// Declared BCP-47 locale tags.
-    pub locales: Vec<String>,
+    pub fn locales(&self) -> &[String] {
+        &self.locales
+    }
 }
 
 /// Validated `[controls]` custom-control catalog contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControlsSpec {
+    pub(crate) catalog: String,
+}
+
+impl ControlsSpec {
     /// Contained custom-control catalog path inside package root.
-    pub catalog: String,
+    pub fn catalog(&self) -> &str {
+        &self.catalog
+    }
 }
 
 /// Validated `[mod]` section (required iff `role == PackageRole::Mod`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModTargetSpec {
+    pub(crate) target: String,
+    pub(crate) target_version: SemVerRange,
+}
+
+impl ModTargetSpec {
     /// Target host application package ID (hashed into `TargetPkgIdHash`).
-    pub target: String,
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+
     /// Parsed binary SemVer half-open range `[min, max_excl)`.
-    pub target_version: SemVerRange,
+    pub const fn target_version(&self) -> SemVerRange {
+        self.target_version
+    }
 }
 
 /// Validated `[workspace]` section (optional).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WorkspaceManifest {
     /// Member package directory paths.
     pub members: Vec<String>,
@@ -727,51 +868,130 @@ pub struct WorkspaceManifest {
 /// Validated `@fret(1)` `fret.toml` package manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageManifest {
-    /// Package name.
-    pub name: String,
-    /// Parsed SemVer `[major, minor, patch]`.
-    pub version: SemVer,
-    /// Package role (`library`, `app`, `mod`).
-    pub role: PackageRole,
-    /// Optional `fret` compiler version requirement.
-    pub fret_req: Option<String>,
-    /// Contained entry `.fret` path (required for `app` and `mod`).
-    pub entry: Option<String>,
-    /// Mod target specification (present iff `role == PackageRole::Mod`).
-    pub mod_target: Option<ModTargetSpec>,
-    /// Declared dependencies.
-    pub dependencies: BTreeMap<String, DependencySpec>,
-    /// Explicit public subpath facade (`"."`, `"./types"`, ... -> contained module path).
-    pub exports: BTreeMap<String, String>,
-    /// Registered logical font families (`E605`).
-    pub font_families: BTreeMap<String, FontFamilySpec>,
-    /// BCP-47 language font overrides.
-    pub font_lang_overrides: BTreeMap<String, Vec<String>>,
-    /// Asset include globs.
-    pub asset_includes: Vec<String>,
-    /// Custom cursor definitions.
-    pub cursors: BTreeMap<String, CursorAssetSpec>,
-    /// Optional `[i18n]` specification.
-    pub i18n: Option<I18nSpec>,
-    /// Optional `[controls]` custom-control catalog specification.
-    pub controls: Option<ControlsSpec>,
-    /// Resolved lint configuration (incorporating `[workspace.lints]` when `workspace = true`).
-    pub lints: ResolvedLintConfig,
+    pub(crate) name: String,
+    pub(crate) version: SemVer,
+    pub(crate) role: PackageRole,
+    pub(crate) fret_req: Option<String>,
+    pub(crate) entry: Option<String>,
+    pub(crate) mod_target: Option<ModTargetSpec>,
+    pub(crate) dependencies: BTreeMap<String, DependencySpec>,
+    pub(crate) exports: BTreeMap<String, String>,
+    pub(crate) font_families: BTreeMap<String, FontFamilySpec>,
+    pub(crate) font_lang_overrides: BTreeMap<String, Vec<String>>,
+    pub(crate) asset_includes: Vec<String>,
+    pub(crate) cursors: BTreeMap<String, CursorAssetSpec>,
+    pub(crate) i18n: Option<I18nSpec>,
+    pub(crate) controls: Option<ControlsSpec>,
+    pub(crate) lints: ResolvedLintConfig,
 }
 
-fn convert_dep(dep: RawDependency) -> DependencySpec {
-    match dep {
-        RawDependency::Version(v) => DependencySpec {
-            version: Some(v),
-            path: None,
-            workspace: false,
-        },
-        RawDependency::Table(t) => DependencySpec {
-            version: t.version,
-            path: t.path,
-            workspace: t.workspace.unwrap_or(false),
-        },
+impl PackageManifest {
+    /// Package name.
+    pub fn name(&self) -> &str {
+        &self.name
     }
+
+    /// Parsed SemVer `[major, minor, patch]`.
+    pub const fn version(&self) -> SemVer {
+        self.version
+    }
+
+    /// Package role (`library`, `app`, `mod`).
+    pub const fn role(&self) -> PackageRole {
+        self.role
+    }
+
+    /// Optional `fret` compiler version requirement.
+    pub fn fret_req(&self) -> Option<&str> {
+        self.fret_req.as_deref()
+    }
+
+    /// Contained entry `.fret` path (required for `app` and `mod`).
+    pub fn entry(&self) -> Option<&str> {
+        self.entry.as_deref()
+    }
+
+    /// Mod target specification (present iff `role == PackageRole::Mod`).
+    pub const fn mod_target(&self) -> Option<&ModTargetSpec> {
+        self.mod_target.as_ref()
+    }
+
+    /// Declared dependencies.
+    pub const fn dependencies(&self) -> &BTreeMap<String, DependencySpec> {
+        &self.dependencies
+    }
+
+    /// Explicit public subpath facade (`"."`, `"./types"`, ... -> contained module path).
+    pub const fn exports(&self) -> &BTreeMap<String, String> {
+        &self.exports
+    }
+
+    /// Registered logical font families (`E605`).
+    pub const fn font_families(&self) -> &BTreeMap<String, FontFamilySpec> {
+        &self.font_families
+    }
+
+    /// BCP-47 language font overrides.
+    pub const fn font_lang_overrides(&self) -> &BTreeMap<String, Vec<String>> {
+        &self.font_lang_overrides
+    }
+
+    /// Asset include globs.
+    pub fn asset_includes(&self) -> &[String] {
+        &self.asset_includes
+    }
+
+    /// Custom cursor definitions.
+    pub const fn cursors(&self) -> &BTreeMap<String, CursorAssetSpec> {
+        &self.cursors
+    }
+
+    /// Optional `[i18n]` specification.
+    pub const fn i18n(&self) -> Option<&I18nSpec> {
+        self.i18n.as_ref()
+    }
+
+    /// Optional `[controls]` custom-control catalog specification.
+    pub const fn controls(&self) -> Option<&ControlsSpec> {
+        self.controls.as_ref()
+    }
+
+    /// Resolved lint configuration (incorporating `[workspace.lints]` when `workspace = true`).
+    pub const fn lints(&self) -> &ResolvedLintConfig {
+        &self.lints
+    }
+}
+
+fn dependencies(
+    entries: BTreeMap<String, RawDependency>,
+    manifest: &str,
+    diagnostics: &mut Vec<CompilerDiagnostic>,
+) -> BTreeMap<String, DependencySpec> {
+    entries
+        .into_iter()
+        .filter_map(|(name, raw)| {
+            let result = match raw {
+                RawDependency::Version(version) => {
+                    DependencySpec::checked(Some(version), None, false)
+                }
+                RawDependency::Table(t) => {
+                    DependencySpec::checked(t.version, t.path, t.workspace.unwrap_or(false))
+                }
+            };
+            match result {
+                Ok(spec) => Some((name, spec)),
+                Err((code, message)) => {
+                    diagnostics.push(CompilerDiagnostic::error(
+                        code,
+                        manifest,
+                        None,
+                        format!("dependency `{name}`: {message}"),
+                    ));
+                    None
+                }
+            }
+        })
+        .collect()
 }
 
 type LintEntries = Vec<(String, LintSetting)>;
@@ -881,11 +1101,7 @@ impl ManifestLints {
         self.workspace = Some((path.to_owned(), lint_entries(ws.lints)));
         WorkspaceManifest {
             members: ws.members,
-            dependencies: ws
-                .dependencies
-                .into_iter()
-                .map(|(k, v)| (k, convert_dep(v)))
-                .collect(),
+            dependencies: dependencies(ws.dependencies, path, diagnostics),
             lints: self.workspace_config(options, diagnostics),
         }
     }
@@ -1180,11 +1396,7 @@ pub(crate) fn parse_manifest_tracked(
     };
     let lints = inputs.package_config(&manifest_path, options, &mut diagnostics);
 
-    let dependencies = raw
-        .dependencies
-        .into_iter()
-        .map(|(k, v)| (k, convert_dep(v)))
-        .collect();
+    let dependencies = dependencies(raw.dependencies, &manifest_path, &mut diagnostics);
 
     let manifest = PackageManifest {
         name: pkg.name,
@@ -1209,6 +1421,7 @@ pub(crate) fn parse_manifest_tracked(
 
 /// Usage summary collected by the semantic linker to drive Cargo-grade manifest health lints.
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct ManifestUsageReport {
     /// Package dependency names actually imported in source modules.
     pub used_dependencies: BTreeSet<String>,

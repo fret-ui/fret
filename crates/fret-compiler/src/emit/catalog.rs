@@ -244,7 +244,7 @@ mod tests {
     fn locale_at<'a>(bytes: &SafeBytes<'a>, offset: usize) -> (SafeBytes<'a>, usize) {
         let len = bytes.u32_le(offset + 4).unwrap() as usize;
         (
-            SafeBytes(bytes.slice(offset + 8, len).unwrap()),
+            SafeBytes::new(bytes.slice(offset + 8, len).unwrap()),
             offset + 8 + len,
         )
     }
@@ -264,7 +264,7 @@ mod tests {
         let section = encode(&groups, &mut strings).unwrap();
         assert_eq!(section.kind, SectionKind::I18nCatalog);
         assert_eq!(section.count, 2);
-        let bytes = SafeBytes(&section.bytes);
+        let bytes = SafeBytes::new(&section.bytes);
         assert_eq!(bytes.u32_le(0), Some(2));
         assert_eq!(bytes.slice(4, 12), Some([0; 12].as_slice()));
 
@@ -317,7 +317,7 @@ mod tests {
         );
         let mut strings = Strings::default();
         let section = encode(&[group], &mut strings).unwrap();
-        let (program, end) = locale_at(&SafeBytes(&section.bytes), 40);
+        let (program, end) = locale_at(&SafeBytes::new(&section.bytes), 40);
         assert_eq!(end, section.bytes.len());
         assert_eq!(program.u16_le(0), Some(1));
         assert_eq!(program.u8_at(2), Some(SELECT));

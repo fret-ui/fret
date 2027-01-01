@@ -59,15 +59,11 @@ export component MinimalRow() wraps headless::TreeView::Item {
         let mut ui = mount(imports, body, DataStore::new(), (360.0, 260.0));
         let outline = ui.base.control(node(&ui, "outline")).unwrap();
         ui.with_mount(|tree, store, base, _| {
-            let mut root = fret_base::TreeRow::new("root", "Root");
-            root.expanded = true;
+            let root = fret_base::TreeRow::new("root", "Root").with_expanded(true);
             let child = |key: String, parent: &str| {
-                let mut row = fret_base::TreeRow::new(key.clone(), key);
-                row.parent = Some(parent.into());
-                row
+                fret_base::TreeRow::new(key.clone(), key).with_parent(Some(parent.into()))
             };
-            let mut tail = fret_base::TreeRow::new("tail", "Tail");
-            tail.expanded = true;
+            let tail = fret_base::TreeRow::new("tail", "Tail").with_expanded(true);
             let mut entries = vec![root];
             entries.extend((0..32).map(|index| child(format!("row-{index}"), "root")));
             entries.extend([
@@ -132,8 +128,8 @@ export component MinimalRow() wraps headless::TreeView::Item {
             assert!(ui.tree.is_available(guide));
             assert!(ui.tree.is_painted(guide));
             let guides = view.indent_guides(key).unwrap();
-            assert_eq!(guides.spans[0].span, 0.0..end);
-            assert_eq!(guides.spans[0].ancestor.as_str(), "tail");
+            assert_eq!(guides.spans[0].span(), &(0.0..end));
+            assert_eq!(guides.spans[0].ancestor().as_str(), "tail");
             let guide_bounds = ui.tree.visual_bounds(guide).unwrap();
             let row_bounds = ui.tree.visual_bounds(row).unwrap();
             if imports == studio {
@@ -177,7 +173,7 @@ export component MinimalRow() wraps headless::TreeView::Item {
                                 .unwrap()
                                 .shadows
                                 .iter()
-                                .any(|shadow| shadow.inset && shadow.offset == [0.0, offset])
+                                .any(|shadow| shadow.inset() && shadow.offset() == [0.0, offset])
                         );
                     }
                     DropZone::Inside => assert!(
@@ -186,7 +182,7 @@ export component MinimalRow() wraps headless::TreeView::Item {
                             .unwrap()
                             .shadows
                             .iter()
-                            .any(|shadow| shadow.inset && shadow.spread == 2.0)
+                            .any(|shadow| shadow.inset() && shadow.spread() == 2.0)
                     ),
                 }
             }

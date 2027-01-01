@@ -18,8 +18,8 @@ pub(super) fn derive_min<'a>(
         let mut records = Records(assets);
         let header = records.header::<16>()?;
         for record in records.take(u32_at(header, 0)?, 32)?.as_chunks::<32>().0 {
-            let bytes = u32_at(SafeBytes(record), 24)?;
-            let total = match SafeBytes(record).u8_at(28) {
+            let bytes = u32_at(SafeBytes::new(record), 24)?;
+            let total = match SafeBytes::new(record).u8_at(28) {
                 Some(4) => &mut minimum.font_atlas_bytes,
                 Some(1..=3 | 5) => &mut minimum.texture_atlas_bytes,
                 _ => return Err(INVALID),
@@ -109,7 +109,7 @@ impl<'a> Records<'a> {
     }
 
     fn header<const N: usize>(&mut self) -> Result<SafeBytes<'a>, LoadError> {
-        self.take(1, N).map(SafeBytes)
+        self.take(1, N).map(SafeBytes::new)
     }
 }
 
@@ -132,15 +132,15 @@ impl<'a> Symbols<'a> {
         records.take(u32_at(header, 8)?, 4)?;
         let constants = records.take(u32_at(header, 12)?, 24)?;
         Ok(Self {
-            strings: SafeBytes(strings),
-            text: SafeBytes(text),
-            constants: SafeBytes(constants),
+            strings: SafeBytes::new(strings),
+            text: SafeBytes::new(text),
+            constants: SafeBytes::new(constants),
         })
     }
 
     fn name(&self, id: u32) -> Result<&'a [u8], LoadError> {
         let offset = (id as usize).checked_mul(8).ok_or(INVALID)?;
-        let record = SafeBytes(self.strings.slice(offset, 8).ok_or(INVALID)?);
+        let record = SafeBytes::new(self.strings.slice(offset, 8).ok_or(INVALID)?);
         self.text
             .slice(u32_at(record, 0)? as usize, u32_at(record, 4)? as usize)
             .ok_or(INVALID)
@@ -148,7 +148,7 @@ impl<'a> Symbols<'a> {
 
     fn scalar(&self, id: u32) -> Result<Option<(u16, u64)>, LoadError> {
         let offset = (id as usize).checked_mul(24).ok_or(INVALID)?;
-        let record = SafeBytes(self.constants.slice(offset, 24).ok_or(INVALID)?);
+        let record = SafeBytes::new(self.constants.slice(offset, 24).ok_or(INVALID)?);
         if record.u8_at(2) != Some(0) {
             return Ok(None);
         }
@@ -273,7 +273,7 @@ impl<'a> Dags<'a> {
     }
 
     fn get(&self, id: usize) -> Result<Dag<'a>, LoadError> {
-        let desc = SafeBytes(self.directory.get(id).ok_or(INVALID)?);
+        let desc = SafeBytes::new(self.directory.get(id).ok_or(INVALID)?);
         let start = u32_at(desc, 0)? as usize;
         let end = start
             .checked_add(usize::from(desc.u16_le(4).ok_or(INVALID)?))
@@ -404,8 +404,8 @@ fn read_bindings(
                     | b"mask"
             ) {
                 composite_properties.insert(
-                    u32_at(SafeBytes(refs), 0)? as usize,
-                    (name, SafeBytes(words).u32_le(0)),
+                    u32_at(SafeBytes::new(refs), 0)? as usize,
+                    (name, SafeBytes::new(words).u32_le(0)),
                 );
             }
         }
@@ -417,7 +417,7 @@ fn read_bindings(
         .iter()
         .enumerate()
     {
-        let binding = SafeBytes(binding);
+        let binding = SafeBytes::new(binding);
         let id = u32_at(binding, 4)? as usize;
         *dags.static_bindings.get_mut(id).ok_or(INVALID)? |=
             pools.is_static(binding.u8_at(13).ok_or(INVALID)?, u32_at(binding, 16)?)?;

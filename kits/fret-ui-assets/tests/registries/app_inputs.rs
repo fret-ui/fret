@@ -111,10 +111,10 @@ export component Fixture() {
     assert!(ui.base.resolve_field_validation(
         &mut ui.tree,
         validation,
-        Err(fret_base::WriteRejection {
-            code: "server".into(),
-            message: "Region could not be validated".into(),
-        })
+        Err(fret_base::WriteRejection::new(
+            "server".into(),
+            "Region could not be validated".into()
+        ))
     ));
     ui.pump(Duration::ZERO).unwrap();
     assert_error(&ui, true);
@@ -1140,10 +1140,10 @@ export component Fixture() {
     assert!(ui.base.resolve_field_validation(
         &mut ui.tree,
         pending,
-        Err(WriteRejection {
-            code: "server".into(),
-            message: "Server rejected value".into(),
-        }),
+        Err(WriteRejection::new(
+            "server".into(),
+            "Server rejected value".into()
+        )),
     ));
     ui.pump(Duration::ZERO).unwrap();
 

@@ -255,10 +255,10 @@ fn tabs_and_dock_tab_bar_replay_host_selection_receipts() {
                     revision: ui.store.revision(path).unwrap(),
                 }
             } else {
-                WriteOutcome::Rejected(WriteRejection {
-                    code: "veto".into(),
-                    message: "Keep the current tab".into(),
-                })
+                WriteOutcome::Rejected(WriteRejection::new(
+                    "veto".into(),
+                    "Keep the current tab".into(),
+                ))
             };
             assert!(
                 ui.acknowledge_base_write(&actions[1], outcome),

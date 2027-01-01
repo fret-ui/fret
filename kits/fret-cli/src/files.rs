@@ -234,9 +234,10 @@ impl Sources {
                 self.pinned_root.is_some(),
             )?;
             let entry = package
-                .exports
+                .exports()
                 .get(".")
-                .or(package.entry.as_ref())
+                .map(String::as_str)
+                .or(package.entry())
                 .ok_or_else(|| format!("{id}: no package entry or public facade"))?;
             path = PathBuf::from(format!("{id}/{entry}"));
         }

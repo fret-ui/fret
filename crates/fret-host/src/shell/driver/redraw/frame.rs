@@ -120,18 +120,10 @@ pub(super) fn begin_window_frame(
     window.sync_surface_environment(surface, ui, app, &mut input);
     let clock = actions.admit(surface, ui, app, text, input, now)?;
     input.force_extract = window.extracted != Some(ui.paint_identity(surface));
+    // A new paint identity requires extraction. Finish settles geometry and
+    // container feedback once, after the application has prepared its resources.
     if input.force_extract {
         window.invalidate_popout();
-    }
-    if input.force_extract && window.popup.is_none() {
-        layout_for_redraw(
-            ui,
-            surface,
-            input,
-            text,
-            app,
-            profile_sink(actions.profiler),
-        )?;
     }
     Ok((input, clock))
 }

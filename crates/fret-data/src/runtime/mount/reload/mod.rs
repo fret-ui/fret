@@ -69,6 +69,7 @@ fn reads_lexical_direction(
 }
 
 pub(crate) type RetainedOutput<'a> = dyn Fn(NodeId, &str) -> Option<UiValue> + 'a;
+pub(crate) type DeferChildren<'a> = dyn Fn(u64, u8, &str) -> bool + 'a;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ReconcileAdmission {
@@ -122,6 +123,7 @@ pub(crate) struct BundleReconcile<'a> {
     pub(crate) force: bool,
     pub(crate) inherited_themes: Option<(&'a [u64], &'a super::RootStyle)>,
     pub(crate) dormant_children: Option<&'a FxHashSet<u64>>,
+    pub(crate) defer_children: Option<&'a DeferChildren<'a>>,
     pub(crate) retained_output: Option<&'a RetainedOutput<'a>>,
     pub(crate) controller_outputs: Option<&'a super::ControllerOutputs>,
     pub(crate) input_seats: Option<ReloadInputSeats<'a>>,
@@ -417,9 +419,16 @@ impl<'a> BundleCandidate<'a> {
 
     pub(crate) fn property(self, store: &DataStore, staged: NodeId, name: &str) -> Option<UiValue> {
         if let Some(prepared) = self.prepared {
-            self.mount()
-                .candidate_property(Some(&prepared.prior(self.current)), store, staged, name)
-                .cloned()
+            let prior = prepared.prior(self.current);
+            if let Some(value) = self.mount().deferred_sample(self.tree, store, staged, name) {
+                self.mount()
+                    .candidate_sample(Some(&prior), store, &value)
+                    .cloned()
+            } else {
+                self.mount()
+                    .candidate_property(Some(&prior), store, staged, name)
+                    .cloned()
+            }
         } else {
             self.current
                 .projected_property(self.tree, store, staged, name)
@@ -1261,7 +1270,9 @@ impl MountedBundle {
                             direction == fret_core::layout::LayoutDirection::Inherit
                         })
                         && self.node_index(node).is_none_or(|index| {
-                            dirty.is_none_or(|dirty| !dirty.projects_direction(index))
+                            dirty.is_none_or(|dirty| {
+                                !dirty.projects_direction(index) && !dirty.is_editor_group(index)
+                            })
                         })
                 })
         })

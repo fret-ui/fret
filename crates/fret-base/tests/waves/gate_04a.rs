@@ -538,10 +538,7 @@ fn rejection_keeps_each_draft_focus_and_accepted_side_effects() {
     let mut ui = Harness::new(&skin(TWO_WAY), defaults());
     let values = proposed();
     let accepted = defaults();
-    let reject = WriteRejection {
-        code: "locked".into(),
-        message: "The document is locked".into(),
-    };
+    let reject = WriteRejection::new("locked".into(), "The document is locked".into());
     for (index, target) in TARGETS.into_iter().enumerate() {
         ui.focus(target, SeatId::PRIMARY);
         let key = if target == "etch" {
@@ -740,10 +737,7 @@ fn same_value_store_update_cannot_accept_a_pending_two_way_tab_edit() {
     assert_eq!(ui.state("folios").accepted_value(), &UiValue::from("ink"));
     assert!(ui.tree.eligibility(ui.node("inkwell")).is_painted());
     assert!(!ui.tree.eligibility(ui.node("seal")).is_painted());
-    let rejection = WriteRejection {
-        code: "locked".into(),
-        message: "Selection is locked".into(),
-    };
+    let rejection = WriteRejection::new("locked".into(), "Selection is locked".into());
     assert!(ui.acknowledge(edit, WriteOutcome::Rejected(rejection.clone())));
     assert_eq!(
         ui.state("folios").issue(),
@@ -1124,10 +1118,7 @@ fn number_text_settles_one_frame_and_restores_on_late_rejection() {
     ui.type_number("0070");
     assert!(ui.dispatch(key(KeyCode::Enter)).consumed);
     let edit = ui.state("caliper").edit_key().unwrap();
-    let rejection = WriteRejection {
-        code: "locked".into(),
-        message: "Number is locked".into(),
-    };
+    let rejection = WriteRejection::new("locked".into(), "Number is locked".into());
     ui.runtime.tick(&mut ui.tree, 0);
     assert_eq!(
         ui.state("caliper").draft_phase(),
@@ -1609,7 +1600,7 @@ fn part_deltas_use_the_reverse_index_and_ignore_unrelated_properties() {
     let mut ui = Harness::new(&source, defaults());
     let init = ui.runtime.take_delta();
     assert!(init.parts.iter().any(
-        |delta| matches!(delta, PartDelta::Added(part) if part.owner.part == PartId("trigger"))
+        |delta| matches!(delta, PartDelta::Added(part) if part.owner().part() == PartId("trigger"))
     ));
     ui.set("ornament", UiValue::F64(0.5));
     ui.flush();
@@ -1634,13 +1625,13 @@ fn part_deltas_use_the_reverse_index_and_ignore_unrelated_properties() {
     ui.reload(&next).unwrap();
     let delta = ui.runtime.take_delta();
     let to = ui.node("cradle");
-    assert!(delta.parts.iter().any(|delta| matches!(delta, PartDelta::Retargeted { previous, current } if previous.node == from && current.node == to)));
+    assert!(delta.parts.iter().any(|delta| matches!(delta, PartDelta::Retargeted { previous, current } if previous.node() == from && current.node() == to)));
     assert!(delta.parts.iter().any(
-        |delta| matches!(delta, PartDelta::Removed(part) if part.owner.part == PartId("handle"))
+        |delta| matches!(delta, PartDelta::Removed(part) if part.owner().part() == PartId("handle"))
     ));
     assert_eq!(ui.runtime.part_owner(from), None);
     assert_eq!(
-        ui.runtime.part_owner(to).unwrap().control,
+        ui.runtime.part_owner(to).unwrap().control(),
         ui.control("relay")
     );
     assert!(delta.part_nodes_visited <= 3, "{delta:?}");
@@ -1775,7 +1766,7 @@ fn attach_consumes_the_baseline_before_immediate_unmount() {
     let folios = node("folios");
     let tab = node("alder");
     let control = runtime.control(folios).unwrap();
-    assert_eq!(runtime.part_owner(tab).unwrap().control, control);
+    assert_eq!(runtime.part_owner(tab).unwrap().control(), control);
     let edit = runtime
         .handle(
             &mut tree,

@@ -8,6 +8,7 @@ mod control;
 mod drag;
 pub mod edge_scroll;
 mod files;
+use crate::tree::NodeCapabilities as Caps;
 pub use files::{ExternalDragOffer, FileMetadata};
 mod gamepad;
 mod gestures;
@@ -2078,9 +2079,38 @@ impl UiTree {
             .unwrap_or_else(|| self.committed_write_bindings(id))
     }
 
+    #[cfg(debug_assertions)]
+    pub(crate) fn input_retired(&self, id: NodeId) -> bool {
+        !self.input.context_points.contains_key(id)
+            && !self.input.nodes.contains_key(id)
+            && !self.input.device_projections.contains_key(id)
+            && !self.input.control_pointer_focus.contains_key(id)
+            && !self.input.control_focus_modes.contains_key(id)
+            && !self.input.drag_sources.contains_key(&id)
+            && !self.input.drop_targets.contains_key(&id)
+            && !self.input.spring_load_targets.contains_key(&id)
+            && !self.input.pending_drop_targets.contains_key(&id)
+            && self.input.gestures.retired(id)
+            && self.input.ime.retired(id)
+            && self.input.keymap.retired(id)
+            && self.gamepad_retired(id)
+            && self.tooltip_retired(id)
+            && self.authored_input_retired(id)
+            && self.input.root != Some(id)
+            && !self
+                .input
+                .pointer_positions
+                .iter()
+                .any(|pointer| pointer.root == id)
+    }
+
+    pub(crate) fn has_pending_chords(&self) -> bool {
+        self.input.keymap.has_pending_chords()
+    }
     fn input_node(&mut self, id: NodeId, create: bool) -> Option<&mut NodeInput> {
         if create {
             self.kind(id)?;
+            self.note(id, Caps::INPUT);
             Some(self.input.nodes.entry(id)?.or_default())
         } else {
             self.input.nodes.get_mut(id)
@@ -2589,6 +2619,7 @@ impl UiTree {
         self.input.context_menu_revision = self.input.context_menu_revision.wrapping_add(1);
         let slot = self.input.context_menu_revision % self.input.context_menu_sources.len() as u64;
         self.input.context_menu_sources[slot as usize] = Some(source);
+        self.note(source, Caps::INPUT);
         self.input.context_points.insert(
             source,
             ContextMenuOpening {
@@ -2790,6 +2821,7 @@ impl UiTree {
             && self.kind(surface).is_some()
             && let Some(entry) = self.input.device_projections.entry(surface)
         {
+            self.links[surface].note(Caps::INPUT);
             let entries = entry.or_default();
             if let Some((_, current)) = entries.iter_mut().find(|(id, _)| *id == seat) {
                 *current = device;
@@ -3145,6 +3177,7 @@ impl UiTree {
         let seat = self.event_seat();
         let primary = seat == SeatId::PRIMARY;
         let physical_pointer = event.pointer_id().is_some();
+        self.note(root, Caps::INPUT);
         if primary {
             self.input.root = self.kind(root).is_some().then_some(root);
         }

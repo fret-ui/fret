@@ -304,10 +304,10 @@ export component Main() {
         &mut ui.tree,
         &mut ui.store,
         rejected,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "veto".into(),
-            message: "Selection not accepted".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new(
+            "veto".into(),
+            "Selection not accepted".into()
+        )),
     ));
     ui.base
         .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
@@ -718,14 +718,105 @@ export component Main() {
     let inner = tree.find_by_key(mount.root(), "inner").unwrap();
     let panel = tree.find_by_key(inner, "panel-y").unwrap();
     assert!(tree.children(panel).is_empty());
-    assert!(tree.find_by_key(inner, "nested-live").is_some());
+    let live = tree.find_by_key(inner, "nested-live").unwrap();
     assert!(tree.find_by_key(inner, "must-not-mount").is_none());
+    let control = base.control(inner).unwrap();
     assert_eq!(
-        base.state(base.control(inner).unwrap())
-            .unwrap()
-            .accepted_value(),
+        base.state(control).unwrap().accepted_value(),
         &UiValue::from("x")
     );
+
+    // The same expansion must fail when selected, without retiring the admitted panel.
+    let over_budget = next.replace("default_value: \"x\"", "default_value: \"y\"");
+    let error = base
+        .reload(
+            &mut tree,
+            &mut store,
+            &mut mount,
+            parse_blueprint(&over_budget).unwrap(),
+        )
+        .unwrap_err();
+    assert_eq!(error.message, "Nodes limit of 12 exceeded");
+    assert_eq!(tree.find_by_key(mount.root(), "inner"), Some(inner));
+    assert_eq!(tree.find_by_key(inner, "nested-live"), Some(live));
+    assert!(tree.children(panel).is_empty());
+    assert_eq!(base.control(inner), Some(control));
+    assert_eq!(
+        base.state(control).unwrap().accepted_value(),
+        &UiValue::from("x")
+    );
+}
+
+#[test]
+fn reload_rejects_settled_destroy_panel_that_still_exceeds_node_limit() {
+    let source = r#"@fret(1)
+extern readonly selected: String
+export component Main() {
+    tabs(key: "outer", value: selected, keep_lifecycle: .destroy) {
+        row(key: "a") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "b") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "panel-a", item_key: "a") @wire(headless::Tabs::Panel) as export part panel
+        row(key: "panel-b", item_key: "b") @wire(headless::Tabs::Panel) as export part panel {
+            tabs(key: "inner", default_value: "y", keep_lifecycle: .destroy) {
+                row(key: "x") @wire(headless::Tabs::Tab) as export part tab
+                row(key: "y") @wire(headless::Tabs::Tab) as export part tab
+                row(key: "panel-x", item_key: "x") @wire(headless::Tabs::Panel) as export part panel {
+                    text("Dormant", key: "nested-dormant")
+                }
+                row(key: "panel-y", item_key: "y") @wire(headless::Tabs::Panel) as export part panel
+            }
+        }
+    }
+}
+"#;
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let selected = store.path("selected");
+    assert!(store.set(selected, "a".into()));
+    let mut base = BaseRuntime::default();
+    let namespace = fret_data::MountId("mod.tabs_quota_reject".into());
+    let mut policy = fret_data::SandboxPolicy::for_mount(namespace.clone());
+    policy.allow_read("selected");
+    policy.limits.max_nodes = 12;
+    let mut mount = fret_data::BlueprintDraft::new(parse_blueprint(source).unwrap())
+        .mount_with_tags(
+            &mut tree,
+            &mut store,
+            "Main",
+            fret_data::patch::MountOptions::default().with(|options| {
+                options.namespace = Some(namespace);
+                options.track_changes = true;
+            }),
+            &policy,
+            fret_base::CONTROL_TAGS,
+        )
+        .unwrap();
+    base.attach(&mut tree, &mut store, &mount).unwrap();
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    assert!(tree.find_by_key(mount.root(), "inner").is_none());
+    let next = source.replace(
+        "row(key: \"panel-y\", item_key: \"y\") @wire(headless::Tabs::Panel) as export part panel",
+        r#"row(key: "panel-y", item_key: "y") @wire(headless::Tabs::Panel) as export part panel {
+            for id in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] key id {
+                text("Live", key: "must-reject")
+            }
+        }"#,
+    );
+    store.enable_ingress().submit(selected, "b".into());
+    let error = base
+        .reload(
+            &mut tree,
+            &mut store,
+            &mut mount,
+            parse_blueprint(&next).unwrap(),
+        )
+        .unwrap_err();
+    assert!(
+        error.message.contains("Nodes limit of 12 exceeded"),
+        "{error:?}"
+    );
+    assert!(tree.find_by_key(mount.root(), "inner").is_none());
+    assert!(tree.find_by_key(mount.root(), "must-reject").is_none());
 }
 
 #[test]
@@ -1156,10 +1247,10 @@ fn an_accepted_or_rejected_receipt_replays_only_the_latest_focused_tab() {
                 revision: 10,
             }
         } else {
-            WriteOutcome::Rejected(WriteRejection {
-                code: "veto".into(),
-                message: "Selection not accepted".into(),
-            })
+            WriteOutcome::Rejected(WriteRejection::new(
+                "veto".into(),
+                "Selection not accepted".into(),
+            ))
         };
         assert!(
             ui.base
@@ -1267,10 +1358,10 @@ fn rejected_activation_hands_off_to_a_live_seat_after_the_latest_focus_round_tri
         &mut ui.tree,
         &mut ui.store,
         key,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "veto".into(),
-            message: "Selection not accepted".into()
-        }),
+        WriteOutcome::Rejected(WriteRejection::new(
+            "veto".into(),
+            "Selection not accepted".into()
+        )),
     ));
     let actions = ui.actions();
     assert!(
@@ -1387,10 +1478,10 @@ fn manual_tab_rejection_releases_the_removed_selection_fallback_once() {
         &mut ui.tree,
         &mut ui.store,
         key,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "veto".into(),
-            message: "Selection rejected".into()
-        })
+        WriteOutcome::Rejected(WriteRejection::new(
+            "veto".into(),
+            "Selection rejected".into()
+        ))
     ));
     let fallback = ui.actions();
     assert!(
@@ -1398,4 +1489,137 @@ fn manual_tab_rejection_releases_the_removed_selection_fallback_once() {
         "{fallback:?}"
     );
     assert!(ui.actions().is_empty());
+}
+
+fn limited_tabs(source: &str) -> TestUi {
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let namespace = fret_data::MountId("mod.limited_tabs".into());
+    let mut policy = fret_data::SandboxPolicy::for_mount(namespace.clone());
+    policy.limits.max_nodes = 12;
+    let mut mount = fret_data::BlueprintDraft::new(parse_blueprint(source).unwrap())
+        .mount_with_tags(
+            &mut tree,
+            &mut store,
+            "Main",
+            fret_data::patch::MountOptions::default().with(|options| {
+                options.namespace = Some(namespace);
+                options.track_changes = true;
+            }),
+            &policy,
+            fret_base::CONTROL_TAGS,
+        )
+        .unwrap();
+    let mut base = BaseRuntime::default();
+    base.attach(&mut tree, &mut store, &mount).unwrap();
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    TestUi {
+        tree,
+        store,
+        base,
+        mount,
+    }
+}
+
+const LIMITED_PANELS: &str = r#"
+    tabs(key: "tabs", default_value: "a", keep_lifecycle: .destroy) {
+        row(key: "a", disabled: DISABLED) @wire(headless::Tabs::Tab)
+        row(key: "b") @wire(headless::Tabs::Tab)
+        row(key: "panel-a", item_key: "a") @wire(headless::Tabs::Panel) {
+            for id in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] key id {
+                text("Large")
+            }
+        }
+        row(key: "panel-b", item_key: "b") @wire(headless::Tabs::Panel) {
+            text("Live", key: "small")
+        }
+    }
+"#;
+
+#[test]
+fn reload_settles_toggle_output_before_admitting_destroy_panels() {
+    let mut ui = limited_tabs("@fret(1)\nexport component Main() { row }");
+    let source = r#"@fret(1)
+export component Main() {
+    toggle &gate(key: "gate", value: true) {
+        row(key: "trigger") @wire(headless::Toggle::Trigger)
+    }
+    PANELS
+}"#
+    .replace("PANELS", LIMITED_PANELS)
+    .replace("DISABLED", "&gate.value");
+    ui.base
+        .reload(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut ui.mount,
+            parse_blueprint(&source).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(ui.value(), &UiValue::from("b"));
+    let small = ui.node("small");
+    let occupant = ui.tree.occupant_id(small).unwrap();
+    assert!(ui.tree.children(ui.node("panel-a")).is_empty());
+    let over_budget = source
+        .replace("value: true", "value: false")
+        .replace("default_value: \"a\"", "value: \"a\"");
+    let error = ui
+        .base
+        .reload(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut ui.mount,
+            parse_blueprint(&over_budget).unwrap(),
+        )
+        .unwrap_err();
+    assert_eq!(error.message, "Nodes limit of 12 exceeded");
+    assert_eq!(ui.value(), &UiValue::from("b"));
+    assert_eq!(ui.tree.occupant_id(ui.node("small")), Some(occupant));
+}
+
+#[test]
+fn keep_panel_can_contain_its_own_tab_across_structural_reload() {
+    let source = r#"@fret(1)
+export component Main() {
+    tabs(key: "tabs", default_value: "a", keep_lifecycle: .keep) {
+        col(key: "panel", item_key: "a") @wire(headless::Tabs::Panel) {
+            row &header(key: "a") @wire(headless::Tabs::Tab)
+        }
+    }
+}"#;
+    let mut ui = TestUi::new(source);
+    let tab = ui.node("a");
+    let next = source.replace(
+        "row &header(key: \"a\")",
+        "text(\"Body\", key: \"body\")\n            row &header(key: \"a\")",
+    );
+    ui.base
+        .reload(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut ui.mount,
+            parse_blueprint(&next).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(ui.node("a"), tab);
+    assert_eq!(ui.tree.parent(ui.node("body")), Some(ui.node("panel")));
+    assert_eq!(ui.value(), &UiValue::from("a"));
+}
+
+#[test]
+fn update_defers_new_destroy_panels_when_a_branch_reveals_tabs() {
+    let source = r#"@fret(1)
+export component Main() {
+    state show: Bool = false
+    col {
+        if show { PANELS }
+    }
+}"#
+    .replace("PANELS", LIMITED_PANELS)
+    .replace("DISABLED", "true");
+    let mut ui = limited_tabs(&source);
+    assert!(ui.tree.find_by_key(ui.mount.root(), "tabs").is_none());
+    ui.set("show", true);
+    assert_eq!(ui.value(), &UiValue::from("b"));
+    assert!(ui.tree.children(ui.node("panel-a")).is_empty());
+    assert_eq!(ui.tree.parent(ui.node("small")), Some(ui.node("panel-b")));
 }

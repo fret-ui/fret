@@ -174,8 +174,7 @@ export component Scene() {
                     .row_node_by_key(key)
                     .unwrap()
             };
-            let mut child = TreeRow::new_typed("first-child", "First child");
-            child.parent = Some(first_key.clone());
+            let child = TreeRow::new_typed("first-child", "First child").with_parent(Some(first_key.clone()));
             set_rows(
                 &mut ui,
                 vec![TreeRow::new_typed(first_key.clone(), "Mesh"), child],
@@ -233,8 +232,7 @@ export component Scene() {
             );
 
             set_rows(&mut ui, vec![]);
-            let mut child = TreeRow::new_typed("replacement-child", "Replacement child");
-            child.parent = Some(replacement_key.clone());
+            let child = TreeRow::new_typed("replacement-child", "Replacement child").with_parent(Some(replacement_key.clone()));
             set_rows(
                 &mut ui,
                 vec![TreeRow::new_typed(replacement_key.clone(), "Camera"), child],
@@ -1305,13 +1303,10 @@ export component Scene() {
 "#;
     let mut ui = SceneBuilder::new(source, [314, 190]).mount();
     let control = ui.base.control(keyed(&ui, "outline")).unwrap();
-    let mut parent = TreeRow::new_typed("parent", "Power supply");
-    parent.expanded = true;
+    let parent = TreeRow::new_typed("parent", "Power supply").with_expanded(true);
     let labels = ["Power cell A", "Power cell B", "Power cell C"];
     let rows = std::iter::once(parent).chain(labels.map(|label| {
-        let mut row = TreeRow::new_typed(label, label);
-        row.parent = Some("parent".into());
-        row
+        TreeRow::new_typed(label, label).with_parent(Some("parent".into()))
     }));
     ui.with_mount(|tree, store, base, _| {
         base.set_tree_view_rows_by_key(tree, store, control, rows)
@@ -1854,9 +1849,7 @@ export component Scene() {
                     ("mesh", "Mesh", Some("group")),
                     ("lens", "Lens", Some("scene")),
                 ] {
-                    let mut row = TreeRow::new(key, label);
-                    row.parent = parent.map(Into::into);
-                    row.expanded = true;
+                    let row = TreeRow::new(key, label).with_parent(parent.map(Into::into)).with_expanded(true);
                     rows.push(row);
                 }
                 ui.with_mount(|tree, store, base, _| {
@@ -1928,9 +1921,9 @@ export component Scene() {
                 }
                 let decoration = ui.tree.style(target).unwrap().decoration.unwrap();
                 assert!(
-                    decoration.shadows.iter().any(|shadow| shadow.inset
-                        && shadow.offset[1] == offset
-                        && (offset != 0. || shadow.spread == 2.)),
+                    decoration.shadows.iter().any(|shadow| shadow.inset()
+                        && shadow.offset()[1] == offset
+                        && (offset != 0. || shadow.spread() == 2.)),
                     "{mode} {name} {suffix} {:?}",
                     decoration.shadows
                 );
@@ -2500,7 +2493,7 @@ export component Scene() {
         assert!(
             !style
                 .decoration
-                .is_some_and(|d| d.shadows.iter().any(|s| s.inset && s.spread > 0.))
+                .is_some_and(|d| d.shadows.iter().any(|s| s.inset() && s.spread() > 0.))
         );
         if !hc {
             let mut host_hc = SceneBuilder::new(&source.replace("PALETTE", palette), [520, 360])
@@ -2728,7 +2721,7 @@ export component Scene() {
         let has_inset_ring = opt_style
             .decoration
             .as_ref()
-            .is_some_and(|d| d.shadows.iter().any(|s| s.inset && s.spread > 0.));
+            .is_some_and(|d| d.shadows.iter().any(|s| s.inset() && s.spread() > 0.));
         if theme == "studio_high_contrast" {
             assert!(
                 has_inset_ring,
@@ -2751,7 +2744,7 @@ export component Scene() {
             for option_id in Finder::Key("asset-picker-option").find(&ui.snapshot()) {
                 let style = ui.tree.style(option_id).expect("option style");
                 let has_ring = style.decoration.as_ref().is_some_and(|d| {
-                    d.ring_width > 0.0 || d.shadows.iter().any(|s| s.inset && s.spread > 0.)
+                    d.ring_width > 0.0 || d.shadows.iter().any(|s| s.inset() && s.spread() > 0.)
                 });
                 assert!(
                     !has_ring,

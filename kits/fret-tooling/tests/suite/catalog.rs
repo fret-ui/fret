@@ -27,9 +27,9 @@ catalog = "controls/scrubber.fret-controls.json"
     assert_eq!(
         fret_tooling::project::read_manifest(manifest)
             .unwrap()
-            .controls
+            .controls()
             .unwrap()
-            .catalog,
+            .catalog(),
         "controls/scrubber.fret-controls.json",
     );
     let load = |explicit: Option<&Path>| {

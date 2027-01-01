@@ -444,12 +444,15 @@ pub(crate) fn asset_size(path: &str, kind: u8, bytes: &[u8], max_dimension: u32)
     let extent = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.get(12..16) == Some(b"IHDR") {
         (big_u32(bytes, 16)?, big_u32(bytes, 20)?)
     } else if bytes.starts_with(b"\xabKTX 20\xbb\r\n\x1a\n") {
-        (SafeBytes(bytes).u32_le(20)?, SafeBytes(bytes).u32_le(24)?)
+        (
+            SafeBytes::new(bytes).u32_le(20)?,
+            SafeBytes::new(bytes).u32_le(24)?,
+        )
     } else if ext == "svg" && std::str::from_utf8(bytes).ok()?.contains("<svg") {
         // Vector resources have no predecoded texture. Rasterization is host-owned.
         return Some(0);
     } else if ext == "cur" {
-        cur_extent(SafeBytes(bytes))?
+        cur_extent(SafeBytes::new(bytes))?
     } else if matches!(ext, "webp" | "jpg" | "jpeg") || atlas::sub_uri(path).is_some() {
         image_extent(bytes)?
     } else {
@@ -467,7 +470,7 @@ pub(crate) fn rgba_bytes((w, h): (u32, u32), max_dimension: u32) -> Option<u32> 
 
 fn image_extent(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        let r = SafeBytes(bytes);
+        let r = SafeBytes::new(bytes);
         return match r.slice(12, 4)? {
             b"VP8X" => Some(((r.u32_le(24)? & 0xff_ffff) + 1, (r.u32_le(26)? >> 8) + 1)),
             b"VP8 " => {
@@ -652,8 +655,8 @@ pub(crate) fn font_metrics_at(bytes: &[u8], face_index: u32) -> Option<[f32; 4]>
         let tag = [raw[0], raw[1], raw[2], raw[3]];
         let offset = u32::from_be_bytes([raw[8], raw[9], raw[10], raw[11]]);
         let length = u32::from_be_bytes([raw[12], raw[13], raw[14], raw[15]]);
-        let slice =
-            SafeBytes(bytes).slice(usize::try_from(offset).ok()?, usize::try_from(length).ok()?)?;
+        let slice = SafeBytes::new(bytes)
+            .slice(usize::try_from(offset).ok()?, usize::try_from(length).ok()?)?;
         match &tag {
             b"head" => {
                 if slice.len() < SFNT_HEAD_MIN_LEN {

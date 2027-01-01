@@ -109,13 +109,7 @@ fn retained_faces_resolve_each_id_once_and_only_request_public_keys() {
     impl FontResolver for Fonts {
         fn resolve_font(&self, id: u32) -> Option<FontSource<'_>> {
             self.sources.set(self.sources.get() + 1);
-            Some(FontSource {
-                data: &[],
-                index: id,
-                normalized_coords: &[],
-                embolden: false,
-                skew_degrees: None,
-            })
+            Some(FontSource::new(&[], id, &[], false, None))
         }
         fn resolve_font_key(&self, id: u32) -> Option<FontInstanceKey> {
             assert!(id < 8, "private-only face");
@@ -143,7 +137,7 @@ fn retained_faces_resolve_each_id_once_and_only_request_public_keys() {
         faces.add(&fonts, &glyphs[..8], true);
         faces.add(&fonts, &glyphs[..8], true);
         assert_eq!((fonts.sources.get(), fonts.keys.get()), (16, 8));
-        assert_eq!(faces.source(15).unwrap().index, 15);
+        assert_eq!(faces.source(15).unwrap().index(), 15);
         scratch = faces.recycle();
     };
     frame();

@@ -234,9 +234,14 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                     if studio_tab == 2u64 {
                         let touch_tracks = $env.pointer_coarse || $studio::StudioDensityTokens.density.input >= 40dp
                         let track_height = max(touch_tracks ? 48dp : 24dp, 1.25rem)
+                        // Reserve two transport lines and the ruler above the 64dp canvas minimum.
+                        let chrome_height = max(
+                            touch_tracks ? 144dp : 100dp,
+                            3.5rem + $studio::StudioTokens.space.sm,
+                        )
                         studio::TimelineEditor(
                             playhead: 2.0,
-                            h: max(64dp, track_height) + max(touch_tracks ? 144dp : 100dp, 4rem),
+                            h: max(64dp, track_height) + chrome_height,
                             track_width: touch_tracks ? 156dp + 4.5rem : max(112dp, 32dp + 4.5rem),
                             rows: [
                                 {

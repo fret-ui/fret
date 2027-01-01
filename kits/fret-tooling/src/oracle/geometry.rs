@@ -147,8 +147,8 @@ fn inspect_range_fill(tree: &UiTree, control: &ControlState) -> Option<OracleFin
     let mut thumbs = control
         .parts()
         .iter()
-        .filter(|part| part.owner.part == PartId("thumb"))
-        .map(|part| part.node);
+        .filter(|part| part.owner().part() == PartId("thumb"))
+        .map(|part| part.node());
     let [first, second] = [thumbs.next()?, thumbs.next()?];
     if thumbs.next().is_some()
         || [fill, first, second]

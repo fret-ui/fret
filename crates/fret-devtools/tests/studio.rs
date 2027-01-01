@@ -240,19 +240,19 @@ entry = "src/main.fret"
         .expect("Studio DevTools satisfies DevToolsParts::read");
     let parts = devtools.parts().expect("DevTools parts");
     let panes = [
-        parts.elements,
-        parts.style,
-        parts.store,
-        parts.events,
-        parts.perf,
+        parts.elements(),
+        parts.style(),
+        parts.store(),
+        parts.events(),
+        parts.perf(),
     ];
     for i in 0..panes.len() {
         for j in (i + 1)..panes.len() {
             assert_ne!(panes[i], panes[j]);
         }
     }
-    assert_ne!(parts.element_rows, parts.elements);
-    assert_ne!(parts.perf_plot, parts.perf);
+    assert_ne!(parts.element_rows(), parts.elements());
+    assert_ne!(parts.perf_plot(), parts.perf());
     devtools.close(&mut tree, &mut store, &mut []).unwrap();
 }
 

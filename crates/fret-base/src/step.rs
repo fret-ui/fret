@@ -7,14 +7,49 @@ use smallvec::SmallVec;
 /// The routed origin shared by the phases of an edit.
 #[derive(Debug, Clone, Copy)]
 pub struct EditOrigin {
+    pub(crate) target: NodeId,
+    pub(crate) surface: NodeId,
+    pub(crate) seat: SeatId,
+    pub(crate) source: ChangeSource,
+}
+
+impl EditOrigin {
+    /// Sets the routed edit target.
+    #[must_use]
+    pub const fn with_target(mut self, target: NodeId) -> Self {
+        self.target = target;
+        self
+    }
+
+    /// Records the target, surface and input source of an edit.
+    pub const fn new(target: NodeId, surface: NodeId, seat: SeatId, source: ChangeSource) -> Self {
+        Self {
+            target,
+            surface,
+            seat,
+            source,
+        }
+    }
+
     /// Routed node at which the edit originated, such as a handle or editor part.
-    pub target: NodeId,
+    pub const fn target(&self) -> NodeId {
+        self.target
+    }
+
     /// Presenting surface that received the input.
-    pub surface: NodeId,
+    pub const fn surface(&self) -> NodeId {
+        self.surface
+    }
+
     /// Seat that initiated the edit.
-    pub seat: SeatId,
+    pub const fn seat(&self) -> SeatId {
+        self.seat
+    }
+
     /// Device or programmatic source attributed to the edit.
-    pub source: ChangeSource,
+    pub const fn source(&self) -> ChangeSource {
+        self.source
+    }
 }
 
 /// A transition's proposed edit, before the driver resolves its write route.
@@ -139,6 +174,7 @@ pub enum EffectOp {
 
 /// Data produced by a controller and applied by its runtime.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct StepOutput<Changes = ()> {
     /// Controller-specific state changes produced by the transition.
     pub changes: Changes,
@@ -146,4 +182,16 @@ pub struct StepOutput<Changes = ()> {
     pub effects: SmallVec<[EffectOp; 2]>,
     /// Optional edit to submit through the controller's value port.
     pub proposal: Option<EditProposal>,
+}
+
+impl<Changes> StepOutput<Changes> {
+    /// Returns the supplied changes without requesting effects or an edit.
+    /// This also works for controller state that has no default value.
+    pub fn new(changes: Changes) -> Self {
+        Self {
+            changes,
+            effects: SmallVec::new(),
+            proposal: None,
+        }
+    }
 }

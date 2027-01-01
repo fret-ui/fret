@@ -34,16 +34,16 @@ pub(super) fn discover(query: Discovery, format: Format) -> CliResult<bool> {
     match query {
         Discovery::List => {
             let mut rules = BUILTIN_LINT_RULES.to_vec();
-            rules.sort_by_key(|rule| (rule.group.as_str(), rule.name));
+            rules.sort_by_key(|rule| (rule.group().as_str(), rule.name()));
             if json {
                 let items: Vec<_> = rules
                     .iter()
                     .map(|r| {
                         json!({
-                            "name": r.name,
-                            "group": r.group,
-                            "default_level": r.default_level,
-                            "summary": r.summary,
+                            "name": r.name(),
+                            "group": r.group(),
+                            "default_level": r.default_level(),
+                            "summary": r.summary(),
                             "rule_url": r.doc_url(),
                         })
                     })
@@ -54,10 +54,10 @@ pub(super) fn discover(query: Discovery, format: Format) -> CliResult<bool> {
                 for rule in rules {
                     println!(
                         "{:<12} {:<44} {:<8} {}",
-                        rule.group.as_str(),
-                        rule.name,
-                        rule.default_level.as_str(),
-                        rule.summary
+                        rule.group().as_str(),
+                        rule.name(),
+                        rule.default_level().as_str(),
+                        rule.summary()
                     );
                 }
             }
@@ -78,10 +78,10 @@ pub(super) fn discover(query: Discovery, format: Format) -> CliResult<bool> {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&json!({
-                        "name": rule.name,
-                        "group": rule.group,
-                        "default_level": rule.default_level,
-                        "summary": rule.summary,
+                        "name": rule.name(),
+                        "group": rule.group(),
+                        "default_level": rule.default_level(),
+                        "summary": rule.summary(),
                         "rule_url": rule.doc_url(),
                         "rationale": doc.rationale,
                         "bad": doc.bad,
@@ -92,9 +92,9 @@ pub(super) fn discover(query: Discovery, format: Format) -> CliResult<bool> {
             } else {
                 println!(
                     "{}\nGroup: {}\nDefault: {}\nDocs: {}\n\n{}\n\nBad\n{}\n\nGood\n{}\n\nFix: {}",
-                    rule.name,
-                    rule.group.as_str(),
-                    rule.default_level.as_str(),
+                    rule.name(),
+                    rule.group().as_str(),
+                    rule.default_level().as_str(),
                     rule.doc_url(),
                     doc.rationale,
                     doc.bad,

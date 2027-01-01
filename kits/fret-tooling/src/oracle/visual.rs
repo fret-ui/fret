@@ -66,7 +66,7 @@ impl FocusBaseline {
                         .as_ref()
                         .into_iter()
                         .flat_map(|d| &d.shadows)
-                        .filter(|shadow| shadow.inset)
+                        .filter(|shadow| shadow.inset())
                         .copied()
                         .collect();
                     Some((
@@ -178,10 +178,10 @@ pub fn inspect_focus(
         }
         if let Some(decoration) = style.decoration {
             for shadow in decoration.shadows.iter().filter(|shadow| {
-                shadow.inset && shadow.color.a > 0.0 && !resting_shadows.contains(shadow)
+                shadow.inset() && shadow.color().a > 0.0 && !resting_shadows.contains(shadow)
             }) {
-                if shadow.spread > 0.0 || shadow.blur > 0.0 || shadow.offset != [0.0; 2] {
-                    consider(shadow.color, clipped(bounds), true, false);
+                if shadow.spread() > 0.0 || shadow.blur() > 0.0 || shadow.offset() != [0.0; 2] {
+                    consider(shadow.color(), clipped(bounds), true, false);
                 }
             }
         }

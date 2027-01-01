@@ -215,7 +215,7 @@ impl TextContrastPaint {
                     return;
                 };
                 if let Some(bitmap) = scaled.render_into(&mut image) {
-                    let ink = placement.bounds(bitmap.bounds);
+                    let ink = placement.bounds(bitmap.bounds());
                     if run.reaches_clip(ink) {
                         let ink = affine.bounds(ink);
                         footprint = footprint
@@ -342,10 +342,9 @@ impl TextContrastPaint {
                             .fold(ring, f32::max)
                     });
                     let shadow_paints_interior = decoration.is_some_and(|decoration| {
-                        decoration
-                            .shadows
-                            .iter()
-                            .any(|shadow| shadow.color.a > 0.0 && (shadow.inset || fill.a < 1.0))
+                        decoration.shadows.iter().any(|shadow| {
+                            shadow.color().a > 0.0 && (shadow.inset() || fill.a < 1.0)
+                        })
                     });
                     let ring_paints_interior = decoration.is_some_and(|decoration| {
                         decoration.ring_width > 0.0

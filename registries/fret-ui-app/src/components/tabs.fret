@@ -99,7 +99,10 @@ export skin TabsTriggerSkin(
     when .high_contrast { color: $AppTokens.text.primary }
     when .hover || .pressed { color: $AppTokens.text.primary }
     when .active || .selected { color: $AppTokens.text.primary }
-    when .high_contrast && .hover && !.pressed && !.selected { bg: $AppTokens.surface.hover }
+    when .hover && !.pressed && !.selected {
+        when variant == .Segmented { bg: tray_hover() }
+        when .high_contrast { bg: $AppTokens.surface.hover }
+    }
     when .pressed && !.selected { transform: { y: 1px } }
     when variant == .Segmented {
         radius: .parent_radius
@@ -560,7 +563,7 @@ export component TabsClose<K>(
     consume tabs_variant as variant
     consume tabs_close_prefix as close_prefix
     let underline = variant == .Underline
-    stack(
+    stack &close_button(
         key: "tab_close",
         skin: SolidFocusSkin,
         disabled: disabled,
@@ -575,23 +578,33 @@ export component TabsClose<K>(
         ...root,
     ) as export part close: Skin<Paint> {
         // A selected high-contrast tab uses the accent surface.
-        when .high_contrast && !underline && .active && (.disabled || (!.hover && !.pressed)) {
+        when .high_contrast && !underline && .active && !.hover && !.pressed {
             color: brand::solid_ink()
         }
         when .high_contrast && !underline && .active && .focus_visible {
             outline: { width: 2px, color: brand::solid_ink() }
         }
-        when .hover {
+        when .hover && !.disabled {
             bg: $AppTokens.surface.hover
             color: $AppTokens.text.primary
         }
-        when .pressed {
+        when .pressed && !.disabled {
             bg: $AppTokens.surface.pressed
             color: $AppTokens.text.primary
         }
-        when .disabled { color: $AppTokens.text.disabled }
+        when .disabled {
+            color: $AppTokens.text.disabled
+            when .high_contrast && !underline && .active { color: brand::solid_ink() }
+        }
         slot {
-            icon($Icons.close, key: "close_icon", size: min(0.75rem, 16dp), anchor: .center)
+            icon(
+                $Icons.close,
+                key: "close_icon",
+                size: min(0.75rem, 16dp),
+                anchor: .center,
+                color: .inherit,
+                a11y: .decorative,
+            )
         }
     }
 }

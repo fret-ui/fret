@@ -274,7 +274,7 @@ fn acknowledge(
                 revision,
             },
             Err(WriteRejection { code, message }) => {
-                WriteOutcome::Rejected(fret_base::WriteRejection { code, message })
+                WriteOutcome::Rejected(fret_base::WriteRejection::new(code, message))
             }
         };
         controls.acknowledge_write(tree, store, key, outcome);

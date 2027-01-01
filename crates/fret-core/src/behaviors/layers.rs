@@ -1,6 +1,7 @@
 mod mount_scope;
 mod opening;
 mod portal;
+use crate::tree::NodeCapabilities as Caps;
 pub use mount_scope::MountTimer;
 pub use opening::{
     FloatingSpec, OpenPresentation, OpeningId, PresentationDestination, PresentationSeat,
@@ -200,8 +201,18 @@ records! {
         links: FxHashMap<NodeId, LayerLinks>,
         pub(super) outside_exempt: FxHashSet<NodeId>,
         dismiss_attempts: Vec<DismissAttempt>,
+        retirement: Option<Box<RetirementScratch>>,
         pub(super) next_command_openers: FxHashMap<NodeId, (OccupantId, Arc<CommandContext>)>,
     }
+}
+
+// Keep the common small batch inline. Larger virtual windows reuse spills
+// without splitting a single focus recovery into multiple transitions.
+#[derive(Debug, Default)]
+struct RetirementScratch {
+    roots: SmallVec<[NodeId; 8]>,
+    pending: SmallVec<[NodeId; 8]>,
+    visited: FxHashSet<NodeId>,
 }
 
 #[derive(Debug)]
@@ -593,6 +604,7 @@ impl UiTree {
                 if self.parent(surface).is_some() || self.layers.is_layer_root(surface) {
                     return Err(TreeError::InvalidLayer);
                 }
+                self.note(surface, Caps::MOUNT);
                 self.layers.world_overlay_hosts.insert(surface);
                 if self
                     .layers
@@ -671,6 +683,7 @@ impl UiTree {
     /// Marks a routed region as exempt from dismissal by outside press or wheel.
     pub fn set_outside_dismiss_exempt(&mut self, id: NodeId, exempt: bool) {
         if exempt && self.kind(id).is_some() {
+            self.note(id, Caps::FOCUS);
             self.layers.outside_exempt.insert(id);
         } else {
             self.layers.outside_exempt.remove(&id);
@@ -843,6 +856,7 @@ impl UiTree {
         {
             return false;
         }
+        self.note(root, Caps::FOCUS);
         self.layers
             .next_command_openers
             .insert(root, (target, opener));
@@ -934,6 +948,7 @@ impl UiTree {
         }
         self.register_retained_scope(root, ScopeKind::Overlay, None, Default::default());
         self.scope_tree.deactivate(root, ScopeKind::Overlay);
+        self.note(root, Caps::FOCUS);
         self.layers.roots.insert(root, None);
         if self.parent(root).is_some() {
             self.reparent_layer_layout(root, None);
@@ -1140,6 +1155,7 @@ impl UiTree {
         {
             scope.overlays -= 1;
         }
+        self.note(root, Caps::FOCUS);
         self.layers.roots.insert(root, None);
         if was_portal {
             self.set_theme_portal_root(root, false);
@@ -1339,6 +1355,16 @@ impl UiTree {
                 });
             }
         }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn layer_registrations_retired(&self, id: NodeId) -> bool {
+        !self.layers.mounts.contains_key(&id)
+            && !self.layers.world_overlay_hosts.contains(&id)
+            && !self.layers.roots.contains_key(&id)
+            && !self.layers.declarative_portals.contains_key(&id)
+            && !self.layers.next_command_openers.contains_key(&id)
+            && !self.layers.outside_exempt.contains(&id)
     }
 
     fn layers_changed(&mut self, root: NodeId) {
@@ -2526,17 +2552,30 @@ impl UiTree {
     /// Cancels sessions in recycled subtrees and recovers focus once, outside the entire batch.
     /// Then use [`Self::retire_reset_occupant`] for each slot whose occupant is being replaced.
     pub fn reset_interactive_subtrees(&mut self, roots: impl IntoIterator<Item = NodeId>) {
-        let roots: SmallVec<[_; 8]> = roots
-            .into_iter()
-            .filter(|&id| self.kind(id).is_some())
-            .collect();
-        if !roots.is_empty() {
-            self.on_lifecycle_transition(Transition::SubtreesRecycled(&roots));
+        let mut batch = self
+            .layers
+            .retirement
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.roots))
+            .unwrap_or_default();
+        batch.extend(roots.into_iter().filter(|&id| self.kind(id).is_some()));
+        if !batch.is_empty() {
+            self.on_lifecycle_transition(Transition::SubtreesRecycled(&batch));
+        }
+        if batch.spilled() {
+            batch.clear();
+            self.layers.retirement.get_or_insert_default().roots = batch;
         }
     }
 
     pub(crate) fn retire_subtrees(&mut self, roots: &[NodeId], recycle: bool) {
-        let mut pending: SmallVec<[_; 8]> = SmallVec::from_slice(roots);
+        let mut pending = self
+            .layers
+            .retirement
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.pending))
+            .unwrap_or_default();
+        pending.extend_from_slice(roots);
         let mut small_reset: SmallVec<[NodeId; 16]> = SmallVec::new();
         let mut large_reset: Option<FxHashSet<NodeId>> = None;
         let has_open_layers = !self.layers.open.is_empty();
@@ -2576,7 +2615,12 @@ impl UiTree {
                 small_reset.push(id);
                 true
             } else {
-                let mut set = FxHashSet::default();
+                let mut set = self
+                    .layers
+                    .retirement
+                    .as_mut()
+                    .map(|s| std::mem::take(&mut s.visited))
+                    .unwrap_or_default();
                 set.extend(small_reset.drain(..));
                 set.insert(id);
                 large_reset = Some(set);
@@ -2588,6 +2632,9 @@ impl UiTree {
                     pending.extend(layers);
                 }
             }
+        }
+        if pending.spilled() {
+            self.layers.retirement.get_or_insert_default().pending = pending;
         }
         let is_reset = |id: NodeId| -> bool {
             match &large_reset {
@@ -2602,7 +2649,7 @@ impl UiTree {
                 if is_reset(entry.layer.root) || !Self::layer_survives_opener_removal(entry) {
                     continue;
                 }
-                if entry.layer.anchor.is_some_and(&is_reset) {
+                if entry.layer.anchor.is_some_and(is_reset) {
                     entry.layer.anchor = None;
                 }
                 detach_openers.push(entry.layer.root);
@@ -2661,7 +2708,7 @@ impl UiTree {
             SmallVec::new()
         };
         for &(seat, _, _) in &focused {
-            if self.focused_for_seat(seat).is_some_and(&is_reset) {
+            if self.focused_for_seat(seat).is_some_and(is_reset) {
                 self.clear_focus_for_seat(seat);
             }
         }
@@ -2693,6 +2740,10 @@ impl UiTree {
             self.restore_focus(surface, seat, id, unavailable, |tree, node| {
                 is_reset(node) || tree.is_within(node, unavailable)
             });
+        }
+        if let Some(mut visited) = large_reset {
+            visited.clear();
+            self.layers.retirement.get_or_insert_default().visited = visited;
         }
     }
 }

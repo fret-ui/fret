@@ -757,16 +757,16 @@ impl EmitFrame<'_, '_, '_, '_> {
                     .ok_or(INVALID)?;
                 let opcode = if root == QueryRoot::Container {
                     OP_LOAD_CONTAINER
-                } else if input.type_id == TY_BOOL_ID {
+                } else if input.type_id() == TY_BOOL_ID {
                     OP_LOAD_SCROLL_CAN_SCROLL
                 } else {
                     OP_LOAD_SCROLL_PROGRESS
                 };
                 return Ok(Expr::new(
-                    input.type_id,
+                    input.type_id(),
                     E::Load {
                         opcode,
-                        a: input.slot,
+                        a: input.slot(),
                         b: 0,
                     },
                 ));

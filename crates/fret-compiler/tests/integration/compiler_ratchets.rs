@@ -57,7 +57,7 @@ fn theme_masks_classify_overrides_in_the_emitted_token_table() {
         );
         clean(&output);
         let bundle = Bundle::verify(output.fretb.as_deref().unwrap(), BundleRole::App, None);
-        let raw = SafeBytes(bundle.require_section(SectionKind::RawTokenTables));
+        let raw = SafeBytes::new(bundle.require_section(SectionKind::RawTokenTables));
         assert_eq!(raw.u32_le(0), Some(1)); // One schema.
         assert_eq!(raw.u32_le(4), Some(1)); // One theme.
         assert_eq!(raw.u32_le(20), Some(1)); // One field in the schema.
@@ -89,7 +89,7 @@ export component App() { row @theme(apply: [larger, reset]) }
     );
     clean(&output);
     let bundle = Bundle::verify(output.fretb.as_deref().unwrap(), BundleRole::App, None);
-    let raw = SafeBytes(bundle.require_section(SectionKind::RawTokenTables));
+    let raw = SafeBytes::new(bundle.require_section(SectionKind::RawTokenTables));
     let schema_value = 16 + 8;
     let larger = schema_value + 4 * 20;
     let reset = larger + 12 + 3 * 20;
@@ -1012,7 +1012,7 @@ export component App(integer: Bool, clear: Bool) { Editor(integer: true, allow_e
 }
 
 fn rom_event_fields<'a>(bundle: &Bundle<'a>) -> Vec<(&'a str, Option<&'a str>, u32)> {
-    let strings = SafeBytes(bundle.require_section(SectionKind::StringAndSymPool));
+    let strings = SafeBytes::new(bundle.require_section(SectionKind::StringAndSymPool));
     let strings_start = 32 + strings.u32_le(0).unwrap() as usize * 8;
     let string = |id: u32| {
         let entry = 32 + id as usize * 8;
@@ -1020,7 +1020,7 @@ fn rom_event_fields<'a>(bundle: &Bundle<'a>) -> Vec<(&'a str, Option<&'a str>, u
         let length = strings.u32_le(entry + 4).unwrap() as usize;
         std::str::from_utf8(strings.slice(start, length).unwrap()).unwrap()
     };
-    let rom = SafeBytes(bundle.require_section(SectionKind::TemplateRom));
+    let rom = SafeBytes::new(bundle.require_section(SectionKind::TemplateRom));
     let mut offset = 16;
     let mut fields = Vec::new();
     for _ in 0..rom.u32_le(0).unwrap() {
@@ -2215,7 +2215,7 @@ fn loader_rejects_retargeted_builtin_bindings() {
         clean(&out);
         let mut bytes = out.fretb.unwrap();
         let bundle = Bundle::verify(&bytes, BundleRole::App, None);
-        let strings = SafeBytes(bundle.require_section(SectionKind::StringAndSymPool));
+        let strings = SafeBytes::new(bundle.require_section(SectionKind::StringAndSymPool));
         let count = strings.u32_le(0).unwrap() as usize;
         let symbol = |name: &str| {
             (0..count)
@@ -2237,7 +2237,7 @@ fn loader_rejects_retargeted_builtin_bindings() {
             .0
             .iter()
             .take(owner.binding_count)
-            .find(|row| SafeBytes(*row).u32_le(0) == Some(symbol(from)))
+            .find(|row| SafeBytes::new(*row).u32_le(0) == Some(symbol(from)))
             .unwrap();
         let offset = slot.as_ptr() as usize - bytes.as_ptr() as usize;
         let dest = symbol(to).to_le_bytes();
@@ -2410,7 +2410,7 @@ fn check_shared_expressions() {
         let output = package("app", &source);
         assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
         let bundle = Bundle::verify(output.fretb.as_deref().unwrap(), BundleRole::App, None);
-        let dags = SafeBytes(bundle.require_section(SectionKind::FlatExprDag));
+        let dags = SafeBytes::new(bundle.require_section(SectionKind::FlatExprDag));
         assert_eq!(dags.u32_le(4), Some((2 * n + 1) as u32));
     }
     let zero = chain(
@@ -2474,7 +2474,7 @@ fn check_shared_expressions() {
 fn assert_single_int(folded: &CompileOutput, expected: u64) {
     assert!(folded.fretb.is_some(), "{:?}", folded.diagnostics);
     let bundle = Bundle::verify(folded.fretb.as_deref().unwrap(), BundleRole::App, None);
-    let pool = SafeBytes(bundle.require_section(SectionKind::StringAndSymPool));
+    let pool = SafeBytes::new(bundle.require_section(SectionKind::StringAndSymPool));
     let constants = 32
         + 8 * pool.u32_le(0).unwrap() as usize
         + pool.u32_le(4).unwrap() as usize

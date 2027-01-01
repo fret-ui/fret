@@ -345,7 +345,7 @@ fn game_compound_parts_and_facade_payloads_keep_their_public_contracts() {
         ("CastBarRoot", "col"),
         ("CastBar", "flow"),
         ("PartyFrameBadges", "row"),
-        ("ItemSlotRoot", "row"),
+        ("ItemSlotRoot", "col"),
         ("InventorySlotCard", "col"),
     ] {
         assert_eq!(component(name).2, Some(tag), "{name}");
@@ -358,16 +358,15 @@ fn game_compound_parts_and_facade_payloads_keep_their_public_contracts() {
         panic!("SlotActivation must be a named type");
     };
     for slot in ["face", "overlay"] {
-        let [item, state, selected] = component("InventorySlotCard").1[slot].fields.as_slice()
-        else {
+        let [item, state, selected] = component("InventorySlotCard").1[slot].fields() else {
             panic!("unexpected fields in {slot}");
         };
-        assert_eq!(item.name, "item");
-        assert_eq!(state.name, "activation");
-        assert_eq!(&state.ty, activation);
-        assert_eq!(selected.name, "selected");
-        assert_eq!(selected.ty, "Bool");
-        let Some(fret_compiler::PublicType::Record(fields)) = snapshot.type_graph.get(&item.ty)
+        assert_eq!(item.name(), "item");
+        assert_eq!(state.name(), "activation");
+        assert_eq!(state.ty(), activation);
+        assert_eq!(selected.name(), "selected");
+        assert_eq!(selected.ty(), "Bool");
+        let Some(fret_compiler::PublicType::Record(fields)) = snapshot.type_graph.get(item.ty())
         else {
             panic!("expected a structural item in {slot}");
         };
@@ -472,7 +471,7 @@ fn linked_game_hud_app_emits_a_host_bound_bundle() {
     ] {
         let hash = blake3_64(controller.as_bytes());
         assert!(
-            wraps.iter().any(|wrap| wrap.controller_tag_hash == hash),
+            wraps.iter().any(|wrap| wrap.controller_tag_hash() == hash),
             "missing control wrap for {controller}"
         );
     }
@@ -526,7 +525,7 @@ fn workshop_skin_overrides_linked_game_hud_parts() {
         blake3_128,
     )
     .expect("verified Workshop Mod .fretpak envelope");
-    let archive = SafeBytes(&archive);
+    let archive = SafeBytes::new(&archive);
     assert_eq!(archive.u32_le(12), Some(1), "bundle-only Mod archive");
     assert_eq!(
         Some(offset),
@@ -537,7 +536,8 @@ fn workshop_skin_overrides_linked_game_hud_parts() {
     let (section, overrides) = bundle_section(&bytes, &sections, SectionKind::ModOverrides);
     let dags = bundle_section(&bytes, &sections, SectionKind::FlatExprDag).1;
     let (dag_count, _) = verify_flat_expr_dag_directory(dags, BundleRole::Mod).expect("Mod DAGs");
-    let strings = SafeBytes(bundle_section(&bytes, &sections, SectionKind::StringAndSymPool).1);
+    let strings =
+        SafeBytes::new(bundle_section(&bytes, &sections, SectionKind::StringAndSymPool).1);
     let text_start = 32 + 8 * strings.u32_le(0).expect("string count") as usize;
     let binding_name = |id: u32| {
         let entry = 32 + 8 * id as usize;

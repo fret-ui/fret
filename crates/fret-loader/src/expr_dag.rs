@@ -770,14 +770,47 @@ pub fn verify_flat_expr_dag_directory(
 /// The role, owner policy, and exact result declared for an ABI v1 expression.
 #[derive(Debug, Clone, Copy)]
 pub struct DagVerification {
+    pub(crate) role: BundleRole,
+    pub(crate) owner_kind: DagOwnerKind,
+    pub(crate) allow_mod_hdr_headroom: bool,
+    pub(crate) expected_result_ty_id: u16,
+}
+
+impl DagVerification {
+    /// Selects verification rules for an expression and its expected result.
+    pub const fn new(
+        role: BundleRole,
+        owner_kind: DagOwnerKind,
+        allow_mod_hdr_headroom: bool,
+        expected_result_ty_id: u16,
+    ) -> Self {
+        Self {
+            role,
+            owner_kind,
+            allow_mod_hdr_headroom,
+            expected_result_ty_id,
+        }
+    }
+
     /// Container privilege class to enforce.
-    pub role: BundleRole,
+    pub const fn role(&self) -> BundleRole {
+        self.role
+    }
+
     /// Program context selecting legal data sources and instructions.
-    pub owner_kind: DagOwnerKind,
+    pub const fn owner_kind(&self) -> DagOwnerKind {
+        self.owner_kind
+    }
+
     /// Whether Mod expressions may use HDR headroom.
-    pub allow_mod_hdr_headroom: bool,
+    pub const fn allow_mod_hdr_headroom(&self) -> bool {
+        self.allow_mod_hdr_headroom
+    }
+
     /// Exact type required in the last live result register.
-    pub expected_result_ty_id: u16,
+    pub const fn expected_result_ty_id(&self) -> u16 {
+        self.expected_result_ty_id
+    }
 }
 
 /// Verifies one `0x0D FlatExprDag` instruction sequence in `O(N)` and returns

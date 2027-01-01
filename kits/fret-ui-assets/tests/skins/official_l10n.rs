@@ -733,8 +733,7 @@ fn mounted_controls_republish_accessible_names_on_locale_changes() {
     let outline = ui.tree.find_by_key(root, "outline").unwrap();
     let control = ui.base.control(outline).unwrap();
     let scene = RowKey::Uint(1);
-    let mut child = TreeRow::new_typed(2_u64, "Camera");
-    child.parent = Some(scene.clone());
+    let child = TreeRow::new_typed(2_u64, "Camera").with_parent(Some(scene.clone()));
     ui.base
         .set_tree_view_rows_by_key(
             &mut ui.tree,
@@ -755,7 +754,7 @@ fn mounted_controls_republish_accessible_names_on_locale_changes() {
                     && ui
                         .base
                         .part_owner(node)
-                        .is_some_and(|owner| owner.part == PartId(part))
+                        .is_some_and(|owner| owner.part() == PartId(part))
             })
             .unwrap_or_else(|| panic!("missing Scene row part {part}"))
     };

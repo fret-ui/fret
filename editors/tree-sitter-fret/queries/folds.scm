@@ -24,6 +24,7 @@
   (handler_body)
   (handler_arms)
   (value_arms)
+  (theme_patch)
   (record_expression)
   (list_expression)
   (block_comment)

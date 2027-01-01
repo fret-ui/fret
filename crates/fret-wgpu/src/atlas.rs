@@ -201,7 +201,7 @@ impl GlyphInkCache {
                 ink.empty_positions.clear();
             }
         }
-        let source = (draw.id, draw.font_scope, atlas_revision);
+        let source = (draw.id(), draw.font_scope(), atlas_revision);
         let same_source = self.source.replace(source) == Some(source);
         if !same_source {
             self.icons = IconRasterCursor::default();
@@ -229,12 +229,12 @@ impl Variant {
             } else {
                 Representation::Coverage
             },
-            r.glyph.size_px_q4,
+            r.glyph().size_px_q4,
         )
         .with_spread_texels(self.spread)
-        .with_stroke_q4(r.stroke_q4)
-        .with_hint_mode(r.hint_mode)
-        .with_subpixel_x(r.subpixel_x)
+        .with_stroke_q4(r.stroke_q4())
+        .with_hint_mode(r.hint_mode())
+        .with_subpixel_x(r.subpixel_x())
         .canonical()
     }
 
@@ -1010,19 +1010,18 @@ impl GlyphAtlas {
         };
         let mut nominal = distance.unwrap_or(raster);
         if let TextRenderMode::PixelCrisp { base_ppem, .. } = self.text_mode {
-            nominal.snap = false;
-            nominal.zoom = if base_ppem == 0 {
+            nominal = nominal.with_snap(false).with_zoom(if base_ppem == 0 {
                 1.0
             } else {
                 f32::from(base_ppem) * 16.0 / f32::from(size_px_q4)
-            };
+            });
         }
         let GlyphTilePaint {
             stroke_width,
             soft_radius,
             spread,
         } = paint;
-        let density = nominal.scale * nominal.zoom;
+        let density = nominal.scale() * nominal.zoom();
         // Keep an extra texel for the edge filter. A stroke wider than the
         // available distance field needs its own rasterized outline and key.
         let half_stroke = stroke_width * 0.5 * density;
@@ -1050,13 +1049,9 @@ impl GlyphAtlas {
                 key
             }
         };
-        let normalized = |mut raster: GlyphVariant| {
-            raster.glyph.font_id = 0;
-            raster
-        };
         let mut variant = Variant {
             font,
-            raster: normalized(placement.variant),
+            raster: placement.variant.without_font_id(),
             distance: distance.is_some(),
             spread: if distance.is_some() {
                 let radius = soft_radius * density + if analytic { half_stroke } else { 0.0 };
@@ -1075,7 +1070,7 @@ impl GlyphAtlas {
                 (
                     projected,
                     Variant {
-                        raster: normalized(projected.variant),
+                        raster: projected.variant.without_font_id(),
                         distance: false,
                         mtsdf: false,
                         spread: 0,
@@ -1131,9 +1126,10 @@ impl GlyphAtlas {
         visible: &mut dyn FnMut(Rect) -> bool,
     ) -> Result<Option<Tile>, RenderError> {
         // With no face to query, keep a generous margin around a potentially visible pen.
-        let key = miss.variant.raster.glyph;
-        let margin =
-            f32::from(key.size_px_q4) / 4.0 + f32::from(miss.variant.raster.stroke_q4) / 32.0 + 2.0;
+        let key = miss.variant.raster.glyph();
+        let margin = f32::from(key.size_px_q4) / 4.0
+            + f32::from(miss.variant.raster.stroke_q4()) / 32.0
+            + 2.0;
         if visible(
             miss.placement
                 .bounds(Rect::new(-margin, -margin, 2.0 * margin, 2.0 * margin)),
@@ -1177,8 +1173,8 @@ impl GlyphAtlas {
             font_id,
         } = miss;
         if let Some((projected, projected_variant)) = projected
-            && projected.variant.stroke_q4 == 0
-            && GlyphRasterizer::has_color_source(source, projected.variant.glyph)
+            && projected.variant.stroke_q4() == 0
+            && GlyphRasterizer::has_color_source(source, projected.variant.glyph())
         {
             variant = projected_variant;
             placement = projected;
@@ -1374,8 +1370,8 @@ impl GlyphAtlas {
             PageKind::DistanceMtsdf
         } else if variant.distance {
             PageKind::Distance
-        } else if variant.raster.stroke_q4 == 0
-            && GlyphRasterizer::has_color_source(source, variant.raster.glyph)
+        } else if variant.raster.stroke_q4() == 0
+            && GlyphRasterizer::has_color_source(source, variant.raster.glyph())
         {
             PageKind::Color
         } else {
@@ -1401,7 +1397,7 @@ impl GlyphAtlas {
             return Ok(None);
         }
         recipe = recipe.with_max_extent(extent.min(MAX_MASK_EXTENT) as u16);
-        let id = variant.raster.glyph.glyph_id;
+        let id = variant.raster.glyph().glyph_id;
         let invalid = |_| RenderError::InvalidFont(font_id);
         if pen_clipped && let Some(clip) = ink.clip {
             let unit = placement.bounds(Rect::new(0., 0., 1., 1.));
@@ -1476,10 +1472,9 @@ impl GlyphAtlas {
         };
         let hint_independent = bitmap.hint_independent;
         let spread = bitmap.distance_spread;
-        self.scratch.placement.width = bitmap.width;
-        self.scratch.placement.height = bitmap.height;
-        self.scratch.data.clear();
-        self.scratch.data.extend_from_slice(bitmap.pixels);
+        self.scratch
+            .copy_baked_pixels(&bitmap)
+            .ok_or(RenderError::InvalidFont(font_id))?;
         let extent = self.page_extent(device, kind);
         self.store_image(device, extent, kind, mask_kind, bounds, on_exhaustion)
             .map(|tile| {
@@ -1500,7 +1495,7 @@ impl GlyphAtlas {
         bounds: Rect,
         on_exhaustion: GlyphAtlasPressure,
     ) -> Result<Option<Tile>, RenderError> {
-        let placement = self.scratch.placement;
+        let placement = self.scratch.placement();
         let size = size2(
             (placement.width + 2 * PADDING) as i32,
             (placement.height + 2 * PADDING) as i32,
@@ -1977,6 +1972,44 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn clearing_an_unregistered_reclaim_wake_is_allocation_free() {
+        let reclaim = Reclaim::default();
+        let allocations = allocation_counter::measure(|| {
+            reclaim.set_reclaim_wake(None);
+            reclaim.signal();
+        });
+        assert!(reclaim.pending.load(Ordering::Acquire));
+        assert_eq!(allocations.count_total, 0, "{allocations:?}");
+    }
+
+    #[test]
+    fn reclaim_registration_replaces_and_clears_the_published_callback() {
+        let reclaim = Reclaim::default();
+        let calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        for amount in [1, 10] {
+            let calls = Arc::clone(&calls);
+            reclaim.set_reclaim_wake(Some(Arc::new(move || {
+                calls.fetch_add(amount, Ordering::Relaxed);
+            })));
+            reclaim.signal();
+            reclaim.pending.store(false, Ordering::Release);
+        }
+        reclaim.set_reclaim_wake(None);
+        reclaim.signal();
+        assert_eq!(calls.load(Ordering::Relaxed), 11);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn first_reclaim_signal_without_a_wake_is_allocation_free() {
+        let reclaim = Reclaim::default();
+        let allocations = allocation_counter::measure(|| reclaim.signal());
+        assert!(reclaim.pending.load(Ordering::Acquire));
+        assert_eq!(allocations.count_total, 0, "{allocations:?}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn private_page_geometry_never_rounds_host_ceilings_up() {
         let (adapter, device, _) = crate::renderer::noop_device();
         let renderer = crate::WgpuUiRenderer::new(&device, &adapter).unwrap();
@@ -2014,9 +2047,16 @@ mod tests {
         let mut pins = Vec::new();
         for atlas in [&mut private, &mut public] {
             atlas.begin_frame();
-            atlas.scratch.placement.width = 1;
-            atlas.scratch.placement.height = 1;
-            atlas.scratch.data.push(255);
+            atlas.scratch = RasterImage::from_pixels(
+                fret_render::raster::RasterContent::Mask,
+                fret_render::raster::RasterPlacement {
+                    width: 1,
+                    height: 1,
+                    ..Default::default()
+                },
+                vec![255],
+            )
+            .unwrap();
             let tile = atlas
                 .store_image(
                     &device,
@@ -2227,17 +2267,12 @@ mod tests {
             max_bytes: 4 * 1024 * 1024,
             ..Default::default()
         };
-        let sources = [font_test_data::AHEM, font_test_data::CBDT].map(|data| FontSource {
-            data,
-            index: 0,
-            normalized_coords: &[],
-            embolden: false,
-            skew_degrees: None,
-        });
+        let sources = [font_test_data::AHEM, font_test_data::CBDT]
+            .map(|data| FontSource::new(data, 0, &[], false, None));
         let glyph = |font_id, ch| PositionedGlyph {
             key: GlyphKey {
                 font_id,
-                glyph_id: FontRef::from_index(sources[font_id as usize].data, 0)
+                glyph_id: FontRef::from_index(sources[font_id as usize].data(), 0)
                     .unwrap()
                     .charmap()
                     .map(ch)
@@ -2303,17 +2338,17 @@ mod tests {
         cache.private.note_run(1);
         for glyph_id in 0..count as u16 {
             let variant = Variant {
-                font: GlyphFontKey::Scoped(key.font_scope, 0),
-                raster: GlyphVariant {
-                    glyph: GlyphKey {
+                font: GlyphFontKey::Scoped(key.font_scope(), 0),
+                raster: GlyphVariant::new(
+                    GlyphKey {
                         glyph_id,
                         size_px_q4: 48 * 16,
                         ..Default::default()
                     },
-                    stroke_q4: 0,
-                    subpixel_x: 0,
-                    hint_mode: false,
-                },
+                    0,
+                    0,
+                    false,
+                ),
                 distance: false,
                 mtsdf: false,
                 spread: 0,
@@ -2324,7 +2359,7 @@ mod tests {
         }
 
         list.clear();
-        assert_ne!(key.revision, list.cache_key().revision);
+        assert_ne!(key.revision(), list.cache_key().revision());
         cache.begin_frame(source(list.cache_key()), 0, 0);
         assert_eq!(cache.public.bounds.len(), count);
         assert!(cache.private.bounds.is_empty());
@@ -2390,16 +2425,16 @@ mod tests {
         let mut icons = FxHashMap::default();
         let make_variant = |glyph_id: u16| Variant {
             font: GlyphFontKey::Scoped(FontScope::new(1, 0), 0),
-            raster: GlyphVariant {
-                glyph: GlyphKey {
+            raster: GlyphVariant::new(
+                GlyphKey {
                     glyph_id,
                     size_px_q4: 16 * 16,
                     ..Default::default()
                 },
-                stroke_q4: 0,
-                subpixel_x: 0,
-                hint_mode: false,
-            },
+                0,
+                0,
+                false,
+            ),
             distance: false,
             mtsdf: false,
             spread: 0,
@@ -2466,16 +2501,16 @@ mod tests {
         let (l_cold, s_cold) = page.allocate(size2(32, 64)).unwrap();
         let make_variant = |glyph_id: u16| Variant {
             font: GlyphFontKey::Scoped(FontScope::new(1, 0), 0),
-            raster: GlyphVariant {
-                glyph: GlyphKey {
+            raster: GlyphVariant::new(
+                GlyphKey {
                     glyph_id,
                     size_px_q4: 32 * 16,
                     ..Default::default()
                 },
-                stroke_q4: 0,
-                subpixel_x: 0,
-                hint_mode: false,
-            },
+                0,
+                0,
+                false,
+            ),
             distance: false,
             mtsdf: false,
             spread: 0,

@@ -354,10 +354,7 @@ mod tests {
             let mut rom = [0u32, 1, 0, 0].map(u32::to_le_bytes).concat();
             rom.extend_from_slice(&[0; 16]);
             rom.extend_from_slice(&[template, 0, 0, 0, 0, 0, 0, 0]);
-            let summary = StaticAdmissionSummary {
-                pkg_semver: [major, 0, 0],
-                ..Default::default()
-            };
+            let summary = StaticAdmissionSummary::default().with_pkg_semver([major, 0, 0]);
             bundle(
                 BundleRole::App,
                 hash,
@@ -377,16 +374,8 @@ mod tests {
             )
         };
         let (before, before_hash) = build(&bus, 1, 1)?;
-        bus.actions.insert(
-            "select".into(),
-            ActionDesc {
-                key_hash: 0,
-                payload_layout_hash: 0,
-                action_id: 0,
-                payload_byte_size: 0,
-                flags: 0,
-            },
-        );
+        bus.actions
+            .insert("select".into(), ActionDesc::new(0, 0, 0, 0, 0));
         let (after, after_hash) = build(&bus, 2, 1)?;
         assert_ne!(before, after);
         assert_eq!(before_hash, after_hash);
@@ -489,62 +478,14 @@ skin Flash { @animation(frames: fade, duration: 50ms, track: "skin") }
         assert_eq!(declared.font_atlas_bytes, 136);
         assert_eq!(declared.texture_atlas_bytes, 16);
         for (name, undercount) in [
-            (
-                "offscreen layers",
-                StaticAdmissionSummary {
-                    offscreen_layers: 1,
-                    ..declared
-                },
-            ),
-            (
-                "dynamic ink",
-                StaticAdmissionSummary {
-                    dynamic_ink_slots: 0,
-                    ..declared
-                },
-            ),
-            (
-                "dynamic gradient",
-                StaticAdmissionSummary {
-                    dynamic_gradient_slots: 0,
-                    ..declared
-                },
-            ),
-            (
-                "dynamic calc",
-                StaticAdmissionSummary {
-                    dynamic_clamp_calc_slots: 0,
-                    ..declared
-                },
-            ),
-            (
-                "tracks",
-                StaticAdmissionSummary {
-                    concurrent_anim_tracks: 1,
-                    ..declared
-                },
-            ),
-            (
-                "blur radius",
-                StaticAdmissionSummary {
-                    max_blur_radius_dp: 17.0,
-                    ..declared
-                },
-            ),
-            (
-                "font bytes",
-                StaticAdmissionSummary {
-                    font_atlas_bytes: 73,
-                    ..declared
-                },
-            ),
-            (
-                "texture bytes",
-                StaticAdmissionSummary {
-                    texture_atlas_bytes: 15,
-                    ..declared
-                },
-            ),
+            ("offscreen layers", declared.with_offscreen_layers(1)),
+            ("dynamic ink", declared.with_dynamic_ink_slots(0)),
+            ("dynamic gradient", declared.with_dynamic_gradient_slots(0)),
+            ("dynamic calc", declared.with_dynamic_clamp_calc_slots(0)),
+            ("tracks", declared.with_concurrent_anim_tracks(1)),
+            ("blur radius", declared.with_max_blur_radius_dp(17.0)),
+            ("font bytes", declared.with_font_atlas_bytes(73)),
+            ("texture bytes", declared.with_texture_atlas_bytes(15)),
         ] {
             assert_eq!(
                 check_mod_admission_and_semver(
@@ -588,11 +529,12 @@ skin Flash { @animation(frames: fade, duration: 50ms, track: "skin") }
             BundleRole::Mod,
             [1; 16],
             vec![
-                admission(&StaticAdmissionSummary {
-                    has_target_range: true,
-                    target_min_semver: [1, 0, 0],
-                    target_max_excl_semver: [2, 0, 0],
-                    ..Default::default()
+                admission(&{
+                    let mut summary = StaticAdmissionSummary::default();
+                    summary.has_target_range = true;
+                    summary.target_min_semver = [1, 0, 0];
+                    summary.target_max_excl_semver = [2, 0, 0];
+                    summary
                 }),
                 Section {
                     kind: SectionKind::StringAndSymPool,
@@ -611,7 +553,7 @@ skin Flash { @animation(frames: fade, duration: 50ms, track: "skin") }
         )?;
         let assets = [(2, vec![7]), (1, vec![8]), (1, vec![7]), (2, vec![7])];
         let canonical = archive(&fretb, assets.clone(), &profile)?;
-        assert_eq!(SafeBytes(&canonical).u32_le(12), Some(4));
+        assert_eq!(SafeBytes::new(&canonical).u32_le(12), Some(4));
 
         let mut tight = profile.with(|profile| profile.max_mod_pak_bytes = canonical.len() as u64);
         assert_eq!(

@@ -88,10 +88,10 @@ impl OpenRequest {
     fn reject(&self, ui: &mut FretTester) -> bool {
         self.deliver(
             ui,
-            WriteOutcome::Rejected(WriteRejection {
-                code: "veto".into(),
-                message: "Keep the current presentation".into(),
-            }),
+            WriteOutcome::Rejected(WriteRejection::new(
+                "veto".into(),
+                "Keep the current presentation".into(),
+            )),
         )
     }
 

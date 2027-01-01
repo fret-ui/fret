@@ -49,7 +49,7 @@ const COOLDOWN_SAMPLE_INTERVAL: Duration = Duration::from_millis(32);
 const CUE_CAPACITY: usize = 32;
 // Host-projected paint lives above the verified bundle's bounded ROM indices.
 const PANEL_IMAGE: PaintTemplateId = PaintTemplateId(u32::MAX);
-const PANEL_TINT: PaintInkRef = PaintInkRef(0x3fff_ffff);
+const PANEL_TINT: PaintInkRef = PaintInkRef::new(0x3fff_ffff);
 const PANEL_TEXTURE: NonZeroU32 = NonZeroU32::MIN;
 const AMBER_THEME: &str = "hud.amber_theme";
 const CLIPBOARD_TEXT_LIMIT: usize = 1024 * 1024;
@@ -230,15 +230,15 @@ impl Hud {
             self.tree.set_themed_paint_ink(None, PANEL_TINT, tint);
             self.tree.set_bg_image_template(
                 PANEL_IMAGE,
-                BgImageRomTemplate {
-                    asset_id: self.panel_texture.get(),
-                    tint: PANEL_TINT,
-                    fit: mode("fit", &["fill", "contain", "cover", "scale_down"]),
-                    repeat: mode("repeat", &["none", "x", "y", "both"]),
-                    sampling: mode("sampling", &["linear", "nearest"]),
-                    flags: 0,
-                    slice_insets: insets,
-                },
+                BgImageRomTemplate::new(
+                    self.panel_texture.get(),
+                    PANEL_TINT,
+                    mode("fit", &["fill", "contain", "cover", "scale_down"]),
+                    mode("repeat", &["none", "x", "y", "both"]),
+                    mode("sampling", &["linear", "nearest"]),
+                    0,
+                    insets,
+                ),
             );
         }
         self.tree.set_node_themed_background(
@@ -568,11 +568,7 @@ impl Hud {
     pub fn set_batch_trace(&mut self, trace: impl Iterator<Item = fret_wgpu::BatchBreak>) {
         let batches: Vec<_> = trace
             .take(512)
-            .map(|batch| BatchTrace {
-                rect: batch.bounds,
-                instance_start: batch.instance_start,
-                reason: batch.reason,
-            })
+            .map(|batch| BatchTrace::new(batch.bounds, batch.instance_start, batch.reason))
             .collect();
         self.batches_changed = batches != self.batches;
         if self.batches_changed {
@@ -713,18 +709,15 @@ impl Hud {
                 let frame = tap
                     .frames()
                     .next_back()
-                    .map_or(0, |sample| sample.frame + 1);
-                tap.record(FrameTiming {
+                    .map_or(0, |sample| sample.frame() + 1);
+                tap.record(FrameTiming::new(
                     frame,
-                    stages: [(
+                    [(
                         TimingStage::Layout,
-                        StageTiming {
-                            cpu: Some(layout_start.elapsed()),
-                            gpu: None,
-                        },
+                        StageTiming::new(Some(layout_start.elapsed()), None),
                     )]
                     .into(),
-                });
+                ));
             }
             self.tools
                 .sync(&mut self.tree, &mut self.store, &mut [&mut self.mounted])?;

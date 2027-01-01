@@ -275,7 +275,7 @@ fn builtin_manifest(provider: &BuiltinAssetProvider) -> CliResult<(Manifest, Ori
             return Err(format!("missing embedded manifest {uri}").into());
         };
         let manifest = read_manifest(std::str::from_utf8(bytes.as_ref())?)?;
-        if manifest.name != *id {
+        if manifest.name() != *id {
             return Err(format!("{uri}: package name must be {id}").into());
         }
         manifests.insert(id.as_str(), manifest);
@@ -301,17 +301,18 @@ fn builtin_manifest(provider: &BuiltinAssetProvider) -> CliResult<(Manifest, Ori
             .collect::<CliResult<Vec<_>>>()?;
         let manifest = &manifests[id.as_str()];
         let entry = manifest
-            .exports
+            .exports()
             .get(".")
-            .or(manifest.entry.as_ref())
+            .map(String::as_str)
+            .or(manifest.entry())
             .ok_or_else(|| format!("{id}: missing package entry or root export"))?;
         recipes.push(Recipe {
             id: id.clone(),
             version: package_version(manifest),
             license: "MIT OR Apache-2.0".into(),
-            entry: entry.clone(),
+            entry: entry.to_owned(),
             dependencies: manifest
-                .dependencies
+                .dependencies()
                 .keys()
                 .map(|name| {
                     let dependency = manifests
@@ -339,6 +340,6 @@ fn builtin_manifest(provider: &BuiltinAssetProvider) -> CliResult<(Manifest, Ori
 }
 
 fn package_version(manifest: &fret_tooling::project::PackageManifest) -> String {
-    let [major, minor, patch] = manifest.version;
+    let [major, minor, patch] = manifest.version();
     format!("{major}.{minor}.{patch}")
 }

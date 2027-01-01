@@ -218,7 +218,7 @@ impl PreviewProbe<'_> {
         let attempts = self.runtime.tree.take_matching_dismiss_attempts(|attempt| {
             self.base
                 .part_owner(attempt.root)
-                .is_some_and(|owner| self.base.collection(owner.control).is_some())
+                .is_some_and(|owner| self.base.collection(owner.control()).is_some())
         });
         for attempt in attempts {
             self.base.resolve_collection_dismissal(

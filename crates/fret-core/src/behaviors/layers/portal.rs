@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::sync::{Arc, Weak};
 
 use fret_render::{ClipBox, Homography2d, Rect};
@@ -154,6 +155,7 @@ impl UiTree {
             {
                 return;
             }
+            self.note(root.node, Caps::FOCUS);
             self.layers.declarative_portals.insert(
                 root.node,
                 DeclarativePortal {

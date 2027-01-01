@@ -40,7 +40,7 @@ impl QuadInstance {
     pub(super) fn fill_word(fill: Color, gradient: Option<GradientPayloadIndex>) -> [f32; 4] {
         gradient.map_or_else(
             || fill.to_array(),
-            |index| [f32::from_bits(index.0), 0.0, 0.0, 0.0],
+            |index| [f32::from_bits(index.index()), 0.0, 0.0, 0.0],
         )
     }
 }
@@ -163,9 +163,9 @@ impl ImageInstance {
     }
 
     pub(super) fn with_bg_image(mut self, paint: BgImagePaint) -> Self {
-        self.meta[1] |= u32::from(paint.rtl) << 2;
-        self.meta[2] = paint.index.0;
-        self.meta[3] = unit_opacity(paint.opacity).to_bits();
+        self.meta[1] |= u32::from(paint.rtl()) << 2;
+        self.meta[2] = paint.index().index();
+        self.meta[3] = unit_opacity(paint.opacity()).to_bits();
         self
     }
 
@@ -187,14 +187,14 @@ impl ImageInstance {
         if let Some(fill) = paint
             .radial_fill
             .map(SpriteRadialFill::sanitized)
-            .filter(|fill| fill.amount < 1.0)
+            .filter(|fill| fill.amount() < 1.0)
         {
             self.meta[1] |= 1 << 10;
             self.meta[3] = instances.extra(&[
                 insets.inset_scale,
-                fill.amount,
-                fill.start_angle,
-                if fill.clockwise { 1.0 } else { -1.0 },
+                fill.amount(),
+                fill.start_angle(),
+                if fill.clockwise() { 1.0 } else { -1.0 },
             ]);
         }
         self

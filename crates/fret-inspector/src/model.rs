@@ -1866,10 +1866,8 @@ fn draft_model(draft: Option<FieldDraft>) -> UiValue {
         (
             "issue",
             draft.issue.map_or(UiValue::Null, |issue| {
-                object([
-                    ("code", issue.code.into()),
-                    ("message", issue.message.into()),
-                ])
+                let (code, message) = issue.into_parts();
+                object([("code", code.into()), ("message", message.into())])
             }),
         ),
     ])

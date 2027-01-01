@@ -5,10 +5,24 @@
 ///
 /// ```
 /// let _ = fret::compiler::CompileOptions::default();
+/// use fret::compiler::{DependencySpec, WorkspaceManifest};
+/// let mut workspace = WorkspaceManifest::default();
+/// let shared = DependencySpec::from_path("widgets").unwrap().with_version("^1").unwrap();
+/// workspace.dependencies.insert("widgets".into(), shared);
+/// assert_eq!(workspace.dependencies["widgets"].path(), Some("widgets"));
 /// ```
 ///
 /// ```compile_fail,E0639
 /// let _ = fret::compiler::CompileOptions { ..Default::default() };
+/// ```
+///
+/// ```
+/// let options = fret::compiler::FormatOptions::default().with_line_width(80);
+/// assert_eq!(options.line_width, 80);
+/// ```
+///
+/// ```compile_fail,E0639
+/// let _ = fret::compiler::FormatOptions { ..Default::default() };
 /// ```
 mod compiler {}
 
@@ -86,6 +100,15 @@ mod host {}
 /// ```compile_fail,E0639
 /// let _ = fret::loader::MountProfile { ..Default::default() };
 /// ```
+///
+/// ```
+/// let view = fret::loader::SafeBytes::new(&[1, 2]);
+/// assert_eq!(view.u16_le(0), Some(513));
+/// ```
+///
+/// ```compile_fail,E0603
+/// let _ = fret::loader::SafeBytes(&[1, 2]);
+/// ```
 mod loader {}
 
 #[cfg(feature = "render")]
@@ -115,6 +138,15 @@ mod loader {}
 ///     match event { Enter(_) | Exit(_) => {} }
 /// }
 /// ```
+///
+/// ```
+/// let scope = fret::render::FontScope::new(3, 5);
+/// assert_eq!(scope.revision(), 5);
+/// ```
+///
+/// ```compile_fail,E0616
+/// fn replace(scope: &mut fret::render::FontScope) { scope.revision = 0; }
+/// ```
 mod render {}
 
 #[cfg(feature = "wgpu")]
@@ -128,3 +160,30 @@ mod render {}
 /// let _ = fret::wgpu::TextureSamplerDesc { ..Default::default() };
 /// ```
 mod wgpu {}
+
+#[cfg(feature = "base")]
+/// Downstream callers use the public construction and update methods.
+///
+/// ```
+/// let issue = fret::base::WriteRejection::new("range".into(), "Out of range".into());
+/// assert_eq!(issue.code(), "range");
+/// ```
+///
+/// ```compile_fail,E0616
+/// fn replace(issue: &mut fret::base::WriteRejection) { issue.code = "changed".into(); }
+/// ```
+mod base {}
+
+#[cfg(feature = "devtools")]
+/// Downstream callers use the public construction and update methods.
+///
+/// ```
+/// let mut toggles = fret::devtools::OverlayToggles::default();
+/// toggles.batches = true;
+/// assert!(toggles.batches);
+/// ```
+///
+/// ```compile_fail,E0639
+/// let _ = fret::devtools::OverlayToggles { ..Default::default() };
+/// ```
+mod devtools {}

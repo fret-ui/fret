@@ -31,14 +31,19 @@ pub(super) fn hash(source: &UiBlueprint, root: u16) -> Option<u64> {
         }
         seen.insert(id, seen.len() as u32);
         let ty = types.get(&id)?;
-        data.extend([254, ty.kind as u8]);
-        string(&mut data, &ty.name);
-        data.extend((ty.members.len() as u32).to_le_bytes());
-        for (name, child) in &ty.members {
+        data.extend([254, ty.kind() as u8]);
+        string(&mut data, ty.name());
+        data.extend((ty.members().len() as u32).to_le_bytes());
+        for (name, child) in ty.members() {
             string(&mut data, name);
             data.push(u8::from(child.is_none()));
         }
-        work.extend(ty.members.iter().rev().map(|(_, child)| child.unwrap_or(0)));
+        work.extend(
+            ty.members()
+                .iter()
+                .rev()
+                .map(|(_, child)| child.unwrap_or(0)),
+        );
     }
     Some(blake3_64(&data))
 }
@@ -67,23 +72,23 @@ fn layout(source: &UiBlueprint, id: u16) -> Option<(usize, usize, &'static str)>
         6 | 10 | 15 | 20..=31 => (8, 8, "u64"),
         _ => {
             let node = source.host_types()?.nominal.get(&plain)?;
-            if node.kind == Kind::KeyedTable {
+            if node.kind() == Kind::KeyedTable {
                 (8, 8, "u64")
-            } else if node.kind == Kind::List || node.name == "VirtualAdapter" {
+            } else if node.kind() == Kind::List || node.name() == "VirtualAdapter" {
                 (16, 8, "")
             } else {
                 let mut size = 0usize;
                 let mut align = 1;
-                for (_, child) in &node.members {
+                for (_, child) in node.members() {
                     let (s, a, _) = layout(source, child.unwrap_or(0))?;
                     align = align.max(a);
-                    size = if node.kind == Kind::Enum {
+                    size = if node.kind() == Kind::Enum {
                         size.max(s)
                     } else {
                         size.next_multiple_of(a) + s
                     };
                 }
-                if node.kind == Kind::Enum {
+                if node.kind() == Kind::Enum {
                     align = align.max(2);
                     size += align;
                 }
@@ -109,23 +114,23 @@ pub(super) fn materials(
     for shader in source
         .material_shaders()
         .iter()
-        .filter(|s| s.param_schema_hash != 0)
+        .filter(|s| s.param_schema_hash() != 0)
     {
         let invalid = || Error::InvalidHostMetadata("material layout");
         let desc = (0..bus.header.material_count as usize)
             .filter_map(|i| bus.material(i))
-            .find(|d| d.material_name_hash == blake3_64(shader.name.as_bytes()))
+            .find(|d| d.material_name_hash == blake3_64(shader.name().as_bytes()))
             .ok_or_else(invalid)?;
         let bytes = desc.byte_size as usize;
         if bytes > 64
             || !bytes.is_multiple_of(16)
-            || desc.param_schema_hash != shader.param_schema_hash
-            || shader.byte_size != desc.byte_size
+            || desc.param_schema_hash != shader.param_schema_hash()
+            || shader.byte_size() != desc.byte_size
         {
             return Err(invalid());
         }
-        let name = format!("{}Params", type_identifier(&shader.name));
-        unique(&mut names, "material", &shader.name, &name)?;
+        let name = format!("{}Params", type_identifier(shader.name()));
+        unique(&mut names, "material", shader.name(), &name)?;
         let _ = writeln!(
             out,
             "#[allow(dead_code)]\n#[derive(Debug, Clone, Copy)]\n#[repr(C, align(16))]\npub struct {name} {{"
@@ -136,7 +141,7 @@ pub(super) fn materials(
         let mut fields = BTreeMap::new();
         if let Some(root) = lookup(source, desc.param_schema_hash) {
             let node = &source.host_types().ok_or_else(invalid)?.nominal[&root];
-            for (key, ty) in &node.members {
+            for (key, ty) in node.members() {
                 let (len, align, rust) =
                     layout(source, ty.ok_or_else(invalid)?).ok_or_else(invalid)?;
                 let offset = pos.next_multiple_of(align);
@@ -281,7 +286,7 @@ fn keyed_table_layout_is_a_handle_even_for_struct_values() {
         .unwrap()
         .nominal
         .iter()
-        .find(|(_, ty)| ty.kind == Kind::KeyedTable)
+        .find(|(_, ty)| ty.kind() == Kind::KeyedTable)
         .unwrap();
     assert_eq!(layout(&source, id), Some((8, 8, "u64")));
 }

@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicU64, Ordering},
@@ -752,6 +753,9 @@ impl UiTree {
         source_kind: ChangeSource,
         reason: ChangeReason,
     ) -> Option<TransactionId> {
+        if !self.links.contains_key(source) {
+            return None;
+        }
         let seat = self.event_seat();
         let active = match phase {
             EditPhase::Begin | EditPhase::Live => {
@@ -801,6 +805,7 @@ impl UiTree {
         if let Some(baseline) = baseline.filter(|_| self.input.actions.len() != previous)
             && let Some(entry) = self.input.edits.active.entry(source)
         {
+            self.links[source].note(Caps::INPUT);
             let pointer = self.input.action_origin.and_then(|origin| origin.pointer);
             entry.or_default().push(ActiveEdit {
                 origin,
@@ -1131,6 +1136,7 @@ impl UiTree {
         if handlers.is_empty() {
             self.input.handlers.nodes.remove(node);
         } else if self.kind(node).is_some() {
+            self.note(node, Caps::INPUT);
             self.input.handlers.nodes.insert(
                 node,
                 NodeHandlers {
@@ -1548,6 +1554,11 @@ impl UiTree {
         }
     }
 
+    #[cfg(debug_assertions)]
+    pub(super) fn authored_input_retired(&self, id: NodeId) -> bool {
+        !self.input.handlers.nodes.contains_key(id) && !self.input.edits.active.contains_key(id)
+    }
+
     pub(super) fn retire_authored_input(&mut self, node: NodeId) {
         self.input.handlers.nodes.remove(node);
         self.cancel_path_edits(node);
@@ -1727,5 +1738,67 @@ mod tests {
         });
         tree.invalidate_transition_completions(source, epoch);
         assert!(tree.pending_actions().is_empty());
+    }
+
+    #[test]
+    fn emit_path_edit_rejects_deleted_and_recycled_slot_sources_without_panic() {
+        let mut tree = UiTree::new();
+        let path = PathId(42);
+        let stale = tree.spawn(NodeKind::Box, NodeStyle::default());
+        assert!(tree.remove_subtree(stale));
+
+        // Stale NodeId after removal must not panic, enqueue actions, or create active edits.
+        for phase in [
+            EditPhase::Begin,
+            EditPhase::Live,
+            EditPhase::Commit,
+            EditPhase::Cancel,
+        ] {
+            assert!(
+                tree.emit_path_edit_returning_tx(
+                    stale,
+                    path,
+                    EditMode::RelativeDelta(1.0),
+                    phase,
+                    ChangeSource::Mouse,
+                    ChangeReason::Programmatic,
+                )
+                .is_none()
+            );
+            assert!(tree.pending_actions().is_empty());
+            assert!(tree.input.edits.active.is_empty());
+        }
+
+        // Reusing the underlying slotmap slot with a new generation must still reject the stale ID.
+        let fresh = tree.spawn(NodeKind::Box, NodeStyle::default());
+        assert_ne!(fresh, stale);
+        assert!(
+            tree.emit_path_edit_returning_tx(
+                stale,
+                path,
+                EditMode::RelativeDelta(1.0),
+                EditPhase::Begin,
+                ChangeSource::Mouse,
+                ChangeReason::Programmatic,
+            )
+            .is_none()
+        );
+        assert!(tree.pending_actions().is_empty());
+        assert!(tree.input.edits.active.is_empty());
+
+        // Live source still begins and commits cleanly.
+        assert!(
+            tree.emit_path_edit_returning_tx(
+                fresh,
+                path,
+                EditMode::RelativeDelta(1.0),
+                EditPhase::Begin,
+                ChangeSource::Mouse,
+                ChangeReason::Programmatic,
+            )
+            .is_some()
+        );
+        assert_eq!(tree.pending_actions().len(), 1);
+        assert!(tree.input.edits.active.contains_key(fresh));
     }
 }

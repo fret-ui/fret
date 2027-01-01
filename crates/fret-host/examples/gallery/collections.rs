@@ -124,7 +124,7 @@ impl Palette {
             selected: selected.background,
             selection_stroke: selected
                 .decoration
-                .and_then(|d| d.shadows.iter().find(|s| s.inset).copied()),
+                .and_then(|d| d.shadows.iter().find(|s| s.inset()).copied()),
             line: row.border_color,
             focus: selected.border_color,
             ink: cell.text_color,

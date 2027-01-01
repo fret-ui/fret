@@ -562,10 +562,10 @@ fn rejected_number_scrub_restarts_from_the_accepted_value() {
                 &mut ui.tree,
                 &mut ui.store,
                 key,
-                WriteOutcome::Rejected(WriteRejection {
-                    code: "denied".into(),
-                    message: "Reading is locked".into()
-                }),
+                WriteOutcome::Rejected(WriteRejection::new(
+                    "denied".into(),
+                    "Reading is locked".into()
+                )),
             ));
             assert_eq!(ui.state("caliper").draft_value(), Some(&UiValue::F64(40.0)));
             assert_eq!(ui.state("caliper").accepted_value(), &UiValue::F64(20.0));

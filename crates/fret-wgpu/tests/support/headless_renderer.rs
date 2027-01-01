@@ -219,23 +219,17 @@ fn stroked_glyph_uses_a_wider_monochrome_mask_with_a_hollow_center() {
     let mut context = GlyphRasterizer::default();
     let mut render = |stroke_q4| {
         let mut image = RasterImage::new();
-        let source = FontSource {
-            data: font_test_data::AHEM,
-            index: 0,
-            normalized_coords: &[],
-            embolden: false,
-            skew_degrees: None,
-        };
-        let variant = GlyphVariant {
-            glyph: GlyphKey {
+        let source = FontSource::new(font_test_data::AHEM, 0, &[], false, None);
+        let variant = GlyphVariant::new(
+            GlyphKey {
                 font_id: 0,
                 glyph_id: glyph,
                 size_px_q4: 28 * 16,
             },
             stroke_q4,
-            subpixel_x: 0,
-            hint_mode: false,
-        };
+            0,
+            false,
+        );
         let mut scaler = context
             .scale(FontScope::new(0, 0), source, variant, MAX_MASK_EXTENT)
             .unwrap();
@@ -245,16 +239,16 @@ fn stroked_glyph_uses_a_wider_monochrome_mask_with_a_hollow_center() {
     let (fill, _) = render(0);
     let (stroke, bitmap) = render(6 * 16);
     let center = |image: &RasterImage| {
-        let width = image.placement.width as usize;
-        image.data[image.placement.height as usize / 2 * width + width / 2]
+        let width = image.placement().width as usize;
+        image.data()[image.placement().height as usize / 2 * width + width / 2]
     };
-    assert!(matches!(stroke.content, RasterContent::Mask));
-    assert!(bitmap.outline);
-    assert!((6..=7).contains(&(stroke.placement.width - fill.placement.width)));
-    assert!((3..=4).contains(&(fill.placement.left - stroke.placement.left)));
+    assert!(matches!(stroke.content(), RasterContent::Mask));
+    assert!(bitmap.outline());
+    assert!((6..=7).contains(&(stroke.placement().width - fill.placement().width)));
+    assert!((3..=4).contains(&(fill.placement().left - stroke.placement().left)));
     assert_eq!(center(&fill), 255);
     assert_eq!(center(&stroke), 0);
-    assert!(stroke.data.contains(&255));
+    assert!(stroke.data().contains(&255));
 }
 
 #[test]

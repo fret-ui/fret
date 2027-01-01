@@ -186,10 +186,10 @@ fn open_palette_switch_to_registered_results_uses_current_query() {
     assert_eq!(fixture.collection().filter_query(), "pin");
     assert!(fixture.collection().open_state(&fixture.tree).presented);
     assert_eq!(fixture.collection().command_results().len(), 1);
-    assert_eq!(fixture.collection().command_results()[0].action, action);
+    assert_eq!(fixture.collection().command_results()[0].action(), action);
     assert_eq!(
-        fixture.collection().command_results()[0].availability,
-        fret_core::CommandAvailability::Enabled
+        fixture.collection().command_results()[0].availability(),
+        &fret_core::CommandAvailability::Enabled
     );
     assert_eq!(fixture.collection().active_index(), Some(0));
     assert_eq!(

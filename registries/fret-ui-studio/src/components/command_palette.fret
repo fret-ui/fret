@@ -41,9 +41,7 @@ export skin StudioCommandOptionSkin {
         color: $StudioTokens.text.primary
         when .high_contrast { border_color: $StudioTokens.border.strong }
     }
-    when .pressed {
-        bg: $StudioTokens.surface.pressed
-    }
+    when .pressed { bg: $StudioTokens.surface.pressed }
 }
 
 export skin StudioCommandSearchSkin {

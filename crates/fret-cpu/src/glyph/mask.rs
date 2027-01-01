@@ -44,13 +44,16 @@ impl fmt::Debug for PlacedMask {
 
 impl PlacedMask {
     pub(super) fn from_image(image: &RasterImage, bounds: Rect) -> Self {
-        let samples = if image.content == RasterContent::Color {
-            Samples::Color(Arc::from(image.data.as_chunks::<4>().0))
+        let samples = if image.content() == RasterContent::Color {
+            Samples::Color(Arc::from(image.data().as_chunks::<4>().0))
         } else {
-            Samples::Alpha(Arc::from(image.data.as_slice()))
+            Samples::Alpha(Arc::from(image.data()))
         };
-        let extent = [image.placement.width as i32, image.placement.height as i32];
-        let kind = if image.content == RasterContent::Color {
+        let extent = [
+            image.placement().width as i32,
+            image.placement().height as i32,
+        ];
+        let kind = if image.content() == RasterContent::Color {
             GlyphMaskKind::ColorBitmap
         } else {
             GlyphMaskKind::LinearIcon
@@ -286,10 +289,16 @@ mod tests {
     fn snapped_monochrome_masks_fetch_the_containing_texel() {
         use fret_render::{Affine2d, GlyphKey, PositionedGlyph, raster::GlyphRaster};
 
-        let mut image = RasterImage::new();
-        image.placement.width = 2;
-        image.placement.height = 1;
-        image.data.extend([255, 0]);
+        let image = RasterImage::from_pixels(
+            RasterContent::Mask,
+            fret_render::raster::RasterPlacement {
+                width: 2,
+                height: 1,
+                ..Default::default()
+            },
+            vec![255, 0],
+        )
+        .unwrap();
         let mask = PlacedMask::from_image(&image, Rect::new(0.0, 0.0, 2.0, 1.0));
         let glyph = PositionedGlyph {
             key: GlyphKey {
@@ -310,22 +319,21 @@ mod tests {
             mask.sample([0.75, 0.5], Color::WHITE, false, coverage)
         };
         assert_eq!(sample(raster), [1.0; 4]);
-        assert_eq!(
-            sample(GlyphRaster {
-                snap: false,
-                ..raster
-            }),
-            [0.75; 4]
-        );
+        assert_eq!(sample(raster.with_snap(false)), [0.75; 4]);
     }
 
     #[test]
     fn color_texels_interpolate_in_premultiplied_linear_light() {
-        let mut image = RasterImage::new();
-        image.content = RasterContent::Color;
-        image.placement.width = 2;
-        image.placement.height = 1;
-        image.data.extend_from_slice(&[188, 0, 0, 128, 0, 0, 0, 0]);
+        let image = RasterImage::from_pixels(
+            RasterContent::Color,
+            fret_render::raster::RasterPlacement {
+                width: 2,
+                height: 1,
+                ..Default::default()
+            },
+            vec![188, 0, 0, 128, 0, 0, 0, 0],
+        )
+        .unwrap();
         let mask = PlacedMask::from_image(&image, Rect::new(0.0, 0.0, 2.0, 1.0));
         let coverage =
             GlyphCoverage::new(Color::WHITE, GammaParams::default(), ColorTransfer::Linear);

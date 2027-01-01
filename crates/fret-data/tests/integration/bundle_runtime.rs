@@ -405,20 +405,20 @@ export component Hud() {
         mounted
             .entry_ports()
             .iter()
-            .any(|port| port.port_kind == EntryPortKind::Event)
+            .any(|port| port.port_kind() == EntryPortKind::Event)
     );
     assert!(
         mounted
             .entry_ports()
             .iter()
-            .any(|port| port.port_kind == EntryPortKind::Out)
+            .any(|port| port.port_kind() == EntryPortKind::Out)
     );
     let total = mounted
         .entry_ports()
         .iter()
-        .find(|port| port.port_kind == EntryPortKind::Out)
+        .find(|port| port.port_kind() == EntryPortKind::Out)
         .unwrap()
-        .port_id;
+        .port_id();
     let counter = mounted.named_node("counter").unwrap();
     assert_eq!(text(&tree, counter), "Energy 34.38");
     assert_eq!(mounted.output(total), Some(&UiValue::F64(34.375)));
@@ -993,10 +993,10 @@ export component Hud() {
 "#);
     let bus = bundle.host_bus().unwrap();
     assert_eq!(
-        bus.extern_slot(0).unwrap().flags,
+        bus.extern_slot(0).unwrap().flags(),
         fret_loader::EXTERN_FLAG_READONLY
     );
-    assert_eq!(bus.extern_slot(1).unwrap().flags, 0);
+    assert_eq!(bus.extern_slot(1).unwrap().flags(), 0);
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let callsign = store.path("hud.callsign");
@@ -1713,7 +1713,7 @@ export component ModHost() { Items() { export part card = item } }
     #[test]
     fn archive_mount_rechecks_wide_length_limits_and_signature_policy() -> Result<(), BundleError> {
         let bytes = mod_pack(MOD_PRIOR, None)?;
-        let raw = SafeBytes(&bytes);
+        let raw = SafeBytes::new(&bytes);
         let bundle_len = raw.u32_le(FRETPAK_HEADER_LEN + 24).ok_or(BAD_FIXTURE)?;
         let wide = MountProfile::default().with(|profile| {
             profile.max_mod_pak_bytes = (1u64 << 32) + bytes.len() as u64 - 1;
@@ -1834,7 +1834,7 @@ export component ModHost() { Items() { export part card = item } }
         let prior = mod_mount_prior(&mut mount, &mut tree, &mut store)?;
         let watermark = mount.pool_watermark();
 
-        let raw = SafeBytes(&pak);
+        let raw = SafeBytes::new(&pak);
         let bundle_offset =
             usize::try_from(raw.u64_le(FRETPAK_HEADER_LEN + 16).ok_or(BAD_FIXTURE)?)
                 .map_err(|_| BAD_FIXTURE)?;
@@ -1843,7 +1843,7 @@ export component ModHost() { Items() { export part card = item } }
             .get_mut(bundle_offset..bundle_offset + bundle_len)
             .ok_or(BAD_FIXTURE)?;
         let overrides = overrides.byte_offset as usize;
-        let raw = SafeBytes(fretb);
+        let raw = SafeBytes::new(fretb);
         assert_eq!(raw.u32_le(overrides), Some(1));
         assert_eq!(raw.u32_le(overrides + 36), Some(0));
         assert_eq!(raw.u32_le(overrides + 44), Some(1));

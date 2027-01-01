@@ -207,7 +207,7 @@ impl Verifier {
                 );
             }
         }
-        let rows = |list: &DrawList| list.paint_payloads().map(|rows| rows.cache_key().lengths);
+        let rows = |list: &DrawList| list.paint_payloads().map(|rows| rows.cache_key().lengths());
         assert_eq!(
             rows(cached),
             rows(list),
@@ -257,8 +257,8 @@ fn same_slots(cached: &DrawList, left: &DrawCmd, fresh: &DrawList, right: &DrawC
             DrawCmd::ExternalTexture { paint: right, .. },
         ) => {
             left == right
-                && left.and_then(|id| cached.texture_bg_image(id).map(|row| row.index))
-                    == right.and_then(|id| fresh.texture_bg_image(id).map(|row| row.index))
+                && left.and_then(|id| cached.texture_bg_image(id).map(|row| row.index()))
+                    == right.and_then(|id| fresh.texture_bg_image(id).map(|row| row.index()))
         }
         (
             DrawCmd::PushClip(ClipShape::Polygon(left)),

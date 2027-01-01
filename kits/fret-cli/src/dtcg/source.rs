@@ -336,7 +336,7 @@ where
             .ok_or_else(|| invalid(from.as_str(), format!("invalid package import `{path}`")))?;
         let target = self
             .manifest(package)?
-            .exports
+            .exports()
             .get(&key)
             .filter(|target| target.starts_with("src/"))
             .ok_or_else(|| invalid(from.as_str(), format!("`{path}` is missing from [exports]")))?;
@@ -351,7 +351,7 @@ where
             let source = self.read(&uri)?;
             let manifest =
                 (self.parse_manifest)(package, &source).map_err(|error| invalid(&path, error))?;
-            if manifest.name != package {
+            if manifest.name() != package {
                 return Err(invalid(
                     &path,
                     format!("expected [package] name `{package}`"),

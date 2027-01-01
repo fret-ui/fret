@@ -403,12 +403,12 @@ impl Harness {
             .parts()
             .iter()
             .find(|binding| {
-                binding.owner.part == PartId(part)
-                    && std::iter::successors(Some(binding.node), |&node| self.tree.parent(node))
+                binding.owner().part() == PartId(part)
+                    && std::iter::successors(Some(binding.node()), |&node| self.tree.parent(node))
                         .any(|node| node == card)
             })
             .unwrap()
-            .node
+            .node()
     }
 
     fn focus(&mut self, node: NodeId) {
@@ -616,10 +616,7 @@ fn overlay_receipts_and_safe_focus_work_in_replacement_skins() {
         ));
         ui.acknowledge(
             dismissal,
-            WriteOutcome::Rejected(WriteRejection {
-                code: "busy".into(),
-                message: "Wait for save".into(),
-            }),
+            WriteOutcome::Rejected(WriteRejection::new("busy".into(), "Wait for save".into())),
         );
         assert!(ui.open(dialog));
         assert_eq!(ui.tree.focused(), Some(close));

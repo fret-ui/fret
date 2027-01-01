@@ -184,10 +184,10 @@ fn accept(ui: &mut FretTester, action: &UiAction, canonical: UiValue) -> bool {
 fn reject(ui: &mut FretTester, action: &UiAction) -> bool {
     ui.acknowledge_base_write(
         action,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "host-veto".into(),
-            message: "The workbench refused this edit".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new(
+            "host-veto".into(),
+            "The workbench refused this edit".into(),
+        )),
     )
 }
 

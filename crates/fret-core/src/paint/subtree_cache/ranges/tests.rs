@@ -566,10 +566,8 @@ fn animated_outer_shadow_reaches_clip_from_a_distant_row() {
         .unwrap()
         .edit_style(|s| {
             s.decoration = Some(QuadDecoration::default().with(|d| {
-                d.shadows.push(fret_render::BoxShadow {
-                    color: Color::BLACK,
-                    ..Default::default()
-                });
+                d.shadows
+                    .push(fret_render::BoxShadow::default().with_color(Color::BLACK));
             }))
         })
         .unwrap();
@@ -1209,7 +1207,11 @@ fn order_table_bounds_paint_hit_and_warm_allocations() {
     order.reverse();
     tree.reorder_children(root, &order).unwrap();
     layout(&mut tree, &mut frame.text);
-    assert_eq!(draw(&tree, &mut frame), tree.len());
+    // Visit the root and row headers. Only the hovered row has a fresh revision.
+    assert_eq!(
+        draw(&tree, &mut frame),
+        1 + order.len() + tree.children(first).len()
+    );
     // Reordering can preserve an anchor from the previous viewport.
     let _ = tree.set_scroll_offset(root, [0., 1500. * 72.]);
     assert_eq!(tree.hit_test(root, [550., 24.]), Some(order[1500]));
@@ -1233,4 +1235,532 @@ fn order_table_bounds_paint_hit_and_warm_allocations() {
     cycle();
     let counts = allocation_counter::measure(cycle);
     assert_eq!((counts.count_total, counts.bytes_total), (0, 0));
+}
+
+#[test]
+fn large_list_reuses_sibling_index_and_permuted_row_spans() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let chart = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    for _ in 0..8 {
+        tree.spawn_child(
+            chart,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(4.);
+                s.height = Length::Px(8.);
+                s.background = Color::WHITE;
+            }),
+        )
+        .unwrap();
+    }
+    let owner = port(&mut tree, root, 3000);
+    let mut rows = tree.children(owner).to_vec();
+    for &row in &rows {
+        for _ in 0..7 {
+            tree.spawn_child(row, NodeKind::Box, NodeStyle::default())
+                .unwrap();
+        }
+    }
+    assert_eq!(tree.len(), 24_011);
+    layout(&mut tree);
+    let mut frame = CheckedFrame::default();
+    // The verifier serializes every command and side table against a new
+    // PaintCache with both subtree replay and range culling bypassed.
+    let draw = |frame: &mut CheckedFrame, tree: &UiTree| {
+        frame.draw(tree, root);
+        let stats = frame.cache.last_stats();
+        assert!(stats.culled_subtrees() >= 2995, "{stats:?}");
+        assert!(stats.visited_nodes() < 64, "{stats:?}");
+        frame.cache.orders[&(tree.id(), root)].bands.evaluations
+    };
+    assert!(draw(&mut frame, &tree) > 20_000);
+    for i in 0..6 {
+        let bar = tree.children(chart)[i];
+        tree.node_mut(bar)
+            .unwrap()
+            .edit_style(|s| s.height = Length::Px(11.))
+            .unwrap();
+    }
+    layout(&mut tree);
+    assert!(draw(&mut frame, &tree) < 10);
+    assert!(frame.cache.last_stats().indexed_nodes() < 32);
+    assert_eq!(frame.cache.orders[&(tree.id(), root)].nodes[10].id, owner);
+    let extra = tree
+        .spawn_child(chart, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    layout(&mut tree);
+    assert!(draw(&mut frame, &tree) < 10);
+    assert!(frame.cache.last_stats().indexed_nodes() < 32);
+    assert_eq!(frame.cache.orders[&(tree.id(), root)].nodes[11].id, owner);
+    rows.reverse();
+    tree.reorder_children(owner, &rows).unwrap();
+    layout(&mut tree);
+    assert!(draw(&mut frame, &tree) < 10);
+    let order = &frame.cache.orders[&(tree.id(), root)];
+    assert_eq!(order.nodes[12].id, rows[0]);
+    assert!(
+        order.eligibility_checks < 32,
+        "{} eligibility checks",
+        order.eligibility_checks
+    );
+    assert!(tree.remove_subtree(extra));
+    layout(&mut tree);
+    assert!(draw(&mut frame, &tree) < 10);
+    assert!(frame.cache.last_stats().indexed_nodes() < 32);
+    assert_eq!(frame.cache.orders[&(tree.id(), root)].nodes[11].id, rows[0]);
+    tree.layout(LayoutPass::new(ViewportMetrics::new([198., 128.])));
+    draw(&mut frame, &tree);
+    tree.node_mut(chart)
+        .unwrap()
+        .edit_style(|s| s.background = Color::BLACK)
+        .unwrap();
+    draw(&mut frame, &tree);
+}
+
+#[test]
+fn large_surface_lazy_subtree_cache_invalidates_inherited_text_decoration_on_lexical_parent_change()
+{
+    use crate::text::{TextDecorationLine, TextDecorationOverride};
+    let box_style = |w, h| {
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(w);
+            s.height = Length::Px(h);
+            s.flex_shrink = 0.;
+        })
+    };
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, box_style(200., 128.));
+    let decorated_host = tree
+        .spawn_child(root, NodeKind::Box, box_style(1., 1.))
+        .unwrap();
+    tree.set_node_text_decoration(
+        decorated_host,
+        Some(TextDecorationOverride {
+            line: Some(TextDecorationLine::UNDERLINE),
+            ..Default::default()
+        }),
+    );
+    let owner = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            box_style(200., 120.).with(|s| {
+                s.flex_direction = FlexDirection::Column;
+                s.overflow_y = Overflow::Scroll;
+                s.clip_children = true;
+            }),
+        )
+        .unwrap();
+    let mut first_row = None;
+    for row_idx in 0..2_100 {
+        let row = tree
+            .spawn_child(owner, NodeKind::Box, box_style(200., 20.))
+            .unwrap();
+        if row_idx == 0 {
+            first_row = Some(row);
+        }
+        let mut cursor = row;
+        for _ in 0..6 {
+            cursor = tree
+                .spawn_child(cursor, NodeKind::Box, box_style(180., 16.))
+                .unwrap();
+        }
+        let _ = tree
+            .spawn_child(
+                cursor,
+                NodeKind::Text("hello".into()),
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(100.);
+                    s.height = Length::Px(16.);
+                    s.text_color = Color::BLACK;
+                }),
+            )
+            .unwrap();
+    }
+    let first_row = first_row.unwrap();
+    let mut frame = CheckedFrame::default();
+    frame.text.register_font_bytes(font_test_data::AHEM);
+    frame.cache.enable_damage_tracking();
+    frame.cache.set_verify_cache(true);
+    tree.layout(LayoutPass::new(ViewportMetrics::new([200., 128.])).with_text(&mut frame.text, 1.));
+
+    let extract_internal = |frame: &mut CheckedFrame, tree: &UiTree| {
+        paint::extract_draw_list_unobserved(
+            tree,
+            root,
+            &mut frame.text,
+            &mut frame.cache,
+            1.,
+            &mut frame.out,
+        );
+    };
+    extract_internal(&mut frame, &tree);
+    assert!(frame.cache.orders[&(tree.id(), root)].nodes.len() > 16_384);
+    // Attach lexical parent carrying TextDecorationOverride and verify cache matches uncached draw list.
+    assert!(tree.set_node_theme_parent(first_row, Some(decorated_host)));
+    extract_internal(&mut frame, &tree);
+    // Detach lexical parent and verify reverse transition also invalidates cached subtree.
+    assert!(tree.set_node_theme_parent(first_row, None));
+    extract_internal(&mut frame, &tree);
+}
+
+fn outer_shadow(y: f32, blur: f32, spread: f32) -> QuadDecoration {
+    QuadDecoration::default().with(|d| {
+        d.shadows.push(fret_render::BoxShadow::new(
+            [0., y],
+            blur,
+            spread,
+            Color::BLACK,
+            false,
+        ))
+    })
+}
+
+fn card(s: &mut NodeStyle) {
+    s.corners = fret_render::Corners::all(12.);
+    s.background = Color::WHITE;
+    s.decoration = Some(outer_shadow(4., 12., 0.));
+}
+
+#[test]
+fn dashboard_sibling_edits_and_sort_reuse_order_bands() {
+    let mut tree = UiTree::new();
+    let column = |height| {
+        NodeStyle::default().with(|s| {
+            s.width = Length::Percent(100.);
+            s.height = Length::Px(height);
+            s.flex_direction = FlexDirection::Column;
+            s.flex_shrink = 0.;
+        })
+    };
+    let root = tree.spawn(NodeKind::Box, column(120.));
+    let top = tree.spawn_child(root, NodeKind::Box, column(20.)).unwrap();
+    let scroll = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            column(100.).with(|s| s.overflow_y = Overflow::Scroll),
+        )
+        .unwrap();
+    let content = tree
+        .spawn_child(scroll, NodeKind::Box, column(156_252.))
+        .unwrap();
+    let chart = tree
+        .spawn_child(content, NodeKind::Box, column(200.))
+        .unwrap();
+    let orders = tree
+        .spawn_child(
+            content,
+            NodeKind::Box,
+            column(156_052.).with(|s| {
+                card(s);
+                s.overflow_x = Overflow::Clip;
+                s.overflow_y = Overflow::Clip;
+            }),
+        )
+        .unwrap();
+    for i in 0..=3000 {
+        let row = tree
+            .spawn_child(
+                orders,
+                NodeKind::Box,
+                column(52.).with(|s| {
+                    s.flex_direction = FlexDirection::Row;
+                    s.background = if i % 2 == 0 {
+                        Color::WHITE
+                    } else {
+                        Color::BLACK
+                    };
+                }),
+            )
+            .unwrap();
+        for cell in 0..12 {
+            tree.spawn_child(
+                row,
+                if cell == 0 {
+                    NodeKind::Text("A".into())
+                } else {
+                    NodeKind::Box
+                },
+                NodeStyle::default().with(|s| s.width = Length::Px(8.)),
+            )
+            .unwrap();
+        }
+    }
+    let layout = |tree: &mut UiTree, frame: &mut CheckedFrame| {
+        tree.layout(
+            LayoutPass::new(ViewportMetrics::new([160., 120.])).with_text(&mut frame.text, 1.),
+        );
+    };
+    let mut frame = CheckedFrame::default();
+    frame.text.register_font_bytes(ttf_noto_sans::REGULAR);
+    layout(&mut tree, &mut frame);
+    assert!(tree.set_scroll_offset(scroll, [0., 78_200.]));
+    frame.draw(&tree, root);
+    let key = (tree.id(), root);
+    let original = frame.cache.orders[&key].bands.groups[&orders].key.unwrap();
+    let check = |tree: &mut UiTree, frame: &mut CheckedFrame| {
+        layout(tree, frame);
+        frame.draw(tree, root);
+        let stats = frame.cache.last_stats();
+        let bands = &frame.cache.orders[&key].bands;
+        assert!(
+            stats.indexed_nodes() < 128 && bands.evaluations < 64,
+            "{stats:?} evaluations {}",
+            bands.evaluations
+        );
+        assert_eq!(bands.groups[&orders].key, Some(original));
+        assert!(stats.culled_subtrees() >= 2990);
+    };
+    for (parent, count) in [(top, 1), (chart, 12)] {
+        for _ in 0..count {
+            tree.spawn_child(
+                parent,
+                NodeKind::Text("Live".into()),
+                column(4.).with(|s| s.text_color = Color::WHITE),
+            )
+            .unwrap();
+        }
+        check(&mut tree, &mut frame);
+        for child in tree.children(parent).to_vec() {
+            assert!(tree.remove_subtree(child));
+        }
+        check(&mut tree, &mut frame);
+    }
+    let mut rows = tree.children(orders).to_vec();
+    rows[1..].reverse();
+    tree.reorder_children(orders, &rows).unwrap();
+    layout(&mut tree, &mut frame);
+    frame.draw(&tree, root);
+    let order = &frame.cache.orders[&key];
+    assert_eq!(order.bands.evaluations, 0);
+    assert_eq!(frame.cache.last_stats().indexed_nodes(), 6 + rows.len());
+    assert!(order.eligibility_checks < 128);
+}
+
+#[test]
+fn scrolled_shadow_cards_cull_only_outside_the_ink_interval() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let owner = port(&mut tree, root, 3000);
+    for row in tree.children(owner).to_vec() {
+        tree.node_mut(row)
+            .unwrap()
+            .edit_style(|s| {
+                card(s);
+                s.height = Length::Px(72.);
+            })
+            .unwrap();
+        for _ in 0..7 {
+            tree.spawn_child(row, NodeKind::Box, NodeStyle::default())
+                .unwrap();
+        }
+    }
+    layout(&mut tree);
+    let mut frame = CheckedFrame::default();
+    for y in [7200., 108035.] {
+        assert!(tree.set_scroll_offset(owner, [0., y]));
+        frame.draw(&tree, root);
+        let stats = frame.cache.last_stats();
+        assert!(
+            stats.culled_subtrees() >= 2990 && stats.visited_nodes() < 256,
+            "{stats:?}"
+        );
+    }
+}
+
+#[test]
+fn distant_shadows_cross_both_scroll_edges_with_negative_spread() {
+    let (mut tree, root, owner) = clipped_rows();
+    assert!(tree.set_scroll_offset(owner, [0., 400.]));
+    let mut frame = CheckedFrame::default();
+    let base = frame.draw(&tree, root);
+    for (i, y) in [(0, 378.), (42, -378.)] {
+        let row = tree.children(owner)[i];
+        tree.node_mut(row)
+            .unwrap()
+            .edit_style(|s| s.decoration = Some(outer_shadow(y, 6., -2.)))
+            .unwrap();
+        assert_eq!(frame.draw(&tree, root), base + 1);
+        tree.node_mut(row)
+            .unwrap()
+            .edit_style(|s| s.decoration = None)
+            .unwrap();
+        assert_eq!(frame.draw(&tree, root), base);
+    }
+}
+
+#[test]
+fn transitioning_shadow_enters_and_leaves_the_scroll_clip() {
+    use crate::behaviors::MotionProperty;
+    let (mut tree, root, owner) = clipped_rows();
+    let row = tree.children(owner)[12];
+    tree.node_mut(row)
+        .unwrap()
+        .edit_style(|s| s.decoration = Some(outer_shadow(0., 1., -2.)))
+        .unwrap();
+    tree.set_transitions(
+        row,
+        &[
+            (MotionProperty::ShadowOffsetY, LINEAR),
+            (MotionProperty::ShadowBlur, LINEAR),
+            (MotionProperty::ShadowSpread, LINEAR),
+        ],
+    );
+    let mut frame = CheckedFrame::default();
+    let base = frame.draw(&tree, root);
+    for (target, visible) in [
+        (outer_shadow(-200., 12., 8.), [false, false, true, true]),
+        (outer_shadow(0., 1., -2.), [true, false, false, false]),
+    ] {
+        tree.node_mut(row)
+            .unwrap()
+            .edit_style(|s| s.decoration = Some(target))
+            .unwrap();
+        for expected in visible {
+            assert!(tree.tick_animations(0.25));
+            assert_eq!(frame.draw(&tree, root), base + usize::from(expected));
+        }
+    }
+}
+
+#[test]
+fn swapping_equal_length_viewports_keeps_both_indices() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let first = port(&mut tree, root, 100);
+    let second = port(&mut tree, root, 100);
+    // Give the two viewports distinct row heights and shadows so swapping
+    // their ClipGroups would immediately fail CheckedFrame verification.
+    for row in tree.children(second).to_vec() {
+        tree.node_mut(row)
+            .unwrap()
+            .edit_style(|s| {
+                s.height = Length::Px(36.);
+                s.decoration = Some(outer_shadow(8., 4., 0.));
+            })
+            .unwrap();
+    }
+    let mut frame = CheckedFrame::default();
+    layout(&mut tree);
+    assert!(tree.set_scroll_offset(first, [0., 125.]));
+    assert!(tree.set_scroll_offset(second, [0., 210.]));
+    frame.draw(&tree, root);
+    tree.reorder_children(root, &[second, first]).unwrap();
+    layout(&mut tree);
+    frame.draw(&tree, root);
+    assert_eq!(frame.cache.last_stats().indexed_nodes(), 3);
+}
+
+#[test]
+fn typography_reset_invalidates_lexically_projected_text_underline_envelope() {
+    use crate::text::{TextDecorationLine, TextDecorationOverride};
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let decorated_host = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    tree.set_node_text_decoration(
+        decorated_host,
+        Some(TextDecorationOverride {
+            line: Some(TextDecorationLine::UNDERLINE),
+            offset: Some(100.0),
+            ..Default::default()
+        }),
+    );
+    let reset_anchor = tree
+        .spawn_child(decorated_host, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    assert!(tree.set_node_typography_reset(reset_anchor, true));
+    let owner = port(&mut tree, root, 40);
+    let projected = tree.children(owner)[0];
+    let text = tree
+        .spawn_child(
+            projected,
+            NodeKind::Text("Projected".into()),
+            NodeStyle::default(),
+        )
+        .unwrap();
+    assert!(tree.set_node_theme_parent(text, Some(reset_anchor)));
+    layout(&mut tree);
+    assert!(tree.set_scroll_offset(owner, [0., 100.]));
+    let mut frame = CheckedFrame::default();
+    frame.draw(&tree, root);
+    assert!(tree.set_node_typography_reset(reset_anchor, false));
+    frame.draw(&tree, root);
+    assert!(tree.set_node_typography_reset(reset_anchor, true));
+    frame.draw(&tree, root);
+}
+
+#[test]
+fn horizontal_clip_branch_with_shadow_preserves_command_stream_parity() {
+    let (mut tree, root, owner) = clipped_rows();
+    let offscreen = tree.children(owner)[40];
+    tree.node_mut(offscreen)
+        .unwrap()
+        .edit_style(|s| {
+            s.overflow_x = Overflow::Clip;
+            s.overflow_y = Overflow::Visible;
+            s.decoration = Some(outer_shadow(2., 4., 0.));
+        })
+        .unwrap();
+    tree.spawn_child(
+        offscreen,
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(20.);
+            s.height = Length::Px(10.);
+            s.background = Color::WHITE;
+        }),
+    )
+    .unwrap();
+    layout(&mut tree);
+    let mut frame = CheckedFrame::default();
+    frame.draw(&tree, root);
+}
+
+#[test]
+fn large_coordinate_cancellation_does_not_cull_visible_shadow() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let owner = port(&mut tree, root, 36);
+    let last = *tree.children(owner).last().unwrap();
+    let child = tree
+        .spawn_child(
+            last,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.background = Color::WHITE;
+                s.decoration = Some(outer_shadow(-4., 0., 0.));
+            }),
+        )
+        .unwrap();
+    layout(&mut tree);
+    tree.set_bounds(root, Rect::new(0., 0., 200., 61.));
+    tree.set_bounds(owner, Rect::new(0., 0., 200., 61.));
+    let rows = tree.children(owner).to_vec();
+    for (i, &row) in rows.iter().enumerate() {
+        let y = if row == last {
+            134_217_728.0
+        } else {
+            (i as f32) * 20.0
+        };
+        tree.set_bounds(row, Rect::new(0., y, 100., 20.));
+    }
+    tree.set_bounds(child, Rect::new(0., 64.0, 40., 20.));
+    assert_eq!(tree.local_bounds(child).unwrap().y, -134_217_664.0);
+    let mut frame = CheckedFrame::default();
+    // Verify both cold index build and warm LocalBands cache hit on `last`,
+    // and confirm the shadow actually enters the [0, 61] viewport.
+    let with_shadow = frame.draw(&tree, root);
+    tree.set_bounds(rows[0], Rect::new(0., 1., 100., 20.));
+    assert_eq!(frame.draw(&tree, root), with_shadow);
+    tree.node_mut(child)
+        .unwrap()
+        .edit_style(|s| s.decoration = None)
+        .unwrap();
+    assert!(frame.draw(&tree, root) < with_shadow);
 }

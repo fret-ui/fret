@@ -273,6 +273,46 @@ mod tests {
     };
     use skrifa::{FontRef, MetadataProvider};
 
+    #[test]
+    fn baked_copy_rejects_invalid_layouts_atomically_and_reuses_storage() {
+        let mut baker = GlyphRasterizer::default();
+        let mut tile = baker
+            .bake_glyph(&source(), glyph_id('A'), GlyphBakeRecipe::default())
+            .unwrap()
+            .unwrap();
+        let mut image = RasterImage::from_pixels(
+            crate::raster::RasterContent::Color,
+            crate::raster::RasterPlacement {
+                width: tile.width,
+                height: tile.height,
+                left: 17,
+                top: 3,
+            },
+            vec![42; tile.pixels.len() * 4],
+        )
+        .unwrap();
+        let original = image.placement();
+        let buffer = image.data().as_ptr();
+        let pixels = tile.pixels;
+        for (encoding, bytes) in [
+            (BakedPixelEncoding::CoverageR8, &pixels[1..]),
+            (BakedPixelEncoding::ColorRgba8, pixels),
+            (BakedPixelEncoding::SdfR8, pixels),
+        ] {
+            tile.encoding = encoding;
+            tile.pixels = bytes;
+            assert!(image.copy_baked_pixels(&tile).is_none());
+            assert_eq!(image.placement(), original);
+            assert_eq!(image.content(), crate::raster::RasterContent::Color);
+            assert_eq!(image.data().len(), pixels.len() * 4);
+            assert!(image.data().iter().all(|&byte| byte == 42));
+        }
+        tile.encoding = BakedPixelEncoding::CoverageR8;
+        image.copy_baked_pixels(&tile).unwrap();
+        assert_eq!(image.data(), pixels);
+        assert_eq!(image.data().as_ptr(), buffer);
+    }
+
     fn source() -> FontSource<'static> {
         FontSource {
             data: font_test_data::TINOS_SUBSET,

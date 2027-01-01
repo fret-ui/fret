@@ -727,10 +727,7 @@ fn workspace_profiler_projects_sparse_history_and_nested_spans() {
     let ms = Duration::from_millis;
     let capacity = NonZeroUsize::new(48).unwrap();
     let mut history = PerfHistory::new(capacity);
-    let cpu = |stage| TimingSeries {
-        stage,
-        device: TimingDevice::Cpu,
-    };
+    let cpu = |stage| TimingSeries::new(stage, TimingDevice::Cpu);
     for i in 0..48 {
         let time = if i % 11 == 0 {
             23

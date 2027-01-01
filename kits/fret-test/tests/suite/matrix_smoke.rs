@@ -1460,7 +1460,11 @@ fn run_expanded_case(
     let parked_source;
     if let Some((uri, editor_head)) = official.parked_editor {
         let source = crate::package_fixtures::source(uri).replace("\r\n", "\n");
-        assert_eq!(source.matches(editor_head).count(), 1);
+        assert_eq!(
+            source.matches(editor_head).count(),
+            1,
+            "{uri}: {editor_head}"
+        );
         parked_source = source.replace(editor_head, &format!("{editor_head} caret_blink_ms: 0,"));
         official_files.push((uri, parked_source.as_str()));
     }
@@ -1682,7 +1686,7 @@ state open: Bool = false
 official::CommandPalette(open <=> open, items: [{ id: 1u64, label: "Apple" }, { id: 2u64, label: "Pear" }]) {
             on select(id) => { set open = false; emit selected(id) }
         }
-"#).park_editor("@fret_ui/app/src/components/command_palette.fret", "key: \"command_palette_search\","), r#"
+"#).park_editor("@fret_ui/app/src/components/command_palette.fret", "text_input &editor("), r#"
 state open: Bool = false
 command_palette(open <=> open, authored_results: true) {
     col() {
@@ -1805,7 +1809,7 @@ official::PinInput(value <=> code, length: 4) { on complete(next) => emit comple
         )
         .park_editor(
             "@fret_ui/app/src/components/pin_input.fret",
-            "text_input &pin_editor(\n                w: 100%,",
+            r#"key: "pin_editor","#,
         ),
         r#"
 pin_input(length: 4, pattern: .numeric) {

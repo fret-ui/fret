@@ -95,21 +95,21 @@ fn check_nullable_ports(image: &FretBundle) {
         .unwrap();
     assert_eq!(nullable.type_id, contact.type_id | NULLABLE_TYPE_BIT);
     assert_ne!(
-        nullable.descriptor.type_layout_hash,
-        contact.descriptor.type_layout_hash
+        nullable.descriptor.type_layout_hash(),
+        contact.descriptor.type_layout_hash()
     );
     for name in ["person", "shared"] {
         assert_eq!(port(name).type_id, Some(nullable.type_id));
         assert_eq!(
-            port(name).descriptor.type_layout_hash,
-            nullable.descriptor.type_layout_hash
+            port(name).descriptor.type_layout_hash(),
+            nullable.descriptor.type_layout_hash()
         );
     }
-    assert_eq!(port("shared").descriptor.port_kind, EntryPortKind::Out);
+    assert_eq!(port("shared").descriptor.port_kind(), EntryPortKind::Out);
     assert_eq!(port("changed").event_fields, [(None, nullable.type_id)]);
     assert_eq!(port("changed").type_id, Some(nullable.type_id));
     for (name, variants) in [("mode", 2), ("unread", 1)] {
-        assert!(port(name).descriptor.type_layout_hash != 0);
+        assert!(port(name).descriptor.type_layout_hash() != 0);
         let ty = port(name).type_id.unwrap();
         assert_ne!(ty & NULLABLE_TYPE_BIT, 0, "{name}");
         assert_eq!(
@@ -119,16 +119,16 @@ fn check_nullable_ports(image: &FretBundle) {
         );
         assert_eq!(image.child_count(ty), Some(variants), "{name}");
     }
-    assert!(port("selected").descriptor.type_layout_hash != 0);
+    assert!(port("selected").descriptor.type_layout_hash() != 0);
     assert_eq!(port("selected").type_id, None);
-    assert_eq!(port("selected").descriptor.port_kind, EntryPortKind::Out);
+    assert_eq!(port("selected").descriptor.port_kind(), EntryPortKind::Out);
     assert_eq!(
-        port("selected").descriptor.type_layout_hash,
-        port("mode").descriptor.type_layout_hash
+        port("selected").descriptor.type_layout_hash(),
+        port("mode").descriptor.type_layout_hash()
     );
     assert_ne!(
-        port("unread").descriptor.type_layout_hash,
-        port("mode").descriptor.type_layout_hash
+        port("unread").descriptor.type_layout_hash(),
+        port("mode").descriptor.type_layout_hash()
     );
 }
 
@@ -225,8 +225,8 @@ fn binary_tables_reflect_unbound_declarations_and_mounted_authority() {
         .zip(["host.contact", "host.credential", "host.enabled"])
     {
         assert_eq!(decl.name, name);
-        assert_eq!(decl.descriptor.key_hash, blake3_64(name.as_bytes()));
-        assert_ne!(decl.descriptor.type_layout_hash, 0);
+        assert_eq!(decl.descriptor.key_hash(), blake3_64(name.as_bytes()));
+        assert_ne!(decl.descriptor.type_layout_hash(), 0);
     }
     assert!(contact.is_read_only() && !contact.allows_writeback());
     assert!(credential.is_read_only() && !credential.allows_writeback());
@@ -262,7 +262,7 @@ fn binary_tables_reflect_unbound_declarations_and_mounted_authority() {
     assert_eq!(fault.name, Some("host.fault"));
     assert_eq!(fault.payload_type, None);
     assert_eq!(unused.name, None);
-    assert_ne!(unused.descriptor.payload_layout_hash, 0);
+    assert_ne!(unused.descriptor.payload_layout_hash(), 0);
     assert_eq!(
         module.action_descriptor("host.unused"),
         Some(unused.descriptor)
@@ -281,22 +281,22 @@ fn binary_tables_reflect_unbound_declarations_and_mounted_authority() {
         panic!("unexpected port table {ports:?}");
     };
     for port in &ports {
-        assert_eq!(port.descriptor.comp_name_hash, blake3_64(b"Main"));
+        assert_eq!(port.descriptor.comp_name_hash(), blake3_64(b"Main"));
         assert_eq!(
-            port.descriptor.port_name_hash,
+            port.descriptor.port_name_hash(),
             blake3_64(port.name.unwrap().as_bytes())
         );
     }
-    assert_eq!(limit.descriptor.port_kind, EntryPortKind::CompParam);
+    assert_eq!(limit.descriptor.port_kind(), EntryPortKind::CompParam);
     assert_eq!(limit.type_id, Some(TY_INT_ID));
-    assert_eq!(selected.descriptor.flags, ENTRY_PORT_FLAG_INOUT);
+    assert_eq!(selected.descriptor.flags(), ENTRY_PORT_FLAG_INOUT);
     assert_eq!(selected.type_id, Some(TY_BOOL_ID));
-    assert_eq!(selection.descriptor.port_kind, EntryPortKind::Event);
+    assert_eq!(selection.descriptor.port_kind(), EntryPortKind::Event);
     assert_eq!(
         selection.event_fields,
         [(Some("name"), TY_STRING_ID), (Some("count"), TY_INT_ID)]
     );
-    assert_eq!(total.descriptor.port_kind, EntryPortKind::Out);
+    assert_eq!(total.descriptor.port_kind(), EntryPortKind::Out);
     assert_eq!(total.type_id, Some(TY_INT_ID));
 
     let mut tree = UiTree::new();
@@ -322,20 +322,20 @@ fn binary_tables_reflect_unbound_declarations_and_mounted_authority() {
         ports.iter().map(|p| p.descriptor).collect::<Vec<_>>()
     );
     assert_eq!(
-        mount.extern_path(contact.descriptor.slot_id.try_into().unwrap()),
+        mount.extern_path(contact.descriptor.slot_id().try_into().unwrap()),
         Some(paths[0])
     );
     assert_eq!(
-        mount.writeback_channel(contact.descriptor.slot_id.try_into().unwrap()),
+        mount.writeback_channel(contact.descriptor.slot_id().try_into().unwrap()),
         None
     );
     assert_eq!(
-        mount.writeback_channel(enabled.descriptor.slot_id.try_into().unwrap()),
+        mount.writeback_channel(enabled.descriptor.slot_id().try_into().unwrap()),
         Some(paths[1])
     );
-    assert!(mount.action(choose.descriptor.action_id).is_some());
-    assert!(mount.action(fault.descriptor.action_id).is_none());
-    assert_eq!(mount.output(total.descriptor.port_id), Some(&9.into()));
+    assert!(mount.action(choose.descriptor.action_id()).is_some());
+    assert!(mount.action(fault.descriptor.action_id()).is_none());
+    assert_eq!(mount.output(total.descriptor.port_id()), Some(&9.into()));
 }
 
 #[test]

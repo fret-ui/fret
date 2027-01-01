@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::{collections::BTreeMap, time::Duration};
 
 use smallvec::SmallVec;
@@ -372,6 +373,7 @@ impl UiTree {
         seat: SeatId,
         target: FocusRoute,
     ) -> &mut AxisState {
+        self.note(root, Caps::INPUT);
         let state = self.input.gamepads.states.entry(seat).or_default();
         if state.surface != root {
             state.surface = root;
@@ -564,6 +566,15 @@ impl UiTree {
         if let Some(state) = self.input.gamepads.states.get_mut(&seat) {
             state.reset();
         }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn gamepad_retired(&self, id: NodeId) -> bool {
+        self.input
+            .gamepads
+            .states
+            .values()
+            .all(|state| state.surface != id)
     }
 
     pub(crate) fn clear_gamepad_axes(&mut self, root: NodeId) {

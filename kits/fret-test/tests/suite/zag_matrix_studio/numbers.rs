@@ -26,7 +26,7 @@ fn scrubber(ui: &FretTester, editor: NodeId) -> ControlId {
     ui.base
         .part_owner(editor)
         .expect("scrub editor owner")
-        .control
+        .control()
 }
 
 fn handle(ui: &FretTester, editor: NodeId) -> NodeId {

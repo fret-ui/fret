@@ -51,10 +51,31 @@ impl EditKey {
 /// Structured failure to accept a proposed value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteRejection {
+    pub(crate) code: SmolStr,
+    pub(crate) message: SmolStr,
+}
+
+impl WriteRejection {
+    /// Transfers the code and message to the feedback presenter.
+    pub fn into_parts(self) -> (SmolStr, SmolStr) {
+        let Self { code, message } = self;
+        (code, message)
+    }
+
+    /// Pairs a stable rejection code with feedback for the user.
+    pub const fn new(code: SmolStr, message: SmolStr) -> Self {
+        Self { code, message }
+    }
+
     /// Machine-readable reason for the rejection.
-    pub code: SmolStr,
+    pub const fn code(&self) -> &SmolStr {
+        &self.code
+    }
+
     /// Human-readable message suitable for validation feedback.
-    pub message: SmolStr,
+    pub const fn message(&self) -> &SmolStr {
+        &self.message
+    }
 }
 
 /// Receipt returned by the writer for a submitted edit.

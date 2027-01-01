@@ -416,10 +416,7 @@ fn secret_validation_pending_stays_private_and_explicit_results_still_publish() 
     assert!(ui.base.resolve_field_validation(
         &mut ui.tree,
         receipt,
-        Err(WriteRejection {
-            code: "policy".into(),
-            message: "Host feedback".into()
-        }),
+        Err(WriteRejection::new("policy".into(), "Host feedback".into())),
     ));
     assert_eq!(
         ui.tree.state_attr(field, "data-error"),
@@ -494,10 +491,10 @@ fn secret_field_grants_are_scoped_to_one_attribute_and_current_occupants() {
     assert!(ui.base.resolve_field_validation(
         &mut ui.tree,
         pending,
-        Err(WriteRejection {
-            code: "host-validation".into(),
-            message: "Private validation feedback".into(),
-        })
+        Err(WriteRejection::new(
+            "host-validation".into(),
+            "Private validation feedback".into()
+        ))
     ));
     assert_eq!(
         ui.tree.state_attr(field, "data-error"),

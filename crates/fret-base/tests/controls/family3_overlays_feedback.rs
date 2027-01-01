@@ -541,10 +541,7 @@ export component Main() {{
                 revision: 100,
             }
         } else {
-            WriteOutcome::Rejected(WriteRejection {
-                code: "veto".into(),
-                message: "Keep open".into(),
-            })
+            WriteOutcome::Rejected(WriteRejection::new("veto".into(), "Keep open".into()))
         };
         assert!(scene.ack(close, outcome));
         scene.pump(0);
@@ -1463,10 +1460,7 @@ fn vetoed_hover_click_keeps_hover_ownership() {
     let close = scene.pending();
     assert!(scene.ack(
         close,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "veto".into(),
-            message: "Keep open".into(),
-        })
+        WriteOutcome::Rejected(WriteRejection::new("veto".into(), "Keep open".into()))
     ));
     scene.tree.clear_focus_for_seat(fret_core::SeatId::PRIMARY);
     scene.input(InputEvent::PointerLeave {
@@ -1523,10 +1517,7 @@ fn run_hover(ops: &[HoverOp]) -> Result<(), &'static str> {
                 }
             } else {
                 vetoed_leave = !open;
-                WriteOutcome::Rejected(WriteRejection {
-                    code: "veto".into(),
-                    message: "Keep preview".into(),
-                })
+                WriteOutcome::Rejected(WriteRejection::new("veto".into(), "Keep preview".into()))
             };
             let expected = if matches!(op, HoverOp::Accept) {
                 open

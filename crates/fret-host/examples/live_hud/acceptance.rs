@@ -250,7 +250,7 @@ fn panel_image(hud: &Hud) -> Option<&fret_render::GpuBgImagePayload> {
             return None;
         };
         let image = hud.list.texture_bg_image(*paint)?;
-        hud.list.paint_payloads()?.bg_image(image.index)
+        hud.list.paint_payloads()?.bg_image(image.index())
     })
 }
 
@@ -879,7 +879,7 @@ fn verify_inspector(
         .overlay_descriptors(&hud.tree, &hud.store);
     if marks
         .iter()
-        .filter(|mark| mark.node == Some(target))
+        .filter(|mark| mark.node() == Some(target))
         .count()
         != 4
     {

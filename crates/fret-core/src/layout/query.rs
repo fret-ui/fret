@@ -241,6 +241,10 @@ impl ContainerQueries {
         !self.scopes.is_empty()
     }
 
+    pub(super) fn has_value(&self, node: NodeId) -> bool {
+        self.values.contains_key(node)
+    }
+
     pub(super) fn value(&self, node: NodeId) -> ContainerQueryLayout {
         self.values
             .get(node)
@@ -277,8 +281,12 @@ impl ContainerQueries {
     }
 
     pub(super) fn remove(&mut self, node: NodeId) {
-        self.scopes.remove(node);
-        self.values.remove(node);
+        if !self.scopes.is_empty() {
+            self.scopes.remove(node);
+        }
+        if !self.values.is_empty() {
+            self.values.remove(node);
+        }
     }
 
     fn active_value(&self, nodes: &LayoutNodes, node: NodeId) -> Cascade {

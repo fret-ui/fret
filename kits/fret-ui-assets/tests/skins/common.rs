@@ -12,7 +12,7 @@ pub(super) fn control_for_part(ui: &FretTester, node: fret_core::NodeId) -> fret
     ui.base
         .part_owner(node)
         .expect("part needs a controller")
-        .control
+        .control()
 }
 
 pub(super) fn inspector_model_types() -> &'static str {

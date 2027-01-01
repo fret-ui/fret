@@ -69,7 +69,7 @@ fn color_and_theme_changes_preserve_warm_index_and_stream_storage() {
     let owner = port(&mut tree, root, 10_000);
     let other = tree.spawn(NodeKind::Box, NodeStyle::default());
     let leaf = tree.children(owner)[0];
-    tree.set_themed_paint_ink(None, PaintInkRef(1), Color::WHITE);
+    tree.set_themed_paint_ink(None, PaintInkRef::new(1), Color::WHITE);
     layout(&mut tree);
     let (mut cache, mut text, mut out) =
         (PaintCache::new(), TextLayoutCache::new(), DrawList::new());
@@ -101,7 +101,7 @@ fn color_and_theme_changes_preserve_warm_index_and_stream_storage() {
             let stats = frame(&tree);
             assert_eq!(stats.indexed_nodes(), 0);
             assert_ne!(stats.scroll, ScrollPaintPath::Hit);
-            tree.set_themed_paint_ink(None, PaintInkRef(1), color);
+            tree.set_themed_paint_ink(None, PaintInkRef::new(1), color);
             let stats = frame(&tree);
             assert_eq!(stats.indexed_nodes(), 0);
             assert_ne!(stats.scroll, ScrollPaintPath::Hit);

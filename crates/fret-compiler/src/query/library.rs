@@ -15,8 +15,8 @@ use crate::{
     PackageFs, PackageManifest, PackageResolution, PackageRole, PublicTypeGraph, SemVer,
     SemVerRange, Severity, SlotContract, WorkspaceManifest,
     hir::{ItemKind, OwnerId},
-    manifest::{ManifestLints, parse_manifest_tracked, valid_path},
-    normalize_contained_path, parse_semver,
+    manifest::{ManifestLints, parse_manifest_tracked, parse_version_clause, valid_path},
+    normalize_contained_path,
     sema::{
         ComponentSummary, EnumSummary, EventFieldSummary, FnParamSummary, ModuleItemTable,
         ModuleScope, ParamSummary, ResolvedBinding, ResolvedSymbol, StructSummary, ThemeSummary,
@@ -2553,30 +2553,9 @@ fn compatible_version(
 
 fn matches_version(version: SemVer, requirement: &str) -> bool {
     requirement.split(',').all(|clause| {
-        let clause = clause.trim();
-        if clause == "*" {
-            return true;
-        }
-        let op_end = clause
-            .find(|ch: char| !matches!(ch, '<' | '>' | '=' | '^' | '~'))
-            .unwrap_or(clause.len());
-        let Some((op, spelling)) = clause.split_at_checked(op_end) else {
+        let Some((op, base, components)) = parse_version_clause(clause) else {
             return false;
         };
-        let spelling = spelling.trim();
-        let components = spelling.split('.').count();
-        if let Some(prefix) = spelling
-            .strip_suffix(".*")
-            .or_else(|| spelling.strip_suffix(".x"))
-        {
-            return matches!(op, "" | "=") && version_prefix(version, prefix);
-        }
-        let base = if components == 1 {
-            spelling.parse::<u16>().ok().map(|major| [major, 0, 0])
-        } else {
-            parse_semver(spelling)
-        };
-        let Some(base) = base else { return false };
         match op {
             ">=" => version >= base,
             "<=" => version <= base,
@@ -2599,14 +2578,6 @@ fn matches_version(version: SemVer, requirement: &str) -> bool {
             _ => false,
         }
     })
-}
-
-fn version_prefix(version: SemVer, prefix: &str) -> bool {
-    if let Some((major, minor)) = prefix.split_once('.') {
-        matches!((major.parse::<u16>(), minor.parse::<u16>()), (Ok(major), Ok(minor)) if [major, minor] == [version[0], version[1]])
-    } else {
-        prefix.parse() == Ok(version[0])
-    }
 }
 
 pub(super) fn parent_path(path: &str) -> Option<&str> {

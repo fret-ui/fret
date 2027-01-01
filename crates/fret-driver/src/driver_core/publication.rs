@@ -121,7 +121,7 @@ impl EditLeases {
         for (source, seat) in sources {
             if controls
                 .part_owner(source)
-                .and_then(|owner| controls.state(owner.control))
+                .and_then(|owner| controls.state(owner.control()))
                 .is_some_and(|state| state.draft_phase() == Some(DraftPhase::Editing))
             {
                 let _ = controls.handle(

@@ -401,8 +401,5 @@ fn check_type(kind: &FieldKind, info: &AssetInfo) -> Result<(), WriteRejection> 
 }
 
 fn rejection(code: &str, message: impl Into<SmolStr>) -> WriteRejection {
-    WriteRejection {
-        code: code.into(),
-        message: message.into(),
-    }
+    WriteRejection::new(code.into(), message.into())
 }

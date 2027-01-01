@@ -116,10 +116,10 @@ fn nominal_roles_isolate_visual_exports_and_nested_controllers() {
     assert!(base.part_owner(id("visual")).is_none());
     assert!(base.part_owner(id("decoy")).is_none());
     assert_ne!(
-        base.part_owner(id("p")).unwrap().control,
-        base.part_owner(id("q")).unwrap().control
+        base.part_owner(id("p")).unwrap().control(),
+        base.part_owner(id("q")).unwrap().control()
     );
-    assert_eq!(base.part_owner(id("toggle")).unwrap().part.0, "trigger");
+    assert_eq!(base.part_owner(id("toggle")).unwrap().part().0, "trigger");
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let mut mount = bundle
         .mount(
@@ -135,7 +135,7 @@ fn nominal_roles_isolate_visual_exports_and_nested_controllers() {
         .unwrap();
     let id = |name| tree.find_by_key(mount.root(), name).unwrap();
     assert_eq!(mount.wire_attachment(id("p")), Some(panel));
-    assert_eq!(base.part_owner(id("toggle")).unwrap().part.0, "trigger");
+    assert_eq!(base.part_owner(id("toggle")).unwrap().part().0, "trigger");
     assert!(base.part_owner(id("visual")).is_none());
 }
 

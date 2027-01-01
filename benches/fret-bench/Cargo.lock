@@ -2549,9 +2549,9 @@ dependencies = [
 
 [[package]]
 name = "dopesheet"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b973ce427df8f4a57756196391f43580f3c504de2f0a8ec8f624bc393883549"
+checksum = "76c1cd3689f0568a8c1eb74971aa71c6a9890ad56ceded1cc5a198ec49c793c8"
 dependencies = [
  "dopesheet-core",
  "libm",
@@ -2559,9 +2559,9 @@ dependencies = [
 
 [[package]]
 name = "dopesheet-core"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1e49bbb5ac7fc11054e546ea1e132f787ad7a6ac479c642b134a6e4e70a5a63"
+checksum = "3df8dd957afd89c7cd962c8334f0cc7567bc7a6d67afd65f915c9995fcd6f75e"
 dependencies = [
  "libm",
 ]

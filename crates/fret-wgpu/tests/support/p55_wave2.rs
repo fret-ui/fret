@@ -239,12 +239,10 @@ fn p55_w2_smooth_corners_quads_clips_sprites_viewports_and_rings_match_cpu() {
             paint,
         );
 
-        let shadows = [BoxShadow {
-            offset: [1.0, 3.0],
-            blur: 1.5,
-            color: Color::BLACK,
-            ..Default::default()
-        }];
+        let shadows = [BoxShadow::default()
+            .with_offset([1.0, 3.0])
+            .with_blur(1.5)
+            .with_color(Color::BLACK)];
         let ring = list.push_decoration_view(QuadDecorationView::default().with(|decoration| {
             decoration.ring_width = 2.0;
             decoration.ring_offset = 2.0;
@@ -446,19 +444,15 @@ fn p55_w2_transformed_text_samples_the_gradient_in_the_distance_pass() {
 fn border_scene() -> DrawList {
     let mut list = ground();
     let shadows = [
-        BoxShadow {
-            offset: [1.0, 3.0],
-            blur: 2.0,
-            color: Color::BLACK,
-            ..Default::default()
-        },
-        BoxShadow {
-            offset: [1.0, 1.0],
-            spread: 2.0,
-            color: Color::from_linear(0.07, 0.02, 0.12, 0.65),
-            inset: true,
-            ..Default::default()
-        },
+        BoxShadow::default()
+            .with_offset([1.0, 3.0])
+            .with_blur(2.0)
+            .with_color(Color::BLACK),
+        BoxShadow::default()
+            .with_offset([1.0, 1.0])
+            .with_spread(2.0)
+            .with_color(Color::from_linear(0.07, 0.02, 0.12, 0.65))
+            .with_inset(true),
     ];
     for (row, style) in [BorderStyle::Solid, BorderStyle::Dashed]
         .into_iter()

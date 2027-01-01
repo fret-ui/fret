@@ -157,11 +157,11 @@ impl<'a> PriorOwnershipSnapshot<'a> {
                 ..Default::default()
             };
             for &index in scopes {
-                let expansion = &mount.bundle.scopes[index].expansion;
-                for index in expansion.frames.clone() {
+                let expansion = mount.scope_members(index);
+                for index in expansion.frames {
                     insert_unique(&mut indices.instances, instance_key(index), index);
                 }
-                for index in expansion.nodes.clone() {
+                for index in expansion.nodes {
                     insert_unique(&mut indices.nodes, node_key(index), index);
                 }
             }

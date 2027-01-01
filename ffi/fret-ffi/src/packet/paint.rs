@@ -175,14 +175,14 @@ impl PacketBuilder {
             for shadow in shadows {
                 let shadow = shadow.resolve(snap);
                 self.add_aux(&[
-                    [shadow.offset[0], shadow.offset[1], shadow.blur, 0.0].map(f32::to_bits),
+                    [shadow.offset()[0], shadow.offset()[1], shadow.blur(), 0.0].map(f32::to_bits),
                     [
-                        shadow.spread[0].to_bits(),
-                        shadow.spread[1].to_bits(),
-                        u32::from(shadow.inset),
+                        shadow.spread()[0].to_bits(),
+                        shadow.spread()[1].to_bits(),
+                        u32::from(shadow.inset()),
                         0,
                     ],
-                    rgba(shadow.color)?.map(f32::to_bits),
+                    rgba(shadow.color())?.map(f32::to_bits),
                 ])?;
             }
             if let Some(colors) = sides {
@@ -237,9 +237,9 @@ impl PacketBuilder {
             if fit > 3 || repeat > 3 || sampling > 1 || flags != 0 || texture.0 != row.asset_id {
                 return Err(FRET_ERR_UNSUPPORTED);
             }
-            instance.color = finite(row.tint_rgba.map(|c| c * unit_opacity(image.opacity)))?;
+            instance.color = finite(row.tint_rgba.map(|c| c * unit_opacity(image.opacity())))?;
             let [top, bottom, start, end] = row.slice_insets;
-            let (left, right) = if image.rtl {
+            let (left, right) = if image.rtl() {
                 (end, start)
             } else {
                 (start, end)
@@ -256,9 +256,9 @@ impl PacketBuilder {
                     | (u32::from(paint.nine_slice_style.omit_center) << 4);
             }
             if let Some(radial) = paint.radial_fill.map(|radial| radial.sanitized()) {
-                instance.params[2] = radial.amount;
-                instance.params[3] = radial.start_angle;
-                instance.refs[3] |= u32::from(!radial.clockwise) << 5;
+                instance.params[2] = radial.amount();
+                instance.params[3] = radial.start_angle();
+                instance.refs[3] |= u32::from(!radial.clockwise()) << 5;
             }
         }
         if paint.sampling == fret_render::TextureSampling::Nearest {
@@ -346,7 +346,7 @@ impl PacketBuilder {
                 let (bounds, density) = if let Some(snap) = self.snap() {
                     (snap.rect(bounds), snap.density())
                 } else {
-                    (bounds, [raster.scale * raster.zoom; 2])
+                    (bounds, [raster.scale() * raster.zoom(); 2])
                 };
                 let Some(size) = IconRasterSize::new(icon, bounds, density, TILE_LIMIT) else {
                     return Ok(());
@@ -389,7 +389,7 @@ impl PacketBuilder {
         if let Some(cached) = self.atlas.lookup(key) {
             return Ok(cached);
         }
-        let glyph = placement.variant.glyph;
+        let glyph = placement.variant.glyph();
         let source = fonts
             .resolve_font(glyph.font_id)
             .ok_or(FRET_ERR_INVALID_ARGUMENT)?;
@@ -405,12 +405,12 @@ impl PacketBuilder {
             self.atlas.remember(key, None);
             return Ok(None);
         };
-        if self.visible(placement.bounds(bitmap.bounds), 0)?.empty() {
+        if self.visible(placement.bounds(bitmap.bounds()), 0)?.empty() {
             return Ok(None);
         }
         let image = &mut self.text.image;
         fit_image(image, TILE_LIMIT);
-        let tile = self.atlas.insert(image, bitmap.bounds, private)?;
+        let tile = self.atlas.insert(image, bitmap.bounds(), private)?;
         self.atlas.remember(key, Some(tile));
         Ok(Some(tile))
     }
@@ -588,13 +588,7 @@ mod tests {
     fn color_glyph_upload_preserves_the_rasterizers_premultiplied_pixels() {
         let data = font_test_data::CBDT;
         let face = FontRef::new(data).unwrap();
-        let source = FontSource {
-            data,
-            index: 0,
-            normalized_coords: &[],
-            embolden: false,
-            skew_degrees: None,
-        };
+        let source = FontSource::new(data, 0, &[], false, None);
         let glyph = PositionedGlyph {
             key: GlyphKey {
                 font_id: 0,
@@ -623,10 +617,10 @@ mod tests {
             .unwrap()
             .render_into(&mut expected)
             .unwrap();
-        assert_eq!(expected.content, RasterContent::Color);
+        assert_eq!(expected.content(), RasterContent::Color);
         assert!(
             expected
-                .data
+                .data()
                 .as_chunks::<4>()
                 .0
                 .iter()
@@ -642,8 +636,8 @@ mod tests {
         assert_eq!(op.format, FRET_FORMAT_RGBA8_UNORM_SRGB);
         let pitch = op.row_pitch as usize;
         let start = op.staging.start as usize + pitch + 4;
-        let row_bytes = expected.placement.width as usize * 4;
-        for (row, pixels) in expected.data.chunks_exact(row_bytes).enumerate() {
+        let row_bytes = expected.placement().width as usize * 4;
+        for (row, pixels) in expected.data().chunks_exact(row_bytes).enumerate() {
             let offset = start + row * pitch;
             assert_eq!(&builder.atlas.staging[offset..offset + row_bytes], pixels);
         }

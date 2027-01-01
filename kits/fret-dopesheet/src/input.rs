@@ -376,7 +376,7 @@ impl DopesheetInput {
             playhead_changed: effect.changes.playhead_changed,
             playback_interval: effect.playback_interval,
             viewport_changed: effect.changes.viewport_changed,
-            needs_tick: effect.needs_tick || session.needs_tick(),
+            needs_tick: session.needs_tick(),
             capture: effect.capture,
             capture_requested: matches!(effect.capture, CaptureEffect::Acquire(_)),
             capture_released: released,
@@ -390,7 +390,7 @@ impl DopesheetInput {
 }
 
 fn blur(s: &mut DopesheetSession) -> Result<InputOutcome> {
-    s.dispatch(TimelineInput::WindowBlur)
+    s.dispatch_input(TimelineInput::WindowBlur)
 }
 
 fn cursor(hint: CursorHint) -> CursorIcon {
@@ -565,7 +565,7 @@ fn route(
                     };
                 }
             }
-            let effect = s.dispatch(TimelineInput::PointerDown {
+            let effect = s.dispatch_input(TimelineInput::PointerDown {
                 button,
                 pointer_px,
                 modifiers,
@@ -586,7 +586,7 @@ fn route(
             if !delta.into_iter().all(f32::is_finite) {
                 return blur(s);
             }
-            s.dispatch(TimelineInput::PointerMove {
+            s.dispatch_input(TimelineInput::PointerMove {
                 pointer_px,
                 modifiers,
             })
@@ -595,7 +595,7 @@ fn route(
             let Some(c) = s.capture.filter(|c| c.physical == button) else {
                 return Ok(InputOutcome::default());
             };
-            s.dispatch(TimelineInput::PointerUp {
+            s.dispatch_input(TimelineInput::PointerUp {
                 button: c.routed,
                 pointer_px,
                 modifiers,
@@ -651,7 +651,7 @@ fn route(
             if !modifiers.shift && !modifiers.alt && delta[0] == 0.0 {
                 modifiers.ctrl = true;
             }
-            s.dispatch(TimelineInput::Wheel {
+            s.dispatch_input(TimelineInput::Wheel {
                 delta_x: delta[0],
                 delta_y: delta[1],
                 pointer_px,
@@ -671,7 +671,7 @@ fn route(
                 return blur(s);
             }
             modifiers = keys(m, extra);
-            s.dispatch(TimelineInput::Wheel {
+            s.dispatch_input(TimelineInput::Wheel {
                 delta_x: delta[0],
                 delta_y: delta[1],
                 pointer_px,
@@ -768,7 +768,7 @@ fn keyboard(
     {
         return ignore();
     }
-    s.dispatch(TimelineInput::KeyDown { key, modifiers })
+    s.dispatch_input(TimelineInput::KeyDown { key, modifiers })
 }
 
 fn timeline_key(key: &KeyCode) -> Option<TimelineKey> {

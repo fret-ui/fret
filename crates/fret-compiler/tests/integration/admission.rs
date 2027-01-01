@@ -52,10 +52,7 @@ fn mod_admission_declares_the_decoded_asset_bound_and_obeys_tighter_limits() {
         .and_then(|section| section.slice(bundle))
         .unwrap();
     let declared = StaticAdmissionSummary::decode_48b(bytes, BundleRole::Mod).unwrap();
-    let derived = StaticAdmissionSummary {
-        texture_atlas_bytes: 2048 * 1700 * 4,
-        ..StaticAdmissionSummary::default()
-    };
+    let derived = StaticAdmissionSummary::default().with_texture_atlas_bytes(2048 * 1700 * 4);
     assert_eq!(declared.texture_atlas_bytes, derived.texture_atlas_bytes);
     check_mod_admission_and_semver(
         [1, 0, 0],

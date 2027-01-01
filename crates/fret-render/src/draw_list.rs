@@ -195,12 +195,35 @@ pub struct TexturePaintId(NonZeroU32);
 /// Indexed background image and the draw-local properties needed to sample it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BgImagePaint {
+    pub(crate) index: BgImagePayloadIndex,
+    pub(crate) opacity: f32,
+    pub(crate) rtl: bool,
+}
+
+impl BgImagePaint {
+    /// Selects an indexed background image and its presentation.
+    pub const fn new(index: BgImagePayloadIndex, opacity: f32, rtl: bool) -> Self {
+        Self {
+            index,
+            opacity,
+            rtl,
+        }
+    }
+
     /// Background image row in the same draw list.
-    pub index: BgImagePayloadIndex,
+    pub const fn index(&self) -> BgImagePayloadIndex {
+        self.index
+    }
+
     /// Effective opacity to apply to the sampled and tinted image.
-    pub opacity: f32,
+    pub const fn opacity(&self) -> f32 {
+        self.opacity
+    }
+
     /// Resolves the logical start inset to the right side.
-    pub rtl: bool,
+    pub const fn rtl(&self) -> bool {
+        self.rtl
+    }
 }
 
 /// Frame-local reference to a clip polygon in the same [`DrawList`].
@@ -554,13 +577,21 @@ struct ThemedPaint {
 /// Identifies the font cache and its current database revision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FontScope {
-    /// Namespace of the database that assigned the font IDs.
-    pub namespace: u64,
-    /// Database generation within the namespace.
-    pub revision: u64,
+    pub(crate) namespace: u64,
+    pub(crate) revision: u64,
 }
 
 impl FontScope {
+    /// Namespace of the database that assigned the font IDs.
+    pub const fn namespace(&self) -> u64 {
+        self.namespace
+    }
+
+    /// Database generation within the namespace.
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Combines a database namespace with its current revision.
     pub const fn new(namespace: u64, revision: u64) -> Self {
         Self {
@@ -573,12 +604,26 @@ impl FontScope {
 /// Identifies the command and glyph snapshot to a draw-list consumer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DrawListCacheKey {
+    pub(crate) id: u64,
+    pub(crate) revision: u64,
+    pub(crate) font_scope: FontScope,
+}
+
+impl DrawListCacheKey {
     /// Identity of the draw list. Cloning creates a new identity.
-    pub id: u64,
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+
     /// Revision of the frame data within the list.
-    pub revision: u64,
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Font namespace and revision for the list's glyphs.
-    pub font_scope: FontScope,
+    pub const fn font_scope(&self) -> FontScope {
+        self.font_scope
+    }
 }
 
 impl Default for DrawList {

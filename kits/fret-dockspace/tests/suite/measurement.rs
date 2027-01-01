@@ -28,22 +28,27 @@ fn title_style_font_revision_and_scale_reshape_the_same_node() {
     };
     let authored = TextStyle::default().with(|style| style.font_family = "Fira Mono".into());
     let style = authored.resolve(Direction::Ltr, None, 16.0);
-    nodes.set_title(item, "Tab");
-    let (width, node_key, first_glyph) = {
-        let mut measurer = TabLabelMeasurer::new(&mut text, &mut nodes, style, 1.0);
+    let measure_and_paint = |text: &mut TextLayoutCache, nodes: &mut TabTextNodes, title: &str| {
+        nodes.set_title(item, title);
+        let mut measurer = TabLabelMeasurer::new(text, nodes, style, 1.0);
         let width = measurer.tab_width(&member);
         assert!(width > 0.0);
         assert_eq!(measurer.tab_width(&member), width);
         let measured_keys = text.drain_reshapes().0.collect::<Vec<_>>();
         assert_eq!(measured_keys.len(), 1);
         let node_key = measured_keys[0];
-        let mut measurer = TabLabelMeasurer::new(&mut text, &mut nodes, style, 1.0);
+        assert!(text.glyphs(node_key, title, style, None, 1.0).is_none());
+        let mut measurer = TabLabelMeasurer::new(text, nodes, style, 1.0);
         let first_glyph = measurer.glyphs(&member)[0].key;
         assert_eq!(measurer.glyphs(&member)[0].key, first_glyph);
+        let cached = text.glyphs(node_key, title, style, None, 1.0).unwrap();
+        assert_eq!(cached[0].key, first_glyph);
         (width, node_key, first_glyph)
     };
-    // First paint promotes the measured tab label into the display LRU on the same node key.
-    assert_eq!(text.drain_reshapes().0.collect::<Vec<_>>(), [node_key]);
+    // First paint borrows the short title's measured shape from the content cache.
+    let (width, node_key, first_glyph) = measure_and_paint(&mut text, &mut nodes, "Tab");
+    assert_eq!(text.shape_count(), 1);
+    assert_eq!(text.drain_reshapes().0.count(), 0);
 
     nodes.set_title(item, "A longer tab title");
     let wider = TabLabelMeasurer::new(&mut text, &mut nodes, style, 1.0).tab_width(&member);
@@ -72,4 +77,11 @@ fn title_style_font_revision_and_scale_reshape_the_same_node() {
     assert_eq!(new_keys.len(), 1);
     assert_eq!(new_keys[0].0, node_key.0);
     assert_ne!(new_keys[0].1, node_key.1);
+
+    // Beyond the short-label cache only metrics survive measurement. First paint
+    // must then shape once on the measured node, and subsequent paint must reuse it.
+    nodes.remove(&mut text, member.key);
+    let (long_width, long_key, _) = measure_and_paint(&mut text, &mut nodes, &"Tab".repeat(100));
+    assert!(long_width > wider);
+    assert_eq!(text.drain_reshapes().0.collect::<Vec<_>>(), [long_key]);
 }

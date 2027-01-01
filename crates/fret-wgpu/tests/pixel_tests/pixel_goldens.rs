@@ -18,23 +18,23 @@ const TARGET: PassTargetKey = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm
 const CJK: &[u8] = include_bytes!("../fixtures/atlas_cjk.otf");
 
 fn font(id: u32) -> FontSource<'static> {
-    FontSource {
-        data: match id {
+    FontSource::new(
+        match id {
             0..=3 => font_test_data::AHEM,
             4 => CJK,
             5 => font_test_data::CBDT,
             6 => font_test_data::NOTOSERIFHEBREW_AUTOHINT_METRICS,
             _ => ttf_noto_sans::REGULAR,
         },
-        index: 0,
-        normalized_coords: &[],
-        embolden: false,
-        skew_degrees: None,
-    }
+        0,
+        &[],
+        false,
+        None,
+    )
 }
 
 fn glyph(font_id: u32, ch: char, size: u16, x: f32, y: f32) -> PositionedGlyph {
-    let face = FontRef::from_index(font(font_id).data, 0).unwrap();
+    let face = FontRef::from_index(font(font_id).data(), 0).unwrap();
     PositionedGlyph {
         key: GlyphKey {
             font_id,

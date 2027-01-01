@@ -364,7 +364,7 @@ fn linked_registry_app_emits_resources_and_tokens() {
             .find(|entry| entry.kind == kind)
             .unwrap_or_else(|| panic!("missing {kind:?} section"));
         (
-            SafeBytes(entry.slice(&bytes).expect("section bytes")),
+            SafeBytes::new(entry.slice(&bytes).expect("section bytes")),
             entry.elem_count,
         )
     };
@@ -448,7 +448,7 @@ fn verify_resources(
         assert!(fallback_count > 0, "missing {family} fallbacks");
         offset += 16 + fallback_count * 4;
     }
-    assert_eq!(offset, raw.0.len());
+    assert_eq!(offset, raw.as_bytes().len());
     icon_ids
 }
 
@@ -496,7 +496,7 @@ fn verify_tokens(
     ]);
     let themes = raw.u32_le(4).expect("theme count");
     assert_eq!(themes as usize, expected_themes.len());
-    let mut remaining = &raw.0[16..];
+    let mut remaining = &raw.as_bytes()[16..];
     let mut emitted_themes = BTreeSet::new();
     let mut schema_ids = BTreeSet::new();
     let mut icon_slots = BTreeSet::new();

@@ -444,25 +444,57 @@ pub fn verify_and_relocate_rom_ink_with_sentinels(
 /// Decoded and relocated `0x07` `GradientTemplateDesc` (`80 B = 5 × 16 B`, `§3.4`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GradientTemplateDesc {
-    /// Gradient geometry tag in `0..=2`.
-    pub kind: u8,
-    /// Number of active stops, from two through eight.
-    pub stop_count: u8,
-    /// Interpolation flags with only the Oklab bit available.
-    pub flags: u16,
-    /// Linear direction or conic starting angle in radians.
-    pub angle_or_from_rad: f32,
-    /// Finite horizontal center coordinate.
-    pub center_x: f32,
-    /// Finite vertical center coordinate.
-    pub center_y: f32,
-    /// Relocated stop colors with unused slots zeroed.
-    pub stops_ink: [InkSlotId; 8],
-    /// Nondecreasing positions in `0..=1` for active stops.
-    pub stops_pos: [f32; 8],
+    pub(crate) kind: u8,
+    pub(crate) stop_count: u8,
+    pub(crate) flags: u16,
+    pub(crate) angle_or_from_rad: f32,
+    pub(crate) center_x: f32,
+    pub(crate) center_y: f32,
+    pub(crate) stops_ink: [InkSlotId; 8],
+    pub(crate) stops_pos: [f32; 8],
 }
 
 impl GradientTemplateDesc {
+    /// Gradient geometry tag in `0..=2`.
+    pub const fn kind(&self) -> u8 {
+        self.kind
+    }
+
+    /// Number of active stops, from two through eight.
+    pub const fn stop_count(&self) -> u8 {
+        self.stop_count
+    }
+
+    /// Interpolation flags with only the Oklab bit available.
+    pub const fn flags(&self) -> u16 {
+        self.flags
+    }
+
+    /// Linear direction or conic starting angle in radians.
+    pub const fn angle_or_from_rad(&self) -> f32 {
+        self.angle_or_from_rad
+    }
+
+    /// Finite horizontal center coordinate.
+    pub const fn center_x(&self) -> f32 {
+        self.center_x
+    }
+
+    /// Finite vertical center coordinate.
+    pub const fn center_y(&self) -> f32 {
+        self.center_y
+    }
+
+    /// Relocated stop colors with unused slots zeroed.
+    pub const fn stops_ink(&self) -> [InkSlotId; 8] {
+        self.stops_ink
+    }
+
+    /// Nondecreasing positions in `0..=1` for active stops.
+    pub const fn stops_pos(&self) -> [f32; 8] {
+        self.stops_pos
+    }
+
     /// Checks an 80-byte template and resolves its active color references.
     pub fn decode_verify_and_relocate(
         raw: &[u8],
@@ -546,29 +578,69 @@ impl GradientTemplateDesc {
 /// Decoded and relocated `0x07` `BgImageTemplateDesc` (`32 B = 2 × 16 B`, `§3.4`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BgImageTemplateDesc {
-    /// Image index after applying the asset pool base.
-    pub asset_id: u32,
-    /// Relocated ink applied to the image.
-    pub tint: InkSlotId,
-    /// Image fitting mode in `0..=3`.
-    pub fit: u8,
-    /// Tiling mode in `0..=3`.
-    pub repeat: u8,
-    /// Texture filtering mode in `0..=1`.
-    pub sampling: u8,
-    /// Reserved image flags, zero in ABI v1.
-    pub flags: u8,
-    /// Nonnegative top inset for nine-slice scaling.
-    pub slice_top: f32,
-    /// Nonnegative bottom inset for nine-slice scaling.
-    pub slice_bottom: f32,
-    /// Nonnegative leading inset for nine-slice scaling.
-    pub slice_start: f32,
-    /// Nonnegative trailing inset for nine-slice scaling.
-    pub slice_end: f32,
+    pub(crate) asset_id: u32,
+    pub(crate) tint: InkSlotId,
+    pub(crate) fit: u8,
+    pub(crate) repeat: u8,
+    pub(crate) sampling: u8,
+    pub(crate) flags: u8,
+    pub(crate) slice_top: f32,
+    pub(crate) slice_bottom: f32,
+    pub(crate) slice_start: f32,
+    pub(crate) slice_end: f32,
 }
 
 impl BgImageTemplateDesc {
+    /// Image index after applying the asset pool base.
+    pub const fn asset_id(&self) -> u32 {
+        self.asset_id
+    }
+
+    /// Relocated ink applied to the image.
+    pub const fn tint(&self) -> InkSlotId {
+        self.tint
+    }
+
+    /// Image fitting mode in `0..=3`.
+    pub const fn fit(&self) -> u8 {
+        self.fit
+    }
+
+    /// Tiling mode in `0..=3`.
+    pub const fn repeat(&self) -> u8 {
+        self.repeat
+    }
+
+    /// Texture filtering mode in `0..=1`.
+    pub const fn sampling(&self) -> u8 {
+        self.sampling
+    }
+
+    /// Reserved image flags, zero in ABI v1.
+    pub const fn flags(&self) -> u8 {
+        self.flags
+    }
+
+    /// Nonnegative top inset for nine-slice scaling.
+    pub const fn slice_top(&self) -> f32 {
+        self.slice_top
+    }
+
+    /// Nonnegative bottom inset for nine-slice scaling.
+    pub const fn slice_bottom(&self) -> f32 {
+        self.slice_bottom
+    }
+
+    /// Nonnegative leading inset for nine-slice scaling.
+    pub const fn slice_start(&self) -> f32 {
+        self.slice_start
+    }
+
+    /// Nonnegative trailing inset for nine-slice scaling.
+    pub const fn slice_end(&self) -> f32 {
+        self.slice_end
+    }
+
     /// Checks a 32-byte template and relocates its asset and tint.
     pub fn decode_verify_and_relocate(
         raw: &[u8],
@@ -647,26 +719,68 @@ impl BgImageTemplateDesc {
 /// Decoded and relocated 64-byte (4 consecutive `RawTokenSlot`) `TextStyle` composite token (`§3.3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextStyleTokenSlots {
+    pub(crate) present_mask: u32,
+    pub(crate) font_family_id: u32,
+    pub(crate) font_weight: u16,
+    pub(crate) locale_id: u16,
+    pub(crate) font_style: u8,
+    pub(crate) font_numeric: u8,
+    pub(crate) overflow_wrap: u8,
+    pub(crate) font_size_parts: (u32, u32),
+    pub(crate) line_height_bits: u32,
+    pub(crate) letter_spacing_parts: (u32, u32),
+}
+
+impl TextStyleTokenSlots {
     /// Bits selecting explicit style fields. Absent fields must be zero.
-    pub present_mask: u32,
+    pub const fn present_mask(&self) -> u32 {
+        self.present_mask
+    }
+
     /// Relocated font family index when specified.
-    pub font_family_id: u32,
+    pub const fn font_family_id(&self) -> u32 {
+        self.font_family_id
+    }
+
     /// Requested numeric font weight.
-    pub font_weight: u16,
+    pub const fn font_weight(&self) -> u16 {
+        self.font_weight
+    }
+
     /// Resolved locale identifier when specified.
-    pub locale_id: u16,
+    pub const fn locale_id(&self) -> u16 {
+        self.locale_id
+    }
+
     /// Encoded font slant choice.
-    pub font_style: u8,
+    pub const fn font_style(&self) -> u8 {
+        self.font_style
+    }
+
     /// Numeric glyph style selector.
-    pub font_numeric: u8,
+    pub const fn font_numeric(&self) -> u8 {
+        self.font_numeric
+    }
+
     /// Word wrapping policy for overflowing text.
-    pub overflow_wrap: u8,
+    pub const fn overflow_wrap(&self) -> u8 {
+        self.overflow_wrap
+    }
+
     /// Length tag and payload for font size.
-    pub font_size_parts: (u32, u32),
+    pub const fn font_size_parts(&self) -> (u32, u32) {
+        self.font_size_parts
+    }
+
     /// Raw floating-point bits of the line height.
-    pub line_height_bits: u32,
+    pub const fn line_height_bits(&self) -> u32 {
+        self.line_height_bits
+    }
+
     /// Length tag and payload for extra glyph spacing.
-    pub letter_spacing_parts: (u32, u32),
+    pub const fn letter_spacing_parts(&self) -> (u32, u32) {
+        self.letter_spacing_parts
+    }
 }
 
 crate::fingerprint::abi_constants! { TEXT_CONSTANTS;

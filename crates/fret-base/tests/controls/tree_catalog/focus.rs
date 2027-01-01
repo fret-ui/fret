@@ -79,10 +79,10 @@ fn search_exposes_ancestor_guides_and_sticky_metadata_then_restores_expansion() 
         (1, 1, 1)
     );
     let guides = scene.view().indent_guides("spruce").unwrap();
-    assert_eq!(guides.spans[0].ancestor.as_str(), "forest");
-    assert_eq!(guides.spans[0].span, 0.0..0.5);
+    assert_eq!(guides.spans[0].ancestor().as_str(), "forest");
+    assert_eq!(guides.spans[0].span(), &(0.0..0.5));
     assert!(scene.view().row_info("forest").unwrap().expanded);
-    assert!(!scene.view().row_info("forest").unwrap().row.expanded);
+    assert!(!scene.view().row_info("forest").unwrap().row.expanded());
 
     scene
         .runtime
@@ -117,7 +117,10 @@ fn search_exposes_ancestor_guides_and_sticky_metadata_then_restores_expansion() 
         (Some(1), Some(2), Some(2))
     );
     scene.scroll_row(1);
-    assert_eq!(scene.view().sticky_parent().unwrap().key.as_str(), "forest");
+    assert_eq!(
+        scene.view().sticky_parent().unwrap().key().as_str(),
+        "forest"
+    );
     assert!(scene.view().row_node("forest").is_none());
     assert_eq!(scene.view().resident_slots(), 4);
 }
@@ -126,9 +129,7 @@ fn search_exposes_ancestor_guides_and_sticky_metadata_then_restores_expansion() 
 fn logical_keyboard_navigation_and_ime_rename_keep_the_editors_slot() {
     let mut scene = Scene::new();
     scene.set_rows((0..12).map(|index| {
-        let mut row = TreeRow::new(row_key(index), format!("Species {index}"));
-        row.disabled = index == 1;
-        row
+        TreeRow::new(row_key(index), format!("Species {index}")).with_disabled(index == 1)
     }));
     scene.install_skin(5, None);
     assert!(
@@ -385,8 +386,7 @@ fn successive_tree_reveals_keep_the_original_unselected_range_anchor() {
 #[test]
 fn reveal_reserves_the_measured_sticky_parent_height() {
     let mut scene = Scene::new();
-    let mut parent = TreeRow::new("parent", "Parent");
-    parent.expanded = true;
+    let parent = TreeRow::new("parent", "Parent").with_expanded(true);
     scene.set_rows(
         std::iter::once(parent)
             .chain((0..12).map(|index| child(row_key(index).as_str(), "Child", "parent"))),
@@ -406,7 +406,10 @@ fn reveal_reserves_the_measured_sticky_parent_height() {
     );
     scene.layout();
     scene.scroll_row(6);
-    assert_eq!(scene.view().sticky_parent().unwrap().key.as_str(), "parent");
+    assert_eq!(
+        scene.view().sticky_parent().unwrap().key().as_str(),
+        "parent"
+    );
     assert!(scene.runtime.focus_tree_item(
         &mut scene.tree,
         scene.mount.root(),
@@ -616,7 +619,7 @@ fn modal_close_reveals_the_recycled_opener_key_or_its_nearest_neighbor() {
             .unwrap();
         assert_eq!(scene.tree.focused_for_seat(seat), Some(modal));
         if removed {
-            scene.set_rows(rows().filter(|row| row.key != opener));
+            scene.set_rows(rows().filter(|row| row.key() != &opener));
         }
         scene.scroll_row(10);
         scene.layout();
@@ -742,12 +745,9 @@ fn modal_close_prefers_the_deleted_tree_openers_same_parent_sibling() {
     use fret_core::behaviors::{Layer, LayerKind};
 
     let mut scene = Scene::new();
-    let mut parent = TreeRow::new("parent", "Parent");
-    parent.expanded = true;
-    let mut sibling = TreeRow::new("sibling", "Sibling");
-    sibling.parent = Some("parent".into());
-    let mut opener = TreeRow::new("opener", "Opener");
-    opener.parent = Some("parent".into());
+    let parent = TreeRow::new("parent", "Parent").with_expanded(true);
+    let sibling = TreeRow::new("sibling", "Sibling").with_parent(Some("parent".into()));
+    let opener = TreeRow::new("opener", "Opener").with_parent(Some("parent".into()));
     let other = TreeRow::new("unrelated", "Unrelated root");
     scene.set_rows([parent.clone(), sibling.clone(), opener, other.clone()]);
     scene.install_skin(4, None);
@@ -822,7 +822,7 @@ fn ineligible_offscreen_tree_requests_do_not_activate_a_later_binding() {
                 .set_tree_view_filter(&mut scene.tree, &mut scene.store, scene.id, "moss")
                 .unwrap(),
             "disable" => scene.set_rows(rows().map(|mut row| {
-                row.disabled = row.key == key;
+                row.set_disabled(row.key() == &key);
                 row
             })),
             "surface" => {
@@ -906,9 +906,7 @@ fn wheel_refreshes_the_virtual_window_while_the_rename_editor_stays_pinned() {
             .consumed
     );
     scene.set_rows((0..24).map(|index| {
-        let mut row = TreeRow::new(row_key(index), format!("Species {index}"));
-        row.disabled = index == 0;
-        row
+        TreeRow::new(row_key(index), format!("Species {index}")).with_disabled(index == 0)
     }));
     assert!(!scene.view().accepts_slot_token(token));
     assert_eq!(scene.tree.focused(), Some(scene.root));

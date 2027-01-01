@@ -316,19 +316,19 @@ impl BackgroundImage {
         use slotmap::Key as _;
         let slot = (node.data().as_ffi() as u32) & 0x3fff_ffff;
         let template = fret_render::PaintTemplateId(0x8000_0000 | slot);
-        let ink = fret_render::PaintInkRef(slot);
+        let ink = fret_render::PaintInkRef::new(slot);
         tree.set_themed_paint_ink(None, ink, self.tint);
         tree.set_bg_image_template(
             template,
-            fret_render::BgImageRomTemplate {
-                asset_id: texture.0,
-                tint: ink,
-                fit: self.fit,
-                repeat: self.repeat,
-                sampling: self.sampling,
-                flags: 0,
-                slice_insets: self.slice_insets,
-            },
+            fret_render::BgImageRomTemplate::new(
+                texture.0,
+                ink,
+                self.fit,
+                self.repeat,
+                self.sampling,
+                0,
+                self.slice_insets,
+            ),
         );
         tree.set_node_themed_background(
             node,

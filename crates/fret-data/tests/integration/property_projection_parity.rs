@@ -1392,8 +1392,8 @@ export component Main() {
 fn rom_bindings_offset(records: &[u8]) -> usize {
     // The record count precedes node headers and their variable reference/payload tails.
     let mut offset = 4;
-    for _ in 0..SafeBytes(records).u32_le(0).unwrap() {
-        let node = SafeBytes(&records[offset..]);
+    for _ in 0..SafeBytes::new(records).u32_le(0).unwrap() {
+        let node = SafeBytes::new(&records[offset..]);
         let words = usize::from(node.u16_le(2).unwrap()) + usize::from(node.u16_le(18).unwrap());
         offset += 20 + 4 * words;
     }
@@ -1415,7 +1415,7 @@ export component Main() {
     );
     // The fixture has one TemplateRom owner, whose binding records are 20 bytes each.
     let rom = bundle.section(SectionKind::TemplateRom).unwrap();
-    let header = SafeBytes(rom);
+    let header = SafeBytes::new(rom);
     assert_eq!(header.u32_le(0), Some(1));
     let binding_start = 28 + rom_bindings_offset(&rom[28..]);
     let count = header.u32_le(24).unwrap() as usize;
@@ -1424,7 +1424,7 @@ export component Main() {
         .0
         .iter()
         .filter_map(|binding| {
-            (bundle.string(SafeBytes(binding).u32_le(0).unwrap()) == Some("bg_image"))
+            (bundle.string(SafeBytes::new(binding).u32_le(0).unwrap()) == Some("bg_image"))
                 .then_some(binding[13])
         })
         .collect();
@@ -1464,7 +1464,7 @@ export component Main() {
                     return None;
                 };
                 let image = list.texture_bg_image(*paint)?;
-                let [r, g, b, a] = payloads.bg_image(image.index).unwrap().tint_rgba;
+                let [r, g, b, a] = payloads.bg_image(image.index()).unwrap().tint_rgba;
                 // The DrawList stores premultiplied linear RGBA. Recover the straight ink once.
                 Some([r / a, g / a, b / a, a])
             })
@@ -1661,7 +1661,7 @@ const replacement: Params = {a: 0.5, z: 1.0}
         .map(|(&id, ty)| {
             (
                 id,
-                ty.members
+                ty.members()
                     .iter()
                     .map(|(name, _)| name.as_str())
                     .collect::<Vec<_>>(),
@@ -1769,10 +1769,14 @@ fn mod_allowlist_and_part_guards_survive_section_0x0e() {
         .unwrap_or_else(|| panic!("{:#?}", output.diagnostics));
     let archive = ModArchive::from_fretpak(&bytes, &options.mount_profile).unwrap();
     let section = archive.bundle().section(SectionKind::ModOverrides).unwrap();
-    assert_eq!(SafeBytes(section).u32_le(0), Some(2), "two part records");
+    assert_eq!(
+        SafeBytes::new(section).u32_le(0),
+        Some(2),
+        "two part records"
+    );
     let mut offset = 16;
     for (part, guards) in [("badge", 0), ("card", 1)] {
-        let record = SafeBytes(&section[offset..]);
+        let record = SafeBytes::new(&section[offset..]);
         assert_eq!(record.u64_le(0), Some(blake3_64(b"Main")));
         assert_eq!(record.u64_le(8), Some(blake3_64(part.as_bytes())));
         assert_eq!(record.u32_le(20), Some(guards), "{part} guard count");

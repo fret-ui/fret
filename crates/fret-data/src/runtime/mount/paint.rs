@@ -99,9 +99,9 @@ impl IconOverrides {
         has_strokes: bool,
     ) -> (IconStyle, StrokeLineCap, StrokeLineJoin) {
         let width = match self.stroke_width.filter(|w| w.is_finite() && *w >= 0.) {
-            Some(_) if has_strokes && !matches!(path.style, IconStyle::Stroke { .. }) => 0.,
+            Some(_) if has_strokes && !matches!(path.style(), IconStyle::Stroke { .. }) => 0.,
             Some(width) => width,
-            None => match path.style {
+            None => match path.style() {
                 IconStyle::Stroke { width } => width,
                 _ => 0.,
             },
@@ -109,21 +109,21 @@ impl IconOverrides {
         if width > 0. {
             (
                 IconStyle::Stroke { width },
-                self.cap.unwrap_or(path.line_cap),
-                self.join.unwrap_or(path.line_join),
+                self.cap.unwrap_or(path.line_cap()),
+                self.join.unwrap_or(path.line_join()),
             )
         } else {
             let even_odd = self
                 .even_odd
-                .unwrap_or(path.style == IconStyle::EvenOddFill);
+                .unwrap_or(path.style() == IconStyle::EvenOddFill);
             (
                 if even_odd {
                     IconStyle::EvenOddFill
                 } else {
                     IconStyle::Fill
                 },
-                path.line_cap,
-                path.line_join,
+                path.line_cap(),
+                path.line_join(),
             )
         }
     }
@@ -135,7 +135,7 @@ impl IconOverrides {
         let has_strokes = source
             .paths()
             .iter()
-            .any(|p| matches!(p.style, IconStyle::Stroke { .. }));
+            .any(|p| matches!(p.style(), IconStyle::Stroke { .. }));
         self.view_box.unwrap_or(source.view_box()) == current.view_box()
             && source.is_mirrored_horizontal() == current.is_mirrored_horizontal()
             && source.paths().len() == current.paths().len()
@@ -144,9 +144,9 @@ impl IconOverrides {
                 .iter()
                 .zip(current.paths())
                 .all(|(path, existing)| {
-                    path.data == existing.data
+                    path.data() == existing.data()
                         && self.paint(path, has_strokes)
-                            == (existing.style, existing.line_cap, existing.line_join)
+                            == (existing.style(), existing.line_cap(), existing.line_join())
                 })
     }
 
@@ -157,9 +157,10 @@ impl IconOverrides {
         let mut paths = source.paths().to_vec();
         let has_strokes = paths
             .iter()
-            .any(|p| matches!(p.style, IconStyle::Stroke { .. }));
+            .any(|p| matches!(p.style(), IconStyle::Stroke { .. }));
         for path in &mut paths {
-            (path.style, path.line_cap, path.line_join) = self.paint(path, has_strokes);
+            let (style, cap, join) = self.paint(path, has_strokes);
+            path.set_paint(style, cap, join);
         }
         let icon =
             Icon::new_with_mask_identity(paths, self.view_box.unwrap_or(source.view_box()), None);
@@ -213,7 +214,7 @@ impl InlineIcon {
         self.name = None;
         self.path_authored = true;
         self.path = path.filter(|path| !path.is_empty()).map(|path| {
-            if Self::current(current).is_some_and(|(_, previous)| previous.data == path) {
+            if Self::current(current).is_some_and(|(_, previous)| previous.data() == path) {
                 InlinePath::Current
             } else {
                 InlinePath::Updated(path.to_owned())
@@ -262,13 +263,13 @@ impl InlineIcon {
                 let Some((icon, path)) = Self::current(tree.kind(id)) else {
                     return Ok(());
                 };
-                if (path.style, path.line_cap, path.line_join) == (style, cap, join)
+                if (path.style(), path.line_cap(), path.line_join()) == (style, cap, join)
                     && !icon.is_mirrored_horizontal()
                     && icon.view_box() == view_box
                 {
                     return Ok(());
                 }
-                path.data.as_ref().to_owned()
+                path.data().to_owned()
             }
             InlinePath::Updated(data) => data,
         };
@@ -319,19 +320,19 @@ fn box_shadow(
             .with_basis(fret_core::layout::PercentBasis::shadow(slot))
             .value_pixels(value.field(slot)?)
     };
-    let mut shadow = BoxShadow {
-        blur: pixels(0)?.max(0.0),
-        color: value.field(1)?.as_color()?,
-        inset: value.field(2)?.as_bool()?,
-        offset: [pixels(3)?, pixels(4)?],
-        spread: pixels(5)?,
-    };
+    let mut shadow = BoxShadow::new(
+        [pixels(3)?, pixels(4)?],
+        pixels(0)?.max(0.0),
+        pixels(5)?,
+        value.field(1)?.as_color()?,
+        value.field(2)?.as_bool()?,
+    );
     if let Some(limit_dp) = limit_dp {
         let density = units.density.surface_dp;
         let extent = 32.0 * density;
-        shadow.blur = shadow.blur.min(limit_dp.min(64.0) * density);
-        shadow.offset = shadow.offset.map(|px| px.clamp(-extent, extent));
-        shadow.spread = shadow.spread.clamp(-extent, extent);
+        *shadow.blur_mut() = shadow.blur().min(limit_dp.min(64.0) * density);
+        *shadow.offset_mut() = shadow.offset().map(|px| px.clamp(-extent, extent));
+        *shadow.spread_mut() = shadow.spread().clamp(-extent, extent);
     }
     Some(shadow.sanitized())
 }

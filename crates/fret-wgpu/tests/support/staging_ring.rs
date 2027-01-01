@@ -263,15 +263,15 @@ fn abandoned_and_rejected_ring_prepares_reupload_indexed_paint_and_both_atlas_fo
     let mut ring = StagingRing::new(&device);
     let mut state = renderer.create_pass_state();
     let mut list = DrawList::new();
-    let template = GradientRomTemplate {
-        kind: 0,
-        flags: 1,
-        stop_count: 2,
-        angle_or_from_rad: 1.0,
-        center: [0.5; 2],
-        stops_ink: std::array::from_fn(|index| PaintInkRef(index as u32)),
-        stops_pos: [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    };
+    let template = GradientRomTemplate::new(
+        0,
+        2,
+        1,
+        1.0,
+        [0.5; 2],
+        std::array::from_fn(|index| PaintInkRef::new(index as u32)),
+        [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    );
     let row = list
         .paint_payloads_mut()
         .resolve_gradient(
@@ -279,7 +279,7 @@ fn abandoned_and_rejected_ring_prepares_reupload_indexed_paint_and_both_atlas_fo
             PaintThemeContextId(0),
             &template,
             |_, ink| {
-                if ink.0 == 0 {
+                if ink.bits() == 0 {
                     [0.0, 1.0, 0.0, 1.0]
                 } else {
                     [0.0, 0.0, 1.0, 1.0]

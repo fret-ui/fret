@@ -107,17 +107,9 @@ export component Main() {
             })
             .unwrap();
     }
-    let mut radial = SpriteRadialFill {
-        amount: 0.25,
-        start_angle: std::f32::consts::FRAC_PI_2,
-        clockwise: false,
-    };
+    let mut radial = SpriteRadialFill::new(0.25, std::f32::consts::FRAC_PI_2, false);
     tree.set_sprite_radial_fill(sprite, Some(radial)).unwrap();
-    let mut paint = NineSliceStyle {
-        horizontal_stretch: AxisStretchMode::Tile,
-        vertical_stretch: AxisStretchMode::TileFit,
-        omit_center: true,
-    };
+    let mut paint = NineSliceStyle::new(AxisStretchMode::Tile, AxisStretchMode::TileFit, true);
     tree.set_nine_slice_style(slices, paint).unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([100.0, 80.0])));
     let sample = |tree: &UiTree, node, local| {
@@ -128,7 +120,7 @@ export component Main() {
     assert!(!sample(&tree, sprite, [24.0, 24.0]));
     assert!(sample(&tree, slices, [1.0, 1.0]));
     assert!(!sample(&tree, slices, [16.0, 16.0]));
-    radial.clockwise = true;
+    radial = radial.with_clockwise(true);
     tree.set_sprite_radial_fill(sprite, Some(radial)).unwrap();
     paint.horizontal_stretch = AxisStretchMode::Stretch;
     tree.set_nine_slice_style(slices, paint).unwrap();

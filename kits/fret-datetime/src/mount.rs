@@ -1197,16 +1197,17 @@ impl DateTimeMount {
                     self.spec.projections(),
                     node,
                     Some(part),
-                    Projection {
-                        pseudo,
-                        state: Some(if open { "open" } else { "closed" }),
-                        semantics: ControlSemantics {
+                    {
+                        let mut projection = Projection::default();
+                        projection.pseudo = pseudo;
+                        projection.state = Some(if open { "open" } else { "closed" });
+                        projection.semantics = ControlSemantics {
                             has_popup: Some(HasPopup::Grid),
                             controls: open.then_some(grid_node).into_iter().collect(),
                             actions: SemanticsActions::ACTIVATE,
                             ..Default::default()
-                        },
-                        ..Default::default()
+                        };
+                        projection
                     },
                 );
             }
@@ -1400,10 +1401,11 @@ impl DateTimeMount {
                 self.spec.projections(),
                 dialog,
                 Some(DIALOG),
-                Projection {
-                    state: Some(status),
-                    semantics,
-                    ..Default::default()
+                {
+                    let mut projection = Projection::default();
+                    projection.state = Some(status);
+                    projection.semantics = semantics;
+                    projection
                 },
             );
         }
@@ -1435,9 +1437,10 @@ impl DateTimeMount {
             self.spec.projections(),
             input,
             Some(INPUT),
-            Projection {
-                state: Some(status),
-                ..projection(semantics)
+            {
+                let mut projection = projection(semantics);
+                projection.state = Some(status);
+                projection
             },
         )
     }
@@ -1689,9 +1692,10 @@ impl DateTimeMount {
             self.spec.projections(),
             node,
             Some(part),
-            Projection {
-                active,
-                ..projection(semantics)
+            {
+                let mut projection = projection(semantics);
+                projection.active = active;
+                projection
             },
         );
     }
@@ -2308,11 +2312,12 @@ impl DateTimeMount {
             self.spec.projections(),
             node,
             Some(part),
-            Projection {
-                pseudo: state,
-                state: open.map(|open| if open { "open" } else { "closed" }),
-                semantics,
-                ..Default::default()
+            {
+                let mut projection = Projection::default();
+                projection.pseudo = state;
+                projection.state = open.map(|open| if open { "open" } else { "closed" });
+                projection.semantics = semantics;
+                projection
             },
         );
     }
@@ -2443,10 +2448,11 @@ fn day_projection(
 }
 
 fn projection(semantics: ControlSemantics) -> Projection {
-    Projection {
-        pseudo: semantics.state,
-        semantics,
-        ..Default::default()
+    {
+        let mut projection = Projection::default();
+        projection.pseudo = semantics.state;
+        projection.semantics = semantics;
+        projection
     }
 }
 

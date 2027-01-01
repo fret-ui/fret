@@ -289,6 +289,8 @@ impl NativeWindow {
             let titlebar = options.titlebar(inner_size, coordinates.dpi(), window.is_resizable());
             let mut environment = HostEnvironment::native(window.as_ref(), None, None);
             environment.theme = options.theme.or(environment.theme);
+            let mut environment_sync = EnvironmentSync::default();
+            environment_sync.observe(coordinates.dpi(), coordinates.scale(), &environment);
             #[cfg(feature = "backend-wgpu")]
             let pacing = WindowPacing::new(window.as_ref(), Instant::now());
             #[cfg(target_os = "windows")]
@@ -298,7 +300,7 @@ impl NativeWindow {
             let windows_ime = windows_ime.map(|ime| Box::new(ime) as Box<dyn ime::WindowsImeSeam>);
             Self {
                 environment, options,
-                environment_sync: EnvironmentSync::default(),
+                environment_sync,
                 revealed: false, occluded: false,
                 focused,
                 #[cfg(target_os = "windows")]

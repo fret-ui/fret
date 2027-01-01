@@ -135,15 +135,7 @@ fn glyph_length_edits_keep_the_unchanged_suffix_and_following_quad() {
     let mut list = DrawList::new();
     let font = font_test_data::AHEM;
     let charmap = skrifa::FontRef::from_index(font, 0).unwrap().charmap();
-    let fonts = font_resolver(|_| {
-        Some(FontSource {
-            data: font,
-            index: 0,
-            normalized_coords: &[],
-            embolden: false,
-            skew_degrees: None,
-        })
-    });
+    let fonts = font_resolver(|_| Some(FontSource::new(font, 0, &[], false, None)));
     let glyph = |ch, x, y| PositionedGlyph {
         key: GlyphKey {
             font_id: 0,

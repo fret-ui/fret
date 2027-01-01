@@ -251,7 +251,7 @@ fn visual_hot_swap_preserves_inline_geometry_and_layout_cache() {
     assert_eq!(tree.dirty_flags(id), DirtyFlags::PAINT);
     extract_draw_list(&tree, id, &mut text, &mut paint, 1.0, &mut draw);
     assert!(draw.commands().iter().any(|cmd| matches!(cmd, DrawCmd::Sprite { texture: TextureId(2), uv, tint, .. } if uv.u0 == 0.5 && tint.r == 0.25)));
-    assert!(draw.commands().iter().any(|cmd| matches!(cmd, DrawCmd::Sprite { texture: TextureId(3), paint: Some(id), .. } if draw.texture_paint(*id).and_then(|paint| paint.radial_fill).is_some_and(|fill| fill.amount == 0.75))));
+    assert!(draw.commands().iter().any(|cmd| matches!(cmd, DrawCmd::Sprite { texture: TextureId(3), paint: Some(id), .. } if draw.texture_paint(*id).and_then(|paint| paint.radial_fill).is_some_and(|fill| fill.amount() == 0.75))));
 
     tree.clear_dirty();
     assert!(catalog.set_visual("map", icon()));

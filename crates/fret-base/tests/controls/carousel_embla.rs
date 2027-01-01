@@ -835,8 +835,8 @@ export component Main() {
         .unwrap()
         .parts()
         .iter()
-        .filter(|p| p.owner.part.0 == "slide")
-        .map(|p| p.node)
+        .filter(|p| p.owner().part().0 == "slide")
+        .map(|p| p.node())
         .collect();
     assert_eq!(legacy_slides.len(), 2);
     assert!(scene.tree.eligibility(legacy_slides[0]).is_painted());
@@ -851,7 +851,7 @@ export component Main() {
             .unwrap()
             .parts()
             .iter()
-            .any(|p| p.owner.part.0 == "carousel_track")
+            .any(|p| p.owner().part().0 == "carousel_track")
     );
 
     // Compound CarouselRoot mounts cleanly with nested ProgressBar and animates carousel_track!
@@ -862,9 +862,9 @@ export component Main() {
         .unwrap()
         .parts()
         .iter()
-        .find(|p| p.owner.part.0 == "carousel_track")
+        .find(|p| p.owner().part().0 == "carousel_track")
         .expect("CarouselContent must register carousel_track")
-        .node;
+        .node();
     scene.click("compound_next");
     scene.settle(240);
     assert_eq!(scene.page("compound_car"), 2);
@@ -1521,10 +1521,10 @@ export component Main() {
         &mut ctrl.tree,
         &mut ctrl.store,
         edit,
-        WriteOutcome::Rejected(fret_base::WriteRejection {
-            code: "rejected".into(),
-            message: "denied".into(),
-        }),
+        WriteOutcome::Rejected(fret_base::WriteRejection::new(
+            "rejected".into(),
+            "denied".into()
+        )),
     ));
     ctrl.base
         .flush(&mut ctrl.tree, &mut ctrl.store, &mut ctrl.mount)
@@ -2465,8 +2465,8 @@ export component Main() {
         .unwrap()
         .parts()
         .iter()
-        .filter(|p| p.owner.part.0 == "carousel_thumb")
-        .map(|p| p.node)
+        .filter(|p| p.owner().part().0 == "carousel_thumb")
+        .map(|p| p.node())
         .collect();
     assert_eq!(thumb_buttons.len(), 5);
     for &btn in &thumb_buttons {
@@ -2504,8 +2504,8 @@ export component Main() {
             .unwrap()
             .parts()
             .iter()
-            .filter(|p| p.owner.part.0 == "carousel_thumb")
-            .map(|p| p.node)
+            .filter(|p| p.owner().part().0 == "carousel_thumb")
+            .map(|p| p.node())
             .collect();
         assert_eq!(
             btns.len(),
@@ -2555,16 +2555,20 @@ export component Main() {
             let vp_node = state
                 .parts()
                 .iter()
-                .find(|p| p.owner.part.0 == "viewport")
+                .find(|p| p.owner().part().0 == "viewport")
                 .unwrap()
-                .node;
+                .node();
             let vp_h = story.tree.content_bounds(vp_node).unwrap().height;
             assert!(
                 vp_h >= 160.0 * font_scale.max(1.0) * 0.9,
                 "{label}: vertical viewport height {vp_h} did not scale cleanly with font_scale={font_scale}"
             );
-            for slide in state.parts().iter().filter(|p| p.owner.part.0 == "slide") {
-                for &child in story.tree.children(slide.node) {
+            for slide in state
+                .parts()
+                .iter()
+                .filter(|p| p.owner().part().0 == "slide")
+            {
+                for &child in story.tree.children(slide.node()) {
                     let card_h = story.tree.bounds(child).unwrap().height;
                     assert!(
                         card_h <= vp_h + 1.0,

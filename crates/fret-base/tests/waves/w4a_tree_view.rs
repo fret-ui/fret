@@ -240,8 +240,7 @@ impl Scene {
 
 #[test]
 fn shift_arrows_extend_and_shrink_from_the_active_anchor() {
-    let mut disabled = TreeRow::new_typed("disabled", "Disabled");
-    disabled.disabled = true;
+    let disabled = TreeRow::new_typed("disabled", "Disabled").with_disabled(true);
     let mut scene = Scene::new(
         100.0,
         5,
@@ -338,12 +337,11 @@ fn viewport_and_offscreen_editor_can_exceed_thirty_two_slots() {
 
 #[test]
 fn only_a_collapsed_branch_arms_the_drag_hover_clock() {
-    let mut expanded = TreeRow::new_typed("expanded", "Expanded");
-    expanded.expanded = true;
-    let mut expanded_child = TreeRow::new_typed("expanded-child", "Expanded child");
-    expanded_child.parent = Some("expanded".into());
-    let mut collapsed_child = TreeRow::new_typed("collapsed-child", "Collapsed child");
-    collapsed_child.parent = Some("collapsed".into());
+    let expanded = TreeRow::new_typed("expanded", "Expanded").with_expanded(true);
+    let expanded_child =
+        TreeRow::new_typed("expanded-child", "Expanded child").with_parent(Some("expanded".into()));
+    let collapsed_child = TreeRow::new_typed("collapsed-child", "Collapsed child")
+        .with_parent(Some("collapsed".into()));
     let mut scene = Scene::new(
         180.0,
         9,
@@ -493,10 +491,8 @@ fn tree_projects_the_navigating_seat_and_discards_retired_cursors() {
 
 #[test]
 fn tree_drop_locks_apply_to_hover_and_stationary_release() {
-    let mut parent = TreeRow::new_typed("parent", "Parent");
-    parent.expanded = true;
-    let mut child = TreeRow::new_typed("child", "Child");
-    child.parent = Some("parent".into());
+    let parent = TreeRow::new_typed("parent", "Parent").with_expanded(true);
+    let child = TreeRow::new_typed("child", "Child").with_parent(Some("parent".into()));
     let mut scene = Scene::new(
         80.0,
         4,
@@ -918,7 +914,7 @@ fn t04_one_leaf_publication_is_independent_of_model_size() {
         assert_eq!(s.view().resident_slots(), resident);
         assert_eq!(stats.slot_validations(), 1);
         assert_eq!((stats.sibling_visits(), stats.reindexed()), (0, 0));
-        assert_eq!(s.view().row("2").unwrap().label, "renamed");
+        assert_eq!(s.view().row("2").unwrap().label(), "renamed");
         let label = s.view().row_path(&"2".into(), "label").unwrap();
         assert_eq!(s.store.get(label).unwrap().as_str(), Some("renamed"));
         assert_eq!(
@@ -957,16 +953,13 @@ fn t04_one_leaf_publication_is_independent_of_model_size() {
 }
 
 fn child(key: impl Into<RowKey>, parent: &str, label: &str) -> TreeRow<RowKey> {
-    let mut row = TreeRow::new_typed(key, label);
-    row.parent = Some(parent.into());
-    row
+    TreeRow::new_typed(key, label).with_parent(Some(parent.into()))
 }
 
 #[test]
 fn tree_tail_inserts_bound_sibling_work_at_100k() {
     use fret_base::TreeDelta;
-    let mut root = TreeRow::new_typed("parent", "Parent");
-    root.expanded = true;
+    let root = TreeRow::new_typed("parent", "Parent").with_expanded(true);
     let mut scene = Scene::new(60., 5, None, [root]);
     for start in (0..100_000).step_by(500) {
         let stats = scene
@@ -1080,8 +1073,7 @@ fn tree_tail_ordinals_follow_edits_filter_cycles_and_rollback() {
 #[test]
 fn t05_thousand_siblings_round_trip_in_order_with_stable_selection() {
     use fret_base::TreeDelta;
-    let mut root = TreeRow::new_typed("root", "Root");
-    root.expanded = true;
+    let root = TreeRow::new_typed("root", "Root").with_expanded(true);
     let rows = || (0..1000).map(|i| child(i.to_string(), "root", "Leaf"));
     let mut s = Scene::new(
         100.,
@@ -1099,7 +1091,7 @@ fn t05_thousand_siblings_round_trip_in_order_with_stable_selection() {
             &mut s.tree,
             &mut s.store,
             s.id,
-            rows().map(|row| TreeDelta::Remove(row.key)),
+            rows().map(|row| TreeDelta::Remove(row.into_key())),
         )
         .unwrap();
     assert!(stats.sibling_visits() <= 4000);
@@ -1173,7 +1165,14 @@ fn t05_filtered_subtree_keeps_draft_selection_and_reading_anchor() {
         .unwrap();
     assert!(s.view().row_info("a").is_none());
     assert_eq!(s.view().row_info("leaf").unwrap().depth, 2);
-    assert_eq!(s.view().row("branch").unwrap().parent.as_deref(), Some("b"));
+    assert_eq!(
+        s.view()
+            .row("branch")
+            .unwrap()
+            .parent()
+            .map(|key| key.as_str()),
+        Some("b")
+    );
     s.runtime
         .update_row_label(&mut s.tree, &mut s.store, s.id, "a", "Match again")
         .unwrap();
@@ -1272,7 +1271,7 @@ fn rejected_window_retains_model_tokens_scroll_selection_and_draft() {
         "{error:?}"
     );
     assert!(s.view().visible_keys().eq(&before));
-    assert_eq!(s.view().row("12").unwrap().label, "Row 12");
+    assert_eq!(s.view().row("12").unwrap().label(), "Row 12");
     assert_eq!(s.tree.scroll_offset(s.viewport), scroll);
     assert_eq!(s.selection(), selection);
     assert_eq!(s.tree.focused(), Some(editor));
@@ -1305,7 +1304,7 @@ fn replacement_is_a_new_identity_and_explicit_locks_outlive_removal() {
         .unwrap();
     s.key(KeyCode::Enter, false);
     assert!(!s.store.publish_frame(&mut s.tree, []).unwrap().into_actions().any(|a| matches!(a, UiAction::Trigger {payload: Some(v), ..} if v.as_object().is_some_and(|m| m.contains_key("label")))));
-    assert_eq!(s.view().row("a").unwrap().label, "Host replacement");
+    assert_eq!(s.view().row("a").unwrap().label(), "Host replacement");
     assert_eq!(s.view().row_flags(&"a".into()), Some(flags));
     s.runtime
         .remove_subtree(&mut s.tree, &mut s.store, s.id, "a")
@@ -1324,8 +1323,7 @@ fn replacement_is_a_new_identity_and_explicit_locks_outlive_removal() {
 
 #[test]
 fn collapsed_destination_releases_temporary_expansion_after_commit() {
-    let mut a = TreeRow::new_typed("a", "A");
-    a.expanded = true;
+    let a = TreeRow::new_typed("a", "A").with_expanded(true);
     let mut s = Scene::new(
         100.,
         6,
@@ -1336,7 +1334,7 @@ fn collapsed_destination_releases_temporary_expansion_after_commit() {
     s.runtime
         .move_subtree(&mut s.tree, &mut s.store, s.id, "x", (Some("b".into()), 0))
         .unwrap();
-    assert!(!s.view().row("b").unwrap().expanded);
+    assert!(!s.view().row("b").unwrap().expanded());
     assert_eq!(s.tree.focused(), Some(editor));
     assert_eq!(s.tree.text_edit(editor).unwrap().draft(), "draft");
     s.key(KeyCode::Enter, false);
@@ -1390,15 +1388,14 @@ fn draft_pin_survives_rollback_but_never_creates_a_match() {
 
 #[test]
 fn hidden_children_remove_disclosure_without_changing_expansion() {
-    let mut a = TreeRow::new_typed("a", "A");
-    a.expanded = true;
+    let a = TreeRow::new_typed("a", "A").with_expanded(true);
     let mut s = Scene::new(100., 6, None, [a, child("x", "a", "X")]);
     let mut flags = s.view().row_flags(&"x".into()).unwrap();
     flags.hidden = true;
     s.runtime
         .update_row_flags(&mut s.tree, &mut s.store, s.id, "x", flags)
         .unwrap();
-    assert!(s.view().row("a").unwrap().expanded);
+    assert!(s.view().row("a").unwrap().expanded());
     let semantics = s
         .tree
         .control_semantics(s.view().row_node("a").unwrap())

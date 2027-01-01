@@ -587,7 +587,7 @@ fn linked_studio_app_compiles_and_verifies() {
     assert_eq!(snapshot.host_schema_hash, binding_hash);
     let host_bus = verify_host_bus_bindings(host_bus).expect("valid HostBusBindings section");
     let controller_hashes: BTreeSet<_> = (0..host_bus.header.control_wrap_count as usize)
-        .map(|index| host_bus.control_wrap(index).unwrap().controller_tag_hash)
+        .map(|index| host_bus.control_wrap(index).unwrap().controller_tag_hash())
         .collect();
     for name in [
         "headless::ColorPicker",
@@ -640,8 +640,8 @@ fn linked_studio_app_compiles_and_verifies() {
     }
 
     assert_studio_entry_rom(
-        SafeBytes(section(SectionKind::TemplateRom)),
-        SafeBytes(section(SectionKind::StringAndSymPool)),
+        SafeBytes::new(section(SectionKind::TemplateRom)),
+        SafeBytes::new(section(SectionKind::StringAndSymPool)),
         section(SectionKind::FlatExprDag),
     );
 }
@@ -722,7 +722,7 @@ fn assert_theme_state_loads(dags: &[u8], theme_dag: usize, expected_slots: [u16;
     let (count, ops_start) = verify_flat_expr_dag_directory(dags, BundleRole::App)
         .expect("valid expression DAG directory");
     assert!(theme_dag < count);
-    let dags = SafeBytes(dags);
+    let dags = SafeBytes::new(dags);
     let entry = 16 + theme_dag * 16;
     let offset = ops_start + dags.u32_le(entry).unwrap() as usize * 8;
     let length = usize::from(dags.u16_le(entry + 4).unwrap()) * 8;
@@ -731,7 +731,7 @@ fn assert_theme_state_loads(dags: &[u8], theme_dag: usize, expected_slots: [u16;
     let slots: BTreeSet<_> = ops
         .iter()
         .filter(|op| op[0] == OP_LOAD_STATE)
-        .map(|op| SafeBytes(op).u16_le(2).unwrap())
+        .map(|op| SafeBytes::new(op).u16_le(2).unwrap())
         .collect();
     assert_eq!(
         slots,

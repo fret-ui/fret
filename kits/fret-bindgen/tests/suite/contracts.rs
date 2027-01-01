@@ -69,15 +69,15 @@ fn generated_contracts_cover_all_five_verified_tables() {
         .enumerate()
     {
         let verified = bus.entry_port(index).unwrap();
-        assert_eq!(rust.id, verified.port_id);
-        assert_eq!(port.id, verified.port_id);
-        assert_eq!(rust.entry_hash, verified.comp_name_hash);
-        assert_eq!(rust.name_hash, verified.port_name_hash);
-        assert_eq!(rust.type_layout_hash, verified.type_layout_hash);
-        assert_eq!(rust.kind as u8, verified.port_kind as u8);
-        assert_eq!(port.kind as u8, verified.port_kind as u8);
-        assert_eq!(rust.required, verified.flags & 1 != 0);
-        assert_eq!(rust.inout, verified.flags & 2 != 0);
+        assert_eq!(rust.id, verified.port_id());
+        assert_eq!(port.id, verified.port_id());
+        assert_eq!(rust.entry_hash, verified.comp_name_hash());
+        assert_eq!(rust.name_hash, verified.port_name_hash());
+        assert_eq!(rust.type_layout_hash, verified.type_layout_hash());
+        assert_eq!(rust.kind as u8, verified.port_kind() as u8);
+        assert_eq!(port.kind as u8, verified.port_kind() as u8);
+        assert_eq!(rust.required, verified.flags() & 1 != 0);
+        assert_eq!(rust.inout, verified.flags() & 2 != 0);
     }
     let parameters: Vec<_> = contract
         .entry_ports

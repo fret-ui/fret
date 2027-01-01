@@ -587,7 +587,7 @@ const PARAM_TYPES: &[MaterialShaderParamType] = {
 
 fn encode_material(shader: &MaterialShaderRef) -> Option<Material> {
     let params = shader
-        .params
+        .params()
         .iter()
         .map(|p| {
             let ty = match &p.ty {
@@ -607,14 +607,14 @@ fn encode_material(shader: &MaterialShaderRef) -> Option<Material> {
         })
         .collect::<Option<_>>()?;
     let sites = shader
-        .sites
+        .sites()
         .iter()
-        .map(|s| (s.path.clone(), s.span))
+        .map(|s| (s.path().to_owned(), s.span()))
         .collect();
     Some((
-        shader.name.clone(),
-        shader.param_schema_hash,
-        shader.byte_size,
+        shader.name().to_owned(),
+        shader.param_schema_hash(),
+        shader.byte_size(),
         params,
         sites,
     ))
@@ -642,15 +642,15 @@ fn decode_material(
         .collect::<Option<_>>()?;
     let sites = sites
         .into_iter()
-        .map(|(path, span)| MaterialShaderSite { path, span })
+        .map(|(path, span)| MaterialShaderSite::new(path, span))
         .collect();
-    Some(MaterialShaderRef {
+    Some(MaterialShaderRef::new(
         name,
         param_schema_hash,
         byte_size,
         params,
         sites,
-    })
+    ))
 }
 
 type Metadata = (
@@ -717,25 +717,25 @@ fn publish(path: &Path, key: &Key, output: &CompileOutput) -> Result<()> {
         output
             .projected_sources
             .iter()
-            .map(|s| (&s.path, s.span))
+            .map(|s| (s.path(), s.span()))
             .collect::<Vec<_>>(),
         output
             .emit_sources
             .iter()
-            .map(|s| (s.dag, &s.path, s.span))
+            .map(|s| (s.dag(), s.path(), s.span()))
             .collect::<Vec<_>>(),
         &output.global_sources,
         output
             .row_templates
             .iter()
-            .map(|s| (&s.path, &s.reference, &s.rom_entry))
+            .map(|s| (s.path(), s.reference(), s.rom_entry()))
             .collect::<Vec<_>>(),
         &output.internal_row_entries,
         output
             .host_types
             .nominal
             .iter()
-            .map(|(id, t)| (id, t.kind as u8, &t.name, &t.members))
+            .map(|(id, t)| (id, t.kind() as u8, t.name(), t.members()))
             .collect::<Vec<_>>(),
         &output.host_types.actions,
         &output.icon_assets,
@@ -803,28 +803,22 @@ fn load(path: &Path, key: &Key, package: &Package) -> Option<UiBlueprint> {
     for (path, span) in projected {
         output
             .projected_sources
-            .push(ProjectedSource { path, span });
+            .push(ProjectedSource::new(path, span));
     }
     for (dag, path, span) in emits {
-        output.emit_sources.push(EmitSource { dag, path, span });
+        output.emit_sources.push(EmitSource::new(dag, path, span));
     }
     output.global_sources = globals;
     for (path, reference, rom_entry) in rows {
-        output.row_templates.push(RowTemplateEntry {
-            path,
-            reference,
-            rom_entry,
-        });
+        output
+            .row_templates
+            .push(RowTemplateEntry::new(path, reference, rom_entry));
     }
     output.internal_row_entries = internal;
     for (id, kind, name, members) in types {
         output.host_types.nominal.insert(
             id,
-            HostType {
-                kind: NominalTypeKind::from_u8(kind)?,
-                name,
-                members,
-            },
+            HostType::new(NominalTypeKind::from_u8(kind)?, name, members),
         );
     }
     output.host_types.actions = actions;

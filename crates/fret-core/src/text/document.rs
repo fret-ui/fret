@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::{iter, ops::Range, sync::OnceLock};
 
 use rustc_hash::FxHashMap;
@@ -130,6 +131,7 @@ impl UiTree {
         }
         self.clear_document_selections_in(id);
         if enabled {
+            self.note(id, Caps::TEXT);
             self.text_selection_scopes.insert(id);
         } else {
             self.text_selection_scopes.remove(&id);

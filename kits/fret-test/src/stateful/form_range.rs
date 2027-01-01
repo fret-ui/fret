@@ -198,9 +198,9 @@ impl Form {
         );
         assert_eq!(
             ui.tree.state_attr(self.field.node, "data-error-code"),
-            issue.map(|issue| issue.code.as_str())
+            issue.map(|issue| issue.code().as_str())
         );
-        let message = issue.map_or("", |issue| issue.message.as_str());
+        let message = issue.map_or("", |issue| issue.message().as_str());
         assert!(
             matches!(ui.tree.text_content(self.feedback), Some(fret_core::text::TextContent::Plain(text)) if text == message)
         );
@@ -345,10 +345,7 @@ fn replay_form(mode: u8, frames: &mut FrameAudit<'_>, observed: &mut Observation
             observed.form_submit_acks += 1;
         }
         1 => {
-            let denial = WriteRejection {
-                code: "write-denied".into(),
-                message: "Title is locked".into(),
-            };
+            let denial = WriteRejection::new("write-denied".into(), "Title is locked".into());
             assert!(acknowledge(
                 &mut ui,
                 edit,
@@ -432,10 +429,7 @@ fn validate_draft(
     frames: &mut FrameAudit<'_>,
     observed: &mut Observations,
 ) {
-    let duplicate = WriteRejection {
-        code: "duplicate".into(),
-        message: "Title is already taken".into(),
-    };
+    let duplicate = WriteRejection::new("duplicate".into(), "Title is already taken".into());
     let current = form.start_validation(ui, frames, "form validates draft");
     assert!(
         !ui.base

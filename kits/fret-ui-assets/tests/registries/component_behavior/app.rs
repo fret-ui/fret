@@ -672,7 +672,7 @@ frame(key: "primary_ink", w: 0dp, h: 0dp, bg: $AppTokens.text.primary, hit: .non
                 assert!(
                     !pressed
                         .decoration
-                        .is_some_and(|d| d.shadows.iter().any(|s| s.inset))
+                        .is_some_and(|d| d.shadows.iter().any(|s| s.inset()))
                 );
                 if theme == "high-contrast" {
                     assert!(
@@ -709,10 +709,10 @@ frame(key: "primary_ink", w: 0dp, h: 0dp, bg: $AppTokens.text.primary, hit: .non
         );
         assert_eq!(decoration.ring_offset, 0.0);
         let marked = decoration.shadows.iter().any(|mark| {
-            mark.inset
-                && mark.blur == 0.0
-                && mark.spread >= 2.0
-                && contrast_over(mark.color, fill) >= 3.0
+            mark.inset()
+                && mark.blur() == 0.0
+                && mark.spread() >= 2.0
+                && contrast_over(mark.color(), fill) >= 3.0
         });
         assert_eq!(marked, theme == "high-contrast", "{theme}");
     }
@@ -828,7 +828,7 @@ fn segmented_tabs_and_segments_retarget_the_pill_during_scroll_in_both_direction
                         .unwrap()
                         .shadows
                         .iter()
-                        .any(|shadow| !shadow.inset && shadow.blur > 0.0)
+                        .any(|shadow| !shadow.inset() && shadow.blur() > 0.0)
                 );
             }
 
@@ -1442,7 +1442,7 @@ fn standalone_gallery_filters_recent_exports_without_a_host_store() {
     let control = ui
         .base
         .control(combo)
-        .unwrap_or_else(|| ui.base.part_owner(combo).unwrap().control);
+        .unwrap_or_else(|| ui.base.part_owner(combo).unwrap().control());
     let search = ui
         .base
         .state(control)

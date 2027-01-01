@@ -169,7 +169,7 @@ pub(super) fn part(ui: &HostedSurface, owner: NodeId, role: &'static str) -> Res
     let control = ui
         .controls
         .control(owner)
-        .or_else(|| ui.controls.part_owner(owner).map(|owner| owner.control))
+        .or_else(|| ui.controls.part_owner(owner).map(|owner| owner.control()))
         .and_then(|id| ui.controls.state(id))
         .ok_or_else(|| format!("missing controller for {owner:?}"))?;
     control

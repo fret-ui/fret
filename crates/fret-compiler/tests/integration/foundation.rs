@@ -164,26 +164,26 @@ truncate_with_inline_margin = "warn"
     assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
     assert!(ws_opt.is_none());
     let app = app_opt.expect("parsed studio_workbench manifest");
-    assert_eq!(app.name, "studio_workbench");
-    assert_eq!(app.version, [1, 0, 0]);
-    assert_eq!(app.role, PackageRole::App);
-    assert_eq!(app.entry.as_deref(), Some("src/workbench.fret"));
-    assert_eq!(app.mod_target, None);
+    assert_eq!(app.name(), "studio_workbench");
+    assert_eq!(app.version(), [1, 0, 0]);
+    assert_eq!(app.role(), PackageRole::App);
+    assert_eq!(app.entry(), Some("src/workbench.fret"));
+    assert_eq!(app.mod_target(), None);
     assert_eq!(
-        app.exports.get(".").map(String::as_str),
+        app.exports().get(".").map(String::as_str),
         Some("src/workbench.fret")
     );
     assert_eq!(
-        app.exports.get("./types").map(String::as_str),
+        app.exports().get("./types").map(String::as_str),
         Some("src/studio_types.fret")
     );
-    assert_eq!(app.cursors["eyedropper"].hotspot, [2, 22]);
+    assert_eq!(app.cursors()["eyedropper"].hotspot(), [2, 22]);
     assert_eq!(
-        app.lints.effective_level("empty_stretch_in_fit"),
+        app.lints().effective_level("empty_stretch_in_fit"),
         Some(LintLevel::Deny)
     );
     assert_eq!(
-        app.lints.effective_level("truncate_with_inline_margin"),
+        app.lints().effective_level("truncate_with_inline_margin"),
         Some(LintLevel::Warn)
     );
 
@@ -192,7 +192,7 @@ truncate_with_inline_margin = "warn"
     usage.used_dependencies.insert("@fret_ui/controls".into());
     usage.used_font_families.insert("Inter".into());
     usage.used_font_families.insert("JetBrains Mono".into());
-    for g in &app.asset_includes {
+    for g in app.asset_includes() {
         usage.used_asset_globs.insert(g.clone());
     }
     let lint_diags = lint_manifest(&app, &usage, "fret.toml");
@@ -229,11 +229,11 @@ include = ["assets/frames/*.png"]
         "unexpected mod diagnostics: {mod_diags:?}"
     );
     let m = mod_opt.expect("parsed mod manifest");
-    assert_eq!(m.role, PackageRole::Mod);
-    let mt = m.mod_target.expect("mod_target");
-    assert_eq!(mt.target, "@phantom_rpg/hud");
-    assert_eq!(mt.target_version.min, [1, 0, 0]);
-    assert_eq!(mt.target_version.max_excl, [2, 0, 0]);
+    assert_eq!(m.role(), PackageRole::Mod);
+    let mt = m.mod_target().expect("mod_target");
+    assert_eq!(mt.target(), "@phantom_rpg/hud");
+    assert_eq!(mt.target_version().min, [1, 0, 0]);
+    assert_eq!(mt.target_version().max_excl, [2, 0, 0]);
 }
 
 #[test]
@@ -388,9 +388,9 @@ catalog = "controls/catalog.json"
     assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
     assert_eq!(
         pkg.expect("manifest")
-            .controls
+            .controls()
             .as_ref()
-            .map(|c| c.catalog.as_str()),
+            .map(|c| c.catalog()),
         Some("controls/catalog.json")
     );
 
@@ -409,7 +409,7 @@ catalog = "controls/catalog.json"
             diags.iter().any(|d| d.code == "E604"),
             "expected E604 for `{bad}`, got {diags:?}"
         );
-        assert!(pkg.is_some_and(|m| m.controls.is_none()));
+        assert!(pkg.is_some_and(|m| m.controls().is_none()));
     }
 
     let bad_controls_field = r#"
@@ -476,20 +476,8 @@ redundant_coalesce_or_opt_chain = { level = "allow", priority = 100 }
 
     // Direct ResolvedLintConfig priority tie-breaking check.
     let mut cfg = ResolvedLintConfig::default();
-    cfg.set_group(
-        LintGroup::Layout,
-        LintSetting {
-            level: LintLevel::Deny,
-            priority: 5,
-        },
-    );
-    cfg.set_rule(
-        "empty_stretch_in_fit",
-        LintSetting {
-            level: LintLevel::Warn,
-            priority: 1,
-        },
-    );
+    cfg.set_group(LintGroup::Layout, LintSetting::new(LintLevel::Deny, 5));
+    cfg.set_rule("empty_stretch_in_fit", LintSetting::new(LintLevel::Warn, 1));
     assert_eq!(
         cfg.effective_level("empty_stretch_in_fit"),
         Some(LintLevel::Deny)
@@ -583,4 +571,83 @@ fn syntax_bridge_maps_valid_and_invalid_modules() {
         "@fret(1)\n@unknown_dir(1)\ncomponent App() {}\n",
     );
     assert!(bad_dir.iter().any(|d| d.code == "E108"));
+}
+
+#[test]
+fn programmatic_workspace_dependencies_compile_and_enforce_versions() {
+    use fret_compiler::{DependencySpec, WorkspaceManifest, compile_package};
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text("client/fret.toml", "[package]\nname='client'\nversion='1.0'\nrole='app'\nentry='main.fret'\n[dependencies]\nwidgets={workspace=true}");
+    fs.insert_text(
+        "client/main.fret",
+        "@fret(1)\nimport { Widget } from \"widgets\"\nexport component Main() { Widget() }",
+    );
+    fs.insert_text(
+        "shared/fret.toml",
+        "[package]\nname='widgets'\nversion='1.2.0'\nrole='library'\n[exports]\n'.'='widget.fret'",
+    );
+    fs.insert_text(
+        "shared/widget.fret",
+        "@fret(1)\nexport component Widget() { row }",
+    );
+    let mut workspace = WorkspaceManifest::default();
+    workspace.members.push("client".into());
+    let spec = DependencySpec::from_path("shared")
+        .unwrap()
+        .with_version(">=1.1, <2")
+        .unwrap();
+    assert_eq!(spec.version(), Some(">=1.1, <2"));
+    assert_eq!(spec.path(), Some("shared"));
+    workspace
+        .dependencies
+        .insert("widgets".into(), spec.clone());
+    let compile =
+        |ws: &WorkspaceManifest| compile_package(&fs, "client", Some(ws), &Default::default());
+    let output = compile(&workspace);
+    assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+    workspace
+        .dependencies
+        .insert("widgets".into(), spec.with_version("2.*").unwrap());
+    assert!(
+        compile(&workspace)
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E609")
+    );
+}
+
+#[test]
+fn dependency_constructors_share_manifest_validation() {
+    use fret_compiler::DependencySpec;
+    assert!(DependencySpec::from_workspace().workspace());
+    assert!(DependencySpec::from_workspace().with_version("1").is_none());
+    assert!(DependencySpec::from_path("../sibling").is_some());
+    for version in ["*", "1.x", "=1.2.*", "^1.2", "~1", "1.2.0", ">=1, <2"] {
+        assert_eq!(
+            DependencySpec::from_version(version).unwrap().version(),
+            Some(version)
+        );
+    }
+    for (kind, bad, code) in [
+        ("version", "1.*.*", "E609"),
+        ("version", "1,", "E609"),
+        ("version", "^^1", "E609"),
+        ("path", "/root", "E604"),
+        ("path", "", "E604"),
+        ("path", "a\\b", "E604"),
+    ] {
+        let spec = if kind == "path" {
+            DependencySpec::from_path(bad)
+        } else {
+            DependencySpec::from_version(bad)
+        };
+        assert!(spec.is_none());
+        let text = format!("[workspace.dependencies]\nwidgets={{ {kind}='{bad}' }}");
+        let (_, ws, diagnostics) = parse_manifest(&MemoryPackageFs::new(), "", &text, None);
+        assert!(
+            diagnostics.iter().any(|d| d.code == code),
+            "{diagnostics:?}"
+        );
+        assert!(ws.unwrap().dependencies.is_empty());
+    }
 }

@@ -9,6 +9,7 @@ pub type ComponentContracts = BTreeMap<String, BTreeMap<u32, ComponentContract>>
 
 /// The checked slots and exported parts of a component declaration.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ComponentContract {
     /// Declaration-level slot signatures, with generic type parameters left symbolic.
     pub slots: BTreeSet<SlotContract>,
@@ -21,26 +22,68 @@ pub struct ComponentContract {
 /// A slot's checked payload and call-site constraints.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SlotContract {
+    pub(crate) name: String,
+    pub(crate) fields: Vec<SlotField>,
+    pub(crate) required: bool,
+    pub(crate) has_fallback: bool,
+    pub(crate) cardinality: SlotCardinality,
+    pub(crate) anchored: bool,
+    pub(crate) repeatable: bool,
+    pub(crate) part: Option<String>,
+    pub(crate) parts: BTreeSet<String>,
+    pub(crate) capability_mask: u8,
+}
+
+impl SlotContract {
     /// Name targeted by a fill.
-    pub name: String,
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Payload fields in declaration order.
-    pub fields: Vec<SlotField>,
+    pub fn fields(&self) -> &[SlotField] {
+        &self.fields
+    }
+
     /// Whether callers must supply a fill.
-    pub required: bool,
+    pub const fn required(&self) -> bool {
+        self.required
+    }
+
     /// Whether at least one declaration branch supplies a fallback body.
-    pub has_fallback: bool,
+    pub const fn has_fallback(&self) -> bool {
+        self.has_fallback
+    }
+
     /// Flow roots allowed in a fill, including constraints inherited through relays.
-    pub cardinality: SlotCardinality,
+    pub const fn cardinality(&self) -> SlotCardinality {
+        self.cardinality
+    }
+
     /// Whether this slot is anchored directly or through a relay.
-    pub anchored: bool,
+    pub const fn anchored(&self) -> bool {
+        self.anchored
+    }
+
     /// Whether the fill can be instantiated for multiple loop iterations.
-    pub repeatable: bool,
+    pub const fn repeatable(&self) -> bool {
+        self.repeatable
+    }
+
     /// Part attached to the fill root when it has a single possible name.
-    pub part: Option<String>,
+    pub fn part(&self) -> Option<&str> {
+        self.part.as_deref()
+    }
+
     /// Parts the fill root can receive across its declaration and relay sites.
-    pub parts: BTreeSet<String>,
+    pub const fn parts(&self) -> &BTreeSet<String> {
+        &self.parts
+    }
+
     /// Style capabilities the fill's root component must grant via `...root`.
-    pub capability_mask: u8,
+    pub const fn capability_mask(&self) -> u8 {
+        self.capability_mask
+    }
 }
 
 /// Flow root cardinality accepted at a slot fill.
@@ -56,11 +99,26 @@ pub enum SlotCardinality {
 /// A named field and its resolved type in a slot payload.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SlotField {
-    /// Name used by a named fill binder.
-    pub name: String,
-    /// The resolved type's source spelling or `<unresolved>` for a symbolic expression.
+    pub(crate) name: String,
     #[serde(rename = "type")]
-    pub ty: String,
+    pub(crate) ty: String,
+}
+
+impl SlotField {
+    /// Declares a named field in a slot payload.
+    pub const fn new(name: String, ty: String) -> Self {
+        Self { name, ty }
+    }
+
+    /// Name used by a named fill binder.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The resolved type's source spelling or `<unresolved>` for a symbolic expression.
+    pub fn ty(&self) -> &str {
+        &self.ty
+    }
 }
 
 /// Builds source [`ComponentContracts`] purely from Arena HIR snapshots and [`crate::query::Inputs`]

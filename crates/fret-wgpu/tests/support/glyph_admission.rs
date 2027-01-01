@@ -143,15 +143,7 @@ fn clipped_out_space_never_becomes_an_empty_atlas_entry() {
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut state = renderer.create_pass_state();
     let font = font_test_data::AHEM;
-    let fonts = font_resolver(|_| {
-        Some(FontSource {
-            data: font,
-            index: 0,
-            normalized_coords: &[],
-            embolden: false,
-            skew_degrees: None,
-        })
-    });
+    let fonts = font_resolver(|_| Some(FontSource::new(font, 0, &[], false, None)));
     use skrifa::MetadataProvider;
     let space = skrifa::FontRef::from_index(font, 0)
         .unwrap()
@@ -240,15 +232,7 @@ fn recycling_one_atlas_page_forgets_its_glyphs_and_icons_and_keeps_pinned_tiles(
     let font = skrifa::FontRef::from_index(data, 0).unwrap();
     let mut pinned = renderer.create_pass_state();
     let mut work = renderer.create_pass_state();
-    let fonts = font_resolver(|_| {
-        Some(FontSource {
-            data,
-            index: 0,
-            normalized_coords: &[],
-            embolden: false,
-            skew_degrees: None,
-        })
-    });
+    let fonts = font_resolver(|_| Some(FontSource::new(data, 0, &[], false, None)));
     let first = DrawList::new();
     let scope = first.font_scope();
     let text = |glyph: char, size: u16| {

@@ -90,7 +90,7 @@ fn generated_handles_bind_the_compiled_runtime_paths_and_action_ids() {
     assert_eq!(support::text(&tree, stats), "HP 50.0 Score 16");
     let cast = compiled.action_descriptor("hud.cast").unwrap();
     assert_eq!(
-        mounted.action(cast.action_id),
+        mounted.action(cast.action_id()),
         Some(bindings.actions.cast_spell)
     );
     assert_eq!(

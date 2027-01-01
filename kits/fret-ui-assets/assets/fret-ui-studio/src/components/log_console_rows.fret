@@ -97,9 +97,7 @@ export skin StudioLogSelectionSkin(selected: Bool = false) {
     bg: selected ? $StudioTokens.accent.subtle : .transparent
     bg_clip: .padding_box
     border_start: { width: 2px, color: .transparent }
-    when .pressed {
-        bg: $StudioTokens.surface.pressed
-    }
+    when .pressed { bg: $StudioTokens.surface.pressed }
     else when .hover && !selected { bg: $StudioTokens.surface.hover }
     when .focus_visible {
         outline: {

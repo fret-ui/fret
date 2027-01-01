@@ -418,7 +418,7 @@ fn malformed_rules_recover_before_the_next_component() {
     for bad in [
         "row(...root<>)",
         "row(...root<Layout - >)",
-        "row { export slot named }",
+        "row { export slot named = }",
         "row { export slot {} }",
         "row { match x { .A => { bg: } } }",
         "row { when .hover {} else when .focused {",

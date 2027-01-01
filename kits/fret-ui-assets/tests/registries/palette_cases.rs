@@ -550,9 +550,9 @@ export component Fixture() {
     let [edge] = decoration.shadows else {
         panic!("expected one stroke separating the filled and unfilled track");
     };
-    assert!(edge.inset && edge.spread == 1.0 && edge.blur == 0.0);
+    assert!(edge.inset() && edge.spread() == 1.0 && edge.blur() == 0.0);
     for background in [painted_fill, composite_over(painted_track, card)] {
-        let edge_contrast = contrast_over(edge.color, background);
+        let edge_contrast = contrast_over(edge.color(), background);
         assert!(
             edge_contrast >= 3.0,
             "track separator: {edge_contrast:.2}:1"
@@ -603,10 +603,10 @@ export component Scene() {{
                 let [edge] = decoration.shadows else {
                     panic!("expected one range separator");
                 };
-                assert!(edge.inset && edge.blur == 0.0 && edge.spread >= 1.0);
+                assert!(edge.inset() && edge.blur() == 0.0 && edge.spread() >= 1.0);
                 for adjacent in [fill_ink, track_ink] {
                     assert!(
-                        contrast_over(edge.color, adjacent) >= 3.0,
+                        contrast_over(edge.color(), adjacent) >= 3.0,
                         "{palette}/{name}"
                     );
                 }

@@ -460,6 +460,11 @@ impl MountedBundle {
                 SourceSpan::default(),
             );
         }
+        // A deferred panel can itself contain a required part. Check cardinality
+        // and key pairing on the settled candidate, which has no deferred parts.
+        for &part in &self.scratch.deferred_parts {
+            anatomy.defer(anatomy.nodes[part].parent);
+        }
         anatomy.validate().map_err(BundleError::ControlPart)?;
         let prior = std::cell::OnceCell::new();
         let key = |index: usize| {

@@ -276,7 +276,7 @@ mod tests {
             IconRasterizer::default().render(&icon, size, &mut image),
             "{path}"
         );
-        image.data
+        image.into_data()
     }
 
     #[test]

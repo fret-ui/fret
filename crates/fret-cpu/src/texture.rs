@@ -204,7 +204,7 @@ impl Sprite<'_> {
         paint: BgImagePaint,
     ) -> Pixel {
         let size = self.texture.size().map(|value| value as f32);
-        let Some(uv) = map_bg_image_local_to_uv(point, self.bounds, size, payload, paint.rtl)
+        let Some(uv) = map_bg_image_local_to_uv(point, self.bounds, size, payload, paint.rtl())
         else {
             return [0.0; 4];
         };
@@ -220,7 +220,7 @@ impl Sprite<'_> {
                 address: [CpuTextureAddress::ClampToEdge; 2],
             },
         );
-        let opacity = unit(paint.opacity);
+        let opacity = unit(paint.opacity());
         std::array::from_fn(|i| texel[i] * payload.tint_rgba[i] * opacity)
     }
 }

@@ -268,42 +268,6 @@ pub(super) struct PublishedValue {
     pub(super) known: bool,
 }
 
-impl super::tables::MountNodeTables {
-    pub(super) fn rebase_property_reads(&mut self, id: NodeId, frames: &[Option<usize>]) -> bool {
-        let mut valid = true;
-        for samples in [&mut self.properties, &mut self.preview_properties] {
-            if let Some(samples) = samples.get_mut(&id) {
-                for sample in samples {
-                    valid &= sample.published.rebase_reads(frames);
-                }
-            }
-        }
-        if let Some(samples) = self.control_properties.get_mut(&id) {
-            for sample in samples {
-                valid &= sample.published.rebase_reads(frames);
-            }
-        }
-        valid
-    }
-}
-
-impl PublishedValue {
-    fn rebase_reads(&mut self, frames: &[Option<usize>]) -> bool {
-        for (frame, _) in &mut self.reads {
-            if let Some(old) = frame {
-                let Some(next) = frames[*old] else {
-                    self.reads.clear();
-                    self.known = false;
-                    self.value = None;
-                    return false;
-                };
-                *old = next;
-            }
-        }
-        true
-    }
-}
-
 pub(super) struct ControlProperty {
     pub(super) key: SmolStr,
     pub(super) active: bool,
@@ -476,18 +440,19 @@ impl MountedBundle {
         }
     }
 
-    pub(super) fn control_binding_readers(
-        &self,
-    ) -> rustc_hash::FxHashMap<PathId, Vec<(NodeId, SmolStr)>> {
-        let mut readers = rustc_hash::FxHashMap::<_, Vec<_>>::default();
-        for node in self.bundle.nodes.iter() {
+    pub(super) fn control_binding_readers<'a>(
+        &'a self,
+        nodes: impl Iterator<Item = &'a Retained>,
+    ) -> rustc_hash::FxHashMap<PathId, BTreeSet<(NodeId, SmolStr)>> {
+        let mut readers = rustc_hash::FxHashMap::<_, BTreeSet<_>>::default();
+        for node in nodes {
             let controller = node.captures_control_properties();
             let mut register = |key: SmolStr, reads: PropertyReads| {
                 for path in self.property_reads(&reads).1 {
                     readers
                         .entry(path)
                         .or_default()
-                        .push((node.node, key.clone()));
+                        .insert((node.node, key.clone()));
                 }
             };
             for prop in &node.props {
@@ -521,10 +486,6 @@ impl MountedBundle {
             {
                 register(property.key.clone(), property.published.reads.clone());
             }
-        }
-        for properties in readers.values_mut() {
-            properties.sort_unstable();
-            properties.dedup();
         }
         readers
     }
@@ -569,6 +530,11 @@ impl MountedBundle {
                     .flatten()
                     .filter(|sample| sample.active)
                     .map(|sample| sample.key.as_str()),
+            )
+            .chain(
+                self.deferred_display(id)
+                    .into_iter()
+                    .flat_map(style::InitialPlan::names),
             )
     }
     pub(crate) fn virtual_row(
@@ -821,6 +787,15 @@ impl MountedBundle {
         name: &str,
     ) -> Option<&UiValue> {
         let published = self.active_sample(id, name)?;
+        self.candidate_sample(previous, store, published)
+    }
+
+    pub(super) fn candidate_sample<'a>(
+        &self,
+        previous: Option<&super::reload::PriorState<'_>>,
+        store: &DataStore,
+        published: &'a PublishedValue,
+    ) -> Option<&'a UiValue> {
         let origins = self.walk_property_reads(&mut published.reads.clone());
         let public = origins.known
             && origins.targets.into_iter().all(|target| {
@@ -882,6 +857,11 @@ impl MountedBundle {
         let Some(tag) = self.tag(id) else {
             return false;
         };
+        if let Some(plan) = self.deferred_display(id) {
+            return plan
+                .names()
+                .any(|key| style::property_matches(tag, name, key));
+        }
         self.bundle
             .lifecycle
             .tables
@@ -993,6 +973,13 @@ impl MountedBundle {
                     continue;
                 }
             }
+            pending.extend(
+                self.bundle
+                    .rom
+                    .split_lets(&self.bundle.program, id)
+                    .iter()
+                    .map(|chunk| (instance, chunk.dag)),
+            );
             let Some(dag) = self.bundle.program.dag(id) else {
                 origins.known = false;
                 continue;
@@ -1010,16 +997,27 @@ impl MountedBundle {
         origins
     }
 
+    pub(super) fn walk_structural_reads(&self, reads: &PropertyReads) -> Origins {
+        let mut origins = self.walk_property_reads(&mut reads.clone());
+        if !origins.known {
+            // An unresolved dependency cannot prove that any of the input
+            // frames is independent of its occupant, even for an empty arm.
+            origins
+                .virtual_rows
+                .extend(reads.iter().filter_map(|&(frame, _)| frame));
+        }
+        origins
+    }
+
     pub(super) fn collect_structure_reads(
         &mut self,
         dags: impl IntoIterator<Item = (usize, u32)>,
     ) -> BTreeSet<WriteTarget> {
-        let origins = self.walk_property_reads(
-            &mut dags
-                .into_iter()
-                .map(|(instance, dag)| (Some(instance), dag))
-                .collect(),
-        );
+        let reads: PropertyReads = dags
+            .into_iter()
+            .map(|(instance, dag)| (Some(instance), dag))
+            .collect();
+        let origins = self.walk_structural_reads(&reads);
         self.bundle
             .port_schedule
             .watch_native(origins.native_outputs);
@@ -1052,14 +1050,13 @@ impl MountedBundle {
                 origins.targets.push(WriteTarget::Extern(path));
                 return true;
             }
-            OP_LOAD_TOKEN
-            | OP_LOAD_PSEUDO_STATE
-            | OP_LOAD_CONTAINER
-            | OP_LOAD_SCROLL_PROGRESS
-            | OP_LOAD_SCROLL_CAN_SCROLL
-            | OP_LOAD_I18N
-            | OP_IS_PROVIDED
-            | OP_HAS_SLOT => return true,
+            OP_LOAD_CONTAINER | OP_LOAD_SCROLL_PROGRESS | OP_LOAD_SCROLL_CAN_SCROLL => {
+                origins.virtual_rows.extend(instance);
+                return true;
+            }
+            OP_LOAD_TOKEN | OP_LOAD_PSEUDO_STATE | OP_LOAD_I18N | OP_IS_PROVIDED | OP_HAS_SLOT => {
+                return true;
+            }
             OP_LOAD_PARAM | OP_LOAD_STATE | OP_LOAD_CONTEXT => {}
             _ => return false,
         }

@@ -126,7 +126,7 @@ export component Main() wraps headless::ToastViewport {
     assert!(!mount.has_controller_output(root, "expanded"));
     let deck = base.control(root).unwrap();
     let cards = base.state(deck).unwrap().parts();
-    let [front, back] = [cards[0].node, cards[1].node];
+    let [front, back] = [cards[0].node(), cards[1].node()];
     let info = Color::from_srgb8(0, 0, 255, 255);
     let success = Color::from_srgb8(0, 255, 0, 255);
     let danger = Color::from_srgb8(255, 0, 0, 255);
@@ -350,10 +350,7 @@ export component Main() {
         &mut tree,
         &mut store,
         rejected,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "locked".into(),
-            message: "Locked".into()
-        }),
+        WriteOutcome::Rejected(WriteRejection::new("locked".into(), "Locked".into())),
     ));
     base.flush(&mut tree, &mut store, &mut mount).unwrap();
     assert_eq!(

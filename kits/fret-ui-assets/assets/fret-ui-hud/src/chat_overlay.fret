@@ -142,7 +142,7 @@ export component ChatOverlay(
                             w: .fill,
                             h: clamp(0dp, .fit, 132dp),
                             pad_x: $GameTokens.space_xs,
-                            pad_y: 2dp,
+                            pad_top: 2dp,
                             focusable: open,
                             gap: $GameTokens.space_xs,
                             aria_live: .polite,
@@ -158,6 +158,8 @@ export component ChatOverlay(
                                     item_key: entry.id,
                                     w: .fill,
                                     h: .fit,
+                                    // Include the trailing inset in the last keyed reveal target.
+                                    pad_bottom: entry.id == latest_id ? 2dp : 0dp,
                                     align_y: .baseline,
                                     role: .listitem,
                                     gap: $GameTokens.space_xs,

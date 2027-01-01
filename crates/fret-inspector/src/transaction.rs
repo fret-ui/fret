@@ -99,10 +99,7 @@ impl EditValue {
             Self::Field(value) => {
                 return object
                     .try_set_field(path, value.clone())
-                    .map_err(|issue| WriteRejection {
-                        code: issue.code,
-                        message: issue.message,
-                    });
+                    .map_err(|issue| WriteRejection::new(issue.code, issue.message));
             }
             Self::Override(value) => object.set_field_override(path, value.clone()),
             Self::Keyframe { address, value } => {
@@ -487,7 +484,7 @@ impl TransactionSink<DocumentEdit> for ReflectedSink<'_> {
                             "edit.rollback_failed",
                             format_smolstr!(
                                 "{}; some targets could not be restored",
-                                issue.message
+                                issue.message()
                             ),
                         )
                     });
@@ -538,10 +535,7 @@ impl<T: From<DocumentEdit>> TransactionSink<DocumentEdit> for HistorySink<'_, T>
 }
 
 pub(crate) fn rejection(code: &str, message: impl Into<SmolStr>) -> WriteRejection {
-    WriteRejection {
-        code: code.into(),
-        message: message.into(),
-    }
+    WriteRejection::new(code.into(), message.into())
 }
 
 pub(crate) fn target_unavailable() -> WriteRejection {

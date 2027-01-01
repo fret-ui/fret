@@ -270,15 +270,7 @@ fn transparent_builtin_fragments_leave_depth_and_stencil_unwritten() {
         .resolve_bg_image(
             PaintTemplateId(0),
             PaintThemeContextId(0),
-            &BgImageRomTemplate {
-                asset_id: id.0,
-                tint: PaintInkRef(0),
-                fit: 0,
-                repeat: 0,
-                sampling: 0,
-                flags: 0,
-                slice_insets: [0.0; 4],
-            },
+            &BgImageRomTemplate::new(id.0, PaintInkRef::new(0), 0, 0, 0, 0, [0.0; 4]),
             |_, _| [1.0; 4],
         )
         .unwrap();
@@ -808,13 +800,7 @@ fn offscreen_primitives_sample_clip_and_blend_with_perspective_depth() {
                     ttf_noto_sans::REGULAR,
                 ]
                 .get(id as usize)
-                .map(|&data| FontSource {
-                    data,
-                    index: 0,
-                    normalized_coords: &[],
-                    embolden: false,
-                    skew_degrees: None,
-                })
+                .map(|&data| FontSource::new(data, 0, &[], false, None))
             }),
         )
         .unwrap();

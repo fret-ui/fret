@@ -1005,7 +1005,7 @@ fn hud_reload_5000_updates_one_keyed_cell() {
     });
     for (bundle, count) in bundles.iter().zip([1, 2]) {
         let inks = bundle.section(SectionKind::InkAndGradient).unwrap();
-        assert_eq!(SafeBytes(inks).u32_le(0), Some(count));
+        assert_eq!(SafeBytes::new(inks).u32_le(0), Some(count));
     }
     let colors = [
         Color::from_srgb8(0x23, 0x32, 0x4b, 0xff),
@@ -1548,8 +1548,8 @@ export component Main() {
     let structural =
         FretBundle::compile_package(&fs, "", None, &CompileOptions::default()).unwrap();
     let ink = before.section(SectionKind::InkAndGradient).unwrap();
-    assert_eq!(SafeBytes(ink).u32_le(4), Some(1));
-    assert_eq!(SafeBytes(ink).u32_le(8), Some(1));
+    assert_eq!(SafeBytes::new(ink).u32_le(4), Some(1));
+    assert_eq!(SafeBytes::new(ink).u32_le(8), Some(1));
     assert_ne!(ink, after.section(SectionKind::InkAndGradient).unwrap());
 
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());

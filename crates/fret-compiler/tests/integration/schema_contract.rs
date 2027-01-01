@@ -46,7 +46,7 @@ fn bundle(output: &CompileOutput) -> Bundle<'_> {
 
 fn constants(output: &CompileOutput) -> Vec<(u16, u64)> {
     let bundle = bundle(output);
-    let pool = SafeBytes(bundle.require_section(SectionKind::StringAndSymPool));
+    let pool = SafeBytes::new(bundle.require_section(SectionKind::StringAndSymPool));
     let strings = pool.u32_le(0).unwrap() as usize;
     let text_bytes = pool.u32_le(4).unwrap() as usize;
     let locales = pool.u32_le(8).unwrap() as usize;
@@ -58,7 +58,7 @@ fn constants(output: &CompileOutput) -> Vec<(u16, u64)> {
         .0
         .iter()
         .map(|entry| {
-            let entry = SafeBytes(entry);
+            let entry = SafeBytes::new(entry);
             (entry.u16_le(0).unwrap(), entry.u64_le(8).unwrap())
         })
         .collect()
@@ -74,14 +74,14 @@ fn scroll_query_schema_and_paint_phase_use_the_same_axes() {
     ] {
         let field = schema::AuthoringSchema::query_field(schema::QueryRoot::Scroll, name).unwrap();
         assert_eq!(
-            (field.slot, field.type_id, field.type_name()),
+            (field.slot(), field.type_id(), field.type_name()),
             (axis, ty, type_name)
         );
     }
     assert!(
         schema::AuthoringSchema::directive("scroll_scope")
             .unwrap()
-            .arguments
+            .arguments()
             .is_empty()
     );
     let output = app(r##"
@@ -428,7 +428,7 @@ skin Composed {{ ...Arrival }}
 fn composite_slot_constants(output: &CompileOutput) -> Vec<(u16, u64)> {
     let bundle = bundle(output);
     let consts = constants(output);
-    let dag_sec = SafeBytes(bundle.require_section(SectionKind::FlatExprDag));
+    let dag_sec = SafeBytes::new(bundle.require_section(SectionKind::FlatExprDag));
     let dag_count = dag_sec.u32_le(0).unwrap() as usize;
     assert!(dag_count > 0);
     let desc = 16 + (dag_count - 1) * 16;
@@ -717,7 +717,7 @@ fn rich_span_has_a_fixed_nullable_style_tuple() {
     style[rich_span_fields::LETTER_SPACING] = length(LEN_TAG_PX, 2.0);
     assert_eq!(composite_slot_constants(&output), style);
     assert!(output.host_types.nominal.values().any(|ty| {
-        ty.members.iter().map(|(_, ty)| *ty).eq([
+        ty.members().iter().map(|(_, ty)| *ty).eq([
             TY_COLOR_ID,
             TY_STRING_ID,
             TY_U64_ID,
@@ -1125,14 +1125,16 @@ export component App() {
     let bus = bundle.host_bus();
     assert_eq!(bus.header.control_wrap_count, 3);
     let wraps: Vec<_> = (0..3).map(|i| bus.control_wrap(i).unwrap()).collect();
-    let hashes: std::collections::BTreeSet<_> =
-        wraps.iter().map(|wrap| wrap.controller_tag_hash).collect();
+    let hashes: std::collections::BTreeSet<_> = wraps
+        .iter()
+        .map(|wrap| wrap.controller_tag_hash())
+        .collect();
     assert_eq!(hashes.len(), 3);
     assert!(hashes.contains(&blake3_64(b"headless::Slider")));
     assert_eq!(
         wraps
             .iter()
-            .map(|wrap| wrap.protocol_hash)
+            .map(|wrap| wrap.protocol_hash())
             .collect::<std::collections::BTreeSet<_>>()
             .len(),
         2

@@ -91,7 +91,9 @@ pub(super) struct DagTable {
     reg_types: Vec<u16>,
     pub(super) reads_hdr_env: bool,
     pub(super) reads_scroll_queries: bool,
+    pub(super) reads_containers: bool,
     has_slot_owners: Vec<u16>,
+    pub(super) constant: Vec<bool>,
 }
 
 impl DagTable {
@@ -122,7 +124,7 @@ impl DagTable {
             .as_chunks::<DESC_WIDTH>()
             .0;
         let index = descriptors.partition_point(|raw| {
-            SafeBytes(raw)
+            SafeBytes::new(raw)
                 .u32_le(12)
                 .is_some_and(|base| base <= constant)
         });
@@ -147,6 +149,7 @@ impl DagTable {
         let mut table = Self {
             count,
             op_base,
+            constant: Vec::with_capacity(count),
             ..Self::default()
         };
         table
@@ -180,7 +183,11 @@ impl DagTable {
             let reads_scroll_queries = dag.scroll_fields() != 0;
             let uses_has_slot = dag.sources().any(|source| source.opcode == OP_HAS_SLOT);
             let owner = dag.owner;
+            let reads_containers = dag.sources().any(|s| s.opcode == OP_LOAD_CONTAINER);
             let (types, reads_hdr_env) = verify.dag(dag, const_count)?;
+            let constant = verify.constant_program(dag, &types);
+            table.constant.push(constant);
+            table.reads_containers |= reads_containers;
             table.reads_hdr_env |= reads_hdr_env;
             table.reads_scroll_queries |= reads_scroll_queries;
             if uses_has_slot && !table.has_slot_owners.contains(&owner) {
@@ -205,7 +212,9 @@ impl DagTable {
             return None;
         }
         let offset = id.checked_mul(DESC_WIDTH)?.checked_add(HEADER_WIDTH)?;
-        SafeBytes(bytes).slice(offset, DESC_WIDTH).map(SafeBytes)
+        SafeBytes::new(bytes)
+            .slice(offset, DESC_WIDTH)
+            .map(SafeBytes::new)
     }
 
     pub(super) fn get<'a>(
@@ -224,7 +233,7 @@ impl DagTable {
             return None;
         }
         Some(Dag {
-            ops: SafeBytes(bytes).slice(offset, len)?,
+            ops: SafeBytes::new(bytes).slice(offset, len)?,
             reg_types: self.reg_types.get(start..start.checked_add(count)?)?,
             const_base: desc.u32_le(12)?,
             result_ty: desc.u16_le(6)?,
@@ -246,6 +255,33 @@ pub(super) struct Verification<'a> {
 }
 
 impl Verification<'_> {
+    // Classify the verified image, since a ROM can survive presentation edits.
+    // Only literal operations with no ambient reads can be shared by all frames.
+    fn constant_program(&self, dag: Dag<'_>, types: &[u16]) -> bool {
+        if !dag.sources.is_empty() {
+            return false;
+        }
+        for (op, &ty) in dag.ops.as_chunks::<8>().0.iter().zip(types) {
+            match op[0] {
+                OP_CONST_SCALAR
+                    if matches!(ty & !NULLABLE_TYPE_BIT, TY_LENGTH_ID | TY_SIZE_SPEC_ID) =>
+                {
+                    let slot = dag.const_base + u32::from(u16::from_le_bytes([op[2], op[3]]));
+                    let Some(value) = self.symbols.constant(self.raw_symbols, slot) else {
+                        return false;
+                    };
+                    if !matches!(value.value, ConstantValue::Bits(bits) if bits >> 32 == u64::from(fret_loader::LEN_TAG_PX))
+                    {
+                        return false;
+                    }
+                }
+                OP_CONST_SCALAR | OP_CONST_COLOR | OP_CONSTRUCT_SIZE | OP_MAKE_COMPOSITE => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
     fn dag(
         &self,
         dag: Dag<'_>,
@@ -262,12 +298,7 @@ impl Verification<'_> {
         };
         let register_types = verify_single_flat_expr_dag(
             dag.ops,
-            DagVerification {
-                role: self.role,
-                owner_kind: dag.kind,
-                allow_mod_hdr_headroom: self.allow_mod_hdr,
-                expected_result_ty_id: dag.result_ty,
-            },
+            DagVerification::new(self.role, dag.kind, self.allow_mod_hdr, dag.result_ty),
             types,
             |opcode, a, b| match opcode {
                 OP_CONST_SCALAR | OP_CONST_COLOR => constant_ty(a, opcode == OP_CONST_COLOR),

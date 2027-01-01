@@ -273,6 +273,55 @@ export component Main() {
 }
 
 #[test]
+fn outer_adapter_guard_preserves_row_slots_across_rebind_and_parking() {
+    let image = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>?
+export component Main() {
+    scroll_view &list(w: 100px, h: 40px) {
+        if let window = rows {
+            for item in @virtual(window, extent: 20px, capacity: 2, overscan: 0) {
+                text(f"{item}")
+            }
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let mut adapters = VirtualAdapters::default();
+    adapters.insert("rows", snapshot(1, 10, 2)).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = image
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_virtual_adapters(&adapters),
+        )
+        .unwrap();
+    let list = mount.named_node("list").unwrap();
+    let slots = tree.children(list).to_vec();
+    recycle_rows(
+        &mut mount,
+        &mut tree,
+        &mut store,
+        window_snapshot(2, 10, 3..4),
+    );
+    assert_eq!(tree.text_content(slots[0]).unwrap().as_str(), "3");
+    assert_eq!(mount.bundle.parked_frames.len(), 1);
+    recycle_rows(
+        &mut mount,
+        &mut tree,
+        &mut store,
+        window_snapshot(3, 10, 5..7),
+    );
+    assert_eq!(tree.children(list), slots);
+    assert!(mount.bundle.parked_frames.is_empty());
+    assert_eq!(tree.text_content(slots[0]).unwrap().as_str(), "5");
+    assert_eq!(tree.text_content(slots[1]).unwrap().as_str(), "6");
+}
+
+#[test]
 fn component_rows_with_structure_or_local_state_require_staging() {
     for body in [
         r#"if order == 0 { text("first") } else { text("next") }"#,
@@ -827,6 +876,187 @@ export component Main() {
         assert_eq!(
             if locked { style.w } else { style.h },
             Some(AxisSizing::Fr(1.))
+        );
+    }
+}
+
+fn mount_int_window(body: &str, count: usize) -> (MountedBundle, UiTree, DataStore, NodeId) {
+    let source = r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>?
+component Item(value: Int) {
+    BODY
+}
+export component Main() {
+    scroll_view &list(w: 160px, h: 40px) {
+        if let window = rows {
+            for item in @virtual(window, extent: 20px, capacity: 32, overscan: 0) {
+                Item(value: item)
+            }
+        }
+    }
+}"#
+    .replace("BODY", body);
+    let image = FretBundle::compile_single_module(&source).unwrap();
+    let mut adapters = VirtualAdapters::default();
+    adapters.insert("rows", snapshot(1, 32, count)).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mount = image
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_virtual_adapters(&adapters),
+        )
+        .unwrap();
+    let list = mount.named_node("list").unwrap();
+    (mount, tree, store, list)
+}
+
+fn check_structural_window(body: &str, split: bool) {
+    let (mut mount, mut tree, mut store, list) = mount_int_window(body, 2);
+    if split {
+        let program = &mount.bundle.program;
+        assert!(
+            (0..)
+                .map_while(|id| program.dag(id).map(|_| id))
+                .any(|id| !mount.bundle.rom.split_lets(program, id).is_empty())
+        );
+    }
+    for (revision, range) in [(1, 0..2), (2, 3..5), (3, 3..4), (4, 4..6)] {
+        if revision > 1 {
+            let plan = stage_rows(
+                &mut mount,
+                &mut tree,
+                &mut store,
+                window_snapshot(revision, 32, range.clone()),
+            );
+            assert!(
+                matches!(plan, Some(PreparedBundleUpdate::Structure(_))),
+                "{revision}"
+            );
+            mount.publish_update(&mut tree, &mut store, plan).unwrap();
+        }
+        tree.layout(LayoutPass::new(ViewportMetrics::new([160., 40.])));
+        mount.flush(&mut tree, &mut store).unwrap();
+        let window = &mount.bundle.virtual_windows["rows"][0];
+        assert_eq!(window.rows.len(), range.len());
+        for (row, index) in window.rows.iter().zip(range) {
+            assert!(
+                mount
+                    .bundle
+                    .structural_virtual_rows
+                    .range(row.frames.clone())
+                    .next()
+                    .is_some()
+            );
+            let label = mount
+                .bundle
+                .nodes
+                .range(row.nodes.clone())
+                .find_map(|n| tree.text_content(n.node))
+                .unwrap();
+            assert_eq!(
+                label.as_str(),
+                if index % 2 == 0 { "even" } else { "odd" },
+                "{revision}/{index}"
+            );
+        }
+        assert_eq!(tree.children(list).len(), window.rows.len());
+    }
+}
+
+#[test]
+fn split_let_match_rechecks_the_branch_on_rebind_and_reactivation() {
+    use std::fmt::Write as _;
+    let mut body = String::from("computed even: Bool {\nlet step_0 = value\n");
+    for i in 1..=256 {
+        writeln!(body, "let step_{i} = step_{} + 1", i - 1).unwrap();
+    }
+    body.push_str(
+        r#"step_256 % 2 == 0
+    }
+    match even {
+        true => { text("even") }
+        false => { text("odd") }
+    }"#,
+    );
+    check_structural_window(&body, true);
+}
+
+#[test]
+fn container_if_rechecks_the_branch_on_rebind_and_reactivation() {
+    check_structural_window(
+        r#"row(h: 20px) {
+        col(w: value % 2 == 0 ? 120px : 60px, h: 20px) @container(axis: .inline) {
+            if container.w > 100px { text("even") } else { text("odd") }
+        }
+    }"#,
+        false,
+    );
+}
+
+#[test]
+fn overflowing_offscreen_extents_leave_the_committed_window_intact() {
+    let (mut mount, mut tree, mut store, list) = mount_int_window(r#"text(f"{value}")"#, 1);
+    let root = tree.children(list)[0];
+    let occupant = tree.occupant_id(root).unwrap();
+    let key = mount.virtual_row(&tree, root).unwrap().2.clone();
+    let revision = mount.bundle.virtual_revisions["rows"];
+    let next = VirtualAdapterSnapshot::new(
+        2,
+        2,
+        (5..8)
+            .map(|i| (crate::ValueKey::U64(i), UiValue::I64(i as i64)))
+            .collect(),
+        0..1,
+        VirtualRowSize::Measured([20., f32::MAX, f32::MAX].into()),
+    )
+    .unwrap();
+    let error = mount
+        .set_virtual_adapter(&mut tree, &mut store, "rows", next)
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            BundleError::VirtualAdapter(crate::patch::VirtualAdapterError::InvalidGeometry)
+        ),
+        "{error:?}"
+    );
+    assert_eq!(tree.children(list), &[root]);
+    assert_eq!(tree.occupant_id(root), Some(occupant));
+    assert_eq!(mount.virtual_row(&tree, root), Some(("rows", 1, &key)));
+    assert_eq!(mount.bundle.virtual_revisions["rows"], revision);
+    let adapter = mount.virtual_viewport_snapshot(list).unwrap();
+    assert_eq!((adapter.generation(), adapter.revision()), (1, 1));
+    assert_eq!(tree.text_content(root).unwrap().as_str(), "0");
+    mount
+        .set_virtual_adapter(&mut tree, &mut store, "rows", window_snapshot(2, 32, 1..2))
+        .unwrap();
+    assert_eq!(tree.text_content(root).unwrap().as_str(), "1");
+}
+
+#[test]
+fn warmed_window_shrinks_to_one_and_grows_to_32_without_allocations() {
+    let (mut mount, mut tree, mut store, list) = mount_int_window("row(h: 20px)", 32);
+    let roots = tree.children(list).to_vec();
+    for revision in 2..=17 {
+        let count = if revision % 2 == 0 { 1 } else { 32 };
+        let next = snapshot(revision, 32, count);
+        let allocations = allocation_counter::measure(|| {
+            mount
+                .set_virtual_adapter(&mut tree, &mut store, "rows", next)
+                .unwrap();
+        });
+        if revision > 5 {
+            assert_eq!(allocations.count_total, 0, "{revision}: {allocations:?}");
+        }
+        assert_eq!(tree.children(list), roots);
+        assert_eq!(
+            roots
+                .iter()
+                .filter(|&&root| mount.virtual_row(&tree, root).is_some())
+                .count(),
+            count
         );
     }
 }

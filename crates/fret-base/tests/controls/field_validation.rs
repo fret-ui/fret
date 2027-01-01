@@ -144,10 +144,7 @@ impl Harness {
 }
 
 fn duplicate() -> WriteRejection {
-    WriteRejection {
-        code: "duplicate".into(),
-        message: "This title is already taken.".into(),
-    }
+    WriteRejection::new("duplicate".into(), "This title is already taken.".into())
 }
 
 #[test]

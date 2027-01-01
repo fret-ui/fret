@@ -200,8 +200,7 @@ impl Scene {
     fn add_tree_rows(&mut self) -> ControlId {
         let outline = self.node("outline");
         let id = self.runtime.control(outline).unwrap();
-        let mut blocked = TreeRow::new("blocked", "Pine Blocked");
-        blocked.disabled = true;
+        let blocked = TreeRow::new("blocked", "Pine Blocked").with_disabled(true);
         self.runtime
             .set_tree_view_rows(
                 &mut self.tree,

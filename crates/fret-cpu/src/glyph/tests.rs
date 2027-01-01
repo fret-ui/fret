@@ -13,13 +13,7 @@ const SCOPE: FontScope = FontScope::new(1, 0);
 const FONT_ID: u32 = 7;
 
 fn source(data: &[u8]) -> FontSource<'_> {
-    FontSource {
-        data,
-        index: 0,
-        normalized_coords: &[],
-        embolden: false,
-        skew_degrees: None,
-    }
+    FontSource::new(data, 0, &[], false, None)
 }
 
 fn positioned(font: &[u8], ch: char, size: u16, [x, y]: [f32; 2]) -> PositionedGlyph {
@@ -186,12 +180,7 @@ fn glyph_scale_animation_reuses_masks_and_keeps_resting_dpr_size() {
         let resting = render(&mut cache, Affine2d::IDENTITY);
         let resting_key = MaskKey::Text(
             MaskFont::Scoped(SCOPE),
-            GlyphVariant {
-                glyph: glyph.key,
-                stroke_q4: 0,
-                subpixel_x: 0,
-                hint_mode: false,
-            },
+            GlyphVariant::new(glyph.key, 0, 0, false),
             BakedGlyphRepresentation::Coverage,
         );
         assert!(cache.entries.contains_key(&resting_key), "DPR {dpr}");
@@ -224,7 +213,7 @@ fn same_glyph_id_isolated_by_font_namespace_and_revision() {
     let emoji = font_resolver(|_| Some(source(CBDT)));
     let no_fonts = font_resolver(|_| None);
     let invalid = font_resolver(|_| Some(source(&[])));
-    let revision = FontScope::new(SCOPE.namespace, 1);
+    let revision = FontScope::new(SCOPE.namespace(), 1);
     let other = FontScope::new(2, 1);
     let mut raster = |scope, fonts: &dyn FontResolver| {
         cache.glyph(
@@ -393,7 +382,7 @@ fn empty_glyphs_share_the_byte_budget() {
     let fonts = font_resolver(|_| Some(source(AHEM)));
     let space = positioned(AHEM, ' ', 24, [0.0, 24.0]);
     for revision in 0..5 {
-        let scope = FontScope::new(SCOPE.namespace, revision);
+        let scope = FontScope::new(SCOPE.namespace(), revision);
         assert!(
             cache
                 .glyph(
@@ -549,7 +538,7 @@ fn content_keyed_glyph_hits_no_font_probe_within_same_scope() {
     assert_eq!(
         cache
             .glyph(
-                FontScope::new(SCOPE.namespace, SCOPE.revision + 1),
+                FontScope::new(SCOPE.namespace(), SCOPE.revision() + 1),
                 glyph,
                 ([0.0; 2], 0.0),
                 transform,

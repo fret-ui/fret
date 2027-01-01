@@ -76,7 +76,7 @@ pub struct DopesheetMount {
     scroll_y: PathId,
     labels: SnapshotTextPool,
     published: Option<(InstanceId, SessionId)>,
-    rows_stamp: Option<(u64, u64)>,
+    rows_stamp: Option<(u64, u64, u64)>,
     row_revision: Option<u64>,
     inspector: Option<(Option<KeyInfo>, u64)>,
 }
@@ -223,7 +223,7 @@ impl DopesheetMount {
             (self.playing, s.is_playing().into()),
             (
                 self.loop_enabled,
-                s.playback().loop_mode.range().is_some().into(),
+                s.playback().loop_mode().range().is_some().into(),
             ),
             (
                 self.zoom,
@@ -280,7 +280,7 @@ impl DopesheetMount {
         }
         let owner = (s.doc().instance_id(), s.active_pane());
         let rev = snapshot.layer_revisions;
-        let stamp = (rev.snapshot_id, rev.rows);
+        let stamp = (rev.snapshot_id, rev.rows, rev.selection);
         if self.published == Some(owner)
             && self.rows_stamp == Some(stamp)
             && self.row_revision.is_some()
@@ -290,7 +290,10 @@ impl DopesheetMount {
         }
         self.published = None;
         let rows = &snapshot.visible_rows;
-        if self.rows_stamp != Some(stamp) {
+        if self
+            .rows_stamp
+            .is_none_or(|(id, rows, _)| (id, rows) != (rev.snapshot_id, rev.rows))
+        {
             self.labels.pack(s.doc(), snapshot);
         }
         let mut dirty = self.row_revision.is_none()
@@ -299,7 +302,7 @@ impl DopesheetMount {
         self.rows.truncate(rows.len());
         for (i, row) in rows.iter().enumerate() {
             let name = self.labels.row_name(i).unwrap_or_default();
-            let fields = RowFields::new(row);
+            let fields = RowFields::new(row, snapshot.interaction.is_row_selected(i));
             if let Some(old) = self.rows.get(i)
                 && old.fields == fields
                 && old
@@ -412,7 +415,7 @@ struct RowFields {
 }
 
 impl RowFields {
-    fn new(r: &VisibleTrackRow) -> Self {
+    fn new(r: &VisibleTrackRow, selected: bool) -> Self {
         Self {
             id: r.track_id,
             kind: r.kind,
@@ -424,7 +427,7 @@ impl RowFields {
             height: r.height_px,
             solo: r.solo,
             collapsed: r.collapsed,
-            selected: r.selected,
+            selected,
         }
     }
 
@@ -622,7 +625,10 @@ mod tests {
         s.scroll_tracks(10.).unwrap();
         assert!(s.update_snapshot().unwrap().0.rows);
         s.view_mut().selection.tracks.push(group);
-        assert!(s.update_snapshot().unwrap().0.rows);
+        let layers = s.update_snapshot().unwrap().0;
+        assert!(layers.selection && !layers.rows);
+        mount.publish_numeric(&s, &mut store).unwrap();
+        assert_ne!(store.revision(mount.tracks), rows);
         s.toggle_collapsed(group).unwrap();
         assert_eq!(s.rebuild_snapshot().unwrap().row_metrics.total_rows, 1);
         s.view_mut().track_filter.name_query = "missing".into();

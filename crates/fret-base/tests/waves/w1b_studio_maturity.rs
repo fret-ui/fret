@@ -339,13 +339,7 @@ export component Row() wraps headless::TreeView::Item {
         .unwrap();
 
     let mut rows = vec![TreeRow::new("folder", "Folder")];
-    rows.push(TreeRow {
-        key: "child".into(),
-        label: "Hidden Child".into(),
-        parent: Some("folder".into()),
-        expanded: false,
-        disabled: false,
-    });
+    rows.push(TreeRow::new("child", "Hidden Child").with_parent(Some("folder".into())));
     for i in 0..10 {
         rows.push(TreeRow::new(format!("item-{i}"), format!("Item {i}")));
     }

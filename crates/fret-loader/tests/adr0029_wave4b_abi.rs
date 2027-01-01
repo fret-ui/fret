@@ -597,12 +597,7 @@ fn g08_u32_pseudo_state_mask_alignment_reserved_bits_and_item_group_flag() {
         let op = encode_pseudo_op(lo, hi, c);
         verify_single_flat_expr_dag(
             &op,
-            DagVerification {
-                role,
-                owner_kind,
-                allow_mod_hdr_headroom: false,
-                expected_result_ty_id: TY_BOOL_ID,
-            },
+            DagVerification::new(role, owner_kind, false, TY_BOOL_ID),
             &EmptyTypes,
             |_, _, _| None,
             |_, _, _, _| None,
@@ -768,9 +763,10 @@ fn g12_concentric_parent_radius_and_inherit_transparent_sentinels() {
         Err(LoadError::InvalidHeaderOrDigest)
     );
 
-    let reloc = PoolRelocationBase {
-        static_ink_base: 100,
-        ..PoolRelocationBase::default()
+    let reloc = {
+        let mut bases = PoolRelocationBase::default();
+        bases.static_ink_base = 100;
+        bases
     };
     assert_eq!(
         verify_and_relocate_rom_ink(InkSlotId::INHERIT, false, 8, 0, &reloc, |_, _| None),
@@ -814,9 +810,10 @@ fn g12_concentric_parent_radius_and_inherit_transparent_sentinels() {
     );
 
     // Relocated static RGBA index cannot collide with sentinel prefix.
-    let overflow_reloc = PoolRelocationBase {
-        static_ink_base: INK_SENTINEL_PREFIX - 1,
-        ..PoolRelocationBase::default()
+    let overflow_reloc = {
+        let mut bases = PoolRelocationBase::default();
+        bases.static_ink_base = INK_SENTINEL_PREFIX - 1;
+        bases
     };
     assert_eq!(
         verify_and_relocate_rom_ink(
@@ -1902,12 +1899,13 @@ fn audit_p0_2_portal_ordering_and_branch_isolated_state_scope_barriers() {
 fn audit_p0_3_mount_profile_tighten_strictly_monotonic_for_zero_blur_mods() {
     let base = MountProfile::default();
     let already = StaticAdmissionSummary::default();
-    let zero_blur_mod = StaticAdmissionSummary {
-        max_blur_radius_dp: 0.0,
-        has_target_range: true,
-        target_min_semver: [1, 0, 0],
-        target_max_excl_semver: [2, 0, 0],
-        ..StaticAdmissionSummary::default()
+    let zero_blur_mod = {
+        let mut summary = StaticAdmissionSummary::default();
+        summary.max_blur_radius_dp = 0.0;
+        summary.has_target_range = true;
+        summary.target_min_semver = [1, 0, 0];
+        summary.target_max_excl_semver = [2, 0, 0];
+        summary
     };
     assert!(
         check_mod_admission_and_semver([1, 0, 0], &already, &zero_blur_mod, &zero_blur_mod, &base)

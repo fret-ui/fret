@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::iter::successors;
 
 use fret_render::{Affine2d, Rect};
@@ -255,6 +256,32 @@ impl FocusAddress {
 }
 
 impl FocusState {
+    #[cfg(debug_assertions)]
+    pub(crate) fn retired(&self, id: NodeId) -> bool {
+        !self.candidates.contains(&id)
+            && !self.autofocus.contains(&id)
+            && !self.rules.contains_key(&id)
+            && !self.logical_items.contains_key(&id)
+            && !self.logical_cursors.contains_key(&id)
+            && !self.logical_targets.contains_key(&id)
+            && self.logical_requests.values().all(|request| {
+                let origin = &request.origin;
+                origin.owner.node != id
+                    && origin.surface.node != id
+                    && origin.focus.is_none_or(|focus| focus.node != id)
+            })
+            && self
+                .restores
+                .iter()
+                .all(|request| request.owner != id && request.surface != id)
+            && self.seats.iter().all(|(_, seat)| {
+                seat.surface != Some(id)
+                    && seat.target != Some(id)
+                    && !seat.remembered.contains_key(&id)
+                    && !seat.history.iter().any(|item| item.node == id)
+            })
+    }
+
     /// Discards retained addresses after lifecycle handling clears or recovers live focus.
     pub(crate) fn retire_occupant(&mut self, node: NodeId) {
         self.logical_items.remove(&node);
@@ -523,6 +550,7 @@ impl UiTree {
         if let Some(occupant) = self.occupant_id(node)
             && let Some(owner) = self.occupant_id(owner)
         {
+            self.note(node, Caps::FOCUS);
             self.focus.logical_items.insert(
                 node,
                 LogicalFocusItem {
@@ -575,6 +603,7 @@ impl UiTree {
             })
         });
         if let Some(target) = target {
+            self.note(from, Caps::FOCUS);
             let links = self.focus.logical_targets.entry(from).or_default();
             if let Some((_, previous)) = links.iter_mut().find(|(candidate, _)| *candidate == step)
             {
@@ -605,6 +634,8 @@ impl UiTree {
         origin.focus?;
         let id = crate::tree::next_identity();
         self.cancel_nav_continuation(surface, seat);
+        self.note(surface, Caps::FOCUS);
+        self.note(owner, Caps::FOCUS);
         self.focus.logical_requests.insert(
             seat,
             LogicalFocusRequest {
@@ -887,6 +918,7 @@ impl UiTree {
         seats: impl IntoIterator<Item = (SeatId, LogicalFocusRow)>,
     ) {
         let occupant = self.occupant_id(owner);
+        self.note(owner, Caps::FOCUS);
         let cursors = self.focus.logical_cursors.entry(owner).or_default();
         cursors.occupant = occupant;
         cursors.fallback = fallback;
@@ -1199,6 +1231,7 @@ impl UiTree {
     fn focus_rules_mut(&mut self, id: NodeId, create: bool) -> Option<&mut FocusRules> {
         if create {
             self.kind(id)?;
+            self.note(id, Caps::FOCUS);
             Some(self.focus.rules.entry(id).or_default())
         } else {
             self.focus.rules.get_mut(&id)
@@ -1218,11 +1251,13 @@ impl UiTree {
     }
     pub(crate) fn update_focus_candidate(&mut self, id: NodeId) {
         if self.can_focus(id) {
+            self.note(id, Caps::FOCUS);
             self.focus.candidates.insert(id);
         } else {
             self.focus.candidates.remove(&id);
         }
         if self.styles.flags[id].autofocus() {
+            self.note(id, Caps::FOCUS);
             self.focus.autofocus.insert(id);
         } else {
             self.focus.autofocus.remove(&id);
@@ -1321,6 +1356,9 @@ impl UiTree {
     }
 
     fn set_idle_seat_surface(&mut self, seat: SeatId, surface: Option<NodeId>) {
+        if let Some(value) = surface {
+            self.note(value, Caps::FOCUS);
+        }
         let focus = self.focus.seats.get_mut(seat);
         if focus.target.is_none() && focus.surface != surface {
             focus.surface = surface;
@@ -1333,6 +1371,7 @@ impl UiTree {
             && self.focus_surface(seat) != Some(root)
             && (self.is_within(id, root) || self.layers.surface(self.routed_root(id)) == Some(root))
         {
+            self.note(root, Caps::FOCUS);
             let focus = self.focus.seats.get_mut(seat);
             focus.surface = Some(root);
             focus.manifold = None;
@@ -1509,6 +1548,10 @@ impl UiTree {
             self.register_surface_scope(root);
         }
         let editor = id.is_some_and(|id| self.is_text_input(id));
+        if let Some(value) = id {
+            self.note(value, Caps::FOCUS);
+        }
+        self.note(root, Caps::FOCUS);
         let focus = self.focus.seats.get_mut(seat);
         let old = std::mem::replace(&mut focus.target, id);
         let previous_surface = focus.surface;
@@ -1704,6 +1747,7 @@ impl UiTree {
                     scope.last_focused = Some(id);
                     *remembered = Some(occupant);
                 } else {
+                    self.note(root, Caps::FOCUS);
                     self.focus
                         .seats
                         .get_mut(seat)
@@ -2050,6 +2094,8 @@ impl UiTree {
             return false;
         }
         self.focus.restores.retain(|request| request.seat != seat);
+        self.note(item.owner.node, Caps::FOCUS);
+        self.note(surface, Caps::FOCUS);
         self.focus.restores.push(LogicalFocusRestore {
             surface,
             seat,
@@ -2099,7 +2145,13 @@ impl UiTree {
         );
         let distance = |id| {
             let [cx, cy] = self.center(id);
-            Some((false, (cx - x).powi(2) + (cy - y).powi(2)))
+            // Prefer surviving candidates that already have committed layout geometry
+            // over freshly spawned nodes sitting unlaid-out at their parent's origin.
+            let unlaid_out = !self
+                .links
+                .get(id)
+                .is_some_and(|links| links.capabilities().contains(Caps::LAID_OUT));
+            Some((unlaid_out, (cx - x).powi(2) + (cy - y).powi(2)))
         };
         let mut next = None;
         let mut exhausted_scope = None;
@@ -2120,8 +2172,8 @@ impl UiTree {
                     .iter()
                     .copied()
                     .filter(|&id| restorable(id))
-                    .filter_map(|id| Some((distance(id)?.1, id)))
-                    .min_by(|(lhs, _), (rhs, _)| lhs.total_cmp(rhs))
+                    .filter_map(|id| Some((distance(id)?, id)))
+                    .min_by(|(lhs, _), (rhs, _)| lhs.0.cmp(&rhs.0).then(lhs.1.total_cmp(&rhs.1)))
                     .map(|(_, id)| id)
             } else {
                 self.nearest_focus(eligible, distance)
@@ -2491,6 +2543,7 @@ impl UiTree {
         pub fn set_control_focus_mode(&mut self, id: NodeId, mode: Option<FocusMode>) -> () = {
             if self.kind(id).is_none() || self.input.control_focus_modes.get(id).copied() == mode { return; }
             let previous = self.focus_mode(id);
+            self.note(id, Caps::INPUT);
             if let Some(mode) = mode { self.input.control_focus_modes.insert(id, mode); }
             else { self.input.control_focus_modes.remove(id); }
             self.effective_focus_policy_changed(id, previous);
@@ -2958,5 +3011,41 @@ mod tests {
             })
             .collect();
         assert_eq!(blurs, vec![(first, ActionId(1), surface_a)]);
+    }
+
+    #[test]
+    fn distance_focus_recovery_prefers_laid_out_survivor_over_unlaid_out_spawned_child() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let container = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let focusable = NodeStyle::default().with(|s| s.focus_mode = FocusMode::All);
+        let focused = tree
+            .spawn_child(container, NodeKind::Box, focusable.clone())
+            .unwrap();
+        let survivor = tree
+            .spawn_child(container, NodeKind::Box, focusable.clone())
+            .unwrap();
+
+        tree.set_bounds(root, crate::Rect::new(0.0, 0.0, 1000.0, 600.0));
+        tree.set_bounds(container, crate::Rect::new(400.0, 100.0, 400.0, 200.0));
+        tree.set_bounds(focused, crate::Rect::new(400.0, 100.0, 20.0, 20.0));
+        tree.set_bounds(survivor, crate::Rect::new(400.0, 120.0, 20.0, 20.0));
+        assert!(tree.set_focus_in(root, focused));
+
+        // Spawn a new focusable child directly under container without layout yet:
+        // its unlaid-out center falls at parent origin (400, 100), closer to (410, 110)
+        // than survivor (410, 130), yet recovery must prefer the laid-out survivor.
+        let freshly_spawned = tree
+            .spawn_child(container, NodeKind::Box, focusable)
+            .unwrap();
+        assert!(
+            !tree.links[freshly_spawned]
+                .capabilities()
+                .contains(Caps::LAID_OUT)
+        );
+        assert!(tree.remove_subtree(focused));
+        assert_eq!(tree.focused_for_seat(SeatId::PRIMARY), Some(survivor));
     }
 }

@@ -56,10 +56,9 @@ impl AtlasSpritePaint {
         if region.rotated {
             let style = &mut paint.nine_slice_style;
             std::mem::swap(&mut style.horizontal_stretch, &mut style.vertical_stretch);
-            paint.radial_fill = paint.radial_fill.map(|mut fill| {
-                fill.start_angle += std::f32::consts::FRAC_PI_2;
-                fill.sanitized()
-            });
+            paint.radial_fill = paint
+                .radial_fill
+                .map(|fill| fill.rotated(std::f32::consts::FRAC_PI_2));
         }
         paint.nine_slice = insets.filter(|insets| {
             insets.to_array() != [0.0; 4] || paint.nine_slice_style != Default::default()

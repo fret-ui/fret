@@ -1767,7 +1767,7 @@ fn verify(
     if encoded.sources.len() != count {
         return Err(INVALID);
     }
-    let bytes = SafeBytes(&encoded.bytes);
+    let bytes = SafeBytes::new(&encoded.bytes);
     let mut const_base = 0;
     for (index, sources) in encoded.sources.iter().enumerate() {
         let desc = HEADER_LEN + index * DESC_LEN;
@@ -1809,12 +1809,7 @@ fn verify(
         };
         verify_single_flat_expr_dag(
             ops,
-            DagVerification {
-                role,
-                owner_kind: owner,
-                allow_mod_hdr_headroom,
-                expected_result_ty_id: ty,
-            },
+            DagVerification::new(role, owner, allow_mod_hdr_headroom, ty),
             types,
             |opcode, a, b| context.source(opcode, a, b),
             |id, operands, b, c| context.i18n_type(id, operands, b, c),
@@ -2005,7 +2000,7 @@ mod tests {
         if index >= count {
             return Err(INVALID);
         }
-        let reader = SafeBytes(&encoded.bytes);
+        let reader = SafeBytes::new(&encoded.bytes);
         let desc = HEADER_LEN + index * DESC_LEN;
         let offset = reader.u32_le(desc).ok_or(INVALID)? as usize;
         let len = usize::from(reader.u16_le(desc + 4).ok_or(INVALID)?);
@@ -2286,7 +2281,7 @@ mod tests {
             verify_flat_expr_dag_directory(&output.bytes, BundleRole::App),
             Ok((3, 64))
         );
-        let read = SafeBytes(&output.bytes);
+        let read = SafeBytes::new(&output.bytes);
         assert_eq!(read.u16_le(HEADER_LEN + 10), Some(23));
         assert_eq!(read.u32_le(HEADER_LEN + 12), Some(0));
         assert_eq!(read.u32_le(HEADER_LEN + DESC_LEN * 2 + 12), Some(1));
@@ -2312,7 +2307,7 @@ mod tests {
                 ty: TY_NUMBER_ID
             })
         );
-        let token = SafeBytes(ops(&output, 1, BundleRole::App)?);
+        let token = SafeBytes::new(ops(&output, 1, BundleRole::App)?);
         assert_eq!(
             (token.u8_at(0), token.u16_le(2), token.u16_le(4)),
             (Some(OP_LOAD_TOKEN), Some(17), Some(26))
@@ -2343,7 +2338,7 @@ mod tests {
                 OP_PHI_MERGE
             ]
         );
-        let read = SafeBytes(raw);
+        let read = SafeBytes::new(raw);
         assert_eq!(read.u8_at(2 * OP_LEN + 1), Some(1));
         assert_eq!(
             (read.u16_le(2 * OP_LEN + 4), read.u16_le(2 * OP_LEN + 6)),
@@ -2446,7 +2441,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            SafeBytes(raw).u16_le(3 * OP_LEN + 6),
+            SafeBytes::new(raw).u16_le(3 * OP_LEN + 6),
             Some(FMT_PRECISION_FLAG)
         );
 
@@ -2475,11 +2470,13 @@ mod tests {
         );
         assert_eq!(codes.last(), Some(&OP_BUILD_RICH_TEXT));
         assert_eq!(
-            SafeBytes(raw).u8_at(3 * OP_LEN + 1).map(|flags| flags & 7),
+            SafeBytes::new(raw)
+                .u8_at(3 * OP_LEN + 1)
+                .map(|flags| flags & 7),
             Some(0b110)
         );
         assert_eq!(
-            SafeBytes(raw)
+            SafeBytes::new(raw)
                 .u8_at(raw.len() - OP_LEN + 1)
                 .map(|flags| flags & 7),
             Some(0b011)
@@ -2534,7 +2531,7 @@ mod tests {
         );
         let output = app(&types, unit.clone())?;
         assert_eq!(
-            SafeBytes(ops(&output, 0, BundleRole::App)?).u16_le(4),
+            SafeBytes::new(ops(&output, 0, BundleRole::App)?).u16_le(4),
             Some(300)
         );
         let output = app(
@@ -2579,7 +2576,7 @@ mod tests {
                 OP_VARIANT_PAYLOAD_GET
             ]
         );
-        assert_eq!(SafeBytes(raw).u16_le(3 * OP_LEN + 6), Some(301));
+        assert_eq!(SafeBytes::new(raw).u16_le(3 * OP_LEN + 6), Some(301));
         Ok(())
     }
 
@@ -2650,7 +2647,7 @@ mod tests {
             opcodes(raw),
             [OP_CONST_SCALAR, OP_MAKE_COMPOSITE, OP_LOAD_I18N]
         );
-        assert_eq!(SafeBytes(raw).u16_le(2 * OP_LEN + 2), Some(59));
+        assert_eq!(SafeBytes::new(raw).u16_le(2 * OP_LEN + 2), Some(59));
         // Tampering with the scalar mode fails the real verifier through inference.
         let (_, start) = verify_flat_expr_dag_directory(&output.bytes, BundleRole::App)?;
         *output
@@ -2709,7 +2706,7 @@ mod tests {
         let raw = ops(&output, 1, BundleRole::Mod)?;
         assert_eq!(opcodes(raw), [OP_CONST_SCALAR, OP_PURE_ARITH]);
         assert_eq!(
-            SafeBytes(raw).u16_le(OP_LEN + 6),
+            SafeBytes::new(raw).u16_le(OP_LEN + 6),
             Some(ARITH_SIZE_MODE_BASE + SIZE_FR)
         );
         assert_eq!(

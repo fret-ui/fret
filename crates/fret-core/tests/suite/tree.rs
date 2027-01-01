@@ -496,7 +496,7 @@ fn icon_properties_retain_style_across_path_and_stroke_updates() {
             Some((data, style)) => {
                 assert_eq!(icon.paths().len(), 1, "{name}");
                 assert_eq!(
-                    (icon.paths()[0].data.as_ref(), icon.paths()[0].style),
+                    (icon.paths()[0].data(), icon.paths()[0].style()),
                     (data, style),
                     "{name}"
                 );

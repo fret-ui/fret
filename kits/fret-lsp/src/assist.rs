@@ -897,11 +897,11 @@ impl Assist<'_> {
                 .into_iter()
                 .map(|field| {
                     let mut item = Candidate::new(
-                        format!("{}.{}", field.root.prefix(), field.name),
+                        format!("{}.{}", field.root().prefix(), field.name()),
                         Item::FIELD,
                         field.type_name(),
                     );
-                    item.documentation = Some(field.description.to_owned());
+                    item.documentation = Some(field.description().to_owned());
                     item
                 })
                 .collect();
@@ -1302,15 +1302,15 @@ impl Assist<'_> {
     fn query_tokens(&self, byte: usize) -> Vec<Candidate> {
         let mut result: Vec<_> = AuthoringSchema::QUERY_FIELDS
             .iter()
-            .filter(|field| field.root.token_binding().is_some())
+            .filter(|field| field.root().token_binding().is_some())
             .map(|field| {
                 let label = format!(
                     "{}.{}",
-                    field.root.prefix().trim_start_matches('$'),
-                    field.name
+                    field.root().prefix().trim_start_matches('$'),
+                    field.name()
                 );
                 let mut item = Candidate::new(label, Item::FIELD, field.type_name());
-                item.documentation = Some(field.description.to_owned());
+                item.documentation = Some(field.description().to_owned());
                 item
             })
             .collect();

@@ -809,7 +809,7 @@ fn library_material_scale_is_not_a_length() {
     let out = compile(&fs, "host");
     assert_eq!(out.material_shaders.len(), 1, "{:?}", out.diagnostics);
     assert_eq!(
-        out.material_shaders[0].params[0].ty,
+        out.material_shaders[0].params()[0].ty,
         fret_compiler::MaterialShaderParamType::RatioScale
     );
 }

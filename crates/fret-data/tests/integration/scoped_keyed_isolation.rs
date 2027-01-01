@@ -86,6 +86,10 @@ fn dashboard() -> (MountedBundle, UiTree, DataStore) {
 }
 
 fn mount_dashboard(source: &str) -> (MountedBundle, UiTree, DataStore) {
+    dashboard_with_orders(source, orders(0..100))
+}
+
+fn dashboard_with_orders(source: &str, initial: UiValue) -> (MountedBundle, UiTree, DataStore) {
     let bundle = FretBundle::compile_single_module_with_tags(source, CONTROLS).unwrap();
     let order = (fret_loader::FIRST_NOMINAL_TYPE_ID..fret_loader::NULLABLE_TYPE_BIT)
         .find(|&ty| bundle.nominal_kind(ty) == Some(fret_loader::NominalTypeKind::Struct))
@@ -104,7 +108,7 @@ fn mount_dashboard(source: &str) -> (MountedBundle, UiTree, DataStore) {
         0.into(),
         false.into(),
         UiValue::from(vec![1.into(), 2.into(), 3.into()]),
-        orders(0..100),
+        initial,
         false.into(),
         false.into(),
     ]) {
@@ -495,4 +499,49 @@ fn viewport_effects_survive_keyed_and_presentation_relinks() {
             assert_eq!(spec.floating.unwrap().policy.pipeline, expected);
         }
     }
+}
+
+#[test]
+fn growing_forwarded_order_rows_match_cold_mounts_with_an_unrelated_port() {
+    let source = DASHBOARD.replace("component OrderItem(order: Order) {", "component OrderItem(order: Order) { Detail(order: order) }\ncomponent Detail(order: Order) {");
+    let (mut mount, mut tree, mut store) = dashboard_with_orders(&source, orders(0..10));
+    let outside = controls(&mount, &tree);
+    let first = rows(&mount, &tree)[0];
+    for (count, inserted) in [(100, 90), (5, 0), (250, 245)] {
+        let items = orders(0..count);
+        assert_eq!(
+            change(&mut mount, &mut tree, &mut store, "orders", items.clone()),
+            0
+        );
+        assert_eq!(mount.last_flush_node_count(), 2 * inserted);
+        assert_eq!(rows(&mount, &tree)[0], first);
+        assert_eq!(controls(&mount, &tree), outside);
+        // Update both a survivor and a new or reused slot, then reorder them.
+        let updated: UiValue = (0..count)
+            .rev()
+            .map(|i| order(i, format!("Revision {count}-{i}").into()))
+            .collect::<Vec<_>>()
+            .into();
+        assert_eq!(
+            change(&mut mount, &mut tree, &mut store, "orders", updated.clone()),
+            0
+        );
+        let (cold, cold_tree, _) = dashboard_with_orders(&source, updated);
+        let current = rows(&mount, &tree);
+        assert_eq!(current.len(), count as usize);
+        assert_eq!(current.last(), Some(&first));
+        for ((row, label), (reference, title)) in current.into_iter().zip(rows(&cold, &cold_tree)) {
+            assert_eq!(tree.style(row), cold_tree.style(reference));
+            assert_eq!(tree.style(label), cold_tree.style(title));
+            assert_eq!(
+                tree.text_content(label).unwrap().as_str(),
+                cold_tree.text_content(title).unwrap().as_str()
+            );
+        }
+        assert_eq!(
+            change(&mut mount, &mut tree, &mut store, "orders", items),
+            0
+        );
+    }
+    check_switch(&mut mount, &mut tree, &mut store, true);
 }

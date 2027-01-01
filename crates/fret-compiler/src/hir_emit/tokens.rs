@@ -942,7 +942,7 @@ mod tests {
                 FIRST_NOMINAL_TYPE_ID,
                 &value,
             )?;
-            assert_eq!(SafeBytes(&bytes).u32_le(8), Some(expected));
+            assert_eq!(SafeBytes::new(&bytes).u32_le(8), Some(expected));
             image.fonts.remove(&(theme, "Body".into()));
         }
         Ok(())

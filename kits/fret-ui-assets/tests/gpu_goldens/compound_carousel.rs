@@ -945,8 +945,8 @@ fn part_nodes(ui: &FretTester, car_key: &str, part_name: &str) -> Vec<NodeId> {
         .unwrap()
         .parts()
         .iter()
-        .filter(|part| part.owner.part.0 == part_name)
-        .map(|part| part.node)
+        .filter(|part| part.owner().part().0 == part_name)
+        .map(|part| part.node())
         .collect()
 }
 

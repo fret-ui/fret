@@ -1,7 +1,7 @@
 //! Transactional expansion of structural anchors in the current bundle image.
 
 use std::{
-    ops::{Deref, Range},
+    ops::Deref,
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -11,9 +11,8 @@ use super::commit::{order_children, retire_subtree};
 use super::*;
 use crate::runtime::mount::{
     AttachMode, Instance, LiveBinding, Retained,
-    build::{Expansion, ScopeSelection},
+    build::{Boundary, Members, ScopeSelection},
     controls::StructureChanges,
-    events::PreparedEvents,
     style::PropKey,
 };
 
@@ -92,143 +91,193 @@ impl Drop for Staging {
 
 struct Edit {
     scope: usize,
-    old: Expansion,
-    next: Expansion,
+    parent: Option<usize>,
+    enclosing: Option<usize>,
+    next: Members,
 }
 
 pub(super) struct ScopedPlan {
     edits: Vec<Edit>,
-    context_frames: Vec<usize>,
-    nodes: Ordinals,
-    frames: Ordinals,
-    prior_frames: Vec<Option<usize>>,
+    old: Members,
+    next: Members,
+    context: usize,
+    affected: FxHashSet<usize>,
+    parents: Vec<Option<usize>>,
+    prior_frames: FxHashMap<usize, Option<usize>>,
+    routes: Option<crate::runtime::mount::events::RowEvents>,
+}
+
+// Reuse only the suffix we will consume. Sorting those slots keeps parents
+// ahead of consumers without renumbering live records.
+fn reserve(
+    high: usize,
+    free: &[usize],
+    removed: &[usize],
+    count: usize,
+    floor: usize,
+) -> Vec<usize> {
+    let mut slots: Vec<_> = removed
+        .iter()
+        .rev()
+        .chain(free.iter().rev())
+        .copied()
+        .take(count)
+        .take_while(|&i| i >= floor)
+        .collect();
+    slots.sort_unstable();
+    slots.extend(high..high + count - slots.len());
+    slots
+}
+
+fn replace<T>(
+    live: &mut crate::runtime::mount::Slots<T>,
+    free: &mut Vec<usize>,
+    old: &[usize],
+    next: &[usize],
+    staged: impl Iterator<Item = T>,
+) {
+    let high = live.len();
+    for &i in old {
+        live.remove(free, i);
+    }
+    free.truncate(free.len() - next.iter().filter(|&&i| i < high).count());
+    for (&i, value) in next.iter().zip(staged) {
+        live.put(i, value);
+    }
 }
 
 impl ScopedPlan {
     pub(super) fn leaves_node_untouched(&self, index: usize) -> bool {
-        self.nodes.old.get(index).is_some_and(Option::is_some)
+        !self.affected.contains(&index)
     }
 
     fn new(
         current: &MountedBundle,
-        next: &MountedBundle,
+        candidate: &MountedBundle,
         edits: Vec<Edit>,
         selection: ScopeSelection<'_>,
-        frame_count: usize,
         indices: &PriorIndices,
-    ) -> Self {
-        let nodes = Ordinals::new(
-            &edits,
-            |e| &e.nodes,
-            current.bundle.nodes.len(),
-            next.bundle.nodes.len(),
-            &[],
-        );
-        let frames = Ordinals::new(
-            &edits,
-            |e| &e.frames,
-            current.bundle.instances.len(),
-            next.bundle.instances.len(),
-            selection.frames,
-        );
-
-        let new_identities = unique_indices(
-            next.bundle
-                .instances
-                .iter()
-                .map(|instance| instance.identity.reload),
-        );
-        let mut prior_frames = vec![None; frame_count];
-        for (old, &index) in frames.old.iter().enumerate() {
-            if let Some(index) = index {
-                prior_frames[index] = Some(old);
+    ) -> Option<Self> {
+        let live = &current.bundle;
+        let staged = &candidate.bundle;
+        let mut old = Members::default();
+        let mut parents = vec![None; staged.nodes.len()];
+        let mut nested = Vec::new();
+        let mut scopes = vec![0; staged.scopes.len()];
+        for edit in &edits {
+            let members = current.scope_members(edit.scope);
+            old.nodes.extend(members.nodes);
+            old.frames.extend(members.frames);
+            old.branches.extend(members.branches);
+            old.loops.extend(members.loops);
+            old.scopes.extend_from_slice(&members.scopes[1..]);
+            for &i in &edit.next.nodes {
+                parents[i] = edit.parent;
             }
+            // Keep the anchor itself in place in its enclosing membership list.
+            scopes[edit.next.scopes[0]] = edit.scope;
+            nested.extend_from_slice(&edit.next.scopes[1..]);
         }
-        for (index, frame) in next.bundle.instances.indexed().skip(selection.frames.len()) {
-            if new_identities.get(&frame.identity.reload) == Some(&Some(index))
-                && let Some(&Some(old)) = indices.instances.get(&frame.identity.reload)
-                && current.bundle.instances[old].owner == frame.owner
-            {
-                prior_frames[frames.next[index]] = Some(old);
-            }
+        nested.sort_unstable();
+        let slots = reserve(
+            live.scopes.len(),
+            &live.free.scopes,
+            &old.scopes,
+            nested.len(),
+            0,
+        );
+        for (index, slot) in nested.into_iter().zip(slots) {
+            scopes[index] = slot;
         }
-        Self {
-            edits,
-            context_frames: selection.frames.to_vec(),
+        let context = selection.frames.len();
+        let nodes = reserve(
+            live.nodes.len(),
+            &live.free.nodes,
+            &old.nodes,
+            staged.nodes.len(),
+            parents.iter().flatten().max().map_or(0, |i| i + 1),
+        );
+        let mut frames = selection.frames.to_vec();
+        frames.extend(reserve(
+            live.instances.len(),
+            &live.free.frames,
+            &old.frames,
+            staged.instances.len() - context,
+            selection.frames.iter().max().map_or(0, |i| i + 1),
+        ));
+        let limit = current.max_mount_nodes();
+        if nodes.last().is_some_and(|&i| i >= limit) || frames.last().is_some_and(|&i| i >= limit) {
+            return None;
+        }
+        let next = Members {
             nodes,
             frames,
-            prior_frames,
+            scopes,
+            branches: reserve(
+                live.branches.len(),
+                &live.free.branches,
+                &old.branches,
+                staged.branches.len(),
+                0,
+            ),
+            loops: reserve(
+                live.loop_dags.len(),
+                &live.free.loops,
+                &old.loops,
+                staged.loop_dags.len(),
+                0,
+            ),
+        };
+        let affected = old.nodes.iter().copied().collect();
+        let mut prior_frames = FxHashMap::default();
+        let private = |frame: &Instance| !frame.values.is_empty() || !frame.channels.is_empty();
+        if staged.instances.iter().skip(context).any(private) {
+            let identities = unique_indices(staged.instances.iter().map(|f| f.identity.reload));
+            for (i, frame) in staged.instances.indexed().skip(context) {
+                if !private(frame) {
+                    continue;
+                }
+                let prior = indices
+                    .instances
+                    .get(&frame.identity.reload)
+                    .copied()
+                    .flatten()
+                    .filter(|&old| {
+                        identities.get(&frame.identity.reload) == Some(&Some(i))
+                            && live.instances[old].owner == frame.owner
+                    });
+                prior_frames.insert(next.frames[i], prior);
+            }
         }
+        Some(Self {
+            edits,
+            old,
+            next,
+            context,
+            affected,
+            parents,
+            prior_frames,
+            routes: None,
+        })
     }
 
     pub(super) fn prepare_events(
-        &self,
-        current: &MountedBundle,
-        candidate: &MountedBundle,
-        tree: &UiTree,
-        store: &mut DataStore,
-    ) -> Result<Option<PreparedEvents>, BundleError> {
-        current.prepare_scoped_events(
-            candidate,
-            (tree, store),
-            (|i| self.nodes.old[i], |i| self.nodes.next[i]),
-            (|i| self.frames.old[i], |i| self.frames.next[i]),
-        )
+        &mut self,
+        candidate: &mut MountedBundle,
+    ) -> Result<(), BundleError> {
+        if self.routes.is_some() {
+            return Ok(());
+        }
+        self.routes = Some(candidate.prepare_row_events(
+            self.context,
+            &self.next.nodes,
+            &self.next.frames,
+        )?);
+        Ok(())
     }
 
     pub(super) fn parent(&self, current: &MountedBundle, index: usize) -> NodeId {
-        self.edits
-            .get(
-                self.edits
-                    .partition_point(|edit| edit.next.nodes.end <= index),
-            )
-            .and_then(|edit| current.bundle.scopes[edit.scope].parent)
-            .map_or(current.bundle.root, |parent| {
-                current.bundle.nodes[parent].node
-            })
-    }
-}
-
-// Translate the preorder ordinals of existing and staged records into the
-// ordinals after replacing the selected ranges. Empty ranges still have an anchor.
-struct Ordinals {
-    old: Vec<Option<usize>>,
-    next: Vec<usize>,
-}
-
-impl Ordinals {
-    fn new(
-        edits: &[Edit],
-        range: impl Fn(&Expansion) -> &Range<usize>,
-        old_count: usize,
-        next_count: usize,
-        prefix: &[usize],
-    ) -> Self {
-        let mut old = vec![None; old_count];
-        let mut next = vec![0; next_count];
-        let mut previous = 0;
-        let mut result = 0;
-        for edit in edits {
-            let removed = range(&edit.old);
-            let inserted = range(&edit.next);
-            for slot in &mut old[previous..removed.start] {
-                *slot = Some(result);
-                result += 1;
-            }
-            for slot in &mut next[inserted.clone()] {
-                *slot = result;
-                result += 1;
-            }
-            previous = removed.end;
-        }
-        for slot in &mut old[previous..] {
-            *slot = Some(result);
-            result += 1;
-        }
-        for (slot, &index) in next.iter_mut().zip(prefix) {
-            *slot = old[index].unwrap_or(index);
-        }
-        Self { old, next }
+        self.parents[index].map_or(current.bundle.root, |i| current.bundle.nodes[i].node)
     }
 }
 
@@ -308,30 +357,6 @@ pub(super) fn set_node_indices(
     }
 }
 
-fn merge_ranges<T, C: Default + IntoIterator<Item = T> + Extend<T>>(
-    current: &mut C,
-    staged: C,
-    edits: &[Edit],
-    range: impl Fn(&Expansion) -> &Range<usize>,
-) {
-    // Lexical context frames precede the inserted frames. Their handles were merged separately.
-    let prefix = edits.first().map_or(0, |edit| range(&edit.next).start);
-    let mut merged = C::default();
-    let mut previous = std::mem::take(current).into_iter();
-    let mut staged = staged.into_iter().skip(prefix);
-    let mut start = 0;
-    for edit in edits {
-        let old = range(&edit.old);
-        merged.extend(previous.by_ref().take(old.start - start));
-        previous.by_ref().take(old.len()).for_each(drop);
-        merged.extend(staged.by_ref().take(range(&edit.next).len()));
-        start = old.end;
-    }
-    debug_assert!(staged.next().is_none());
-    merged.extend(previous);
-    *current = merged;
-}
-
 impl MountedBundle {
     pub(in crate::runtime::mount) fn supports_scoped_structure(&self) -> bool {
         self.bundle.scopes.iter().any(|scope| scope.local)
@@ -357,47 +382,24 @@ impl MountedBundle {
     }
 
     pub(super) fn links_touch_scope(&self, selection: ScopeSelection<'_>) -> bool {
-        let touches = |index, axis: fn(&Expansion) -> &Range<usize>| {
-            let range = |i: usize| axis(&self.bundle.scopes[i].expansion);
-            let pos = selection
-                .indices
-                .partition_point(|&i| range(i).end <= index);
-            selection
-                .indices
-                .get(pos)
-                .is_some_and(|&i| range(i).contains(&index))
-        };
-        let affected = |i| touches(i, |e| &e.nodes);
-        let affected_node = |id| self.node_index(id).is_some_and(affected);
         let lifecycle = &self.bundle.lifecycle;
-        let sites = &lifecycle.structure;
-        self.bundle
-            .port_schedule
-            .intersects(affected, |i| touches(i, |e| &e.frames))
-            || lifecycle.invalidation.as_ref().is_some_and(|dirty| {
-                dirty.linked_nodes().any(affected) || dirty.portal_dependencies().any(affected_node)
-            })
-            || lifecycle
-                .attachments
-                .sites
-                .keys()
-                .chain(lifecycle.attachments.visual.keys())
-                .copied()
-                .any(affected)
-            || sites
-                .portal_sites
-                .iter()
-                .chain(&sites.decorator_sites)
-                .copied()
-                .any(affected)
-            || sites
-                .focus_policy_sites
-                .iter()
-                .any(|&i| affected(i as usize))
-            || sites
-                .decorators
-                .iter()
-                .any(|link| affected_node(link.primary) || affected_node(link.decorator))
+        let Some(dirty) = &lifecycle.invalidation else {
+            return true;
+        };
+        let attachments = &lifecycle.attachments;
+        if !dirty.has_external_links()
+            && attachments.sites.is_empty()
+            && attachments.visual.is_empty()
+        {
+            return false;
+        }
+        selection.indices.iter().any(|&i| {
+            let members = self.scope_members(i);
+            dirty.links_touch(self, &members)
+                || members.nodes.iter().any(|i| {
+                    attachments.sites.contains_key(i) || attachments.visual.contains_key(i)
+                })
+        })
     }
 
     #[inline(never)]
@@ -418,49 +420,22 @@ impl MountedBundle {
         if let Some(plan) = self.prepare_keyed(tree, store, options, reconcile, selection)? {
             return Ok(Some(plan));
         }
-        // Preorder ranges are meaningful only on a dense build.
-        if self.bundle.sparse_scopes {
-            return Ok(None);
+        let mut affected = FxHashSet::default();
+        for &index in selection.indices {
+            let scope = &self.bundle.scopes[index];
+            let members = self.scope_members(index);
+            if self.nearest_theme_index(scope.parent).is_some()
+                || self.structure_reads_external_container(&members)
+                || members
+                    .nodes
+                    .iter()
+                    .any(|&i| needs_full_projection(&self.bundle.nodes[i]))
+            {
+                return Ok(None);
+            }
+            affected.extend(members.nodes);
         }
-        // A splice inside a permuted row would discard the enclosing loop's
-        // root map. Keep its visual order by reconciling the enclosing image.
-        if self.has_authored_reorder()
-            && selection.indices.iter().any(|&i| {
-                std::iter::successors(self.bundle.scopes[i].enclosing(), |&s| {
-                    self.bundle.scopes[s].enclosing()
-                })
-                .any(|s| {
-                    self.bundle.scopes[s]
-                        .keyed
-                        .as_ref()
-                        .is_some_and(|k| !k.roots().is_sorted())
-                })
-            })
-        {
-            return Ok(None);
-        }
-        let affected = |index| {
-            selection
-                .indices
-                .iter()
-                .any(|&scope| self.bundle.scopes[scope].expansion.nodes.contains(&index))
-        };
-        if self
-            .bundle
-            .lifecycle
-            .queries
-            .crosses_scope(affected, |host| self.node_index(host))
-            || selection.indices.iter().any(|&scope| {
-                let scope = &self.bundle.scopes[scope];
-                self.nearest_theme_index(scope.parent).is_some()
-                    || self.structure_reads_external_container(&scope.expansion)
-                    || self
-                        .bundle
-                        .nodes
-                        .range(scope.expansion.nodes.clone())
-                        .any(needs_full_projection)
-            })
-        {
+        if self.bundle.lifecycle.queries.crosses_scope(&affected, self) {
             return Ok(None);
         }
         let Some(mut staging) = self
@@ -492,98 +467,85 @@ impl MountedBundle {
             return Ok(None);
         };
         staging.root = candidate.bundle.root;
-        if !candidate.isolated_candidate() {
+        // Tightening the privacy of an ancestor's path affects all its readers.
+        // Only paths owned by the replacement can be rebound locally.
+        if candidate
+            .bundle
+            .secret_targets
+            .keys()
+            .any(|target| match *target {
+                WriteTarget::Extern(_) => false,
+                WriteTarget::State { instance, .. } | WriteTarget::Backing { instance, .. } => {
+                    instance == usize::MAX || instance < selection.frames.len()
+                }
+            })
+            || !candidate.isolated_candidate()
+        {
             return Ok(None);
         }
-        if candidate.has_container_readers() {
+        // Event-only reads tolerate a missing host during query installation.
+        // Resolve them with the full ancestry, including external containers.
+        if candidate.has_container_events() {
+            return Ok(None);
+        }
+        if candidate.has_container_projection_readers() {
             match candidate.install_queries(staging.tree_mut()?, store) {
                 // Resolve a reader of an external lexical host with its full ancestry.
                 Err(BundleError::Mount { code: "E306", .. }) => return Ok(None),
                 result => result?,
             }
         }
-        let scopes = selection.indices;
-        let roots = || {
-            candidate
-                .bundle
-                .scopes
-                .iter()
-                .filter(|scope| scope.enclosing().is_none())
-        };
-        if scopes.len() != roots().count()
-            || roots().any(|scope| candidate.structure_reads_external_container(&scope.expansion))
-        {
+        let roots: Vec<_> = candidate
+            .bundle
+            .scopes
+            .indexed()
+            .filter(|(_, s)| s.enclosing().is_none())
+            .map(|(i, _)| i)
+            .collect();
+        if roots.len() != selection.indices.len() {
             return Ok(None);
         }
-        let edits: Vec<_> = scopes
-            .iter()
-            .zip(roots())
-            .map(|(&scope, next)| Edit {
+        let mut edits = Vec::new();
+        let mut removed_frames = 0;
+        for (&scope, root) in selection.indices.iter().zip(roots) {
+            let next = candidate.scope_members(root);
+            if candidate.structure_reads_external_container(&next) {
+                return Ok(None);
+            }
+            let anchor = &self.bundle.scopes[scope];
+            removed_frames += self.scope_members(scope).frames.len();
+            edits.push(Edit {
                 scope,
-                old: self.bundle.scopes[scope].expansion.clone(),
-                next: next.expansion.clone(),
-            })
-            .collect();
-        let added = edits
-            .iter()
-            .map(|edit| edit.next.nodes.len())
-            .sum::<usize>();
-        let removed = edits.iter().map(|edit| edit.old.nodes.len()).sum::<usize>();
-        let saved_frames = self.bundle.instances.len()
-            - edits
-                .iter()
-                .map(|edit| edit.old.frames.len())
-                .sum::<usize>();
-        let staged_frames = candidate.bundle.instances.len() - selection.frames.len();
+                parent: anchor.parent,
+                enclosing: anchor.enclosing(),
+                next,
+            });
+        }
         let limit = self.max_mount_nodes();
-        MountLimitResource::Nodes.check(self.bundle.nodes.len() - removed + added, limit)?;
-        MountLimitResource::Frames.check(saved_frames + staged_frames, limit)?;
+        MountLimitResource::Nodes.check(
+            self.bundle.nodes.live_len() - affected.len() + candidate.bundle.nodes.len(),
+            limit,
+        )?;
+        MountLimitResource::Frames.check(
+            self.bundle.instances.live_len() - removed_frames + candidate.bundle.instances.len()
+                - selection.frames.len(),
+            limit,
+        )?;
         let mut plan = self.plan_reload(&mut candidate, &staging, tree, store, reconcile)?;
         if !plan.reset_sessions.is_empty() || !plan.rebind_parts.is_empty() {
             return Ok(None);
         }
-        plan.scoped = Some(ScopedPlan::new(
-            self,
-            &candidate,
-            edits,
-            selection,
-            saved_frames + staged_frames,
-            &plan.indices,
-        ));
+        let Some(scoped) = ScopedPlan::new(self, &candidate, edits, selection, &plan.indices)
+        else {
+            return Ok(None);
+        };
+        plan.scoped = Some(scoped);
         Ok(Some(Box::new(PreparedReload {
             payload: ReloadPayload::Staged { candidate, staging },
             plan,
             events: None,
             anchors: Default::default(),
         })))
-    }
-
-    // Pure permutations retain dense storage. Translate the controller's
-    // sibling ranks through storage order on either side of a dense splice.
-    // Neither translation is an observable reorder.
-    fn sync_keyed_ranks(&mut self, restore: bool) {
-        let lifecycle = &mut self.bundle.lifecycle;
-        let pending = std::mem::take(&mut lifecycle.control_changes.pending().structure);
-        for scope in &self.bundle.scopes {
-            let Some(keyed) = &scope.keyed else { continue };
-            if keyed.roots().is_sorted() {
-                continue;
-            }
-            let parent = scope
-                .parent
-                .map_or(self.bundle.root, |i| self.bundle.nodes[i].node);
-            let id = |i: usize| self.bundle.nodes[i].node;
-            let visual: Vec<_> = keyed.roots().map(id).collect();
-            let mut indices: Vec<_> = keyed.roots().collect();
-            indices.sort_unstable();
-            let dense: Vec<_> = indices.into_iter().map(id).collect();
-            if restore {
-                lifecycle.reorder(parent, &dense, &visual);
-            } else {
-                lifecycle.reorder(parent, &visual, &dense);
-            }
-        }
-        lifecycle.control_changes.pending().structure = pending;
     }
 
     #[inline(never)]
@@ -600,7 +562,7 @@ impl MountedBundle {
                     staging,
                 },
             mut plan,
-            events,
+            events: _,
             anchors,
         } = prepared
         else {
@@ -609,55 +571,23 @@ impl MountedBundle {
         self.collect_pending_invalidation(tree, store);
         plan.reverse_exits(self, tree);
         MountCommitPipeline::begin(self, tree, store);
+        let row_events = plan.scoped.as_mut().and_then(|s| s.routes.take());
         let scoped = plan.scoped.as_ref().ok_or(rom::INVALID)?;
-        let edits = &scoped.edits;
-        let nodes = &scoped.nodes;
-        let frames = &scoped.frames;
-        let branches = Ordinals::new(
-            edits,
-            |e| &e.branches,
-            self.bundle.branches.len(),
-            candidate.bundle.branches.len(),
-            &[],
-        );
-        let loops = Ordinals::new(
-            edits,
-            |e| &e.loops,
-            self.bundle.loop_dags.len(),
-            candidate.bundle.loop_dags.len(),
-            &[],
-        );
-        let scopes = Ordinals::new(
-            edits,
-            |e| &e.scopes,
-            self.bundle.scopes.len(),
-            candidate.bundle.scopes.len(),
-            &[],
-        );
-        let (old_node, next_node) = (
-            |index: usize| nodes.old[index].unwrap_or(index),
-            |index| nodes.next[index],
-        );
-        let (old_frame, next_frame) = (
-            |index: usize| frames.old[index].unwrap_or(index),
-            |index| frames.next[index],
-        );
-        let old_scope = |index: usize| scopes.old[index].unwrap_or(index);
-        let next_scope = |index: usize| scopes.next[index];
-        let previous_queries = self.bundle.lifecycle.rebase_scope(&nodes.old);
-        let mut structure = StructureChanges::default();
+        let old = &scoped.old;
+        let next = &scoped.next;
+        let next_node = |i: usize| next.nodes[i];
+        let next_frame = |i: usize| next.frames[i];
+        let next_scope = |i: usize| next.scopes[i];
         let routes = MountCommitPipeline::preserve_routes(
             tree,
             store,
-            self.bundle
-                .lifecycle
-                .events
-                .event_sites
+            old.nodes
                 .iter()
-                .map(|site| self.bundle.nodes[site.node].node),
+                .filter(|i| self.bundle.lifecycle.events.event_positions.contains_key(i))
+                .map(|&i| self.bundle.nodes[i].node),
         );
-        self.clear_event_routes(tree, store);
-        let previous_events = self.bundle.lifecycle.events.event_scope.take();
+        let detached = self.detach_scoped_nodes(tree, store, old, routes)?;
+        let unused = self.release_scoped_lenses(&old.nodes);
         let mut orders = FxHashMap::<NodeId, (Vec<NodeId>, Vec<NodeId>)>::default();
         let ids = MountCommitPipeline::bind(self, &mut candidate, &plan, &staging, tree, anchors)?;
         let saved: FxHashSet<_> = ids.values().copied().collect();
@@ -680,21 +610,23 @@ impl MountedBundle {
             &plan,
             reopened_motion,
         );
+        let mut structure = StructureChanges::default();
         let query_hosts = MountCommitPipeline::rebind_queries(
             &mut candidate,
             tree,
             &ids,
-            &previous_queries,
+            &detached.previous_queries,
             &mut self.host.lower_faults,
-            Some(&nodes.next),
+            Some(&next.nodes),
         )?;
         self.bundle
             .lifecycle
             .queries
-            .merge_scope(candidate.bundle.lifecycle.queries);
-        let removed: FxHashSet<_> = edits
+            .merge_scope(std::mem::take(&mut candidate.bundle.lifecycle.queries));
+        let removed: FxHashSet<_> = old
+            .nodes
             .iter()
-            .flat_map(|edit| edit.old.nodes.clone())
+            .copied()
             .map(|index| self.bundle.nodes[index].node)
             .filter(|node| !saved.contains(node))
             .collect();
@@ -709,6 +641,14 @@ impl MountedBundle {
                 (previous, Vec::new())
             });
         };
+        let mut roots = Vec::new();
+        for edit in &scoped.edits {
+            record_order(
+                tree,
+                edit.parent
+                    .map_or(self.bundle.root, |i| self.bundle.nodes[i].node),
+            );
+        }
         let mut modes = SmallVec::<[AttachMode; 32]>::new();
         for (index, node) in candidate.bundle.nodes.indexed() {
             let parent = node.parent.map_or_else(
@@ -735,9 +675,16 @@ impl MountedBundle {
                 record_order(tree, parent);
             }
         }
-        let reordered = self.has_authored_reorder();
-        if reordered {
-            self.sync_keyed_ranks(false);
+        for node in candidate.bundle.nodes.iter() {
+            if let Some(i) = node.parent {
+                orders
+                    .get_mut(&candidate.bundle.nodes[i].node)
+                    .ok_or(rom::INVALID)?
+                    .1
+                    .push(node.node);
+            } else {
+                roots.push(node.node);
+            }
         }
         MountCommitPipeline::controls(
             self,
@@ -754,9 +701,10 @@ impl MountedBundle {
             retire_subtree(tree, store, root);
         }
         self.scratch.exit_removals.extend(plan.exit_removals);
-        let old_by_id: FxHashMap<_, _> = edits
+        let old_by_id: FxHashMap<_, _> = old
+            .nodes
             .iter()
-            .flat_map(|edit| edit.old.nodes.clone())
+            .copied()
             .map(|index| (self.bundle.nodes[index].node, index))
             .collect();
         for mut exit in plan.closing {
@@ -774,290 +722,249 @@ impl MountedBundle {
             }
         }
 
-        // Wire ownership and state-scope watches are private to the attachment
-        // linker. Replay just their surviving ancestor paths in preorder.
-        let mut relink = BTreeSet::new();
-        let attachments = std::mem::take(&mut self.bundle.lifecycle.attachments);
-        for (index, site) in attachments.sites {
-            let index = old_node(index);
-            self.bundle.lifecycle.attachments.sites.insert(index, site);
-            relink.insert(index);
-        }
-        for (index, name) in attachments.visual {
-            self.bundle
-                .lifecycle
-                .attachments
-                .visual
-                .insert(old_node(index), name);
-        }
-        let has_attachments = !self.bundle.rom.attachments.is_empty();
-        for (index, node) in self.bundle.nodes.iter_mut().enumerate() {
-            if nodes.old[index].is_some() {
-                if has_attachments && node.wire.is_present() {
-                    relink.insert(old_node(index));
+        let staged_schemas = candidate.bundle.structural_theme_schemas;
+        let live = &mut self.bundle;
+        let staged = &mut candidate.bundle;
+        let structure = &mut live.lifecycle.structure;
+        for &index in &old.nodes {
+            let node = &live.nodes[index];
+            live.boundaries.remove(&Some(index));
+            structure.caller_styles.remove(&index);
+            if node
+                .features
+                .has(super::super::dirty::Features::FOCUS_REQUEST)
+            {
+                structure.focus_sites.remove(index as u32);
+            }
+            if node.secret {
+                for (_, write) in &node.writebacks {
+                    if let Some(count) = live.secret_targets.get_mut(&write.target) {
+                        *count -= 1;
+                        if *count == 0 {
+                            live.secret_targets.remove(&write.target);
+                        }
+                    }
                 }
-                let lifecycle = &mut self.bundle.lifecycle;
-                if !lifecycle
-                    .tables
-                    .rebase_property_reads(node.node, &frames.old)
-                    && let Some(dirty) = &mut lifecycle.invalidation
-                {
-                    dirty.mark_node(index);
-                }
-                set_node_indices(node, old_frame, old_node);
             }
         }
-        for edit in edits {
-            let parent = self.bundle.scopes[edit.scope].parent.map(old_node);
-            for index in edit.next.nodes.clone() {
-                let node = &mut candidate.bundle.nodes[index];
+        let mut handles_changed = false;
+        for (&index, frame) in next
+            .frames
+            .iter()
+            .zip(staged.instances.iter_mut())
+            .take(scoped.context)
+        {
+            let handles = &mut live.instances[index].handles;
+            let before = handles.len();
+            handles.retain(|_, (_, id)| !old_by_id.contains_key(id));
+            handles_changed |= handles.len() != before || !frame.handles.is_empty();
+            handles.extend(std::mem::take(&mut frame.handles));
+        }
+        for edit in &scoped.edits {
+            let parent = edit.parent;
+            for &i in &edit.next.nodes {
+                let node = &mut staged.nodes[i];
                 set_node_indices(node, next_frame, next_node);
                 node.parent = node.parent.or(parent);
                 node.theme_parent = node.theme_parent.or(parent);
             }
-            for index in edit.next.branches.clone() {
-                let branch = &mut candidate.bundle.branches[index];
+            for &i in &edit.next.frames {
+                let frame = &mut staged.instances[i];
+                frame.rebase_indices(next_frame, |n| Some(next_node(n)));
+                frame.theme_parent = frame.theme_parent.or(parent);
+            }
+            for &i in &edit.next.branches {
+                let branch = &mut staged.branches[i];
                 branch.instance = next_frame(branch.instance);
                 branch.parent = branch.parent.map(next_node).or(parent);
                 branch.theme_parent = branch.theme_parent.map(next_node).or(parent);
                 branch.scope = branch.scope.map(next_scope);
             }
-            for read in &mut candidate.bundle.loop_dags[edit.next.loops.clone()] {
+            for &i in &edit.next.loops {
+                let read = &mut staged.loop_dags[i];
                 read.instance = next_frame(read.instance);
                 read.theme_parent = read.theme_parent.map(next_node).or(parent);
                 read.scope = read.scope.map(next_scope);
             }
-            for id in edit.next.frames.clone() {
-                let instance = &mut candidate.bundle.instances[id];
-                instance.rebase_indices(next_frame, |index| Some(next_node(index)));
-                instance.theme_parent = instance.theme_parent.or(parent);
-            }
-        }
-        for (index, frame) in self.bundle.instances.iter_mut().enumerate() {
-            if frames.old[index].is_some() {
-                frame.rebase_indices(old_frame, |index| Some(old_node(index)));
-                frame
-                    .handles
-                    .retain(|_, (_, node)| !removed.contains(node) && !saved.contains(node));
-            }
-        }
-        for (&old, staged) in scoped
-            .context_frames
-            .iter()
-            .zip(candidate.bundle.instances.iter_mut())
-        {
-            self.bundle.instances[old]
-                .handles
-                .extend(std::mem::take(&mut staged.handles));
-        }
-        for (index, branch) in self.bundle.branches.iter_mut().enumerate() {
-            if branches.old[index].is_some() {
-                branch.instance = old_frame(branch.instance);
-                branch.parent = branch.parent.map(old_node);
-                branch.theme_parent = branch.theme_parent.map(old_node);
-                branch.scope = branch.scope.map(old_scope);
-            }
-        }
-        for (index, read) in self.bundle.loop_dags.iter_mut().enumerate() {
-            if loops.old[index].is_some() {
-                read.instance = old_frame(read.instance);
-                read.theme_parent = read.theme_parent.map(old_node);
-                read.scope = read.scope.map(old_scope);
-            }
-        }
-        self.bundle.lifecycle.events.merge_scope(
-            candidate.bundle.lifecycle.events,
-            &nodes.old,
-            &nodes.next,
-            &frames.old,
-            &frames.next,
-        );
-        self.bundle.lifecycle.structure.caller_styles =
-            std::mem::take(&mut self.bundle.lifecycle.structure.caller_styles)
-                .into_iter()
-                .filter_map(|(index, mut styles)| {
-                    let index = nodes.old[index]?;
-                    for caller in &mut styles {
-                        caller.instance = old_frame(caller.instance);
-                        caller.theme_parent = caller.theme_parent.map(old_node);
-                    }
-                    Some((index, styles))
-                })
-                .collect();
-        for (index, mut styles) in candidate.bundle.lifecycle.structure.caller_styles {
-            let parent = self.node_index(scoped.parent(self, index)).map(old_node);
-            for caller in &mut styles {
-                caller.instance = next_frame(caller.instance);
-                caller.theme_parent = caller.theme_parent.map(next_node).or(parent);
-            }
-            self.bundle
-                .lifecycle
-                .structure
-                .caller_styles
-                .insert(next_node(index), styles);
-        }
-        let mut offsets = Vec::with_capacity(edits.len() + 1);
-        let mut offset = [0; 5];
-        offsets.push(offset);
-        for edit in edits {
-            let parent = self.bundle.scopes[edit.scope].parent.map(old_node);
-            let enclosing = self.bundle.scopes[edit.scope].enclosing().map(old_scope);
-            let old = edit.old.ranges();
-            let next = edit.next.ranges();
-            let shift = std::array::from_fn(|axis| {
-                offset[axis] + old[axis].start as isize - next[axis].start as isize
-            });
-            for scope in &mut candidate.bundle.scopes[edit.next.scopes.clone()] {
+            for &i in &edit.next.scopes {
+                let scope = &mut staged.scopes[i];
                 scope.rebase(next_frame, next_node);
                 scope.rebase_scope(next_scope);
-                scope.attach(parent, enclosing);
-                shift_expansion(&mut scope.expansion, shift, shift);
-            }
-            for axis in 0..offset.len() {
-                offset[axis] += next[axis].len() as isize - old[axis].len() as isize;
-            }
-            offsets.push(offset);
-        }
-        for (index, scope) in self.bundle.scopes.iter_mut().enumerate() {
-            if scopes.old[index].is_some() {
-                // A rewritten nested branch may have changed this row's roots.
-                let start = edits.partition_point(|edit| edit.scope < index);
-                let end = edits.partition_point(|edit| edit.scope < scope.expansion.scopes.end);
-                if start != end {
-                    scope.keyed = None;
+                scope.attach(parent, edit.enclosing);
+                let m = &mut scope.members;
+                for i in &mut m.nodes {
+                    *i = next_node(*i);
                 }
-                scope.rebase(old_frame, old_node);
-                scope.rebase_scope(old_scope);
-                shift_expansion(&mut scope.expansion, offsets[start], offsets[end]);
+                for i in &mut m.frames {
+                    *i = next_frame(*i);
+                }
+                for i in &mut m.branches {
+                    *i = next.branches[*i];
+                }
+                for i in &mut m.loops {
+                    *i = next.loops[*i];
+                }
+                for i in &mut m.scopes {
+                    *i = next_scope(*i);
+                }
+            }
+            let mut enclosing = edit.enclosing;
+            while let Some(i) = enclosing {
+                let ancestor = &mut live.scopes[i];
+                ancestor.keyed = None;
+                enclosing = ancestor.enclosing();
             }
         }
-        merge_ranges(&mut self.bundle.nodes, candidate.bundle.nodes, edits, |e| {
-            &e.nodes
-        });
-        merge_ranges(
-            &mut self.bundle.instances,
-            candidate.bundle.instances,
-            edits,
-            |e| &e.frames,
+        for (index, mut styles) in std::mem::take(&mut staged.lifecycle.structure.caller_styles) {
+            for caller in &mut styles {
+                caller.instance = next_frame(caller.instance);
+                caller.theme_parent = caller.theme_parent.map(next_node).or(scoped.parents[index]);
+            }
+            structure.caller_styles.insert(next_node(index), styles);
+        }
+        for &i in &staged.lifecycle.structure.focus_sites {
+            structure.focus_sites.push(next_node(i as usize) as u32);
+        }
+        for (mut target, count) in std::mem::take(&mut staged.secret_targets) {
+            set_write_target(&mut target, next_frame);
+            *live.secret_targets.entry(target).or_default() += count;
+        }
+        for (mut target, secret) in std::mem::take(&mut staged.cold_secrets) {
+            set_write_target(&mut target, next_frame);
+            live.cold_secrets.insert(target, secret);
+        }
+        let free = &mut live.free;
+        replace(
+            &mut live.nodes,
+            &mut free.nodes,
+            &old.nodes,
+            &next.nodes,
+            std::mem::take(&mut staged.nodes).into_iter(),
         );
-        merge_ranges(
-            &mut self.bundle.branches,
-            candidate.bundle.branches,
-            edits,
-            |e| &e.branches,
+        replace(
+            &mut live.instances,
+            &mut free.frames,
+            &old.frames,
+            &next.frames[scoped.context..],
+            std::mem::take(&mut staged.instances)
+                .into_iter()
+                .skip(scoped.context),
         );
-        merge_ranges(
-            &mut self.bundle.loop_dags,
-            candidate.bundle.loop_dags,
-            edits,
-            |e| &e.loops,
+        replace(
+            &mut live.branches,
+            &mut free.branches,
+            &old.branches,
+            &next.branches,
+            std::mem::take(&mut staged.branches).into_iter(),
         );
-        merge_ranges(
-            &mut self.bundle.scopes,
-            candidate.bundle.scopes,
-            edits,
-            |e| &e.scopes,
+        replace(
+            &mut live.loop_dags,
+            &mut free.loops,
+            &old.loops,
+            &next.loops,
+            std::mem::take(&mut staged.loop_dags).into_iter(),
         );
-        self.bundle.secret_targets = self
-            .bundle
-            .nodes
+        for &index in old
+            .scopes
             .iter()
-            .filter(|node| node.secret)
-            .flat_map(|node| node.writebacks.iter().map(|(_, channel)| channel.target))
-            .collect();
-        self.bundle.cold_secrets.clear();
-        for (target, secret) in candidate.bundle.cold_secrets {
-            let rebased = match target {
-                super::super::WriteTarget::State {
-                    instance: usize::MAX,
-                    slot,
-                } => super::super::WriteTarget::State {
-                    instance: usize::MAX,
-                    slot,
-                },
-                super::super::WriteTarget::State { instance, slot } => {
-                    super::super::WriteTarget::State {
-                        instance: next_frame(instance),
-                        slot,
+            .chain(scoped.edits.iter().map(|e| &e.scope))
+        {
+            if let Some(keyed) = &mut live.scopes[index].keyed {
+                keyed.release_slots(free);
+            }
+        }
+        let high = live.scopes.len();
+        for &i in &old.scopes {
+            live.scopes.remove(&mut free.scopes, i);
+        }
+        let mut used = 0;
+        for (&i, scope) in next.scopes.iter().zip(std::mem::take(&mut staged.scopes)) {
+            if let Some(root) = live.scopes.get_mut(i) {
+                *root = scope;
+            } else {
+                used += usize::from(i < high);
+                live.scopes.put(i, scope);
+            }
+        }
+        free.scopes.truncate(free.scopes.len() - used);
+        for (parent, mut markers) in std::mem::take(&mut staged.boundaries) {
+            for mark in &mut markers {
+                mark.scope = next_scope(mark.scope);
+            }
+            if let Some(i) = parent {
+                live.boundaries.insert(Some(next_node(i)), markers);
+            } else {
+                let mut replacements = FxHashMap::default();
+                let mut start = 0;
+                for (i, mark) in markers.iter().enumerate() {
+                    if !mark.open && mark.scope == markers[start].scope {
+                        replacements.insert(mark.scope, &markers[start..=i]);
+                        start = i + 1;
                     }
                 }
-                super::super::WriteTarget::Backing { instance, slot } => {
-                    super::super::WriteTarget::Backing {
-                        instance: next_frame(instance),
-                        slot,
-                    }
-                }
-                super::super::WriteTarget::Extern(path) => super::super::WriteTarget::Extern(path),
-            };
-            self.bundle.cold_secrets.insert(rebased, secret);
-        }
-        // reindex_nodes also rebuilds both focus lists. Portal and decorator
-        // indices were translated by NodeLifecycle::rebase_scope above.
-        self.reindex_nodes();
-        if reordered {
-            self.sync_keyed_ranks(true);
-        }
-        if !relink.is_empty() {
-            let mut paths = BTreeSet::new();
-            for index in relink {
-                for ancestor in std::iter::successors(Some(index), |&i| self.bundle.nodes[i].parent)
+                for parent in scoped
+                    .edits
+                    .iter()
+                    .map(|e| e.parent)
+                    .collect::<FxHashSet<_>>()
                 {
-                    if !paths.insert(ancestor) {
-                        break;
-                    }
+                    let id = parent.map_or(live.root, |i| live.nodes[i].node);
+                    let Some((before, after)) = orders.get_mut(&id) else {
+                        continue;
+                    };
+                    let boundaries = live.boundaries.get_mut(&parent).ok_or(rom::INVALID)?;
+                    *after = splice_children(before, &roots, boundaries, |i| {
+                        replacements.get(&i).copied()
+                    })
+                    .ok_or(rom::INVALID)?;
                 }
             }
-            let mut cursor = Default::default();
-            for index in paths {
-                self.bind_attachment(index, &mut cursor)?;
-            }
         }
-        self.relink_ports(old_node, old_frame)?;
-        for (&index, mode) in nodes.next.iter().zip(modes) {
-            self.attach_node(tree, store, index, mode);
+        for (&i, mode) in next.nodes.iter().zip(modes) {
+            self.attach_node(tree, store, i, mode);
         }
-        for node in self.bundle.nodes.iter() {
-            if let Some((_, ordered)) = orders.get_mut(
-                &node
-                    .parent
-                    .map_or(self.bundle.root, |parent| self.bundle.nodes[parent].node),
-            ) {
-                ordered.push(node.node);
-            }
-        }
-        for (parent, (original, mut ordered)) in orders {
-            if reordered {
-                ordered.sort_by_cached_key(|&id| {
-                    self.node_index(id).map(|i| self.authored_order_key(i))
-                });
-            }
+        for (parent, (before, after)) in orders {
+            let index = self.node_index(parent);
+            let host = index.is_some_and(|i| self.bundle.nodes[i].host_container);
             self.bundle
                 .lifecycle
                 .control_changes
-                .pending()
-                .structure
-                .record_order(parent, original.iter().copied(), ordered.iter().copied());
-            let host_container = self
-                .node_index(parent)
-                .is_some_and(|index| self.bundle.nodes[index].host_container);
-            order_children(tree, parent, ordered, host_container, |id| {
+                .record_scope_order(parent, &before, &after);
+            order_children(tree, parent, after, host, |id| {
                 self.node_index(id).is_some()
             })?;
         }
-        for scope in &mut self.bundle.scopes {
+        for &i in &next.scopes {
+            let scope = &mut self.bundle.scopes[i];
             if let Some(keyed) = &mut scope.keyed {
-                let parent = scope
-                    .parent
-                    .map_or(self.bundle.root, |i| self.bundle.nodes[i].node);
-                keyed.reanchor(
-                    parent,
-                    tree.children(parent),
-                    &self.bundle.nodes,
-                    scope.expansion.nodes.start,
-                    scope.parent,
+                keyed.set_parent(
+                    scope
+                        .parent
+                        .map_or(self.bundle.root, |p| self.bundle.nodes[p].node),
                 );
             }
         }
+        self.extend_structural_theme_schemas(staged_schemas);
+        self.patch_scoped_paths(
+            tree,
+            store,
+            &old.frames,
+            &scoped.prior_frames,
+            &next.nodes,
+            unused,
+        );
+        self.attach_scoped_nodes(
+            tree,
+            store,
+            super::super::lifecycle::ScopedAttach {
+                detached,
+                next,
+                context_frames: scoped.context,
+                row_events,
+                handles_changed,
+            },
+        )?;
+
         self.bundle.structure_environment = candidate.bundle.structure_environment;
         self.bundle.structure_direction = candidate.bundle.structure_direction;
         MountCommitPipeline::publish(
@@ -1065,15 +972,8 @@ impl MountedBundle {
             tree,
             store,
             pipeline::MountCommitEnvelope::Scoped {
-                events,
-                previous: previous_events,
-                prior_frames: &scoped.prior_frames,
-                old_nodes: &nodes.old,
-                old_frames: &frames.old,
-                nodes: &nodes.next,
                 parents: &plan.scope_parents,
                 query_hosts,
-                routes: &routes,
             },
         )
     }
@@ -1090,13 +990,6 @@ pub(super) fn needs_full_projection(node: &Retained) -> bool {
             .props
             .iter()
             .any(|prop| matches!(prop.binding.key, PropKey::FocusScope | PropKey::PortalHost))
-}
-
-fn shift_expansion(expansion: &mut Expansion, start: [isize; 5], end: [isize; 5]) {
-    for (axis, range) in expansion.ranges_mut().into_iter().enumerate() {
-        range.start = range.start.wrapping_add_signed(start[axis]);
-        range.end = range.end.wrapping_add_signed(end[axis]);
-    }
 }
 
 #[test]
@@ -1139,28 +1032,73 @@ fn interrupted_staging_never_reuses_a_partial_tree() {
     assert_eq!(Staging::borrow(&pool).id(), id);
 }
 
+// Walk each affected parent's child sequence and its lexical markers once.
+fn splice_children<'a, T: Copy>(
+    before: &[T],
+    roots: &[T],
+    markers: &mut Vec<Boundary>,
+    replacement: impl Fn(usize) -> Option<&'a [Boundary]>,
+) -> Option<Vec<T>> {
+    let mut children = Vec::with_capacity(before.len());
+    let mut next = Vec::with_capacity(markers.len());
+    let mut cursor = 0;
+    let mut previous = markers.iter();
+    while let Some(&mark) = previous.next() {
+        children.extend_from_slice(&before[cursor..mark.offset]);
+        cursor = mark.offset;
+        if mark.open
+            && let Some(insert) = replacement(mark.scope)
+        {
+            let start = insert[0].offset;
+            let end = insert[insert.len() - 1].offset;
+            next.extend(insert.iter().map(|&m| Boundary {
+                offset: children.len() + (m.offset - start),
+                ..m
+            }));
+            children.extend_from_slice(&roots[start..end]);
+            cursor = previous.find(|m| m.scope == mark.scope)?.offset;
+        } else {
+            next.push(Boundary {
+                offset: children.len(),
+                ..mark
+            });
+        }
+    }
+    children.extend_from_slice(&before[cursor..]);
+    *markers = next;
+    Some(children)
+}
+
 #[test]
 fn wide_siblings_merge_each_interval_in_sequence() {
     for count in [128, 256, 512] {
-        let edits: Vec<_> = (0..count)
-            .map(|i| Edit {
-                scope: i,
-                old: Expansion {
-                    nodes: 2 * i..2 * i + 1,
-                    ..Default::default()
+        let pair = |i, width| {
+            [
+                Boundary {
+                    scope: i,
+                    offset: 2 * i,
+                    open: true,
                 },
-                next: Expansion {
-                    nodes: 2 * i..2 * i + 2,
-                    ..Default::default()
+                Boundary {
+                    scope: i,
+                    offset: 2 * i + width,
+                    open: false,
                 },
-            })
-            .collect();
-        let mut old: Vec<_> = (0..2 * count).collect();
+            ]
+        };
+        let mut markers: Vec<_> = (0..count).flat_map(|i| pair(i, 1)).collect();
+        let edits: Vec<_> = (0..count).map(|i| pair(i, 2)).collect();
         let visits = std::cell::Cell::new(0);
-        merge_ranges(&mut old, (2 * count..4 * count).collect(), &edits, |e| {
-            visits.set(visits.get() + 1);
-            &e.nodes
-        });
+        let old = splice_children(
+            &(0..2 * count).collect::<Vec<_>>(),
+            &(2 * count..4 * count).collect::<Vec<_>>(),
+            &mut markers,
+            |i| {
+                visits.set(visits.get() + 1);
+                Some(&edits[i])
+            },
+        )
+        .unwrap();
         assert_eq!(old.len(), 3 * count);
         assert!(visits.get() <= 3 * count);
         for (i, row) in old.as_chunks::<3>().0.iter().enumerate() {

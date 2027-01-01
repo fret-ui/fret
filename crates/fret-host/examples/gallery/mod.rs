@@ -1937,10 +1937,10 @@ impl HostApp for GalleryApp {
                     .map_or_else(
                         || {
                             self.status = format!("{selection} was rejected by the host Store");
-                            WriteOutcome::Rejected(WriteRejection {
-                                code: "gallery.selection.invalid".into(),
-                                message: self.status.as_str().into(),
-                            })
+                            WriteOutcome::Rejected(WriteRejection::new(
+                                "gallery.selection.invalid".into(),
+                                self.status.as_str().into(),
+                            ))
                         },
                         |(canonical, revision)| WriteOutcome::Accepted {
                             canonical,
@@ -2642,9 +2642,10 @@ fn story_surface(story: &stories::Story) -> Result<Box<HostedSurface>> {
 }
 
 fn attach_outliner_rows(ui: &mut HostedSurface, mount: &MountedBundle) -> Result<()> {
-    let control = mount
-        .live_nodes()
-        .find(|&node| mount.tag(node) == Some("tree_view"))
+    let control = ui
+        .tree
+        .find_unique_by_key(ui.root, "outline")
+        .filter(|&node| mount.tag(node) == Some("tree_view"))
         .and_then(|node| ui.controls.control(node))
         .ok_or("Studio workspace is missing its TreeView")?;
     let outline = ui.controls.state(control).unwrap().node();
@@ -4938,7 +4939,7 @@ mod tests {
             || style.decoration.as_ref().is_some_and(|d| {
                 d.gradient.is_some()
                     || (d.ring_width > 0.0 && d.ring_color.a > 0.0)
-                    || d.shadows.iter().any(|s| s.color.a > 0.0)
+                    || d.shadows.iter().any(|s| s.color().a > 0.0)
             });
         if box_paint {
             return true;
@@ -5869,7 +5870,7 @@ export component Story() {
             .live_nodes()
             .find_map(|node| {
                 let owner = ui.controls.part_owner(node)?;
-                let control = ui.controls.state(owner.control)?;
+                let control = ui.controls.state(owner.control())?;
                 (ui.tree.semantic_node(node)?.label.as_deref() == Some("Saturation"))
                     .then(|| control.part(fret_base::PartId("handle")))
                     .flatten()
@@ -7625,8 +7626,9 @@ export component Story() {
 
     #[test]
     fn preview_asset_accesskit_activation_reveals_the_clipped_last_row() -> Result<()> {
+        // Keep the preview grid at two columns so the last row starts offscreen.
         let narrow = UiSurface::Offscreen {
-            width: 920.0,
+            width: 800.0,
             height: WINDOW_SIZE[1] as f32,
             scale_factor: 1.0,
         };
@@ -7904,9 +7906,9 @@ export component Story() {
         let control = ui.controls.control(outline).unwrap();
         let stage_key = StoryFixture::outliner_rows()
             .into_iter()
-            .find(|row| row.label == "Stage")
+            .find(|row| row.label() == "Stage")
             .unwrap()
-            .key;
+            .into_key();
         let stage = ui
             .controls
             .tree_view(control)

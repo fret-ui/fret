@@ -14,10 +14,30 @@ pub struct ByteRange {
 /// Single source replacement produced when a literal scrub commits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextEdit {
+    pub(crate) range: ByteRange,
+    pub(crate) replacement: String,
+}
+
+impl TextEdit {
+    /// Transfers the replacement text to an editor without copying it.
+    pub fn into_replacement(self) -> String {
+        self.replacement
+    }
+
+    /// Describes a replacement in the original source.
+    pub const fn new(range: ByteRange, replacement: String) -> Self {
+        Self { range, replacement }
+    }
+
     /// Interval in the checked source revision to replace.
-    pub range: ByteRange,
+    pub const fn range(&self) -> ByteRange {
+        self.range
+    }
+
     /// Complete spelling of the edited expression.
-    pub replacement: String,
+    pub fn replacement(&self) -> &str {
+        &self.replacement
+    }
 }
 
 /// Time suffix used when writing a duration literal back to source.

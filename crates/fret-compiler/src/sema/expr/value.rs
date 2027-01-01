@@ -321,7 +321,7 @@ impl<'a> ExprChecker<'a> {
                 .strip_prefix('.')
                 .and_then(|k| AuthoringSchema::query_field(root, k))
             {
-                return self.type_from_abi_id(field.type_id);
+                return self.type_from_abi_id(field.type_id());
             }
             return self.resolver.types.unknown();
         }
@@ -546,14 +546,14 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             match self.body.text(*sym) {
                 Some("scroll") => {
                     if let Some(f) = AuthoringSchema::query_field(QueryRoot::Scroll, member) {
-                        return self.type_from_abi_id(f.type_id);
+                        return self.type_from_abi_id(f.type_id());
                     }
                     self.expr_error(expr_id, "E202", format!("unknown scroll field {member}"));
                     return TypeId::ERROR;
                 }
                 Some("container") => {
                     if let Some(f) = AuthoringSchema::query_field(QueryRoot::Container, member) {
-                        return self.type_from_abi_id(f.type_id);
+                        return self.type_from_abi_id(f.type_id());
                     }
                     return self.resolver.types.unknown();
                 }

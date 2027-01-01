@@ -255,7 +255,7 @@ PropertyInspector(
         selection
             .shadows
             .iter()
-            .any(|shadow| shadow.inset && shadow.spread > 0.0)
+            .any(|shadow| shadow.inset() && shadow.spread() > 0.0)
     );
     assert!(both.border_color.a > 0.0);
     press(&mut ui, KeyCode::Arrow(NavDirection::Down));
@@ -1179,6 +1179,6 @@ extern checked: Bool
     );
     assert_eq!(
         checked_ink,
-        fret_render::Color::from_srgb8(0x80, 0xBA, 0xFF, 0xFF)
+        fret_render::Color::from_srgb8(0xA6, 0xD0, 0xFF, 0xFF)
     );
 }

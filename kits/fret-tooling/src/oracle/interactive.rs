@@ -645,8 +645,8 @@ pub fn inspect_long_overlay_scrollability(
         let items: Vec<NodeId> = control
             .parts()
             .iter()
-            .filter(|part| matches!(part.owner.part.0, "option" | "item" | "entry"))
-            .map(|part| part.node)
+            .filter(|part| matches!(part.owner().part().0, "option" | "item" | "entry"))
+            .map(|part| part.node())
             .filter(|&item| !tree.pseudo_state(item).contains(PseudoState::DISABLED))
             .collect();
         if items.len() < min_items.max(2) {
@@ -1451,7 +1451,7 @@ fn validation_cue_visible(
                     || decoration
                         .shadows
                         .iter()
-                        .any(|shadow| shadow.inset && same_ink(shadow.color))
+                        .any(|shadow| shadow.inset() && same_ink(shadow.color()))
             })
     });
     Some(
@@ -2034,8 +2034,14 @@ fn extract_paint_bands(list: &DrawList, surface: Rect) -> Vec<FocusPaintBand> {
                             });
                         }
                     }
-                    for shadow in dec.shadows.iter().filter(|s| s.inset && s.color.a > 0.0) {
-                        if (shadow.spread > 0.0 || shadow.blur > 0.0 || shadow.offset != [0.0; 2])
+                    for shadow in dec
+                        .shadows
+                        .iter()
+                        .filter(|s| s.inset() && s.color().a > 0.0)
+                    {
+                        if (shadow.spread() > 0.0
+                            || shadow.blur() > 0.0
+                            || shadow.offset() != [0.0; 2])
                             && let Some(visible) = rect.intersection(clip)
                         {
                             let strips = vec![visible];
@@ -2045,7 +2051,7 @@ fn extract_paint_bands(list: &DrawList, surface: Rect) -> Vec<FocusPaintBand> {
                                     active_clip_state.safe_inner,
                                 );
                             out.push(FocusPaintBand {
-                                color: shadow.color.modulate_alpha(eff_opacity),
+                                color: shadow.color().modulate_alpha(eff_opacity),
                                 quad_rect: rect,
                                 strips,
                                 inset: true,

@@ -68,17 +68,45 @@ pub enum IconStyle {
 /// SVG `d` data and its paint style. Each path contributes to the same tinted mask.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IconPath {
-    /// SVG path commands from the `d` attribute.
-    pub data: Cow<'static, str>,
-    /// Fill or stroke operation for these commands.
-    pub style: IconStyle,
-    /// Cap shape at the ends of open stroked subpaths.
-    pub line_cap: StrokeLineCap,
-    /// Join shape where stroked segments meet.
-    pub line_join: StrokeLineJoin,
+    pub(crate) data: Cow<'static, str>,
+    pub(crate) style: IconStyle,
+    pub(crate) line_cap: StrokeLineCap,
+    pub(crate) line_join: StrokeLineJoin,
 }
 
 impl IconPath {
+    /// Updates paint parameters without copying the path commands.
+    pub fn set_paint(
+        &mut self,
+        style: IconStyle,
+        line_cap: StrokeLineCap,
+        line_join: StrokeLineJoin,
+    ) {
+        self.style = style;
+        self.line_cap = line_cap;
+        self.line_join = line_join;
+    }
+
+    /// SVG path commands from the `d` attribute.
+    pub fn data(&self) -> &str {
+        &self.data
+    }
+
+    /// Fill or stroke operation for these commands.
+    pub const fn style(&self) -> IconStyle {
+        self.style
+    }
+
+    /// Cap shape at the ends of open stroked subpaths.
+    pub const fn line_cap(&self) -> StrokeLineCap {
+        self.line_cap
+    }
+
+    /// Join shape where stroked segments meet.
+    pub const fn line_join(&self) -> StrokeLineJoin {
+        self.line_join
+    }
+
     /// Creates a path with round caps and joins.
     pub fn new(data: impl Into<Cow<'static, str>>, style: IconStyle) -> Self {
         Self {

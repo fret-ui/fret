@@ -477,6 +477,7 @@ impl UiTree {
         }
         let next = next.map(|target| self.spatial_remembered(root, seat, from, target));
         if self.navigate_to(root, seat, next) {
+            self.note(manifold.scope, crate::tree::NodeCapabilities::FOCUS);
             self.focus.seats.get_mut(seat).manifold = Some(manifold);
             true
         } else {

@@ -111,7 +111,7 @@ impl LengthValue<'_> {
         if unit != LEN_TAG_STATIC_CALC {
             return Self::from_bits(u64::from(unit) << 32 | u64::from(bits));
         }
-        let pool = SafeBytes(bundle.section(SectionKind::SizingAndCalcPool)?);
+        let pool = SafeBytes::new(bundle.section(SectionKind::SizingAndCalcPool)?);
         let mut offset = 16 + pool.u32_le(0)? as usize * 24;
         for index in 0..=bits {
             let count = usize::from(pool.u8_at(offset)?);
@@ -119,7 +119,7 @@ impl LengthValue<'_> {
             if index == bits {
                 let mut terms = [0.; 8];
                 for term in pool.slice(offset, count * 8)?.as_chunks::<8>().0 {
-                    let raw = SafeBytes(term);
+                    let raw = SafeBytes::new(term);
                     let unit = LengthUnit::from_tag(raw.u32_le(0)?)?;
                     terms[UNITS.iter().position(|&lane| lane == unit)?] = raw.f32_le(4)?;
                 }

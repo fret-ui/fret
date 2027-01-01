@@ -207,16 +207,8 @@ export component Main() { frame &media(size: 40px) }
             nine_slice: Some(insets),
         })
         .unwrap();
-    let slices = NineSliceStyle {
-        horizontal_stretch: AxisStretchMode::Tile,
-        vertical_stretch: AxisStretchMode::TileFit,
-        omit_center: true,
-    };
-    let radial = SpriteRadialFill {
-        amount: 0.25,
-        start_angle: 1.5,
-        clockwise: false,
-    };
+    let slices = NineSliceStyle::new(AxisStretchMode::Tile, AxisStretchMode::TileFit, true);
+    let radial = SpriteRadialFill::new(0.25, 1.5, false);
     scene.tree.set_nine_slice_style(media, slices).unwrap();
     scene
         .tree

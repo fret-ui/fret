@@ -27,16 +27,74 @@ impl From<fret_loader::MaterialParamLayout> for MaterialAbi {
 /// whose parameter types depend on a type argument are reflected at specialization.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MaterialShaderRef {
+    pub(crate) name: String,
+    pub(crate) param_schema_hash: u64,
+    pub(crate) byte_size: u32,
+    pub(crate) params: Vec<MaterialShaderParam>,
+    pub(crate) sites: BTreeSet<MaterialShaderSite>,
+}
+
+impl MaterialShaderRef {
+    /// Adds use sites discovered while linking another source module.
+    pub fn extend_sites(&mut self, sites: impl IntoIterator<Item = MaterialShaderSite>) {
+        self.sites.extend(sites);
+    }
+
+    /// Remaps source paths while retaining spans and deduplicating coincident sites.
+    #[must_use]
+    pub fn map_site_paths(mut self, mut map: impl FnMut(String) -> String) -> Self {
+        self.sites = self
+            .sites
+            .into_iter()
+            .map(|mut site| {
+                site.path = map(site.path);
+                site
+            })
+            .collect();
+        self
+    }
+
+    /// Collects a material's parameter layout and shader use sites.
+    pub const fn new(
+        name: String,
+        param_schema_hash: u64,
+        byte_size: u32,
+        params: Vec<MaterialShaderParam>,
+        sites: BTreeSet<MaterialShaderSite>,
+    ) -> Self {
+        Self {
+            name,
+            param_schema_hash,
+            byte_size,
+            params,
+            sites,
+        }
+    }
+
     /// Exact, case-sensitive key used to look up the host registration.
-    pub name: String,
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Canonical parameter type graph hash, or zero for a parameterless material.
-    pub param_schema_hash: u64,
+    pub const fn param_schema_hash(&self) -> u64 {
+        self.param_schema_hash
+    }
+
     /// Size of the canonical host ABI parameter struct, including alignment padding.
-    pub byte_size: u32,
+    pub const fn byte_size(&self) -> u32 {
+        self.byte_size
+    }
+
     /// Fields in lexical name order, empty for a parameterless material.
-    pub params: Vec<MaterialShaderParam>,
+    pub fn params(&self) -> &[MaterialShaderParam] {
+        &self.params
+    }
+
     /// Unique directive sites, in compiler input path and byte offset order.
-    pub sites: BTreeSet<MaterialShaderSite>,
+    pub const fn sites(&self) -> &BTreeSet<MaterialShaderSite> {
+        &self.sites
+    }
 }
 
 /// One field in the record supplied to `@material`.
@@ -107,8 +165,23 @@ pub enum MaterialShaderParamType {
 /// Source location of a checked `@material` directive.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct MaterialShaderSite {
+    pub(crate) path: String,
+    pub(crate) span: (u32, u32),
+}
+
+impl MaterialShaderSite {
+    /// Locates a material reference in source.
+    pub const fn new(path: String, span: (u32, u32)) -> Self {
+        Self { path, span }
+    }
+
     /// Normalized compiler input path, or the source URI when supplied by a source loader.
-    pub path: String,
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
     /// Inclusive start and exclusive end byte offsets.
-    pub span: (u32, u32),
+    pub const fn span(&self) -> (u32, u32) {
+        self.span
+    }
 }

@@ -70,14 +70,17 @@ pub(crate) fn lower_incremental(
     scratch.tokens.reserve(n.clamp(256, 4096));
     b.binders.reserve(8);
     b.tree.names.reserve(n / 16);
-    b.tree.items.reserve(count);
+    // The retained item arena excludes header and trivia. Size it exactly so
+    // the final compaction does not reallocate every module's declarations.
+    let items = || root.children().filter(|n| n.kind() != K::FretHeader);
+    b.tree.items.reserve(items().take(8192).count());
     b.tree.binders.reserve(count);
     b.tree.refs.reserve(n / 12);
 
     b.interner.reserve(n / 35);
     b.distinct.reserve(16);
     b.ordinals.reserve(count);
-    for node in root.children().filter(|n| n.kind() != K::FretHeader) {
+    for node in items() {
         let kind = item_kind(node.kind())?;
         if let Some((old, _)) = previous
             && let Some(&(id, key, text, body)) = unchanged.get(&prefix(node.text()))

@@ -542,10 +542,10 @@ fn keybind_swallows_repeat_and_reports_host_conflict_then_accepts_a_retry() {
         Some("Interact: Key(E)")
     );
 
-    let rejected = WriteOutcome::Rejected(WriteRejection {
-        code: "conflict".into(),
-        message: "Already bound to Jump".into(),
-    });
+    let rejected = WriteOutcome::Rejected(WriteRejection::new(
+        "conflict".into(),
+        "Already bound to Jump".into(),
+    ));
     assert!(ui.acknowledge_base_write(&request, rejected.clone()));
     set(&mut ui, "conflict", "Already bound to Jump");
     present(&mut ui);

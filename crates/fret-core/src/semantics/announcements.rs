@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::{
     collections::VecDeque,
     fmt,
@@ -77,6 +78,15 @@ impl Announcements {
             history,
             position,
         }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn retired(&self, id: NodeId) -> bool {
+        !self
+            .histories
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&id)
     }
 
     fn has_subscriber(&self, surface: NodeId) -> bool {
@@ -167,6 +177,7 @@ impl UiTree {
 
     /// Subscribes to future announcements for a presenting root.
     pub fn subscribe_a11y_announcements(&self, surface: NodeId) -> A11yAnnouncementCursor {
+        self.note(surface, Caps::ANNOUNCEMENTS);
         self.a11y_changes
             .announcements
             .subscribe(self.surface_origin(surface))

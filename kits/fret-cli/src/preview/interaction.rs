@@ -361,7 +361,7 @@ impl Smoke<'_, '_> {
         self.probe
             .base
             .part_owner(node)
-            .map(|owner| owner.control)
+            .map(|owner| owner.control())
             .or_else(|| self.probe.base.control(node))
     }
 
@@ -581,8 +581,8 @@ fn overlay_items(
     control
         .parts()
         .iter()
-        .filter(|part| matches!(part.owner.part.0, "option" | "item" | "entry"))
-        .map(|part| part.node)
+        .filter(|part| matches!(part.owner().part().0, "option" | "item" | "entry"))
+        .map(|part| part.node())
         .filter(|&item| !tree.pseudo_state(item).contains(PseudoState::DISABLED))
         .collect()
 }

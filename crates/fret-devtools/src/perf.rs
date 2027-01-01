@@ -72,14 +72,30 @@ pub enum TimingDevice {
 /// Key identifying one stage and execution domain across frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TimingSeries {
+    pub(crate) stage: TimingStage,
+    pub(crate) device: TimingDevice,
+}
+
+impl TimingSeries {
+    /// Selects a stage and device for the timing plot.
+    pub const fn new(stage: TimingStage, device: TimingDevice) -> Self {
+        Self { stage, device }
+    }
+
     /// Frame operation being measured.
-    pub stage: TimingStage,
+    pub const fn stage(&self) -> TimingStage {
+        self.stage
+    }
+
     /// Processor supplying the measurements.
-    pub device: TimingDevice,
+    pub const fn device(&self) -> TimingDevice {
+        self.device
+    }
 }
 
 /// Independent measurements for one frame stage, with absent samples left unset.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StageTiming {
     /// Elapsed host time when instrumented.
     pub cpu: Option<Duration>,
@@ -88,6 +104,11 @@ pub struct StageTiming {
 }
 
 impl StageTiming {
+    /// Pairs optional CPU and GPU durations for a stage.
+    pub const fn new(cpu: Option<Duration>, gpu: Option<Duration>) -> Self {
+        Self { cpu, gpu }
+    }
+
     fn duration(self, device: TimingDevice) -> Option<Duration> {
         match device {
             TimingDevice::Cpu => self.cpu,
@@ -96,18 +117,34 @@ impl StageTiming {
     }
 
     fn merge(&mut self, update: Self) {
-        self.cpu = update.cpu.or(self.cpu);
-        self.gpu = update.gpu.or(self.gpu);
+        let Self { cpu, gpu } = update;
+        self.cpu = cpu.or(self.cpu);
+        self.gpu = gpu.or(self.gpu);
     }
 }
 
 /// Stage measurements keyed to one host frame for merging late samples.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameTiming {
+    pub(crate) frame: u64,
+    pub(crate) stages: BTreeMap<TimingStage, StageTiming>,
+}
+
+impl FrameTiming {
+    /// Groups stage measurements for one frame.
+    pub const fn new(frame: u64, stages: BTreeMap<TimingStage, StageTiming>) -> Self {
+        Self { frame, stages }
+    }
+
     /// Host frame ordinal. Subsequent samples for the same frame can fill in GPU timings.
-    pub frame: u64,
+    pub const fn frame(&self) -> u64 {
+        self.frame
+    }
+
     /// Measured stages, each with optional host and device durations.
-    pub stages: BTreeMap<TimingStage, StageTiming>,
+    pub const fn stages(&self) -> &BTreeMap<TimingStage, StageTiming> {
+        &self.stages
+    }
 }
 
 const CUSTOM_SLOTS: usize = 4;

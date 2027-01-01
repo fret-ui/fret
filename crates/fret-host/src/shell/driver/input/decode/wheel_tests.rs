@@ -169,7 +169,7 @@ fn pixel_wheel_steps_a_drag_number_once_per_sample() {
     let mut ui = HostedSurface::new(tree, store, controls, mount.root());
     layout(&mut ui);
     let hit = ui.tree.hit_test(ui.root, POINT).unwrap();
-    assert_eq!(ui.controls.part_owner(hit).unwrap().control, id);
+    assert_eq!(ui.controls.part_owner(hit).unwrap().control(), id);
     assert_eq!(
         replay(&mut ui, &[[0.0, 20.0]; 2], Modifiers::default(), true),
         2

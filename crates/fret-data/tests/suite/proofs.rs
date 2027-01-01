@@ -173,11 +173,11 @@ impl Scene {
         let bus = bundle.host_bus().expect("App host bus");
         let action = (0..bus.header.action_count as usize)
             .filter_map(|index| bus.action(index))
-            .find(|desc| desc.key_hash == blake3_64(name.as_bytes()))
+            .find(|desc| desc.key_hash() == blake3_64(name.as_bytes()))
             .unwrap_or_else(|| panic!("missing ABI action {name}"));
         let id = self
             .mounted
-            .action(action.action_id)
+            .action(action.action_id())
             .expect("admitted host action");
         assert_eq!(self.store.action_interner().resolve(id), Some(name));
     }
@@ -188,7 +188,7 @@ impl Scene {
             self.mounted
                 .controller_wraps()
                 .iter()
-                .any(|wrap| { wrap.controller_tag_hash == hash && wrap.protocol_hash != 0 }),
+                .any(|wrap| { wrap.controller_tag_hash() == hash && wrap.protocol_hash() != 0 }),
             "missing controller protocol for {controller}"
         );
     }
@@ -376,11 +376,11 @@ fn hold_button_projects_duration_and_cancel_distance() {
             .entry_ports()
             .iter()
             .find(|port| {
-                port.port_kind == EntryPortKind::Out
-                    && port.port_name_hash == blake3_64(name.as_bytes())
+                port.port_kind() == EntryPortKind::Out
+                    && port.port_name_hash() == blake3_64(name.as_bytes())
             })
             .unwrap_or_else(|| panic!("missing output {name}"));
-        assert_eq!(mount.output(port.port_id), Some(&value));
+        assert_eq!(mount.output(port.port_id()), Some(&value));
     }
 }
 
@@ -505,11 +505,12 @@ export { HoverCard } from "./tooltip.fret"
         .entry_ports()
         .iter()
         .find(|port| {
-            port.port_kind == EntryPortKind::Out && port.port_name_hash == blake3_64(b"open_delay")
+            port.port_kind() == EntryPortKind::Out
+                && port.port_name_hash() == blake3_64(b"open_delay")
         })
         .expect("hover-card delay output");
     assert_eq!(
-        hover_scene.mounted.output(delay.port_id),
+        hover_scene.mounted.output(delay.port_id()),
         Some(&UiValue::F64(400.0))
     );
     scene.set("proof.help", "".into());

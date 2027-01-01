@@ -826,7 +826,7 @@ export component Fixture() {{
                 // Static unfocused checked card must not carry a heavy 2px inset double border.
                 let has_heavy_inset = sel_style
                     .decoration
-                    .is_some_and(|d| d.shadows.iter().any(|s| s.inset && s.spread >= 2.0));
+                    .is_some_and(|d| d.shadows.iter().any(|s| s.inset() && s.spread() >= 2.0));
                 assert!(
                     !has_heavy_inset,
                     "{theme_name}/{name}: resting static selection must not use heavy 2px inset border"

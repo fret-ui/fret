@@ -255,8 +255,8 @@ fn manifest_describes_the_static_bytes_and_revisions() {
         let manifest_uri = format!("{id}/fret.toml");
         let (manifest_bytes, _) = embedded(&mut assets, &manifest_uri);
         let descriptor = read_manifest(std::str::from_utf8(manifest_bytes).unwrap()).unwrap();
-        assert_eq!(descriptor.name, id);
-        for target in descriptor.exports.values() {
+        assert_eq!(descriptor.name(), id);
+        for target in descriptor.exports().values() {
             embedded(&mut assets, &format!("{id}/{target}"));
         }
         assert!(

@@ -22,7 +22,7 @@ fn mount_payload(declarations: &str, ty: &str, payload: &str) -> UiValue {
     let source = parse_blueprint(&emission_source(declarations, ty, payload)).unwrap();
     let module = source.compile(&[]).unwrap();
     let desc = module.action_descriptor("audit.save").unwrap();
-    assert_ne!(desc.payload_layout_hash, 0);
+    assert_ne!(desc.payload_layout_hash(), 0);
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let mount = module

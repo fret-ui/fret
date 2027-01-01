@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, Weak},
@@ -671,6 +672,7 @@ impl UiTree {
             return;
         }
         if let Some(config) = config.filter(|_| self.kind(target).is_some()) {
+            self.note(target, Caps::INPUT);
             self.input.spring_load_targets.insert(target, config);
         } else {
             self.input.spring_load_targets.remove(&target);
@@ -1220,6 +1222,7 @@ impl UiTree {
                 source.registration
             } else {
                 let registration = next_identity();
+                self.note(id, Caps::INPUT);
                 self.input.drag_sources.insert(
                     id,
                     DragSource {
@@ -1318,6 +1321,7 @@ impl UiTree {
             return;
         }
         let target = target.filter(|_| self.kind(id).is_some());
+        self.note(id, Caps::INPUT);
         match target {
             Some(target) => self
                 .input
@@ -1612,6 +1616,7 @@ impl UiTree {
     ) -> Option<DropDestination> {
         self.kind(root)?;
         self.kind(target)?;
+        self.note(target, Caps::INPUT);
         let stamp = self
             .input
             .pending_drop_targets

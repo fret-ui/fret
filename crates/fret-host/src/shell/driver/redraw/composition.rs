@@ -572,7 +572,7 @@ fn compose_dock_panes<A: HostApp>(
                             output.damage,
                         );
                     }
-                    if ui.list.font_scope().namespace == list.font_scope().namespace {
+                    if ui.list.font_scope().namespace() == list.font_scope().namespace() {
                         // The host's resolver keeps issued font IDs live across revisions.
                         list.set_font_scope(ui.list.font_scope());
                     }

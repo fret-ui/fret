@@ -928,7 +928,7 @@ impl ExportOn {
 accessors!(FillSlot, name -> SurfaceKey, body -> Body, delegation -> SlotDelegation);
 accessors!(SlotDelegation, name -> SurfaceKey, arguments -> SlotArgs, body -> Body);
 impl SlotDelegation {
-    /// Returns the delegated name or inherits it from the enclosing fill.
+    /// Returns the explicit outer slot name, or `None` for the default slot.
     pub fn outer_name(&self) -> Option<SurfaceKey> {
         self.name()
     }

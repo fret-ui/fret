@@ -361,9 +361,10 @@ fn virtual_grid_keeps_keyboard_focus_and_mirrors_scroll_tracks() {
         let viewport = keyed(&ui, "virtual_grid_viewport");
         let vertical = keyed(&ui, "virtual_grid_track");
         let horizontal = keyed(&ui, "virtual_grid_horizontal_track");
-        let expected_opacity = if theme == "high_contrast" { 1. } else { 0. };
+        // High contrast keeps scrollable axes discoverable even after the fade timeout.
+        let idle_opacity = if theme == "high_contrast" { 1. } else { 0. };
         for track in [vertical, horizontal] {
-            assert_eq!(ui.tree.style(track).unwrap().opacity, expected_opacity);
+            assert_eq!(ui.tree.style(track).unwrap().opacity, idle_opacity);
         }
         let view = ui.tree.bounds(viewport).unwrap();
         let v = ui.tree.bounds(vertical).unwrap();
@@ -417,7 +418,7 @@ fn virtual_grid_keeps_keyboard_focus_and_mirrors_scroll_tracks() {
         assert!(ui.tree.pointer_hovers(PointerId::Mouse, vertical));
         ui.pump(Duration::from_secs(1)).unwrap();
         assert!(ui.tree.style(vertical).unwrap().opacity > 0.);
-        assert_eq!(ui.tree.style(horizontal).unwrap().opacity, expected_opacity);
+        assert_eq!(ui.tree.style(horizontal).unwrap().opacity, idle_opacity);
     }
 }
 

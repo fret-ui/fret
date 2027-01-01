@@ -39,11 +39,11 @@ fn output<'a>(mount: &'a MountedBundle, name: &str) -> &'a UiValue {
         .entry_ports()
         .iter()
         .find(|port| {
-            port.port_kind == EntryPortKind::Out
-                && port.port_name_hash == blake3_64(name.as_bytes())
+            port.port_kind() == EntryPortKind::Out
+                && port.port_name_hash() == blake3_64(name.as_bytes())
         })
         .unwrap();
-    mount.output(port.port_id).unwrap()
+    mount.output(port.port_id()).unwrap()
 }
 
 fn actions(tree: &mut UiTree, store: &mut DataStore) -> Vec<UiAction> {

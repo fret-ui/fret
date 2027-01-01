@@ -350,14 +350,8 @@ export component Spinner(
     let size_rem: Number? = size / 1rem
     let base_units = size_dp ?? size_px ?? (size_rem != null ? (size_rem ?? 1.0) * 16.0 : 16.0)
     let stroke = (1.5 * 1px) * (24.0 / max(1.0, base_units))
-    row(
-        w: .fit,
-        align_y: .center,
-        gap: 0.375rem,
-        role: .status,
-        a11y_label: show_label ? null : label,
-        ...root,
-    ) as export part root: Skin<Paint, Typography> {
+    row(w: .fit, align_y: .center, gap: 0.375rem, role: .status, a11y_label: label, ...root)
+        as export part root: Skin<Paint, Typography> {
         icon(
             glyph,
             w: size,
@@ -370,7 +364,8 @@ export component Spinner(
             when color != null { color: color ?? $AppTokens.text.primary }
         }
         if show_label {
-            text(label, overflow_wrap: .anywhere) as export part label: Skin<Paint, Typography>
+            text(label, overflow_wrap: .anywhere, a11y: .decorative)
+                as export part label: Skin<Paint, Typography>
         }
     }
 }

@@ -568,6 +568,10 @@ impl<'a> Layout<'a> {
         with_edits: bool,
         max_bytes: usize,
     ) -> Result<Printed, FormatError> {
+        let FormatOptions {
+            line_width,
+            indent_width,
+        } = options;
         let gaps = self.gaps();
         let widths = self.flat_widths(&gaps);
         let mut printer = Printer {
@@ -596,7 +600,7 @@ impl<'a> Layout<'a> {
                 if hanging == Some(end)
                     || lines > 0
                     || hard_lines > 0
-                    || printer.column.saturating_add(width) > options.line_width
+                    || printer.column.saturating_add(width) > line_width
                 {
                     hanging = Some(end);
                     gap = Gap::Lines(lines.max(1));
@@ -608,7 +612,7 @@ impl<'a> Layout<'a> {
                 let (width, hard_lines) = width_between(&widths, index, end);
                 if hanging == Some(end)
                     || hard_lines > 0
-                    || printer.column.saturating_add(width) > options.line_width
+                    || printer.column.saturating_add(width) > line_width
                 {
                     hanging = Some(end);
                     gap = Gap::Lines(1);
@@ -616,7 +620,7 @@ impl<'a> Layout<'a> {
                     gap = Gap::Spaces(1);
                 }
             }
-            let indent = (level + usize::from(hanging.is_some())) * options.indent_width;
+            let indent = (level + usize::from(hanging.is_some())) * indent_width;
             if let Gap::Group(id, spaces) = gap {
                 gap = if broken[id] {
                     Gap::Lines(1)
@@ -639,7 +643,7 @@ impl<'a> Layout<'a> {
                     .column
                     .saturating_add(self.text(atom).chars().count())
                     .saturating_add(width);
-                broken[id] = group.force_break || lines > 0 || columns > options.line_width;
+                broken[id] = group.force_break || lines > 0 || columns > line_width;
                 level += usize::from(broken[id]);
             }
             printer.atom(self.text(atom), atom.kind == K::Bom, atom.range.end)?;

@@ -263,9 +263,10 @@ fn conditionally_mounted_disabled_details_rebind_and_project() {
 fn pick_pauses_diagnostics_until_the_panel_returns() {
     let mut scene = Scene::new();
     scene.open(SKIN);
-    scene.tools.set_overlays(OverlayToggles {
-        batches: true,
-        ..Default::default()
+    scene.tools.set_overlays({
+        let mut toggles = OverlayToggles::default();
+        toggles.batches = true;
+        toggles
     });
     scene.tree.observe_frame(&DrawList::new());
     assert_eq!(scene.tools.frame_samples(), 1);
@@ -313,7 +314,7 @@ fn pick_pauses_diagnostics_until_the_panel_returns() {
     scene.sync();
     scene.tree.observe_frame(&DrawList::new());
     assert_eq!(scene.tools.frame_samples(), 2);
-    assert!(scene.tools.elements().iter().any(|row| row.node == added));
+    assert!(scene.tools.elements().iter().any(|row| row.node() == added));
     assert_ne!(scene.accessibility(), &UiValue::Null);
     assert!(scene.tools.event_tap().is_some());
     assert!(scene.tools.perf_tap().is_some());
@@ -426,7 +427,7 @@ fn authored_skin_wires_pick_and_renders_accessibility_details() {
     assert!(!scene.tools.is_picking());
     scene.sync();
     let pane = scene.tools.parts().unwrap();
-    assert!(scene.tree.bounds(pane.element_rows).unwrap().height > 0.0);
+    assert!(scene.tree.bounds(pane.element_rows()).unwrap().height > 0.0);
     assert!(scene.tree.bounds(details).unwrap().height > 0.0);
 }
 
@@ -447,9 +448,10 @@ fn closed_devtools_restores_observer_and_stops_rows_projection_and_tracing() {
     assert_eq!(scene.tools.frame_samples(), 1);
     assert_ne!(scene.accessibility(), &UiValue::Null);
     assert!(scene.tools.resident_element_slots() > 0);
-    scene.tools.set_overlays(OverlayToggles {
-        batches: true,
-        ..Default::default()
+    scene.tools.set_overlays({
+        let mut toggles = OverlayToggles::default();
+        toggles.batches = true;
+        toggles
     });
     assert!(scene.tools.wants_batch_trace());
 

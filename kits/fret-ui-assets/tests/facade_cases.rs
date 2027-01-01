@@ -301,7 +301,7 @@ export component Main(detail: Details?) { col { text("header"); text(f"{detail?.
             "case={case} reflected_type={:?} hash={:?} port_hash={:?}",
             port.type_id,
             bundle.host_schema_hash(),
-            port.descriptor.type_layout_hash
+            port.descriptor.type_layout_hash()
         );
         for (label, v) in [
             ("null", UiValue::Null),

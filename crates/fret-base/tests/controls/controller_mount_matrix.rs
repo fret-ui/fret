@@ -416,8 +416,7 @@ export component Page() {
         &[],
         |ui| {
             let outline = ui.control("outline");
-            let mut child = TreeRow::new("child", "Child");
-            child.parent = Some("parent".into());
+            let child = TreeRow::new("child", "Child").with_parent(Some("parent".into()));
             ui.base
                 .set_tree_view_rows(
                     &mut ui.tree,

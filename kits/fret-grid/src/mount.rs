@@ -174,12 +174,7 @@ impl Entry {
                 value
             };
             self.queued = Some(SelectionIntent {
-                origin: EditOrigin {
-                    target: node,
-                    surface: tree.interaction_root(node),
-                    seat,
-                    source,
-                },
+                origin: EditOrigin::new(node, tree.interaction_root(node), seat, source),
                 seat: tree.seat_stamp(seat),
                 reason,
                 value,
@@ -207,7 +202,7 @@ impl Entry {
         else {
             return false;
         };
-        if !self.parts.owns(tree, origin.target)
+        if !self.parts.owns(tree, origin.target())
             || !tree.is_seat_stamp_live(seat)
             || !self.grid.current_scope(&value)
         {
@@ -215,7 +210,7 @@ impl Entry {
         }
         if self.grid.selection_matches(&value) {
             self.grid
-                .settle_selection_cursor(tree, origin.seat, cursor, &value);
+                .settle_selection_cursor(tree, origin.seat(), cursor, &value);
             self.grid.publish_selection(tree, self.parts.root());
             return false;
         }

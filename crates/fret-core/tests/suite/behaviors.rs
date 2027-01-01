@@ -129,19 +129,19 @@ fn shadow_transitions_and_keyframes_edit_only_their_primary_slots() {
     assert!(tree.tick_animations(0.5));
     assert_eq!(tree.dirty_flags(id), DirtyFlags::PAINT);
     let list = tree.style(id).unwrap().decoration.unwrap().shadows;
-    assert_eq!((list[0].blur, list[0].offset), (4.0, [2.0, 4.0]));
-    assert_eq!(list[0].color, Color::from_linear(0.5, 0.5, 0.5, 1.0));
-    assert_eq!((list[1].offset, list[1].spread), ([0.0, -1.0], 1.0));
-    assert_eq!(list[1].color, Color::WHITE);
-    assert_eq!(list[2].offset, [3.0, 4.0]);
+    assert_eq!((list[0].blur(), list[0].offset()), (4.0, [2.0, 4.0]));
+    assert_eq!(list[0].color(), Color::from_linear(0.5, 0.5, 0.5, 1.0));
+    assert_eq!((list[1].offset(), list[1].spread()), ([0.0, -1.0], 1.0));
+    assert_eq!(list[1].color(), Color::WHITE);
+    assert_eq!(list[2].offset(), [3.0, 4.0]);
     assert!(tree.tick_animations(0.5));
     let list = tree.style(id).unwrap().decoration.unwrap().shadows;
     assert_eq!(
-        (list[0].blur, list[0].offset, list[0].color),
+        (list[0].blur(), list[0].offset(), list[0].color()),
         (6.0, [4.0, 7.0], Color::WHITE)
     );
-    assert_eq!(list[1].offset, [0.0, 1.0]);
-    assert_eq!(list[2].offset, [3.0, 4.0]);
+    assert_eq!(list[1].offset(), [0.0, 1.0]);
+    assert_eq!(list[2].offset(), [3.0, 4.0]);
 }
 
 fn exit_halfway(tree: &mut UiTree, popup: NodeId) {
@@ -1055,13 +1055,7 @@ fn spatial_navigation_skips_clipped_sibling_rows_and_reveals_in_nested_scrollers
 fn non_filling_shadow_animation_and_transition_to_none_remove_phantom_shadow_entries() {
     use fret_render::{BoxShadow, Color, QuadDecoration};
 
-    let inset = BoxShadow {
-        offset: [0.0, 1.0],
-        blur: 0.0,
-        spread: 0.0,
-        color: Color::WHITE,
-        inset: true,
-    };
+    let inset = BoxShadow::new([0.0, 1.0], 0.0, 0.0, Color::WHITE, true);
     let mut tree = UiTree::new();
     let node = tree.spawn(
         NodeKind::Box,
@@ -1092,7 +1086,7 @@ fn non_filling_shadow_animation_and_transition_to_none_remove_phantom_shadow_ent
     let _ = tree.tick_animations(0.5);
     let mid = tree.style(node).unwrap().decoration.unwrap();
     assert_eq!(mid.shadows.len(), 2);
-    assert_eq!(mid.shadows[1].offset[1], 8.0);
+    assert_eq!(mid.shadows[1].offset()[1], 8.0);
     let _ = tree.tick_animations(0.5);
     let restored = tree.style(node).unwrap().decoration.unwrap();
     assert_eq!(restored.shadows.as_slice(), &[inset]);
@@ -1121,7 +1115,7 @@ fn non_filling_shadow_animation_and_transition_to_none_remove_phantom_shadow_ent
     );
     let _ = tree.tick_animations(0.5);
     assert_eq!(
-        tree.style(plain).unwrap().decoration.unwrap().shadows[0].offset[1],
+        tree.style(plain).unwrap().decoration.unwrap().shadows[0].offset()[1],
         3.0
     );
     let _ = tree.tick_animations(0.5);

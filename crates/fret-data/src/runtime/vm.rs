@@ -24,7 +24,7 @@ pub(super) use scalar::{
 pub(super) use split::{SplitLet, evaluate_split};
 pub(super) use text::{LocaleRequest, Localized, ResolveText, Scratch, Text, TextScratch};
 pub(super) use value::straight as straight_color;
-pub(super) use value::{Input, InputValue, RichSpan, ValueRef};
+pub(super) use value::{Input, InputValue, Literal, RichSpan, ValueRef};
 
 /// Surface density changes dp independently of the root font. The lexical HUD
 /// multiplier changes both, leaving px, percentages and viewport units untouched.
@@ -413,7 +413,7 @@ struct Op {
 
 impl Op {
     fn at(ops: &[u8], index: usize) -> VmResult<Self> {
-        let reader = SafeBytes(ops);
+        let reader = SafeBytes::new(ops);
         let offset = index * OP_BYTES;
         let [code, flags, a0, a1, b0, b1, c0, c1] =
             reader.slice(offset, OP_BYTES).ok_or(VmFault::InvalidDag)?

@@ -59,7 +59,7 @@ impl<'a> Reader<'a> {
             .split_at_checked(count.checked_mul(width).ok_or(INVALID)?)
             .ok_or(INVALID)?;
         self.0 = tail;
-        Ok(SafeBytes(head))
+        Ok(SafeBytes::new(head))
     }
 
     pub(super) fn record(&mut self, width: usize) -> Result<SafeBytes<'a>, LoadError> {
@@ -290,13 +290,13 @@ impl Owner {
         let record_bytes = before_records - reader.0.len();
         let bindings: Vec<Binding> = reader
             .take(bindings, ROM_BINDING_LEN)?
-            .0
+            .as_bytes()
             .as_chunks::<ROM_BINDING_LEN>()
             .0
             .iter()
             .enumerate()
             .map(|(binding_index, bytes)| {
-                let r = SafeBytes(bytes);
+                let r = SafeBytes::new(bytes);
                 let name = r.word(0)?;
                 let key = super::style::PropKey::read(bundle.string(name).ok_or(INVALID)?);
                 let dag = r.word(4)?;
@@ -1227,15 +1227,25 @@ impl Templates {
                 }
                 rom.insert(owner)?;
             }
-            for bytes in reader.take(header.count(4)?, 24)?.0.as_chunks::<24>().0 {
-                let r = SafeBytes(bytes);
+            for bytes in reader
+                .take(header.count(4)?, 24)?
+                .as_bytes()
+                .as_chunks::<24>()
+                .0
+            {
+                let r = SafeBytes::new(bytes);
                 let caps = r.byte(16)?;
                 if rom.caps.insert((r.quad(0)?, r.quad(8)?), caps).is_some() {
                     return Err(INVALID);
                 }
             }
-            for raw in reader.take(header.count(8)?, 24)?.0.as_chunks::<24>().0 {
-                let r = SafeBytes(raw);
+            for raw in reader
+                .take(header.count(8)?, 24)?
+                .as_bytes()
+                .as_chunks::<24>()
+                .0
+            {
+                let r = SafeBytes::new(raw);
                 if rom
                     .survivors
                     .insert((r.short(16)?, r.quad(0)?, r.quad(8)?), r.short(18)?)
@@ -1337,8 +1347,13 @@ impl Templates {
                     .link_motion(bundle, track)?;
             }
             rom.keyframes = header.word(8)?;
-            for raw in reader.take(header.count(8)?, 12)?.0.as_chunks::<12>().0 {
-                let r = SafeBytes(raw);
+            for raw in reader
+                .take(header.count(8)?, 12)?
+                .as_bytes()
+                .as_chunks::<12>()
+                .0
+            {
+                let r = SafeBytes::new(raw);
                 let position = r.f32_le(8).ok_or(INVALID)?;
                 let emits = r.short(2)?;
                 let record = r.count(4)?;
@@ -1397,7 +1412,9 @@ impl Templates {
             for _ in 0..rom.skin_luts {
                 let (owner, variants, params, rows, entries, pseudo_mask, id) = if wide {
                     let lut = fret_loader::SkinLutHeader::decode_20b(
-                        reader.record(fret_loader::SKIN_LUT_WIDE_HEADER_LEN)?.0,
+                        reader
+                            .record(fret_loader::SKIN_LUT_WIDE_HEADER_LEN)?
+                            .as_bytes(),
                     )?;
                     (
                         lut.owner,
@@ -1442,8 +1459,13 @@ impl Templates {
                 }
                 let mut product = 1u16;
                 let mut parameters = Vec::new();
-                for raw in reader.take(usize::from(params), 8)?.0.as_chunks::<8>().0 {
-                    let parameter = SafeBytes(raw);
+                for raw in reader
+                    .take(usize::from(params), 8)?
+                    .as_bytes()
+                    .as_chunks::<8>()
+                    .0
+                {
+                    let parameter = SafeBytes::new(raw);
                     let slot = parameter.short(0)?;
                     let ty = parameter.short(2)?;
                     let cases = parameter.short(4)?;
@@ -1493,8 +1515,8 @@ impl Templates {
                 for _ in 0..row_count {
                     let guards = reader.record(4)?.count(0)?;
                     let mut row = BTreeMap::new();
-                    for raw in reader.take(guards, 8)?.0.as_chunks::<8>().0 {
-                        let guard = SafeBytes(raw);
+                    for raw in reader.take(guards, 8)?.as_bytes().as_chunks::<8>().0 {
+                        let guard = SafeBytes::new(raw);
                         let id = guard.word(0)?;
                         let evaluate = guard.word(4)?;
                         if evaluate > 1
@@ -1509,7 +1531,7 @@ impl Templates {
                     rows.push(row);
                 }
                 let mut entries = Vec::with_capacity(entry_count);
-                for &index in reader.take(entry_count, 2)?.0.as_chunks::<2>().0 {
+                for &index in reader.take(entry_count, 2)?.as_bytes().as_chunks::<2>().0 {
                     let index = u16::from_le_bytes(index);
                     if usize::from(index) >= row_count {
                         return Err(INVALID);
@@ -1639,7 +1661,9 @@ pub(super) fn overrides(bundle: &FretBundle) -> Result<Vec<Override>, LoadError>
         for _ in 0..r.count(20)? {
             let (required, forbidden, dag) = if wide {
                 let b = fret_loader::ModOverrideGuard::decode_12b(
-                    reader.record(fret_loader::MOD_OVERRIDE_GUARD_WIDE_LEN)?.0,
+                    reader
+                        .record(fret_loader::MOD_OVERRIDE_GUARD_WIDE_LEN)?
+                        .as_bytes(),
                 )?;
                 (b.required.bits(), b.forbidden.bits(), b.dag)
             } else {
@@ -1697,7 +1721,7 @@ fn read_tracks<'a>(
 ) -> Result<impl Iterator<Item = Result<(u16, MotionTrack), LoadError>> + use<'a>, LoadError> {
     Ok(reader
         .take(count, ROM_MOTION_TRACK_LEN)?
-        .0
+        .as_bytes()
         .as_chunks::<ROM_MOTION_TRACK_LEN>()
         .0
         .iter()
@@ -1708,7 +1732,7 @@ fn read_tracks<'a>(
                 iterations,
                 flags,
             } = RomMotionTiming::decode(raw)?;
-            let r = SafeBytes(raw);
+            let r = SafeBytes::new(raw);
             let track = MotionTrack {
                 duration_ms,
                 delay_ms,

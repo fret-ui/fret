@@ -398,7 +398,7 @@ fn switching_selection_retires_widget_gestures_for_the_same_field() {
             &mut sink,
         )
         .unwrap_err();
-    assert_eq!(old_error.code, "widget.gesture");
+    assert_eq!(old_error.code(), "widget.gesture");
     assert!(!ui.inspector.cancel_curve("curve", &mut old_curve, old));
     let expected = encode(&curve);
     assert!(
@@ -467,7 +467,7 @@ fn rejected_canvas_gestures_keep_the_live_drafts_and_begin_snapshots() {
                 &mut recording,
             )
             .unwrap_err()
-            .code,
+            .code(),
         "widget.gesture"
     );
     let other_gesture = other_curve.active_gesture().unwrap();
@@ -495,7 +495,7 @@ fn rejected_canvas_gestures_keep_the_live_drafts_and_begin_snapshots() {
                 &mut recording,
             )
             .unwrap_err()
-            .code,
+            .code(),
         "widget.gesture"
     );
     assert!(
@@ -532,8 +532,8 @@ fn rejected_canvas_gestures_keep_the_live_drafts_and_begin_snapshots() {
             &mut recording,
         )
         .unwrap_err();
-    assert_eq!(curve_error.code, "widget.rejected");
-    assert_eq!(ramp_error.code, "widget.rejected");
+    assert_eq!(curve_error.code(), "widget.rejected");
+    assert_eq!(ramp_error.code(), "widget.rejected");
     assert_eq!(history.undo_len(), 0);
     assert_eq!(ui.entries.0[&target(A)].widget_writes, 4);
     assert_eq!(ui.entries.0[&target(B)].widget_writes, 0);
@@ -968,14 +968,14 @@ fn duplicate_and_invalid_map_renames_keep_the_same_focused_draft() {
     ui.queue_activation("presence");
     let outcomes = ui.deliver_all();
     assert!(
-        matches!(outcomes.as_slice(), [InspectorAction::Rejected(issue), InspectorAction::Applied(_)] if issue.code == "map.duplicate_key")
+        matches!(outcomes.as_slice(), [InspectorAction::Rejected(issue), InspectorAction::Applied(_)] if issue.code() == "map.duplicate_key")
     );
     assert_eq!(ui.inspector.map_draft(id).unwrap().text, "02");
     assert_eq!(ui.tree.focused(), Some(editor));
     assert_eq!(ui.editor("map-key", "1"), editor);
     assert_eq!(ui.tree.kind(editor), Some(&NodeKind::Text("02".into())));
     let outcome = ui.input(editor, "two");
-    assert!(matches!(outcome, InspectorAction::Rejected(issue) if issue.code == "map.key_type"));
+    assert!(matches!(outcome, InspectorAction::Rejected(issue) if issue.code() == "map.key_type"));
     assert!(matches!(ui.input(editor, "3"), InspectorAction::Applied(_)));
     assert_eq!(
         ui.inspector.map_draft(id).unwrap().original.as_deref(),
@@ -1045,7 +1045,7 @@ fn external_list_reorder_invalidates_rejected_indexed_draft() {
             &mut ReflectedSink::new(&mut ui.entries),
         )
         .unwrap_err();
-    assert_eq!(issue.code, "item.locked");
+    assert_eq!(issue.code(), "item.locked");
 
     let entry = ui.entries.0.get_mut(&target(A)).unwrap();
     entry.rejects_item = false;
@@ -1111,7 +1111,7 @@ fn rejection_preserves_text_and_atomic_rollback_replays_the_other_target() {
     let editor = ui.editor("field", "Fabric");
     assert!(ui.tree.set_focus_in(ui.mount.root(), editor));
     let result = ui.input(editor, "reserved");
-    assert!(matches!(result, InspectorAction::Rejected(issue) if issue.code == "name.reserved"));
+    assert!(matches!(result, InspectorAction::Rejected(issue) if issue.code() == "name.reserved"));
     assert_eq!(
         ui.row("field", "Fabric")["error"],
         "Choose another fabric name".into()
@@ -1135,7 +1135,7 @@ fn rejection_preserves_text_and_atomic_rollback_replays_the_other_target() {
         .inspector
         .commit_field_draft("title", None, &mut ReflectedSink::new(&mut ui.entries))
         .unwrap_err();
-    assert_eq!(issue.code, "edit.conflict");
+    assert_eq!(issue.code(), "edit.conflict");
     assert_eq!(
         ui.entries.resolve(target(B)).unwrap().get_field("title"),
         Some("Host update".into())
@@ -1401,7 +1401,7 @@ fn favorite_rows_share_drafts_permissions_and_history_with_canonical_rows() {
     ui.refresh();
     for source in [favorite, canonical] {
         assert!(
-            matches!(deliver(&mut ui, &mut history, source, TransactionId::allocate(), EditPhase::Commit, "Blocked"), InspectorAction::Rejected(issue) if issue.code == "field.read_only")
+            matches!(deliver(&mut ui, &mut history, source, TransactionId::allocate(), EditPhase::Commit, "Blocked"), InspectorAction::Rejected(issue) if issue.code() == "field.read_only")
         );
     }
     assert!(assert_same_view(&ui).read_only());
@@ -1414,7 +1414,7 @@ fn favorite_rows_share_drafts_permissions_and_history_with_canonical_rows() {
     ui.refresh();
     for source in [favorite, canonical] {
         assert!(
-            matches!(deliver(&mut ui, &mut history, source, TransactionId::allocate(), EditPhase::Begin, "Blocked"), InspectorAction::Rejected(issue) if issue.code == "field.read_only")
+            matches!(deliver(&mut ui, &mut history, source, TransactionId::allocate(), EditPhase::Begin, "Blocked"), InspectorAction::Rejected(issue) if issue.code() == "field.read_only")
         );
     }
     assert!(assert_same_view(&ui).driven());
@@ -1424,10 +1424,15 @@ fn favorite_rows_share_drafts_permissions_and_history_with_canonical_rows() {
     ui.entries.0.get_mut(&target(B)).unwrap().rejects_title = true;
     ui.refresh();
     assert!(
-        matches!(deliver(&mut ui, &mut history, favorite, TransactionId::allocate(), EditPhase::Commit, "reserved"), InspectorAction::Rejected(issue) if issue.code == "name.reserved")
+        matches!(deliver(&mut ui, &mut history, favorite, TransactionId::allocate(), EditPhase::Commit, "reserved"), InspectorAction::Rejected(issue) if issue.code() == "name.reserved")
     );
     assert_eq!(
-        assert_same_view(&ui).draft().unwrap().issue().unwrap().code,
+        assert_same_view(&ui)
+            .draft()
+            .unwrap()
+            .issue()
+            .unwrap()
+            .code(),
         "name.reserved"
     );
     ui.refresh();
@@ -2189,7 +2194,7 @@ mod drag_history {
         set(&mut entries, if multi { B } else { A }, 8);
         let stale = values(&entries);
         assert_eq!(
-            undo(&mut history, &mut entries).unwrap_err().code,
+            undo(&mut history, &mut entries).unwrap_err().code(),
             "edit.conflict"
         );
         assert_eq!(history.undo_len(), 1);

@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::{fmt, num::NonZeroU32, sync::Arc};
 
 use fret_render::{Color, Gradient, GradientView};
@@ -471,6 +472,7 @@ impl UiTree {
                 (slot, next) => *slot = next.map(|view| Arc::new(view.into())),
             }
         } else if let Some(gradient) = gradient {
+            self.note(id, Caps::TEXT);
             self.text_styles.insert(
                 id,
                 TextStyle::default().with(|style| style.gradient = Some(Arc::new(gradient.into()))),
@@ -493,6 +495,7 @@ impl UiTree {
         let decoration = decoration
             .map(TextDecorationOverride::normalized)
             .filter(|d| !d.is_empty());
+        self.note(id, Caps::TEXT);
         if update_sparse(&mut self.text_decoration_overrides, id, decoration) {
             self.ink_extent_changed(id);
             self.mark_subtree_paint(id);

@@ -218,7 +218,7 @@ fn has_discrete_wheel_consumer(ui: &HostedSurface, point: [f32; 2]) -> bool {
     let control = path.clone().find_map(|node| {
         ui.controls
             .control(node)
-            .or_else(|| ui.controls.part_owner(node).map(|part| part.control))
+            .or_else(|| ui.controls.part_owner(node).map(|part| part.control()))
     });
     if control
         .and_then(|id| ui.controls.state(id))

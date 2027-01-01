@@ -1548,6 +1548,20 @@ impl Editor {
         Ok(())
     }
 
+    fn prepare_console_frame(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        input: SurfaceFrameInput,
+        text: &mut TextLayoutCache,
+    ) -> Result<()> {
+        // A restored window can still have the bootstrap viewport when rows are planned.
+        if input.needs_layout(&ui.tree, text) {
+            ui.layout_with_app(id, input, text, self)?;
+        }
+        self.prepare_console(ui)
+    }
+
     fn prepare_console(&mut self, ui: &mut HostedSurface) -> Result<()> {
         if self
             .smoke
@@ -1937,7 +1951,7 @@ impl HostApp for Editor {
                     .draw_scene(ui, &gpu.device, &gpu.queue, &mut gpu.renderer, encoder);
             }
             Some(Route::Console) => {
-                report(self.prepare_console(ui));
+                report(self.prepare_console_frame(id, ui, input, text));
                 self.popup_in_owner = self
                     .smoke
                     .as_ref()
@@ -2348,17 +2362,14 @@ impl HostApp for Editor {
             self.frames += 1;
             if let Some(history) = self.workspace.diagnostics.tools.perf_tap() {
                 use fret_devtools::{FrameTiming, StageTiming, TimingStage};
-                history.record(FrameTiming {
-                    frame: self.frames,
-                    stages: [(
+                history.record(FrameTiming::new(
+                    self.frames,
+                    [(
                         TimingStage::Present,
-                        StageTiming {
-                            cpu: Some(started.elapsed()),
-                            gpu: None,
-                        },
+                        StageTiming::new(Some(started.elapsed()), None),
                     )]
                     .into(),
-                });
+                ));
             }
         }
         if surface == SCENE

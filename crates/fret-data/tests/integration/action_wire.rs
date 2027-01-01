@@ -22,8 +22,8 @@ fn absent_actions_round_trip_against_the_host_bus() {
     .compile(&[])
     .unwrap();
     let descriptor = module.action_descriptor("host.ping").unwrap();
-    assert_eq!(descriptor.payload_layout_hash, 0);
-    assert_eq!(descriptor.payload_byte_size, 0);
+    assert_eq!(descriptor.payload_layout_hash(), 0);
+    assert_eq!(descriptor.payload_byte_size(), 0);
     let json = r#"{"action":"host.ping","payload":"absent"}"#;
     let envelope = ActionWireEnvelope::from_json_with_schema(json, &module).unwrap();
     assert_eq!(envelope.payload, ActionWirePayload::NoPayload);
@@ -59,8 +59,8 @@ export component Main() { row }
     .unwrap();
     let note = module.action_descriptor("note").unwrap();
     let count = module.action_descriptor("count").unwrap();
-    assert_ne!(note.payload_layout_hash, 0);
-    assert_ne!(count.payload_layout_hash, note.payload_layout_hash);
+    assert_ne!(note.payload_layout_hash(), 0);
+    assert_ne!(count.payload_layout_hash(), note.payload_layout_hash());
     let mut actions = ActionInterner::default();
     for (id, payload, json) in [
         (
@@ -481,14 +481,14 @@ fn bundle_with_legacy_fit_shortcuts(source: &str) -> FretBundle {
     let profile = Default::default();
     let bundle = FretBundle::from_fretb(&bytes, &profile).unwrap();
     let entry = bundle.section_entry(SectionKind::StringAndSymPool).unwrap();
-    let symbols = SafeBytes(entry.slice(&bytes).unwrap());
+    let symbols = SafeBytes::new(entry.slice(&bytes).unwrap());
     let count = |offset| symbols.u32_le(offset).unwrap() as usize;
     let start = entry.byte_offset as usize + 32 + 8 * count(0) + count(4) + 4 * count(8);
     let end = start + 24 * count(12);
     let marker = (u64::from(LEN_TAG_PX) << 32) | u64::from(37_f32.to_bits());
     let mut replaced = 0;
     for constant in bytes[start..end].as_chunks_mut::<24>().0 {
-        let row = SafeBytes(constant);
+        let row = SafeBytes::new(constant);
         if row.u16_le(0) == Some(TY_SIZE_SPEC_ID) && row.u64_le(8) == Some(marker) {
             constant[8..16].copy_from_slice(&(1_u64 << 32).to_le_bytes());
             replaced += 1;

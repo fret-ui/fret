@@ -607,10 +607,7 @@ fn combobox_filters_once_and_keyboard_selects_the_first_enabled_match() {
     assert_eq!(value.as_u64(), Some(2u64));
     assert!(ui.acknowledge_base_write(
         commit,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "rejected".into(),
-            message: "Try again".into(),
-        })
+        WriteOutcome::Rejected(WriteRejection::new("rejected".into(), "Try again".into()))
     ));
     assert!(ui.tree.layers().contains(popup));
     assert_eq!(ui.tree.state_attr(search, "data-query"), Some(" HIGH "));

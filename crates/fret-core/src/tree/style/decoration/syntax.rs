@@ -31,13 +31,13 @@ fn box_shadow(text: &str) -> Option<BoxShadow> {
         [blur, spread] => (pixels(blur)?, pixels(spread)?),
         _ => return None,
     };
-    (blur >= 0.0).then_some(BoxShadow {
-        inset,
-        offset: [pixels(x)?, pixels(y)?],
+    (blur >= 0.0).then_some(BoxShadow::new(
+        [pixels(x)?, pixels(y)?],
         blur,
         spread,
-        color: parse_color(color)?,
-    })
+        parse_color(color)?,
+        inset,
+    ))
 }
 
 pub(super) fn gradient(text: &str) -> Option<Option<Gradient>> {

@@ -698,6 +698,7 @@ const STORIES: [Story; 42] = [
             "ToastQueue",
             "InventoryTransfer",
             "InventorySlotCard",
+            "hud::Hotbar",
         ],
         viewport: [912, 860],
         fixture: None,
@@ -1429,17 +1430,17 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
     let (manifest, _, diagnostics) = parse_manifest(&registry_fs(), REGISTRY, &manifest, None);
     assert!(diagnostics.is_empty(), "{diagnostics:#?}");
     let manifest = manifest.expect("valid stories manifest");
-    assert_eq!(manifest.name, "@fret_ui/stories");
-    assert_eq!(manifest.role, PackageRole::Library);
+    assert_eq!(manifest.name(), "@fret_ui/stories");
+    assert_eq!(manifest.role(), PackageRole::Library);
     let expected_version: [u16; 3] = [
         env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap(),
         env!("CARGO_PKG_VERSION_MINOR").parse().unwrap(),
         env!("CARGO_PKG_VERSION_PATCH").parse().unwrap(),
     ];
-    assert_eq!(manifest.version, expected_version);
+    assert_eq!(manifest.version(), expected_version);
     assert_eq!(
         manifest
-            .dependencies
+            .dependencies()
             .keys()
             .map(String::as_str)
             .collect::<Vec<_>>(),
@@ -1447,11 +1448,11 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
     );
     for (name, package) in DEPENDENCIES {
         assert_eq!(
-            manifest.dependencies[name].path,
-            Some(format!("../{package}"))
+            manifest.dependencies()[name].path(),
+            Some(format!("../{package}").as_str())
         );
     }
-    let expected_exports = STORIES
+    let expected_exports: BTreeMap<_, _> = STORIES
         .iter()
         .map(|story| story.path)
         .filter(|path| !WORKBENCHES.iter().any(|(root_only, _)| root_only == path))
@@ -1461,7 +1462,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
         .map(|(export, path)| (format!("./{export}"), format!("src/{path}")))
         .chain([(".".to_owned(), "src/index.fret".to_owned())])
         .collect();
-    assert_eq!(manifest.exports, expected_exports);
+    assert_eq!(manifest.exports(), &expected_exports);
 
     for (path, story) in sources {
         let module = format!("src/{path}");

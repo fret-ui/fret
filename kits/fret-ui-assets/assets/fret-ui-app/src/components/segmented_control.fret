@@ -142,14 +142,16 @@ export skin SegmentItemSkin(
             bg: brand::solid_primary()
             color: brand::solid_ink()
             when !.focus_visible && !invalid && !.invalid { border_color: $AppTokens.border.strong }
-            when .pressed { bg: brand::solid_active() }
-            else when .hover { bg: brand::solid_hover() }
+            when .hover { bg: brand::solid_hover() }
             when .focus_visible {
                 bg: $AppTokens.accent.selection_subtle
-                when .pressed { bg: $AppTokens.surface.pressed }
-                else when .hover { bg: $AppTokens.surface.hover }
+                when .hover { bg: $AppTokens.surface.hover }
                 color: $AppTokens.text.primary
                 box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
+            }
+            when .pressed {
+                bg: $AppTokens.surface.pressed
+                color: $AppTokens.text.primary
             }
         }
         when .disabled {

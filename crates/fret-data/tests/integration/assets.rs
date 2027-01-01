@@ -77,10 +77,10 @@ export component Card() {
     let [shader] = blueprint.material_shaders() else {
         panic!("{:?}", blueprint.material_shaders())
     };
-    assert_eq!(shader.name, "card-light");
-    assert_eq!(shader.sites.len(), 1);
-    assert_eq!(shader.sites.first().unwrap().path, "card.fret");
-    let shape = |index: usize| (&*shader.params[index].name, &shader.params[index].ty);
+    assert_eq!(shader.name(), "card-light");
+    assert_eq!(shader.sites().len(), 1);
+    assert_eq!(shader.sites().first().unwrap().path(), "card.fret");
+    let shape = |index: usize| (&*shader.params()[index].name, &shader.params()[index].ty);
     assert_eq!(
         shape(0),
         ("direction", &fret_compiler::MaterialShaderParamType::Vec3)

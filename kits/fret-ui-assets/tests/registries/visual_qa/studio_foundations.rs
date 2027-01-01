@@ -476,9 +476,9 @@ fn drag_to_end(ui: &mut FretTester, view: NodeId, component: &str) {
     let thumb = keyed(ui, "studio_scroll_area_thumb");
     let owner = ui.base.part_owner(track).unwrap();
     let grip = ui.base.part_owner(thumb).unwrap();
-    assert_eq!(owner.control, grip.control);
+    assert_eq!(owner.control(), grip.control());
     assert!(matches!(
-        (owner.part.0, grip.part.0),
+        (owner.part().0, grip.part().0),
         ("vertical_track", "vertical_thumb") | ("track", "thumb")
     ));
     let rail = visual(ui, track);
@@ -625,15 +625,15 @@ export component Scene() {{
         };
         if let Some((panel, part, item)) = collection {
             let owner = ui.base.part_owner(panel).unwrap();
-            assert_eq!(owner.part.0, part);
-            let state = ui.base.state(owner.control).unwrap();
+            assert_eq!(owner.part().0, part);
+            let state = ui.base.state(owner.control()).unwrap();
             let rows: Vec<_> = state
                 .parts()
                 .iter()
-                .filter(|p| p.owner.part.0 == item)
+                .filter(|p| p.owner().part().0 == item)
                 .collect();
             assert_eq!(rows.len(), count);
-            let last = visual(&ui, rows.last().unwrap().node);
+            let last = visual(&ui, rows.last().unwrap().node());
             assert!(
                 visual(&ui, view).intersection(last).is_some(),
                 "{component} {last:?}"
@@ -720,7 +720,7 @@ export component Scene() {
         .unwrap()
         .part(fret_base::PartId("content"))
         .unwrap();
-    assert_eq!(ui.base.part_owner(content).unwrap().control, control);
+    assert_eq!(ui.base.part_owner(content).unwrap().control(), control);
     wheel(&mut ui, view);
     drag_to_end(&mut ui, view, "virtual tree");
     assert!(!resident(&ui, 1) && resident(&ui, 200));

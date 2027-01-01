@@ -7,6 +7,12 @@ use fret_core::NodeStyle;
 /// `stage` runs against journaled values. `commit` installs controller state after admission.
 #[doc(hidden)]
 pub trait MountPublication {
+    /// Stage this wired part before expanding its children on replacement or first appearance.
+    /// `prepare` can then suspend the body before it consumes the mount budget.
+    fn defer_reload_children(&self, _controller: u8, _role: &str) -> bool {
+        false
+    }
+
     fn pending(&self, _tree: &UiTree, _store: &DataStore, _mount: &MountedBundle) -> bool {
         false
     }

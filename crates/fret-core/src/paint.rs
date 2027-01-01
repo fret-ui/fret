@@ -443,7 +443,7 @@ impl ScrollPaint {
             Some(Reason::DirtyOrder)
         } else if previous.layout != signature.layout {
             Some(Reason::DirtyLayout)
-        } else if signature.list.font_scope != fonts {
+        } else if signature.list.font_scope() != fonts {
             Some(Reason::FontScopeChanged)
         } else if previous.list != signature.list {
             Some(Reason::DrawListChanged)
@@ -470,6 +470,10 @@ struct PaintOrder {
     disable_culling: bool,
     revision: Option<u64>,
     nodes: Vec<PaintNode>,
+    // Reused scratch only needed when large, indexed subtrees change position.
+    previous: Vec<PaintNode>,
+    #[cfg(test)]
+    eligibility_checks: usize,
     subtrees: SubtreeCache,
 }
 
@@ -619,7 +623,13 @@ impl PaintOrder {
         let mut root_end = None;
         let mut len = 0;
         let mut same = true;
-        self.revision = revision;
+        let previous_order = self.revision.replace(tree.paint_order_revision());
+        #[cfg(test)]
+        {
+            self.eligibility_checks = 0;
+        }
+        let revisions =
+            (old_end > subtree_cache::MAX_SURFACE_NODES).then(|| tree.paint_band_revisions());
         if tree.has_presentation_flag(root, SemanticsFlags::HIDDEN) {
             self.nodes.clear();
             return;
@@ -644,6 +654,47 @@ impl PaintOrder {
                     continue;
                 }
             };
+            // A registered span covers visibility, order and topology. Preserve
+            // the old preorder before a permutation overwrites any source rows.
+            if let Some(revisions) = &revisions
+                && root_end.is_none()
+                && len != 0
+            {
+                if self.previous.is_empty() && len < old_end && self.nodes[len].id != id {
+                    self.previous.extend_from_slice(&self.nodes[..old_end]);
+                }
+                let source = if self.previous.is_empty() {
+                    &self.nodes
+                } else {
+                    &self.previous
+                };
+                if let Some(old) = self.bands.span(previous_order, id, revisions)
+                    && old < old_end
+                    && source[old].id == id
+                {
+                    if self.previous.is_empty() && old == len {
+                        len = source[old].end;
+                        continue;
+                    }
+                    if !self.previous.is_empty() {
+                        // Rebase subtree ends without visiting descendants or reading styles.
+                        let span = &self.previous[old..self.previous[old].end];
+                        self.nodes.truncate(len);
+                        self.nodes.extend(span.iter().map(|node| PaintNode {
+                            end: len + (node.end - old),
+                            cache_candidate: false,
+                            ..*node
+                        }));
+                        len += span.len();
+                        same = false;
+                        continue;
+                    }
+                }
+            }
+            #[cfg(test)]
+            {
+                self.eligibility_checks += 1;
+            }
             if !tree.eligibility(id).is_painted() {
                 continue;
             }
@@ -694,6 +745,10 @@ impl PaintOrder {
             }
         }
         self.nodes.truncate(len);
+        self.previous.clear();
+        if self.previous.capacity() > len.saturating_mul(4) {
+            self.previous.shrink_to_fit();
+        }
         let root_end = root_end.unwrap_or(0);
         if !same || old_end != root_end {
             self.root_order = tree.paint_order_revision();
@@ -1475,6 +1530,7 @@ fn extract_impl<const PUBLIC: bool>(
     let (mut visited, mut culled) = (0, 0);
     let root_order = order.root_order;
     let (mut order, subtrees) = (order.nodes.as_slice(), &mut order.subtrees);
+    let root_end = order.first().map_or(0, |n| n.end);
     previews.refresh(tree, root, stack);
     if let Some(scroll) = &mut scroll_paint
         && !previews.active.is_empty()
@@ -1657,7 +1713,9 @@ fn extract_impl<const PUBLIC: bool>(
                 cursors.pop();
             }
             if ctx.clip.is_some()
-                && let Some(cursor) = bands.enter(index, ctx, 2.0 / scale_factor)
+                && index > 0
+                && let Some(cursor) =
+                    bands.enter(order[index - 1].id, index, ctx, 2.0 / scale_factor)
             {
                 cursors.push(cursor);
             }
@@ -1695,7 +1753,10 @@ fn extract_impl<const PUBLIC: bool>(
         };
         visited += 1;
         let PaintNode { id, end, .. } = node;
-        if node.cache_candidate
+        if (node.cache_candidate
+            || (end <= root_end
+                && SubtreeCache::lazy_candidate(root_end, end - index)
+                && !bands.indexed(id)))
             && !*bypass_subtrees
             && preview.is_none()
             && capture.is_none()
@@ -3385,7 +3446,7 @@ fn paint_node_background(
     let mut inset = SmallVec::<[BoxShadow; fret_render::MAX_BOX_SHADOWS]>::new();
     if let Some(view) = view {
         for &shadow in view.shadows.iter().take(fret_render::MAX_BOX_SHADOWS) {
-            if shadow.inset {
+            if shadow.inset() {
                 inset.push(shadow);
             } else {
                 outer.push(shadow);
@@ -3786,26 +3847,18 @@ mod tests {
         let style = crate::NodeStyle::default().with(|style| {
             style.decoration = Some(QuadDecoration::default().with(|decoration| {
                 decoration.shadows = smallvec::smallvec![
-                    fret_render::BoxShadow {
-                        offset: [f32::INFINITY, 4.0],
-                        spread: f32::NAN,
-                        blur: 2.0,
-                        color: Color::BLACK,
-                        inset: false,
-                    },
-                    fret_render::BoxShadow {
-                        offset: [-7.0, 1.0],
-                        spread: -2.0,
-                        blur: 2.0,
-                        color: Color::WHITE,
-                        inset: false,
-                    },
-                    fret_render::BoxShadow {
-                        blur: 50.0,
-                        color: Color::WHITE,
-                        inset: true,
-                        ..Default::default()
-                    },
+                    fret_render::BoxShadow::new(
+                        [f32::INFINITY, 4.0],
+                        2.0,
+                        f32::NAN,
+                        Color::BLACK,
+                        false
+                    ),
+                    fret_render::BoxShadow::new([-7.0, 1.0], 2.0, -2.0, Color::WHITE, false),
+                    fret_render::BoxShadow::default()
+                        .with_blur(50.0)
+                        .with_color(Color::WHITE)
+                        .with_inset(true),
                 ];
                 decoration.ring_width = 2.0;
                 decoration.ring_offset = f32::INFINITY;

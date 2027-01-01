@@ -1250,8 +1250,8 @@ impl WgpuUiRenderer {
             !frame.awaiting_staging_submission
                 && !frame.unresolved_font
                 && frame.queue.as_ref() == uploads.queue()
-                && frame.signature.draw_list.id == signature.draw_list.id
-                && frame.signature.draw_list.font_scope == signature.draw_list.font_scope
+                && frame.signature.draw_list.id() == signature.draw_list.id()
+                && frame.signature.draw_list.font_scope() == signature.draw_list.font_scope()
                 && frame.signature.logical_size == signature.logical_size
                 && frame.signature.scale == signature.scale
                 && frame.pixel_extent == pixel_extent
@@ -2691,15 +2691,7 @@ fn test_glyph_and_fonts() -> (fret_render::PositionedGlyph, impl FontResolver) {
     use fret_render::{FontSource, GlyphKey, PositionedGlyph, font_resolver};
     use skrifa::{FontRef, MetadataProvider};
     let data = font_test_data::AHEM;
-    let fonts = font_resolver(move |_| {
-        Some(FontSource {
-            data,
-            index: 0,
-            normalized_coords: &[],
-            embolden: false,
-            skew_degrees: None,
-        })
-    });
+    let fonts = font_resolver(move |_| Some(FontSource::new(data, 0, &[], false, None)));
     let glyph = PositionedGlyph {
         key: GlyphKey {
             font_id: 0,
@@ -2715,6 +2707,79 @@ fn test_glyph_and_fonts() -> (fret_render::PositionedGlyph, impl FontResolver) {
         y: 48.,
     };
     (glyph, fonts)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn first_rect_and_text_prepare_builds_only_the_requested_pipelines() {
+    use fret_render::{Color, GlyphRunSource};
+
+    let (adapter, device, queue) = super::noop_device();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let modules = |renderer: &WgpuUiRenderer| {
+        renderer
+            .shaders
+            .shaders
+            .each_ref()
+            .map(|module| module.get().is_some())
+    };
+    assert_eq!(modules(&renderer), [false; 4]);
+    assert!(renderer.pipelines.is_empty());
+    assert!(renderer.layer_pipelines.is_empty());
+    assert!(renderer.backdrop_pipelines.is_none());
+
+    let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+    let surface = UiSurface::Offscreen {
+        width: 64.,
+        height: 64.,
+        scale_factor: 1.,
+    };
+    let (glyph, fonts) = test_glyph_and_fonts();
+    let mut list = DrawList::new();
+    list.push_quad(
+        Rect::new(0., 0., 64., 64.),
+        Color::BLACK,
+        Default::default(),
+        1.,
+        Default::default(),
+    );
+    list.append_glyphs_at(&[glyph], [0.; 2]);
+    list.push_glyph_pass(
+        GlyphRunSource::Text { start: 0, count: 1 },
+        Color::WHITE,
+        [0.; 2],
+        0.,
+    );
+    let mut state = renderer.create_pass_state();
+    renderer
+        .prepare_with_resolver(&mut state, &queue, &list, target, surface, &fonts)
+        .unwrap();
+
+    assert_eq!(modules(&renderer), [true, false, true, false]);
+    assert_eq!(renderer.pipelines.len(), 1);
+    let pipelines = &renderer.pipelines[&target];
+    assert!(pipelines.simple_quad.get().is_some());
+    assert!(pipelines.glyph.get().is_some());
+    assert!(pipelines.quad.get().is_none());
+    assert!(pipelines.sprite.get().is_none());
+    assert!(pipelines.distance_glyph.get().is_none());
+    assert!(pipelines.external.get().is_none());
+    assert!(
+        pipelines
+            .paint
+            .iter()
+            .all(|pipeline| pipeline.get().is_none())
+    );
+    assert!(renderer.layer_pipelines.is_empty());
+    assert!(renderer.backdrop_pipelines.is_none());
+    assert!(
+        renderer
+            .shaders
+            .srgb_blits
+            .iter()
+            .all(|blit| blit.get().is_none())
+    );
+    assert!(state.layers.is_none() && state.backdrop.is_none());
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

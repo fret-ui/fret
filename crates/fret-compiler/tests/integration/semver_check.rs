@@ -452,11 +452,14 @@ fn entry_port_signatures_are_bound_to_the_host_schema() {
     .enumerate()
     {
         let port = bindings.entry_port(index).expect("entry port");
-        assert_eq!(port.comp_name_hash, blake3_64(b"Dashboard"));
-        assert_eq!(port.port_name_hash, blake3_64(name.as_bytes()));
-        assert_eq!(port.port_kind, kind);
+        assert_eq!(port.comp_name_hash(), blake3_64(b"Dashboard"));
+        assert_eq!(port.port_name_hash(), blake3_64(name.as_bytes()));
+        assert_eq!(port.port_kind(), kind);
         if kind == EntryPortKind::CompParam {
-            assert_eq!(port.flags, ENTRY_PORT_FLAG_INOUT | ENTRY_PORT_FLAG_REQUIRED);
+            assert_eq!(
+                port.flags(),
+                ENTRY_PORT_FLAG_INOUT | ENTRY_PORT_FLAG_REQUIRED
+            );
         }
     }
 
@@ -517,7 +520,7 @@ fn semver_check_respects_manifest_lint_levels() {
         let diagnostics = diff_app_abi(
             &old.snapshot,
             &new.snapshot,
-            &manifest.unwrap().lints,
+            manifest.unwrap().lints(),
             MANIFEST_PATH,
         );
         match severity {

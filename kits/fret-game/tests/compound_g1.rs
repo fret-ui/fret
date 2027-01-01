@@ -126,7 +126,7 @@ entry = "src/main.fret"
             if compiled.binding_type(*id).unwrap().fields().is_some() {
                 options.bindings.record_fields.insert(
                     *id,
-                    ty.members
+                    ty.members()
                         .iter()
                         .map(|(name, _)| name.to_string())
                         .collect(),

@@ -32,10 +32,7 @@ export skin StudioReferenceFieldSkin(
         border_style: .dashed
         bg_clip: .border_box
     }
-    border: {
-        width: $StudioTokens.border.control_width,
-        color: $StudioTokens.border.strong,
-    }
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.strong }
     when compact {
         pad: 0px
         gap: 0px

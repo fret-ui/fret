@@ -670,10 +670,7 @@ fn rejecting_a_controlled_selection_submits_the_latest_queued_intent() {
         &mut grid.store,
         grid.node,
         edit,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "veto".into(),
-            message: "Rejected".into()
-        }),
+        WriteOutcome::Rejected(WriteRejection::new("veto".into(), "Rejected".into())),
     ));
     grid.assert_selection(&[RowKey::Uint(7)]);
     let events = grid.publish();
@@ -794,10 +791,7 @@ fn two_way_single_selection_uses_only_one_host_transaction_and_requires_its_rece
         &mut grid.tree,
         grid.node,
         key,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "veto".into(),
-            message: "Not selected".into()
-        })
+        WriteOutcome::Rejected(WriteRejection::new("veto".into(), "Not selected".into()))
     ));
     grid.assert_selection(&[RowKey::Uint(1)]);
     grid.click(RowKey::Uint(4), Modifiers::default());

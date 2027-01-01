@@ -416,10 +416,10 @@ fn semantic_slider_swap_requires_an_editable_destination_and_focus_waits_for_app
         &mut ui.tree,
         &mut ui.store,
         rejected,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "denied".into(),
-            message: "The collars are locked".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new(
+            "denied".into(),
+            "The collars are locked".into()
+        )),
     ));
     assert_eq!(ui.state("beam").draft_value(), Some(&swapped));
     assert_eq!(ui.tree.focused(), Some(first));

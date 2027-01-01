@@ -763,10 +763,10 @@ impl crate::UiTree {
                             .and_then(|d| d.shadows.get_mut(usize::from(layer)))
                         {
                             match field {
-                                0 => shadow.blur = px,
-                                3 => shadow.offset[0] = raw,
-                                4 => shadow.offset[1] = raw,
-                                _ => shadow.spread = raw,
+                                0 => *shadow.blur_mut() = px,
+                                3 => shadow.offset_mut()[0] = raw,
+                                4 => shadow.offset_mut()[1] = raw,
+                                _ => *shadow.spread_mut() = raw,
                             }
                         }
                     }

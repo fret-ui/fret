@@ -830,7 +830,7 @@ impl Projection<'_> {
                 if limit.is_some() {
                     let density = self.units.density.surface_dp.max(f32::MIN_POSITIVE);
                     for shadow in &shadows {
-                        let radius_dp = shadow.blur / density;
+                        let radius_dp = shadow.blur() / density;
                         self.mod_usage.blur_radius_dp =
                             self.mod_usage.blur_radius_dp.max(radius_dp);
                         self.mod_usage.resources.offscreen_layers += u32::from(radius_dp > 0.0);

@@ -227,5 +227,5 @@ export component Main() {
         ]
         .into(),
     );
-    assert_eq!(mount.output(port.port_id), Some(&expected));
+    assert_eq!(mount.output(port.port_id()), Some(&expected));
 }

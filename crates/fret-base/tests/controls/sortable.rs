@@ -3337,7 +3337,7 @@ export component Main() {
         while let Some(id) = stack.pop() {
             if base
                 .part_owner(id)
-                .is_some_and(|o| o.control == kanban_id && o.part.0 == "sortable_handle")
+                .is_some_and(|o| o.control() == kanban_id && o.part().0 == "sortable_handle")
             {
                 found = Some(id);
                 break;

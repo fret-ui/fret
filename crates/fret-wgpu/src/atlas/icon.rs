@@ -96,7 +96,7 @@ impl GlyphAtlas {
                     && cursor.source.is_some_and(|(_, _, revision)| revision == self.icon_tile_revision))
                     || self.empty_icons.contains(&key)
                     || icon.paths().iter().all(|path| {
-                        path.data.is_empty() || matches!(path.style, IconStyle::Stroke { width } if !width.is_finite() || width <= 0.0)
+                        path.data().is_empty() || matches!(path.style(), IconStyle::Stroke { width } if !width.is_finite() || width <= 0.0)
                     })
                 {
                     return Ok(None);

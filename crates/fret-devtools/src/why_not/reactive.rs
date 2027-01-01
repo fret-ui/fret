@@ -17,15 +17,27 @@ const DISCOVERY_LIMIT: usize = 4096;
 /// Value-free metadata for a path. Private and retired paths have opaque IDs only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReactivePath {
-    /// Opaque identity in the inspected store's path table.
-    pub id: PathId,
-    /// Resolved path spelling when available and safe to expose.
-    pub name: Option<SmolStr>,
-    /// Whether diagnostic privacy rules suppress the path name.
-    pub redacted: bool,
+    pub(crate) id: PathId,
+    pub(crate) name: Option<SmolStr>,
+    pub(crate) redacted: bool,
 }
 
 impl ReactivePath {
+    /// Opaque identity in the inspected store's path table.
+    pub const fn id(&self) -> PathId {
+        self.id
+    }
+
+    /// Resolved path spelling when available and safe to expose.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// Whether diagnostic privacy rules suppress the path name.
+    pub const fn redacted(&self) -> bool {
+        self.redacted
+    }
+
     pub(crate) fn inspect(store: &DataStore, id: PathId) -> Self {
         let redacted = store.is_diagnostic_redacted(id);
         Self {
@@ -54,13 +66,26 @@ impl ReactivePath {
 /// An immediate reactive edge, directed from the read path to its dependent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ReactiveEdge {
-    /// Path read as an input to the computation.
-    pub source: PathId,
-    /// Path whose computation depends on that input.
-    pub dependent: PathId,
+    pub(crate) source: PathId,
+    pub(crate) dependent: PathId,
 }
 
 impl ReactiveEdge {
+    /// Connects a store path to a computation that reads it.
+    pub const fn new(source: PathId, dependent: PathId) -> Self {
+        Self { source, dependent }
+    }
+
+    /// Path read as an input to the computation.
+    pub const fn source(&self) -> PathId {
+        self.source
+    }
+
+    /// Path whose computation depends on that input.
+    pub const fn dependent(&self) -> PathId {
+        self.dependent
+    }
+
     fn model(self) -> UiValue {
         object([
             ("source", self.source.0.into()),
@@ -72,17 +97,33 @@ impl ReactiveEdge {
 /// A direct subscription to a retained node property in the owning tree.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ReactiveBinding {
-    /// Store path observed by the subscription.
-    pub path: PathId,
-    /// Tree in which the subscriber's node identity is valid.
-    pub tree: TreeId,
-    /// Retained node receiving the binding update.
-    pub node: NodeId,
-    /// Name of the subscribed node property.
-    pub property: SmolStr,
+    pub(crate) path: PathId,
+    pub(crate) tree: TreeId,
+    pub(crate) node: NodeId,
+    pub(crate) property: SmolStr,
 }
 
 impl ReactiveBinding {
+    /// Store path observed by the subscription.
+    pub const fn path(&self) -> PathId {
+        self.path
+    }
+
+    /// Tree in which the subscriber's node identity is valid.
+    pub const fn tree(&self) -> TreeId {
+        self.tree
+    }
+
+    /// Retained node receiving the binding update.
+    pub const fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// Name of the subscribed node property.
+    pub const fn property(&self) -> &SmolStr {
+        &self.property
+    }
+
     fn new(path: PathId, subscriber: BindingSubscriber<'_>) -> Self {
         Self {
             path,
@@ -107,21 +148,45 @@ impl ReactiveBinding {
 /// where propagation can stop when a derived value stays equal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReactiveEdgeDiagnostic {
-    /// Store paths from which dependency traversal began.
-    pub roots: Vec<PathId>,
-    /// Value-free metadata for paths reached within the traversal budget.
-    pub paths: Vec<ReactivePath>,
-    /// Read edges followed toward inputs, including initialization reads.
-    pub upstream: Vec<ReactiveEdge>,
-    /// Invalidation edges followed toward dependent computations.
-    pub downstream: Vec<ReactiveEdge>,
-    /// Subscriptions to the roots and their downstream dependents.
-    pub subscribers: Vec<ReactiveBinding>,
-    /// Additional paths, edges or subscriptions exceeded the inspection budget.
-    pub truncated: bool,
+    pub(crate) roots: Vec<PathId>,
+    pub(crate) paths: Vec<ReactivePath>,
+    pub(crate) upstream: Vec<ReactiveEdge>,
+    pub(crate) downstream: Vec<ReactiveEdge>,
+    pub(crate) subscribers: Vec<ReactiveBinding>,
+    pub(crate) truncated: bool,
 }
 
 impl ReactiveEdgeDiagnostic {
+    /// Store paths from which dependency traversal began.
+    pub fn roots(&self) -> &[PathId] {
+        &self.roots
+    }
+
+    /// Value-free metadata for paths reached within the traversal budget.
+    pub fn paths(&self) -> &[ReactivePath] {
+        &self.paths
+    }
+
+    /// Read edges followed toward inputs, including initialization reads.
+    pub fn upstream(&self) -> &[ReactiveEdge] {
+        &self.upstream
+    }
+
+    /// Invalidation edges followed toward dependent computations.
+    pub fn downstream(&self) -> &[ReactiveEdge] {
+        &self.downstream
+    }
+
+    /// Subscriptions to the roots and their downstream dependents.
+    pub fn subscribers(&self) -> &[ReactiveBinding] {
+        &self.subscribers
+    }
+
+    /// Additional paths, edges or subscriptions exceeded the inspection budget.
+    pub const fn truncated(&self) -> bool {
+        self.truncated
+    }
+
     /// Traces a path's bounded dependency graph if the store knows its origin.
     pub fn inspect(store: &DataStore, path: PathId) -> Option<Self> {
         store.origin(path)?;
@@ -229,15 +294,27 @@ impl GraphWalk {
 /// Direct subscriptions of the picked node and their transitive source and dependent paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeDependencyTrace {
-    /// Inspected node within the queried tree.
-    pub node: NodeId,
-    /// Direct subscriptions found for this node's properties.
-    pub bindings: Vec<ReactiveBinding>,
-    /// Bounded graph rooted at the node's subscribed paths.
-    pub graph: ReactiveEdgeDiagnostic,
+    pub(crate) node: NodeId,
+    pub(crate) bindings: Vec<ReactiveBinding>,
+    pub(crate) graph: ReactiveEdgeDiagnostic,
 }
 
 impl NodeDependencyTrace {
+    /// Inspected node within the queried tree.
+    pub const fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// Direct subscriptions found for this node's properties.
+    pub fn bindings(&self) -> &[ReactiveBinding] {
+        &self.bindings
+    }
+
+    /// Bounded graph rooted at the node's subscribed paths.
+    pub const fn graph(&self) -> &ReactiveEdgeDiagnostic {
+        &self.graph
+    }
+
     /// Use the live subject mount to include active v1 declarations in the dependency graph.
     /// The bounded store scan also finds host subscriptions and anonymous paths.
     pub fn inspect(

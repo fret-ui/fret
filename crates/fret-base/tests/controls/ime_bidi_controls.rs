@@ -351,8 +351,8 @@ impl Ui {
             .unwrap()
             .parts()
             .iter()
-            .filter(|binding| binding.owner.part.0 == "slot")
-            .map(|binding| match self.tree.kind(binding.node).unwrap() {
+            .filter(|binding| binding.owner().part().0 == "slot")
+            .map(|binding| match self.tree.kind(binding.node()).unwrap() {
                 NodeKind::Text(text) => text.as_str(),
                 kind => panic!("expected PIN slot text, got {kind:?}"),
             });
@@ -1119,10 +1119,7 @@ fn pasted_unicode_invalidates_the_old_field_receipt_and_validation_gates_form_su
     );
     assert_eq!(ui.click(save).target, Some(save));
     assert!(ui.actions().is_empty());
-    let issue = WriteRejection {
-        code: "duplicate".into(),
-        message: "Name already exists".into(),
-    };
+    let issue = WriteRejection::new("duplicate".into(), "Name already exists".into());
     assert!(
         ui.base
             .resolve_field_validation(&mut ui.tree, pending, Err(issue.clone()))

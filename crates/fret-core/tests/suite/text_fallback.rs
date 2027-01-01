@@ -431,10 +431,10 @@ fn text_and_text_input_render_the_same_fallback_color_emoji_and_advance() {
                 .unwrap()
                 .render_into(&mut image)
                 .unwrap();
-            assert_eq!(image.content, RasterContent::Color);
+            assert_eq!(image.content(), RasterContent::Color);
             assert!(
                 image
-                    .data
+                    .data()
                     .as_chunks::<4>()
                     .0
                     .iter()
@@ -452,7 +452,13 @@ fn text_and_text_input_render_the_same_fallback_color_emoji_and_advance() {
                 b.x - smile.x
             };
             assert!(advance > 0.0);
-            (smile.key, smile.x - a.x, advance, bitmap.bounds, image.data)
+            (
+                smile.key,
+                smile.x - a.x,
+                advance,
+                bitmap.bounds(),
+                image.into_data(),
+            )
         };
         let label = snapshot(false);
         let field = snapshot(true);

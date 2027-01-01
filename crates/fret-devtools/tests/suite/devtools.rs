@@ -73,17 +73,17 @@ fn binary_subject_inspection_keeps_value_and_dependency_traces_without_source_ma
     let trace = NodeDependencyTrace::inspect(&tree, &store, node, Some(&mount)).unwrap();
     assert!(
         trace
-            .bindings
+            .bindings()
             .iter()
-            .any(|binding| binding.node == node && binding.path == path)
+            .any(|binding| binding.node() == node && binding.path() == path)
     );
-    assert!(trace.graph.roots.contains(&path));
+    assert!(trace.graph().roots().contains(&path));
     let path_trace = ReactiveEdgeDiagnostic::inspect(&store, path).unwrap();
     assert!(
         path_trace
-            .paths
+            .paths()
             .iter()
-            .any(|entry| entry.name.as_deref() == Some("host.contact") && !entry.redacted)
+            .any(|entry| entry.name() == Some("host.contact") && !entry.redacted())
     );
     assert!(
         NodeDependencyTrace::inspect(&tree, &store, Default::default(), Some(&mount)).is_none()
@@ -93,9 +93,9 @@ fn binary_subject_inspection_keeps_value_and_dependency_traces_without_source_ma
     let fault = preview
         .actions()
         .iter()
-        .find(|action| action.name == "host.fault")
+        .find(|action| action.name() == "host.fault")
         .unwrap();
-    assert_eq!(fault.payload, Some(MockInput::Other));
+    assert_eq!(fault.payload(), Some(&MockInput::Other));
 }
 
 const SUBJECT: &str = r#"
@@ -253,7 +253,7 @@ impl Scene {
 
     fn action(&mut self, name: &str, payload: impl Into<UiValue>) {
         let action = UiAction::Trigger {
-            source: self.tools.parts().unwrap().panel,
+            source: self.tools.parts().unwrap().panel(),
             action: self.store.action_interner_mut().intern(name),
             payload: Some(payload.into()),
             surface: self.tree.surface_origin(self.subject.root()),
@@ -434,7 +434,7 @@ fn two_panels_and_the_host_drain_independent_traces_from_one_tree() {
         scene
             .tools
             .input_diagnostics(&scene.tree)
-            .map(|diagnostic| diagnostic.route.surface)
+            .map(|diagnostic| diagnostic.route().surface)
             .collect::<Vec<_>>(),
         [first]
     );
@@ -445,7 +445,7 @@ fn two_panels_and_the_host_drain_independent_traces_from_one_tree() {
     assert_eq!(
         other
             .input_diagnostics(&scene.tree)
-            .map(|diagnostic| diagnostic.route.surface)
+            .map(|diagnostic| diagnostic.route().surface)
             .collect::<Vec<_>>(),
         [second]
     );
@@ -484,7 +484,7 @@ fn independent_skin_mounts_replaces_and_switches_all_five_views() {
             .tools
             .elements()
             .iter()
-            .any(|row| row.node == scene.leaf)
+            .any(|row| row.node() == scene.leaf)
     );
     assert!(scene.tools.element_row_root(scene.leaf).is_some());
     let select = scene.tools.element_row_node(scene.leaf, "inspect").unwrap();
@@ -785,7 +785,7 @@ fn retired_subject_drops_selection_preview_collapse_and_history() {
             .tools
             .elements()
             .iter()
-            .any(|row| row.node == leaf && !row.expanded)
+            .any(|row| row.node() == leaf && !row.expanded())
     );
     scene
         .tools
@@ -819,9 +819,10 @@ fn retired_subject_drops_selection_preview_collapse_and_history() {
         .tools
         .guard_element_action(&scene.tree, &scene.store, select)
         .unwrap();
-    scene.tools.set_overlays(OverlayToggles {
-        dirty: true,
-        ..Default::default()
+    scene.tools.set_overlays({
+        let mut toggles = OverlayToggles::default();
+        toggles.dirty = true;
+        toggles
     });
     scene.tree.mark_dirty(leaf, fret_core::DirtyFlags::LAYOUT);
     let _ = scene.tree.retire_occupant(leaf);
@@ -841,10 +842,10 @@ fn retired_subject_drops_selection_preview_collapse_and_history() {
         scene
             .tools
             .last_invalidation(leaf)
-            .is_none_or(|record| record.occupant.is_live_in(&scene.tree))
+            .is_none_or(|record| record.occupant().is_live_in(&scene.tree))
     );
     assert!(scene.tools.overlay_descriptors(&scene.tree, &scene.store).iter().all(|overlay| {
-        overlay.node != Some(leaf) || !matches!(overlay.kind, OverlayKind::Dirty { flags, .. } if flags.contains(fret_core::DirtyFlags::LAYOUT))
+        overlay.node() != Some(leaf) || !matches!(overlay.kind(), OverlayKind::Dirty { flags, .. } if flags.contains(fret_core::DirtyFlags::LAYOUT))
     }));
     scene.sync();
     assert_eq!(scene.tree.style(leaf).unwrap().background, background);
@@ -853,7 +854,7 @@ fn retired_subject_drops_selection_preview_collapse_and_history() {
             .tools
             .elements()
             .iter()
-            .any(|row| row.node == leaf && row.expanded && !row.selected)
+            .any(|row| row.node() == leaf && row.expanded() && !row.selected())
     );
 
     scene.tree.mark_dirty(leaf, fret_core::DirtyFlags::LAYOUT);
@@ -1282,9 +1283,9 @@ fn store_edits_feed_the_dag_and_private_values_stay_out_of_store_and_events() {
         .unwrap();
     assert!(
         readers
-            .bindings
+            .bindings()
             .iter()
-            .any(|reader| reader.node == readout && reader.path == count)
+            .any(|reader| reader.node() == readout && reader.path() == count)
     );
     assert!(scene.tools.last_invalidation(readout).is_some());
     scene.action(actions::SELECT_PATH, alias.0);
@@ -1305,6 +1306,15 @@ fn store_edits_feed_the_dag_and_private_values_stay_out_of_store_and_events() {
     let selected = get(scene.model("store_model"), "selected");
     assert_eq!(get(selected, "status"), &"redacted".into());
     assert_eq!(get(selected, "value"), &UiValue::Null);
+    let rows = get(scene.model("store_model"), "rows").as_list().unwrap();
+    for path in [credential, mirror] {
+        let row = rows
+            .iter()
+            .find(|row| get(row, "id") == &path.0.into())
+            .unwrap();
+        assert_eq!(get(row, "redacted"), &true.into());
+        assert_eq!(get(row, "name"), &UiValue::Null);
+    }
     assert_eq!(scene.model("store_draft"), &"".into());
     scene.action(actions::APPLY_DRAFT, "overwrite attempt");
     assert_eq!(
@@ -1328,13 +1338,13 @@ fn store_edits_feed_the_dag_and_private_values_stay_out_of_store_and_events() {
         &InputEvent::TextCommit("private-credential".into()),
         &InputResponse::default(),
     );
-    tap.record_route(RouteTrace {
+    tap.record_route(RouteTrace::new(
         surface,
-        target: Some(scene.leaf),
-        seat: SeatId::PRIMARY,
-        kind: RouteKind::Focus,
-        consumed: true,
-    });
+        Some(scene.leaf),
+        SeatId::PRIMARY,
+        RouteKind::Focus,
+        true,
+    ));
     for (path, transaction) in [(credential, 1), (mirror, 2)] {
         tap.record_action(
             &scene.store,
@@ -1418,18 +1428,19 @@ fn theme_tokens_drive_overlays_and_cpu_gpu_sparklines_emit_canvas_draws() {
             Some(scene.leaf),
         )
         .unwrap();
-    scene.tools.set_overlays(OverlayToggles {
-        clips: true,
-        dirty: true,
-        batches: true,
-        ..OverlayToggles::default()
+    scene.tools.set_overlays({
+        let mut toggles = OverlayToggles::default();
+        toggles.clips = true;
+        toggles.dirty = true;
+        toggles.batches = true;
+        toggles
     });
     assert!(scene.tools.wants_batch_trace());
-    scene.tools.record_batches([BatchTrace {
-        rect: Rect::new(1.0, 1.0, 10.0, 10.0),
-        instance_start: 0,
-        reason: BatchBreakReason::PipelineKind,
-    }]);
+    scene.tools.record_batches([BatchTrace::new(
+        Rect::new(1.0, 1.0, 10.0, 10.0),
+        0,
+        BatchBreakReason::PipelineKind,
+    )]);
     for (scheme, high_contrast, tint) in [
         (ColorScheme::Light, false, "#712453"),
         (ColorScheme::Dark, false, "#e18bc1"),
@@ -1447,20 +1458,18 @@ fn theme_tokens_drive_overlays_and_cpu_gpu_sparklines_emit_canvas_draws() {
             .set_surface_environment(&scene.tree, scene.subject.root(), environment);
         scene.sync();
         let marks = scene.tools.overlay_descriptors(&scene.tree, &scene.store);
+        assert!(marks.iter().any(
+            |mark| mark.kind() == OverlayKind::Content && mark.color() == Color::from_hex(tint)
+        ));
         assert!(
-            marks.iter().any(
-                |mark| mark.kind == OverlayKind::Content && mark.color == Color::from_hex(tint)
-            )
+            marks
+                .iter()
+                .any(|mark| matches!(mark.kind(), OverlayKind::Clip { .. }))
         );
         assert!(
             marks
                 .iter()
-                .any(|mark| matches!(mark.kind, OverlayKind::Clip { .. }))
-        );
-        assert!(
-            marks
-                .iter()
-                .any(|mark| matches!(mark.kind, OverlayKind::Batch { .. }))
+                .any(|mark| matches!(mark.kind(), OverlayKind::Batch { .. }))
         );
     }
     scene.click("show_perf");
@@ -1481,35 +1490,29 @@ fn theme_tokens_drive_overlays_and_cpu_gpu_sparklines_emit_canvas_draws() {
     );
     let history = scene.tools.perf_tap().unwrap();
     for frame in 1..=3 {
-        history.record(FrameTiming {
+        history.record(FrameTiming::new(
             frame,
-            stages: [(
+            [(
                 TimingStage::Render,
-                StageTiming {
-                    cpu: Some(Duration::from_millis(frame)),
-                    gpu: None,
-                },
+                StageTiming::new(Some(Duration::from_millis(frame)), None),
             )]
             .into(),
-        });
+        ));
     }
     for frame in 2..=3 {
-        history.record(FrameTiming {
+        history.record(FrameTiming::new(
             frame,
-            stages: [(
+            [(
                 TimingStage::Render,
-                StageTiming {
-                    cpu: None,
-                    gpu: Some(Duration::from_millis(4 - frame)),
-                },
+                StageTiming::new(None, Some(Duration::from_millis(4 - frame))),
             )]
             .into(),
-        });
+        ));
     }
     assert_eq!(
         history
             .frames()
-            .map(|frame| frame.frame)
+            .map(|frame| frame.frame())
             .collect::<Vec<_>>(),
         [2, 3]
     );

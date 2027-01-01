@@ -207,8 +207,83 @@ fn include_schema(diff: &mut ThemeScopeDiff, schema: u16, effects: u8) {
     }
 }
 
+// Static length operands are shared by all instances of a binding. Token
+// operands stay separate because the cascade can replace their units at runtime.
+#[derive(Debug, Clone, Default)]
+struct PoolUnits {
+    clamps: Vec<u8>,
+    calcs: Vec<u8>,
+    metrics: Vec<u8>,
+}
+
+impl PoolUnits {
+    fn read(bundle: &FretBundle) -> Result<Self, LoadError> {
+        use fret_loader::{METRIC_LITERAL, TEXT_METRIC_RECORD_LEN, TEXT_METRICS_HEADER_LEN};
+        let mut units = Self::default();
+        if let Some(bytes) = bundle.section(SectionKind::SizingAndCalcPool) {
+            let mut reader = Reader::new(bytes);
+            let header = reader.record(16)?;
+            let clamps = reader.take(header.count(0)?, 24)?;
+            for _ in 0..header.count(4)? {
+                let count = reader.record(4)?.byte(0)?;
+                let mut mask = 0;
+                for _ in 0..count {
+                    let term = reader.record(8)?;
+                    mask |= super::dirty::length_units(
+                        u64::from(term.word(0)?) << 32 | u64::from(term.word(4)?),
+                    );
+                }
+                units.calcs.push(mask);
+            }
+            for clamp in clamps.as_bytes().as_chunks::<24>().0 {
+                let mut mask = 0;
+                for operand in clamp.as_chunks::<8>().0 {
+                    let raw = SafeBytes::new(operand);
+                    // Intrinsic size keywords and token references have no literal units.
+                    let tag = raw.word(4)?;
+                    if !matches!(tag, 0..=2 | 7..=9) {
+                        mask |= units.length((tag, raw.word(0)?));
+                    }
+                }
+                units.clamps.push(mask);
+            }
+        }
+        if let Some(bytes) = bundle.section(SectionKind::TextMetricsPool) {
+            let mut reader = Reader::new(bytes);
+            let count = reader.record(TEXT_METRICS_HEADER_LEN)?.count(0)?;
+            for _ in 0..count {
+                let record = reader.record(TEXT_METRIC_RECORD_LEN)?;
+                let mut mask = 0;
+                // Only font size and letter spacing are length columns.
+                for offset in [8, 7 * 8] {
+                    if record.byte(offset)? == METRIC_LITERAL {
+                        mask |= units.length((
+                            u32::from(record.byte(offset + 1)?),
+                            record.word(offset + 4)?,
+                        ));
+                    }
+                }
+                units.metrics.push(mask);
+            }
+        }
+        Ok(units)
+    }
+
+    fn length(&self, (tag, bits): (u32, u32)) -> u8 {
+        if tag == fret_loader::LEN_TAG_STATIC_CALC {
+            self.calcs
+                .get(bits as usize)
+                .copied()
+                .unwrap_or(super::dirty::ALL_UNITS)
+        } else {
+            super::dirty::length_units(u64::from(tag) << 32 | u64::from(bits))
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct Pools {
+    units: PoolUnits,
     pub(super) texture_paths: super::resources::TexturePaths,
     pub(super) tokens: BTreeMap<Address, Token>,
     pub(super) token_names: BTreeMap<String, Address>,
@@ -224,6 +299,41 @@ pub(super) struct Pools {
 }
 
 impl Pools {
+    pub(super) fn binding_units(&self, binding: Binding) -> u8 {
+        let masks = match binding.pool {
+            1 => &self.units.clamps,
+            2 => &self.units.calcs,
+            5 => &self.units.metrics,
+            // Ink and background image templates store no scaled lengths.
+            // Image slice insets are already pixels.
+            _ => return 0,
+        };
+        masks
+            .get(binding.handle as usize)
+            .copied()
+            .unwrap_or(super::dirty::ALL_UNITS)
+    }
+
+    pub(super) fn token_units(&self, token: Token) -> u8 {
+        match token.tag {
+            1 => self.units.length((token.words[1], token.words[0])),
+            12 => {
+                let Some(style) = self.text_styles.get(token.words[0] as usize) else {
+                    return 0;
+                };
+                let mut units = 0;
+                if style.present_mask() & (1 << 1) != 0 {
+                    units |= self.units.length(style.font_size_parts());
+                }
+                if style.present_mask() & (1 << 6) != 0 {
+                    units |= self.units.length(style.letter_spacing_parts());
+                }
+                units
+            }
+            _ => 0,
+        }
+    }
+
     pub(super) fn matches_token_key(&self, address: Address, key: &str) -> bool {
         let key = key.trim_start_matches('$');
         let Some((schema, _)) = key.split_once('.') else {
@@ -395,21 +505,25 @@ impl Pools {
         let metrics = counters::<1>(bundle, SectionKind::TextMetricsPool);
         let resources = counters::<2>(bundle, SectionKind::AssetAndFontTable);
         let mut pools = Self {
+            units: PoolUnits::read(bundle)?,
             texture_paths: super::resources::TexturePaths::read(bundle),
-            counts: PoolRelocationBase {
-                static_ink_base: paint[0],
-                static_grad_base: paint[1],
-                bg_image_base: paint[2],
-                text_metrics_base: metrics[0],
-                sizing_clamp_base: sizing[0],
-                calc_base: sizing[1],
-                skin_lut_base: rom.skin_luts,
-                keyframe_base: rom.keyframes,
-                dag_base: counters::<1>(bundle, SectionKind::FlatExprDag)[0],
-                font_base: resources[1],
-                asset_base: resources[0],
-                type_base: u16::try_from(counters::<1>(bundle, SectionKind::TypeAndSchemaTable)[0])
-                    .map_err(|_| QUOTA)?,
+            counts: {
+                let mut bases = PoolRelocationBase::default();
+                bases.static_ink_base = paint[0];
+                bases.static_grad_base = paint[1];
+                bases.bg_image_base = paint[2];
+                bases.text_metrics_base = metrics[0];
+                bases.sizing_clamp_base = sizing[0];
+                bases.calc_base = sizing[1];
+                bases.skin_lut_base = rom.skin_luts;
+                bases.keyframe_base = rom.keyframes;
+                bases.dag_base = counters::<1>(bundle, SectionKind::FlatExprDag)[0];
+                bases.font_base = resources[1];
+                bases.asset_base = resources[0];
+                bases.type_base =
+                    u16::try_from(counters::<1>(bundle, SectionKind::TypeAndSchemaTable)[0])
+                        .map_err(|_| QUOTA)?;
+                bases
             },
             ..Self::default()
         };
@@ -610,8 +724,13 @@ impl Pools {
             }
             previous = id;
             let name = names.iter().find(|n| blake3_64(n.as_bytes()) == name_hash);
-            for raw in r.take(schema.count(28)?, 16)?.0.as_chunks::<16>().0 {
-                let field = SafeBytes(raw);
+            for raw in r
+                .take(schema.count(28)?, 16)?
+                .as_bytes()
+                .as_chunks::<16>()
+                .0
+            {
+                let field = SafeBytes::new(raw);
                 let path = bundle.string(field.word(0)?).ok_or(INVALID)?;
                 let slot = field.short(4)?;
                 let tag = field.byte(6)?;
@@ -636,7 +755,12 @@ impl Pools {
                 }
             }
         }
-        for raw in r.take(header.count(12)?, 24)?.0.as_chunks::<24>().0 {
+        for raw in r
+            .take(header.count(12)?, 24)?
+            .as_bytes()
+            .as_chunks::<24>()
+            .0
+        {
             let import = ImportedTokenSlotDesc::decode_24b(raw)?;
             if bundle.header().role != BundleRole::Mod
                 || self.imports.insert(import.local_slot, import).is_some()
@@ -664,8 +788,8 @@ impl Pools {
                     .externs
                     .iter()
                     .find(|(_, e)| {
-                        e.descriptor.key_hash == desc.slot_path_hash
-                            && e.descriptor.flags & EXTERN_FLAG_EXPORTED_TABLE != 0
+                        e.descriptor.key_hash() == desc.slot_path_hash
+                            && e.descriptor.flags() & EXTERN_FLAG_EXPORTED_TABLE != 0
                     })
                     .ok_or(TOKEN_ABI)?;
                 let ty = &external.contract.bundle_type;
@@ -686,7 +810,7 @@ impl Pools {
                 fret_loader::verify_imported_token_slot(
                     *desc,
                     SLOT_TYPE_TAG_KEYED_TABLE,
-                    external.descriptor.type_layout_hash,
+                    external.descriptor.type_layout_hash(),
                     |_| None,
                 )?;
                 Ok((id, slot))
@@ -828,35 +952,7 @@ fn read_token(
 
 fn counters<const N: usize>(bundle: &FretBundle, kind: SectionKind) -> [u32; N] {
     bundle.section(kind).map_or([0; N], |section| {
-        std::array::from_fn(|i| SafeBytes(section).u32_le(i * 4).unwrap_or(0))
-    })
-}
-
-pub(super) fn advance(
-    base: PoolRelocationBase,
-    counts: PoolRelocationBase,
-) -> Result<PoolRelocationBase, LoadError> {
-    macro_rules! add {
-        ($field:ident, $max:expr) => {
-            base.$field
-                .checked_add(counts.$field)
-                .filter(|&n| n <= $max)
-                .ok_or(QUOTA)?
-        };
-    }
-    Ok(PoolRelocationBase {
-        static_ink_base: add!(static_ink_base, 1 << 30),
-        static_grad_base: add!(static_grad_base, 1 << 29),
-        bg_image_base: add!(bg_image_base, u32::MAX),
-        text_metrics_base: add!(text_metrics_base, u32::MAX),
-        sizing_clamp_base: add!(sizing_clamp_base, fret_loader::CALC_POOL_INDEX_MASK + 1),
-        calc_base: add!(calc_base, fret_loader::CALC_POOL_INDEX_MASK + 1),
-        skin_lut_base: add!(skin_lut_base, u32::MAX),
-        keyframe_base: add!(keyframe_base, u32::MAX),
-        dag_base: add!(dag_base, u32::MAX),
-        font_base: add!(font_base, u32::MAX),
-        asset_base: add!(asset_base, u32::MAX),
-        type_base: add!(type_base, 0x8000 - fret_loader::FIRST_NOMINAL_TYPE_ID),
+        std::array::from_fn(|i| SafeBytes::new(section).u32_le(i * 4).unwrap_or(0))
     })
 }
 
@@ -883,16 +979,15 @@ pub(super) fn derive_mod_minimum(
     profile: &fret_loader::MountProfile,
 ) -> Result<(StaticAdmissionSummary, BTreeMap<u32, ModRuntimeUsage>), LoadError> {
     use fret_loader::*;
-    let mut minimum = StaticAdmissionSummary {
-        concurrent_anim_tracks: overrides
+    let mut minimum = StaticAdmissionSummary::default().with_concurrent_anim_tracks(
+        overrides
             .iter()
             .try_fold(
                 u16::try_from(rom.tracks).map_err(|_| QUOTA)?,
                 |sum, entry| sum.checked_add(u16::from(entry.peak)),
             )
             .ok_or(QUOTA)?,
-        ..Default::default()
-    };
+    );
     let mut dynamic = BTreeMap::new();
     let groups = || {
         rom.owners
@@ -972,7 +1067,7 @@ pub(super) fn derive_mod_minimum(
 
 fn static_scalar(bundle: &FretBundle, binding: Binding) -> Option<(u16, u64)> {
     let dag = bundle.dag(binding.dag)?;
-    let op = SafeBytes(dag.ops.as_chunks::<8>().0.last()?);
+    let op = SafeBytes::new(dag.ops.as_chunks::<8>().0.last()?);
     if op.u8_at(0)? != fret_loader::OP_CONST_SCALAR {
         return None;
     }

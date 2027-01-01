@@ -53,7 +53,7 @@ export component Main(inout prefs: Settings = state({ checked: false, count: 7 }
     let other = bundle
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
-    let port = mount.entry_ports()[0].port_id;
+    let port = mount.entry_ports()[0].port_id();
     let node = mount.named_node("toggle").unwrap();
     let leaf = mount.node_write_binding(node, "value").unwrap().path;
     assert_eq!(

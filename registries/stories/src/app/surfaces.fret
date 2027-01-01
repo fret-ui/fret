@@ -9,7 +9,7 @@ export import "./support/themes/index.fret"
 export component Story() {
     scroll_view(
         w: 100%,
-        h: 100vh,
+        h: clamp(0dp, 100vh, 100%),
         axis: .y,
         bg: $app::AppTokens.surface.base,
         a11y_label: "Surfaces and feedback",

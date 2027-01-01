@@ -264,6 +264,10 @@ export component Main() {
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
 
+    let host = mount.named_node("host").unwrap();
+    let original = tree.children(host).to_vec();
+    let generation = mount.structure_generation();
+    let owner = mount.publication_owner();
     // Switching to page 0 with show_btn=true must fail fast on WiredBtn before expanding 500 rows.
     assert!(store.set(paths[0], 0i64.into()));
     assert!(!mount.structure_is_current(&mut tree, &store, &VirtualAdapters::default(), None));
@@ -310,6 +314,10 @@ export component Main() {
     );
     drop(staging);
 
+    assert_eq!(tree.children(host), original);
+    assert_eq!(tree.text_content(original[0]).unwrap().as_str(), "other");
+    assert_eq!(mount.structure_generation(), generation);
+    assert_eq!(mount.publication_owner(), owner);
     // Full reconciliation fallback must still mount all 500 rows cleanly.
     mount.flush(&mut tree, &mut store).unwrap();
     let rows = mount.named_node("rows").unwrap();
@@ -444,6 +452,230 @@ export component Main() {
                 has_live_handle(&mount),
                 visible,
                 "{label} visible={visible}"
+            );
+        }
+    }
+}
+
+#[test]
+fn keyed_permutations_between_adjacent_anchors_keep_routes_and_local_state() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly items: List<Int>
+extern readonly show: Bool
+extern readonly extra: Bool
+component Counter() {
+    state hits: Int = 0
+    text(f"[{hits}]") { on click => set hits = hits + 1 }
+}
+export component Main() {
+    col &root {
+        text("<")
+        if extra { text("a") }
+        if show { Counter &counter() }
+        for item in items key item { text(f"{item}") }
+        if show { text("!") }
+        if extra { text("b") }
+        text(">")
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let paths = ["items", "show", "extra"].map(|name| store.path(name));
+    assert!(store.set(paths[0], int_items(&[1, 2, 3])));
+    assert!(store.set(paths[1], false.into()));
+    assert!(store.set(paths[2], false.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_extern_paths(&paths)
+                .with_max_mount_nodes(10),
+        )
+        .unwrap();
+    let token = mount.publication_owner().unwrap();
+    let parent = mount.named_node("root").unwrap();
+    let initial = tree.children(parent).to_vec();
+    let label = |tree: &UiTree| {
+        tree.children(parent)
+            .iter()
+            .map(|&n| tree.text_content(n).unwrap().as_str())
+            .collect::<String>()
+    };
+    assert!(store.set(paths[1], true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    let counter = mount.named_node("counter").unwrap();
+    assert_eq!(label(&tree), "<[0]123!>");
+    assert!(tree.trigger(counter, &EventKind::Click, ChangeSource::Mouse));
+    let _ = store.drain_actions(&mut tree);
+    mount.flush(&mut tree, &mut store).unwrap();
+    let route = store.bundle_route_generations(tree.id(), counter);
+    let path = mount
+        .scoped_state_path(Some(counter), "hits", None)
+        .unwrap();
+    assert_eq!(label(&tree), "<[1]123!>");
+    assert!(store.set(paths[0], int_items(&[3, 1, 2])));
+    let plan = mount
+        .prepare_structure(&mut tree, &mut store, None, None, Default::default())
+        .unwrap()
+        .unwrap();
+    assert!(matches!(plan.payload, ReloadPayload::KeyedLoops(_)));
+    mount
+        .publish_reconciliation(*plan, &mut tree, &mut store)
+        .unwrap();
+    assert!(store.set(paths[2], true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(label(&tree), "<a[1]312!b>");
+    assert_eq!(
+        &tree.children(parent)[3..6],
+        &[initial[3], initial[1], initial[2]]
+    );
+    let before = tree.children(parent).to_vec();
+    assert!(store.set(paths[0], int_items(&[3, 1, 2, 4])));
+    assert!(mount.flush(&mut tree, &mut store).is_err());
+    assert_eq!(tree.children(parent), before);
+    assert_eq!(store.bundle_route_generations(tree.id(), counter), route);
+    assert_eq!(
+        mount.scoped_state_path(Some(counter), "hits", None),
+        Some(path)
+    );
+    assert!(store.set(paths[0], int_items(&[3, 1, 2])));
+    assert!(store.set(paths[1], false.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(label(&tree), "<a312b>");
+    assert!(store.get(path).is_none());
+    assert!(store.set(paths[1], true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(label(&tree), "<a[0]312!b>");
+    assert_eq!(mount.publication_owner(), Some(token));
+}
+
+#[test]
+fn external_visual_reader_follows_the_unique_editor_across_splices() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly count: Int
+extern readonly locked: Bool
+extern readonly error: Bool
+export component Main() {
+    col {
+        frame &mirror(opacity: 1.0) @visual_from(&group, .disabled, .readonly, .invalid) {
+            when .readonly { opacity: 0.5 }
+            when .invalid { opacity: 0.25 }
+        }
+        col &group {
+            row {
+                if count > 0 { text_input(value: "one", readonly: locked, aria_invalid: error) }
+                if count > 1 { text_input(value: "two") }
+            }
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let paths = ["count", "locked", "error"].map(|name| store.path(name));
+    let options = BundleMountOptions::default().with_extern_paths(&paths);
+    assert!(store.set(paths[0], 0.into()));
+    for &path in &paths[1..] {
+        assert!(store.set(path, false.into()));
+    }
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    let mirror = mount.named_node("mirror").unwrap();
+    for count in [1i64, 2, 1, 0] {
+        assert!(store.set(paths[0], count.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        let source = &mount.bundle.nodes[mount.node_index(mirror).unwrap()].visual_sources[0];
+        assert_eq!(source.editor.is_some(), count == 1);
+        for (locked, error, opacity) in
+            [(true, false, 0.5), (false, true, 0.25), (false, false, 1.)]
+        {
+            tree.clear_dirty();
+            let _ = store.set(paths[1], locked.into());
+            let _ = store.set(paths[2], error.into());
+            mount.flush(&mut tree, &mut store).unwrap();
+            let mut cold_tree = UiTree::new();
+            let cold = bundle
+                .mount("Main", &mut cold_tree, &mut store, options)
+                .unwrap();
+            assert_eq!(
+                tree.style(mirror),
+                cold_tree.style(cold.named_node("mirror").unwrap()),
+                "{count} {locked} {error}"
+            );
+            assert_eq!(
+                tree.style(mirror).unwrap().opacity,
+                if count == 1 { opacity } else { 1. }
+            );
+        }
+    }
+}
+
+#[test]
+fn event_only_container_width_is_live_for_appended_and_conditional_nodes() {
+    use fret_core::layout::{LayoutPass, ViewportMetrics};
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly items: List<Int>
+extern readonly shown: Bool
+action measure(Number) = "measure"
+component Item(value: Int) {
+    row { on click => emit measure(container.w / 1px); text(f"{value}") }
+}
+export component Main() {
+    col &host(w: 100vw, h: 80px) @container(axis: .inline) {
+        col &list { for item in items key item { Item(value: item) } }
+        if shown { frame { on click => emit measure(container.w / 1px) } }
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let paths = ["items", "shown"].map(|name| store.path(name));
+    assert!(store.set(paths[0], int_items(&[1])));
+    assert!(store.set(paths[1], false.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_extern_paths(&paths)
+                .with_actions(&["measure"]),
+        )
+        .unwrap();
+    for (i, (path, value)) in [(paths[0], int_items(&[1, 2])), (paths[1], true.into())]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(store.set(path, value));
+        mount.flush(&mut tree, &mut store).unwrap();
+        let host = mount.named_node("host").unwrap();
+        let parent = if i == 0 {
+            mount.named_node("list").unwrap()
+        } else {
+            host
+        };
+        assert_eq!(tree.children(parent).len(), 2);
+        let target = tree.children(parent)[1];
+        for width in [137., 291.] {
+            tree.layout(LayoutPass::new(ViewportMetrics::new([width, 80.])));
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert_eq!(tree.local_bounds(host).unwrap().width, width);
+            assert!(tree.trigger(target, &EventKind::Click, ChangeSource::Mouse));
+            let actions = store
+                .publish_frame(&mut tree, [&mut mount])
+                .unwrap()
+                .into_actions()
+                .collect::<Vec<_>>();
+            assert!(
+                matches!(actions.as_slice(), [UiAction::Trigger { payload: Some(UiValue::F64(w)), .. }] if *w == f64::from(width)),
+                "{actions:?}"
             );
         }
     }

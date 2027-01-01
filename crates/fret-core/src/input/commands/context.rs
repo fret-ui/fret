@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::sync::{Arc, Weak};
 
 use serde::{Deserialize, Serialize};
@@ -569,6 +570,11 @@ impl CommandContext {
 }
 
 impl CommandRegistry {
+    #[cfg(debug_assertions)]
+    pub(in crate::input) fn retired(&self, id: NodeId) -> bool {
+        !self.context_slots.contains_key(id) && !self.scopes.contains_key(id)
+    }
+
     pub(in crate::input) fn retire_context_node(&mut self, node: NodeId) {
         self.context_slots.remove(node);
         self.scopes.remove(node);
@@ -591,6 +597,7 @@ impl UiTree {
         if self.kind(node).is_some()
             && let Some(entry) = self.input.keymap.commands.scopes.entry(node)
         {
+            self.links[node].note(Caps::INPUT);
             entry.or_default().lifetime = next_identity();
         }
     }
@@ -600,6 +607,7 @@ impl UiTree {
         if self.kind(root).is_none() {
             return;
         }
+        self.note(root, Caps::INPUT);
         let Some(entry) = self.input.keymap.commands.scopes.entry(root) else {
             return;
         };
@@ -626,6 +634,7 @@ impl UiTree {
         let key = key.into();
         let slots = &mut self.input.keymap.commands.context_slots;
         if let Some(value) = value {
+            self.links[node].note(Caps::INPUT);
             let Some(entry) = slots.entry(node) else {
                 return;
             };
@@ -689,6 +698,7 @@ impl UiTree {
         {
             return;
         }
+        self.links[node].note(Caps::INPUT);
         let Some(entry) = slots.entry(node) else {
             return;
         };
@@ -722,6 +732,7 @@ impl UiTree {
         if slots.get(node).and_then(|slots| slots.domain.as_ref()) != domain.as_ref()
             && let Some(entry) = slots.entry(node)
         {
+            self.links[node].note(Caps::INPUT);
             entry.or_default().domain = domain;
             self.sync_key_context_scope(node);
             self.command_slots_changed(node);
@@ -743,6 +754,7 @@ impl UiTree {
         {
             slots.remove(node);
         }
+        self.note(node, Caps::INPUT);
         let Some(entry) = self.input.keymap.commands.scopes.entry(node) else {
             return;
         };

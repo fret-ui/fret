@@ -939,13 +939,7 @@ mod tests {
     const HEIGHT: usize = 64;
 
     fn font_source(data: &[u8]) -> FontSource<'_> {
-        FontSource {
-            data,
-            index: 0,
-            normalized_coords: &[],
-            embolden: false,
-            skew_degrees: None,
-        }
+        FontSource::new(data, 0, &[], false, None)
     }
 
     fn glyph(data: &[u8], ch: char, size: f32, [x, y]: [f32; 2]) -> PositionedGlyph {
