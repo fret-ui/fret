@@ -44,7 +44,7 @@ export component PropertyRowRoot(
         ...root,
         split_scope: { ratio: ratio, min: 72dp, max: 220dp, min_field: 96dp, leaf_min: 0dp },
     )
-        state_scope property_row
+        @state_scope(property_row)
         as export part studio_property_row_root: Skin<Paint>
         @container(axis: .inline) {
         provide property_name: label

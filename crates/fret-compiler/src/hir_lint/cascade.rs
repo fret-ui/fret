@@ -1,6 +1,21 @@
 //! Ordered effective properties at an attachment site, with a bounded boolean truth table.
 use super::*;
 use fret_syntax::BuiltinDirective as D;
+fn atom(b: &BodyHir, id: ExprId) -> Option<(String, &str)> {
+    match *b.exprs().get(id)? {
+        HirExpr::DotMember { name, .. } if sema::lut::pseudo::<u32>(b.text(name)?).is_some() => {
+            Some((String::new(), b.text(name)?))
+        }
+        HirExpr::Field { field, .. } => Some((
+            match b.state_receiver(id)? {
+                crate::hir::StateReceiver::Handle(h) => format!("&{}", b.text(h)?),
+                crate::hir::StateReceiver::Scope(h) => format!("scope::{}", b.text(h)?),
+            },
+            b.text(field)?,
+        )),
+        _ => None,
+    }
+}
 const ALL: u64 = u64::MAX;
 pub(super) type Bindings = BTreeMap<String, String>;
 #[derive(Clone, Copy)]
@@ -74,6 +89,8 @@ pub(super) struct Prop<'a> {
     pub id: Handle<HirAttr>,
     pub mask: u64,
     pub order: usize,
+    /// An enclosing guard explicitly mentions the local disabled state.
+    pub authored_disabled: bool,
     tier: u8,
 }
 #[derive(Default, Clone)]
@@ -84,6 +101,8 @@ pub(super) struct Styles<'a> {
     pub skinned: bool,
     pub transition: Option<(OwnerId, Handle<Attachment>, u64)>,
     cascade: sema::lut::Cascade,
+    explicit: Vec<String>,
+    lets: sema::lut::LetEnv,
     pub uncertain: bool,
     budget: usize,
 }
@@ -134,90 +153,149 @@ impl<'a> Styles<'a> {
             .any(|(k, m)| k.starts_with('.') && (g & m == 0 || g & !m == 0))
     }
     fn guard(&mut self, b: &BodyHir, e: ExprId, env: &Bindings) -> u64 {
-        crate::hir::worklist::run::<_, _, u64>(self, e, async |mut frame, e| {
-            let e = sema::unwrap_group(b, e);
-            let mut negate = false;
-            let key = match b.exprs().get(e) {
-                Some(&HirExpr::Unary {
-                    op: UnaryOp::Not,
-                    expr,
-                }) => return !frame.child(expr).await,
-                Some(&HirExpr::Binary {
-                    op: BinaryOp::And,
-                    lhs,
-                    rhs,
-                }) => return frame.child(lhs).await & frame.child(rhs).await,
-                Some(&HirExpr::Binary {
-                    op: BinaryOp::Or,
-                    lhs,
-                    rhs,
-                }) => return frame.child(lhs).await | frame.child(rhs).await,
-                Some(&HirExpr::Binary {
-                    op: op @ (BinaryOp::Equal | BinaryOp::NotEqual),
-                    lhs,
-                    rhs,
-                }) => {
-                    negate = op == BinaryOp::NotEqual;
-                    if let (Some(a), Some(z)) = (discrete(b, lhs, env), discrete(b, rhs, env))
-                        && (a.starts_with('.') || matches!(a.as_str(), "true" | "false"))
+        crate::hir::worklist::run::<_, _, u64>(
+            self,
+            (e, self.lets.len()),
+            async |mut frame, (e, end)| {
+                let (e, end) = sema::lut::guard_operand(b, e, &frame.lets, end);
+                if let Some((source, name)) = atom(b, e) {
+                    let mut mask = frame.axis_mask(format!("{source}.{name}"), false);
+                    if mask != ALL
+                        && sema::lut::pseudo::<u32>(name).unwrap_or_default()
+                            & sema::lut::TRANSIENT_INTERACTIVE
+                            != 0
+                        && !frame.explicit.contains(&source)
                     {
-                        return if (a == z) == (op == BinaryOp::Equal) {
-                            ALL
-                        } else {
-                            0
-                        };
+                        mask &= frame.axis_mask(format!("{source}.disabled"), true);
                     }
-                    format!(
-                        "{:?}={:?}",
-                        sema::body_path_string(b, lhs),
-                        discrete(b, rhs, env)
-                    )
+                    return mask;
                 }
-                Some(&HirExpr::Binary {
-                    op:
-                        op @ (BinaryOp::Less
-                        | BinaryOp::LessEqual
-                        | BinaryOp::Greater
-                        | BinaryOp::GreaterEqual),
-                    lhs,
-                    rhs,
-                }) => {
-                    let side = |x| {
-                        discrete(b, x, env)
-                            .or_else(|| sema::body_path_string(b, x))
-                            .or_else(|| match *b.exprs().get(sema::unwrap_group(b, x))? {
-                                HirExpr::Literal(
-                                    Literal::Color(k)
-                                    | Literal::Length(k)
-                                    | Literal::Int(k)
-                                    | Literal::Float(k)
-                                    | Literal::Str(k),
-                                ) => b.text(k).map(str::to_owned),
-                                _ => None,
-                            })
-                            .unwrap_or_else(|| format!("?{}", x.index()))
-                    };
-                    format!("{op:?}({},{})", side(lhs), side(rhs))
+                let mut negate = false;
+                let key = match b.exprs().get(e) {
+                    Some(&HirExpr::Unary {
+                        op: UnaryOp::Not,
+                        expr,
+                    }) => return !frame.child((expr, end)).await,
+                    Some(&HirExpr::Binary {
+                        op: BinaryOp::And,
+                        lhs,
+                        rhs,
+                    }) => return frame.child((lhs, end)).await & frame.child((rhs, end)).await,
+                    Some(&HirExpr::Binary {
+                        op: BinaryOp::Or,
+                        lhs,
+                        rhs,
+                    }) => return frame.child((lhs, end)).await | frame.child((rhs, end)).await,
+                    Some(&HirExpr::Binary {
+                        op: op @ (BinaryOp::Equal | BinaryOp::NotEqual),
+                        lhs,
+                        rhs,
+                    }) => {
+                        negate = op == BinaryOp::NotEqual;
+                        let boolean = |id| {
+                            let (id, _) = sema::lut::guard_operand(b, id, &frame.lets, end);
+                            if let Some(&HirExpr::Ident(key)) = b.exprs().get(id)
+                                && let Some(name) = b.text(key)
+                            {
+                                return matches!(env.get(name).map(String::as_str), Some("true" | "false"))
+                                || b.params().values().iter().any(|p| {
+                                    b.text(p.name) == Some(name)
+                                        && matches!(p.ty.and_then(|t| b.types().get(t)),
+                                            Some(HirType::Named { path, nullable: false, .. })
+                                            if sema::nominal_name(b, *path).as_deref() == Some("Bool"))
+                                });
+                            }
+                            atom(b, id).is_some()
+                                || matches!(
+                                    b.exprs().get(id),
+                                    Some(
+                                        HirExpr::Literal(Literal::Bool(_))
+                                            | HirExpr::Unary {
+                                                op: UnaryOp::Not,
+                                                ..
+                                            }
+                                            | HirExpr::Binary {
+                                                op: BinaryOp::And
+                                                    | BinaryOp::Or
+                                                    | BinaryOp::Equal
+                                                    | BinaryOp::NotEqual
+                                                    | BinaryOp::Less
+                                                    | BinaryOp::LessEqual
+                                                    | BinaryOp::Greater
+                                                    | BinaryOp::GreaterEqual,
+                                                ..
+                                            }
+                                    )
+                                )
+                        };
+                        // Equality is type-checked. Either Bool operand establishes
+                        // the domain, including a pseudo compared with a model field.
+                        if boolean(lhs) || boolean(rhs) {
+                            let xor = frame.child((lhs, end)).await ^ frame.child((rhs, end)).await;
+                            return if negate { xor } else { !xor };
+                        }
+                        if let (Some(a), Some(z)) = (discrete(b, lhs, env), discrete(b, rhs, env))
+                            && a.starts_with('.')
+                            && z.starts_with('.')
+                        {
+                            return if (a == z) == (op == BinaryOp::Equal) {
+                                ALL
+                            } else {
+                                0
+                            };
+                        }
+                        format!(
+                            "{:?}={:?}",
+                            sema::body_path_string(b, lhs),
+                            discrete(b, rhs, env)
+                        )
+                    }
+                    Some(&HirExpr::Binary {
+                        op:
+                            op @ (BinaryOp::Less
+                            | BinaryOp::LessEqual
+                            | BinaryOp::Greater
+                            | BinaryOp::GreaterEqual),
+                        lhs,
+                        rhs,
+                    }) => {
+                        let side = |x| {
+                            discrete(b, x, env)
+                                .or_else(|| sema::body_path_string(b, x))
+                                .or_else(|| match *b.exprs().get(sema::unwrap_group(b, x))? {
+                                    HirExpr::Literal(
+                                        Literal::Color(k)
+                                        | Literal::Length(k)
+                                        | Literal::Int(k)
+                                        | Literal::Float(k)
+                                        | Literal::Str(k),
+                                    ) => b.text(k).map(str::to_owned),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| format!("?{}", x.index()))
+                        };
+                        format!("{op:?}({},{})", side(lhs), side(rhs))
+                    }
+                    Some(&HirExpr::TokenRef(s, _))
+                        if s.get(b.names())
+                            .and_then(|s| s.last())
+                            .and_then(|k| b.text(*k))
+                            == Some("prefers_high_contrast") =>
+                    {
+                        ".high_contrast".into()
+                    }
+                    _ => discrete(b, e, env)
+                        .or_else(|| sema::body_path_string(b, e))
+                        .unwrap_or_else(|| format!("?{}", e.index())),
+                };
+                match key.as_str() {
+                    "true" => return ALL,
+                    "false" => return 0,
+                    _ => {}
                 }
-                Some(&HirExpr::TokenRef(s, _))
-                    if s.get(b.names())
-                        .and_then(|s| s.last())
-                        .and_then(|k| b.text(*k))
-                        == Some("prefers_high_contrast") =>
-                {
-                    ".high_contrast".into()
-                }
-                _ => discrete(b, e, env)
-                    .or_else(|| sema::body_path_string(b, e))
-                    .unwrap_or_else(|| format!("?{}", e.index())),
-            };
-            match key.as_str() {
-                "true" => return ALL,
-                "false" => return 0,
-                _ => {}
-            }
-            frame.axis_mask(key, negate)
-        })
+                frame.axis_mask(key, negate)
+            },
+        )
     }
     fn axis_mask(&mut self, key: String, negate: bool) -> u64 {
         let n = self.axes.len();
@@ -399,7 +477,9 @@ impl<'a> Styles<'a> {
                 env.entry(k.to_owned()).or_insert(v);
             }
         }
+        let caller = std::mem::take(&mut self.lets);
         self.read(u, owner, b, b.root().fields, mask, &env, depth);
+        self.lets = caller;
     }
     #[allow(clippy::too_many_arguments)]
     fn read(
@@ -416,8 +496,14 @@ impl<'a> Styles<'a> {
             return;
         }
         self.budget -= 1;
+        let mark = self.lets.len();
         for &s in b.block(block).unwrap_or_default() {
             match s {
+                HirStmt::Declare(crate::hir::Declaration::Let, binding) => {
+                    if let Some(entry) = sema::lut::let_binding(b, binding) {
+                        self.lets.push(entry);
+                    }
+                }
                 HirStmt::Control(Control::Scope | Control::Actuals, a) => {
                     self.read(u, owner, b, a, mask, env, depth + 1)
                 }
@@ -432,43 +518,57 @@ impl<'a> Styles<'a> {
                         let parent = self.cascade;
                         let mut previous = parent;
                         for (condition, block) in sema::rule_branches(b, rule) {
+                            let explicit = self.explicit.len();
                             let mut g = ALL;
                             self.cascade = parent.otherwise(previous);
                             if let Some(e) = condition {
-                                g = self.guard(b, e, env);
                                 let mut axes = 0;
-                                sema::expr::visit_expr(b, e, |id, x| {
-                                    let name = match x {
-                                        HirExpr::DotMember { name, .. } => b.text(name),
-                                        HirExpr::Field { field, .. }
-                                            if b.state_receiver(id).is_some()
-                                                || (sema::component::state_receiver(b, id)
-                                                    .is_some()
-                                                    && u.resolve(owner.file, "scope")
-                                                        .is_none()) =>
-                                        {
-                                            b.text(field)
+                                let mut pending = vec![(e, self.lets.len())];
+                                let mut seen = std::collections::BTreeSet::new();
+                                while let Some((id, end)) = pending.pop() {
+                                    let (id, end) =
+                                        sema::lut::guard_operand(b, id, &self.lets, end);
+                                    if !seen.insert((id, end)) {
+                                        continue;
+                                    }
+                                    sema::expr::visit_expr(b, id, |id, x| {
+                                        if matches!(x, HirExpr::Ident(_)) {
+                                            pending.push((id, end));
                                         }
-                                        HirExpr::TokenRef(s, _)
-                                            if sema::lut::is_env_preference_token(b, s) =>
-                                        {
-                                            Some("high_contrast")
+                                        if let Some((source, "disabled")) = atom(b, id) {
+                                            self.explicit.push(source);
                                         }
-                                        _ => None,
-                                    };
-                                    axes |= match name {
-                                        Some("high_contrast" | "reduced_motion") => {
-                                            sema::lut::PREFERENCE
-                                        }
-                                        Some(n) => sema::lut::pseudo::<u32>(n).unwrap_or_default(),
-                                        None => 0,
-                                    };
-                                    false
-                                });
+                                        let name = match x {
+                                            HirExpr::DotMember { name, .. } => b.text(name),
+                                            HirExpr::Field { field, .. }
+                                                if b.state_receiver(id).is_some() =>
+                                            {
+                                                b.text(field)
+                                            }
+                                            HirExpr::TokenRef(s, _)
+                                                if sema::lut::is_env_preference_token(b, s) =>
+                                            {
+                                                Some("high_contrast")
+                                            }
+                                            _ => None,
+                                        };
+                                        axes |= match name {
+                                            Some("high_contrast" | "reduced_motion") => {
+                                                sema::lut::PREFERENCE
+                                            }
+                                            Some(n) => {
+                                                sema::lut::pseudo::<u32>(n).unwrap_or_default()
+                                            }
+                                            None => 0,
+                                        };
+                                        false
+                                    });
+                                }
+                                g = self.guard(b, e, env);
                                 self.cascade = parent.child(
                                     axes,
-                                    sema::lut::enabled_only(b, e),
-                                    sema::lut::preference_override(b, e),
+                                    sema::lut::enabled_only(b, e, &self.lets),
+                                    sema::lut::preference_override(b, e, &self.lets),
                                 );
                                 // Inline model guards share the authored ordering of interactive
                                 // rules. Static skin parameters belong to the variant layer.
@@ -478,12 +578,6 @@ impl<'a> Styles<'a> {
                                 {
                                     self.cascade.tier = 1;
                                 }
-                                if self.cascade.auto_disabled_gate
-                                    && g != ALL
-                                    && (self.axes.len() < 6 || self.axes.contains_key(".disabled"))
-                                {
-                                    g &= !self.axis_mask(".disabled".into(), false);
-                                }
                             }
                             g &= remaining;
                             remaining &= !g;
@@ -491,6 +585,7 @@ impl<'a> Styles<'a> {
                                 self.guards.push(g);
                                 self.read(u, owner, b, block, g, env, depth + 1);
                             }
+                            self.explicit.truncate(explicit);
                             previous = self.cascade;
                             self.cascade = parent;
                         }
@@ -512,11 +607,19 @@ impl<'a> Styles<'a> {
                                 Some(true) => remaining,
                                 Some(false) => 0,
                                 None => {
-                                    remaining
-                                        & self.axis_mask(
+                                    // Both Boolean arms partition one axis, including
+                                    // when the input is a lexical alias of a pseudo.
+                                    let axis = match test.and_then(|p| b.patterns().get(p)) {
+                                        Some(HirPattern::Literal(Literal::Bool(value), _)) => {
+                                            let input = self.guard(b, m.input, env);
+                                            if *value { input } else { !input }
+                                        }
+                                        _ => self.axis_mask(
                                             format!("match:{}:{test:?}", m.input.index()),
                                             false,
-                                        )
+                                        ),
+                                    };
+                                    remaining & axis
                                 }
                             };
                             remaining &= !g;
@@ -546,6 +649,7 @@ impl<'a> Styles<'a> {
                     {
                         self.props.push(Prop {
                             order: self.props.len(),
+                            authored_disabled: self.explicit.iter().any(String::is_empty),
                             tier: self.cascade.tier,
                             key,
                             val: Value { b, owner, e },
@@ -582,6 +686,7 @@ impl<'a> Styles<'a> {
                 _ => {}
             }
         }
+        self.lets.truncate(mark);
     }
 }
 fn bindings<'a>(b: &BodyHir, args: impl Iterator<Item = &'a HirArg>, env: &Bindings) -> Bindings {
@@ -636,7 +741,9 @@ fn pattern(b: &BodyHir, p: Handle<HirPattern>, input: ExprId, env: &Bindings) ->
     {
         HirPattern::Bind(_) => Some(true),
         HirPattern::Variant(e, _, _) => Some(discrete(b, input, env)? == discrete(b, e, env)?),
-        HirPattern::Literal(Literal::Bool(v), _) => Some(discrete(b, input, env)? == v.to_string()),
+        HirPattern::Literal(Literal::Bool(v), _) => {
+            Some(discrete(b, input, env)?.parse::<bool>().ok()? == v)
+        }
         HirPattern::Alternative(a) => {
             for p in pats(a) {
                 if frame.child((p, input)).await? {

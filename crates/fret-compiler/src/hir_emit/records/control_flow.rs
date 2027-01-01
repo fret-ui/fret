@@ -35,6 +35,9 @@ impl Owner<'_, '_> {
             && (self.origin.local.kind == ItemKind::Skin
                 || Some(v.ty) == self.image.text_style_ty && metrics::style_selection(&v).is_some())
         {
+            if let Some(entry) = sema::lut::let_binding(self.body, block) {
+                self.style.lets.push(entry);
+            }
             self.locals.insert(name.into(), v);
             return self.end(root);
         }

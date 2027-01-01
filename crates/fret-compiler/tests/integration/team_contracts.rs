@@ -530,3 +530,31 @@ export component Main() {
     first.node_sources.clear();
     assert_eq!(first.fretb.unwrap(), shifted.fretb.unwrap());
 }
+
+#[test]
+fn skin_composition_preserves_public_parameters_and_part_contracts() {
+    let source = r#"@fret(1)
+skin Base { opacity: 0.75 }
+export skin Accent(flag: Bool = false) { when flag { opacity: 0.5 } }
+export component Panel() { row(skin: Base) as export part panel: Skin<Paint> }
+"#;
+    let layered = source
+        .replace("when flag { opacity: 0.5 }", "when flag { ...Base }")
+        .replace("skin: Base", "skin: [Base, Accent(flag: true)]");
+    let old = library(source);
+    let new = library(&layered);
+    assert!(old.public_interface.is_some() && new.public_interface.is_some());
+    let before = old.library_api_snapshot.unwrap();
+    let after = new.library_api_snapshot.unwrap();
+    assert!(
+        fret_compiler::diff_library_api(&before, &after, &Default::default(), "fret.toml")
+            .is_empty()
+    );
+    let changed = library(&layered.replace("flag", "enabled"))
+        .library_api_snapshot
+        .unwrap();
+    assert!(
+        !fret_compiler::diff_library_api(&before, &changed, &Default::default(), "fret.toml")
+            .is_empty()
+    );
+}

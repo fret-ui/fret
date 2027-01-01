@@ -10,7 +10,7 @@ mod values;
 
 pub use scope::build_module_scope;
 pub(super) use skins::attachment_caps;
-pub(crate) use skins::collect_style_block_caps;
+pub(crate) use skins::{collect_style_block_caps, expanded_skin_caps, spread_owner};
 pub(crate) use tokens::collect_token_fields;
 pub(super) use values::match_const_pattern;
 pub(crate) use values::pattern_literal;

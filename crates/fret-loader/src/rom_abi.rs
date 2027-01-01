@@ -391,9 +391,11 @@ crate::fingerprint::abi_constants! { ROM_CONSTANTS;
     pub const ROM_STATE_SCOPE_CONSUMER: u16 = 1 << 1;
     /// `StateScope` record flag: binds to a same-tree ancestor component's `state_scope` via `0x10`.
     pub const ROM_STATE_SCOPE_IMPORTED_CONSUMER: u16 = 1 << 2;
-    /// Union of supported scope role bits.
+    /// Consumer bound to a private handle after lexical projection.
+    pub const ROM_STATE_SCOPE_SIBLING: u16 = 1 << 3;
+    /// Valid state scope record kinds.
     pub const ROM_STATE_SCOPE_FLAGS: u16 =
-        ROM_STATE_SCOPE_PROVIDER | ROM_STATE_SCOPE_CONSUMER | ROM_STATE_SCOPE_IMPORTED_CONSUMER;
+        ROM_STATE_SCOPE_PROVIDER | ROM_STATE_SCOPE_CONSUMER | ROM_STATE_SCOPE_IMPORTED_CONSUMER | ROM_STATE_SCOPE_SIBLING;
 
     /// Bit 31 of the TemplateRom global count selects canonical pseudo masks.
     pub const TEMPLATE_WIDE_PSEUDO: u32 = 1 << 31;
@@ -1020,6 +1022,19 @@ pub(crate) fn verify_template_references(
 ) -> Result<(), LoadError> {
     let mut used = std::collections::BTreeSet::new();
     let header = take(&mut bytes, 1, ROM_SECTION_HEADER_LEN)?;
+    let mut siblings = std::collections::BTreeSet::new();
+    if let Some(table) = scope_table.filter(|t| t.has_sibling_watches()) {
+        for i in 0..table.binding_count() {
+            let row = table.binding(i as usize).ok_or(INVALID)?;
+            if row.flags & crate::STATE_SCOPE_BINDING_SIBLING != 0 {
+                siblings.insert((
+                    row.owner_id,
+                    row.consumer_record_index as usize,
+                    u32::from(row.scope_id),
+                ));
+            }
+        }
+    }
     let mut check_owner = |bytes: &mut &[u8]| -> Result<(), LoadError> {
         let owner = RomOwnerHeader::read(bytes, DagOwnerKind::AppComponent)?;
         let mut tree = RomTree::new(bytes, owner.binding_count)?;
@@ -1038,6 +1053,12 @@ pub(crate) fn verify_template_references(
                 {
                     return Err(INVALID);
                 }
+            }
+            if record.tag == RomRecordTag::StateScope
+                && record.flags == ROM_STATE_SCOPE_SIBLING
+                && !siblings.remove(&(owner.id, index, record.handle))
+            {
+                return Err(INVALID);
             }
             if record.tag == RomRecordTag::StateScope
                 && (record.flags & ROM_STATE_SCOPE_IMPORTED_CONSUMER) != 0
@@ -1068,7 +1089,9 @@ pub(crate) fn verify_template_references(
     for _ in 0..(header.u32_le(12).ok_or(INVALID)? & !TEMPLATE_WIDE_PSEUDO) {
         check_owner(&mut bytes)?;
     }
-    bytes.is_empty().then_some(()).ok_or(INVALID)
+    (siblings.is_empty() && bytes.is_empty())
+        .then_some(())
+        .ok_or(INVALID)
 }
 
 fn verify_tree(
@@ -1348,7 +1371,10 @@ fn verify_tree(
                     if summary.state_scope_consumer_count > limits.max_state_scope_bindings {
                         return Err(LoadError::QuotaExceededFailClosed);
                     }
-                    if record.flags & ROM_STATE_SCOPE_CONSUMER != 0 {
+                    if record.flags == ROM_STATE_SCOPE_SIBLING {
+                        summary.features |= crate::ABI_FEAT_SIBLING_WATCH;
+                    }
+                    if record.flags & (ROM_STATE_SCOPE_CONSUMER | ROM_STATE_SCOPE_SIBLING) != 0 {
                         let active = scope_stack.get(..scope_sp).ok_or(INVALID)?;
                         let Some(&(_, _, provider_portal_depth)) =
                             active.iter().rev().find(|&&(_, id, _)| id == scope_id)

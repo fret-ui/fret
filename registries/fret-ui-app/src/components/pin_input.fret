@@ -195,7 +195,7 @@ component PinGroup(
         direction: .ltr,
         radius: radii::radius_lg(),
         corner_smoothing: radii::radius_smoothing(),
-    ) state_scope pin_group {
+    ) @state_scope(pin_group) {
         // Private slots never disclose the insertion point, and multi-slot range
         // selections share one outer group halo instead of overlapping per-slot rings.
         when (private || .selected) && .focus_visible_within {

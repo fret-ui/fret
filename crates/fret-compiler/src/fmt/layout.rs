@@ -729,6 +729,7 @@ fn tight_parens(owner: K) -> bool {
             | K::Event
             | K::EmitOp
             | K::DirectivePayload
+            | K::StateScope
             | K::MaxDepth
     ) || argument_list(owner)
 }

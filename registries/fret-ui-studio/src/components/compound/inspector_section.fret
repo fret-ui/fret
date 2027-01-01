@@ -79,7 +79,7 @@ export component InspectorSectionTrigger(
     consume section_label as label
     consume section_motion as duration
     row(display: as_child ? .contents : .auto, skin: DisclosureSkin, ...root, a11y_label: label)
-        state_scope inspector_trigger
+        @state_scope(inspector_trigger)
         as export part trigger: Skin<Paint> {
         if !as_child {
             InspectorChevron(duration: duration)

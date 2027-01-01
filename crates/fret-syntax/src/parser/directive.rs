@@ -15,7 +15,7 @@ macro_rules! builtins {
 
         impl BuiltinDirective {
             /// All recognized directives in declaration order.
-            pub const ALL: [Self; 22] = [$(Self::$variant),+];
+            pub const ALL: [Self; 23] = [$(Self::$variant),+];
 
             /// Returns the source spelling without the leading `@`.
             pub const fn name(self) -> &'static str {
@@ -56,6 +56,7 @@ builtins!(
     MaxDepth => "max_depth",
     ItemGroup => "item_group",
     Wire => "wire",
+    StateScope => "state_scope",
 );
 
 const VIRTUAL_OPTIONS: &[&str] = &[
@@ -85,7 +86,7 @@ impl BuiltinDirective {
             Virtual => (1..=1, &[], VIRTUAL_OPTIONS),
             Container => (0..=0, &["axis"], &[]),
             ScrollScope | ItemGroup => (0..=0, &[], &[]),
-            Wire => (1..=1, &[], &[]),
+            Wire | StateScope => (1..=1, &[], &[]),
             PortalHost => (0..=0, &["space", "clip", "modal"], &[]),
             Portal => (0..=0, &["to"], &[]),
             AnchorTo => (
@@ -162,7 +163,7 @@ impl BuiltinDirective {
         match self {
             Virtual | MaxDepth => false,
             Container | ScrollScope | PortalHost | Portal | AnchorTo | AttachTo | VisualFrom
-            | Theme | Focus | InputSeat | ItemGroup | Wire => node,
+            | Theme | Focus | InputSeat | ItemGroup | Wire | StateScope => node,
             Transition | Animation | Material => node || skin,
             Flip => node && !standalone,
             Shortcut => owner == Owner::Keymap && standalone,
@@ -292,11 +293,50 @@ impl Parser<'_> {
         });
     }
 
+    /// Recover an unprefixed declaration and suggest the directive spelling.
+    pub(super) fn reject_bare_state_scope(&mut self) {
+        self.error(
+            D::UnexpectedToken,
+            "replace state_scope name with @state_scope(name)",
+        );
+        self.bump();
+        self.symbol(id);
+    }
+    fn scope_directive(&mut self, owner: Owner, standalone: bool) -> bool {
+        if !self.attribute_head("state_scope") {
+            return false;
+        }
+        self.node(K::StateScope, |p| {
+            if !BuiltinDirective::StateScope.allows(owner, standalone) && owner != Owner::Mod {
+                p.error(
+                    D::ForbiddenSkinDirective,
+                    "@state_scope(name) requires a node",
+                );
+            }
+            p.bump();
+            p.bump();
+            p.delimited(K::LParen, K::RParen, |p| {
+                p.newlines();
+                p.symbol(id);
+                p.newlines();
+            });
+            if standalone {
+                p.leaf_end();
+            }
+        });
+        true
+    }
     pub(super) fn suffix(&mut self, owner: Owner) {
+        if self.scope_directive(owner, false) {
+            return;
+        }
         self.directive_attachment(owner, false);
     }
 
     pub(super) fn standalone_directive(&mut self, owner: Owner) {
+        if self.scope_directive(owner, true) {
+            return;
+        }
         self.node(K::Directive, |p| {
             p.directive_attachment(owner, true);
             p.leaf_end();

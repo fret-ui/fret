@@ -366,6 +366,9 @@ pub(super) fn set_node_indices(
     }
     for prop in &mut node.props {
         prop.instance = frames(prop.instance);
+        if let super::super::style::Capture::SkinPart { host, .. } = &mut prop.capture {
+            *host = nodes(*host);
+        }
     }
     for source in &mut node.visual_sources {
         source.instance = frames(source.instance);
@@ -434,6 +437,21 @@ impl MountedBundle {
             .outputs_changed(self, store, tree, options.environment)
         {
             return Ok(None);
+        }
+        // Staging starts at the scope boundary. It cannot publish a part from
+        // an outside skin host, even when the old branch had no endpoints.
+        for &index in selection.indices {
+            let mut parent = self.bundle.scopes[index].parent;
+            while let Some(host) = parent {
+                let node = &self.bundle.nodes[host];
+                if node.props().iter().any(|p| {
+                    p.binding.key == PropKey::Builtin(fret_loader::schema::BuiltinProp::Skin)
+                        && !matches!(p.capture, super::super::style::Capture::SkinPart { .. })
+                }) {
+                    return Ok(None);
+                }
+                parent = node.parent;
+            }
         }
         if let Some(plan) = self.prepare_keyed(tree, store, options, reconcile, selection)? {
             return Ok(Some(plan));
@@ -860,6 +878,9 @@ impl MountedBundle {
         for (index, mut styles) in std::mem::take(&mut staged.lifecycle.structure.caller_styles) {
             for caller in &mut styles {
                 caller.instance = next_frame(caller.instance);
+                if let Some(owner) = &mut caller.watch_owner {
+                    owner.node = next_node(owner.node);
+                }
                 caller.theme_parent = caller.theme_parent.map(next_node).or(scoped.parents[index]);
             }
             structure.caller_styles.insert(next_node(index), styles);

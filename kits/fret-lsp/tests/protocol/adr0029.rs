@@ -12,7 +12,7 @@ export component Card(
     inout open: Bool = state(false),
     ...root: Props<Control, Surface>,
 ) wraps headless::Tabs::Trigger {
-    row &card(...root<Layout - pad, Paint>) state_scope panel @item_group @wire(headless::Tabs::Panel)
+    row &card(...root<Layout - pad, Paint>) @state_scope(panel) @item_group @wire(headless::Tabs::Panel)
         @theme(patch: { $Ui.bg: #ff0088, ink: .inherit }) {
         export slot { title, caption = label }
         export on { press }
@@ -148,7 +148,7 @@ async fn adr0029_completions_and_hover_cover_wire_wraps_theme_patch_sentinels_an
         // Node directive completions include @wire and @item_group
         (
             "@fret(1)\ncomponent A() { row @| }\n",
-            &["@wire", "@item_group", "@theme"],
+            &["@wire", "@item_group", "@theme", "@state_scope"],
         ),
         // @theme directive accepts patch alongside apply
         (
@@ -218,7 +218,7 @@ async fn adr0029_completions_and_hover_cover_wire_wraps_theme_patch_sentinels_an
     let hover_src = r#"@fret(1)
 tokens Ui { bg: Color = #112233 }
 export component HoverTest(...root: Props<Control, Surface>) wraps headless::Tabs::Tab {
-    row &card state_scope panel @item_group @wire(headless::Tabs::Panel)
+    row &card @state_scope(panel) @item_group @wire(headless::Tabs::Panel)
         @theme(patch: { $Ui.bg: .transparent }) {
         when .first_item {
             radius: .concentric
@@ -238,7 +238,8 @@ export component HoverTest(...root: Props<Control, Surface>) wraps headless::Tab
         (".inherit", 3, "rendered slot host"),
         (".transparent", 3, "#00000000"),
         (".first_item", 3, "@item_group"),
-        ("state_scope panel", 13, "scope::panel"),
+        ("@state_scope(panel)", 13, "scope::panel"),
+        ("@state_scope(panel)", 4, "scope::panel"),
         ("Control", 2, "Full interactive control"),
     ] {
         let pos = hover_src.find(needle).unwrap() + offset;
@@ -484,7 +485,7 @@ async fn adr0029_p2_regressions_token_patch_when_else_scopes_caps_colors_and_com
         ),
         (
             9,
-            "@fret(1)\ncomponent A() {\n    row state_scope panel {\n        col {\n            when scope::panel.| { opacity: 1 }\n        }\n    }\n}\n",
+            "@fret(1)\ncomponent A() {\n    row @state_scope(panel) {\n        col {\n            when scope::panel.| { opacity: 1 }\n        }\n    }\n}\n",
             "focused",
             "when scope::panel.focused {",
         ),
@@ -521,18 +522,18 @@ async fn adr0029_p2_regressions_token_patch_when_else_scopes_caps_colors_and_com
     // P2-6: `scope::|` only walks enclosing non-portal ancestors and shadows by nearest ancestor.
     let scope_template = r#"@fret(1)
 component Foreign() {
-    row state_scope foreign { text("x") }
+    row @state_scope(foreign) { text("x") }
 }
 component Host() {
-    row &host state_scope outer {
-        row state_scope sibling { text("s") }
-        row state_scope shared {
-            col state_scope shared {
+    row &host @state_scope(outer) {
+        row @state_scope(sibling) { text("s") }
+        row @state_scope(shared) {
+            col @state_scope(shared) {
                 row {
                     when scope::/*NON_PORTAL*/ { opacity: 1 }
                 }
-                row @portal(to: &host) state_scope portal_root {
-                    col state_scope portal_inner {
+                row @portal(to: &host) @state_scope(portal_root) {
+                    col @state_scope(portal_inner) {
                         when scope::/*IN_PORTAL*/ { opacity: 1 }
                     }
                 }
@@ -736,7 +737,7 @@ export component AliasPatch() {
     let comments_src = r#"@fret(1)
 tokens Ui { bg: Color = #112233 }
 export component CommentTokens() {
-    row &card state_scope panel @wire(headless::/* control */Tabs::Panel)
+    row &card @state_scope(panel) @wire(headless::/* control */Tabs::Panel)
         @theme(patch: { $Ui./* 💡 */bg: #ffffff }) {
         when &/* h */card./* st */hover || scope::/* s */panel./* sf */focused {
             radius: ./* radius */concentric
@@ -795,5 +796,20 @@ export component CommentTokens() {
                 .any(|&(tl, tc, tlen, ty)| tl == l && tc == c && tlen == expected_len && ty == 16),
             "interior comment `{comment}` missing COMMENT(16) token at {l}:{c} (len {expected_len}) in {decoded:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn adr0029_scope_errors_keep_e310() {
+    for rule in ["scope.card.hover", "&peer.hover"] {
+        let (_directory, root) = temp_workspace();
+        package(&root,APP_MANIFEST,&[("main.fret","@fret(1)\nexport component App(){frame}")]);
+        let file = uri(&root.join("src/main.fret"));
+        let source = format!("@fret(1)\nexport component App(show:Bool){{col @state_scope(card) {{if show {{frame &peer}} frame {{when {rule} {{opacity:0.5}}}}}}}}");
+        let mut lsp = Session::new(&root).await;
+        lsp.open(&file, 1, &source).await;
+        let diagnostics = lsp.diagnostics(&file,Some(1)).await;
+        assert!(diagnostics.iter().any(|d| d["code"] == "E310"),"{rule} {diagnostics:?}");
+        assert!(diagnostics.iter().all(|d| d["code"] != "E000_COMPILER"),"{diagnostics:?}");
     }
 }

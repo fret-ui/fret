@@ -396,7 +396,8 @@ impl QueryDb {
                     let fixed = edges.len();
                     self.previous_functions(key, &mut edges)?;
                     if self.needs_compute(key, &edges)? {
-                        let (snapshots, scopes, paths, _) = self.collect_reachable_files(f)?;
+                        let (snapshots, scopes, paths, mut skins) =
+                            self.collect_reachable_files(f)?;
                         let empty_contracts = BTreeMap::new();
                         let empty_skins = BTreeMap::new();
                         let universe = SemaUniverse {
@@ -410,6 +411,17 @@ impl QueryDb {
                         };
                         let mut resolver = HirResolver::new(&universe);
                         let mut table = resolver.build_module_item_table(f, self.package(f));
+                        // Publish one closed capability summary to component checks and library consumers.
+                        skins.retain(|owner, _| owner.file != f);
+                        let caps = crate::sema::resolve::expanded_skin_caps(
+                            skins.iter().chain(table.skins.iter()),
+                        );
+                        for (owner, skin) in &mut table.skins {
+                            if let Some((root, parts)) = caps.get(owner) {
+                                skin.root_caps = *root;
+                                skin.part_caps.clone_from(parts);
+                            }
+                        }
                         table.exported_fn_digests = exported_fn_digests;
                         edges.truncate(fixed);
                         self.function_edges(&mut edges, universe.function_reads.into_inner())?;

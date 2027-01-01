@@ -151,7 +151,14 @@ export component PaginationItem(...root: Props<Layout, Paint, A11y>) {
 }
 
 export skin PaginationLinkSkin(active: Bool = false) {
-    ...ButtonSkin(variant: active ? .Outline : .Ghost)
+    match active {
+        true => {
+            ...ButtonSkin(variant: .Outline)
+        },
+        false => {
+            ...ButtonSkin(variant: .Ghost)
+        },
+    }
     cursor: .default
     font_numeric: .tabular
     // Keep the current page edge distinct from both the card and the selected fill.

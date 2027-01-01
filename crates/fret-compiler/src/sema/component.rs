@@ -32,7 +32,6 @@ use fret_syntax::BuiltinDirective;
 
 mod paths;
 pub(crate) mod structure;
-pub(crate) use paths::state_receiver;
 
 const NATIVE_PART_CAPS: u16 = CAP_PAINT | CAP_TYPOGRAPHY | CAP_MOTION;
 const MAX_RECURSION_CLONES: usize = 32;
@@ -79,6 +78,88 @@ impl FlowCardinality {
                 other.max
             },
         }
+    }
+}
+
+/// Physical entities or projections of a fill on a single execution path.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RetainedCardinality {
+    /// No entity on any path.
+    #[default]
+    Zero,
+    /// Exactly one on every path.
+    One,
+    /// An optional singleton.
+    ZeroOrOne,
+    /// Multiple entities are possible or the callee is unresolved.
+    ManyOrUnknown,
+}
+
+impl RetainedCardinality {
+    fn repeated(self, times: Self) -> Self {
+        use RetainedCardinality::*;
+        match (self, times) {
+            (Zero, _) | (_, Zero) => Zero,
+            (One, x) | (x, One) => x,
+            (ZeroOrOne, ZeroOrOne) => ZeroOrOne,
+            _ => ManyOrUnknown,
+        }
+    }
+}
+
+// Share the iterative traversal while keeping layout bounds independent of
+// physical identity (notably for portals, contents and exact-flow slots).
+trait RootCount: Copy {
+    const LAYOUT: bool;
+    const ZERO: Self;
+    const ONE: Self;
+    const ANY: Self;
+    fn add(self, rhs: Self) -> Self;
+    fn either(self, rhs: Self) -> Self;
+    fn roots(c: &ComponentContract) -> Self;
+    fn fallback(s: &SlotContractSummary) -> Self;
+}
+impl RootCount for RetainedCardinality {
+    const LAYOUT: bool = false;
+    const ZERO: Self = Self::Zero;
+    const ONE: Self = Self::One;
+    const ANY: Self = Self::ManyOrUnknown;
+    fn add(self, rhs: Self) -> Self {
+        match (self, rhs) {
+            (Self::Zero, x) | (x, Self::Zero) => x,
+            _ => Self::ManyOrUnknown,
+        }
+    }
+    fn either(self, rhs: Self) -> Self {
+        match (self, rhs) {
+            (Self::ManyOrUnknown, _) | (_, Self::ManyOrUnknown) => Self::ManyOrUnknown,
+            (a, b) if a == b => a,
+            _ => Self::ZeroOrOne,
+        }
+    }
+    fn roots(c: &ComponentContract) -> Self {
+        c.retained_roots
+    }
+    fn fallback(s: &SlotContractSummary) -> Self {
+        s.retained_fallback
+    }
+}
+impl RootCount for FlowCardinality {
+    const LAYOUT: bool = true;
+    const ZERO: Self = Self::ZERO;
+    const ONE: Self = Self::ONE;
+    const ANY: Self = Self::ANY;
+    fn add(self, rhs: Self) -> Self {
+        self.add(rhs)
+    }
+    fn either(self, rhs: Self) -> Self {
+        self.either(rhs)
+    }
+    fn roots(c: &ComponentContract) -> Self {
+        c.flow_roots
+    }
+    fn fallback(s: &SlotContractSummary) -> Self {
+        s.fallback_cardinality
     }
 }
 
@@ -173,6 +254,9 @@ pub struct SlotContractSummary {
     pub anchored: bool,
     /// Whether instantiated inside a loop or repeatable slot.
     pub repeatable: bool,
+    /// Number of times a supplied fill is projected across reachable paths.
+    pub projections: RetainedCardinality,
+    pub(crate) retained_fallback: RetainedCardinality,
     /// Unique part attached to the fill root, when unambiguous.
     pub part: Option<String>,
     /// All parts attached across declaration and delegation sites.
@@ -195,6 +279,8 @@ impl Default for SlotContractSummary {
             fallback_cardinality: FlowCardinality::ZERO,
             anchored: false,
             repeatable: false,
+            projections: RetainedCardinality::ZERO,
+            retained_fallback: RetainedCardinality::ZERO,
             part: None,
             parts: BTreeSet::new(),
             capability_mask: 0,
@@ -295,6 +381,8 @@ pub struct ComponentContract {
     pub slots: BTreeMap<String, SlotContractSummary>,
     /// Exact flow-root cardinality of the component body.
     pub flow_roots: FlowCardinality,
+    /// Physical roots, including portal nodes and transparent layout containers.
+    pub retained_roots: RetainedCardinality,
     /// True iff `flow_roots == FlowCardinality::ONE`.
     pub single_flow_root: bool,
     /// Native host proven through single-root component calls.
@@ -701,6 +789,7 @@ pub fn compute_component_summary(
     let mut forwarded_surfaces = BTreeMap::new();
     let mut slot_decl_handles = BTreeMap::<String, SlotId>::new();
     let mut flow_roots = FlowCardinality::ZERO;
+    let mut retained_roots = RetainedCardinality::ZERO;
     let mut root_slot = None;
     let mut verified_root_node = None;
     let mut exclusive_roots = BTreeSet::new();
@@ -856,6 +945,7 @@ pub fn compute_component_summary(
         collect_fallback_cardinalities(&flow, body, comp_body, &mut slots_acc);
 
         flow_roots = flow.block(comp_body);
+        retained_roots = flow.flow(FlowTask::Block(comp_body));
         root_slot = flow.root_slot(comp_body);
 
         flow.validate_calls(owner, &mut resolver);
@@ -979,7 +1069,7 @@ pub fn compute_component_summary(
         );
     }
     let slot_wires = slot_wires(&mut resolver, owner, body, &slots_acc);
-    let (root_exclusions, state_scopes) = paths::validate(
+    let (root_exclusions, state_scopes, projections) = paths::validate(
         &mut resolver,
         owner,
         body,
@@ -1030,6 +1120,10 @@ pub fn compute_component_summary(
             slot_name.clone(),
             SlotContractSummary {
                 wire: acc.wire,
+                projections: projections
+                    .get(&slot_name)
+                    .copied()
+                    .unwrap_or(RetainedCardinality::ManyOrUnknown),
                 name: slot_name,
                 fields: acc.fields,
                 required: acc.exact && !acc.can_omit,
@@ -1042,6 +1136,7 @@ pub fn compute_component_summary(
                 fallback_cardinality: acc.fallback_cardinality,
                 anchored: acc.anchored,
                 repeatable: acc.repeatable,
+                retained_fallback: acc.retained_fallback,
                 part,
                 parts: acc.parts,
                 capability_mask: acc.capability_mask,
@@ -1142,6 +1237,7 @@ pub fn compute_component_summary(
         forwarded_root,
         slots,
         flow_roots,
+        retained_roots,
         single_flow_root: flow_roots == FlowCardinality::ONE,
         root_slot,
         root_lacks_portal_host,
@@ -1189,6 +1285,7 @@ fn digest_component_summary(
     bytes.push(u8::from(contract.single_flow_root));
     bytes.push(contract.flow_roots.min);
     bytes.push(contract.flow_roots.max);
+    bytes.push(contract.retained_roots as u8);
     bytes.push(u8::from(contract.root_lacks_portal_host));
     if let Some(rs) = &contract.root_slot {
         bytes.push(1);
@@ -1276,6 +1373,7 @@ fn digest_component_summary(
         }
         bytes.push(u8::from(s.anchored));
         bytes.push(u8::from(s.repeatable));
+        bytes.extend([s.projections as u8, s.retained_fallback as u8]);
         bytes.extend(s.capability_mask.to_le_bytes());
         for (fnm, fty) in &s.fields {
             bytes.extend_from_slice(fnm.as_bytes());
@@ -1452,6 +1550,7 @@ struct SlotAcc {
     parts: BTreeSet<String>,
     capability_mask: u16,
     fallback_cardinality: FlowCardinality,
+    retained_fallback: RetainedCardinality,
     fallback_seen: bool,
 }
 
@@ -1468,13 +1567,17 @@ impl SlotAcc {
         self.parts.extend(other.parts);
         self.capability_mask |= other.capability_mask;
         if other.fallback_seen {
-            if self.fallback_seen {
-                self.fallback_cardinality =
-                    self.fallback_cardinality.either(other.fallback_cardinality);
-            } else {
-                self.fallback_cardinality = other.fallback_cardinality;
-                self.fallback_seen = true;
-            }
+            self.add_fallback(other.fallback_cardinality, other.retained_fallback);
+        }
+    }
+    fn add_fallback(&mut self, layout: FlowCardinality, retained: RetainedCardinality) {
+        if self.fallback_seen {
+            self.fallback_cardinality = self.fallback_cardinality.either(layout);
+            self.retained_fallback = self.retained_fallback.either(retained);
+        } else {
+            self.fallback_cardinality = layout;
+            self.retained_fallback = retained;
+            self.fallback_seen = true;
         }
     }
 }
@@ -1868,6 +1971,7 @@ impl<'a> SlotWalkCtx<'a, '_> {
                         parts: target.parts.clone(),
                         capability_mask: target.capability_mask,
                         fallback_cardinality: target.fallback_cardinality,
+                        retained_fallback: target.retained_fallback,
                         fallback_seen: true,
                     }
                 } else {
@@ -1889,6 +1993,7 @@ impl<'a> SlotWalkCtx<'a, '_> {
                                         acc.can_omit = false;
                                         acc.has_fallback = false;
                                         acc.fallback_cardinality = FlowCardinality::ZERO;
+                                        acc.retained_fallback = RetainedCardinality::Zero;
                                     }
                                     if let Some(path) = explicit.wire
                                         && acc.wire.replace(path.clone()).is_some_and(|p| p != path)
@@ -2449,6 +2554,7 @@ pub(super) fn node_has_root_spread(body: &BodyHir, node: &HirNode) -> bool {
     })
 }
 
+#[derive(Clone, Copy)]
 struct HirFlow<'a> {
     body: &'a BodyHir,
     scope: &'a ModuleScope,
@@ -2456,12 +2562,12 @@ struct HirFlow<'a> {
     slot_exact: &'a BTreeMap<String, bool>,
 }
 
-enum FlowTask {
-    Guarded(Block, FlowCardinality),
+enum FlowTask<C> {
+    Guarded(Block, C),
     Block(Block),
     Stmt(HirStmt),
     Free(Vec<HirStmt>),
-    Value(FlowCardinality),
+    Value(C),
     Sum(usize),
     Either(usize),
 }
@@ -2469,7 +2575,7 @@ impl HirFlow<'_> {
     fn block(&self, b: Block) -> FlowCardinality {
         self.flow(FlowTask::Block(b))
     }
-    fn flow(&self, root: FlowTask) -> FlowCardinality {
+    fn flow<C: RootCount>(&self, root: FlowTask<C>) -> C {
         use FlowTask::*;
         let mut work = vec![root];
         let mut values = Vec::new();
@@ -2491,11 +2597,9 @@ impl HirFlow<'_> {
                 Sum(start) | Either(start) => {
                     let group = values.drain(start..);
                     let value = if matches!(task, Sum(_)) {
-                        group.fold(FlowCardinality::ZERO, FlowCardinality::add)
+                        group.fold(C::ZERO, C::add)
                     } else {
-                        group
-                            .reduce(FlowCardinality::either)
-                            .unwrap_or(FlowCardinality::ZERO)
+                        group.reduce(C::either).unwrap_or(C::ZERO)
                     };
                     values.push(value);
                 }
@@ -2531,8 +2635,8 @@ impl HirFlow<'_> {
                         })
                         .map(Stmt);
                     work.push(Either(values.len()));
-                    work.push(other.unwrap_or(Value(FlowCardinality::ZERO)));
-                    work.push(then.unwrap_or(Value(FlowCardinality::ZERO)));
+                    work.push(other.unwrap_or(Value(C::ZERO)));
+                    work.push(then.unwrap_or(Value(C::ZERO)));
                 }
                 Stmt(HirStmt::Control(Control::Match, b)) => {
                     work.push(Either(values.len()));
@@ -2542,7 +2646,7 @@ impl HirFlow<'_> {
                                 items(arm)
                                     .iter()
                                     .find_map(scope)
-                                    .map_or(Value(FlowCardinality::ZERO), Block),
+                                    .map_or(Value(C::ZERO), Block),
                             );
                         }
                     }
@@ -2550,11 +2654,11 @@ impl HirFlow<'_> {
                 Stmt(s) => values.push(self.leaf(s)),
             }
         }
-        values.pop().unwrap_or(FlowCardinality::ZERO)
+        values.pop().unwrap_or(C::ZERO)
     }
-    fn leaf(&self, stmt: HirStmt) -> FlowCardinality {
+    fn leaf<C: RootCount>(&self, stmt: HirStmt) -> C {
         match stmt {
-            HirStmt::Control(Control::For, _) => FlowCardinality::ANY,
+            HirStmt::Control(Control::For, _) => C::ANY,
             HirStmt::Slot(sid) => {
                 let name = self
                     .body
@@ -2563,10 +2667,10 @@ impl HirFlow<'_> {
                     .and_then(|s| s.name)
                     .and_then(|n| self.body.text(n))
                     .unwrap_or_default();
-                if self.slot_exact.get(name).copied().unwrap_or(false) {
-                    FlowCardinality::ONE
+                if C::LAYOUT && self.slot_exact.get(name).copied().unwrap_or(false) {
+                    C::ONE
                 } else {
-                    FlowCardinality::ANY
+                    C::ANY
                 }
             }
             HirStmt::Forward(fid) => {
@@ -2577,61 +2681,58 @@ impl HirFlow<'_> {
                         .effective_outer
                         .and_then(|n| self.body.text(n))
                         .unwrap_or_default();
-                    if self.slot_exact.get(name).copied().unwrap_or(false) {
-                        FlowCardinality::ONE
+                    if C::LAYOUT && self.slot_exact.get(name).copied().unwrap_or(false) {
+                        C::ONE
                     } else {
-                        FlowCardinality::ANY
+                        C::ANY
                     }
                 } else {
-                    FlowCardinality::ZERO
+                    C::ZERO
                 }
             }
-            _ => FlowCardinality::ZERO,
+            _ => C::ZERO,
         }
     }
 
-    fn node_task(&self, nid: NodeId) -> FlowTask {
+    fn node_task<C: RootCount>(&self, nid: NodeId) -> FlowTask<C> {
         let Some(node) = self.body.nodes().get(nid) else {
-            return FlowTask::Value(FlowCardinality::ANY);
+            return FlowTask::Value(C::ANY);
         };
-        if node_has_directive(self.body, node, BuiltinDirective::Portal) {
-            return FlowTask::Value(FlowCardinality::ZERO);
+        if C::LAYOUT && node_has_directive(self.body, node, BuiltinDirective::Portal) {
+            return FlowTask::Value(C::ZERO);
         }
-        if node_is_display_contents(self.body, node) {
+        if C::LAYOUT && node_is_display_contents(self.body, node) {
             return node_body_block(self.body, node)
-                .map_or(FlowTask::Value(FlowCardinality::ZERO), FlowTask::Block);
+                .map_or(FlowTask::Value(C::ZERO), FlowTask::Block);
         }
         let Some(tag) = nominal_name(self.body, node.tag) else {
-            return FlowTask::Value(FlowCardinality::ONE);
+            return FlowTask::Value(C::ONE);
         };
         let Some(callee_sym) = self
             .scope
             .resolve(&tag)
             .filter(|s| s.kind == ItemKind::Component)
         else {
-            return FlowTask::Value(FlowCardinality::ONE);
+            return FlowTask::Value(C::ONE);
         };
         let Some(callee) = self.universe.component_contracts.get(&callee_sym.owner) else {
-            return FlowTask::Value(FlowCardinality::ONE);
+            return FlowTask::Value(if C::LAYOUT { C::ONE } else { C::ANY });
         };
         if let Some(root_slot) = &callee.root_slot {
-            let omitted = callee
-                .slots
-                .get(root_slot)
-                .map_or(FlowCardinality::ANY, |s| s.fallback_cardinality);
+            let omitted = callee.slots.get(root_slot).map_or(C::ANY, C::fallback);
             return self
                 .fill_task(node, root_slot, omitted)
                 .unwrap_or(FlowTask::Value(omitted));
         }
-        FlowTask::Value(callee.flow_roots)
+        FlowTask::Value(C::roots(callee))
     }
 
-    fn fill_task(
+    fn fill_task<C: RootCount>(
         &self,
         node: &HirNode,
         target_slot: &str,
-        omitted: FlowCardinality,
-    ) -> Option<FlowTask> {
+        omitted: C,
+    ) -> Option<FlowTask<C>> {
         let body_b = node_body_block(self.body, node)?;
         let stmts = structure::flattened(self.body, body_b);
         let mut free_items = Vec::new();
@@ -2659,7 +2760,7 @@ impl HirFlow<'_> {
                                 HirStmt::Control(Control::Scope, sc) => Some(FlowTask::Block(sc)),
                                 _ => None,
                             })
-                            .unwrap_or(FlowTask::Value(FlowCardinality::ZERO));
+                            .unwrap_or(FlowTask::Value(C::ZERO));
                         return Some(card);
                     }
                 }
@@ -2724,7 +2825,13 @@ impl HirFlow<'_> {
                         && f.kind == ForwardKind::Slot
                     {
                         let inner = f.inner.and_then(|n| self.body.text(n)).unwrap_or_default();
-                        if inner == inner_slot {
+                        if inner == inner_slot
+                            && !self
+                                .body
+                                .block(f.payload)?
+                                .iter()
+                                .any(|s| matches!(s, HirStmt::Expr(_)))
+                        {
                             return Some(
                                 f.effective_outer
                                     .and_then(|n| self.body.text(n))
@@ -2852,12 +2959,10 @@ fn collect_fallback_cardinalities(
                         });
                     let card = fb.map_or(FlowCardinality::ZERO, |sc| flow.block(sc));
                     if let Some(acc) = slots.get_mut(&sname) {
-                        if acc.fallback_seen {
-                            acc.fallback_cardinality = acc.fallback_cardinality.either(card);
-                        } else {
-                            acc.fallback_cardinality = card;
-                            acc.fallback_seen = true;
-                        }
+                        let retained = fb.map_or(RetainedCardinality::Zero, |sc| {
+                            flow.flow(FlowTask::Block(sc))
+                        });
+                        acc.add_fallback(card, retained);
                     }
                     if let Some(sc) = fb {
                         work.push(body.block(sc).unwrap_or_default());
@@ -2879,13 +2984,7 @@ fn collect_fallback_cardinalities(
                                 if let HirStmt::Control(Control::Scope, fb_b) = *ds {
                                     let card = flow.block(fb_b);
                                     if let Some(acc) = slots.get_mut(&outer) {
-                                        if acc.fallback_seen {
-                                            acc.fallback_cardinality =
-                                                acc.fallback_cardinality.either(card);
-                                        } else {
-                                            acc.fallback_cardinality = card;
-                                            acc.fallback_seen = true;
-                                        }
+                                        acc.add_fallback(card, flow.flow(FlowTask::Block(fb_b)));
                                     }
                                     work.push(body.block(fb_b).unwrap_or_default());
                                 }

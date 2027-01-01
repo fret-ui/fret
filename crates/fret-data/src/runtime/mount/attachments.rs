@@ -19,11 +19,21 @@ pub(super) struct Site {
     providers: Vec<u16>,
     consumers: Vec<Watch>,
 }
+/// A watch slot is relative to the consumer table of its declaring site.
+/// Caller slots follow the callee's own slots on the physical root.
+#[derive(Clone, Copy)]
+pub(super) struct WatchOwner {
+    pub(super) node: usize,
+    pub(super) base: usize,
+}
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Watch {
     scope: u16,
     mask: u32,
     negated: bool,
+    sibling: bool,
+    // Projected subscriptions retain the declaring frame, even on a callee root.
+    caller: Option<usize>,
 
     anchor: usize,
 }
@@ -41,6 +51,7 @@ impl Site {
     pub(super) fn merge(
         &mut self,
         other: &Self,
+        instance: usize,
         own_controller: Option<u8>,
     ) -> Result<(), LoadError> {
         self.routes.extend_from_slice(&other.routes);
@@ -55,8 +66,17 @@ impl Site {
             self.attach_custom(index)?;
         }
         self.providers.extend_from_slice(&other.providers);
-        self.consumers.extend_from_slice(&other.consumers);
+        self.consumers
+            .extend(other.consumers.iter().map(|&watch| Watch {
+                caller: Some(instance),
+                ..watch
+            }));
         Ok(())
+    }
+    pub(super) fn caller_base(&self, instance: usize) -> Option<usize> {
+        self.consumers
+            .iter()
+            .position(|watch| watch.caller == Some(instance))
     }
     fn attach_multi_role(&mut self, wire: abi::WireEndpoint) -> Result<(), LoadError> {
         if !matches!(wire,abi::WireEndpoint::BuiltIn(w) if !w.is_present()) {
@@ -261,7 +281,9 @@ impl Index {
             result.sites.entry(key).or_default().consumers.push(Watch {
                 scope: binding.scope_id,
                 mask: binding.watched_mask.bits(),
+                sibling: binding.flags & abi::STATE_SCOPE_BINDING_SIBLING != 0,
                 negated: binding.flags & abi::STATE_SCOPE_BINDING_NEGATED != 0,
+                caller: None,
                 anchor: 0,
             });
         }
@@ -368,6 +390,10 @@ pub(super) struct Cursor {
     stack: Vec<Frame>,
     active: FxHashMap<ScopeKey, Anchor>,
     undo: Vec<(ScopeKey, Option<Anchor>)>,
+    portals: FxHashMap<usize, usize>,
+    handles: FxHashMap<NodeId, usize>,
+    siblings: bool,
+    pending: FxHashMap<usize, Vec<PendingWatch>>,
     portal: Option<usize>,
 }
 
@@ -385,6 +411,44 @@ pub(super) struct PairIndex {
     resolved: FxHashMap<(usize, abi::WireEndpoint), usize>,
     targets: FxHashMap<(usize, abi::WireEndpoint, Option<crate::ValueKey>), usize>,
     used: rustc_hash::FxHashSet<(abi::WireEndpoint, usize)>,
+}
+struct PendingWatch {
+    reader: usize,
+    slot: usize,
+    name: SmolStr,
+}
+impl PendingWatch {
+    fn resolve(
+        &self,
+        sites: &mut Mounted,
+        cursor: &Cursor,
+        target: usize,
+    ) -> Result<(), BundleError> {
+        if cursor.portals.get(&self.reader) != cursor.portals.get(&target) {
+            return Err(LoadError::ModPolicyOrBoundsViolation.into());
+        }
+        sites
+            .sites
+            .get_mut(&self.reader)
+            .and_then(|s| s.consumers.get_mut(self.slot))
+            .ok_or(INVALID)?
+            .anchor = target;
+        Ok(())
+    }
+}
+impl Cursor {
+    pub(super) fn new(bundle: &FretBundle) -> Self {
+        Self {
+            siblings: bundle.header().abi_contract.required_features & abi::ABI_FEAT_SIBLING_WATCH
+                != 0,
+            ..Self::default()
+        }
+    }
+    pub(super) fn publish_handle(&mut self, node: NodeId, index: usize) {
+        if self.siblings {
+            self.handles.insert(node, index);
+        }
+    }
 }
 impl Mounted {
     pub(super) fn watches(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
@@ -749,6 +813,94 @@ impl MountedBundle {
             .find(|w| w.scope == scope)?;
         Some(self.bundle.nodes.get(watch.anchor)?.node)
     }
+    /// Close direct references as soon as a row or component has published
+    /// its endpoints. Only reads from an enclosing lexical frame need deferral.
+    pub(super) fn finish_state_handles(
+        &mut self,
+        cursor: &mut Cursor,
+        instance: usize,
+    ) -> Result<(), BundleError> {
+        let Some(pending) = cursor.pending.remove(&instance) else {
+            return Ok(());
+        };
+        let frame = &self.bundle.instances[instance];
+        let mut unresolved = Vec::new();
+        for watch in pending {
+            if let Some(&target) = frame
+                .named_handle(&watch.name)
+                .and_then(|id| cursor.handles.get(&id))
+            {
+                watch.resolve(&mut self.bundle.lifecycle.attachments, cursor, target)?;
+            } else {
+                unresolved.push(watch);
+            }
+        }
+        if !unresolved.is_empty() {
+            cursor.pending.insert(instance, unresolved);
+        }
+        Ok(())
+    }
+    /// Only forward references survive until all projections have published their handles.
+    pub(super) fn link_state_handles(&mut self, cursor: &mut Cursor) -> Result<(), BundleError> {
+        if cursor.pending.is_empty() {
+            return Ok(());
+        }
+        // Visit only the lexical frames needed by unresolved reads. Shared
+        // prefixes are indexed once, including nested loops and caller fills.
+        let mut children = FxHashMap::<usize, Vec<usize>>::default();
+        let mut work = Vec::new();
+        for &instance in cursor.pending.keys() {
+            let mut current = instance;
+            while let std::collections::hash_map::Entry::Vacant(entry) = children.entry(current) {
+                entry.insert(Vec::new());
+                let Some(parent) = self.bundle.instances[current].lexical_parent else {
+                    work.push((current, None));
+                    break;
+                };
+                current = parent;
+            }
+        }
+        let frames = children.keys().copied().collect::<Vec<_>>();
+        for instance in frames {
+            if let Some(parent) = self.bundle.instances[instance].lexical_parent {
+                children.get_mut(&parent).ok_or(INVALID)?.push(instance);
+            }
+        }
+        let mut active = FxHashMap::default();
+        let mut undo = Vec::new();
+        while let Some((instance, mark)) = work.pop() {
+            if let Some(mark) = mark {
+                while undo.len() > mark {
+                    let (name, previous) = undo.pop().ok_or(INVALID)?;
+                    if let Some(node) = previous {
+                        active.insert(name, node);
+                    } else {
+                        active.remove(name);
+                    }
+                }
+                continue;
+            }
+            work.push((instance, Some(undo.len())));
+            for (name, id) in self.bundle.instances[instance].handles.values() {
+                undo.push((name.as_str(), active.insert(name.as_str(), *id)));
+            }
+            for watch in cursor.pending.remove(&instance).into_iter().flatten() {
+                let target = active
+                    .get(watch.name.as_str())
+                    .and_then(|id| self.node_index(*id))
+                    .ok_or(INVALID)?;
+                watch.resolve(&mut self.bundle.lifecycle.attachments, cursor, target)?;
+            }
+            work.extend(
+                children
+                    .remove(&instance)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|child| (child, None)),
+            );
+        }
+        Ok(())
+    }
     /// Link a newly appended node while all its lexical ancestors are on the stack.
     pub(super) fn bind_attachment(
         &mut self,
@@ -760,6 +912,10 @@ impl MountedBundle {
             stack,
             active,
             undo,
+            portals,
+            handles,
+            pending,
+            siblings,
             portal,
         } = cursor;
         while stack.last().map(|frame| frame.index) != node.parent {
@@ -813,12 +969,48 @@ impl MountedBundle {
         {
             *portal = Some(index);
         }
+        if *siblings && let Some(boundary) = *portal {
+            portals.insert(index, boundary);
+        }
         if let Some(site) = site.as_deref_mut() {
             for &scope in &site.providers {
                 let scope = key(scope)?;
                 undo.push((scope, active.insert(scope, (index, *portal))));
             }
-            for watch in &mut site.consumers {
+            for (slot, watch) in site.consumers.iter_mut().enumerate() {
+                if watch.sibling {
+                    let declaring = watch.caller.unwrap_or(node.instance);
+                    let frame = &self.bundle.instances[declaring];
+                    let desc = self
+                        .bundle
+                        .program
+                        .state_scopes()
+                        .get(usize::from(watch.scope))
+                        .ok_or(INVALID)?;
+                    let name = self
+                        .bundle
+                        .program
+                        .string(desc.name_sym_id)
+                        .and_then(|s| s.strip_prefix('&'))
+                        .ok_or(INVALID)?;
+                    if let Some(target) = frame
+                        .named_handle(name)
+                        .and_then(|id| handles.get(&id))
+                        .copied()
+                    {
+                        if portals.get(&target).copied() != *portal {
+                            return Err(LoadError::ModPolicyOrBoundsViolation.into());
+                        }
+                        watch.anchor = target;
+                    } else {
+                        pending.entry(declaring).or_default().push(PendingWatch {
+                            reader: index,
+                            slot,
+                            name: SmolStr::new(name),
+                        });
+                    }
+                    continue;
+                }
                 let &(anchor, boundary) = active.get(&key(watch.scope)?).ok_or(INVALID)?;
                 if boundary != *portal {
                     return Err(LoadError::ModPolicyOrBoundsViolation.into());
@@ -990,6 +1182,33 @@ impl MountedBundle {
 }
 
 impl MountedBundle {
+    pub(super) fn validate_survivors(&self, next: &Self, previous: &mut [Option<usize>]) {
+        let edges = &next.bundle.lifecycle.attachments;
+        let mut dependents = FxHashMap::<usize, Vec<usize>>::default();
+        let mut invalid = Vec::new();
+        for (index, &old) in previous.iter().enumerate() {
+            let Some(old) = old else { continue };
+            if !self.compatible_attachments(old, next, index, previous) {
+                invalid.push(index);
+                continue;
+            }
+            for anchor in edges
+                .watches(index)
+                .chain(edges.owners.get(&index).copied())
+            {
+                if anchor != index {
+                    dependents.entry(anchor).or_default().push(index);
+                }
+            }
+        }
+        while let Some(index) = invalid.pop() {
+            if previous[index].take().is_some()
+                && let Some(readers) = dependents.remove(&index)
+            {
+                invalid.extend(readers);
+            }
+        }
+    }
     pub(super) fn compatible_attachments(
         &self,
         old: usize,
@@ -1058,13 +1277,14 @@ impl MountedBundle {
                     (None, None) => a.scope == b.scope,
                     _ => false,
                 }) && a.mask == b.mask
+                    && a.sibling == b.sibling
                     && a.negated == b.negated
                     && previous.get(b.anchor) == Some(&Some(a.anchor))
             })
     }
     pub(super) fn watched_pseudo(
         &self,
-        index: usize,
+        WatchOwner { node: index, base }: WatchOwner,
         slot: u16,
         mask: u32,
         tree: &super::UiTree,
@@ -1076,7 +1296,7 @@ impl MountedBundle {
             .sites
             .get(&index)?
             .consumers
-            .get(usize::from(slot.checked_sub(1)?))?;
+            .get(base.checked_add(usize::from(slot.checked_sub(1)?))?)?;
         if mask == 0 || mask & !watch.mask != 0 {
             return None;
         }

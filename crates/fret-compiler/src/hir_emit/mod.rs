@@ -116,6 +116,7 @@ struct BuiltOwner {
 #[derive(Default)]
 struct Image {
     attachments: attachments::Tables,
+    expanded_spreads: u32,
     wide: bool,
     diagnostic: Option<CompilerDiagnostic>,
     profile: MountProfile,
@@ -1381,14 +1382,21 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
         section(SectionKind::SkinAndKeyframe, ns, style),
     ];
     sections.extend(std::mem::take(&mut image.pools.pools).finish()?);
-    let slot_features = built_templates
+    if role == BundleRole::App {
+        image
+            .attachments
+            .link(&mut built_templates, &mut image.strings, &mut sections)?;
+    }
+    let template_features = built_templates
         .iter()
         .flat_map(|template| &template.records)
-        .filter(|record| !record.payload.is_empty())
         .fold(0, |bits, record| {
             bits | match record.tag {
-                Tag::FillSlot => ABI_FEAT_GUARDED_FILL,
-                Tag::SlotHeadArg => ABI_FEAT_WIRED_SLOT,
+                Tag::StateScope if record.flags == ROM_STATE_SCOPE_SIBLING => {
+                    ABI_FEAT_SIBLING_WATCH
+                }
+                Tag::FillSlot if !record.payload.is_empty() => ABI_FEAT_GUARDED_FILL,
+                Tag::SlotHeadArg if !record.payload.is_empty() => ABI_FEAT_WIRED_SLOT,
                 _ => 0,
             }
         });
@@ -1405,9 +1413,6 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
                         | if image.wide { TEMPLATE_WIDE_PSEUDO } else { 0 },
                 ],
             );
-            image
-                .attachments
-                .link(&mut built_templates, &mut image.strings, &mut sections)?;
             for comp in built_templates {
                 let (_, _, body) = u.body(comp.origin).ok_or(INVALID)?;
                 Owner {
@@ -1559,7 +1564,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
         hash,
         sections,
         uses_hdr,
-        slot_features,
+        template_features,
         version,
         &profile,
     )?;

@@ -6,6 +6,57 @@ use crate::model::nodes::NativeProperty;
 type StyleArm = (Option<ExprId>, Option<Handle<HirPattern>>, Block);
 
 impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
+    /// Materialize local declarations at the use site when an enclosing disabled
+    /// read changes the skin's meaning, or when the target is an inline/Mod body.
+    /// Mod validation then sees the exact same properties as a handwritten override.
+    pub(super) async fn expand_spread(&mut self, fields: Block) -> Result<()> {
+        // Acyclic diamonds can still expand exponentially, even with empty
+        // leaves. Charge each inline edge against the image's record budget.
+        let limit = if self.kind == DagOwnerKind::ModOverride {
+            self.image.profile.max_mod_bundle_bytes
+        } else {
+            self.image.profile.max_app_bundle_bytes
+        };
+        if self.image.expanded_spreads >= limit / 20 {
+            return Err(CAP);
+        }
+        self.image.expanded_spreads += 1;
+        let caller = self.origin;
+        let body = self.body;
+        let origin = sema::resolve::spread_owner(self.resolver.universe, caller.file, body, fields)
+            .ok_or(INVALID)?;
+        let (_, _, skin) = self.resolver.universe.body(origin).ok_or(INVALID)?;
+        let args = body
+            .block_arguments(fields)
+            .and_then(|a| a.get(body.args()))
+            .ok_or(INVALID)?;
+        let values = self.skin_args(origin, args)?;
+        let saved_lets = std::mem::take(&mut self.style.lets);
+        let saved = std::mem::take(&mut self.locals);
+        self.origin = origin;
+        self.body = skin;
+        for (index, param) in skin.params().values().iter().enumerate() {
+            let value =
+                if let Some((_, _, value)) = values.iter().find(|v| usize::from(v.0) == index) {
+                    value.clone()
+                } else {
+                    let ty = param
+                        .ty
+                        .and_then(|t| self.image.annotations.get(&(origin, t)).copied());
+                    self.expr(param.default.ok_or(INVALID)?, ty)?
+                };
+            self.locals
+                .insert(skin.text(param.name).ok_or(INVALID)?.into(), value);
+        }
+        for sk in skin.skins().values() {
+            self.child(RecordJob::Spread(sk.effects)).await?;
+        }
+        self.style.lets = saved_lets;
+        self.locals = saved;
+        self.body = body;
+        self.origin = caller;
+        Ok(())
+    }
     pub(super) async fn skin_part(&mut self, fields: Block, tag: Tag) -> Result<()> {
         let b = self.body;
         let name = target(b, fields).ok_or(INVALID)?;
@@ -569,12 +620,13 @@ impl Owner<'_, '_> {
                 let input = self.expr(e, None)?;
                 (self.pattern(p, &input)?, parent)
             } else {
-                let value = self.expr(e, Some(TY_BOOL_ID))?;
+                let mut value = self.expr(e, Some(TY_BOOL_ID))?;
                 let cascade = parent.child(
                     guards::axes(&value),
-                    sema::lut::enabled_only(self.body, e),
-                    sema::lut::preference_override(self.body, e),
+                    sema::lut::enabled_only(self.body, e, &self.style.lets),
+                    sema::lut::preference_override(self.body, e, &self.style.lets),
                 );
+                self.style.gate_atoms(&mut value)?;
                 (value, cascade)
             }
         } else {
@@ -582,15 +634,7 @@ impl Owner<'_, '_> {
         };
         *previous = cascade;
         let value = if ladder {
-            let effective = if cascade.auto_disabled_gate {
-                guards::and(
-                    value.clone(),
-                    guards::not(guards::pseudo(PseudoStateMask::DISABLED)),
-                )
-            } else {
-                value.clone()
-            };
-            let next = guards::not(effective);
+            let next = guards::not(value.clone());
             if let Some(prev) = remaining.take() {
                 *remaining = Some(guards::and(prev.clone(), next));
                 guards::and(prev, value)
@@ -610,8 +654,7 @@ impl Owner<'_, '_> {
             )?;
         }
         let r = self.start(Tag::WhenBlock, None);
-        self.rec_mut(r)?.flags =
-            u16::from(cascade.tier) | (u16::from(cascade.auto_disabled_gate) * WHEN_AUTO_DISABLED);
+        self.rec_mut(r)?.flags = u16::from(cascade.tier);
         self.style.cascade = cascade;
         let dag = self.bind(r, "when", value, None)?;
         self.guards.push(dag);
@@ -630,6 +673,7 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
         let ladder = arms.len() > 1;
         let mut remaining = None;
         let parent = self.style.cascade;
+        let explicit = self.style.explicit.len();
         let mut previous = parent;
         for (condition, pattern, effects) in arms {
             let r =
@@ -652,6 +696,7 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
                 ));
                 return Err(INVALID);
             }
+            self.style.explicit.truncate(explicit);
             self.style.cascade = parent;
             self.end(r)?;
         }

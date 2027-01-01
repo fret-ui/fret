@@ -593,6 +593,7 @@ pub(super) struct LoopInputs {
 
 #[derive(Clone, Copy)]
 pub(super) struct CallerStyle {
+    pub(super) watch_owner: Option<super::attachments::WatchOwner>,
     pub(super) instance: usize,
     pub(super) record: usize,
     pub(super) theme_parent: Option<usize>,
@@ -1051,12 +1052,13 @@ impl<'a> Build<'a> {
             prior_tree,
             scopes,
         } = reconcile.unwrap_or_default();
+        let attachments = super::attachments::Cursor::new(&mount.bundle.program);
         Self {
             mount,
             tree,
             store,
             input_roles,
-            attachments: Default::default(),
+            attachments,
             defaults: BTreeMap::new(),
             primitives: Default::default(),
             calls: Default::default(),
@@ -1168,6 +1170,10 @@ impl<'a> Build<'a> {
             mount.rebuild_selector_schemas();
         }
         mount.reindex_nodes();
+        if !mount.bundle.instances.is_empty() {
+            mount.finish_state_handles(&mut self.attachments, 0)?;
+        }
+        mount.link_state_handles(&mut self.attachments)?;
         mount.classify_secret_targets(self.store, self.prior_state);
         Ok(())
     }
@@ -1210,7 +1216,7 @@ impl<'a> Build<'a> {
         }
         self.mount.clear_staging();
         self.mount.scratch.deferred_parts.clear();
-        self.attachments = Default::default();
+        self.attachments = super::attachments::Cursor::new(&self.mount.bundle.program);
         self.mount.bundle.nodes.clear();
         self.mount.bundle.instances.clear();
         self.mount.bundle.secret_targets.clear();
@@ -1638,6 +1644,24 @@ impl<'a> Build<'a> {
                 && owner.records[index..owner.records[index].end]
                     .iter()
                     .all(|record| {
+                        // Detached subtrees have no way to reconstruct an external
+                        // skin host, including a part in an initially empty arm.
+                        if record.tag == rom::PART
+                            && std::iter::successors(site.parent, |&i| {
+                                self.mount.bundle.nodes[i].parent
+                            })
+                            .any(|i| {
+                                self.mount.bundle.nodes[i].props().iter().any(|p| {
+                                    p.binding.key
+                                        == style::PropKey::Builtin(
+                                            fret_loader::schema::BuiltinProp::Skin,
+                                        )
+                                        && self.mount.skin_has_part(p.binding.dag, record.symbol)
+                                })
+                            })
+                        {
+                            return false;
+                        }
                         !matches!(
                             record.tag,
                             rom::STATE
@@ -1958,7 +1982,7 @@ impl<'a> Build<'a> {
                     .program
                     .string(arg.symbol)
                     .filter(|name| *name != "anchor")
-                    .map(SmolStr::new)
+                    .map(|name| (SmolStr::new(name), arg.symbol))
                     .or(part);
             }
         }
@@ -2003,7 +2027,8 @@ impl<'a> Build<'a> {
             // A single native fallback exporting the slot's visual part supplies
             // its base skin to a replacement of the same primitive. Keep the
             // skin's lexical bindings but evaluate pseudo states on the fill.
-            let base_skin = part.as_deref().and_then(|name| {
+            let base_skin = part.as_ref().and_then(|(name, _)| {
+                let name = name.as_str();
                 let (body, _) = owner.children(index).find(|(_, r)| r.tag == rom::BODY)?;
                 let mut children = owner.children(body);
                 let (root, record) = children.next()?;
@@ -2043,8 +2068,9 @@ impl<'a> Build<'a> {
                     node.features.relink(&node.props);
                     node.direct = style::DirectPlan::CASCADE;
                 }
-                if let Some(part) = &part {
+                if let Some((part, symbol)) = &part {
                     self.mount.set_visual_part_name(index, part.clone())?;
+                    self.link_part_skin(index, site.parent, site.instance, *symbol);
                 }
                 if let Some(handle) = &handle
                     && style::gates_pass(
@@ -2055,8 +2081,9 @@ impl<'a> Build<'a> {
                         index,
                     )
                 {
-                    self.mount.bundle.instances[site.instance]
-                        .bind_handle(handle.clone(), self.mount.bundle.nodes[index].node);
+                    let node = self.mount.bundle.nodes[index].node;
+                    self.attachments.publish_handle(node, index);
+                    self.mount.bundle.instances[site.instance].bind_handle(handle.clone(), node);
                 }
             }
         }
@@ -2414,6 +2441,8 @@ impl<'a> Build<'a> {
             handle,
             projects_directives,
         } = finish;
+        self.mount
+            .finish_state_handles(&mut self.attachments, instance)?;
         for (&(caller, slot), read) in &self.ports {
             if caller == site.instance
                 && read.instance == instance
@@ -2478,6 +2507,7 @@ impl<'a> Build<'a> {
         if let Some(handle) = handle
             && let Some(node) = self.mount.bundle.nodes.get(before)
         {
+            self.attachments.publish_handle(node.node, before);
             self.mount.bundle.instances[site.instance].bind_handle(handle, node.node);
         }
         Ok(())
@@ -2517,7 +2547,7 @@ impl<'a> Build<'a> {
             if part.tag != rom::PART {
                 return None;
             }
-            Some((self.mount.bundle.program.string(part.symbol)?, part.flags))
+            Some((bundle.string(part.symbol)?, part.flags))
         });
         // A wrapper's root export belongs to its own skin or its own wrapped
         // controller (`self_part`). Only the caller or a slot can assign that
@@ -2631,7 +2661,7 @@ impl<'a> Build<'a> {
         for &(instance, directive) in site.root_directives.iter().rev() {
             let owner = &self.mount.bundle.rom.owners[&self.mount.bundle.instances[instance].owner];
             if let Some(outer) = self.mount.bundle.rom.attachments.get(owner.id, directive) {
-                metadata.merge(outer, own_controller)?;
+                metadata.merge(outer, instance, own_controller)?;
                 continue;
             }
             collect_directive(
@@ -2785,6 +2815,11 @@ impl<'a> Build<'a> {
         }
         let owner =
             &self.mount.bundle.rom.owners[&self.mount.bundle.instances[site.instance].owner];
+        let visual_parts = owner
+            .children(index)
+            .filter(|(_, r)| r.tag == rom::PART)
+            .map(|(_, r)| r.symbol)
+            .collect::<SmallVec<[u32; 1]>>();
         let parts = owner
             .children(index)
             .filter(|(_, record)| record.tag == rom::PART && record.flags == 1)
@@ -2908,6 +2943,9 @@ impl<'a> Build<'a> {
             secret,
             ..template.instantiate(admitted, identity, site.instance, site.parent)
         });
+        for symbol in visual_parts {
+            self.link_part_skin(parent, site.parent, site.instance, symbol);
+        }
         if let Some(plan) = &self.mount.bundle.nodes[parent].initial {
             plan.prepare(self.mount, parent, self.tree, self.store);
         }
@@ -2941,6 +2979,7 @@ impl<'a> Build<'a> {
         }
         self.mount.refresh_hud_scale(parent, self.store, self.tree);
         if let Some(handle) = handle {
+            self.attachments.publish_handle(node, parent);
             self.mount.bundle.instances[site.instance].bind_handle(handle, node);
         }
         if !self.check_scoped_isolation(Some(parent)) {
@@ -2982,6 +3021,53 @@ impl<'a> Build<'a> {
                 ..site.clone()
             },
         )))
+    }
+
+    /// Resolve a part in the publishing scope, even when its endpoint belongs
+    /// to a projected slot or a different component. Keep cached templates local.
+    fn link_part_skin(
+        &mut self,
+        endpoint: usize,
+        mut parent: Option<usize>,
+        instance: usize,
+        symbol: u32,
+    ) {
+        let scope = self.mount.bundle.instances[instance].state_scope;
+        let mut inherited = Vec::new();
+        while let Some(host) = parent {
+            let source = &self.mount.bundle.nodes[host];
+            if self.mount.bundle.instances[source.instance].state_scope != scope {
+                break;
+            }
+            if self.mount.bundle.nodes[endpoint]
+                .props()
+                .iter()
+                .any(|p| p.capture == (style::Capture::SkinPart { symbol, host }))
+            {
+                parent = source.parent;
+                continue;
+            }
+            for prop in source.props() {
+                if prop.binding.key
+                    == style::PropKey::Builtin(fret_loader::schema::BuiltinProp::Skin)
+                    && !matches!(prop.capture, style::Capture::SkinPart { .. })
+                    && self.mount.skin_has_part(prop.binding.dag, symbol)
+                {
+                    let mut linked = prop.clone();
+                    linked.instance = source.prop_instance(prop);
+                    linked.capture = style::Capture::SkinPart { symbol, host };
+                    inherited.push(linked);
+                }
+            }
+            parent = source.parent;
+        }
+        if !inherited.is_empty() {
+            let node = &mut self.mount.bundle.nodes[endpoint];
+            node.detach_properties();
+            node.props.splice(..0, inherited);
+            node.features.relink(&node.props);
+            node.direct = style::DirectPlan::link(&self.mount.bundle.program, &node.props);
+        }
     }
 
     fn link_call_parts(
@@ -3052,6 +3138,15 @@ impl<'a> Build<'a> {
             }
             .unwrap_or_default();
             if record.tag == rom::OVERRIDE_PART {
+                let watch_owner = self
+                    .mount
+                    .bundle
+                    .lifecycle
+                    .attachments
+                    .sites
+                    .get(&root)
+                    .and_then(|metadata| metadata.caller_base(site.instance))
+                    .map(|base| super::attachments::WatchOwner { node: root, base });
                 for endpoint in endpoints {
                     self.mount
                         .bundle
@@ -3061,6 +3156,7 @@ impl<'a> Build<'a> {
                         .entry(endpoint)
                         .or_default()
                         .push(CallerStyle {
+                            watch_owner,
                             instance: site.instance,
                             record: index,
                             theme_parent: site.theme_parent,
@@ -3075,6 +3171,7 @@ impl<'a> Build<'a> {
                         .ok_or(rom::INVALID)?,
                 );
                 for &endpoint in &endpoints {
+                    self.link_part_skin(endpoint, site.parent, site.instance, record.symbol);
                     let local = record.tag == rom::PART
                         && (record.flags == 0 || owner.payload(record).is_empty());
                     let forwarded = !local
@@ -3683,6 +3780,9 @@ impl<'a> Build<'a> {
 
     #[inline(never)]
     fn step_loop(&mut self, frame: &mut LoopFrame) -> Result<Option<(usize, Site)>, BundleError> {
+        if let Some((id, _, _)) = frame.active_row {
+            self.mount.finish_state_handles(&mut self.attachments, id)?;
+        }
         if let Some((id, first, _)) = frame.active_row
             && !frame.virtualized
             && let Some(scope) = frame.site.scope
@@ -4433,11 +4533,10 @@ fn collect_body(
     portal_host: &mut bool,
     guards: SmallVec<[Guard; 2]>,
 ) {
-    let mut pending: SmallVec<[(usize, SmallVec<[Guard; 2]>); 4]> =
-        SmallVec::from_iter([(index, guards)]);
-    while let Some((body_index, guards)) = pending.pop() {
-        let mut nested_when: SmallVec<[(usize, SmallVec<[Guard; 2]>); 4]> = SmallVec::new();
-        for (i, record) in owner.children(body_index) {
+    let mut pending = SmallVec::<[_; 4]>::new();
+    pending.push((owner.children(index), guards));
+    while let Some((mut children, guards)) = pending.pop() {
+        while let Some((i, record)) = children.next() {
             match record.tag {
                 rom::PROPERTY | rom::BINDING => {
                     props.extend(owner.refs(record).map(|binding| super::Property {
@@ -4477,12 +4576,13 @@ fn collect_body(
                         dag,
                         sense: true,
                     });
-                    nested_when.push((i, nested));
+                    pending.push((children, guards));
+                    pending.push((owner.children(i), nested));
+                    break;
                 }
                 _ => {}
             }
         }
-        pending.extend(nested_when.into_iter().rev());
     }
 }
 

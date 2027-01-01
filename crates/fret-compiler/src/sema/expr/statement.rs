@@ -95,7 +95,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                     }
                 }
             }
-            HirStmt::Control(Control::Spread(_), sc) if self.body.root().kind == ItemKind::Skin => {
+            HirStmt::Control(Control::Spread(_), sc) => {
                 self.check_skin_spread(sc, env);
             }
             HirStmt::SkinMatch(id) => {

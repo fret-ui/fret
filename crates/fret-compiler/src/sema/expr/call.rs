@@ -301,6 +301,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             if sym.kind == ItemKind::Skin
                 && let Some((_, _, skin)) = self.universe.body(sym.owner)
             {
+                self.check_skin_operand(expr_id);
                 for (e, expected) in self.skin_arguments(expr_id, args, sym.owner, skin) {
                     let ty = self.check_expr(e, env, expected).await;
                     self.check_skin_selector(sym.owner, e, ty, expected);

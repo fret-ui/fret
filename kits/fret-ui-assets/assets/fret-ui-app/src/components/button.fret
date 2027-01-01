@@ -488,7 +488,7 @@ export skin ButtonSkin(variant: ButtonVariant = .Solid) {
                     border_color: $AppTokens.accent.selection_mark
                 },
                 _ => {
-                    bg: $AppTokens.accent.selection_subtle
+                    when !.pressed { bg: $AppTokens.accent.selection_subtle }
                     border_color: $AppTokens.accent.selection_mark
                 },
             }
@@ -714,7 +714,7 @@ export(package) component PressButton(
         test_id: test_id,
     )
         @wire(headless::Button::Trigger)
-        state_scope button_trigger
+        @state_scope(button_trigger)
         as export part trigger: Skin<Paint, Typography> {
         when role == .Link && !.disabled { cursor: .pointer }
         when size == .Icon && joined && joined_orientation == .Horizontal {
@@ -819,7 +819,7 @@ export component HoldButton(
         test_id: test_id,
     )
         @wire(headless::HoldButton::Trigger)
-        state_scope button_trigger
+        @state_scope(button_trigger)
         as export part trigger: Skin<Paint, Typography> {
         when role == .Link && !.disabled { cursor: .pointer }
         when size == .Icon && joined && joined_orientation == .Horizontal { pad_y: 7dp }

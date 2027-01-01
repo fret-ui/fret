@@ -216,7 +216,7 @@ export component OutlinerRow(
         item_key: row_key,
         a11y_label: full_label,
         disabled: disabled,
-    ) state_scope outliner_row as export part item: Skin<Paint> {
+    ) @state_scope(outliner_row) as export part item: Skin<Paint> {
         when drop_zone == "before" {
             box_shadow: { inset: true, offset_y: 1px, color: $StudioTokens.focus.color }
         }
@@ -346,7 +346,7 @@ export(package) component OutlinerPoolRow(
         item_key: row_key,
         a11y_label: label,
         ...root,
-    ) state_scope outliner_row as export part item: Skin<Paint> {
+    ) @state_scope(outliner_row) as export part item: Skin<Paint> {
         when .drop_target && drop_zone == "before" {
             box_shadow: { inset: true, offset_y: 1px, color: $StudioTokens.focus.color }
         }

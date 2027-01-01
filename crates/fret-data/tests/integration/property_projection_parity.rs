@@ -1777,7 +1777,10 @@ fn mod_allowlist_and_part_guards_survive_section_0x0e() {
                 record.u16_le(32).map(u32::from),
                 Some(PseudoState::HOVERED.bits())
             );
-            assert_eq!(record.u16_le(34), Some(0));
+            assert_eq!(
+                record.u16_le(34).map(u32::from),
+                Some(PseudoState::DISABLED.bits())
+            );
         }
         offset += 32 + 8 * guards as usize;
         offset += rom_bindings_offset(&section[offset..]);

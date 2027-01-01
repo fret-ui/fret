@@ -1271,8 +1271,7 @@ impl<'a> LowerScratch<'a> {
                 }
             }
         }
-        let scope_shadowed = k == K::PostfixField && self.locals.iter().any(|l| l.name == "scope");
-        let value = b.reduce(k, parent, children, span, scope_shadowed)?;
+        let value = b.reduce(k, parent, children, span)?;
         if let Some(site) = match k {
             K::ForSource => Some(DigestSite::LoopHeader),
             K::ForNode => Some(DigestSite::Loop),
@@ -1673,7 +1672,6 @@ impl<'a> Builder<'a> {
         parent: K,
         c: &[Child<'a>],
         span: TextRange,
-        scope_shadowed: bool,
     ) -> Result<Value<'a>, ArenaError> {
         use Value as V;
         let mut exprs = c.iter().filter_map(Child::expr);
@@ -1784,7 +1782,6 @@ impl<'a> Builder<'a> {
                             .unwrap_or_default(),
                     )?,
                     optional: has(c, K::QuestionDot),
-                    scope_shadowed,
                 },
                 K::PostfixIndex => E::Index {
                     base: needed()?,
@@ -2864,9 +2861,9 @@ component P(inout x: Bool, inout? y: Bool?, inout? bad: Int = state(0), inout z:
         let source = format!(
             r#"@fret(1)
 component Card(...root: Props<Control>) wraps headless::Tabs::Trigger {{
- row &card(...root<Layout - pad - gap, Paint, Motion>) state_scope panel @item_group @wire(headless::Tabs::Panel)
+ row &card(...root<Layout - pad - gap, Paint, Motion>) @state_scope(panel) @item_group @wire(headless::Tabs::Panel)
  @theme(apply: light, patch: {{ $pkg::Ui.bg: .transparent, ink: .inherit, nested {{ fg: #fff, "2xl" {{ size: 4dp + 2dp }} }}, $Ui.scale["2xl"]: {{ ...$Ui.text.body, size: 16rem }} }}) {{
- state_scope group;
+ @state_scope(group);
  export slot @deprecated(note: "old")
  export slot {{ title, caption = label }}
  export on {{ press, change = updated }}

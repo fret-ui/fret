@@ -918,18 +918,29 @@ fn after(node: &SyntaxNode, mut scope: ByteSpan) -> ByteSpan {
     scope
 }
 
-fn skin_expression(value: &SyntaxNode) -> bool {
-    let Some(parent) = value.parent() else {
-        return false;
-    };
-    let site = if parent.kind() == K::Binding {
-        parent.parent()
-    } else {
-        Some(parent)
-    };
-    site.filter(|site| matches!(site.kind(), K::Actual | K::Property))
-        .and_then(key)
-        .is_some_and(|key| trimmed(&key).0 == "skin")
+/// Whether the expression denotes a skin result rather than a selector condition.
+pub fn skin_expression(value: &SyntaxNode) -> bool {
+    let mut operand = value;
+    while let Some(parent) = operand.parent() {
+        match parent.kind() {
+            K::Binding | K::ListExpr | K::ParenExpr => {}
+            K::TernaryExpr => {
+                // The condition remains a value reference, only arms denote skins.
+                if ast::TernaryExpr::cast(parent.clone())
+                    .and_then(|e| e.operands().next())
+                    .is_some_and(|condition| condition.syntax().range() == operand.range())
+                {
+                    return false;
+                }
+            }
+            K::Actual | K::Property => {
+                return key(parent).is_some_and(|key| trimmed(&key).0 == "skin");
+            }
+            _ => return false,
+        }
+        operand = parent;
+    }
+    false
 }
 
 fn expression_reference(value: &SyntaxNode) -> ReferenceKind {

@@ -42,6 +42,7 @@ impl MountedBundle {
 
     // Preserve the cascade for skins. Only static layout and paint values and
     // local pseudo guards may bypass candidate resource and topology checks.
+    // Lists and conditional calls require the ordinary ordered cascade.
     fn display_skin(&self, dag: u32) -> bool {
         let Some(constant) = rom::literal(&self.bundle.program, dag) else {
             return false;

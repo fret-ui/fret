@@ -15,7 +15,7 @@ use crate::source::{ByteSpan, Position, TextEdit, sha256};
 pub use assist::{Completion, CompletionKind, Hover, complete, hover, hover_projection};
 pub(crate) use assist::{DescriptorSite, DescriptorSiteKind};
 pub use composition::grouped_forwarding_at;
-pub use index::{deprecation, documentation};
+pub use index::{deprecation, documentation, skin_expression};
 pub use module_scope::{ImportedSymbol, SymbolSite};
 pub(crate) use projection::{ProjectedTag, imported_document, resolve_projected_tag};
 pub use rename::{Projection, RenameDocument, RenameError, plan_rename, plan_rename_with_catalog};

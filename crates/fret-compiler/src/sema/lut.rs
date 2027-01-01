@@ -60,7 +60,7 @@ pub struct StateTable<M = u32> {
     pub buckets: Vec<[(u32, usize); 2]>,
     /// Semantic cascade tier per guard, in source order.
     pub tiers: Vec<u8>,
-    /// Per-guard implicit enabled-only filters in lexical order.
+    /// Whether each guard contains an implicitly gated interaction atom, in lexical order.
     pub auto_disabled_gate: Vec<bool>,
     pub(crate) authored_mask: u32,
     /// Previous sibling in an exclusive when/match ladder.
@@ -91,7 +91,48 @@ pub struct ThemeSkinLut<M = u32> {
 }
 
 type LetEntry = (String, Option<Handle<HirType>>, ExprId);
-type LetEnv = Vec<LetEntry>;
+pub(crate) type LetEnv = Vec<LetEntry>;
+
+pub(super) fn resolve_let(lets: &[LetEntry], name: &str) -> Option<usize> {
+    lets.iter().rposition(|(key, _, _)| key == name)
+}
+
+/// Resolve an alias in the environment visible before its own declaration.
+pub(crate) fn guard_operand(
+    b: &BodyHir,
+    mut e: ExprId,
+    lets: &[LetEntry],
+    mut end: usize,
+) -> (ExprId, usize) {
+    loop {
+        e = super::unwrap_group(b, e);
+        let Some(&HirExpr::Ident(sym)) = b.exprs().get(e) else {
+            return (e, end);
+        };
+        let Some(pos) = b.text(sym).and_then(|name| resolve_let(&lets[..end], name)) else {
+            return (e, end);
+        };
+        e = lets[pos].2;
+        end = pos;
+    }
+}
+fn bool_operand(b: &BodyHir, mut e: ExprId, lets: &[LetEntry], mut end: usize) -> Option<bool> {
+    let mut inverted = false;
+    loop {
+        (e, end) = guard_operand(b, e, lets, end);
+        match b.exprs().get(e)? {
+            HirExpr::Literal(Literal::Bool(v)) => return Some(*v ^ inverted),
+            HirExpr::Unary {
+                op: UnaryOp::Not,
+                expr,
+            } => {
+                e = *expr;
+                inverted = !inverted;
+            }
+            _ => return None,
+        }
+    }
+}
 
 fn target_name(b: &BodyHir, block: Block) -> Option<String> {
     b.block(block)?.iter().find_map(|st| match *st {
@@ -101,7 +142,10 @@ fn target_name(b: &BodyHir, block: Block) -> Option<String> {
     })
 }
 
-fn let_binding(b: &BodyHir, binding: Block) -> Option<(String, Option<Handle<HirType>>, ExprId)> {
+pub(crate) fn let_binding(
+    b: &BodyHir,
+    binding: Block,
+) -> Option<(String, Option<Handle<HirType>>, ExprId)> {
     let mut name = None;
     let mut ty = None;
     let mut expr = None;
@@ -361,40 +405,14 @@ impl PseudoBits for u32 {
 pub(crate) fn pseudo<M: PseudoBits>(name: &str) -> Option<M> {
     M::bit(name)
 }
-// An explicit enabled-only conjunct is equivalent to the
-// implicit gate. It cannot contribute any disabled-state styles.
-pub(crate) fn enabled_only(b: &BodyHir, e: ExprId) -> bool {
-    let mut work = vec![e];
-    while let Some(e) = work.pop() {
-        match b.exprs().get(super::unwrap_group(b, e)) {
-            Some(&HirExpr::Binary {
-                op: BinaryOp::And,
-                lhs,
-                rhs,
-            }) => work.extend([rhs, lhs]),
-            Some(&HirExpr::Unary {
-                op: UnaryOp::Not,
-                expr,
-            }) if super::dot_member_name(b, expr) == Some("disabled") => return true,
-            Some(&HirExpr::Binary {
-                op: op @ (BinaryOp::Equal | BinaryOp::NotEqual),
-                lhs,
-                rhs,
-            }) => {
-                for (state, value) in [(lhs, rhs), (rhs, lhs)] {
-                    if super::dot_member_name(b, state) == Some("disabled")
-                        && let Some(HirExpr::Literal(Literal::Bool(v))) =
-                            b.exprs().get(super::unwrap_group(b, value))
-                        && *v == (op == BinaryOp::NotEqual)
-                    {
-                        return true;
-                    }
-                }
-            }
-            _ => {}
+// Only positive disabled predicates promote a guard to the disabled tier.
+pub(crate) fn enabled_only(b: &BodyHir, e: ExprId, lets: &[LetEntry]) -> bool {
+    !positive_atom(b, e, lets, |b, id| match b.exprs().get(id) {
+        Some(HirExpr::Field { field, .. }) if b.state_receiver(id).is_some() => {
+            b.text(*field) == Some("disabled")
         }
-    }
-    false
+        _ => super::dot_member_name(b, id) == Some("disabled"),
+    })
 }
 pub(crate) fn is_env_preference_token(b: &BodyHir, s: Slice<Symbol>) -> bool {
     let Some(segs) = s.get(b.names()) else {
@@ -415,10 +433,7 @@ fn is_preference_leaf(b: &BodyHir, id: ExprId) -> bool {
             has_argument_list: false,
             ..
         }) => matches!(b.text(*name), Some("high_contrast" | "reduced_motion")),
-        Some(HirExpr::Field { field, .. })
-            if b.state_receiver(id).is_some()
-                || super::component::state_receiver(b, id).is_some() =>
-        {
+        Some(HirExpr::Field { field, .. }) if b.state_receiver(id).is_some() => {
             matches!(b.text(*field), Some("high_contrast" | "reduced_motion"))
         }
         Some(HirExpr::TokenRef(s, _)) => is_env_preference_token(b, *s),
@@ -429,48 +444,66 @@ fn is_preference_leaf(b: &BodyHir, id: ExprId) -> bool {
 // Only positive preference overrides (`.high_contrast`, `.reduced_motion`,
 // `$env.prefers_*`) enter Tier 3. Negated opt-outs such as `!.high_contrast`
 // keep their normal semantic tier so they cannot override later Tier 1/2 rules.
-pub(crate) fn preference_override(b: &BodyHir, e: ExprId) -> bool {
-    let mut pending = vec![(e, false)];
-    while let Some((e, negated)) = pending.pop() {
+pub(crate) fn preference_override(b: &BodyHir, e: ExprId, lets: &[LetEntry]) -> bool {
+    positive_atom(b, e, lets, is_preference_leaf)
+}
+fn positive_atom(
+    b: &BodyHir,
+    e: ExprId,
+    lets: &[LetEntry],
+    leaf: fn(&BodyHir, ExprId) -> bool,
+) -> bool {
+    let mut pending = vec![(e, false, lets.len())];
+    let mut visited = BTreeSet::new();
+    while let Some((e, negated, len)) = pending.pop() {
+        if !visited.insert((e, negated, len)) {
+            continue;
+        }
         let id = super::unwrap_group(b, e);
-        if is_preference_leaf(b, id) {
+        if leaf(b, id) {
             if !negated {
                 return true;
             }
             continue;
         }
         match b.exprs().get(id) {
+            Some(&HirExpr::Ident(sym)) => {
+                if let Some(pos) = b.text(sym).and_then(|name| resolve_let(&lets[..len], name)) {
+                    pending.push((lets[pos].2, negated, pos));
+                }
+            }
             Some(&HirExpr::Unary {
                 op: UnaryOp::Not,
                 expr,
-            }) => pending.push((expr, !negated)),
+            }) => pending.push((expr, !negated, len)),
             Some(&HirExpr::Binary {
                 op: BinaryOp::And | BinaryOp::Or,
                 lhs,
                 rhs,
-            }) => pending.extend([(rhs, negated), (lhs, negated)]),
+            }) => pending.extend([(rhs, negated, len), (lhs, negated, len)]),
             Some(&HirExpr::Binary {
                 op: op @ (BinaryOp::Equal | BinaryOp::NotEqual),
                 lhs,
                 rhs,
             }) => {
-                let bool_lit = |x| match b.exprs().get(super::unwrap_group(b, x)) {
-                    Some(HirExpr::Literal(Literal::Bool(v))) => Some(*v),
-                    _ => None,
-                };
+                let bool_lit = |x| bool_operand(b, x, lets, len);
                 if let Some(v) = bool_lit(rhs) {
-                    pending.push((lhs, negated ^ (v == (op == BinaryOp::NotEqual))))
+                    pending.push((lhs, negated ^ (v == (op == BinaryOp::NotEqual)), len))
                 } else if let Some(v) = bool_lit(lhs) {
-                    pending.push((rhs, negated ^ (v == (op == BinaryOp::NotEqual))))
+                    pending.push((rhs, negated ^ (v == (op == BinaryOp::NotEqual)), len))
                 } else {
-                    pending.extend([(rhs, false), (lhs, false)])
+                    pending.extend([(rhs, false, len), (lhs, false, len)])
                 }
             }
             Some(&HirExpr::Ternary {
                 cond,
                 then_expr,
                 else_expr,
-            }) => pending.extend([(else_expr, negated), (then_expr, negated), (cond, false)]),
+            }) => pending.extend([
+                (else_expr, negated, len),
+                (then_expr, negated, len),
+                (cond, false, len),
+            ]),
             _ => {}
         }
     }
@@ -483,7 +516,8 @@ const DISABLED: u32 = fret_loader::PseudoStateMask::DISABLED;
 // (such as .checked, .indeterminate, .selected, .invalid, .open, .first_item)
 // remain active under .disabled while Tier 2 `when .disabled` rules win on
 // overlapping properties.
-const TRANSIENT_INTERACTIVE: u32 = fret_loader::PseudoStateMask::HOVERED
+/// Pseudo-state reads subject to implicit disabled gating.
+pub(crate) const TRANSIENT_INTERACTIVE: u32 = fret_loader::PseudoStateMask::HOVERED
     | fret_loader::PseudoStateMask::ACTIVE
     | fret_loader::PseudoStateMask::FOCUSED
     | fret_loader::PseudoStateMask::FOCUS_VISIBLE
@@ -517,7 +551,7 @@ impl Cascade {
         Self {
             tier: self.tier.max(tier),
             explicit_disabled,
-            auto_disabled_gate: !explicit_disabled && (self.auto_disabled_gate || interactive),
+            auto_disabled_gate: !explicit_disabled && interactive,
         }
     }
     pub fn otherwise(self, previous: Self) -> Self {
@@ -539,6 +573,7 @@ pub(super) struct Predicate<'a> {
     pub(super) lets: Cow<'a, LetEnv>,
     bits: u32,
     probing: bool,
+    gate_transient: bool,
     mask: Option<&'a Cell<u32>>,
 }
 
@@ -551,6 +586,7 @@ impl Predicate<'_> {
             lets: Default::default(),
             bits: self.bits,
             probing: self.probing,
+            gate_transient: self.gate_transient,
             mask: self.mask,
         }
     }
@@ -570,6 +606,9 @@ impl Predicate<'_> {
     pub(super) fn member(&self, name: &str) -> Option<V> {
         if let Some(bit) = pseudo::<u32>(name).or((name == "rtl").then_some(RTL)) {
             self.observe(bit);
+            if self.gate_transient && bit & TRANSIENT_INTERACTIVE != 0 {
+                return Some(V::Bool(false));
+            }
             return (!self.probing || bit == DISABLED).then_some(V::Bool(self.bits & bit != 0));
         }
         if matches!(name, "high_contrast" | "reduced_motion") {
@@ -597,6 +636,61 @@ impl Predicate<'_> {
             locals: &self.locals,
         }
         .infer_type(id, &self.lets, 64)
+    }
+}
+
+/// Mod guards share LUT alias resolution and per-atom disabled gating.
+pub(super) struct MotionGuard {
+    pub owner: OwnerId,
+    pub expr: ExprId,
+    pub lets: LetEnv,
+    pub cascade: Cascade,
+}
+impl MotionGuard {
+    pub fn evaluate(
+        &self,
+        resolver: &mut HirResolver<'_>,
+        b: &BodyHir,
+        bits: u32,
+        mask: Option<&Cell<u32>>,
+    ) -> Option<bool> {
+        let probe = Predicate {
+            locals: Default::default(),
+            args: Default::default(),
+            param_types: Cow::Owned(
+                b.params()
+                    .values()
+                    .iter()
+                    .filter_map(|p| Some((b.text(p.name)?.to_owned(), resolver.types.unknown())))
+                    .collect(),
+            ),
+            lets: Cow::Borrowed(&self.lets),
+            bits,
+            probing: false,
+            gate_transient: mask.is_none()
+                && bits & DISABLED != 0
+                && self.cascade.auto_disabled_gate,
+            mask,
+        };
+        match resolver.eval_predicate(self.owner, b, self.expr, probe) {
+            Some(V::Bool(value)) => Some(value),
+            _ => None,
+        }
+    }
+    pub fn collect(&mut self, resolver: &mut HirResolver<'_>, b: &BodyHir) -> u32 {
+        let mask = Cell::new(0);
+        self.evaluate(resolver, b, 0, Some(&mask));
+        self.cascade = self.cascade.child(
+            mask.get(),
+            enabled_only(b, self.expr, &self.lets),
+            preference_override(b, self.expr, &self.lets),
+        );
+        (mask.get() & !PREFERENCE)
+            | if self.cascade.auto_disabled_gate {
+                DISABLED
+            } else {
+                0
+            }
     }
 }
 
@@ -833,6 +927,7 @@ fn states(
                     lets: Cow::Borrowed(&guard_lets[idx]),
                     bits: 0,
                     probing: false,
+                    gate_transient: false,
                     mask: Some(&mask),
                 },
             );
@@ -842,7 +937,11 @@ fn states(
         let cascade = if s.otherwise.contains(&idx) {
             inherited.otherwise(s.previous[idx].map_or(inherited, |p| cascades[p]))
         } else {
-            inherited.child(mask, enabled_only(b, e), preference_override(b, e))
+            inherited.child(
+                mask,
+                enabled_only(b, e, &guard_lets[idx]),
+                preference_override(b, e, &guard_lets[idx]),
+            )
         };
         cascades.push(cascade);
         s.tiers.push(cascade.tier);
@@ -903,11 +1002,10 @@ fn states(
                 for (n, &(e, parent)) in s.guards.iter().enumerate() {
                     let previous = s.previous[n].map_or(Some(false), |p| matched[p]);
                     let outer = parent.map_or(Some(true), |p| active[p]);
-                    let dynamic = masks[n] & !(DISABLED | PREFERENCE);
-                    let condition = if outer == Some(false)
-                        || previous == Some(true)
-                        || disabled && s.auto_disabled_gate[n]
-                    {
+                    let gated = disabled && !cascades[n].explicit_disabled;
+                    let dynamic = masks[n]
+                        & !(DISABLED | PREFERENCE | if gated { TRANSIENT_INTERACTIVE } else { 0 });
+                    let condition = if outer == Some(false) || previous == Some(true) {
                         Some(false)
                     } else if s.otherwise.contains(&n) {
                         Some(true)
@@ -923,6 +1021,7 @@ fn states(
                                 lets: Cow::Borrowed(&guard_lets[n]),
                                 bits: base | bits,
                                 probing,
+                                gate_transient: gated,
                                 mask: None,
                             },
                         );
@@ -1157,7 +1256,63 @@ fn collect_row_template_targets(
 
 use crate::query::collect_binding_owners;
 
+// Scan the complete statement arena, including parts and unreachable match arms.
+// A grey vertex is always on the current path, so diagnostics include the cycle.
+fn check_spread_graph(i: &Inputs) -> Result<(), QueryError> {
+    let u = i.universe();
+    let mut done = BTreeSet::new();
+    let mut active = BTreeMap::new();
+    let mut path = Vec::new();
+    for &root in i.tables.values().flat_map(|t| t.skins.keys()) {
+        let mut work = vec![(root, false)];
+        while let Some((owner, exit)) = work.pop() {
+            if exit {
+                done.insert(owner);
+                active.remove(&owner);
+                path.pop();
+                continue;
+            }
+            if done.contains(&owner) {
+                continue;
+            }
+            let Some((snap, _, body)) = u.body(owner) else {
+                continue;
+            };
+            if let Some(&start) = active.get(&owner) {
+                path.push(owner);
+                let names = path[start..]
+                    .iter()
+                    .filter_map(|o: &OwnerId| {
+                        i.tables.get(&o.file)?.skins.get(o).map(|s| s.name.as_str())
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" -> ");
+                return Err(QueryError::PackageLoad(vec![CompilerDiagnostic::error(
+                    "E416",
+                    u.path(owner.file),
+                    super::owner_span(snap, owner),
+                    format!("cyclic skin spread: {names}"),
+                )]));
+            }
+            active.insert(owner, path.len());
+            path.push(owner);
+            work.push((owner, true));
+            for &stmt in body.stmts().iter().rev() {
+                if let HirStmt::Control(Control::Spread(_), block) = stmt
+                    && let Some(name) = target_name(body, block)
+                    && let Some(sym) = u.resolve(owner.file, &name)
+                    && sym.kind == ItemKind::Skin
+                {
+                    work.push((sym.owner, false));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn specialize(root: PackageId, i: &Inputs) -> Result<ThemeSkinLut<u32>, QueryError> {
+    check_spread_graph(i)?;
     package::validate(root, i)?;
     let u = i.universe();
     let mut lut = ThemeSkinLut::default();
@@ -1307,6 +1462,7 @@ fn block_bindings_shadow_skin_lets_and_parameters_during_probing() {
                 lets: Cow::Owned(lets),
                 bits: 0,
                 probing: true,
+                gate_transient: false,
                 mask: None,
             };
             assert_eq!(
@@ -1349,6 +1505,7 @@ skin Badge(count: Int) {
         lets: Default::default(),
         bits: 0,
         probing: false,
+        gate_transient: false,
         mask: Some(&mask),
     };
     let universe = inputs.universe();

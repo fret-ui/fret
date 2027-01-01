@@ -2141,14 +2141,22 @@ impl MountedBundle {
         projection.seeded_pseudo_mask = seeded_mask;
         projection.seeded_pseudo_bits = seeded_bits;
         projection.preview_pseudo = preview;
-        let mut skins = SkinCascade::default();
+        let mut tiers = 0;
+        let has_skin = node.features.has(Features::SKIN);
         for prop in node.props() {
-            skins.tiers |= 1 << property_tier(prop);
+            tiers |= 1 << property_tier(prop);
         }
+        // Reuse both variable-length lists across projections. Nodes without
+        // skins need neither storage nor a checkout.
+        let mut lease =
+            has_skin.then(|| super::super::LocalScratch::checkout(&self.scratch.skin_cascade));
+        let mut empty = SkinCascade::default();
+        let skins = lease.as_mut().map_or(&mut empty, |l| &mut l.value);
+        skins.tiers = tiers;
         while skins.tiers != 0 {
             let tier = skins.tiers.trailing_zeros() as usize;
             scope.cascade = super::LAYERS[tier];
-            self.project_style_layer(index, &scope, tree, projection, &mut skins)?;
+            self.project_style_layer(index, &scope, tree, projection, skins)?;
             skins.tiers &= !((2 << tier) - 1);
         }
         scope.cascade = Cascade::All;
@@ -2168,6 +2176,10 @@ impl MountedBundle {
                     input.image = image;
                     input.hud_factor = scope.hud_factor;
                     input.probe = projection.probe;
+                    // The endpoint receives the write and supplies local pseudos.
+                    // Remote reads belong to the call site's relocated watch table.
+                    input.watch_owner = caller.watch_owner;
+                    input.rtl = scope.rtl;
                     input.pseudo = scope.pseudo;
                     input.scroll = scope.scroll;
                     input.scroll_values = scope.scroll_values;
@@ -2312,6 +2324,16 @@ impl MountedBundle {
                 let layer = property_tier(prop);
                 let mut input = projection.projected_inputs(scope, node, tree.tree());
                 input.inherited_tier = layer;
+                if let super::Capture::SkinPart { symbol, host } = prop.capture {
+                    input.skin_part = Some(symbol);
+                    // The part is the write target. Both sources of state live on the host.
+                    input.pseudo_subject = Some(host);
+                    input.watch_owner = Some(super::super::attachments::WatchOwner {
+                        node: host,
+                        base: 0,
+                    });
+                    input = projection.projected_inputs(&input, node, tree.tree());
+                }
                 if scope.cascade.includes(layer) || layer < skins.rebuild_before {
                     let (_, matched) =
                         self.bundle
@@ -2330,15 +2352,23 @@ impl MountedBundle {
                         continue;
                     }
                     input.instance = Some(node.prop_instance(prop));
+                    skins.pending.clear();
+                    skins.args.clear();
                     let collected =
                         input.evaluate_style(bundle, prop.binding.dag, tree, |value, tree| {
-                            let mut calls = smallvec::SmallVec::<[SkinCall; 4]>::new();
-                            collect_skins(value, &input, tree, &mut calls)?;
-                            Ok::<_, BundleError>(calls)
+                            collect_skins(value, &input, tree, &mut skins.pending, &mut skins.args)
                         });
-                    if let Some(collected) = projection.faults.vm(node.node, "skin", collected) {
-                        for (id, values) in collected? {
-                            let call = projection.resolve_skin(id, &values, &input, node, tree)?;
+                    if let Some(result) = projection.faults.vm(node.node, "skin", collected) {
+                        result?;
+                        for (id, values) in skins.pending.drain(..) {
+                            let call = projection.resolve_skin(
+                                id,
+                                &skins.args[values],
+                                &mut skins.params,
+                                &input,
+                                node,
+                                tree,
+                            )?;
                             skins.tiers |= call.tiers;
                             skins.calls.push((property, call));
                         }
@@ -2356,7 +2386,7 @@ impl MountedBundle {
                             .property_reads
                             .push((input.instance, prop.binding.dag));
                     }
-                    projection.apply_skin(call, &input, node, tree, 0)?;
+                    projection.apply_skin(call, &skins.params, &input, node, tree, 0)?;
                 }
             }
         }
@@ -2865,15 +2895,31 @@ fn property_tier(prop: &super::super::Property) -> u16 {
 }
 
 #[derive(Default)]
-struct SkinCascade {
+/// Reusable per-projection storage for ordered skin layers.
+pub(in crate::runtime::mount) struct SkinCascade {
     tiers: u8,
     rebuild_before: u16,
-    calls: smallvec::SmallVec<[(usize, ResolvedSkin); 2]>,
+    calls: Vec<(usize, ResolvedSkin)>,
+    pending: Vec<SkinCall>,
+    args: Vec<(usize, UiValue)>,
+    params: Vec<(u16, UiValue)>,
+}
+
+impl super::super::ScratchBuffer for SkinCascade {
+    // A nested spread borrows its parent's resolved slice throughout evaluation.
+    const RETAINED: usize = 65;
+    fn clear_on_return(&mut self) {
+        self.rebuild_before = 0;
+        self.calls.clear();
+        self.pending.clear();
+        self.args.clear();
+        self.params.clear();
+    }
 }
 
 struct ResolvedSkin {
     id: u32,
-    params: smallvec::SmallVec<[(u16, UiValue); 8]>,
+    params: std::ops::Range<usize>,
     tiers: u8,
 }
 
@@ -3599,6 +3645,7 @@ impl<'a> Projection<'a> {
         &mut self,
         id: u32,
         values: &[(usize, UiValue)],
+        params: &mut Vec<(u16, UiValue)>,
         input: &Inputs<'_>,
         node: &Retained,
         tree: &mut vm::Scratch<'_>,
@@ -3613,7 +3660,7 @@ impl<'a> Projection<'a> {
             .owners
             .get(&skin.owner)
             .ok_or(rom::INVALID)?;
-        let mut params = smallvec::SmallVec::<[(u16, UiValue); 8]>::new();
+        let start = params.len();
         for (index, parameter) in skin.parameters.iter().enumerate() {
             let slot = parameter.slot;
             let defaults = owner
@@ -3627,7 +3674,7 @@ impl<'a> Projection<'a> {
                 defaults.filter(|binding| binding.slot == Some(slot)).last()
             {
                 let mut defaults = *input;
-                defaults.skin_params = Some(&params);
+                defaults.skin_params = Some(&params[start..]);
                 let result =
                     vm::evaluate_in_with(bundle, default.dag, &defaults, tree, |v, tree| {
                         v.value().to_owned_value(tree)
@@ -3655,12 +3702,17 @@ impl<'a> Projection<'a> {
                 _ => {}
             }
         }
-        Ok(ResolvedSkin { id, params, tiers })
+        Ok(ResolvedSkin {
+            id,
+            params: start..params.len(),
+            tiers,
+        })
     }
 
     fn apply_skin(
         &mut self,
         call: &ResolvedSkin,
+        resolved: &[(u16, UiValue)],
         input: &Inputs<'_>,
         node: &Retained,
         tree: &mut vm::Scratch<'_>,
@@ -3669,7 +3721,7 @@ impl<'a> Projection<'a> {
         MountLimitResource::SkinDepth.check(depth + 1, 64)?;
         let skin = &input.image.rom.skins[&call.id];
         let owner = &input.image.rom.owners[&skin.owner];
-        let params = &call.params;
+        let params = &resolved[call.params.clone()];
         let mut scope = self.projected_inputs(input, node, tree.tree());
         scope.skin_params = Some(params);
         if skin.row(params, scope.pseudo).is_none() {
@@ -3736,6 +3788,23 @@ impl<'a> Projection<'a> {
         }
         for (index, record) in owner.children(parent) {
             match record.tag {
+                fret_loader::RomRecordTag::PartSkin if input.skin_part == Some(record.symbol) => {
+                    let local = Inputs {
+                        skin_part: None,
+                        ..*input
+                    };
+                    self.apply_body(owner, index, &local, node, tree, depth + 1)?;
+                }
+                // Root spreads may introduce a part. Other root declarations
+                // never escape onto the descendant selected by that part.
+                _ if input.skin_part.is_some()
+                    && !matches!(
+                        record.tag,
+                        rom::SKIN_BODY | rom::SKIN_LEAF_BODY | rom::WHEN | rom::SKIN_SPREAD
+                    ) =>
+                {
+                    continue;
+                }
                 rom::PROPERTY if input.cascade.includes(input.inherited_tier) => {
                     for binding in owner.refs(record) {
                         self.bind(
@@ -3832,7 +3901,9 @@ impl<'a> Projection<'a> {
                     let &[id] = owner.payload(record) else {
                         return Err(rom::INVALID.into());
                     };
-                    let mut values = smallvec::SmallVec::<[(usize, UiValue); 8]>::new();
+                    let mut scratch =
+                        super::super::LocalScratch::checkout(&input.mount.scratch.skin_cascade);
+                    let values = &mut scratch.value.args;
                     for binding in owner.children(index).flat_map(|(_, arg)| owner.refs(arg)) {
                         let Some(slot) = binding.slot else { continue };
                         let result = input
@@ -3854,8 +3925,15 @@ impl<'a> Projection<'a> {
                             Err(_) => {}
                         }
                     }
-                    let call = self.resolve_skin(id, &values, input, node, tree)?;
-                    self.apply_skin(&call, input, node, tree, depth + 1)?;
+                    let call = self.resolve_skin(
+                        id,
+                        values,
+                        &mut scratch.value.params,
+                        input,
+                        node,
+                        tree,
+                    )?;
+                    self.apply_skin(&call, &scratch.value.params, input, node, tree, depth + 1)?;
                 }
                 _ => {}
             }
@@ -3870,6 +3948,16 @@ impl<'a> Projection<'a> {
         tree: &UiTree,
     ) -> Inputs<'b> {
         let mut input = *input;
+        if let Some(host) = input.pseudo_subject {
+            input.pseudo = projected_pseudo(
+                input.mount,
+                tree,
+                &input.mount.bundle.nodes[host],
+                self.preview_pseudo,
+            );
+            input.rtl = input.pseudo.packed & (1 << 6) != 0;
+            return input;
+        }
         if !self.local_pseudo_mask.is_empty()
             || !self.seeded_pseudo_mask.is_empty()
             || self.style.direction != LayoutDirection::Inherit

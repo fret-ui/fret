@@ -181,46 +181,43 @@ impl ExprChecker<'_> {
         env: &LocalEnv,
     ) -> TypeId {
         let b = self.body;
-        for (id, node) in b.nodes().iter() {
-            if node
-                .handle
-                .is_some_and(|h| matches!(b.exprs().get(h),Some(HirExpr::HandleRef(n)) if *n==sym))
+        if let Some(&id) = self.handle_nodes.get(&sym)
+            && let Some(node) = b.nodes().get(id)
+        {
+            let mut catalog = None;
+            if let Some(control) =
+                nominal_name(b, node.tag).and_then(|t| self.universe.control(self.owner.file, &t))
             {
-                let mut catalog = None;
-                if let Some(control) = nominal_name(b, node.tag)
-                    .and_then(|t| self.universe.control(self.owner.file, &t))
+                if let Some(out) = control
+                    .outputs
+                    .iter()
+                    .find(|o| o.key == member && o.usage == "value" && o.visibility == "public")
                 {
-                    if let Some(out) = control
-                        .outputs
-                        .iter()
-                        .find(|o| o.key == member && o.usage == "value" && o.visibility == "public")
-                    {
-                        catalog = NativeOutput::catalog(&out.kind);
-                    } else {
-                        self.resolver.error_at(
-                            self.owner,
-                            id,
-                            "E205",
-                            format!("unknown output `{member}`"),
-                        );
-                        return TypeId::ERROR;
-                    }
+                    catalog = NativeOutput::catalog(&out.kind);
+                } else {
+                    self.resolver.error_at(
+                        self.owner,
+                        id,
+                        "E205",
+                        format!("unknown output `{member}`"),
+                    );
+                    return TypeId::ERROR;
                 }
-                let controller = env
-                    .wrapped
-                    .as_ref()
-                    .filter(|(root, _)| *root == id)
-                    .and_then(|(_, t)| Controller::for_tag(t))
-                    .or_else(|| Controller::for_tag(&nominal_name(b, node.tag)?));
-                match catalog.or_else(|| controller.and_then(|c| c.output_type(member))) {
-                    Some(NativeOutput::Scalar(abi)) => return self.type_from_abi_id(abi),
-                    Some(NativeOutput::NullableList(abi)) => {
-                        let ty = self.type_from_abi_id(abi);
-                        let list = self.resolver.types.list(ty);
-                        return self.resolver.types.option(list);
-                    }
-                    None => {}
+            }
+            let controller = env
+                .wrapped
+                .as_ref()
+                .filter(|(root, _)| *root == id)
+                .and_then(|(_, t)| Controller::for_tag(t))
+                .or_else(|| Controller::for_tag(&nominal_name(b, node.tag)?));
+            match catalog.or_else(|| controller.and_then(|c| c.output_type(member))) {
+                Some(NativeOutput::Scalar(abi)) => return self.type_from_abi_id(abi),
+                Some(NativeOutput::NullableList(abi)) => {
+                    let ty = self.type_from_abi_id(abi);
+                    let list = self.resolver.types.list(ty);
+                    return self.resolver.types.option(list);
                 }
+                None => {}
             }
         }
         self.resolver.types.unknown()

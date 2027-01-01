@@ -277,9 +277,9 @@ fn budget() {
 }
 #[test]
 fn scopes() {
-    let src = "component Child() {row {when scope::panel.hover {bg: #fff}}} export component App(){stack &host state_scope panel @portal_host(space: .local, clip: .panel, modal: .local) {row {when &host.focused {opacity: 1} Child()}}}";
+    let src = "component Child() {row {when scope::panel.hover {bg: #fff}}} export component App(){stack &host @state_scope(panel) @portal_host(space: .local, clip: .panel, modal: .local) {row {when &host.focused {opacity: 1} Child()}}}";
     check(src, None);
-    check(&src.replace("state_scope panel", ""), Some("E310"));
+    check(&src.replace("@state_scope(panel)", ""), Some("E310"));
     check(
         &src.replace("row {when &host", "row @portal(to: &host) {when &host"),
         Some("E310"),
@@ -427,7 +427,7 @@ fn host_ink() {
 fn mod_isolation() {
     for declaration in [
         "row @wire(headless::Button::Trigger)",
-        "row state_scope panel",
+        "row @state_scope(panel)",
         "row @theme(patch: { $Ui.fg: #fff })",
         "row @item_group",
     ] {
@@ -478,17 +478,16 @@ component Bad() wraps headless::Button {{ {declaration} }}"
 }
 #[test]
 fn through_fill() {
-    let src = "component Leaf() {row {when scope.panel.hover {opacity: 1}}} component Host(){stack &host @portal_host(space: .local, clip: .panel, modal: .local) {row {slot label}}} export component App(){row state_scope panel {Host(){fill label {Leaf()}}}}";
+    let src = "component Leaf() {row {when scope::panel.hover {opacity: 1}}} component Host(){stack &host @portal_host(space: .local, clip: .panel, modal: .local) {row {slot label}}} export component App(){row @state_scope(panel) {Host(){fill label {Leaf()}}}}";
     check(src, None);
     check(
         &src.replace("row {slot", "row @portal(to: &host) {slot"),
         Some("E310"),
     );
-    check(
-        &src.replace("row {slot", "row state_scope panel {slot")
-            .replace("panel {Host", "other {Host"),
-        None,
-    );
+    let projected = src.replace("row {slot", "row @state_scope(panel) {slot");
+    let renamed = projected.replace("panel) {Host", "other) {Host");
+    assert_ne!(projected, renamed);
+    check(&renamed, None);
 }
 #[test]
 fn forwarding_preserves_slot_placement_and_role_requirements() {
@@ -755,7 +754,7 @@ fn all_pseudo_receivers_use_rom_bit_order() {
     ];
     for (index, name) in names.iter().enumerate() {
         let src = format!(
-            "skin S {{when .{name} {{opacity: 1}}}} export component App(){{row &source state_scope panel {{col {{when &source.{name} && scope.panel.{name} {{opacity: 0.5}}}}}}}}"
+            "skin S {{when .{name} {{opacity: 1}}}} export component App(){{row &source @state_scope(panel) {{col {{when &source.{name} && scope::panel.{name} {{opacity: 0.5}}}}}}}}"
         );
         check(&src, None);
         let (mut db, p, _) = project(&src);
@@ -876,22 +875,22 @@ fn receiver_ownership_and_forwarded_contracts() {
 struct Inner { hover: Bool }
 struct Model { inner: Inner }
 export component App(flag: Bool) {
-    col state_scope panel {
+    col @state_scope(panel) {
         if flag {
             let scope: Model = {inner: {hover: true}}
             frame {when scope.inner.hover {opacity: 0.3}}
         }
-        frame {when scope.panel.hover {opacity: 0.5}}
+        frame {when scope::panel.hover {opacity: 0.5}}
     }
 }"#;
     check(separated_scopes, None);
     check(
-        &separated_scopes.replace(" state_scope panel", ""),
+        &separated_scopes.replace(" @state_scope(panel)", ""),
         Some("E310"),
     );
     for (src, code) in [
         (
-            "export component App(){col {row &peer; frame {when &peer.hover {opacity:0.5}}}}",
+            "export component App(show:Bool){col {if show {row &peer} frame {when &peer.hover {opacity:0.5}}}}",
             "E310",
         ),
         (
@@ -903,7 +902,7 @@ export component App(flag: Bool) {
             "E205",
         ),
         (
-            "component Leaf(){slot} export component App(){col state_scope card {Leaf(){fill => slot {frame @portal(to: &host) {frame {when scope::card.hover {opacity:0.5}}}}}}}",
+            "component Leaf(){slot} export component App(){col @state_scope(card) {Leaf(){fill => slot {frame @portal(to: &host) {frame {when scope::card.hover {opacity:0.5}}}}}}}",
             "E310",
         ),
         (
@@ -1177,4 +1176,295 @@ export component App() {
     // Guard order: 0=.checked, 1=.hover, 2=.checked && .hover, 3=.disabled
     assert_eq!(table.auto_disabled_gate, vec![false, true, true, false]);
     assert_eq!(table.tiers, vec![1, 1, 1, 2]);
+}
+
+#[test]
+fn guarded_spreads_are_acyclic_and_respect_part_grants() {
+    let source = "skin Base {part panel {when .checked {...Variant}}} skin Variant(flag:Bool=false){match flag {true=>{...Base},false=>{opacity:1}}} export component App(){row(skin:Base)}";
+    let (mut db, p, _) = project(source);
+    let Err(QueryError::PackageLoad(errors)) = db.theme_skin_lut(p) else {
+        panic!("cycle accepted")
+    };
+    assert!(
+        errors.iter().any(|d| d.code == "E416"
+            && (d.message.contains("Base -> Variant -> Base")
+                || d.message.contains("Variant -> Base -> Variant"))),
+        "{errors:?}"
+    );
+    let src = "skin Decoration {w:12dp} component Panel(){row as export part surface: Skin<Paint>} export component App(){Panel(){override part surface {when .hover {...Decoration}}}}";
+    check(src, Some("E412"));
+    check(&src.replace("w:12dp", "opacity:0.5"), None);
+}
+#[test]
+fn handle_structural_boundaries_and_scope_migration() {
+    check(
+        "component Private(){frame &inner} export component App(){col {Private(); frame {when &inner.hover {opacity:0.5}}}}",
+        Some("E310"),
+    );
+    for body in [
+        "row &peer; frame {when &peer.hover {opacity:0.5}}",
+        "frame {when &peer.hover {opacity:0.5}} row &peer",
+        "if true {row &peer; if true {frame {when &peer.hover {opacity:0.5}}}}",
+        "for n in [1,2] key n {row &peer; frame {when &peer.focus_visible {opacity:0.5}}}",
+    ] {
+        check(&format!("export component App(){{col {{{body}}}}}"), None);
+    }
+    for body in [
+        "if show {row &peer} else {frame {when &peer.hover {opacity:0.5}}}",
+        "for n in [1,2] key n {row &peer} frame {when &peer.hover {opacity:0.5}}",
+        "match show {true=>{row &peer},false=>{frame {when &peer.hover {opacity:0.5}}}}",
+        "row &peer; frame @portal(to:&host){when &peer.hover {opacity:0.5}}",
+        "frame {when scope.card.hover {opacity:0.5}}",
+    ] {
+        check(
+            &format!(
+                "export component App(show:Bool){{col &host @portal_host(space:.local,clip:.panel,modal:.local) @state_scope(card) {{{body}}}}}"
+            ),
+            Some("E310"),
+        );
+    }
+}
+
+#[test]
+fn state_handles_require_single_roots_and_local_projections() {
+    for content in ["", "row; frame", "for item in rows key item { frame }"] {
+        check(
+            &format!(
+                "component Child(rows: List<Int> = []) {{{content}}} export component App(){{col {{Child &peer();frame {{when &peer.hover {{opacity:0.5}}}}}}}}"
+            ),
+            Some("E310"),
+        );
+    }
+    let prefix = "component Repeater(){col {for item in [1,2] key item {slot}}}";
+    check(
+        &format!(
+            "{prefix} export component App(){{col {{Repeater() {{frame &peer}} frame {{when &peer.hover {{opacity:0.5}}}}}}}}"
+        ),
+        Some("E310"),
+    );
+    check(
+        &format!(
+            "{prefix} export component App(){{Repeater() {{frame &peer; frame {{when &peer.hover {{opacity:0.5}}}}}}}}"
+        ),
+        None,
+    );
+}
+#[test]
+fn skin_list_leaves_are_declarations() {
+    let src = "skin Base {opacity:1} export component App(id:u64, on_flag:Bool){row(skin:[Base,on_flag ? Base : id])}";
+    check(src, Some("E416"));
+    check(&src.replace("on_flag ? Base : id", "id"), Some("E416"));
+    check(&src.replace("Base : id", "Base : null"), None);
+}
+#[test]
+fn disabled_alias_polarity() {
+    let (mut db, p, _) = project(
+        "skin Style {let off: Bool = .disabled; when off {opacity:0.25} when !off {opacity:0.5} when !!off {opacity:0.75}} export component App(){frame(skin:Style)}",
+    );
+    let lut = db.theme_skin_lut(p).unwrap();
+    assert_eq!(lut.states.values().next().unwrap().tiers, [2, 1, 2]);
+    let (mut db, p, _) = project(
+        "skin Style {let off: Bool = .disabled; part label {let off: Bool = !off; when off {opacity:0.5}} when off {opacity:0.25}} export component App(){row(skin:Style){frame as part label}}",
+    );
+    let lut = db.theme_skin_lut(p).unwrap();
+    assert_eq!(lut.states.values().next().unwrap().tiers, [1, 2]);
+}
+
+#[test]
+fn exported_skin_caps_follow_spreads() {
+    let caps = |body: &str| {
+        let (mut db, p, _) = project(&format!(
+            "skin Base {{opacity:0.5; part label {{font_size:14dp}}}} skin Middle {{...Base}} export skin Surface {{{body}}} export component App(){{row}}"
+        ));
+        let lib = db.compiled_library(p).unwrap();
+        let Some(fret_compiler::query::PublicExportSymbol::Skin {
+            root_caps,
+            part_caps,
+            ..
+        }) = lib.lookup_symbol(".", "Surface")
+        else {
+            panic!("{:?}", lib.exports)
+        };
+        assert_ne!(*root_caps, 0);
+        assert_ne!(part_caps["label"], 0);
+        (*root_caps, part_caps.clone())
+    };
+    assert_eq!(
+        caps("opacity:0.5;part label {font_size:14dp}"),
+        caps("when .hover {...Middle}")
+    );
+}
+
+#[test]
+fn spread_first_node_matches() {
+    for arms in [
+        "true=>{...Base},false=>{opacity:0.5}",
+        "true=>{opacity:0.5},false=>{...Base}",
+        "true=>{...Base},false=>{...Base}",
+        "true=>{match flag {_=>{...Base}}},false=>{...Base}",
+    ] {
+        let src = format!(
+            "@fret(1)\n skin Base {{opacity:0.2}} export component App(flag:Bool) {{row {{ match flag {{{arms}}} }} }}"
+        );
+        let formatted = fret_compiler::format_source(&src).unwrap();
+        assert_eq!(fret_compiler::format_source(&formatted).unwrap(), formatted);
+        assert_eq!(
+            src.matches("...Base").count(),
+            formatted.matches("...Base").count()
+        );
+    }
+}
+
+#[test]
+fn static_skin_values_and_spread_inputs() {
+    for body in [
+        "let pick = Base; row",
+        "let picks = [Base]; row",
+        "row(key:Base)",
+        "let pick = Base();row",
+    ] {
+        check(
+            &format!("skin Base {{opacity:0.2}} export component App(){{{body}}}"),
+            Some("E416"),
+        );
+    }
+    check(
+        "skin Base {opacity:0.2} component Child(skin:u64){row(key:skin)} export component App(){Child(skin:Base)}",
+        Some("E416"),
+    );
+    for prop in ["pick", "[pick]", "[Base,active ? pick : Base]"] {
+        check(
+            &format!(
+                "skin Base {{opacity:0.2}} export component App(active:Bool){{let pick = Base; row(skin:{prop})}}"
+            ),
+            Some("E416"),
+        );
+    }
+    let base = "skin Base(active:Bool=false){when active {opacity:0.5}}";
+    for arg in ["enabled", "alias", ".hover"] {
+        check(
+            &format!(
+                "{base} export component App(enabled:Bool){{let alias=enabled;row {{when .hover {{...Base(active:{arg})}}}}}}"
+            ),
+            Some("E416"),
+        );
+    }
+    check(
+        &format!(
+            "{base} skin Outer(on_flag:Bool=true){{...Base(active:on_flag)}} export component App(enabled:Bool){{row(skin:[Outer, enabled ? Base(active:true) : null]) {{when .hover {{...Base(active:false)}}}}}}"
+        ),
+        None,
+    );
+}
+
+#[test]
+fn projection_and_physical_root_counts() {
+    let maybe = "component Maybe(show:Bool){row {if show {slot}}} component Wrap(show:Bool){Maybe(show:show){export slot}}";
+    for tag in ["Maybe", "Wrap"] {
+        for cond in ["true", "false", "show"] {
+            check(
+                &format!(
+                    "{maybe} export component App(show:Bool){{col {{{tag}(show:{cond}){{frame &peer}} frame {{when &peer.hover {{opacity:0.3}}}}}}}}"
+                ),
+                Some("E310"),
+            );
+        }
+    }
+    for (body, code) in [
+        ("row(display:.contents){frame;frame}", None),
+        (
+            "stack &host @portal_host(space:.local,clip:.panel,modal:.local); frame @portal(to:&host)",
+            Some("E310"),
+        ),
+        ("if show {frame} else {row}", None),
+    ] {
+        check(
+            &format!(
+                "component Child(show:Bool=true){{{body}}} export component App(){{col {{Child &peer();frame {{when &peer.hover {{opacity:0.3}}}}}}}}"
+            ),
+            code,
+        );
+    }
+}
+#[test]
+fn slot_capabilities_include_transitive_spreads() {
+    for skin in ["Base", "Outer", "Conditional", "Deep"] {
+        check(
+            &format!(
+                "skin Base {{part label {{opacity:0.5}}}} skin Outer {{...Base}} skin Conditional {{when .hover {{...Base}}}} skin Deep {{...Conditional}} component Child(...root:Props<Layout>){{row(...root)}} component Host(){{row(skin:{skin}){{slot label(part:label)}}}} export component App(){{Host(){{fill label {{Child()}}}}}}"
+            ),
+            Some("E412"),
+        );
+    }
+}
+#[test]
+fn indexed_sibling_ring() {
+    for count in [32, 256, 1024] {
+        let rows = (0..count)
+            .map(|i| {
+                format!(
+                    "frame &n{i} {{when &n{}.hover {{opacity:0.5}}}}",
+                    (i + 1) % count
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(";");
+        check(&format!("export component App(){{col {{{rows}}}}}"), None);
+    }
+}
+
+#[test]
+fn boolean_alias_tiers_match_literals() {
+    for (state, expected) in [("disabled", [1, 1, 2, 1]), ("high_contrast", [0, 0, 3, 0])] {
+        let (mut db, p, _) = project(&format!(
+            "skin Tone {{let f:Bool=false;let g:Bool=!( !f ); when .{state} == false {{opacity:0.1}} when .{state} == g {{opacity:0.2}} part label {{let f:Bool=!f;when .{state} == f {{opacity:0.3}} when .{state} == g {{opacity:0.4}}}}}} export component App(){{row(skin:Tone){{frame as part label}}}}"
+        ));
+        assert_eq!(
+            db.theme_skin_lut(p)
+                .unwrap()
+                .states
+                .values()
+                .next()
+                .unwrap()
+                .tiers,
+            expected
+        );
+    }
+}
+
+#[test]
+fn retained_roots_follow_fills_fallbacks_and_recursive_uncertainty() {
+    let prefix = "component Host(){slot {frame}} component Relay(){Host(){export slot}}";
+    for (call, code) in [
+        ("Relay &peer()", None),
+        ("Relay &peer(){row(display:.contents){frame;frame}}", None),
+        ("Relay &peer(){frame;row}", Some("E310")),
+        ("Relay &peer(){if show {row}}", Some("E310")),
+    ] {
+        check(
+            &format!(
+                "{prefix} export component App(show:Bool){{col {{{call};frame {{when &peer.hover {{opacity:0.3}}}}}}}}"
+            ),
+            code,
+        );
+    }
+    check(
+        "component Recursive() @max_depth(3, remaining as rem){if rem > 0 {Recursive()} else {row}} export component App(){col {Recursive &peer();frame {when &peer.hover {opacity:0.3}}}}",
+        Some("E310"),
+    );
+}
+
+#[test]
+fn guarded_and_fallback_fills_do_not_publish_conditional_handles() {
+    for (body, fill) in [
+        ("row {slot face}", "fill face when show"),
+        ("row {slot outer {slot face}}", "fill face"),
+    ] {
+        check(
+            &format!(
+                "component Host(){{{body}}} export component App(show:Bool){{col {{Host(){{{fill} {{frame &peer}}}} frame {{when &peer.hover {{opacity:0.3}}}}}}}}"
+            ),
+            Some("E310"),
+        );
+    }
 }

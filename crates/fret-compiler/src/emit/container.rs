@@ -77,7 +77,7 @@ pub(crate) fn bundle(
     binding_hash: [u8; 16],
     mut sections: Vec<Section>,
     uses_hdr_color: bool,
-    slot_features: u64,
+    template_features: u64,
     host_semver: Option<[u16; 3]>,
     profile: &MountProfile,
 ) -> Result<(Vec<u8>, [u8; 16]), LoadError> {
@@ -105,7 +105,7 @@ pub(crate) fn bundle(
     let mut presentation = Blake3Hasher::new();
     presentation.update(DOMAIN_PRESENTATION);
     let version = EXPECTED_SECTION_VERSION.to_le_bytes();
-    let mut required_features = slot_features
+    let mut required_features = template_features
         | if uses_hdr_color {
             fret_loader::ABI_FEAT_HDR_COLOR
         } else {
@@ -122,8 +122,10 @@ pub(crate) fn bundle(
                     &profile.admission_limits,
                 )?;
                 if verified
-                    & (fret_loader::ABI_FEAT_GUARDED_FILL | fret_loader::ABI_FEAT_WIRED_SLOT)
-                    != slot_features
+                    & (fret_loader::ABI_FEAT_GUARDED_FILL
+                        | fret_loader::ABI_FEAT_WIRED_SLOT
+                        | fret_loader::ABI_FEAT_SIBLING_WATCH)
+                    != template_features
                 {
                     return Err(InvalidHeaderOrDigest);
                 }

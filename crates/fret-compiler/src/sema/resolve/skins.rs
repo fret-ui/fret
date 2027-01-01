@@ -135,14 +135,8 @@ fn collect_skin_caps(
                 }
             }
             HirStmt::Control(Control::Spread(_), sblock) => {
-                for ss in body.block(sblock).unwrap_or_default() {
-                    if let HirStmt::Expr(e) = *ss
-                        && let Some(name) = body_path_string(body, e)
-                        && let Some(sym) = universe.resolve(file, &name)
-                        && sym.kind == ItemKind::Skin
-                    {
-                        spreads.push(sym.owner);
-                    }
+                if let Some(owner) = spread_owner(universe, file, body, sblock) {
+                    spreads.push(owner);
                 }
             }
             _ => {}
@@ -231,19 +225,94 @@ pub(crate) fn collect_style_block_caps(
     block: crate::hir::Block,
     mask: &mut u16,
 ) {
-    for stmt in style_statements(body, block) {
-        match stmt {
-            HirStmt::Attr(aid) => {
-                if let Some(HirAttr::Property(Some(key), expr)) = body.attrs().get(aid)
-                    && let Some(prop) = body.text(*key)
-                {
-                    *mask |= property_caps_hir(body, prop, Some(*expr));
+    let mut visited = BTreeSet::new();
+    let mut blocks = vec![(file, body, block)];
+    while let Some((file, body, block)) = blocks.pop() {
+        for stmt in style_statements(body, block) {
+            match stmt {
+                HirStmt::Attr(aid) => {
+                    if let Some(HirAttr::Property(Some(key), expr)) = body.attrs().get(aid)
+                        && let Some(prop) = body.text(*key)
+                    {
+                        *mask |= property_caps_hir(body, prop, Some(*expr));
+                    }
                 }
+                HirStmt::Attach(aid) => {
+                    *mask |= attachment_caps(universe, file, body, aid);
+                }
+                HirStmt::Control(Control::Spread(_), fields) => {
+                    if let Some(owner) = spread_owner(universe, file, body, fields)
+                        && visited.insert(owner)
+                        && let Some((_, _, child)) = universe.body(owner)
+                    {
+                        blocks.extend(
+                            child
+                                .skins()
+                                .values()
+                                .iter()
+                                .map(|sk| (owner.file, child, sk.effects)),
+                        );
+                    }
+                }
+                _ => {}
             }
-            HirStmt::Attach(aid) => {
-                *mask |= attachment_caps(universe, file, body, aid);
-            }
-            _ => {}
         }
     }
+}
+
+/// Resolve a local or imported spread in its declaring module.
+pub(crate) fn spread_owner(
+    u: &SemaUniverse<'_>,
+    file: FileId,
+    b: &BodyHir,
+    fields: crate::hir::Block,
+) -> Option<OwnerId> {
+    b.block(fields)?.iter().find_map(|s| {
+        let HirStmt::Expr(id) = *s else { return None };
+        let sym = u.resolve(file, &body_path_string(b, id)?)?;
+        (sym.kind == ItemKind::Skin).then_some(sym.owner)
+    })
+}
+
+/// Fold each acyclic root spread once. A spread inside a part has already
+/// contributed its root styles to that part in collect_style_block_caps.
+pub(crate) fn expanded_skin_caps<'a>(
+    skins: impl Iterator<Item = (&'a OwnerId, &'a SkinSummary)>,
+) -> BTreeMap<OwnerId, (u16, BTreeMap<String, u16>)> {
+    let mut remaining = BTreeMap::new();
+    let mut callers = BTreeMap::<OwnerId, Vec<OwnerId>>::new();
+    let mut ready = Vec::new();
+    for (&id, skin) in skins {
+        if skin.spreads.is_empty() {
+            ready.push(id);
+        }
+        for &child in &skin.spreads {
+            callers.entry(child).or_default().push(id);
+        }
+        remaining.insert(
+            id,
+            (skin.spreads.len(), skin.root_caps, skin.part_caps.clone()),
+        );
+    }
+    let mut done = BTreeMap::new();
+    while let Some(id) = ready.pop() {
+        let Some((_, root, parts)) = remaining.remove(&id) else {
+            continue;
+        };
+        for parent in callers.remove(&id).unwrap_or_default() {
+            if let Some((count, mask, names)) = remaining.get_mut(&parent) {
+                *mask |= root;
+                for (name, caps) in &parts {
+                    *names.entry(name.clone()).or_default() |= caps;
+                }
+                *count -= 1;
+                if *count == 0 {
+                    ready.push(parent);
+                }
+            }
+        }
+        done.insert(id, (root, parts));
+    }
+    // Cycles are reported by the LUT query. Never publish a partial fold.
+    done
 }

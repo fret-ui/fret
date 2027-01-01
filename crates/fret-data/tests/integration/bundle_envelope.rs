@@ -133,3 +133,105 @@ export component App() { Leaf() { fill item(value) { text(f"{value}", key: "wire
     assert_eq!(tree.text_content(text).ok_or(INVALID)?.as_str(), "42");
     Ok(())
 }
+
+#[test]
+fn sibling_watch_requires_consistent_rom_table_and_header() -> Result<(), BundleError> {
+    use fret_loader::{ABI_FEAT_SIBLING_WATCH, STATE_SCOPE_BINDING_SIBLING};
+    let bytes = build_app(
+        "@fret(1)\nexport component App(){col {frame &reader {when &trigger.hover {opacity:0.5}} frame &trigger}}",
+    )?;
+    let profile = MountProfile::default();
+    let image = FretBundle::from_fretb(&bytes, &profile)?;
+    let contract = image.header().abi_contract;
+    assert_ne!(contract.required_features & ABI_FEAT_SIBLING_WATCH, 0);
+    let mut missing = bytes.clone();
+    missing.get_mut(48..64).ok_or(INVALID)?.copy_from_slice(
+        &fret_loader::AbiContract::with_features(
+            contract.required_features & !ABI_FEAT_SIBLING_WATCH,
+        )
+        .to_le_bytes(),
+    );
+    reseal(&mut missing)?;
+    assert!(matches!(
+        FretBundle::from_fretb(&missing, &profile),
+        Err(BundleError::Load(LoadError::IncompatibleAbiFingerprint))
+    ));
+    let mut inconsistent = bytes;
+    let table = image
+        .section_entry(SectionKind::StateScopeTable)
+        .ok_or(INVALID)?
+        .byte_offset as usize;
+    let scopes = SafeBytes::new(&inconsistent).u32_le(table).ok_or(INVALID)? as usize;
+    let binding = inconsistent
+        .get_mut(
+            table
+                + fret_loader::STATE_SCOPE_HEADER_LEN
+                + scopes * fret_loader::STATE_SCOPE_DESC_LEN
+                + 12,
+        )
+        .ok_or(INVALID)?;
+    assert_ne!(*binding & STATE_SCOPE_BINDING_SIBLING, 0);
+    *binding &= !STATE_SCOPE_BINDING_SIBLING;
+    reseal(&mut inconsistent)?;
+    assert!(matches!(
+        FretBundle::from_fretb(&inconsistent, &profile),
+        Err(BundleError::Load(LoadError::InvalidHeaderOrDigest))
+    ));
+    Ok(())
+}
+
+#[test]
+fn legacy_when_auto_disabled_rom_runs_without_sibling_feature() -> Result<(), BundleError> {
+    use fret_core::PseudoState as P;
+    // Reconstruct the old whole-guard encoding. A persistent state alone
+    // distinguishes this bit from modern per-load interaction gating.
+    let mut bytes =
+        build_app("@fret(1)\nexport component App(){frame &reader {when .checked {opacity:0.5}}}")?;
+    let profile = MountProfile::default();
+    let image = FretBundle::from_fretb(&bytes, &profile)?;
+    let offset = image
+        .section_entry(SectionKind::TemplateRom)
+        .ok_or(INVALID)?
+        .byte_offset as usize;
+    let mut records = image
+        .section(SectionKind::TemplateRom)
+        .ok_or(INVALID)?
+        .get(16..)
+        .ok_or(INVALID)?;
+    let owner =
+        fret_loader::RomOwnerHeader::read(&mut records, fret_loader::DagOwnerKind::AppComponent)?;
+    let mut tree = fret_loader::RomTree::new(&mut records, owner.binding_count)?;
+    let mut cursor = offset + 16 + fret_loader::ROM_OWNER_HEADER_LEN + 4;
+    let mut when = None;
+    for _ in 0..tree.record_count() {
+        let record = tree.read_record()?;
+        if record.tag == fret_loader::RomRecordTag::WhenBlock {
+            assert_eq!(record.flags & fret_loader::WHEN_AUTO_DISABLED, 0);
+            assert!(when.replace(cursor).is_none());
+        }
+        cursor += fret_loader::ROM_TREE_RECORD_LEN + 4 * (record.refs.len() + record.payload.len());
+    }
+    *bytes.get_mut(when.ok_or(INVALID)? + 16).ok_or(INVALID)? |=
+        fret_loader::WHEN_AUTO_DISABLED as u8;
+    reseal(&mut bytes)?;
+    let legacy = FretBundle::from_fretb(&bytes, &profile)?;
+    assert_eq!(
+        legacy.header().abi_contract.required_features & fret_loader::ABI_FEAT_SIBLING_WATCH,
+        0
+    );
+    for (bundle, whole_guard) in [(image, false), (legacy, true)] {
+        let (mut tree, mut store) = (fret_core::UiTree::new(), fret_data::DataStore::new());
+        let mut m = bundle.mount("App", &mut tree, &mut store, Default::default())?;
+        let node = m.named_node("reader").ok_or(INVALID)?;
+        tree.set_pseudo_state(node, P::CHECKED, true);
+        for disabled in [false, true, false] {
+            tree.set_pseudo_state(node, P::DISABLED, disabled);
+            m.flush(&mut tree, &mut store)?;
+            assert_eq!(
+                tree.style(node).ok_or(INVALID)?.opacity,
+                if whole_guard && disabled { 1. } else { 0.5 }
+            );
+        }
+    }
+    Ok(())
+}

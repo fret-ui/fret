@@ -111,6 +111,7 @@ enum RecordJob<'d> {
     Build(&'d str, &'d [String], bool),
     Block(Block, Tag, Option<Box<NodeFields>>),
     Conditional(Block),
+    Spread(Block),
 }
 type RecordFrame<'s, 'c, 'a, 'u, 'd> = crate::hir::worklist::Frame<
     's,
@@ -128,6 +129,24 @@ impl Owner<'_, '_> {
             match job {
                 RecordJob::Build(name, entries, public) => {
                     frame.emit_owner(name, entries, public).await?
+                }
+                RecordJob::Spread(block) => {
+                    let body = frame.body;
+                    for &stmt in body.block(block).ok_or(INVALID)? {
+                        if frame.kind == DagOwnerKind::AppSkin
+                            || !matches!(stmt, HirStmt::Control(Control::Part, _))
+                        {
+                            frame
+                                .block_stmt(
+                                    stmt,
+                                    Tag::SkinLeafBody,
+                                    &mut None,
+                                    false,
+                                    &mut Vec::new(),
+                                )
+                                .await?;
+                        }
+                    }
                 }
                 RecordJob::Conditional(block) => frame.conditional(block).await?,
                 RecordJob::Block(block, tag, mut fields) => {
@@ -307,8 +326,12 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
         tag: Tag,
         mut node: Option<NodeContext<'_>>,
     ) -> Result<()> {
-        let parent_locals =
-            matches!(tag, Tag::Body | Tag::NodeBody | Tag::Handler).then(|| self.locals.clone());
+        let let_mark = self.style.lets.len();
+        let parent_locals = matches!(
+            tag,
+            Tag::Body | Tag::NodeBody | Tag::Handler | Tag::WhenBlock | Tag::SkinLeafBody
+        )
+        .then(|| self.locals.clone());
         let idx = if tag == Tag::WhenBlock {
             self.records.len().checked_sub(1).ok_or(INVALID)?
         } else {
@@ -342,6 +365,7 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
         if !delayed.is_empty() {
             self.delayed_handlers(delayed, &node).await?;
         }
+        self.style.lets.truncate(let_mark);
         if let Some(locals) = parent_locals {
             self.locals = locals;
         }
@@ -387,7 +411,15 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
             }
             HirStmt::Control(Control::On(_), block) => self.on(block, node.as_ref()).await,
             HirStmt::Control(Control::Set, block) => self.set(block),
-            HirStmt::Control(Control::Spread(_), fields) => self.skin_spread(fields),
+            HirStmt::Control(Control::Spread(_), fields) => {
+                if self.kind == DagOwnerKind::AppSkin
+                    && !self.style.explicit.iter().any(String::is_empty)
+                {
+                    self.skin_spread(fields)
+                } else {
+                    self.expand_spread(fields).await
+                }
+            }
             HirStmt::Declare(Declaration::Event, fields) => self.event(fields),
             HirStmt::Control(Control::Emit, fields) => self.emit(fields),
             HirStmt::Control(Control::WriteIntent, fields) => self.write_intent(fields),

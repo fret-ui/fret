@@ -21,7 +21,9 @@ crate::fingerprint::abi_constants! { STATE_SCOPE_CONSTANTS;
     pub const STATE_SCOPE_BINDING_CROSSES_PORTAL: u8 = 1 << 0;
     /// Binding flag: predicate negates the watched pseudo-state mask.
     pub const STATE_SCOPE_BINDING_NEGATED: u8 = 1 << 1;
-    const STATE_SCOPE_BINDING_ALLOWED_FLAGS: u8 = STATE_SCOPE_BINDING_NEGATED;
+    /// Resolve a private handle in the consumer's lexical instance.
+    pub const STATE_SCOPE_BINDING_SIBLING: u8 = 1 << 2;
+    const STATE_SCOPE_BINDING_ALLOWED_FLAGS: u8 = STATE_SCOPE_BINDING_NEGATED | STATE_SCOPE_BINDING_SIBLING;
 }
 
 /// Decoded 16-byte `state_scope` declaration record in `0x10 StateScopeTable`.
@@ -59,6 +61,7 @@ pub struct StateScopeBindingDesc {
 /// Zero-copy verified view over `SectionKind::StateScopeTable` (`0x10`, App only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VerifiedStateScopeTable<'a> {
+    siblings: bool,
     scope_count: u32,
     binding_count: u32,
     scope_bytes: &'a [u8],
@@ -66,6 +69,9 @@ pub struct VerifiedStateScopeTable<'a> {
 }
 
 impl<'a> VerifiedStateScopeTable<'a> {
+    pub(crate) fn has_sibling_watches(&self) -> bool {
+        self.siblings
+    }
     /// Returns the number of declared providers.
     #[inline]
     pub const fn scope_count(&self) -> u32 {
@@ -177,6 +183,7 @@ pub fn verify_state_scope_table<'a>(
     }
 
     let mut prev_key: Option<(u16, u32, u16)> = None;
+    let mut siblings = false;
     for row in binding_bytes.as_chunks::<STATE_SCOPE_BINDING_LEN>().0 {
         let rr = SafeBytes(row);
         let scope_id = rr.u16_le(0).ok_or(LoadError::InvalidHeaderOrDigest)?;
@@ -207,6 +214,12 @@ pub fn verify_state_scope_table<'a>(
         if owner_id != scope_owner && (scope_flags & STATE_SCOPE_FLAG_EXPORTED_WITHIN_TREE) == 0 {
             return Err(LoadError::ModPolicyOrBoundsViolation);
         }
+        if flags & STATE_SCOPE_BINDING_SIBLING != 0 {
+            if owner_id != scope_owner || scope_flags != 0 {
+                return Err(LoadError::ModPolicyOrBoundsViolation);
+            }
+            siblings = true;
+        }
         // Reject any @portal-crossing scope binding deterministically.
         if (flags & STATE_SCOPE_BINDING_CROSSES_PORTAL) != 0 {
             return Err(LoadError::ModPolicyOrBoundsViolation);
@@ -232,6 +245,7 @@ pub fn verify_state_scope_table<'a>(
     }
 
     Ok(VerifiedStateScopeTable {
+        siblings,
         scope_count,
         binding_count,
         scope_bytes,

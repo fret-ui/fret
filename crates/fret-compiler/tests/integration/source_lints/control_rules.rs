@@ -1268,3 +1268,45 @@ fn interactive_nodes_retain_their_own_pointer_and_keyboard_feedback() {
         }
     }
 }
+
+#[test]
+fn boolean_pseudo_comparisons_retain_hover_feedback() {
+    let rule = "hover_overrides_selection_state";
+    for (predicate, expected) in [
+        (".hover == .focused && .hover", true),
+        (".hover != .focused && .hover", true),
+        (".hover != .hover", false),
+    ] {
+        let source = format!(
+            "export component App(){{frame {{when .selected {{bg:#fff}} when {predicate} {{bg:#000}}}}}}"
+        );
+        let output = check(&source, &format!("{rule} = 'warn'"));
+        assert_eq!(
+            output.diagnostics.iter().any(|d| d.code == rule),
+            expected,
+            "{source} {:?}",
+            output.diagnostics
+        );
+    }
+}
+
+#[test]
+fn boolean_alias_comparison_masks() {
+    let rule = "hover_overrides_selection_state";
+    for (decl, expected) in [
+        ("let f:Bool=false;", false),
+        ("let f:Bool=true;", true),
+        ("let f:Bool=!f;", true),
+    ] {
+        let src = format!(
+            "export component App(){{let f:Bool=false;frame {{{decl} when .selected {{bg:#fff}} when .hover == f && .hover {{bg:#000}}}}}}"
+        );
+        let out = check(&src, &format!("{rule} = 'warn'"));
+        assert_eq!(
+            out.diagnostics.iter().any(|d| d.code == rule),
+            expected,
+            "{src} {:?}",
+            out.diagnostics
+        );
+    }
+}

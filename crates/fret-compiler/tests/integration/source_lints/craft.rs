@@ -849,16 +849,16 @@ skin On { bg: #ffffff; color: #000000; @transition(prop: .bg, duration: 0ms, cur
 skin Off { bg: #000000; color: #ffffff }
 export component App(active: Bool) { row(skin: active ? On : Off) }
 "#,
-        // P2-1 negative: mutually exclusive spread alias (`armed: !active` vs `when active`).
+        // Mutually exclusive guards across a forwarded skin parameter.
         r#"
 export skin Base(armed: Bool) {
     @transition(prop: .bg, duration: 80ms, curve: .ease_out)
-    when armed { bg: #000000 }
+    when !armed { bg: #000000 }
 }
 export skin Outer(active: Bool) {
     bg: #ffffff
     color: #111111
-    ...Base(armed: !active)
+    ...Base(armed: active)
     when active { color: #ffffff }
 }
 export component App(active: Bool) { row(skin: Outer(active: active)) }
@@ -1328,4 +1328,19 @@ export component App(vertical: Bool = false, open: Bool = false, quiet_handle: B
 component GripGlyph() { frame(w: 6dp, h: 12dp, bg: #888) }
 "#;
     check_rule(rule, passing, 0);
+}
+
+#[test]
+fn dynamic_boolean_match_partitions_spread_styles() {
+    let source = r#"
+skin Base {border: {width:1px,color:#000}}
+skin Outer(active:Bool) {
+    match active { true=>{...Base},false=>{...Base} }
+    when .selected {border_color:#fff}
+}
+export component Main(active:Bool){row(skin:Outer(active:active))}
+"#;
+    let rule = "border_color_without_border_width";
+    check_rule(rule, source, 0);
+    check_rule(rule, &source.replace("...Base", "opacity:0.5"), 1);
 }

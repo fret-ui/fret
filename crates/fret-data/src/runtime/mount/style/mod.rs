@@ -38,7 +38,7 @@ use super::{
 };
 
 pub(super) use computed::{ComputedStyle, PixelUnits, with_relative_program};
-pub(super) use pass::PreparedNode;
+pub(super) use pass::{PreparedNode, SkinCascade};
 pub(super) use props::{
     container_layout, enum_value, is_query_layout, node_key, number, primitive, property_key,
     property_matches, spacer_parent_horizontal, text_editor_config, validate_override, variant,
@@ -214,6 +214,9 @@ pub(super) struct Inputs<'a> {
     propagate_computed_faults: bool,
     skin_params: Option<&'a [(u16, UiValue)]>,
     skin: Option<&'a rom::Skin>,
+    skin_part: Option<u32>,
+    pseudo_subject: Option<usize>,
+    watch_owner: Option<super::attachments::WatchOwner>,
     cascade: Cascade,
     inherited_tier: u16,
     container: [Option<f32>; 2],
@@ -300,6 +303,9 @@ impl<'a> Inputs<'a> {
             propagate_computed_faults: false,
             skin_params: None,
             skin: None,
+            skin_part: None,
+            pseudo_subject: None,
+            watch_owner: None,
             cascade: Cascade::All,
             inherited_tier: 0,
             default_root_font_size: false,
@@ -740,7 +746,11 @@ impl vm::VmInputs for Inputs<'_> {
     }
 
     fn watched_pseudo(&self, slot: u16, mask: u32, tree: &UiTree) -> Option<bool> {
-        self.mount.watched_pseudo(self.node?, slot, mask, tree)
+        let owner = self.watch_owner.or_else(|| {
+            self.node
+                .map(|node| super::attachments::WatchOwner { node, base: 0 })
+        })?;
+        self.mount.watched_pseudo(owner, slot, mask, tree)
     }
     fn load(&self, source: vm::Source) -> Option<vm::InputValue<'_>> {
         let vm::Source {
@@ -1372,13 +1382,14 @@ impl MountedBundle {
     }
 }
 
-type SkinCall = (u32, smallvec::SmallVec<[(usize, UiValue); 8]>);
+type SkinCall = (u32, std::ops::Range<usize>);
 
 fn collect_skins(
     value: vm::ValueRef<'_>,
     input: &Inputs<'_>,
     tree: &mut vm::Scratch<'_>,
-    out: &mut smallvec::SmallVec<[SkinCall; 4]>,
+    out: &mut Vec<SkinCall>,
+    params: &mut Vec<(usize, UiValue)>,
 ) -> Result<(), BundleError> {
     if value.is_null().ok() == Some(true) {
         return Ok(());
@@ -1386,7 +1397,13 @@ fn collect_skins(
     let ty = value.ty() & !NULLABLE_TYPE_BIT;
     if input.image.bundle.nominal_kind(ty) == Some(NominalTypeKind::Tuple) {
         for i in 0..value.len().ok_or(rom::INVALID)? {
-            collect_skins(value.field(i).ok_or(rom::INVALID)?, input, tree, out)?;
+            collect_skins(
+                value.field(i).ok_or(rom::INVALID)?,
+                input,
+                tree,
+                out,
+                params,
+            )?;
         }
         return Ok(());
     }
@@ -1395,7 +1412,10 @@ fn collect_skins(
             .then(|| u32::try_from(value.as_u64()?).ok())?
     };
     if ty == TY_U64_ID {
-        out.push((index(value).ok_or(rom::INVALID)?, smallvec::SmallVec::new()));
+        out.push((
+            index(value).ok_or(rom::INVALID)?,
+            params.len()..params.len(),
+        ));
         return Ok(());
     }
     if input.image.bundle.nominal_kind(ty) != Some(NominalTypeKind::Struct) {
@@ -1407,7 +1427,7 @@ fn collect_skins(
         .ok_or(rom::INVALID)?;
     let id = value.field(0).and_then(index).ok_or(rom::INVALID)?;
     let skin = input.image.rom.skins.get(&id).ok_or(rom::INVALID)?;
-    let mut params = smallvec::SmallVec::<[(usize, UiValue); 8]>::new();
+    let start = params.len();
     for i in (1..count).step_by(2) {
         let slot = value.field(i).and_then(index).ok_or(rom::INVALID)? as usize;
         let parameter = skin.parameters.get(slot).ok_or(rom::INVALID)?;
@@ -1417,14 +1437,14 @@ fn collect_skins(
         if (actual != expected
             && !(expected & NULLABLE_TYPE_BIT != 0
                 && (actual == TY_NULL_LITERAL || actual == expected & !NULLABLE_TYPE_BIT)))
-            || params.last().is_some_and(|&(previous, _)| previous >= slot)
+            || params.len() > start && params.last().is_some_and(|&(previous, _)| previous >= slot)
         {
             return Err(rom::INVALID.into());
         }
         let argument = argument.to_owned_value(tree).map_err(|_| rom::INVALID)?;
         params.push((slot, argument));
     }
-    out.push((id, params));
+    out.push((id, start..params.len()));
     Ok(())
 }
 

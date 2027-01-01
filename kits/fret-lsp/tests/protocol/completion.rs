@@ -858,7 +858,37 @@ export component Card(label: String = "Label", inout optional: String = state("O
             "headless::Row",
         ),
         (
+            "component App(active:Bool) { row(skin: [act| ? CardSkin : CardSkin]) }",
+            "active",
+            "active",
+            "CardSkin",
+        ),
+        (
+            "component App(active:Bool) { row(skin: [(act| ? CardSkin : (CardSkin))]) }",
+            "active",
+            "active",
+            "CardSkin",
+        ),
+        (
+            "component App(active:Bool) { row(skin: [(active ? (Car|) : CardSkin)]) }",
+            "CardSkin",
+            "CardSkin",
+            "Card",
+        ),
+        (
             "component App() { row(skin: CardSkin(qu|)) }",
+            "quiet",
+            "quiet: ",
+            "Card",
+        ),
+        (
+            "component App() { row(skin: [CardSkin, CardSkin(qu|)]) }",
+            "quiet",
+            "quiet: ",
+            "Card",
+        ),
+        (
+            "skin Composed { when .hover { ...CardSkin(qu|) } }",
             "quiet",
             "quiet: ",
             "Card",
@@ -1509,4 +1539,53 @@ component Main() { DataTable { fill cell(|) { row } } }
         labels.contains(&"row") && !labels.contains(&"count"),
         "{labels:?}"
     );
+}
+
+#[tokio::test]
+async fn local_spread_and_skin_list_calls_resolve_the_skin_declaration() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("layers.fret"));
+    let source = r#"@fret(1)
+skin Accent(flag: Bool = false) { when flag { opacity: 0.5 } }
+skin Base { when .checked { ...Accent(flag: true) } }
+export component Main() { row(skin: [Base, Accent(flag: true)]) }
+"#;
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, source).await;
+    let start = source.find("Accent").unwrap();
+    for (offset, _) in source.match_indices("Accent").skip(1) {
+        let at = at(&file, source, offset + 2);
+        let def = lsp.request("textDocument/definition", at.clone()).await;
+        assert_eq!(
+            def,
+            json!([{"uri":file, "range": {"start":position(source,start), "end":position(source,start+6)}}])
+        );
+        let hover = lsp.request("textDocument/hover", at).await;
+        assert!(hover.to_string().contains("Accent"), "{hover:?}");
+    }
+}
+
+#[tokio::test]
+async fn skin_list_ternary_condition_completes_value_symbols() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("conditional.fret"));
+    let mut lsp = Session::new(&root).await;
+    let source = r#"@fret(1)
+skin Base {opacity:0.25}
+export component Main(active:Bool){row(skin:[act ? Base : Base])}"#;
+    lsp.open(&file, 1, source).await;
+    for (token, expected, absent) in [("act ?", "active", "Base"), ("Base :", "Base", "active")] {
+        let cursor = source.find(token).unwrap() + 3;
+        let result = lsp
+            .request_at("textDocument/completion", &file, source, cursor)
+            .await;
+        let contains = |name: &str| {
+            result
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["label"] == name)
+        };
+        assert!(contains(expected) && !contains(absent), "{token} {result}");
+    }
 }

@@ -64,13 +64,16 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
     }
 
     pub(super) async fn node(&mut self, node: Handle<HirNode>, n: &HirNode) -> Result<()> {
+        let handles = self.style.handles.len();
         let parent_count = std::mem::take(&mut self.style.count);
         let mut record = self.start_node(node, n)?;
         for &s in self.body.block(n.children).ok_or(INVALID)? {
             self.node_child(node, n, &mut record, s).await?;
         }
         self.style.count = parent_count;
-        self.finish_node(node, n, record).await
+        self.finish_node(node, n, record).await?;
+        self.style.handles.truncate(handles);
+        Ok(())
     }
 }
 

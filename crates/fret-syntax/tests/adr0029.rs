@@ -12,7 +12,7 @@ const MODULE: &str = r#"@fret(1)
 // Progressive card 🦀
 export component Card(inout? active: Bool, inout count: Int = state(1), ...root: Props<Control>)
 wraps headless::Tabs::Panel {
-    row &card(...root<Layout - pad, Paint, Motion>) state_scope panel @item_group
+    row &card(...root<Layout - pad, Paint, Motion>) @state_scope(panel) @item_group
         @wire(headless::Tabs::Panel) @theme(apply: light, patch: { $Ui.bg: #abc, ink { dim: $ui.text.dim } }) {
         export slot
         export slot { title, caption = label }
@@ -275,8 +275,8 @@ fn contextual_words_and_structural_match_keep_their_original_kinds() {
 fn state_scope_declarations_and_predicate_reads_preserve_receiver_identity() {
     let p = valid(
         "@fret(1)\ncomponent Panel() {
-        row &row state_scope local {
-            state_scope group;
+        row &row @state_scope(local) {
+            @state_scope(group);
             when &row.selected || .focused { bg: .inherit }
             when scope::Card.hover && !.disabled { opacity: 1 }
             when &scope.pressed { opacity: 0 }
@@ -519,7 +519,7 @@ fn partial_rules_keep_the_last_complete_sibling() {
         "export slot { title, caption =",
         "export on press =",
         "@theme(patch: { $Ui.bg: #fff, ink:",
-        "state_scope group\nrow(...root<Layout -",
+        "@state_scope(group)\nrow(...root<Layout -",
     ] {
         let prepared = prepare_streaming_prefix(&format!("{prefix}{tail}"));
         assert!(
@@ -668,10 +668,10 @@ fn state_scope_header_continuations_do_not_capture_contextual_tags() {
 component A() {
     row &card
       @item_group
-      state_scope panel { when .hover { opacity: 1 } }
+      @state_scope(panel) { when .hover { opacity: 1 } }
     row &other
       @item_group
-      state_scope popup
+      @state_scope(popup)
     { when .hover { opacity: 0 } }
     row
     state_scope() { Child() }
@@ -856,4 +856,21 @@ fn nominal_wire_and_guarded_fill_syntax() {
     let old = parse("@fret(1)\ncomponent Panel() { row { fill body(relay: true) { slot } } }");
     assert!(!old.is_ok());
     assert!(format!("{:?}", old.diagnostics()).contains("=> slot"));
+}
+
+#[test]
+fn spread_first_node_matches() {
+    for arms in [
+        "true=>{...Base},false=>{opacity:0.5}",
+        "true=>{opacity:0.5},false=>{...Base}",
+        "true=>{...Base},false=>{...Base}",
+        "true=>{match flag {_=>{...Base}}},false=>{...Base}",
+    ] {
+        let src = format!(
+            "@fret(1)\n skin Base {{opacity:0.2}} export component App(flag:Bool) {{row {{ match flag {{{arms}}} }} }}"
+        );
+        let p = valid(&src);
+        assert!(!nodes::<ast::SkinMatch>(&p).is_empty());
+        assert!(nodes::<ast::MatchNode>(&p).is_empty());
+    }
 }

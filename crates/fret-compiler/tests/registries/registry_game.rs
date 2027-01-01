@@ -601,7 +601,7 @@ fn workshop_skin_overrides_linked_game_hud_parts() {
         let guard = pseudo.map(|mask| {
             let bucket = take_record(&mut remaining, 8);
             assert_eq!(bucket.u16_le(0), Some(mask));
-            assert_eq!(bucket.u16_le(2), Some(0));
+            assert_eq!(bucket.u16_le(2), Some(1 << 4), "focus requires enabled");
             bucket.u32_le(4).expect("pseudo-state guard DAG")
         });
         if let Some(duration) = transition {

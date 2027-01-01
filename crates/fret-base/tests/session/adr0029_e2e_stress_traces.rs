@@ -256,7 +256,7 @@ fn mod_cannot_attach_behavior_or_lexical_contexts() {
     let tags = CONTROL_TAGS.iter().map(|s| s.tag).collect::<Vec<_>>();
     for src in [
         "@mod override Card {part content {@wire(headless::Menu::Trigger)}}",
-        "@mod override Card {part content {state_scope card}}",
+        "@mod override Card {part content {@state_scope(card)}}",
         "@mod override Card {part content {@theme(patch: {$ui.fg:#fff})}}",
         "skin S {@theme(apply:Dark,patch: {$ui.fg:#fff})}",
     ] {
