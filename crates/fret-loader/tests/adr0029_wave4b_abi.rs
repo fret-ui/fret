@@ -1,10 +1,17 @@
 #![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use fret_loader::*;
 
 mod support;
 
-use support::{build_fretb, fake_digest_parts};
+use support::{build_fretb, fake_digest_parts, put};
+const INVALID: LoadError = LoadError::InvalidHeaderOrDigest;
 
 fn fake_digest_payload(payload: &[u8]) -> [u8; 16] {
     fake_digest_parts(b"payload-digest\0\0", payload, &[])
@@ -13,28 +20,24 @@ fn fake_digest_payload(payload: &[u8]) -> [u8; 16] {
 fn build_fretpak_with_entry0(bundle_bytes: &[u8]) -> Vec<u8> {
     let d0 = fake_digest_payload(bundle_bytes);
     let dir_end = FRETPAK_HEADER_LEN + FRETPAK_ENTRY_LEN;
-    let off0 = align16(dir_end).unwrap();
-    let total = align16(off0 + bundle_bytes.len()).unwrap();
-
-    let mut pak = vec![0u8; total];
-    pak[0..8].copy_from_slice(&FRETPAK_MAGIC);
-    pak[8..10].copy_from_slice(&1u16.to_le_bytes());
-    pak[12..16].copy_from_slice(&1u32.to_le_bytes());
-    pak[16..24].copy_from_slice(&(total as u64).to_le_bytes());
-
-    let e0 = FRETPAK_HEADER_LEN;
-    pak[e0..e0 + 16].copy_from_slice(&d0);
-    pak[e0 + 16..e0 + 24].copy_from_slice(&(off0 as u64).to_le_bytes());
-    pak[e0 + 24..e0 + 28].copy_from_slice(&(bundle_bytes.len() as u32).to_le_bytes());
-    pak[e0 + 28] = 0;
-
-    let dir_digest = fake_digest_parts(
-        DOMAIN_FRETPAK,
-        &pak[0..32],
-        &pak[FRETPAK_HEADER_LEN..dir_end],
-    );
-    pak[32..FRETPAK_HEADER_LEN].copy_from_slice(&dir_digest);
-    pak[off0..off0 + bundle_bytes.len()].copy_from_slice(bundle_bytes);
+    let off0 = dir_end.next_multiple_of(16);
+    let total = (off0 + bundle_bytes.len()).next_multiple_of(16);
+    let mut pak = Vec::with_capacity(total);
+    pak.extend(FRETPAK_MAGIC);
+    pak.extend(1u16.to_le_bytes());
+    pak.extend([0; 2]);
+    pak.extend(1u32.to_le_bytes());
+    pak.extend((total as u64).to_le_bytes());
+    pak.resize(32, 0);
+    let mut entry = Vec::from(d0);
+    entry.extend((off0 as u64).to_le_bytes());
+    entry.extend((bundle_bytes.len() as u32).to_le_bytes());
+    entry.resize(FRETPAK_ENTRY_LEN, 0);
+    pak.extend(fake_digest_parts(DOMAIN_FRETPAK, &pak, &entry));
+    pak.extend(entry);
+    pak.resize(off0, 0);
+    pak.extend(bundle_bytes);
+    pak.resize(total, 0);
     pak
 }
 
@@ -48,14 +51,22 @@ struct RecordSpec<'a> {
     payload: &'a [u32],
 }
 
+fn fixture_u16(value: usize) -> u16 {
+    assert!(u16::try_from(value).is_ok());
+    value as u16
+}
+fn fixture_u32(value: usize) -> u32 {
+    assert!(u32::try_from(value).is_ok());
+    value as u32
+}
 fn append_record(bytes: &mut Vec<u8>, spec: &RecordSpec<'_>) {
     bytes.extend_from_slice(&spec.tag.to_le_bytes());
-    bytes.extend_from_slice(&u16::try_from(spec.refs.len()).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&fixture_u16(spec.refs.len()).to_le_bytes());
     bytes.extend_from_slice(&spec.span.to_le_bytes());
     bytes.extend_from_slice(&spec.symbol.to_le_bytes());
     bytes.extend_from_slice(&spec.handle.to_le_bytes());
     bytes.extend_from_slice(&spec.flags.to_le_bytes());
-    bytes.extend_from_slice(&u16::try_from(spec.payload.len()).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&fixture_u16(spec.payload.len()).to_le_bytes());
     for word in spec.refs.iter().chain(spec.payload) {
         bytes.extend_from_slice(&word.to_le_bytes());
     }
@@ -82,8 +93,8 @@ fn build_single_component_template_rom(
     bytes.extend_from_slice(&0u16.to_le_bytes());
     bytes.extend_from_slice(&[DagOwnerKind::AppComponent as u8, 0]);
     bytes.extend_from_slice(&0u32.to_le_bytes());
-    bytes.extend_from_slice(&u32::try_from(binding_count).unwrap().to_le_bytes());
-    bytes.extend_from_slice(&u32::try_from(records.len()).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&fixture_u32(binding_count).to_le_bytes());
+    bytes.extend_from_slice(&fixture_u32(records.len()).to_le_bytes());
     for spec in records {
         append_record(&mut bytes, spec);
     }
@@ -106,9 +117,9 @@ fn build_wire_table(attachments: &[(u16, u8, u8, u32)], edges: &[EdgeSpec]) -> V
             + attachments.len() * WIRE_ATTACHMENT_ROW_LEN
             + edges.len() * WIRE_SPARSE_EDGE_LEN,
     );
-    bytes.extend_from_slice(&u32::try_from(attachments.len()).unwrap().to_le_bytes());
-    bytes.extend_from_slice(&u32::try_from(edges.len()).unwrap().to_le_bytes());
-    bytes.extend_from_slice(&[0u8; 8]);
+    bytes.extend_from_slice(&fixture_u32(attachments.len()).to_le_bytes());
+    bytes.extend_from_slice(&fixture_u32(edges.len()).to_le_bytes());
+    bytes.extend_from_slice(&[0u8; 16]);
     for &(owner, controller, role, rec) in attachments {
         bytes.extend_from_slice(&owner.to_le_bytes());
         bytes.push(controller);
@@ -139,8 +150,8 @@ fn build_state_scope_table(
             + scopes.len() * STATE_SCOPE_DESC_LEN
             + bindings.len() * STATE_SCOPE_BINDING_LEN,
     );
-    bytes.extend_from_slice(&u32::try_from(scopes.len()).unwrap().to_le_bytes());
-    bytes.extend_from_slice(&u32::try_from(bindings.len()).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&fixture_u32(scopes.len()).to_le_bytes());
+    bytes.extend_from_slice(&fixture_u32(bindings.len()).to_le_bytes());
     bytes.extend_from_slice(&[0u8; 8]);
     for &(scope_id, owner_id, name_sym, anchor_rec, flags) in scopes {
         bytes.extend_from_slice(&scope_id.to_le_bytes());
@@ -175,19 +186,19 @@ fn build_theme_patch_table(contexts: &[ThemePatchContextInput<'_>]) -> Vec<u8> {
             + contexts.len() * THEME_PATCH_CONTEXT_LEN
             + total_entries * THEME_PATCH_ENTRY_LEN,
     );
-    bytes.extend_from_slice(&u32::try_from(contexts.len()).unwrap().to_le_bytes());
-    bytes.extend_from_slice(&u32::try_from(total_entries).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&fixture_u32(contexts.len()).to_le_bytes());
+    bytes.extend_from_slice(&fixture_u32(total_entries).to_le_bytes());
     bytes.extend_from_slice(&[0u8; 8]);
     let mut offset = 0u32;
     for ctx in contexts {
         bytes.extend_from_slice(&ctx.canonical_hash.to_le_bytes());
         bytes.extend_from_slice(&offset.to_le_bytes());
-        bytes.extend_from_slice(&u16::try_from(ctx.entries.len()).unwrap().to_le_bytes());
+        bytes.extend_from_slice(&fixture_u16(ctx.entries.len()).to_le_bytes());
         bytes.extend_from_slice(&ctx.schema_id.to_le_bytes());
         bytes.extend_from_slice(&[ctx.diff_mask, ctx.flags]);
         bytes.extend_from_slice(&ctx.context_id.to_le_bytes());
         bytes.extend_from_slice(&0u32.to_le_bytes());
-        offset += u32::try_from(ctx.entries.len()).unwrap();
+        offset += fixture_u32(ctx.entries.len());
     }
     for ctx in contexts {
         for &(slot, tag, kind, reserved_flags, payload) in ctx.entries {
@@ -231,14 +242,14 @@ fn build_wide_skin_lut_with_params(
     let mut lut = Vec::new();
     lut.extend_from_slice(&owner.to_le_bytes());
     lut.extend_from_slice(&variants.to_le_bytes());
-    lut.extend_from_slice(&u16::try_from(param_cases.len()).unwrap().to_le_bytes());
+    lut.extend_from_slice(&fixture_u16(param_cases.len()).to_le_bytes());
     lut.extend_from_slice(&row_count.to_le_bytes());
     lut.extend_from_slice(&entry_count.to_le_bytes());
     lut.extend_from_slice(&0u16.to_le_bytes()); // flags
     lut.extend_from_slice(&pseudo_mask_raw.to_le_bytes());
     lut.extend_from_slice(&1u32.to_le_bytes()); // id
     for (idx, &cases) in param_cases.iter().enumerate() {
-        lut.extend_from_slice(&u16::try_from(idx).unwrap().to_le_bytes());
+        lut.extend_from_slice(&fixture_u16(idx).to_le_bytes());
         lut.extend_from_slice(&TY_BOOL_ID.to_le_bytes());
         lut.extend_from_slice(&cases.to_le_bytes());
         lut.extend_from_slice(&0u16.to_le_bytes()); // reserved
@@ -296,9 +307,9 @@ fn verify_mod_sections_via_fretb_and_fretpak(
     profile: &MountProfile,
 ) -> (Result<(), LoadError>, Result<(), LoadError>) {
     let mut admission = [0u8; STATIC_ADMISSION_LEN];
-    admission[30..32].copy_from_slice(&1u16.to_le_bytes());
-    admission[36..38].copy_from_slice(&2u16.to_le_bytes());
-    admission[42..44].copy_from_slice(&1u16.to_le_bytes());
+    put(&mut admission, 30, &1u16.to_le_bytes());
+    put(&mut admission, 36, &2u16.to_le_bytes());
+    put(&mut admission, 42, &1u16.to_le_bytes());
     let empty_overrides = [0u8; 16];
     let mut sections: Vec<(SectionKind, u32, &[u8])> = vec![
         (SectionKind::StaticAdmission, 1, &admission),
@@ -336,7 +347,7 @@ fn verify_mod_sections_via_fretb_and_fretpak(
 }
 
 #[test]
-fn g07_wire_attachment_exhaustive_50_controller_domain_and_sparse_edges() {
+fn g07_wire_attachment_exhaustive_50_controller_domain_and_sparse_edges() -> Result<(), LoadError> {
     assert_eq!(core::mem::size_of::<WireAttachment>(), 2);
     assert_eq!(CANONICAL_CONTROLLER_COUNT, 50);
     assert_eq!(CONTROLLER_ROLE_COUNTS.len(), 50);
@@ -358,15 +369,21 @@ fn g07_wire_attachment_exhaustive_50_controller_domain_and_sparse_edges() {
 
             if controller_id == 0 && sub_role_id == 0 {
                 assert_eq!(maybe_absent, Ok(WireAttachment::ABSENT));
-                assert!(maybe_absent.unwrap().is_absent());
+                assert!(maybe_absent?.is_absent());
                 assert_eq!(must_present, Err(LoadError::InvalidHeaderOrDigest));
+            } else if pair == [0xff, 0xff] {
+                assert_eq!(maybe_absent, Ok(WireAttachment::CUSTOM));
+                assert_eq!(must_present, Ok(WireAttachment::CUSTOM));
+                assert!(WireAttachment::from_builtin_present(controller_id, sub_role_id).is_err());
             } else if controller_id == 0 || sub_role_id == 0 || controller_id > 50 {
                 assert_eq!(maybe_absent, Err(LoadError::InvalidHeaderOrDigest));
                 assert_eq!(must_present, Err(LoadError::InvalidHeaderOrDigest));
             } else {
-                let cap = CONTROLLER_ROLE_COUNTS[(controller_id - 1) as usize];
+                let cap = *CONTROLLER_ROLE_COUNTS
+                    .get((controller_id - 1) as usize)
+                    .ok_or(INVALID)?;
                 if sub_role_id <= cap {
-                    let wire = must_present.expect("canonical built-in wire pair must pass");
+                    let wire = must_present?;
                     assert_eq!(maybe_absent, Ok(wire));
                     assert_eq!(WireAttachment::from_u16(wire.to_u16()), Ok(wire));
                     assert!(wire.is_present());
@@ -403,16 +420,15 @@ fn g07_wire_attachment_exhaustive_50_controller_domain_and_sparse_edges() {
         ],
     );
     let verified =
-        verify_controller_wire_table(&valid_sec, 3, BundleRole::App, &AdmissionLimits::default())
-            .expect("valid wire table must pass");
+        verify_controller_wire_table(&valid_sec, 3, BundleRole::App, &AdmissionLimits::default())?;
     assert_eq!(verified.attachment_count(), 3);
     assert_eq!(verified.sparse_edge_count(), 2);
     assert_eq!(
-        verified.attachment(0).unwrap().wire,
-        WireAttachment::from_present(1, 1).unwrap()
+        verified.attachment(0).ok_or(INVALID)?.wire,
+        WireAttachment::from_present(1, 1)?
     );
     assert_eq!(
-        verified.sparse_edge(0).unwrap().kind,
+        verified.sparse_edge(0).ok_or(INVALID)?.kind,
         WireEdgeKind::PairedRole
     );
     assert_eq!(
@@ -497,7 +513,7 @@ fn g07_wire_attachment_exhaustive_50_controller_domain_and_sparse_edges() {
                 1,
                 0,
                 0,
-                WireAttachment::from_present(26, 2).unwrap().to_u16(),
+                WireAttachment::from_present(26, 2)?.to_u16(),
             ),
         ],
         0,
@@ -530,10 +546,13 @@ fn g07_wire_attachment_exhaustive_50_controller_domain_and_sparse_edges() {
         ),
         Err(LoadError::InvalidHeaderOrDigest)
     );
+
+    Ok(())
 }
 
 #[test]
-fn g08_u32_pseudo_state_mask_alignment_reserved_bits_and_item_group_flag() {
+fn g08_u32_pseudo_state_mask_alignment_reserved_bits_and_item_group_flag() -> Result<(), LoadError>
+{
     // Bit-exact parity with crates/fret-core/src/state.rs::PseudoState.
     assert_eq!(core::mem::size_of::<PseudoStateMask>(), 4);
     assert_eq!(PseudoStateMask::HOVERED, 1 << 0);
@@ -550,7 +569,7 @@ fn g08_u32_pseudo_state_mask_alignment_reserved_bits_and_item_group_flag() {
 
     // All 24 defined bits accepted; all 8 reserved high bits rejected.
     for bit in 0..24u32 {
-        let mask = PseudoStateMask::from_raw(1u32 << bit).expect("defined bit must pass");
+        let mask = PseudoStateMask::from_raw(1u32 << bit)?;
         assert_eq!(
             PseudoStateMask::from_split_u16(mask.lo_u16(), mask.hi_u16()),
             Ok(mask)
@@ -588,9 +607,9 @@ fn g08_u32_pseudo_state_mask_alignment_reserved_bits_and_item_group_flag() {
         let mut op = [0u8; 8];
         op[0] = OP_LOAD_PSEUDO_STATE;
         op[1] = 0; // coarse BOOL = 0, not reg, not nullable
-        op[2..4].copy_from_slice(&lo.to_le_bytes());
-        op[4..6].copy_from_slice(&hi.to_le_bytes());
-        op[6..8].copy_from_slice(&c.to_le_bytes());
+        put(&mut op, 2, &lo.to_le_bytes());
+        put(&mut op, 4, &hi.to_le_bytes());
+        put(&mut op, 6, &c.to_le_bytes());
         op
     };
     let check_dag = |role, owner_kind, lo, hi, c| {
@@ -610,8 +629,7 @@ fn g08_u32_pseudo_state_mask_alignment_reserved_bits_and_item_group_flag() {
         .map(|_| ())
     };
     let boundary_mask =
-        PseudoStateMask::from_raw(PseudoStateMask::FIRST_ITEM | PseudoStateMask::LAST_ITEM)
-            .unwrap();
+        PseudoStateMask::from_raw(PseudoStateMask::FIRST_ITEM | PseudoStateMask::LAST_ITEM)?;
     for (role, owner) in [
         (BundleRole::App, DagOwnerKind::AppComponent),
         (BundleRole::App, DagOwnerKind::AppSkin),
@@ -679,10 +697,12 @@ fn g08_u32_pseudo_state_mask_alignment_reserved_bits_and_item_group_flag() {
         ),
         Err(LoadError::InvalidHeaderOrDigest)
     );
+
+    Ok(())
 }
 
 #[test]
-fn g12_concentric_parent_radius_and_inherit_transparent_sentinels() {
+fn g12_concentric_parent_radius_and_inherit_transparent_sentinels() -> Result<(), LoadError> {
     // Corner radius modes: 0, 1, 2 valid; 3..=255 deterministically rejected.
     assert_eq!(
         RomCornerRadiusMode::decode_u8(0),
@@ -717,7 +737,7 @@ fn g12_concentric_parent_radius_and_inherit_transparent_sentinels() {
         RomCornerRadiusSpec::Concentric,
         RomCornerRadiusSpec::ParentRadius,
     ] {
-        let encoded = spec.encode().unwrap();
+        let encoded = spec.encode()?;
         assert_eq!(RomCornerRadiusSpec::decode(&encoded), Ok(spec));
     }
     assert_eq!(
@@ -728,13 +748,13 @@ fn g12_concentric_parent_radius_and_inherit_transparent_sentinels() {
         RomCornerRadiusSpec::Explicit([-1.0, 0.0, 0.0, 0.0]).encode(),
         Err(LoadError::ModPolicyOrBoundsViolation)
     );
-    let mut smuggled_concentric = RomCornerRadiusSpec::Concentric.encode().unwrap();
-    smuggled_concentric[4..8].copy_from_slice(&4.0f32.to_bits().to_le_bytes());
+    let mut smuggled_concentric = RomCornerRadiusSpec::Concentric.encode()?;
+    put(&mut smuggled_concentric, 4, &4.0f32.to_bits().to_le_bytes());
     assert_eq!(
         RomCornerRadiusSpec::decode(&smuggled_concentric),
         Err(LoadError::InvalidHeaderOrDigest)
     );
-    let mut dirty_pad = RomCornerRadiusSpec::ParentRadius.encode().unwrap();
+    let mut dirty_pad = RomCornerRadiusSpec::ParentRadius.encode()?;
     dirty_pad[1] = 1;
     assert_eq!(
         RomCornerRadiusSpec::decode(&dirty_pad),
@@ -798,16 +818,20 @@ fn g12_concentric_parent_radius_and_inherit_transparent_sentinels() {
     // Gradient stop accepts .transparent but forbids .inherit and malformed sentinels.
     let mut grad = [0u8; GRADIENT_TEMPLATE_LEN];
     grad[1] = 2;
-    grad[16..20].copy_from_slice(&InkSlotId::from_static_rgba(0).0.to_le_bytes());
-    grad[20..24].copy_from_slice(&InkSlotId::TRANSPARENT.0.to_le_bytes());
-    grad[48..52].copy_from_slice(&0.0f32.to_bits().to_le_bytes());
-    grad[52..56].copy_from_slice(&1.0f32.to_bits().to_le_bytes());
+    put(
+        &mut grad,
+        16,
+        &InkSlotId::from_static_rgba(0).0.to_le_bytes(),
+    );
+    put(&mut grad, 20, &InkSlotId::TRANSPARENT.0.to_le_bytes());
+    put(&mut grad, 48, &0.0f32.to_bits().to_le_bytes());
+    put(&mut grad, 52, &1.0f32.to_bits().to_le_bytes());
     assert!(
         GradientTemplateDesc::decode_verify_and_relocate(&grad, 4, &reloc, |_, _| None).is_ok()
     );
 
     let mut bad_grad = grad;
-    bad_grad[20..24].copy_from_slice(&InkSlotId::INHERIT.0.to_le_bytes());
+    put(&mut bad_grad, 20, &InkSlotId::INHERIT.0.to_le_bytes());
     assert_eq!(
         GradientTemplateDesc::decode_verify_and_relocate(&bad_grad, 4, &reloc, |_, _| None),
         Err(LoadError::ModPolicyOrBoundsViolation)
@@ -829,10 +853,12 @@ fn g12_concentric_parent_radius_and_inherit_transparent_sentinels() {
         ),
         Err(LoadError::QuotaExceededFailClosed)
     );
+
+    Ok(())
 }
 
 #[test]
-fn g13_g14_theme_patch_table_pure_static_and_512_lut_budget() {
+fn g13_g14_theme_patch_table_pure_static_and_512_lut_budget() -> Result<(), LoadError> {
     // Pure-static deduplicated ThemePatchTable with ConstScalar, StaticUserTokenRef, and StaticInkSlot.
     let rgba_bits = [0.2f32, 0.4, 0.8, 1.0].map(f32::to_bits);
     let len_dp = [12.0f32.to_bits(), LEN_TAG_DP, 0, 0];
@@ -886,14 +912,13 @@ fn g13_g14_theme_patch_table_pure_static_and_512_lut_budget() {
         BundleRole::App,
         false,
         &AdmissionLimits::default(),
-    )
-    .expect("valid pure-static theme patch table must pass");
+    )?;
     assert_eq!(verified.context_count(), 2);
     assert_eq!(verified.total_entry_count(), 5);
     assert_eq!(
         verified
             .context_by_id(ThemeContextId::new(2))
-            .unwrap()
+            .ok_or(INVALID)?
             .schema_id,
         3
     );
@@ -1099,10 +1124,12 @@ fn g13_g14_theme_patch_table_pure_static_and_512_lut_budget() {
         ),
         Err(LoadError::QuotaExceededFailClosed)
     );
+
+    Ok(())
 }
 
 #[test]
-fn g10_state_scope_table_and_template_dangling_and_portal_rejection() {
+fn g10_state_scope_table_and_template_dangling_and_portal_rejection() -> Result<(), LoadError> {
     let valid_scope_table = build_state_scope_table(
         &[(0, 0, 10, 1, STATE_SCOPE_FLAG_EXPORTED_WITHIN_TREE)],
         &[(
@@ -1118,12 +1145,11 @@ fn g10_state_scope_table_and_template_dangling_and_portal_rejection() {
         1,
         BundleRole::App,
         &AdmissionLimits::default(),
-    )
-    .expect("valid state_scope table must pass");
+    )?;
     assert_eq!(verified.scope_count(), 1);
     assert_eq!(verified.binding_count(), 1);
     assert_eq!(
-        verified.binding(0).unwrap().watched_mask.bits(),
+        verified.binding(0).ok_or(INVALID)?.watched_mask.bits(),
         PseudoStateMask::HOVERED | PseudoStateMask::FIRST_ITEM
     );
 
@@ -1291,10 +1317,12 @@ fn g10_state_scope_table_and_template_dangling_and_portal_rejection() {
         ),
         Err(LoadError::InvalidHeaderOrDigest)
     );
+
+    Ok(())
 }
 
 #[test]
-fn g14_g17_strict_mod_isolation_across_fretb_and_fretpak() {
+fn g14_g17_strict_mod_isolation_across_fretb_and_fretpak() -> Result<(), LoadError> {
     let profile = MountProfile::default();
 
     // Baseline clean Mod passes both .fretb and .fretpak end-to-end.
@@ -1363,7 +1391,7 @@ fn g14_g17_strict_mod_isolation_across_fretb_and_fretpak() {
         (
             RomRecordTag::WireAttach,
             0u32,
-            WireAttachment::from_present(1, 1).unwrap().to_u16(),
+            WireAttachment::from_present(1, 1)?.to_u16(),
         ),
         (RomRecordTag::StateScope, 0u32, ROM_STATE_SCOPE_PROVIDER),
         (RomRecordTag::ThemePatch, 1u32, 0u16),
@@ -1421,7 +1449,7 @@ fn g14_g17_strict_mod_isolation_across_fretb_and_fretpak() {
             .map(u32::to_le_bytes)
             .concat();
         let mut part = [0u8; 32];
-        part[20..24].copy_from_slice(&1u32.to_le_bytes()); // 1 bucket
+        put(&mut part, 20, &1u32.to_le_bytes()); // 1 bucket
         ov.extend_from_slice(&part);
         ov.extend_from_slice(&req.to_le_bytes());
         ov.extend_from_slice(&forb.to_le_bytes());
@@ -1498,10 +1526,12 @@ fn g14_g17_strict_mod_isolation_across_fretb_and_fretpak() {
         ),
         Err(LoadError::ModForbiddenBinarySection)
     );
+
+    Ok(())
 }
 
 #[test]
-fn admission_limits_and_mount_profile_tighten_are_strictly_monotonic() {
+fn admission_limits_and_mount_profile_tighten_are_strictly_monotonic() -> Result<(), LoadError> {
     let default_limits = AdmissionLimits::default();
     let limits_grid = [
         default_limits,
@@ -1536,8 +1566,7 @@ fn admission_limits_and_mount_profile_tighten_are_strictly_monotonic() {
 
     let mask = PseudoStateMask::from_raw(
         PseudoStateMask::HOVERED | PseudoStateMask::ACTIVE | PseudoStateMask::FIRST_ITEM,
-    )
-    .unwrap();
+    )?;
     let wire_sec = build_wire_table(
         &[(0, 1, 1, 1), (0, 2, 1, 2), (0, 3, 1, 3)],
         &[EdgeSpec {
@@ -1652,6 +1681,8 @@ fn admission_limits_and_mount_profile_tighten_are_strictly_monotonic() {
 
     let nan_blur = loose.with(|p| p.max_mod_blur_radius_dp = f32::NAN);
     assert_eq!(loose.tighten(&nan_blur).max_mod_blur_radius_dp, -1.0);
+
+    Ok(())
 }
 
 fn build_ink_and_gradient_section(inks: u32, grads: u32, images: u32) -> Vec<u8> {
@@ -1674,7 +1705,8 @@ fn build_ink_and_gradient_section(inks: u32, grads: u32, images: u32) -> Vec<u8>
 }
 
 #[test]
-fn audit_p0_1_p1_1_block_node_item_group_portal_and_template_tags_in_mod_and_app_skin() {
+fn audit_p0_1_p1_1_block_node_item_group_portal_and_template_tags_in_mod_and_app_skin()
+-> Result<(), LoadError> {
     let profile = MountProfile::default();
 
     // P0-1: Mods MUST reject Node (plain and ROM_NODE_ITEM_GROUP) and portal directives in both
@@ -1730,7 +1762,7 @@ fn audit_p0_1_p1_1_block_node_item_group_portal_and_template_tags_in_mod_and_app
             1,
             0,
             0,
-            WireAttachment::from_present(1, 1).unwrap().to_u16(),
+            WireAttachment::from_present(1, 1)?.to_u16(),
         ),
         rec(RomRecordTag::StateScope, 1, 1, 0, ROM_STATE_SCOPE_PROVIDER),
         rec(RomRecordTag::ThemePatch, 1, 0, 1, 0),
@@ -1758,6 +1790,8 @@ fn audit_p0_1_p1_1_block_node_item_group_portal_and_template_tags_in_mod_and_app
             bad_rec.tag
         );
     }
+
+    Ok(())
 }
 
 #[test]
@@ -1946,9 +1980,10 @@ fn audit_p0_3_mount_profile_tighten_strictly_monotonic_for_zero_blur_mods() {
 }
 
 #[test]
-fn audit_p1_2_p1_3_leaf_framing_wire_cross_section_and_sparse_edge_sort_order() {
+fn audit_p1_2_p1_3_leaf_framing_wire_cross_section_and_sparse_edge_sort_order()
+-> Result<(), LoadError> {
     let profile = MountProfile::default();
-    let wire_u16 = WireAttachment::from_present(25, 1).unwrap().to_u16();
+    let wire_u16 = WireAttachment::from_present(25, 1)?.to_u16();
 
     // P1-2: Non-leaf spans (`span == 2`) on WireAttach, StateScope, ThemePatch MUST fail.
     for (tag, handle, flags) in [
@@ -2148,6 +2183,8 @@ fn audit_p1_2_p1_3_leaf_framing_wire_cross_section_and_sparse_edge_sort_order() 
         ),
         Err(LoadError::InvalidHeaderOrDigest)
     );
+
+    Ok(())
 }
 
 #[test]
@@ -2396,7 +2433,8 @@ fn audit_p1_4_p1_5_theme_patch_text_style_stride_ink_bounds_and_scalar_domains()
 }
 
 #[test]
-fn audit_p1_6_p2_1_p2_2_p2_3_exported_scope_early_app_reject_lut_product_and_caps() {
+fn audit_p1_6_p2_1_p2_2_p2_3_exported_scope_early_app_reject_lut_product_and_caps()
+-> Result<(), LoadError> {
     let profile = MountProfile::default();
 
     // P1-6: Cross-component binding in 0x10 targeting a private (non-exported) scope -> rejected!
@@ -2469,8 +2507,8 @@ fn audit_p1_6_p2_1_p2_2_p2_3_exported_scope_early_app_reject_lut_product_and_cap
     );
 
     // P2-1: Corrupt/truncated App-role .fretb smuggled in .fretpak entry 0 fails early with E610!
-    let mut corrupt_app = vec![0u8; 16];
-    corrupt_app[0..8].copy_from_slice(&FRETB_MAGIC);
+    let mut corrupt_app = [0u8; 16];
+    put(&mut corrupt_app, 0, &FRETB_MAGIC);
     corrupt_app[8] = BundleRole::App as u8;
     let corrupt_app_pak = build_fretpak_with_entry0(&corrupt_app);
     assert_eq!(
@@ -2542,16 +2580,18 @@ fn audit_p1_6_p2_1_p2_2_p2_3_exported_scope_early_app_reject_lut_product_and_cap
     );
 
     // P2-3: Encapsulated accessors & single-source-of-truth canonical_controller_role_count parity.
-    let w = WireAttachment::from_present(26, 2).unwrap();
+    let w = WireAttachment::from_present(26, 2)?;
     assert_eq!(w.controller_id(), 26);
     assert_eq!(w.sub_role_id(), 2);
     assert_eq!(ThemeContextId::new(7).raw(), 7);
     for id in 1..=CANONICAL_CONTROLLER_COUNT {
         assert_eq!(
             canonical_controller_role_count(id),
-            Some(CONTROLLER_ROLE_COUNTS[(id - 1) as usize])
+            CONTROLLER_ROLE_COUNTS.get((id - 1) as usize).copied()
         );
     }
+
+    Ok(())
 }
 
 #[test]
@@ -2603,3 +2643,6 @@ fn mod_skin_and_keyframe_rejects_emit_op_and_nonzero_emits_at_load_time() {
     assert_eq!(pt_b, Err(LoadError::ModPolicyOrBoundsViolation));
     assert_eq!(pt_pak, Err(LoadError::ModPolicyOrBoundsViolation));
 }
+
+#[path = "support/distribution.rs"]
+mod distribution;

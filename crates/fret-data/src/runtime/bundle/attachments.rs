@@ -5,6 +5,9 @@ use fret_loader::{self as rom, LoadError, SafeBytes, SectionKind as K};
 #[derive(Default)]
 pub(super) struct Tables {
     wires: Vec<rom::WireAttachmentRow>,
+    protocols: Vec<rom::ControllerProtocolRow>,
+    roles: Vec<rom::ControllerProtocolRoleRow>,
+    custom: Vec<rom::CustomWireAttachmentRow>,
     edges: Vec<rom::WireSparseEdge>,
     scopes: Vec<rom::StateScopeDesc>,
     bindings: Vec<rom::StateScopeBindingDesc>,
@@ -53,7 +56,12 @@ impl Tables {
         let mut tables = Self::default();
         if let Some((bytes, n)) = section(K::ControllerWireTable) {
             let view = rom::verify_controller_wire_table(bytes, n, header.role, limits)?;
-            tables.wires = rows(n, |i| view.attachment(i))?;
+            tables.wires = rows(view.attachment_count(), |i| view.attachment(i))?;
+            tables.protocols = rows(view.protocol_count(), |i| view.protocol(i))?;
+            tables.roles = rows(view.protocol_role_count(), |i| view.protocol_role(i))?;
+            tables.custom = rows(view.custom_attachment_count(), |i| {
+                view.custom_attachment(i)
+            })?;
             tables.edges = rows(view.sparse_edge_count(), |i| view.sparse_edge(i))?;
         }
         if let Some((bytes, n)) = section(K::StateScopeTable) {
@@ -93,7 +101,63 @@ impl Tables {
     }
 }
 
+/// A custom controller endpoint resolved against its bundle's symbol pool.
+/// Equality compares names and protocol revision independently of table order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CustomWireEndpoint<'a> {
+    namespace: &'a str,
+    controller: &'a str,
+    protocol_hash: u64,
+    role: &'a str,
+}
+
+impl<'a> CustomWireEndpoint<'a> {
+    /// Namespace declaring the controller.
+    pub fn namespace(self) -> &'a str {
+        self.namespace
+    }
+    /// Controller name within its namespace.
+    pub fn controller(self) -> &'a str {
+        self.controller
+    }
+    /// Hash identifying the controller's protocol contract.
+    pub fn protocol_hash(self) -> u64 {
+        self.protocol_hash
+    }
+    /// Role name within the selected protocol.
+    pub fn role(self) -> &'a str {
+        self.role
+    }
+}
+
 impl FretBundle {
+    pub(crate) fn attachment_symbols(&self) -> impl Iterator<Item = u32> + '_ {
+        let tables = &self.0.verified.attachments;
+        tables
+            .scopes
+            .iter()
+            .map(|scope| scope.name_sym_id)
+            .chain(
+                tables
+                    .protocols
+                    .iter()
+                    .flat_map(|p| [p.namespace_sym, p.controller_sym]),
+            )
+            .chain(tables.roles.iter().map(|r| r.role_sym))
+    }
+
+    pub(crate) fn custom_endpoint(&self, index: u32) -> Option<CustomWireEndpoint<'_>> {
+        let tables = &self.0.verified.attachments;
+        let row = tables.custom.get(index as usize)?;
+        let protocol = tables.protocols.get(usize::from(row.protocol_idx))?;
+        let role = protocol.role_start.checked_add(u32::from(row.role_idx))?;
+        Some(CustomWireEndpoint {
+            namespace: self.string(protocol.namespace_sym)?,
+            controller: self.string(protocol.controller_sym)?,
+            protocol_hash: protocol.protocol_hash,
+            role: self.string(tables.roles.get(role as usize)?.role_sym)?,
+        })
+    }
     pub(crate) fn wide_pseudo(&self) -> bool {
         self.0.verified.attachments.wide
     }

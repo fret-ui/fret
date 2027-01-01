@@ -103,6 +103,14 @@ const CAPABILITY_CHOICES: &[(&str, &str)] = &[
         "Layout",
         "Box geometry, sizing, padding, margin, and alignment",
     ),
+    (
+        "Placement",
+        "Size, margins, alignment and positioning within a parent",
+    ),
+    (
+        "BoxLayout",
+        "Padding, gaps, borders and arrangement of children",
+    ),
     ("Paint", "Backgrounds, borders, radii, and surface paint"),
     (
         "Composite",
@@ -335,7 +343,10 @@ impl Assist<'_> {
             .into_iter()
             .filter_map(|root| {
                 let scope = self.index.scope(&root.uri, self.catalog, self.files);
-                let tag = scope.resolve(self.catalog, &root.tag).ok().flatten()?;
+                let tag = scope
+                    .resolve(self.catalog, &root.target.tag)
+                    .ok()
+                    .flatten()?;
                 Some((tag, root))
             })
             .collect()
@@ -1135,41 +1146,71 @@ impl Assist<'_> {
                     tokens(&field)
                         .any(|token| token.kind() == K::Colon && token.range().end as usize <= byte)
                 })
-            && let Some(declaration) = self.record_type(record, byte)
         {
-            let choices = declaration
-                .node
-                .children()
-                .filter(|node| node.kind() == K::Field)
-                .filter_map(|field| {
-                    let (label, _) = declaration_name(&field)?;
-                    let exists = ast::children::<ast::RecordField>(record).any(|item| {
-                        !contains(item.syntax(), byte)
-                            && item
-                                .key()
-                                .and_then(|key| key.identifier())
-                                .is_some_and(|token| token.text() == label)
-                    });
-                    if exists {
-                        return None;
-                    }
-                    let mut choice = Candidate::new(
-                        label,
-                        Item::FIELD,
-                        self.detail(declaration.document, &field),
-                    )
-                    .with_metadata(&field);
-                    choice.suffix = if ctx(K::RecordField)
-                        .is_some_and(|field| ast::token(field, K::Colon).is_some())
-                    {
-                        ""
-                    } else {
-                        ": "
-                    };
-                    Some(choice)
+            let exists = |label: &str| {
+                ast::children::<ast::RecordField>(record).any(|item| {
+                    !contains(item.syntax(), byte)
+                        && item
+                            .key()
+                            .and_then(|key| key.identifier())
+                            .is_some_and(|token| token.text() == label)
                 })
-                .collect();
-            return Some((replace, choices));
+            };
+            let suffix =
+                if ctx(K::RecordField).is_some_and(|field| ast::token(field, K::Colon).is_some()) {
+                    ""
+                } else {
+                    ": "
+                };
+            if let Some(actual) = ctx(K::Actual).and_then(|node| ast::Actual::cast(node.clone()))
+                && let Some(key) = actual.key().and_then(|key| key.identifier())
+                && let Some(owner) = self.owner(actual.syntax())
+                && let Some(declaration) = self.find(byte, &[K::Component], &owner)
+                && !component_members(declaration.node.clone(), K::Param)
+                    .iter()
+                    .any(|param| param.label == key.text())
+            {
+                let mut fields = BTreeSet::new();
+                for (tag, root) in self.forwarded_roots(&declaration) {
+                    if !inapplicable(tag, key.text()) {
+                        fields.extend(root.target.allowed_record_fields(key.text()));
+                    }
+                }
+                if !fields.is_empty() {
+                    let choices = fields
+                        .into_iter()
+                        .filter(|field| !exists(field))
+                        .map(|field| {
+                            let mut choice = Candidate::new(field, Item::FIELD, key.text());
+                            choice.suffix = suffix;
+                            choice
+                        })
+                        .collect();
+                    return Some((replace, choices));
+                }
+            }
+            if let Some(declaration) = self.record_type(record, byte) {
+                let choices = declaration
+                    .node
+                    .children()
+                    .filter(|node| node.kind() == K::Field)
+                    .filter_map(|field| {
+                        let (label, _) = declaration_name(&field)?;
+                        if exists(&label) {
+                            return None;
+                        }
+                        let mut choice = Candidate::new(
+                            label,
+                            Item::FIELD,
+                            self.detail(declaration.document, &field),
+                        )
+                        .with_metadata(&field);
+                        choice.suffix = suffix;
+                        Some(choice)
+                    })
+                    .collect();
+                return Some((replace, choices));
+            }
         }
         let qualifier = text[replace.start..byte]
             .rsplit_once("::")
@@ -2264,11 +2305,11 @@ fn adr0029_sentinel_hover(name: &str) -> Option<String> {
 
 // Descriptor keys use runtime spellings while completions use the v1 surface.
 fn forwarded_property(tag: &TagDescriptor, key: &str, root: &RootProperties) -> bool {
-    if root.allows_property(key) {
+    if root.target.allows_property(key) || root.target.allowed_record_fields(key).next().is_some() {
         return true;
     }
     if tag.package == "fret-data"
-        || root.exclusions.contains_key(key)
+        || root.target.exclusions.contains_key(key)
         || general_descriptor_properties()
             .iter()
             .any(|prop| source_property_key(&prop.key) == key)

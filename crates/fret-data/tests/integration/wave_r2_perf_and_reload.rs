@@ -19,7 +19,7 @@ use fret_data::{
     runtime::{BundleError, BundleMaterialBinding, BundleMountOptions, FretBundle, ModArchive},
 };
 use fret_loader::{
-    DOMAIN_CONTENT, FRETB_ABI_FINGERPRINT_OFFSET, FRETB_DIGEST_OFFSET, FRETB_HEADER_LEN, LoadError,
+    DOMAIN_CONTENT, FRETB_ABI_CONTRACT_OFFSET, FRETB_DIGEST_OFFSET, FRETB_HEADER_LEN, LoadError,
     MountProfile, SafeBytes, SectionKind, blake3_128_domain,
 };
 use fret_render::{Color, MaterialId};
@@ -1298,10 +1298,10 @@ fn malformed_headers_and_hashes_allocate_nothing() {
     let bytes = compile_bytes(source);
     let profile = MountProfile::default();
     let good = FretBundle::from_fretb(&bytes, &profile).unwrap();
-    for offset in [0, 6, FRETB_DIGEST_OFFSET, FRETB_ABI_FINGERPRINT_OFFSET, 16] {
+    for offset in [0, 6, FRETB_DIGEST_OFFSET, FRETB_ABI_CONTRACT_OFFSET, 16] {
         let mut malformed = bytes.clone();
         malformed[offset] ^= 1;
-        let expected = if offset == FRETB_ABI_FINGERPRINT_OFFSET {
+        let expected = if offset == FRETB_ABI_CONTRACT_OFFSET {
             seal_content(&mut malformed);
             LoadError::IncompatibleAbiFingerprint
         } else if offset == 16 {

@@ -606,9 +606,9 @@ fn linked_studio_app_compiles_and_verifies() {
         );
     }
 
-    const LAYOUT: u8 = 1 << 0;
-    const PAINT: u8 = 1 << 1;
-    const TYPOGRAPHY: u8 = 1 << 3;
+    const LAYOUT: u16 = fret_loader::CAP_LAYOUT;
+    const PAINT: u16 = fret_loader::CAP_PAINT;
+    const TYPOGRAPHY: u16 = fret_loader::CAP_TYPOGRAPHY;
     for (component, part, mask) in [
         ("IconButton", "trigger", PAINT),
         ("ColorPickerPopover", "hex", PAINT | TYPOGRAPHY),

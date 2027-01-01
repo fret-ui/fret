@@ -11,12 +11,11 @@ use std::collections::{BTreeMap, btree_map::Entry};
 
 use fret_loader::LoadError::InvalidHeaderOrDigest;
 use fret_loader::{
-    BundleRole, DOMAIN_CONTENT, DOMAIN_FRETPAK, EXPECTED_SECTION_VERSION, FRETB_DIGEST_OFFSET,
-    FRETB_HEADER_LEN, FRETB_MAGIC, FRETPAK_ENTRY_LEN, FRETPAK_HEADER_LEN, FRETPAK_MAGIC,
-    FretbHeader, LoadError, MAX_FRETPAK_ENTRIES, MAX_SECTIONS, MountProfile, SECTION_ENTRY_LEN,
-    STATIC_ADMISSION_LEN, SectionKind, StaticAdmissionSummary, align16,
-    check_mod_admission_and_semver, current_abi_fingerprint, verify_fretb_envelope,
-    verify_fretpak_envelope,
+    AbiContract, BundleRole, DOMAIN_CONTENT, DOMAIN_FRETPAK, EXPECTED_SECTION_VERSION,
+    FRETB_DIGEST_OFFSET, FRETB_HEADER_LEN, FRETB_MAGIC, FRETPAK_ENTRY_LEN, FRETPAK_HEADER_LEN,
+    FRETPAK_MAGIC, FretbHeader, LoadError, MAX_FRETPAK_ENTRIES, MAX_SECTIONS, MountProfile,
+    SECTION_ENTRY_LEN, STATIC_ADMISSION_LEN, SectionKind, StaticAdmissionSummary, align16,
+    check_mod_admission_and_semver, verify_fretb_envelope, verify_fretpak_envelope,
 };
 
 use crate::blake3::{Blake3Hasher, blake3_128, blake3_128_domain};
@@ -105,7 +104,30 @@ pub(crate) fn bundle(
     let mut presentation = Blake3Hasher::new();
     presentation.update(DOMAIN_PRESENTATION);
     let version = EXPECTED_SECTION_VERSION.to_le_bytes();
+    let mut required_features = if uses_hdr_color {
+        fret_loader::ABI_FEAT_HDR_COLOR
+    } else {
+        0
+    };
     for section in &sections {
+        required_features |= match section.kind {
+            SectionKind::TemplateRom => fret_loader::template_rom_features(
+                &section.bytes,
+                section.count,
+                &profile.admission_limits,
+            )?,
+            SectionKind::FlatExprDag => fret_loader::flat_expr_dag_features(&section.bytes, role)?,
+            SectionKind::ControllerWireTable => fret_loader::verify_controller_wire_table(
+                &section.bytes,
+                section.count,
+                role,
+                &profile.admission_limits,
+            )?
+            .required_features(),
+            SectionKind::StateScopeTable => fret_loader::ABI_FEAT_STATE_SCOPE_TABLE,
+            SectionKind::ThemePatchTable => fret_loader::ABI_FEAT_THEME_PATCH_TABLE,
+            _ => 0,
+        };
         let kind = (section.kind as u16).to_le_bytes();
         let count = section.count.to_le_bytes();
         let start = u32::try_from(offset).map_err(|_| InvalidHeaderOrDigest)?;
@@ -149,7 +171,7 @@ pub(crate) fn bundle(
     bytes.extend_from_slice(&total_byte_len.to_le_bytes());
     bytes.extend_from_slice(&binding_hash);
     bytes.extend_from_slice(&presentation_hash);
-    bytes.extend_from_slice(&current_abi_fingerprint());
+    bytes.extend_from_slice(&AbiContract::with_features(required_features).to_le_bytes());
     bytes.extend_from_slice(&[0; 16]);
     bytes.extend_from_slice(&directory);
     for section in sections {

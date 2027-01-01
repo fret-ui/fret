@@ -13,7 +13,9 @@ use std::{
 };
 
 use fret_compiler::contract::native_property_allowed;
-pub use fret_compiler::contract::{AuthoringSchema, QueryRoot};
+pub use fret_compiler::contract::{
+    AuthoringSchema, CAP_A11Y, CAP_LAYOUT, CAP_MOTION, CAP_PAINT, CAP_TYPOGRAPHY, QueryRoot,
+};
 use fret_data::schema::{
     BUILTIN_TAGS, BindingMode, DESCRIPTOR_SCHEMA, DescriptorCatalog, DescriptorError, OutputUse,
     Placement, PortDescriptor, PortPhase, PropertyDescriptor, PropertyEffect, PublicCardinality,

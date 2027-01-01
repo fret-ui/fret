@@ -13,10 +13,99 @@ pub const DOMAIN_ED25519: &[u8; 16] = b"fretb-v1-ed25519";
 pub const DOMAIN_HOSTABI: &[u8; 16] = b"fretb-v1-hostabi";
 /// Domain separator for the archive directory digest.
 pub const DOMAIN_FRETPAK: &[u8; 16] = b"fretpak-v1-dir\0\0";
-/// Byte offset of the ABI fingerprint in the bundle header.
-pub const FRETB_ABI_FINGERPRINT_OFFSET: usize = 48;
+/// Major distribution format understood by this reader.
+pub const SUPPORTED_ABI_MAJOR: u16 = 1;
+/// Latest compatible reader revision within the supported major.
+pub const SUPPORTED_ABI_MINOR: u16 = 0;
+/// Required interpretation of otherwise structurally compatible records.
+pub const SUPPORTED_SEMANTIC_EPOCH: u32 = 0;
+/// Requires extended-range colors.
+pub const ABI_FEAT_HDR_COLOR: u64 = 1 << 0;
+/// Requires the controller wire section.
+pub const ABI_FEAT_CONTROLLER_WIRE_TABLE: u64 = 1 << 1;
+/// Requires the state scope section.
+pub const ABI_FEAT_STATE_SCOPE_TABLE: u64 = 1 << 2;
+/// Requires the theme patch section.
+pub const ABI_FEAT_THEME_PATCH_TABLE: u64 = 1 << 3;
+/// Requires nominal controller protocols.
+pub const ABI_FEAT_CUSTOM_WIRE_PROTOCOLS: u64 = 1 << 4;
+/// Requires independent layout grants.
+pub const ABI_FEAT_SPLIT_LAYOUT_CAPS: u64 = 1 << 5;
+/// Requires bounded lookup instructions.
+pub const ABI_FEAT_BOUNDED_LOOKUP_OP: u64 = 1 << 6;
+/// Requires slot presence instructions.
+pub const ABI_FEAT_HAS_SLOT_OP: u64 = 1 << 7;
+/// Union of all distribution features understood by this reader.
+pub const SUPPORTED_ABI_FEATURES: u64 = ABI_FEAT_HDR_COLOR
+    | ABI_FEAT_CONTROLLER_WIRE_TABLE
+    | ABI_FEAT_STATE_SCOPE_TABLE
+    | ABI_FEAT_THEME_PATCH_TABLE
+    | ABI_FEAT_CUSTOM_WIRE_PROTOCOLS
+    | ABI_FEAT_SPLIT_LAYOUT_CAPS
+    | ABI_FEAT_BOUNDED_LOOKUP_OP
+    | ABI_FEAT_HAS_SLOT_OP;
+
+/// Portable reader requirements encoded in bytes 48 through 63 of the header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AbiContract {
+    /// Required major format version.
+    pub abi_major: u16,
+    /// Earliest minor reader version that can load the bundle.
+    pub min_reader_minor: u16,
+    /// Features that the reader must implement.
+    pub required_features: u64,
+    /// Exact semantic revision required by the emitter.
+    pub semantic_epoch: u32,
+}
+
+impl AbiContract {
+    /// Returns the base contract without optional features.
+    pub const fn baseline() -> Self {
+        Self::with_features(0)
+    }
+
+    /// Constructs the current distribution contract with the supplied requirements.
+    pub const fn with_features(required_features: u64) -> Self {
+        Self {
+            abi_major: SUPPORTED_ABI_MAJOR,
+            min_reader_minor: SUPPORTED_ABI_MINOR,
+            required_features,
+            semantic_epoch: SUPPORTED_SEMANTIC_EPOCH,
+        }
+    }
+
+    /// Encodes the packed 16-byte distribution contract.
+    pub const fn to_le_bytes(self) -> [u8; 16] {
+        let [a, b] = self.abi_major.to_le_bytes();
+        let [c, d] = self.min_reader_minor.to_le_bytes();
+        let [e, f, g, h, i, j, k, l] = self.required_features.to_le_bytes();
+        let [m, n, o, p] = self.semantic_epoch.to_le_bytes();
+        [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p]
+    }
+
+    /// Decodes a contract without checking reader compatibility.
+    pub const fn from_le_bytes(bytes: [u8; 16]) -> Self {
+        let [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] = bytes;
+        Self {
+            abi_major: u16::from_le_bytes([a, b]),
+            min_reader_minor: u16::from_le_bytes([c, d]),
+            required_features: u64::from_le_bytes([e, f, g, h, i, j, k, l]),
+            semantic_epoch: u32::from_le_bytes([m, n, o, p]),
+        }
+    }
+
+    fn supported_by(self, reader_minor: u16) -> bool {
+        self.abi_major == SUPPORTED_ABI_MAJOR
+            && self.min_reader_minor <= reader_minor
+            && self.required_features & !SUPPORTED_ABI_FEATURES == 0
+            && self.semantic_epoch == SUPPORTED_SEMANTIC_EPOCH
+    }
+}
+
+/// Byte offset of the ABI contract in the bundle header.
+pub const FRETB_ABI_CONTRACT_OFFSET: usize = 48;
 /// Byte offset of the content digest in the bundle header.
-pub const FRETB_DIGEST_OFFSET: usize = FRETB_ABI_FINGERPRINT_OFFSET + 16;
+pub const FRETB_DIGEST_OFFSET: usize = FRETB_ABI_CONTRACT_OFFSET + 16;
 /// Fixed bundle header size in bytes.
 pub const FRETB_HEADER_LEN: usize = FRETB_DIGEST_OFFSET + 16;
 /// Signed message size in bytes, including the domain prefix.
@@ -32,7 +121,7 @@ pub const SECTION_ENTRY_LEN: usize = 16;
 /// Encoded size of the static admission record in bytes.
 pub const STATIC_ADMISSION_LEN: usize = 48;
 /// Maximum section directory rows per bundle.
-pub const MAX_SECTIONS: usize = 16;
+pub const MAX_SECTIONS: usize = 32;
 /// Section format revision accepted by this verifier.
 pub const EXPECTED_SECTION_VERSION: u16 = 1;
 /// Header bit indicating a signature trailer.
@@ -121,17 +210,17 @@ section_kinds! {
 impl SectionKind {
     /// Returns the section’s bit in a presence or permission mask.
     #[inline]
-    pub const fn bit(self) -> u32 {
-        1u32 << (self as u16)
+    pub const fn bit(self) -> u64 {
+        1u64 << (self as u16)
     }
 }
 
-pub(crate) const REQUIRED_APP_SECTIONS: u32 = SectionKind::StaticAdmission.bit()
+pub(crate) const REQUIRED_APP_SECTIONS: u64 = SectionKind::StaticAdmission.bit()
     | SectionKind::StringAndSymPool.bit()
     | SectionKind::HostBusBindings.bit()
     | SectionKind::TemplateRom.bit();
 
-pub(crate) const REQUIRED_MOD_SECTIONS: u32 = SectionKind::StaticAdmission.bit()
+pub(crate) const REQUIRED_MOD_SECTIONS: u64 = SectionKind::StaticAdmission.bit()
     | SectionKind::StringAndSymPool.bit()
     | SectionKind::ModOverrides.bit();
 
@@ -152,8 +241,8 @@ pub struct FretbHeader {
     pub binding_hash: [u8; 16],
     /// Digest identifying the presentation snapshot for reload.
     pub presentation_hash: [u8; 16],
-    /// Compatibility key for the emitter and loader ABI.
-    pub abi_fingerprint: [u8; 16],
+    /// Portable reader requirements.
+    pub abi_contract: AbiContract,
     /// Truncated BLAKE3 digest of bundle content.
     pub content_blake3_128: [u8; 16],
 }
@@ -375,9 +464,10 @@ pub fn verify_fretb_envelope_for_role(
 
     let binding_hash = r.bytes16(16).ok_or(LoadError::InvalidHeaderOrDigest)?;
     let presentation_hash = r.bytes16(32).ok_or(LoadError::InvalidHeaderOrDigest)?;
-    let abi_fingerprint = r
-        .bytes16(FRETB_ABI_FINGERPRINT_OFFSET)
-        .ok_or(LoadError::InvalidHeaderOrDigest)?;
+    let abi_contract = AbiContract::from_le_bytes(
+        r.bytes16(FRETB_ABI_CONTRACT_OFFSET)
+            .ok_or(LoadError::InvalidHeaderOrDigest)?,
+    );
     let content_blake3_128 = r
         .bytes16(FRETB_DIGEST_OFFSET)
         .ok_or(LoadError::InvalidHeaderOrDigest)?;
@@ -419,7 +509,7 @@ pub fn verify_fretb_envelope_for_role(
     if expected_role.is_some_and(|expected| role != expected) {
         return Err(LoadError::ModForbiddenBinarySection);
     }
-    if abi_fingerprint != crate::current_abi_fingerprint() {
+    if !abi_contract.supported_by(SUPPORTED_ABI_MINOR) {
         return Err(LoadError::IncompatibleAbiFingerprint);
     }
 
@@ -431,14 +521,19 @@ pub fn verify_fretb_envelope_for_role(
     }
 
     let mut prev_kind_raw: u16 = 0;
-    let mut seen_mask: u32 = 0;
+    let mut seen_mask: u64 = 0;
     let mut seen_ink_pool = crate::theme_patch::InkPoolCounts::default();
-    let mut types = &[][..];
-    let mut symbols = &[][..];
-    let mut dags = &[][..];
+    let mut types: &[u8] = &[];
+    let mut symbols: &[u8] = &[];
+    let mut dags: &[u8] = &[];
     let mut template_section: Option<(&[u8], u32)> = None;
     let mut template_summary = crate::rom_abi::TemplateRomSummary::default();
-    let mut seen_wire_table: Option<(u32, u32)> = None;
+    let mut actual_features = if uses_hdr_color {
+        ABI_FEAT_HDR_COLOR
+    } else {
+        0
+    };
+    let mut seen_wire_table = None;
     let mut seen_scope_table: Option<crate::state_scope::VerifiedStateScopeTable<'_>> = None;
     let mut seen_theme_patch_count: u32 = 0;
     let mut entries = [None; MAX_SECTIONS];
@@ -500,7 +595,10 @@ pub fn verify_fretb_envelope_for_role(
         match kind {
             SectionKind::TypeAndSchemaTable => types = section,
             SectionKind::StringAndSymPool => symbols = section,
-            SectionKind::FlatExprDag => dags = section,
+            SectionKind::FlatExprDag => {
+                dags = section;
+                actual_features |= crate::flat_expr_dag_features(section, role)?;
+            }
             SectionKind::InkAndGradient => {
                 let ir = SafeBytes(section);
                 let inks = ir.u32_le(0).ok_or(LoadError::InvalidHeaderOrDigest)?;
@@ -555,7 +653,9 @@ pub fn verify_fretb_envelope_for_role(
                     role,
                     &profile.admission_limits,
                 )?;
-                seen_wire_table = Some((verified.attachment_count(), verified.sparse_edge_count()));
+                verified.verify_symbols(symbols)?;
+                actual_features |= verified.required_features();
+                seen_wire_table = Some(verified);
             }
             SectionKind::StateScopeTable => {
                 let verified = crate::state_scope::verify_state_scope_table(
@@ -564,6 +664,7 @@ pub fn verify_fretb_envelope_for_role(
                     role,
                     &profile.admission_limits,
                 )?;
+                actual_features |= ABI_FEAT_STATE_SCOPE_TABLE;
                 seen_scope_table = Some(verified);
             }
             SectionKind::ThemePatchTable => {
@@ -575,6 +676,7 @@ pub fn verify_fretb_envelope_for_role(
                     seen_ink_pool,
                     &profile.admission_limits,
                 )?;
+                actual_features |= ABI_FEAT_THEME_PATCH_TABLE;
                 seen_theme_patch_count = verified.context_count();
             }
             _ => {}
@@ -592,41 +694,39 @@ pub fn verify_fretb_envelope_for_role(
     if let Some((section, count)) = template_section {
         crate::rom_abi::verify_template_bindings(section, count, symbols, dags, types)?;
     }
-    // Cross-section wire consistency (`P1-2`):
-    // - Every sparse edge payload referenced by a `WireAttach` record must index `0x0F`.
-    // - When both `TemplateRom` wire records and `0x0F` attachment rows are present, counts must match.
-    if let Some(max_edge_idx) = template_summary.max_wire_sparse_edge_index {
-        let Some((_, sparse_edge_count)) = seen_wire_table else {
-            return Err(LoadError::InvalidHeaderOrDigest);
-        };
-        if max_edge_idx >= sparse_edge_count {
-            return Err(LoadError::InvalidHeaderOrDigest);
-        }
-    }
-    if let Some((seen_wire_attachments, _)) = seen_wire_table
-        && template_summary.wire_record_count != 0
-        && seen_wire_attachments != template_summary.wire_record_count
+    actual_features |= template_summary.features;
+    let custom_count = seen_wire_table.as_ref().map_or(
+        0,
+        crate::VerifiedControllerWireTable::custom_attachment_count,
+    );
+    if custom_count != template_summary.custom_wire_record_count
+        || template_summary
+            .max_custom_wire_index
+            .is_some_and(|idx| idx >= custom_count)
+        || template_summary
+            .max_wire_sparse_edge_index
+            .is_some_and(|idx| {
+                seen_wire_table
+                    .as_ref()
+                    .is_none_or(|table| idx >= table.sparse_edge_count())
+            })
+        || seen_wire_table.as_ref().is_some_and(|table| {
+            template_summary.wire_record_count != 0
+                && table.attachment_count().checked_add(custom_count)
+                    != Some(template_summary.wire_record_count)
+        })
     {
         return Err(LoadError::InvalidHeaderOrDigest);
     }
-
-    // Cross-section `state_scope` verification (`P1-6`):
-    // Every `ROM_STATE_SCOPE_IMPORTED_CONSUMER` in `TemplateRom` must resolve in `0x10` AND
-    // target a scope marked `STATE_SCOPE_FLAG_EXPORTED_WITHIN_TREE`.
-    if template_summary.imported_scope_count != 0 {
-        let scope_table = seen_scope_table.ok_or(LoadError::InvalidHeaderOrDigest)?;
-        if let Some(max_scope_id) = template_summary.max_imported_scope_id
-            && u32::from(max_scope_id) >= scope_table.scope_count()
-        {
-            return Err(LoadError::InvalidHeaderOrDigest);
-        }
-        if let Some((rom_sec, component_count)) = template_section {
-            crate::rom_abi::verify_template_imported_state_scopes(
-                rom_sec,
-                component_count,
-                &scope_table,
-            )?;
-        }
+    if template_summary.imported_scope_count != 0 || custom_count != 0 {
+        let (rom_sec, component_count) =
+            template_section.ok_or(LoadError::InvalidHeaderOrDigest)?;
+        crate::rom_abi::verify_template_references(
+            rom_sec,
+            component_count,
+            seen_scope_table.as_ref(),
+            seen_wire_table.as_ref(),
+        )?;
     }
     if let Some(max_ctx_id) = template_summary.max_theme_patch_context_id
         && u32::from(max_ctx_id) > seen_theme_patch_count
@@ -647,6 +747,9 @@ pub fn verify_fretb_envelope_for_role(
         return Err(LoadError::InvalidHeaderOrDigest);
     }
 
+    if actual_features & !abi_contract.required_features != 0 {
+        return Err(LoadError::IncompatibleAbiFingerprint);
+    }
     Ok((
         FretbHeader {
             role,
@@ -656,7 +759,7 @@ pub fn verify_fretb_envelope_for_role(
             total_byte_len,
             binding_hash,
             presentation_hash,
-            abi_fingerprint,
+            abi_contract,
             content_blake3_128,
         },
         entries,

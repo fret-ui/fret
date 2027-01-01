@@ -2497,10 +2497,13 @@ FIXED_RECORDS = {
         "SchemaId": "SmolStr",
     },
     "crates/fret-loader/src/container.rs": {
+        "AbiContract": (
+            "abi_major : u16, min_reader_minor : u16, required_features : u64, semantic_epoch : u32"
+        ),
         "FretbHeader": (
             "role : BundleRole, signature_verified : bool, uses_hdr_color : bool, section_count : u16, "
             "total_byte_len : u32, binding_hash : [ u8 ; 1 6 ], presentation_hash : [ u8 ; 1 6 ], "
-            "abi_fingerprint : [ u8 ; 1 6 ], content_blake3_128 : [ u8 ; 1 6 ]"
+            "abi_contract : AbiContract, content_blake3_128 : [ u8 ; 1 6 ]"
         ),
         "SectionEntry": "kind : SectionKind, version : u16, elem_count : u32, byte_offset : u32, byte_len : u32",
     },
@@ -2674,13 +2677,13 @@ EXISTING_LITERAL_SEAMS = {
     },
     "crates/fret-compiler/src/component_contracts.rs": {
         "ComponentContract": (
-            "slots : BTreeSet < SlotContract >, parts : BTreeMap < String , u8 >, root_capability_mask : "
-            "Option < u8 >"
+            "slots : BTreeSet < SlotContract >, parts : BTreeMap < String , u16 >, root_capability_mask : "
+            "Option < u16 >"
         ),
         "SlotContract": (
             "name : String, fields : Vec < SlotField >, required : bool, has_fallback : bool, cardinality : "
             "SlotCardinality, anchored : bool, repeatable : bool, part : Option < String >, parts : BTreeSet "
-            "< String >, capability_mask : u8"
+            "< String >, capability_mask : u16"
         ),
         "SlotField": "name : String, ty : String",
     },
@@ -4252,7 +4255,7 @@ def check_public_structs(
     check_stale: bool = False,
 ) -> None:
     for label, count, ceiling in (
-        ("fixed ABI", sum(map(len, FIXED_RECORDS.values())), 117),
+        ("fixed ABI", sum(map(len, FIXED_RECORDS.values())), 118),
         ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 531),
         ("non-defaultable", len(NON_DEFAULTABLE), 2),
     ):

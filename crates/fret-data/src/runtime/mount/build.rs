@@ -2910,21 +2910,17 @@ impl<'a> Build<'a> {
         actuals
     }
 
-    fn for_each_root_actual<'b>(
-        &'b self,
+    fn for_each_root_actual(
+        &self,
         mut instance: usize,
-        mut target: &'b Owner,
-        mut spread: &'b rom::Record,
+        target: &Owner,
+        spread: &rom::Record,
         append: &mut impl FnMut(usize, Actual),
     ) {
-        // A forwarded call carries the intersection of every partition on its path.
-        let mut allowed = u8::MAX;
-        let mut excluded = SmallVec::<[u32; 4]>::new();
+        // Each actual must pass one complete partition at every call site.
+        // Keep the chain linear even if an image repeats overlapping spreads.
+        let mut path = SmallVec::<[(&Owner, usize); 4]>::new();
         while let Some(frame) = self.mount.bundle.instances.get(instance) {
-            if spread.flags != 0 {
-                allowed &= spread.flags as u8;
-                excluded.extend_from_slice(target.payload(spread));
-            }
             let Some((caller, call)) = frame.caller else {
                 break;
             };
@@ -2940,14 +2936,23 @@ impl<'a> Build<'a> {
             else {
                 break;
             };
+            let mut forwarded = false;
             for (index, record) in actual_records(caller_owner, call) {
+                forwarded |= record.tag == rom::ROOT_SPREAD;
                 if record.tag == rom::ACTUAL {
                     for actual in actual_bindings(caller_owner, index, record) {
-                        if allowed != u8::MAX
-                            && !actual.value.key.builtin().is_some_and(|k| {
-                                k.root_caps() & allowed != 0 && k.root_caps() & !allowed == 0
+                        let caps = actual.value.key.builtin().map_or(0, |key| key.root_caps());
+                        let allows = |owner: &Owner, r: &rom::Record| {
+                            r.flags == 0
+                                || (caps != 0
+                                    && caps & !r.flags == 0
+                                    && !owner.payload(r).contains(&actual.value.name))
+                        };
+                        if !allows(target, spread)
+                            || !path.iter().all(|&(owner, site)| {
+                                actual_records(owner, site)
+                                    .any(|(_, r)| r.tag == rom::ROOT_SPREAD && allows(owner, r))
                             })
-                            || excluded.contains(&actual.value.name)
                         {
                             continue;
                         }
@@ -2959,13 +2964,10 @@ impl<'a> Build<'a> {
                     }
                 }
             }
-            let Some((_, next)) =
-                actual_records(caller_owner, call).find(|(_, r)| r.tag == rom::ROOT_SPREAD)
-            else {
+            if !forwarded {
                 break;
-            };
-            target = caller_owner;
-            spread = next;
+            }
+            path.push((caller_owner, call));
             instance = caller;
         }
     }

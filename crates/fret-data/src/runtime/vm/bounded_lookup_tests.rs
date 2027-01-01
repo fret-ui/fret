@@ -22,6 +22,10 @@ fn item(id: &str, label: &str) -> UiValue {
 #[test]
 fn find_key_returns_first_matching_record_or_null_on_miss() {
     let bundle = FretBundle::compile_single_module(FIND).expect("verified app");
+    assert_eq!(
+        bundle.header().abi_contract.required_features,
+        fret_loader::ABI_FEAT_BOUNDED_LOOKUP_OP
+    );
     let dag = dag_id(&bundle, OP_BOUNDED_LOOKUP, |dag| {
         dag.result_ty == TY_STRING_ID
     });

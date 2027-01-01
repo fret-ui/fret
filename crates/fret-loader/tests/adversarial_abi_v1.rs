@@ -1,10 +1,17 @@
 #![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use fret_loader::*;
 
 mod support;
 
-use support::{build_fretb, fake_digest_parts};
+use support::{build_fretb, fake_digest_parts, put};
+const INVALID: LoadError = LoadError::InvalidHeaderOrDigest;
 
 const INVALID_ROM: LoadError = LoadError::InvalidHeaderOrDigest;
 
@@ -12,17 +19,21 @@ const INVALID_ROM: LoadError = LoadError::InvalidHeaderOrDigest;
 fn flip_reuses_the_frozen_motion_record_without_loosening_reserved_fields() {
     assert_eq!(ROM_MOTION_TRACK_LEN, 52);
     let mut valid = [0u8; ROM_MOTION_TRACK_LEN];
-    valid[0..4].copy_from_slice(&160.0f32.to_le_bytes());
-    valid[8..12].copy_from_slice(&1.0f32.to_le_bytes());
-    valid[12..14].copy_from_slice(&ROM_MOTION_FLIP.to_le_bytes());
-    valid[24..26].copy_from_slice(&u16::MAX.to_le_bytes());
-    valid[32..36].copy_from_slice(&1u32.to_le_bytes());
+    put(&mut valid, 0, &160.0f32.to_le_bytes());
+    put(&mut valid, 8, &1.0f32.to_le_bytes());
+    put(&mut valid, 12, &ROM_MOTION_FLIP.to_le_bytes());
+    put(&mut valid, 24, &u16::MAX.to_le_bytes());
+    put(&mut valid, 32, &1u32.to_le_bytes());
     for offset in [36, 40, 44, 48] {
-        valid[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        put(&mut valid, offset, &u32::MAX.to_le_bytes());
     }
     assert!(RomMotionTiming::decode(&valid).is_ok());
     let mut scale = valid;
-    scale[12..14].copy_from_slice(&(ROM_MOTION_FLIP | ROM_MOTION_FLIP_SCALE).to_le_bytes());
+    put(
+        &mut scale,
+        12,
+        &(ROM_MOTION_FLIP | ROM_MOTION_FLIP_SCALE).to_le_bytes(),
+    );
     assert!(RomMotionTiming::decode(&scale).is_ok());
     for (offset, bytes) in [
         (0, f32::NAN.to_le_bytes().to_vec()),
@@ -64,7 +75,7 @@ fn flip_reuses_the_frozen_motion_record_without_loosening_reserved_fields() {
         (48, 0u32.to_le_bytes().to_vec()),
     ] {
         let mut invalid = valid;
-        invalid[offset..offset + bytes.len()].copy_from_slice(&bytes);
+        put(&mut invalid, offset, &bytes);
         assert!(
             RomMotionTiming::decode(&invalid).is_err(),
             "accepted field at {offset}: {bytes:?}"
@@ -108,11 +119,13 @@ fn append_rom_record(
     payload: &[u32],
 ) {
     bytes.extend(tag.to_le_bytes());
-    bytes.extend(u16::try_from(refs.len()).unwrap().to_le_bytes());
+    assert!(u16::try_from(refs.len()).is_ok());
+    bytes.extend((refs.len() as u16).to_le_bytes());
     bytes.extend(subtree_count.to_le_bytes());
     bytes.extend([0; 8]);
     bytes.extend(flags.to_le_bytes());
-    bytes.extend(u16::try_from(payload.len()).unwrap().to_le_bytes());
+    assert!(u16::try_from(payload.len()).is_ok());
+    bytes.extend((payload.len() as u16).to_le_bytes());
     for word in refs.iter().chain(payload) {
         bytes.extend(word.to_le_bytes());
     }
@@ -136,7 +149,7 @@ fn template_rom_fixture() -> Vec<u8> {
     bytes.extend(1u32.to_le_bytes()); // One binding.
     bytes.extend(6u32.to_le_bytes());
     for (tag, span, flags, refs) in [
-        (RomRecordTag::Component, 6, 0, &[][..]),
+        (RomRecordTag::Component, 6, 0, &[] as &[u32]),
         (RomRecordTag::ComponentBody, 5, 0, &[]),
         (
             RomRecordTag::Node,
@@ -163,7 +176,7 @@ fn verify_template_fixture(bytes: &[u8]) -> Result<(), LoadError> {
 }
 
 #[test]
-fn template_rom_rejects_unknown_tags_wrong_roots_and_owner_kinds() {
+fn template_rom_rejects_unknown_tags_wrong_roots_and_owner_kinds() -> Result<(), LoadError> {
     let rom = template_rom_fixture();
     assert_eq!(verify_template_fixture(&rom), Ok(()));
     for (offset, tag) in [
@@ -173,7 +186,7 @@ fn template_rom_rejects_unknown_tags_wrong_roots_and_owner_kinds() {
         (GLOBAL_ROOT, RomRecordTag::Component as u16),
     ] {
         let mut corrupt = rom.clone();
-        corrupt[offset..offset + 2].copy_from_slice(&tag.to_le_bytes());
+        put(&mut corrupt, offset, &tag.to_le_bytes());
         assert_eq!(
             verify_template_fixture(&corrupt),
             Err(INVALID_ROM),
@@ -185,13 +198,15 @@ fn template_rom_rejects_unknown_tags_wrong_roots_and_owner_kinds() {
         (GLOBAL_OWNER, DagOwnerKind::ModOverride),
     ] {
         let mut corrupt = rom.clone();
-        corrupt[offset + 2] = kind as u8;
+        *corrupt.get_mut(offset + 2).ok_or(INVALID)? = kind as u8;
         assert_eq!(
             verify_template_fixture(&corrupt),
             Err(INVALID_ROM),
             "owner at {offset}"
         );
     }
+
+    Ok(())
 }
 
 #[test]
@@ -207,7 +222,7 @@ fn template_rom_checks_preorder_spans_and_local_binding_indices() {
         (FILL_SLOT + ROM_TREE_RECORD_LEN, 1), // Binding index equals the local count.
     ] {
         let mut corrupt = rom.clone();
-        corrupt[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        put(&mut corrupt, offset, &value.to_le_bytes());
         assert_eq!(
             verify_template_fixture(&corrupt),
             Err(INVALID_ROM),
@@ -217,18 +232,18 @@ fn template_rom_checks_preorder_spans_and_local_binding_indices() {
 }
 
 #[test]
-fn template_rom_checks_reserved_fields_and_node_and_fill_flags() {
+fn template_rom_checks_reserved_fields_and_node_and_fill_flags() -> Result<(), LoadError> {
     let rom = template_rom_fixture();
     for offset in [
         COMPONENT_OWNER + 3,
         GLOBAL_OWNER + 3,
         BINDING_ROW + 12,
         BINDING_ROW + 14,
-        EXPORT_ROW + 17,
+        EXPORT_ROW + 18,
         SURVIVOR_ROW + 20,
     ] {
         let mut corrupt = rom.clone();
-        corrupt[offset] = 1;
+        *corrupt.get_mut(offset).ok_or(INVALID)? = 1;
         assert_eq!(
             verify_template_fixture(&corrupt),
             Err(INVALID_ROM),
@@ -236,6 +251,7 @@ fn template_rom_checks_reserved_fields_and_node_and_fill_flags() {
         );
     }
     for (offset, flags) in [
+        (EXPORT_ROW + 16, 1 << 10),
         (COMPONENT_NODE + 16, ROM_NODE_DECORATIVE | (1 << 12)),
         (COMPONENT_NODE + 16, ROM_NODE_DECORATIVE | (1 << 13)),
         (COMPONENT_NODE + 16, ROM_NODE_DECORATIVE | (1 << 15)),
@@ -244,19 +260,21 @@ fn template_rom_checks_reserved_fields_and_node_and_fill_flags() {
         (FILL_SLOT + 16, ROM_FILL_RELAY | (1 << 1)),
     ] {
         let mut corrupt = rom.clone();
-        corrupt[offset..offset + 2].copy_from_slice(&flags.to_le_bytes());
+        put(&mut corrupt, offset, &flags.to_le_bytes());
         assert_eq!(
             verify_template_fixture(&corrupt),
             Err(INVALID_ROM),
             "flags at {offset}"
         );
     }
+
+    Ok(())
 }
 
 #[test]
 fn template_rom_checks_local_output_port_shape_and_slot_uniqueness() {
     let mut rom = template_rom_fixture();
-    rom[SECOND_NODE + 18..SECOND_NODE + 20].copy_from_slice(&6u16.to_le_bytes());
+    put(&mut rom, SECOND_NODE + 18, &6u16.to_le_bytes());
     let ports = [0u32, 0, u32::from(TY_BOOL_ID), 0, 1, u32::from(TY_INT_ID)];
     rom.splice(
         BINDING_ROW..BINDING_ROW,
@@ -265,16 +283,20 @@ fn template_rom_checks_local_output_port_shape_and_slot_uniqueness() {
     assert_eq!(verify_template_fixture(&rom), Ok(()));
 
     let mut corrupt = rom.clone();
-    corrupt[SECOND_NODE + 16..SECOND_NODE + 18].copy_from_slice(&ROM_NODE_COMPONENT.to_le_bytes());
+    put(
+        &mut corrupt,
+        SECOND_NODE + 16,
+        &ROM_NODE_COMPONENT.to_le_bytes(),
+    );
     assert_eq!(verify_template_fixture(&corrupt), Err(INVALID_ROM));
 
     let second_slot = BINDING_ROW + 16;
-    rom[second_slot..second_slot + 4].copy_from_slice(&0u32.to_le_bytes());
+    put(&mut rom, second_slot, &0u32.to_le_bytes());
     assert_eq!(verify_template_fixture(&rom), Err(INVALID_ROM));
 }
 
 #[test]
-fn template_rom_rejects_truncated_subtrees_and_binding_tables() {
+fn template_rom_rejects_truncated_subtrees_and_binding_tables() -> Result<(), LoadError> {
     let rom = template_rom_fixture();
     for end in [
         NODE_BODY,
@@ -284,11 +306,13 @@ fn template_rom_rejects_truncated_subtrees_and_binding_tables() {
         rom.len() - 1,
     ] {
         assert_eq!(
-            verify_template_fixture(&rom[..end]),
+            verify_template_fixture(rom.get(..end).ok_or(INVALID)?),
             Err(INVALID_ROM),
             "prefix length {end}"
         );
     }
+
+    Ok(())
 }
 
 #[test]
@@ -309,7 +333,8 @@ fn template_rom_uses_the_mount_depth_limit() {
 }
 
 #[test]
-fn motion_tables_reject_reserved_bits_illegal_flags_and_truncated_tracks() {
+fn motion_tables_reject_reserved_bits_illegal_flags_and_truncated_tracks() -> Result<(), LoadError>
+{
     let track = [0; ROM_MOTION_TRACK_LEN];
     let mut styles = [0u32, 1, 0, 0].map(u32::to_le_bytes).concat();
     let style_track = styles.len();
@@ -317,7 +342,7 @@ fn motion_tables_reject_reserved_bits_illegal_flags_and_truncated_tracks() {
 
     let mut overrides = [1u32, 0, 0, 0].map(u32::to_le_bytes).concat();
     overrides.extend([0; 28]);
-    overrides[16 + 17] = 1; // Peak concurrent tracks.
+    put(&mut overrides, 16 + 17, &[1]); // Peak concurrent tracks.
     overrides.extend(1u32.to_le_bytes());
     let override_track = overrides.len();
     overrides.extend(track);
@@ -336,7 +361,7 @@ fn motion_tables_reject_reserved_bits_illegal_flags_and_truncated_tracks() {
         ] {
             let mut corrupt = valid.clone();
             let offset = track_offset + field;
-            corrupt[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+            put(&mut corrupt, offset, &value.to_le_bytes());
             assert_eq!(
                 verify_rom_section(kind, count, &corrupt),
                 Err(INVALID_ROM),
@@ -345,10 +370,12 @@ fn motion_tables_reject_reserved_bits_illegal_flags_and_truncated_tracks() {
         }
         let end = track_offset + ROM_MOTION_TRACK_LEN - 1;
         assert_eq!(
-            verify_rom_section(kind, count, &valid[..end]),
+            verify_rom_section(kind, count, valid.get(..end).ok_or(INVALID)?),
             Err(INVALID_ROM)
         );
     }
+
+    Ok(())
 }
 
 // Test nominal TypeTable fixture:
@@ -475,7 +502,9 @@ fn enc_op(
     let coarse = if opcode == OP_BRANCH_FALSE {
         0
     } else {
-        fixture_coarse_ty(out_ty).unwrap()
+        let ty = fixture_coarse_ty(out_ty);
+        assert!(ty.is_some(), "unknown fixture type {out_ty}");
+        ty.unwrap_or_default()
     };
     let nullable = if opcode == OP_BRANCH_FALSE {
         false
@@ -490,9 +519,9 @@ fn enc_op(
     let mut b = [0u8; 8];
     b[0] = opcode;
     b[1] = flags;
-    b[2..4].copy_from_slice(&arg_a.to_le_bytes());
-    b[4..6].copy_from_slice(&arg_b.to_le_bytes());
-    b[6..8].copy_from_slice(&arg_c.to_le_bytes());
+    put(&mut b, 2, &arg_a.to_le_bytes());
+    put(&mut b, 4, &arg_b.to_le_bytes());
+    put(&mut b, 6, &arg_c.to_le_bytes());
     b
 }
 
@@ -627,7 +656,7 @@ fn key_chord_requires_typed_registers_and_an_app_component() {
 
 #[test]
 fn bounded_lookup_is_verified_for_its_register_mask_exact_types_and_owner() {
-    assert_eq!(OP_BOUNDED_LOOKUP, 0x23);
+    assert_eq!(OP_BOUNDED_LOOKUP, 0x26);
     let constant = |ty| enc_op(OP_CONST_SCALAR, false, false, false, ty, ty, 0, 0);
     let list = enc_op(
         OP_MAKE_COMPOSITE,
@@ -734,8 +763,9 @@ fn bounded_lookup_is_verified_for_its_register_mask_exact_types_and_owner() {
 }
 
 #[test]
-fn env_shortcut_slot_is_bool_and_ends_the_host_table() {
-    let field = AuthoringSchema::query_field(QueryRoot::Env, "shortcut_uses_command").unwrap();
+fn env_shortcut_slot_is_bool_and_ends_the_host_table() -> Result<(), LoadError> {
+    let field =
+        AuthoringSchema::query_field(QueryRoot::Env, "shortcut_uses_command").ok_or(INVALID)?;
     assert_eq!((field.slot, field.type_id), (8, TY_BOOL_ID));
     let load = |slot| enc_op(OP_LOAD_TOKEN, false, false, false, TY_BOOL_ID, 1, slot, 0);
     assert_eq!(run_app_dag(&[load(8)], TY_BOOL_ID), Ok(()));
@@ -749,6 +779,8 @@ fn env_shortcut_slot_is_bool_and_ends_the_host_table() {
             Err(LoadError::InvalidExprDagTopology)
         );
     }
+
+    Ok(())
 }
 
 #[test]
@@ -920,7 +952,7 @@ fn scalar_modes_are_checked_by_the_standalone_verifier() {
     for (opcode, inputs, args, result, expected) in [
         (
             OP_PURE_ARITH,
-            &[TY_INT_ID, TY_INT_ID][..],
+            [TY_INT_ID, TY_INT_ID].as_slice(),
             [2, ARITH_ADD],
             TY_INT_ID,
             Ok(()),
@@ -1205,14 +1237,14 @@ fn retired_opcode_0x1f_and_secret_wrap_kind_are_rejected() {
     // Both retired extern flags (0x0002 and 0x0004) are rejected by HostBus verification.
     for retired_flag in [0x0002u16, 0x0004u16, 0x0002 | 0x0004] {
         let mut bus = vec![0u8; HOST_BUS_HEADER_LEN + HOST_BUS_RECORD_LEN];
-        bus[0..4].copy_from_slice(&1u32.to_le_bytes()); // extern_count = 1
+        put(&mut bus, 0, &1u32.to_le_bytes()); // extern_count = 1
         let rec = HOST_BUS_HEADER_LEN;
-        bus[rec..rec + 8].copy_from_slice(&blake3_64(b"host.token").to_le_bytes());
-        bus[rec + 8..rec + 16].copy_from_slice(&blake3_64(b"String").to_le_bytes());
-        bus[rec + 16..rec + 20].copy_from_slice(&0u32.to_le_bytes()); // slot_id
-        bus[rec + 20..rec + 24].copy_from_slice(&16u32.to_le_bytes()); // byte_size
-        bus[rec + 24..rec + 26].copy_from_slice(&8u16.to_le_bytes()); // byte_align
-        bus[rec + 26..rec + 28].copy_from_slice(&retired_flag.to_le_bytes());
+        put(&mut bus, rec, &blake3_64(b"host.token").to_le_bytes());
+        put(&mut bus, rec + 8, &blake3_64(b"String").to_le_bytes());
+        put(&mut bus, rec + 16, &0u32.to_le_bytes()); // slot_id
+        put(&mut bus, rec + 20, &16u32.to_le_bytes()); // byte_size
+        put(&mut bus, rec + 24, &8u16.to_le_bytes()); // byte_align
+        put(&mut bus, rec + 26, &retired_flag.to_le_bytes());
         assert_eq!(
             verify_host_bus_bindings(&bus),
             Err(LoadError::InvalidHeaderOrDigest),
@@ -1936,26 +1968,26 @@ fn abi_f3_f4_motion_reloc_imported_enum_and_app_zero_semver() {
     );
 
     let mut app_sec = [0u8; STATIC_ADMISSION_LEN];
-    app_sec[24..26].copy_from_slice(&1u16.to_le_bytes());
+    put(&mut app_sec, 24, &1u16.to_le_bytes());
     assert!(StaticAdmissionSummary::decode_48b(&app_sec, BundleRole::App).is_ok());
 
     let mut dirty_app = app_sec;
-    dirty_app[30..32].copy_from_slice(&1u16.to_le_bytes());
+    put(&mut dirty_app, 30, &1u16.to_le_bytes());
     assert_eq!(
         StaticAdmissionSummary::decode_48b(&dirty_app, BundleRole::App),
         Err(LoadError::InvalidHeaderOrDigest)
     );
     let mut dirty_app2 = app_sec;
-    dirty_app2[36..38].copy_from_slice(&2u16.to_le_bytes());
+    put(&mut dirty_app2, 36, &2u16.to_le_bytes());
     assert_eq!(
         StaticAdmissionSummary::decode_48b(&dirty_app2, BundleRole::App),
         Err(LoadError::InvalidHeaderOrDigest)
     );
 
     let mut mod_sec = app_sec;
-    mod_sec[30..32].copy_from_slice(&1u16.to_le_bytes());
-    mod_sec[36..38].copy_from_slice(&2u16.to_le_bytes());
-    mod_sec[42..44].copy_from_slice(&1u16.to_le_bytes());
+    put(&mut mod_sec, 30, &1u16.to_le_bytes());
+    put(&mut mod_sec, 36, &2u16.to_le_bytes());
+    put(&mut mod_sec, 42, &1u16.to_le_bytes());
     assert!(StaticAdmissionSummary::decode_48b(&mod_sec, BundleRole::Mod).is_ok());
 }
 
@@ -2042,7 +2074,7 @@ fn security_and_budget_helpers_are_monotonic() {
 }
 
 #[test]
-fn keyed_table_verifies_layout_and_unit_variants() {
+fn keyed_table_verifies_layout_and_unit_variants() -> Result<(), LoadError> {
     use NominalTypeKind::*;
     let header = |kind, child_offset, child_count| NominalTypeHeader {
         kind,
@@ -2051,7 +2083,7 @@ fn keyed_table_verifies_layout_and_unit_variants() {
     };
     let table = header(KeyedTable, 0, 2);
     for key in [TY_U64_ID, TY_INT_ID, TY_STRING_ID] {
-        verify_type_table(&[table], &[key, TY_STRING_ID], BundleRole::Mod).unwrap();
+        verify_type_table(&[table], &[key, TY_STRING_ID], BundleRole::Mod)?;
     }
     for key in [
         TY_NUMBER_ID,
@@ -2072,8 +2104,10 @@ fn keyed_table_verifies_layout_and_unit_variants() {
     );
     let en = [header(Enum, 0, 1), header(KeyedTable, 1, 2)];
     let children = [TY_BOOL_ID, 32, TY_INT_ID];
-    verify_type_table_with_units(&en, &children, BundleRole::App, |i, j| (i, j) == (0, 0)).unwrap();
+    verify_type_table_with_units(&en, &children, BundleRole::App, |i, j| (i, j) == (0, 0))?;
     assert!(verify_type_table_with_units(&en, &children, BundleRole::App, |_, _| false).is_err());
+
+    Ok(())
 }
 
 #[test]
@@ -2175,8 +2209,12 @@ fn op_has_slot_is_app_component_only_and_rejects_malformed_shapes() {
             |op, _, _| (op == OP_HAS_SLOT).then_some(TY_BOOL_ID),
             |_, _, _, _| None,
         )
-        .unwrap_err();
-        assert_eq!(err, expected_err, "unexpected error for {owner_kind:?}");
+        .err();
+        assert_eq!(
+            err,
+            Some(expected_err),
+            "unexpected error for {owner_kind:?}"
+        );
     }
 
     for (ops, source_ty) in [

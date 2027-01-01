@@ -1276,7 +1276,7 @@ export component App() { Child() { override part face { w: 10dp } } }"#,
     module(&mut fs, "app/src/child.fret", child);
     let out = compile_package(&fs, "app", None, &CompileOptions::default());
     let error = out.diagnostics.iter().find(|d| d.code == "E412").unwrap();
-    for text in ["face", "`w`", "Layout", "Paint", "Typography"] {
+    for text in ["face", "`w`", "Placement", "Paint", "Typography"] {
         assert!(error.message.contains(text), "{error:?}");
     }
     assert!(!error.message.contains("0x"));
@@ -1606,7 +1606,7 @@ export component App() {
     assert!(err.message.contains("property `w`"), "{err:?}");
     assert!(err.message.contains("directive `@transition`"), "{err:?}");
     assert!(
-        err.message.contains("Layout") && err.message.contains("Motion"),
+        err.message.contains("Placement") && err.message.contains("Motion"),
         "{err:?}"
     );
 

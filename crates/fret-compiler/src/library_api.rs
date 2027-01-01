@@ -167,9 +167,9 @@ pub enum LibrarySymbol {
         /// Effective fills indexed by slot name.
         slots: BTreeMap<String, SlotContract>,
         /// Exported parts and their effective capability grants.
-        parts: BTreeMap<String, u8>,
+        parts: BTreeMap<String, u16>,
         /// Capability grant accepted through `...root`, if present.
-        root_capability_mask: Option<u8>,
+        root_capability_mask: Option<u16>,
         /// Whether this component supplies exactly one flow root.
         single_flow_root: bool,
         /// Native node tag receiving forwarded root properties.

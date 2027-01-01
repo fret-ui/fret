@@ -142,12 +142,12 @@ crate::fingerprint::abi_constants! { VM_CONSTANTS;
     pub const OP_LOAD_SCROLL_CAN_SCROLL: u8 = 0x22;
     /// Opcode for rendering a key chord.
     pub const OP_KEY_CHORD: u8 = 0x23;
-    /// Shares the wire byte with `OP_KEY_CHORD` and uses a distinct register mask.
-    pub const OP_BOUNDED_LOOKUP: u8 = 0x23;
     /// Opcode for looking up a keyed table entry.
     pub const OP_KEYED_LOOKUP: u8 = 0x24;
     /// Opcode for testing slot availability.
     pub const OP_HAS_SLOT: u8 = 0x25;
+    /// Looks up a key in a bounded list using an immediate field index.
+    pub const OP_BOUNDED_LOOKUP: u8 = 0x26;
     /// Register operand mask for a lookup.
     pub const LOOKUP_REG_MASK: u8 = 0b101;
     /// Immediate B selects a struct field ordinal or membership in a scalar list.
@@ -312,12 +312,13 @@ pub fn infer_operator_type(
         }
         return Some(types.child(table, 1)? | NULLABLE_TYPE_BIT);
     }
-    if opcode == OP_BOUNDED_LOOKUP
-        && let [Some(list), None, Some(key)] = operands
-    {
-        return bounded_lookup_type(types, list, key, b);
-    }
     match opcode {
+        OP_BOUNDED_LOOKUP => {
+            let [Some(list), None, Some(key)] = operands else {
+                return None;
+            };
+            bounded_lookup_type(types, list, key, b)
+        }
         OP_KEY_CHORD => key_chord_type(types, operands, c),
         OP_EQ_NE_CMP => Some(TY_BOOL_ID),
         OP_RICH_SPAN => Some(TY_RICH_SPAN_ID),
@@ -767,6 +768,28 @@ pub fn verify_flat_expr_dag_directory(
     Ok((dag_count, DAG_HEADER_LEN + dir_bytes))
 }
 
+/// Derives reader features from the instruction stream after checking all DAG boundaries.
+pub fn flat_expr_dag_features(sec: &[u8], role: BundleRole) -> Result<u64, LoadError> {
+    let (_, start) = verify_flat_expr_dag_directory(sec, role)?;
+    let mut features = 0;
+    for &[opcode, flags, ..] in sec
+        .get(start..)
+        .ok_or(LoadError::InvalidExprDagTopology)?
+        .as_chunks::<OP_BYTES>()
+        .0
+    {
+        match opcode {
+            OP_BOUNDED_LOOKUP if flags & (REG_A | REG_B | REG_C) != LOOKUP_REG_MASK => {
+                return Err(LoadError::InvalidExprDagTopology);
+            }
+            OP_BOUNDED_LOOKUP => features |= crate::ABI_FEAT_BOUNDED_LOOKUP_OP,
+            OP_HAS_SLOT => features |= crate::ABI_FEAT_HAS_SLOT_OP,
+            _ => {}
+        }
+    }
+    Ok(features)
+}
+
 /// The role, owner policy, and exact result declared for an ABI v1 expression.
 #[derive(Debug, Clone, Copy)]
 pub struct DagVerification {
@@ -847,7 +870,8 @@ pub fn verify_single_flat_expr_dag(
 
         let is_pure_op = (OP_CONST_SCALAR..=OP_VARIANT_PAYLOAD_GET).contains(&opcode)
             || opcode == OP_KEYED_LOOKUP;
-        let is_app_op = (OP_LOAD_PARAM..=OP_KEY_CHORD).contains(&opcode) || opcode == OP_HAS_SLOT;
+        let is_app_op = (OP_LOAD_PARAM..=OP_KEY_CHORD).contains(&opcode)
+            || matches!(opcode, OP_HAS_SLOT | OP_BOUNDED_LOOKUP);
         match owner_kind {
             DagOwnerKind::ModOverride => {
                 if !is_pure_op {
@@ -1400,7 +1424,7 @@ pub fn verify_single_flat_expr_dag(
                 TY_STRING_ID
             }
             OP_PURE_ARITH | OP_PURE_CLAMP | OP_PURE_COLOR_OP | OP_BUILD_GRADIENT
-            | OP_CONSTRUCT_SIZE | OP_KEY_CHORD | OP_KEYED_LOOKUP => {
+            | OP_CONSTRUCT_SIZE | OP_KEY_CHORD | OP_KEYED_LOOKUP | OP_BOUNDED_LOOKUP => {
                 infer_operator_type(types, opcode, [ty_a, ty_b, ty_c], [arg_a, arg_b, arg_c])
                     .ok_or(LoadError::InvalidExprDagTopology)?
             }

@@ -26,9 +26,9 @@ mod embedded;
 pub use embedded::EmbeddedPackages;
 pub use fret_compiler::diagnostics::{BUILTIN_LINT_RULES, LintLevel, find_lint_rule, suggest_lint};
 pub use fret_compiler::{
-    AbiSnapshot, CompileOptions, LibraryApiSnapshot, MANIFEST_FILENAME, MemoryPackageFs,
-    PackageManifest, PackageRole, WorkspaceManifest, blake3_64, diff_app_abi, diff_library_api,
-    normalize_contained_path, parse_manifest,
+    AbiSnapshot, CompileOptions, ForwardedRoot, LibraryApiSnapshot, MANIFEST_FILENAME,
+    MemoryPackageFs, PackageManifest, PackageRole, WorkspaceManifest, blake3_64, diff_app_abi,
+    diff_library_api, normalize_contained_path, parse_manifest,
 };
 
 /// Resolve loose-document lint settings once per command, including invalid flags.

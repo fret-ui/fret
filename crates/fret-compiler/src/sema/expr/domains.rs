@@ -862,9 +862,15 @@ impl ExprChecker<'_> {
                             if property.and_then(BuiltinProp::source_fields).is_some() =>
                         {
                             let prop = property.unwrap();
-                            (prop == BuiltinProp::ScrollBounce
-                                && matches!(t.get(base), TypeKind::Nominal(def) if def.kind == NominalKind::Struct && def.members.len() == fret_loader::schema::scroll_bounce_record::FIELDS.len()
-                                && def.members.iter().all(|(name, ty)| ty.is_some_and(|ty| self.record_field_valid(prop, name, ty)))))
+                            // Component border actuals are projected by name before
+                            // reaching native properties, independent of struct order.
+                            let projected_border = target
+                                .is_some_and(|target| target.component_call)
+                                && crate::sema::border_fields(key).is_some();
+                            matches!(t.get(base), TypeKind::Nominal(def) if def.kind == NominalKind::Struct
+                                && ((prop == BuiltinProp::ScrollBounce && def.members.len() == fret_loader::schema::scroll_bounce_record::FIELDS.len())
+                                    || (projected_border && !def.members.is_empty()))
+                                && def.members.iter().all(|(name, ty)| ty.is_some_and(|ty| self.record_field_valid(prop, name, ty))))
                                 || (domain == Some(D::Insets) && length)
                                 || matches!(t.get(base), TypeKind::Record(fields) if fields.iter().all(
                                     |(key, ty)| self.record_field_valid(prop, key, *ty)

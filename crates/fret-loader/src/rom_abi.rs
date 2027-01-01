@@ -662,8 +662,30 @@ pub(crate) struct TemplateRomSummary {
     pub(crate) max_theme_patch_context_id: Option<u16>,
     pub(crate) max_wire_sparse_edge_index: Option<u32>,
     pub(crate) wire_record_count: u32,
+    pub(crate) custom_wire_record_count: u32,
+    pub(crate) max_custom_wire_index: Option<u32>,
+    pub(crate) features: u64,
     pub(crate) state_scope_provider_count: u32,
     pub(crate) state_scope_consumer_count: u32,
+}
+
+/// Reader requirement shared by root spreads and exported part masks.
+const fn layout_capability_abi_feature(mask: u16) -> u64 {
+    let layout = mask & crate::CAP_LAYOUT;
+    if layout != 0 && layout != crate::CAP_LAYOUT {
+        crate::ABI_FEAT_SPLIT_LAYOUT_CAPS
+    } else {
+        0
+    }
+}
+
+/// Validates a serialized template section and derives its reader requirements.
+pub fn template_rom_features(
+    bytes: &[u8],
+    count: u32,
+    limits: &AdmissionLimits,
+) -> Result<u64, LoadError> {
+    Ok(verify_template_rom(bytes, count, limits)?.features)
 }
 
 /// Checks section framing, owner roots, tree topology, and local record fields.
@@ -688,20 +710,24 @@ pub(crate) fn verify_template_rom(
             |tag| tag == RomRecordTag::Component,
         )?;
     }
-    for (count_offset, reserved) in [(4, 17), (8, 20)] {
+    for (count_offset, reserved) in [(4, 18), (8, 20)] {
         let rows = take(
             &mut bytes,
             header.u32_le(count_offset).ok_or(INVALID)? as usize,
             ROM_TEMPLATE_ROW_LEN,
         )?;
-        if rows
-            .0
-            .as_chunks::<ROM_TEMPLATE_ROW_LEN>()
-            .0
-            .iter()
-            .any(|row| !SafeBytes(row).is_all_zero(reserved, ROM_TEMPLATE_ROW_LEN))
-        {
-            return Err(INVALID);
+        for row in rows.0.as_chunks::<ROM_TEMPLATE_ROW_LEN>().0 {
+            let row = SafeBytes(row);
+            if !row.is_all_zero(reserved, ROM_TEMPLATE_ROW_LEN) {
+                return Err(INVALID);
+            }
+            if count_offset == 4 {
+                let caps = row.u16_le(16).ok_or(INVALID)?;
+                if caps & !crate::CAP_CONTROL != 0 {
+                    return Err(INVALID);
+                }
+                summary.features |= layout_capability_abi_feature(caps);
+            }
         }
     }
     for _ in 0..(header.u32_le(12).ok_or(INVALID)? & !TEMPLATE_WIDE_PSEUDO) {
@@ -808,6 +834,24 @@ fn verify_record_layout(
     Err(INVALID)
 }
 
+pub(crate) fn symbol_text(symbols: &[u8], id: u32) -> Option<&str> {
+    let pool = SafeBytes(symbols);
+    let n = pool.u32_le(0)?;
+    if id >= n {
+        return None;
+    }
+    let index =
+        ROM_SYMBOL_HEADER_LEN.checked_add((id as usize).checked_mul(ROM_SYMBOL_INDEX_LEN)?)?;
+    let start =
+        ROM_SYMBOL_HEADER_LEN.checked_add((n as usize).checked_mul(ROM_SYMBOL_INDEX_LEN)?)?;
+    let text = SafeBytes(pool.slice(start, pool.u32_le(4)? as usize)?);
+    core::str::from_utf8(text.slice(
+        pool.u32_le(index)? as usize,
+        pool.u32_le(index + 4)? as usize,
+    )?)
+    .ok()
+}
+
 /// Cross-reference property bindings after the symbol and DAG sections have
 /// both been located. Replay the verified preorder using a bounded host stack.
 pub(crate) fn verify_template_bindings(
@@ -818,23 +862,7 @@ pub(crate) fn verify_template_bindings(
     types: &[u8],
 ) -> Result<(), LoadError> {
     use crate::schema::BuiltinProp;
-    let string = |id: u32| -> Option<&str> {
-        let pool = SafeBytes(symbols);
-        let n = pool.u32_le(0)?;
-        if id >= n {
-            return None;
-        }
-        let index =
-            ROM_SYMBOL_HEADER_LEN.checked_add((id as usize).checked_mul(ROM_SYMBOL_INDEX_LEN)?)?;
-        let start =
-            ROM_SYMBOL_HEADER_LEN.checked_add((n as usize).checked_mul(ROM_SYMBOL_INDEX_LEN)?)?;
-        let text = SafeBytes(pool.slice(start, pool.u32_le(4)? as usize)?);
-        core::str::from_utf8(text.slice(
-            pool.u32_le(index)? as usize,
-            pool.u32_le(index + 4)? as usize,
-        )?)
-        .ok()
-    };
+    let string = |id| symbol_text(symbols, id);
     // Private helper templates can precede their wrapper in the owner table.
     // Track both sides of a root delegation without rescanning a caller per bound.
     let mut delegated = std::collections::BTreeSet::new();
@@ -953,25 +981,42 @@ pub(crate) fn verify_template_bindings(
         .ok_or(INVALID)
 }
 
-/// Cross-checks every `ROM_STATE_SCOPE_IMPORTED_CONSUMER` in an already-verified `0x0B TemplateRom`
-/// against a verified `0x10 StateScopeTable`, ensuring non-dangling IDs and
-/// `STATE_SCOPE_FLAG_EXPORTED_WITHIN_TREE` (`P1-6`).
-pub(crate) fn verify_template_imported_state_scopes(
+/// Replay only when templates reference external scope or protocol rows.
+pub(crate) fn verify_template_references(
     mut bytes: &[u8],
     component_count: u32,
-    scope_table: &crate::state_scope::VerifiedStateScopeTable<'_>,
+    scope_table: Option<&crate::VerifiedStateScopeTable<'_>>,
+    wire_table: Option<&crate::VerifiedControllerWireTable<'_>>,
 ) -> Result<(), LoadError> {
+    let mut used = std::collections::BTreeSet::new();
     let header = take(&mut bytes, 1, ROM_SECTION_HEADER_LEN)?;
-    let check_owner = |bytes: &mut &[u8]| -> Result<(), LoadError> {
+    let mut check_owner = |bytes: &mut &[u8]| -> Result<(), LoadError> {
         let owner = RomOwnerHeader::read(bytes, DagOwnerKind::AppComponent)?;
         let mut tree = RomTree::new(bytes, owner.binding_count)?;
-        for _ in 0..tree.record_count() {
+        for index in 0..tree.record_count() {
             let record = tree.read_record()?;
+            if record.tag == RomRecordTag::WireAttach
+                && record.flags == WireAttachment::CUSTOM.to_u16()
+            {
+                let idx = u32::from_le_bytes(*record.payload.first().ok_or(INVALID)?);
+                let row = wire_table
+                    .and_then(|table| table.custom_attachment(idx as usize))
+                    .ok_or(INVALID)?;
+                if row.owner_id != owner.id
+                    || row.record_index as usize != index
+                    || !used.insert(idx)
+                {
+                    return Err(INVALID);
+                }
+            }
             if record.tag == RomRecordTag::StateScope
                 && (record.flags & ROM_STATE_SCOPE_IMPORTED_CONSUMER) != 0
             {
                 let scope_id = u16::try_from(record.handle).map_err(|_| INVALID)?;
-                let scope = scope_table.scope(usize::from(scope_id)).ok_or(INVALID)?;
+                let scope = scope_table
+                    .ok_or(INVALID)?
+                    .scope(usize::from(scope_id))
+                    .ok_or(INVALID)?;
                 if (scope.flags & crate::state_scope::STATE_SCOPE_FLAG_EXPORTED_WITHIN_TREE) == 0 {
                     return Err(LoadError::ModPolicyOrBoundsViolation);
                 }
@@ -1146,20 +1191,44 @@ fn verify_tree(
                     portal_depth = portal_depth.checked_add(1).ok_or(INVALID)?;
                 }
             }
+            RomRecordTag::RootSpread => {
+                if record.flags & !crate::CAP_CONTROL != 0 {
+                    return Err(INVALID);
+                }
+                summary.features |= layout_capability_abi_feature(record.flags);
+            }
             RomRecordTag::WireAttach => {
-                // Leaf record (`P1-2`): `end == index + 1`, `symbol == 0`, `handle == 0`;
-                // `flags` carries the 2-byte present `WireAttachment`; optional single payload word
-                // links a sparse verified edge in `0x0F ControllerWireTable`.
-                WireAttachment::from_present_u16(record.flags)?;
+                let wire = WireAttachment::from_present_u16(record.flags)?;
                 if record.end != index + 1
                     || record.symbol != 0
                     || record.handle != 0
                     || !record.refs.is_empty()
-                    || record.payload.len() > 1
                 {
                     return Err(INVALID);
                 }
-                if let Some(&edge_word) = record.payload.first() {
+                let edges = if wire.is_custom() {
+                    if !matches!(ctx, RomTreeContext::AppTemplate) {
+                        return Err(INVALID);
+                    }
+                    // Sparse edges only encode built-in endpoint pairs.
+                    let [word] = record.payload else {
+                        return Err(INVALID);
+                    };
+                    let idx = u32::from_le_bytes(*word);
+                    summary.max_custom_wire_index = summary.max_custom_wire_index.max(Some(idx));
+                    summary.custom_wire_record_count = summary
+                        .custom_wire_record_count
+                        .checked_add(1)
+                        .ok_or(INVALID)?;
+                    summary.features |= crate::ABI_FEAT_CUSTOM_WIRE_PROTOCOLS;
+                    &[]
+                } else {
+                    record.payload
+                };
+                if edges.len() > 1 {
+                    return Err(INVALID);
+                }
+                if let Some(&edge_word) = edges.first() {
                     let edge_idx = u32::from_le_bytes(edge_word);
                     summary.max_wire_sparse_edge_index = Some(
                         summary
@@ -1464,16 +1533,18 @@ impl SkinLutHeader {
 
     /// Encodes this 20-byte wide skin LUT header into little-endian bytes.
     pub fn encode_20b(&self) -> [u8; SKIN_LUT_WIDE_HEADER_LEN] {
-        let mut out = [0u8; SKIN_LUT_WIDE_HEADER_LEN];
-        out[0..2].copy_from_slice(&self.owner.to_le_bytes());
-        out[2..4].copy_from_slice(&self.variants.to_le_bytes());
-        out[4..6].copy_from_slice(&self.param_count.to_le_bytes());
-        out[6..8].copy_from_slice(&self.row_count.to_le_bytes());
-        out[8..10].copy_from_slice(&self.entry_count.to_le_bytes());
-        out[10..12].copy_from_slice(&self.flags.to_le_bytes());
-        out[12..16].copy_from_slice(&self.pseudo_mask.to_le_bytes());
-        out[16..20].copy_from_slice(&self.id.to_le_bytes());
-        out
+        let [b0, b1] = self.owner.to_le_bytes();
+        let [b2, b3] = self.variants.to_le_bytes();
+        let [b4, b5] = self.param_count.to_le_bytes();
+        let [b6, b7] = self.row_count.to_le_bytes();
+        let [b8, b9] = self.entry_count.to_le_bytes();
+        let [b10, b11] = self.flags.to_le_bytes();
+        let [b12, b13, b14, b15] = self.pseudo_mask.to_le_bytes();
+        let [b16, b17, b18, b19] = self.id.to_le_bytes();
+        [
+            b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18,
+            b19,
+        ]
     }
 }
 
@@ -1537,11 +1608,10 @@ impl ModOverrideGuard {
 
     /// Encodes this 12-byte wide Mod override guard into little-endian bytes.
     pub fn encode_12b(&self) -> [u8; MOD_OVERRIDE_GUARD_WIDE_LEN] {
-        let mut out = [0u8; MOD_OVERRIDE_GUARD_WIDE_LEN];
-        out[0..4].copy_from_slice(&self.required.to_le_bytes());
-        out[4..8].copy_from_slice(&self.forbidden.to_le_bytes());
-        out[8..12].copy_from_slice(&self.dag.to_le_bytes());
-        out
+        let [b0, b1, b2, b3] = self.required.to_le_bytes();
+        let [b4, b5, b6, b7] = self.forbidden.to_le_bytes();
+        let [b8, b9, b10, b11] = self.dag.to_le_bytes();
+        [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11]
     }
 }
 
@@ -1696,6 +1766,9 @@ pub(crate) fn verify_mod_overrides(
     let mut summary = TemplateRomSummary::default();
     for _ in 0..part_count {
         let part = take(&mut bytes, 1, MOD_OVERRIDE_PART_LEN)?;
+        if u16::from(part.u8_at(16).ok_or(INVALID)?) & !crate::MOD_ALLOWED_CAPS != 0 {
+            return Err(LoadError::ModPolicyOrBoundsViolation);
+        }
         let peak = part.u8_at(17).ok_or(INVALID)?;
         let bucket_count = part.u32_le(20).ok_or(INVALID)? as usize;
         let binding_count = part.u32_le(24).ok_or(INVALID)? as usize;

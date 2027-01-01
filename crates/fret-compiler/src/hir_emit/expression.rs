@@ -1731,6 +1731,41 @@ impl EmitFrame<'_, '_, '_, '_> {
 }
 
 impl Owner<'_, '_> {
+    /// Project only the requested atomic value through ternary and match arms.
+    /// Missing fields in the canonical border layout are null placeholders.
+    pub(super) fn border_field(&self, value: &Expr, name: &str) -> Result<Expr> {
+        let project = |node: &Expr| {
+            let Some((index, ty)) = self.image.types.field(node.ty, name) else {
+                return Ok(bits(TY_NULL_LITERAL, 0));
+            };
+            if let E::Composite { slots } = &node.kind {
+                return slots
+                    .iter()
+                    .find(|(i, _)| *i == index)
+                    .map(|(_, field)| field.clone())
+                    .ok_or(INVALID);
+            }
+            Ok(Expr::new(
+                ty,
+                E::Field {
+                    receiver: node.clone(),
+                    index,
+                    optional: false,
+                },
+            ))
+        };
+        if !matches!(value.kind, E::Branch { .. }) {
+            return project(value);
+        }
+        value.map_branches(
+            |node| match node.kind {
+                E::Branch { .. } => Ok(None),
+                _ => project(node).map(Some),
+            },
+            |condition, yes, no| Ok(branch(condition, yes, no)),
+        )
+    }
+
     fn pack_insets(ty: u16, slots: [Option<Expr>; 4]) -> Result<Expr> {
         let slots = slots
             .into_iter()

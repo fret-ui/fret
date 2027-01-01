@@ -49,7 +49,7 @@ use fret_data::{
     runtime::{BundleError, FretBundle, ModArchive},
 };
 use fret_loader::{
-    DOMAIN_CONTENT, FRETB_ABI_FINGERPRINT_OFFSET, FRETB_DIGEST_OFFSET, FRETB_HEADER_LEN,
+    DOMAIN_CONTENT, FRETB_ABI_CONTRACT_OFFSET, FRETB_DIGEST_OFFSET, FRETB_HEADER_LEN,
     FRETPAK_MAGIC, LoadError, MountProfile, SectionKind, blake3_128, blake3_128_domain,
     verify_fretb_envelope, verify_fretpak_envelope,
 };
@@ -329,7 +329,7 @@ pub fn sample_fretb_layer_mutations() -> Vec<(&'static str, Vec<u8>)> {
     bad_digest[FRETB_DIGEST_OFFSET] ^= 0x55;
 
     let mut stale_abi = base.to_vec();
-    stale_abi[FRETB_ABI_FINGERPRINT_OFFSET] ^= 1;
+    stale_abi[FRETB_ABI_CONTRACT_OFFSET] ^= 1;
     repair_fretb_digest(&mut stale_abi);
 
     // 3. Corrupt 16-byte host_schema_hash + repair digest -> LoadError::BindingOrVersionMismatch.

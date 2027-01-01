@@ -13,9 +13,9 @@ pub struct ComponentContract {
     /// Declaration-level slot signatures, with generic type parameters left symbolic.
     pub slots: BTreeSet<SlotContract>,
     /// Capability masks keyed by exported part name, including forwarded masks.
-    pub parts: BTreeMap<String, u8>,
+    pub parts: BTreeMap<String, u16>,
     /// Granted `...root` capabilities, when the component accepts root props.
-    pub root_capability_mask: Option<u8>,
+    pub root_capability_mask: Option<u16>,
 }
 
 /// A slot's checked payload and call-site constraints.
@@ -40,7 +40,7 @@ pub struct SlotContract {
     /// Parts the fill root can receive across its declaration and relay sites.
     pub parts: BTreeSet<String>,
     /// Style capabilities the fill's root component must grant via `...root`.
-    pub capability_mask: u8,
+    pub capability_mask: u16,
 }
 
 /// Flow root cardinality accepted at a slot fill.

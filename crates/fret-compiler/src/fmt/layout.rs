@@ -302,6 +302,14 @@ impl<'a> Layout<'a> {
         }
         group.close = close;
         group.fit_end = close;
+        // Preserve an explicitly expanded record or conditional rule when both
+        // braces have their own line breaks, even if the contents now fit.
+        if matches!(group.owner, K::RecordExpr | K::WhenBlock | K::WhenElse) {
+            let after_open = self.atoms[open].range.end..self.atoms[open + 1].range.start;
+            let before_close = self.atoms[close - 1].range.end..self.atoms[close].range.start;
+            group.force_break |=
+                self.source[after_open].contains('\n') && self.source[before_close].contains('\n');
+        }
         self.atoms[open].opens = Some(id);
         self.atoms[close].closes = Some(id);
         self.atoms[close].before = Gap::Group(id, group.padding());

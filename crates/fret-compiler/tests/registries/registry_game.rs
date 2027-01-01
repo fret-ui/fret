@@ -15,9 +15,9 @@ use crate::registry_support::{compile_clean, repo_root, take_record};
 const GAME: &str = "registries/fret-ui-game";
 const HUD: &str = "registries/recipes/hud";
 
-const PAINT: u8 = 1 << 1;
-const TYPOGRAPHY: u8 = 1 << 3;
-const MOTION: u8 = 1 << 5;
+const PAINT: u16 = fret_loader::CAP_PAINT;
+const TYPOGRAPHY: u16 = fret_loader::CAP_TYPOGRAPHY;
+const MOTION: u16 = fret_loader::CAP_MOTION;
 
 const GAME_MODULES: [&str; 43] = [
     "src/components/aura_strip.fret",
@@ -345,7 +345,7 @@ fn game_compound_parts_and_facade_payloads_keep_their_public_contracts() {
         ("CastBarRoot", "col"),
         ("CastBar", "flow"),
         ("PartyFrameBadges", "row"),
-        ("ItemSlotRoot", "row"),
+        ("ItemSlotRoot", "col"),
         ("InventorySlotCard", "col"),
     ] {
         assert_eq!(component(name).2, Some(tag), "{name}");
@@ -590,7 +590,7 @@ fn workshop_skin_overrides_linked_game_hud_parts() {
         assert_eq!(target.u64_le(0), Some(blake3_64(component.as_bytes())));
         assert_eq!(target.u64_le(8), Some(blake3_64(part.as_bytes())));
         assert_eq!(
-            target.u8_at(16),
+            target.u8_at(16).map(u16::from),
             Some(caps),
             "{component}.{part} Mod capabilities"
         );

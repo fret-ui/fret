@@ -322,6 +322,7 @@ impl Payloads {
 struct PropertyTarget {
     tag: String,
     element: String,
+    component_call: bool,
     forwarded: bool,
 }
 

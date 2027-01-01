@@ -458,7 +458,8 @@ impl Op {
             DagOwnerKind::ModOverride => OP_VARIANT_PAYLOAD_GET,
         };
         self.code == OP_KEYED_LOOKUP
-            || (kind == DagOwnerKind::AppComponent && self.code == OP_HAS_SLOT)
+            || (kind == DagOwnerKind::AppComponent
+                && matches!(self.code, OP_HAS_SLOT | OP_BOUNDED_LOOKUP))
             || (OP_CONST_SCALAR..=max).contains(&self.code)
     }
 }
@@ -1002,7 +1003,7 @@ fn execute<'a>(
         OP_BUILD_RICH_TEXT => rich_text(x),
         OP_FORMAT => format_part(x, tree),
         OP_KEYED_LOOKUP => keyed_lookup(x, tree),
-        OP_BOUNDED_LOOKUP if x.op.regs() == LOOKUP_REG_MASK => bounded_lookup(x, b, tree),
+        OP_BOUNDED_LOOKUP => bounded_lookup(x, b, tree),
         OP_KEY_CHORD => key_chord(x, tree),
         _ => Err(VmFault::InvalidDag),
     }
@@ -1059,6 +1060,7 @@ fn bounded_lookup<'a>(
     field: u16,
     tree: &Scratch<'_>,
 ) -> VmResult<Payload<'a>> {
+    x.shape(LOOKUP_REG_MASK, 0)?;
     let (list, key) = (x.arg(0)?, x.arg(2)?);
     let scope = x.read.scope;
     if is_nullable(list.ty.id)

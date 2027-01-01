@@ -5,14 +5,15 @@ pub(crate) mod mount;
 mod vm;
 
 pub use bundle::{
-    BundleError, EntryParameterError, FontAssetRef, FretBundle, ModArchive, MountLimitResource,
+    BundleError, CustomWireEndpoint, EntryParameterError, FontAssetRef, FretBundle, ModArchive,
+    MountLimitResource,
 };
 pub use fret_core::behaviors::PortalSpec;
 
 /// Binary envelope contract for hosts that cache images before mounting.
 pub mod envelope {
     pub use fret_loader::{
-        BundleRole, DOMAIN_CONTENT, DOMAIN_PKGID, FRETB_ABI_FINGERPRINT_OFFSET,
+        AbiContract, BundleRole, DOMAIN_CONTENT, DOMAIN_PKGID, FRETB_ABI_CONTRACT_OFFSET,
         FRETB_DIGEST_OFFSET, FRETB_ED25519_MSG_LEN, FRETB_HEADER_LEN, LoadError, MountProfile,
         blake3_128_domain, current_abi_fingerprint, verify_fretb_envelope,
         verify_fretb_envelope_for_role,

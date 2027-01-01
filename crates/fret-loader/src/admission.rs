@@ -10,6 +10,10 @@ pub const MAX_SKIN_LUT_ENTRIES: u16 = 512;
 pub const DEFAULT_MAX_WIRE_ATTACHMENTS: u32 = 16_384;
 /// Default cap on sparse verified wire edges in `0x0F ControllerWireTable`.
 pub const DEFAULT_MAX_WIRE_SPARSE_EDGES: u32 = 4_096;
+/// Default limit on roles across nominal controller protocols.
+pub const DEFAULT_MAX_CUSTOM_WIRE_ROLES: u32 = 16_384;
+/// Default limit on nominal controller protocols.
+pub const DEFAULT_MAX_CUSTOM_WIRE_PROTOCOLS: u32 = 1_024;
 /// Default cap on bounded `state_scope` declarations in `0x10 StateScopeTable`.
 pub const DEFAULT_MAX_STATE_SCOPES: u16 = 1_024;
 /// Default cap on `state_scope` consumer bindings in `0x10 StateScopeTable`.
@@ -36,6 +40,10 @@ pub struct AdmissionLimits {
     pub max_wire_attachments: u32,
     /// Maximum explicit relationships between controller roles.
     pub max_wire_sparse_edges: u32,
+    /// Maximum number of roles across nominal controller protocols.
+    pub max_custom_wire_roles: u32,
+    /// Maximum number of nominal controller protocols.
+    pub max_custom_wire_protocols: u32,
     /// Maximum named state providers in the scope table.
     pub max_state_scopes: u16,
     /// Maximum consumer references to state scopes.
@@ -55,6 +63,8 @@ impl Default for AdmissionLimits {
             max_skin_lut_entries: MAX_SKIN_LUT_ENTRIES,
             max_wire_attachments: DEFAULT_MAX_WIRE_ATTACHMENTS,
             max_wire_sparse_edges: DEFAULT_MAX_WIRE_SPARSE_EDGES,
+            max_custom_wire_roles: DEFAULT_MAX_CUSTOM_WIRE_ROLES,
+            max_custom_wire_protocols: DEFAULT_MAX_CUSTOM_WIRE_PROTOCOLS,
             max_state_scopes: DEFAULT_MAX_STATE_SCOPES,
             max_state_scope_bindings: DEFAULT_MAX_STATE_SCOPE_BINDINGS,
             max_theme_patch_contexts: DEFAULT_MAX_THEME_PATCH_CONTEXTS,
@@ -103,6 +113,8 @@ impl AdmissionLimits {
             max_skin_lut_entries,
             max_wire_attachments,
             max_wire_sparse_edges,
+            max_custom_wire_roles,
+            max_custom_wire_protocols,
             max_state_scopes,
             max_state_scope_bindings,
             max_theme_patch_contexts,
@@ -114,6 +126,8 @@ impl AdmissionLimits {
             max_skin_lut_entries: o_entries,
             max_wire_attachments: o_wire_att,
             max_wire_sparse_edges: o_wire_edges,
+            max_custom_wire_roles: o_roles,
+            max_custom_wire_protocols: o_protocols,
             max_state_scopes: o_scopes,
             max_state_scope_bindings: o_scope_bindings,
             max_theme_patch_contexts: o_patch_ctx,
@@ -137,6 +151,8 @@ impl AdmissionLimits {
             ),
             max_wire_attachments: min_u32(max_wire_attachments, o_wire_att),
             max_wire_sparse_edges: min_u32(max_wire_sparse_edges, o_wire_edges),
+            max_custom_wire_roles: min_u32(max_custom_wire_roles, o_roles),
+            max_custom_wire_protocols: min_u32(max_custom_wire_protocols, o_protocols),
             max_state_scopes: min_u16(max_state_scopes, o_scopes),
             max_state_scope_bindings: min_u32(max_state_scope_bindings, o_scope_bindings),
             max_theme_patch_contexts: min_u32(max_theme_patch_contexts, o_patch_ctx),
@@ -268,6 +284,8 @@ impl MountProfile {
             max_skin_lut_entries,
             max_wire_attachments,
             max_wire_sparse_edges,
+            max_custom_wire_roles,
+            max_custom_wire_protocols,
             max_state_scopes,
             max_state_scope_bindings,
             max_theme_patch_contexts,
@@ -296,6 +314,8 @@ impl MountProfile {
         hash.update(&max_skin_lut_entries.to_le_bytes());
         hash.update(&max_wire_attachments.to_le_bytes());
         hash.update(&max_wire_sparse_edges.to_le_bytes());
+        hash.update(&max_custom_wire_roles.to_le_bytes());
+        hash.update(&max_custom_wire_protocols.to_le_bytes());
         hash.update(&max_state_scopes.to_le_bytes());
         hash.update(&max_state_scope_bindings.to_le_bytes());
         hash.update(&max_theme_patch_contexts.to_le_bytes());

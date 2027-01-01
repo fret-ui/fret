@@ -1480,11 +1480,7 @@ impl<'a> Builder<'a> {
             (OP_IS_VARIANT | OP_VARIANT_PAYLOAD_GET, [a]) => [Reg(*a), Imm(mode), ZERO],
             (OP_EQ_NE_CMP, [a, b]) => [Reg(*a), Reg(*b), Imm(mode)],
             (OP_KEYED_LOOKUP, [table, key]) if mode == 0 => [Reg(*table), ZERO, Reg(*key)],
-            (OP_BOUNDED_LOOKUP, [list, key])
-                if self.types.kind(list.ty) == Some(NominalTypeKind::List) =>
-            {
-                [Reg(*list), Imm(mode), Reg(*key)]
-            }
+            (OP_BOUNDED_LOOKUP, [list, key]) => [Reg(*list), Imm(mode), Reg(*key)],
             (OP_KEY_CHORD, [hint, mac]) => [Reg(*hint), Reg(*mac), Imm(mode)],
             (OP_KEY_CHORD, [hint, mac, locale]) if mode == 0 => {
                 [Reg(*hint), Reg(*mac), Reg(*locale)]

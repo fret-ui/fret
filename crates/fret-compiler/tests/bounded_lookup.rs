@@ -24,6 +24,158 @@ fn expect_error(output: CompileOutput, code: &str) {
 }
 
 #[test]
+fn named_border_records_use_their_declared_fields() {
+    for (grant, paint) in [
+        ("BoxLayout - border, Paint", true),
+        ("BoxLayout, Paint - border", false),
+    ] {
+        for (field, allowed) in [
+            ("width: Length", !paint),
+            ("color: Color", paint),
+            ("width: Length, color: Color", false),
+        ] {
+            let source = format!(
+                "struct Stroke {{ {field} }}\ncomponent Panel(...root: Props<{grant}>) {{ row(...root) }}\nexport component App(stroke: Stroke) {{ Panel(border: stroke) }}"
+            );
+            let output = app(&source);
+            if allowed {
+                assert!(output.fretb.is_some(), "{source}: {:?}", output.diagnostics);
+            } else {
+                expect_error(output, "E412");
+            }
+        }
+    }
+}
+
+#[test]
+fn border_exclusions_only_apply_to_authored_fields() {
+    for (grant, paint) in [
+        ("BoxLayout - border, Paint", true),
+        ("BoxLayout, Paint - border", false),
+    ] {
+        for (value, allowed) in [
+            ("{ color: #fff }", paint),
+            ("{ style: .dashed }", paint),
+            ("{ width: 2px }", !paint),
+            ("{ color: #fff, style: .solid }", paint),
+            ("{ width: 2px, color: #fff }", false),
+            ("flag ? { color: #fff } : { color: #aaa }", paint),
+            ("flag ? { width: 2px } : { width: 4px }", !paint),
+        ] {
+            let source = format!(
+                "component Panel(...root: Props<{grant}>) {{ row(...root<{grant}>) }}\nexport component App(flag: Bool) {{ Panel(border: {value}) }}"
+            );
+            let output = app(&source);
+            if allowed {
+                assert!(output.fretb.is_some(), "{source}: {:?}", output.diagnostics);
+            } else {
+                expect_error(output, "E412");
+            }
+        }
+    }
+}
+
+#[test]
+fn emitted_contract_matches_the_instructions_and_layout_grants() {
+    use fret_loader::{
+        ABI_FEAT_BOUNDED_LOOKUP_OP, ABI_FEAT_CONTROLLER_WIRE_TABLE, ABI_FEAT_HAS_SLOT_OP,
+        ABI_FEAT_HDR_COLOR, ABI_FEAT_SPLIT_LAYOUT_CAPS, ABI_FEAT_STATE_SCOPE_TABLE,
+        ABI_FEAT_THEME_PATCH_TABLE, AbiContract, MountProfile, blake3_128_domain,
+        verify_fretb_envelope,
+    };
+    for (source, features) in [
+        ("export component App() { row }", 0),
+        (
+            "export component App() { row(bg: linear_rgba(2.0, 0.2, 0.2, 1.0)) }",
+            ABI_FEAT_HDR_COLOR,
+        ),
+        (
+            "export component App() wraps headless::Toggle { row { row @wire(headless::Toggle::Trigger) } }",
+            ABI_FEAT_CONTROLLER_WIRE_TABLE,
+        ),
+        (
+            "export component App() { row state_scope panel { col { when scope::panel.hover { opacity: 0.5 } } } }",
+            ABI_FEAT_STATE_SCOPE_TABLE,
+        ),
+        (
+            "tokens Ui { fg: Color = #fff } export component App() { row @theme(patch: { $Ui.fg: #aaa }) }",
+            ABI_FEAT_THEME_PATCH_TABLE,
+        ),
+        (
+            "export component App() { row as export part face: Skin<Placement> }",
+            ABI_FEAT_SPLIT_LAYOUT_CAPS,
+        ),
+        (
+            "export component App() { row as export part face: Skin<BoxLayout> }",
+            ABI_FEAT_SPLIT_LAYOUT_CAPS,
+        ),
+        (
+            "export component App() { row as export part face: Skin<Layout> }",
+            0,
+        ),
+        (
+            "export component App() { row as export part face: Skin<Paint> }",
+            0,
+        ),
+        (
+            "export component App(keys: List<Int>) { col { if contains(keys, 1) { row } } }",
+            ABI_FEAT_BOUNDED_LOOKUP_OP,
+        ),
+        (
+            "export component App() { col { if has_slot() { slot } } }",
+            ABI_FEAT_HAS_SLOT_OP,
+        ),
+        (
+            "export component App(...root: Props<Layout>) { row(...root<Layout>) }",
+            0,
+        ),
+        (
+            "export component App(...root: Props<Placement, BoxLayout>) { col(...root<Placement>) { row(...root<BoxLayout>) } }",
+            ABI_FEAT_SPLIT_LAYOUT_CAPS,
+        ),
+        (
+            "export component App(keys: List<Int>) { col { if has_slot() { slot }; if contains(keys, 1) { row } } }",
+            ABI_FEAT_HAS_SLOT_OP | ABI_FEAT_BOUNDED_LOOKUP_OP,
+        ),
+    ] {
+        let output = app(source);
+        let bytes = output
+            .fretb
+            .as_deref()
+            .unwrap_or_else(|| panic!("{:?}", output.diagnostics));
+        let (header, _) = verify_fretb_envelope(
+            bytes,
+            None,
+            &MountProfile::default(),
+            blake3_128_domain,
+            |_, _| false,
+        )
+        .unwrap();
+        assert_eq!(header.role, fret_loader::BundleRole::App);
+        assert_eq!(
+            header.abi_contract,
+            AbiContract::with_features(features),
+            "{source}"
+        );
+    }
+    for (grant, arg) in [
+        ("BoxLayout - border, Paint", "border_width: 2px"),
+        ("BoxLayout, Paint - border", "border_color: #fff"),
+        ("BoxLayout, Paint - border", "border_style: .dashed"),
+        ("Placement", "pad: 2px"),
+        ("BoxLayout", "w: 2px"),
+        ("Placement, BoxLayout", "overflow: .hidden"),
+    ] {
+        expect_error(
+            app(&format!(
+                "component Panel(...root: Props<{grant}>) {{ row(...root<{grant}>) }} export component App() {{ Panel({arg}) }}"
+            )),
+            "E412",
+        );
+    }
+}
+
+#[test]
 fn allows_discrete_keys_and_preserves_record_fields() {
     let output = app(r#"
 enum Choice { First, Last }
@@ -76,6 +228,16 @@ fn rejects_app_skin_and_mod_override_lookup() {
         "E610",
     );
 
+    expect_error(
+        compile_patch(
+            "opacity: contains([1], 1) ? 1.0 : 0.0",
+            &CompileOptions::default(),
+        ),
+        "E610",
+    );
+}
+
+fn compile_patch(property: &str, options: &CompileOptions) -> CompileOutput {
     let mut fs = MemoryPackageFs::new();
     fs.insert_text("fret.toml", "[workspace]\nmembers = ['app', 'patch']\n");
     fs.insert_text("app/fret.toml", "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'main.fret'\n[exports]\n'.' = 'main.fret'\n");
@@ -86,12 +248,41 @@ fn rejects_app_skin_and_mod_override_lookup() {
     fs.insert_text("patch/fret.toml", "[package]\nname = 'patch'\nversion = '1.0.0'\nrole = 'mod'\nentry = 'main.fret'\n[mod]\ntarget = 'app'\ntarget_version = '>=1.0, <2.0'\n");
     fs.insert_text(
         "patch/main.fret",
-        "@fret(1)\n@mod override App { part card { opacity: contains([1], 1) ? 1.0 : 0.0 } }\n",
+        format!("@fret(1)\n@mod override App {{ part card {{ {property} }} }}\n"),
     );
-    expect_error(
-        compile_package(&fs, "patch", None, &CompileOptions::default()),
-        "E610",
-    );
+    compile_package(&fs, "patch", None, options)
+}
+
+#[test]
+fn mod_contract_only_requires_features_used_by_the_patch() {
+    use fret_loader::{
+        ABI_FEAT_HDR_COLOR, AbiContract, BundleRole, blake3_128_domain, verify_fretb_envelope,
+    };
+    let mut options = CompileOptions::default();
+    options.mount_profile.allow_mod_hdr_headroom = true;
+    for (property, features) in [
+        ("bg: #fff", 0),
+        ("bg: linear_rgba(2.0, 0.2, 0.2, 1.0)", ABI_FEAT_HDR_COLOR),
+    ] {
+        let output = compile_patch(property, &options);
+        let bytes = output
+            .fretb
+            .unwrap_or_else(|| panic!("{:?}", output.diagnostics));
+        let (header, _) = verify_fretb_envelope(
+            &bytes,
+            None,
+            &options.mount_profile,
+            blake3_128_domain,
+            |_, _| false,
+        )
+        .unwrap();
+        assert_eq!(header.role, BundleRole::Mod);
+        assert_eq!(
+            header.abi_contract,
+            AbiContract::with_features(features),
+            "{property}"
+        );
+    }
 }
 
 #[test]

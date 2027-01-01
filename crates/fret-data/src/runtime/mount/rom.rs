@@ -1067,7 +1067,7 @@ pub(super) struct Templates {
     pub(super) symbol_limit: u32,
     pub(super) owners: BTreeMap<u16, Owner>,
     pub(super) entries: BTreeMap<SmolStr, u16>,
-    pub(super) caps: BTreeMap<(u64, u64), u8>,
+    pub(super) caps: BTreeMap<(u64, u64), u16>,
     pub(super) survivor_keys: FxHashMap<(u16, u16), Survivor>,
     pub(super) global_owners: FxHashMap<u16, u16>,
     pub(super) global_targets: GlobalIndex,
@@ -1229,7 +1229,7 @@ impl Templates {
             }
             for bytes in reader.take(header.count(4)?, 24)?.0.as_chunks::<24>().0 {
                 let r = SafeBytes(bytes);
-                let caps = r.byte(16)?;
+                let caps = r.short(16)?;
                 if rom.caps.insert((r.quad(0)?, r.quad(8)?), caps).is_some() {
                     return Err(INVALID);
                 }
@@ -1576,12 +1576,13 @@ impl Templates {
                 .max()
                 .map_or(limit, |id| limit.max(id + 1))
         });
+        // A presentation-only reload must also preserve names referenced
+        // exclusively by the scope and custom controller tables.
         rom.symbol_limit = bundle
-            .state_scopes()
-            .iter()
-            .filter(|scope| scope.name_sym_id != NO_REF)
-            .fold(rom.symbol_limit, |limit, scope| {
-                limit.max(scope.name_sym_id.saturating_add(1))
+            .attachment_symbols()
+            .filter(|&id| id != NO_REF)
+            .fold(rom.symbol_limit, |limit, id| {
+                limit.max(id.saturating_add(1))
             });
         rom.attachments = super::attachments::Index::read(bundle, &rom)?;
         Ok(rom)
@@ -1598,7 +1599,7 @@ impl Templates {
 #[derive(Debug)]
 pub(super) struct Override {
     pub(super) part: (u64, u64),
-    pub(super) caps: u8,
+    pub(super) caps: u16,
     pub(super) peak: u8,
     pub(super) guards: BTreeMap<u32, OverrideGuard>,
     pub(super) owner: Owner,
@@ -1627,7 +1628,7 @@ pub(super) fn overrides(bundle: &FretBundle) -> Result<Vec<Override>, LoadError>
     let mut out = Vec::new();
     for _ in 0..header.count(0)? {
         let r = reader.record(32)?;
-        let caps = r.byte(16)?;
+        let caps = u16::from(r.byte(16)?);
         let peak = r.byte(17)?;
         let tracks = r.count(28)?;
         let owner_id = r.short(18)?;
