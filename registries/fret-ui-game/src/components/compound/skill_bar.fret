@@ -1,0 +1,455 @@
+@fret(1)
+import { GameTokens, hud_backing } from "../../tokens.fret"
+
+import { GameViewportTokens } from "../../themes/desktop.fret"
+
+import {
+    HudActionSkin,
+    HudFill,
+    HudLegibleTextSkin,
+    HudSymbols,
+    HudTypography,
+} from "../primitives.fret"
+
+import {
+    ActivationReason,
+    SlotActivation,
+    activation_ink,
+    slot_activation_with_labels,
+} from "../slot_activation.fret"
+
+import {
+    KeycapShape,
+    PromptDevice,
+    PromptKeycapSkin,
+    keycap_shape,
+    prompt_glyph,
+} from "./prompt_legend.fret"
+
+export struct SkillSlotItem {
+    id: RowKey
+    label: String
+    disabled: Bool = false
+    cooldown: Number = 0.0
+    binding: String? = null
+    gamepad_binding: String? = null
+    cooldown_text: String? = null
+    count: Int? = null
+    charges: Int? = null
+    max_charges: Int? = null
+    recharge: Number = 0.0
+    insufficient_resource: Bool = false
+    queued: Bool = false
+    ready_epoch: Int = 0
+    icon: AssetRef<Image>? = null
+    icon_ready: Bool = false
+}
+
+keyframes skill_ready_bloom {
+    from {
+        opacity: 0.92
+        scale: 1.04
+    }
+    to {
+        opacity: 0.0
+        scale: 1.0
+    }
+}
+
+export skin SkillSlotSkin(resource_shortage: Bool = false) {
+    ...HudActionSkin
+    when resource_shortage {
+        border_color: $GameTokens.high_contrast ? $GameTokens.signal.danger : mix_color(
+            $GameTokens.outline,
+            $GameTokens.signal.danger,
+            0.55,
+        )
+        opacity: $GameTokens.high_contrast ? 1.0 : 0.72
+        when .high_contrast { border_style: .dashed }
+    }
+    when .selected {
+        border_gradient: linear_gradient(
+            135deg,
+            [(mix_color($GameTokens.accent, $GameTokens.ink, 0.5), 0%), ($GameTokens.accent, 100%)],
+        )
+    }
+    when .high_contrast { border_gradient: null }
+}
+
+skin SkillReadyRingSkin {
+    w: .fill
+    h: .fill
+    bg: .transparent
+    border: { width: $GameTokens.focus_width, color: $GameTokens.accent }
+    radius: .concentric
+    corner_smoothing: $GameTokens.radius_smoothing
+    opacity: 0.0
+}
+
+component SkillSlotKeycap(glyph: String, device: PromptDevice, highlight: Color?) {
+    let scale = $view.text_a11y_scale > 1.5 ? 1.0 : $GameViewportTokens.scale
+    let shape: KeycapShape = keycap_shape(device, glyph)
+    let cap_h = 1.15rem * scale
+    let cap_w: Size = match shape {
+        .Face => cap_h,
+        .Shoulder | .Touch => clamp(1.65rem * scale, .fit, .unbounded),
+        .Keycap => clamp(cap_h, .fit, .unbounded),
+    }
+    let cap_pad_x: Length = match shape {
+        .Face => 0dp,
+        .Shoulder | .Touch => 5dp * scale,
+        .Keycap => 4dp * scale,
+    }
+    row(
+        skin: PromptKeycapSkin(shape: shape),
+        direction: .ltr,
+        align_x: .center,
+        align_y: .center,
+        w: cap_w,
+        h: cap_h,
+        pad_x: cap_pad_x,
+        color: highlight ?? $GameTokens.muted,
+        font_size: $GameTokens.font_size.caption * scale,
+        line_height: $GameTokens.leading_none,
+        hit: .none,
+        a11y: .decorative,
+    ) as export part game_skill_slot_binding: Skin<Paint, Typography> {
+        text(
+            glyph,
+            font_family: $HudSymbols.font,
+            font_numeric: .tabular,
+            direction: .ltr,
+            text_align: .center,
+            max_lines: 1,
+            truncate: true,
+            hit: .none,
+            a11y: .decorative,
+        )
+    }
+}
+
+/// Zero-kit radial clock-wipe cooldown sweep using SSBO conic_gradient (with flat dim fallback in HC).
+export component SkillSlotCooldownSweep(fraction: Number, ...root: Props<Layout, Paint>) {
+    let cd = clamp(0.0, fraction, 1.0)
+    let elapsed_num = 1.0 - cd
+    let elapsed = ratio(elapsed_num)
+    let edge = ratio(clamp(0.0, elapsed_num + 0.012, 1.0))
+    let dim_start = ratio(clamp(0.0, elapsed_num + 0.028, 1.0))
+    let wedge_ink = mix_color(
+        with_alpha($GameTokens.curtain, 0.68),
+        with_alpha($GameTokens.signal.warning, 0.16),
+        0.20,
+    )
+    let hand_ink = with_alpha($GameTokens.accent, 0.72)
+    frame(
+        key: "skill-cooldown-sweep",
+        w: 100%,
+        h: 100%,
+        anchor: .center,
+        bg: conic_gradient(
+            [
+                (.transparent, 0%),
+                (.transparent, elapsed),
+                (hand_ink, edge),
+                (wedge_ink, dim_start),
+                (wedge_ink, 100%),
+            ],
+            270deg,
+            (50%, 50%),
+        ),
+        radius: .concentric,
+        corner_smoothing: $GameTokens.radius_smoothing,
+        hit: .none,
+        a11y: .decorative,
+        ...root,
+    ) as export part game_skill_slot_sweep: Skin<Paint> {
+        when .high_contrast || $GameTokens.high_contrast {
+            bg: with_alpha($GameTokens.curtain, 0.76)
+        }
+    }
+}
+
+export component SkillBarRoot(
+    label: String = t("fret-ui-game-skill-bar"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    flow &skill_bar(
+        dir: .row,
+        wrap: true,
+        gap: $GameTokens.space_xs * $GameViewportTokens.scale,
+        skin: HudTypography,
+        role: .group,
+        a11y_label: label,
+        ...root,
+    ) as export part game_skill_bar_root: Skin<Paint, Typography, Motion> {
+        slot {}
+    }
+}
+
+export component SkillSlot(
+    label: String,
+    activation: SlotActivation,
+    binding: String? = null,
+    gamepad_binding: String? = null,
+    device: PromptDevice = .Keyboard,
+    cooldown: Number = 0.0,
+    cooldown_text: String? = null,
+    charges: Int? = null,
+    max_charges: Int? = null,
+    recharge: Number = 0.0,
+    count: Int? = null,
+    selected: Bool = false,
+    ready_epoch: Int = 0,
+    icon: AssetRef<Image>? = null,
+    icon_ready: Bool = false,
+    binding_ink: Color? = null,
+    cue_asset: AssetRef<Cue>? = null,
+    cue_haptic: CueHaptic = .light,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) wraps headless::Button {
+    event press()
+
+    let scale = $GameViewportTokens.scale
+    let coarse = $env.pointer_coarse
+    let cd = clamp(0.0, cooldown, 1.0)
+    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
+    let resolved_glyph = prompt_glyph(device, binding ?? "", gamepad_binding ?? (binding ?? ""))
+    let quantity = charges != null && max_charges != null ? t(
+        "fret-ui-game-skill-charges",
+        args: { count: charges ?? 0, maximum: max_charges ?? 0 },
+    ) : count != null ? t("fret-ui-game-skill-count", args: { count: count ?? 0 }) : null
+    let time = cooldown_text ?? ""
+    let description = cd > 0.0 && time != "" ? (
+        quantity != null ? f"{quantity ?? ""}, {time}" : time
+    ) : quantity
+    let keycap_color = binding_ink ?? (
+        !activation.enabled || !selected ? $GameTokens.muted : $GameTokens.accent
+    )
+
+    col &trigger(
+        skin: SkillSlotSkin(resource_shortage: activation.reason == ActivationReason::Resource),
+        hit_slop: coarse ? 4dp : 0dp,
+        h: max(68dp * scale, 4.25rem + 8dp),
+        w: clamp(72dp * scale, .fit, 180dp * scale),
+        gap: 0dp,
+        pad: 0dp,
+        align_y: .stretch,
+        role: .button,
+        a11y_label: activation.label == "" ? label : f"{label}, {activation.label}",
+        a11y_description: description,
+        selected: selected,
+        disabled: !activation.enabled,
+        cue_asset: cue_asset,
+        cue_haptic: cue_haptic,
+        ...root,
+    )
+        @wire(headless::Button::Trigger)
+        as export part game_skill_slot_trigger: Skin<Paint, Typography, Motion> {
+        on press => emit self::press()
+        stack(w: 100%, h: 100%, overflow: .clip, radius: .concentric, hit: .none) {
+            // Full-bleed radial cooldown sweep behind foreground keycaps, labels, and countdowns.
+            frame(
+                w: 100%,
+                h: 100%,
+                anchor: .center,
+                overflow: .clip,
+                radius: .concentric,
+                corner_smoothing: $GameTokens.radius_smoothing,
+                hit: .none,
+                a11y: .decorative,
+            ) {
+                slot cooldown_overlay(cooldown: cd, ready_pulse: ready_epoch > 0 && cd == 0.0) {
+                    if cd > 0.0 {
+                        SkillSlotCooldownSweep(fraction: cd)
+                    }
+                }
+            }
+            col(w: 100%, h: 100%, pad: $GameTokens.space_sm, hit: .none) {
+                slot face(activation: activation, selected: selected) {
+                    col(w: .fill, h: .fill, gap: 2dp, pad_bottom: 4dp) {
+                        row(
+                            w: .fill,
+                            h: 1.15rem * scale,
+                            align_x: .space_between,
+                            align_y: .center,
+                            gap: $GameTokens.space_xs,
+                        ) {
+                            if resolved_glyph != "" {
+                                SkillSlotKeycap(
+                                    glyph: resolved_glyph,
+                                    device: device,
+                                    highlight: keycap_color,
+                                )
+                                    as export part binding = game_skill_slot_binding: Skin<
+                                        Paint,
+                                        Typography,
+                                    >
+                            }
+                            if let charge_now = charges {
+                                if let charge_max = max_charges {
+                                    text(
+                                        f"{charge_now}/{charge_max}",
+                                        direction: .ltr,
+                                        font_numeric: .tabular,
+                                        font_size: $GameTokens.font_size.caption * scale,
+                                        line_height: $GameTokens.leading_none,
+                                        font_weight: 700,
+                                        color: activation.enabled ? $GameTokens.ink : $GameTokens.muted,
+                                    ) as export part charges: Skin<Paint, Typography>
+                                }
+                            } else if let stack_count = count {
+                                text(
+                                    f"×{stack_count}",
+                                    direction: .ltr,
+                                    font_numeric: .tabular,
+                                    font_size: $GameTokens.font_size.caption * scale,
+                                    line_height: $GameTokens.leading_none,
+                                    font_weight: 600,
+                                    color: $GameTokens.muted,
+                                )
+                            }
+                        }
+                        slot content {
+                            if let picture = icon_ready ? icon : null {
+                                image(
+                                    picture,
+                                    key: "slot-art",
+                                    w: .fill,
+                                    h: 1fr,
+                                    fit: .contain,
+                                    a11y: .decorative,
+                                ) as export part art: Skin<Paint>
+                            } else {
+                                frame(w: .fill, h: 1fr, align_y: .center) {
+                                    text(
+                                        label,
+                                        key: "slot-label",
+                                        skin: HudLegibleTextSkin(heavy: false),
+                                        w: .fill,
+                                        text_align: .center,
+                                        truncate: true,
+                                        color: activation.enabled ? $GameTokens.ink : $GameTokens.muted,
+                                        line_height: $GameTokens.leading_tight,
+                                        font_weight: 600,
+                                    ) as export part label: Skin<Paint, Typography>
+                                }
+                            }
+                        }
+                        row(
+                            w: .fill,
+                            h: 1.05rem,
+                            align_x: .space_between,
+                            align_y: .center,
+                            gap: $GameTokens.space_xs,
+                        ) {
+                            text(
+                                activation.badge,
+                                key: "slot-status",
+                                skin: HudLegibleTextSkin(heavy: false),
+                                w: 1fr,
+                                font_size: $GameTokens.font_size.caption,
+                                line_height: $GameTokens.leading_none,
+                                font_weight: 600,
+                                color: activation.enabled ? activation_ink(activation.reason) : mix_color(
+                                    activation_ink(activation.reason),
+                                    $GameTokens.muted,
+                                    0.55,
+                                ),
+                                truncate: true,
+                                direction: $view.is_rtl ? .rtl : .ltr,
+                                font_numeric: .tabular,
+                            ) as export part status: Skin<Paint, Typography>
+                            if time != "" {
+                                text(
+                                    time,
+                                    skin: HudLegibleTextSkin(heavy: false),
+                                    direction: .ltr,
+                                    font_numeric: .tabular,
+                                    font_size: $GameTokens.font_size.caption,
+                                    line_height: $GameTokens.leading_none,
+                                    font_weight: 700,
+                                    truncate: true,
+                                    color: cd > 0.0 ? (
+                                        $GameTokens.high_contrast ? $GameTokens.accent : $GameTokens.signal.warning
+                                    ) : $GameTokens.muted,
+                                ) as export part countdown: Skin<Paint, Typography>
+                            }
+                        }
+                    }
+                }
+            }
+            if !has_slot(face) && icon_ready && icon != null && cd > 0.0 && time != "" {
+                frame(
+                    w: .fill,
+                    h: .fill,
+                    align_x: .center,
+                    align_y: .center,
+                    hit: .none,
+                    a11y: .decorative,
+                ) {
+                    text(
+                        time,
+                        skin: HudLegibleTextSkin(heavy: true),
+                        direction: .ltr,
+                        font_numeric: .tabular,
+                        font_size: $GameTokens.font_size.body * scale,
+                        line_height: $GameTokens.leading_none,
+                        font_weight: 800,
+                        color: $GameTokens.high_contrast ? $GameTokens.accent : $GameTokens.ink,
+                        truncate: true,
+                        max_lines: 1,
+                    )
+                }
+            }
+            stack(
+                key: "slot-cooldown",
+                display: cd > 0.0 ? .auto : .none,
+                anchor: .bottom_start,
+                w: .fill,
+                h: 3dp,
+                bg: $GameTokens.track,
+                radius: .concentric,
+                corner_smoothing: $GameTokens.radius_smoothing,
+                overflow: .clip,
+            ) as export part cooldown: Skin<Paint> {
+                if cd > 0.0 {
+                    HudFill(fraction: cd, ink: $GameTokens.signal.warning)
+                }
+            }
+            if let charge_now = charges {
+                if let charge_max = max_charges {
+                    if charge_now > 0 && charge_now < charge_max && recharge > 0.0 {
+                        stack(
+                            key: "slot-recharge",
+                            offset_block: -4dp,
+                            anchor: .bottom_start,
+                            w: .fill,
+                            h: 2dp,
+                            bg: $GameTokens.track,
+                            radius: .concentric,
+                            corner_smoothing: $GameTokens.radius_smoothing,
+                            overflow: .clip,
+                        ) as export part recharge: Skin<Paint> {
+                            HudFill(fraction: recharge, ink: $GameTokens.accent)
+                        }
+                    }
+                }
+            }
+            if ready_epoch > 0 && cd == 0.0 && activation.enabled && !snap {
+                frame(
+                    key: f"skill-ready-{ready_epoch}",
+                    skin: SkillReadyRingSkin,
+                    hit: .none,
+                    a11y: .decorative,
+                )
+                    @animation(
+                        frames: skill_ready_bloom,
+                        track: "skill-ready-bloom",
+                        duration: $GameTokens.motion.ready_pulse,
+                        curve: .ease_out,
+                        phase: .enter,
+                    )
+            }
+        }
+    }
+}

@@ -1,0 +1,360 @@
+@fret(1)
+import { GameTokens, hud_backing } from "../../tokens.fret"
+
+import { GameViewportTokens } from "../../themes/desktop.fret"
+
+import { HudSafeBand, HudSafeEdgeInsetSkin, hud_safe_applied } from "../hud_safe_frame.fret"
+
+import { HudLabel, HudLegibleTextSkin, HudSymbols } from "../primitives.fret"
+
+import { Faction, faction_ink } from "./scoreboard.fret"
+
+export enum CompassElevation { Level, Above, Below }
+
+export struct CompassMark {
+    id: RowKey
+    glyph: String
+    angle: Angle
+    distance: String = ""
+    elevation: CompassElevation = .Level
+    faction: Faction = .Friendly
+}
+
+const compass_slots: List<Int> = [0, 1, 2, 3, 4, 5, 6, 7]
+
+const cardinal_indices: List<Int> = [0, 1, 2, 3, 4, 5, 6, 7]
+
+const cardinal_angles: List<Int> = [0, 45, 90, 135, 180, 225, 270, 315]
+
+const cardinal_labels: List<String> = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+
+skin CompassSurfaceSkin {
+    bg: hud_backing($GameTokens.panel)
+    bg_clip: .padding_box
+    border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
+    when .high_contrast { bg_clip: .border_box }
+}
+
+skin CompassHeadingSkin {
+    ...CompassSurfaceSkin
+    pad_x: $GameTokens.space_sm * $GameViewportTokens.scale
+    pad_y: 2dp * $GameViewportTokens.scale
+    radius: $GameTokens.marker_radius
+    corner_smoothing: 0.0
+    line_height: $GameTokens.leading_snug
+    letter_spacing: $GameTokens.tracking_wide
+    when .high_contrast { border_color: $GameTokens.accent }
+}
+
+fn elevation_chevron(elevation: CompassElevation) -> String {
+    match elevation { .Above => "▲", .Below => "▼", .Level => "" }
+}
+
+component CompassTickStrip() {
+    let scale = $GameViewportTokens.scale
+    row(
+        w: 100%,
+        h: 14dp * scale,
+        pad_x: $GameTokens.space_sm,
+        align_x: .space_between,
+        align_y: .start,
+        hit: .none,
+        a11y: .decorative,
+    ) {
+        for tick in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] key tick {
+            frame(
+                w: tick == 6 ? 2dp : tick % 3 == 0 ? 1.5dp : 1dp,
+                h: (tick == 6 ? 13dp : tick % 3 == 0 ? 9dp : 4.5dp) * scale,
+                bg: tick == 6 ? $GameTokens.accent : tick % 3 == 0 ? $GameTokens.muted : $GameTokens.outline,
+                a11y: .decorative,
+            )
+        }
+    }
+}
+
+component CompassCardinalRow(bearing: Angle) {
+    let scale = $GameViewportTokens.scale
+    let cardinal_width = 28dp * scale
+    let full_width: Length = 100%
+    let cardinal_travel = full_width + 2 * $GameTokens.outline_width - cardinal_width
+    for idx in cardinal_indices key idx {
+        let turns = (cardinal_angles[idx] * 1deg - bearing) / 1turn
+        let distance = turns - floor(turns + 0.5)
+        let shown = abs(distance) <= 0.25
+        let primary_cardinal = idx % 2 == 0
+        frame(
+            key: f"hud-compass-cardinal-{idx}",
+            w: cardinal_width,
+            h: .fill,
+            align_y: .center,
+            anchor: .center,
+            offset_inline: shown ? cardinal_travel * (2 * distance) : 0dp,
+            opacity: shown ? 1.0 : 0.0,
+            hit: .none,
+            a11y: .decorative,
+        ) {
+            text(
+                cardinal_labels[idx],
+                skin: HudLegibleTextSkin(heavy: false),
+                w: .fill,
+                text_align: .center,
+                direction: .ltr,
+                font_size: (
+                    primary_cardinal ? $GameTokens.font_size.caption : $GameTokens.font_size.radial_label
+                ) * scale,
+                line_height: $GameTokens.leading_none,
+                font_weight: primary_cardinal ? 700 : 600,
+                color: idx == 0 ? $GameTokens.accent : primary_cardinal ? $GameTokens.ink : $GameTokens.muted,
+                a11y: .decorative,
+            )
+        }
+    }
+}
+
+component RetainedCompassTape(labels: List<String>, marks: List<CompassMark>, bearing: Angle) wraps headless::GameCompassTape {
+    let scale = $GameViewportTokens.scale
+    let mark_width = 56dp * scale
+    // The stack spans the content box. Project over the full tape border box.
+    let full_width: Length = 100%
+    let travel = full_width + 2 * $GameTokens.outline_width - mark_width
+    col &tape(
+        skin: CompassSurfaceSkin,
+        key: "hud-compass",
+        w: .fill,
+        h: clamp(46dp * scale, .fit, .unbounded),
+        radius: $GameTokens.radius,
+        corner_smoothing: $GameTokens.radius_smoothing,
+        font_family: $GameTokens.font,
+        overflow: .clip,
+        hit: .none,
+        direction: .ltr,
+    ) as export part game_compass_bar_tape: Skin<Paint> {
+        CompassTickStrip()
+        stack(w: .fill, h: clamp(26dp * scale, .fit, .unbounded)) {
+            CompassCardinalRow(bearing: bearing)
+            for index in compass_slots key index {
+                let mark: CompassMark? = index < len(marks) ? marks[index] : null
+                let turns = ((mark?.angle ?? bearing) - bearing) / 1turn
+                let distance = turns - floor(turns + 0.5)
+                let active = mark != null && abs(distance) <= 0.25
+                let elev = mark?.elevation ?? CompassElevation::Level
+                let chev = elevation_chevron(elev)
+                let dist = mark?.distance ?? ""
+                let mark_color = faction_ink(mark?.faction ?? Faction::Friendly)
+                stack(
+                    key: f"hud-compass-{index}",
+                    item_key: index,
+                    w: mark_width,
+                    h: clamp(24dp * scale, .fit, .unbounded),
+                    align_y: .center,
+                    anchor: .center,
+                    offset_inline: active ? travel * (2 * distance) : 0dp,
+                    opacity: active ? 1.0 : 0.0,
+                    aria_hidden: !active,
+                    color: mark_color,
+                    font_size: $GameTokens.label_size * scale,
+                    line_height: $GameTokens.line_height,
+                    font_weight: 600,
+                    font_numeric: .tabular,
+                ) as export part game_compass_bar_slot: Skin<Paint, Typography, Motion> {
+                    text(
+                        index < len(labels) ? labels[index] : mark?.glyph ?? "◆",
+                        skin: HudLegibleTextSkin(heavy: false),
+                        w: .fill,
+                        text_align: .center,
+                        truncate: true,
+                    )
+                    if active && chev != "" {
+                        text(
+                            chev,
+                            anchor: elev == CompassElevation::Above ? .top : .bottom,
+                            font_family: $HudSymbols.font,
+                            font_size: $GameTokens.font_size.radial_compact * scale,
+                            line_height: $GameTokens.leading_none,
+                            color: $GameTokens.accent,
+                            hit: .none,
+                            a11y: .decorative,
+                        )
+                    }
+                    if active && dist != "" {
+                        text(
+                            dist,
+                            anchor: .bottom,
+                            direction: .ltr,
+                            font_numeric: .tabular,
+                            font_size: $GameTokens.font_size.radial_hint * scale,
+                            line_height: $GameTokens.leading_none,
+                            font_weight: 600,
+                            color: $GameTokens.muted,
+                            hit: .none,
+                            a11y: .decorative,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+component DeclarativeCompassTape(labels: List<String>, marks: List<CompassMark>, bearing: Angle) {
+    let scale = $GameViewportTokens.scale
+    let mark_width = 72dp * scale
+    let full_width: Length = 100%
+    let travel = full_width + 2 * $GameTokens.outline_width - mark_width
+    let has_marks = len(marks) > 0
+    col &tape(
+        skin: CompassSurfaceSkin,
+        key: "hud-compass",
+        w: .fill,
+        h: clamp((has_marks ? 62dp : 38dp) * scale, .fit, .unbounded),
+        pad_bottom: 3dp * scale,
+        gap: 2dp * scale,
+        radius: $GameTokens.radius,
+        corner_smoothing: $GameTokens.radius_smoothing,
+        font_family: $GameTokens.font,
+        overflow: .clip,
+        hit: .none,
+        direction: .ltr,
+    ) as export part game_compass_bar_tape: Skin<Paint> {
+        CompassTickStrip()
+        // Dedicated cardinal lane so bearing letters never collide with POI markers.
+        stack(w: .fill, h: 16dp * scale) {
+            CompassCardinalRow(bearing: bearing)
+        }
+        if has_marks {
+            stack(w: .fill, h: clamp(28dp * scale, .fit, .unbounded)) {
+                for mark, index in marks key mark.id {
+                    let turns = (mark.angle - bearing) / 1turn
+                    let distance = turns - floor(turns + 0.5)
+                    let active = abs(distance) <= 0.25
+                    let elev = mark.elevation
+                    let chev = elevation_chevron(elev)
+                    let elev_note = match elev {
+                        .Above => f", {t("fret-ui-game-compass-above")}",
+                        .Below => f", {t("fret-ui-game-compass-below")}",
+                        .Level => "",
+                    }
+                    let caption = index < len(labels) ? labels[index] : mark.glyph
+                    let dist_note = mark.distance == "" ? "" : f" {mark.distance}"
+                    col(
+                        key: f"hud-compass-mark-{mark.id}",
+                        w: mark_width,
+                        h: .fit,
+                        pad_x: 3dp,
+                        align_x: .center,
+                        align_y: .center,
+                        anchor: .center,
+                        offset_inline: active ? travel * (2 * distance) : 0dp,
+                        opacity: active ? 1.0 : 0.0,
+                        aria_hidden: !active,
+                        a11y_label: f"{caption}{dist_note}{elev_note}",
+                        color: faction_ink(mark.faction),
+                        gap: 1dp,
+                    ) as export part game_compass_bar_slot: Skin<Paint, Typography, Motion> {
+                        row(align_x: .center, align_y: .center, gap: 2dp, hit: .none) {
+                            if chev != "" {
+                                text(
+                                    chev,
+                                    skin: HudLegibleTextSkin(heavy: false),
+                                    font_family: $HudSymbols.font,
+                                    font_size: $GameTokens.font_size.radial_hint * scale,
+                                    line_height: $GameTokens.leading_none,
+                                    color: $GameTokens.accent,
+                                    a11y: .decorative,
+                                )
+                            }
+                            text(
+                                caption,
+                                skin: HudLegibleTextSkin(heavy: false),
+                                font_size: $GameTokens.font_size.caption * scale,
+                                line_height: $GameTokens.leading_none,
+                                font_weight: 700,
+                                truncate: true,
+                                max_lines: 1,
+                            )
+                        }
+                        if mark.distance != "" {
+                            text(
+                                mark.distance,
+                                skin: HudLegibleTextSkin(heavy: false),
+                                direction: .ltr,
+                                font_numeric: .tabular,
+                                font_size: $GameTokens.font_size.radial_value * scale,
+                                line_height: $GameTokens.leading_none,
+                                font_weight: 600,
+                                color: $GameTokens.ink,
+                                max_lines: 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component CompassBarHeading(
+    heading: String = "N",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    HudLabel(
+        skin: [CompassHeadingSkin, HudLegibleTextSkin(heavy: false)],
+        label: heading,
+        font_numeric: .tabular,
+        direction: .ltr,
+        color: $GameTokens.accent,
+        font_weight: 700,
+        ...root,
+    ) as export part game_compass_bar_heading: Skin<Paint, Typography>
+}
+
+export component CompassBarTape(
+    labels: List<String> = [],
+    marks: List<CompassMark> = [],
+    bearing: Angle = 0deg,
+    retained: Bool = false,
+) {
+    if retained {
+        RetainedCompassTape(labels: labels, marks: marks, bearing: bearing)
+            as export part game_compass_bar_tape = game_compass_bar_tape: Skin<Paint> {
+            export part game_compass_bar_slot = game_compass_bar_slot: Skin<
+                Paint,
+                Typography,
+                Motion,
+            >
+        }
+    } else {
+        DeclarativeCompassTape(labels: labels, marks: marks, bearing: bearing)
+            as export part game_compass_bar_tape = game_compass_bar_tape: Skin<Paint> {
+            export part game_compass_bar_slot = game_compass_bar_slot: Skin<
+                Paint,
+                Typography,
+                Motion,
+            >
+        }
+    }
+}
+
+export component CompassBarRoot(
+    label: String = t("fret-ui-game-compass"),
+    respect_safe_area: Bool = true,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume hud_safe_applied as safe_applied
+    col &compass(
+        skin: HudSafeEdgeInsetSkin(
+            top: true,
+            band: .Title,
+            respect: respect_safe_area && !safe_applied,
+        ),
+        w: clamp(0dp, 100%, 360dp * $GameViewportTokens.scale),
+        align_x: .center,
+        gap: $GameTokens.space_xs * $GameViewportTokens.scale,
+        hit: .none,
+        role: .group,
+        a11y_label: label,
+        ...root,
+    ) as export part game_compass_bar_root: Skin<Paint> {
+        slot {}
+    }
+}

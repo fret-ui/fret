@@ -1,0 +1,353 @@
+// fret-story {"schema": 1, "title": "Encounter HUD", "symbols": ["BossHealthBar", "SkillBar", "QuestTracker", "CompassBar", "ObjectiveBanner", "VitalBar", "PromptLegend"], "viewport": [1280, 760]}
+@fret(1)
+@story("game.encounter-hud")
+
+import "@fret_ui/game" as game
+
+tokens ArenaBackdropTokens {
+    sky_top: Color = #0b111b
+    sky_mid: Color = #243647
+    sky_low: Color = #18202c
+    ember_core: Color = #e8965848
+    ember_halo: Color = #c9683a1a
+    ember_edge: Color = #c9683a00
+    spire_far: Color = #1b2836
+    spire_near: Color = #131d29
+    floor_top: Color = #151c27
+    floor_bottom: Color = #090d14
+    reticle: Color = #ffe6ae88
+}
+
+const boss_notches: List<game::BossPhaseNotch> = [
+    { id: 1u64, position: 0.33 },
+    { id: 2u64, position: 0.66 },
+]
+
+const compass_marks: List<game::CompassMark> = [
+    {
+        id: 1u64,
+        glyph: "Relay",
+        angle: -10deg,
+        distance: "145m",
+        elevation: .Above,
+        faction: .Friendly,
+    },
+    {
+        id: 2u64,
+        glyph: "Aurelia",
+        angle: 34deg,
+        distance: "38m",
+        elevation: .Level,
+        faction: .Enemy,
+    },
+    {
+        id: 3u64,
+        glyph: "Evac",
+        angle: 78deg,
+        distance: "210m",
+        elevation: .Below,
+        faction: .Squad,
+    },
+]
+
+const encounter_skills: List<game::SkillSlotItem> = [
+    {
+        id: 1u64,
+        label: "Solar Lance",
+        binding: "1",
+        gamepad_binding: "X",
+        charges: 2,
+        max_charges: 3,
+        recharge: 0.55,
+        ready_epoch: 1,
+    },
+    {
+        id: 2u64,
+        label: "Aegis Ward",
+        binding: "2",
+        gamepad_binding: "Y",
+        cooldown: 0.25,
+        cooldown_text: "1.5s",
+    },
+    {
+        id: 3u64,
+        label: "Rift Blink",
+        binding: "3",
+        gamepad_binding: "B",
+        cooldown: 0.6,
+        cooldown_text: "4.8s",
+    },
+    {
+        id: 4u64,
+        label: "Cinder Nova",
+        binding: "4",
+        gamepad_binding: "RB",
+        insufficient_resource: true,
+    },
+    {
+        id: 5u64,
+        label: "Med Stim",
+        binding: "Q",
+        gamepad_binding: "LB",
+        count: 3,
+    },
+    {
+        id: 6u64,
+        label: "Overdrive",
+        binding: "R",
+        gamepad_binding: "RT",
+        cooldown: 0.82,
+        cooldown_text: "9.4s",
+    },
+]
+
+fn build_encounter_quests(scan_glyph: String) -> List<game::Quest> = [
+    {
+        id: 1u64,
+        label: "Cinder Spire Assault",
+        tracked: true,
+        objectives: [
+            {
+                id: 11u64,
+                label: "Breach the outer wards",
+                completed: true,
+                count_text: "3 / 3",
+            },
+            {
+                id: 12u64,
+                label: "scan the relay",
+                prompt_fallback: scan_glyph,
+                hold_prompt: true,
+                count_text: "3 / 5",
+                timer_text: "01:42",
+                progress: 0.6,
+            },
+            {
+                id: 13u64,
+                label: "Break Aurelia's poise",
+                count_text: "74%",
+                progress: 0.74,
+            },
+        ],
+    },
+    {
+        id: 2u64,
+        label: "Recover Beacon Logs",
+        collapsed: true,
+        objectives: [
+            {
+                id: 21u64,
+                label: "Retrieve black box from ridge",
+                count_text: "1 / 2",
+            },
+        ],
+    },
+]
+
+const encounter_prompts: List<game::PromptBinding> = [
+    { id: 1u64, action_label: "Scan", keyboard: "E", gamepad: "A" },
+    { id: 2u64, action_label: "Dodge", keyboard: "Space", gamepad: "B" },
+    { id: 3u64, action_label: "Map", keyboard: "M", gamepad: "LB" },
+]
+
+component ArenaBackdrop() {
+    stack(
+        w: .fill,
+        h: .fill,
+        direction: .ltr,
+        overflow: .clip,
+        hit: .none,
+        a11y: .decorative,
+        bg: linear_gradient(
+            180deg,
+            [
+                ($ArenaBackdropTokens.sky_top, 0.0),
+                ($ArenaBackdropTokens.sky_mid, 0.54),
+                ($ArenaBackdropTokens.sky_low, 1.0),
+            ],
+        ),
+    ) {
+        frame(
+            w: 64%,
+            h: 72%,
+            anchor: .center,
+            bg: radial_gradient(
+                [
+                    ($ArenaBackdropTokens.ember_core, 0.0),
+                    ($ArenaBackdropTokens.ember_halo, 0.55),
+                    ($ArenaBackdropTokens.ember_edge, 1.0),
+                ],
+            ),
+        )
+        frame(
+            w: .fill,
+            h: 22%,
+            anchor: .bottom,
+            offset_block: -20%,
+            bg: linear_gradient(
+                180deg,
+                [
+                    (.transparent, 0.0),
+                    ($ArenaBackdropTokens.spire_far, 0.65),
+                    ($ArenaBackdropTokens.spire_near, 1.0),
+                ],
+            ),
+        )
+        frame(
+            w: .fill,
+            h: 28%,
+            anchor: .bottom,
+            bg: linear_gradient(
+                180deg,
+                [($ArenaBackdropTokens.floor_top, 0.0), ($ArenaBackdropTokens.floor_bottom, 1.0)],
+            ),
+        )
+        frame(w: 1px, h: 14dp, anchor: .center, bg: $ArenaBackdropTokens.reticle)
+        frame(w: 14dp, h: 1px, anchor: .center, bg: $ArenaBackdropTokens.reticle)
+    }
+}
+
+component EncounterHudScene(
+    viewport: game::HudViewport = .Desktop,
+    device: game::PromptDevice = .Keyboard,
+) {
+    state active_skill: RowKey = 1u64
+    stack(w: 100vw, h: 100vh)
+        @theme(
+            apply: [
+                viewport == game::HudViewport::Desktop ? game::desktop : null,
+                viewport == game::HudViewport::Handheld ? game::handheld : null,
+                viewport == game::HudViewport::Tv ? game::tv : null,
+                $env.prefers_high_contrast ? game::hud_high_contrast : null,
+            ],
+        ) {
+        ArenaBackdrop()
+        game::HudSafeFrame(band: .Title, w: 100%, h: 100%) {
+            fill content {
+                // Top center: Compass + Boss Health Bar
+                col(
+                    w: clamp(320dp, 46%, 580dp),
+                    anchor: .top,
+                    align_x: .center,
+                    gap: 8dp,
+                    pad_top: 8dp,
+                ) {
+                    game::CompassBar(
+                        heading: "032° NE",
+                        bearing: 32deg,
+                        marks: compass_marks,
+                        w: clamp(280dp, 86%, 440dp),
+                    )
+                    game::BossHealthBar(
+                        title: "Aurelia, Ash Sovereign",
+                        epithet: "Warden of the Cinder Spire",
+                        current: 0.62,
+                        ghost: 0.79,
+                        stack_count: 3,
+                        phase_notches: boss_notches,
+                        stagger: 0.74,
+                        combo_damage: 1480,
+                        hit_epoch: 1,
+                        w: .fill,
+                    )
+                }
+
+                // Top start: Objective Banner with inline rich_text prompt
+                col(
+                    w: clamp(220dp, 24%, 310dp),
+                    anchor: .top_start,
+                    gap: 8dp,
+                    pad_top: 8dp,
+                    pad_start: 12dp,
+                ) {
+                    game::ObjectiveBanner(
+                        title: "Overload the Relay Core",
+                        progress: 0.6,
+                        urgency: .Urgent,
+                        compact: true,
+                        prompt_action_label: "Disrupt barrier",
+                        prompt_fallback: device == game::PromptDevice::Keyboard ? "F" : "A",
+                        w: .fill,
+                    )
+                }
+
+                // Top end: Quest Tracker with Collapsible + rich_text/input_prompt + tabular counters
+                col(w: clamp(240dp, 25%, 340dp), anchor: .top_end, pad_top: 8dp, pad_end: 12dp) {
+                    game::QuestTracker(
+                        quests: build_encounter_quests(
+                            device == game::PromptDevice::Keyboard ? "E" : "X",
+                        ),
+                        show_track: true,
+                        w: .fill,
+                    )
+                }
+
+                // Bottom start: Player Vitals
+                col(
+                    w: clamp(180dp, 17%, 236dp),
+                    anchor: .bottom_start,
+                    gap: 6dp,
+                    pad: 8dp,
+                    margin_start: 12dp,
+                    margin_bottom: 12dp,
+                    skin: game::HudPanelSkin,
+                ) {
+                    game::VitalBar(
+                        label: "HP",
+                        current: 0.78,
+                        ghost: 0.91,
+                        shield: 0.22,
+                        readout: "780 / 1000",
+                        backing: false,
+                        w: .fill,
+                    )
+                    game::VitalBar(
+                        label: "Energy",
+                        kind: .Mana,
+                        current: 0.44,
+                        readout: "44 / 100",
+                        segmented: true,
+                        backing: false,
+                        w: .fill,
+                    )
+                }
+
+                // Bottom center: SkillBar with conic_gradient sweeps, charges, and keycaps
+                col(
+                    w: clamp(460dp, 64%, 760dp),
+                    anchor: .bottom,
+                    align_x: .center,
+                    pad_bottom: 12dp,
+                ) {
+                    game::SkillBar(
+                        slots: encounter_skills,
+                        current: active_skill,
+                        device: device,
+                        align_x: .center,
+                        w: .fill,
+                    ) {
+                        on activate(id) => set active_skill = id
+                    }
+                }
+
+                // Bottom end: Prompt Legend
+                game::PromptLegend(
+                    anchor: .bottom_end,
+                    margin_end: 12dp,
+                    margin_bottom: 12dp,
+                    w: clamp(140dp, 16%, 210dp),
+                    prompts: encounter_prompts,
+                    device: device,
+                )
+            }
+        }
+    }
+}
+
+export component Story() {
+    EncounterHudScene(viewport: .Desktop, device: .Keyboard)
+}
+
+export component HandheldStory() {
+    EncounterHudScene(viewport: .Handheld, device: .SteamDeck)
+}
