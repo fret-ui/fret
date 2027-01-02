@@ -2893,6 +2893,8 @@ records! {
         pipeline_cache_factory: Option<Box<gpu::PipelineCacheFactory>>,
         #[cfg(feature = "backend-wgpu")]
         resume_warmup: bool,
+        #[cfg(feature = "backend-wgpu")]
+        display_handle: Option<winit::event_loop::OwnedDisplayHandle>,
         rendering: crate::surface::SurfaceRuntime,
         on_action: Option<crate::app_host::ActionHandler>,
         builtin_materials: Option<crate::liquid_glass::LiquidGlassBackdropConfig>,
@@ -3296,6 +3298,8 @@ impl HostSession {
                 pipeline_cache_factory: None,
                 #[cfg(feature = "backend-wgpu")]
                 resume_warmup: false,
+                #[cfg(feature = "backend-wgpu")]
+                display_handle: None,
                 proxy: None,
                 events: None,
                 #[cfg(feature = "backend-cpu")]
@@ -3421,6 +3425,10 @@ impl HostSession {
             app.install_platform_services(services);
         }
         let events = EventLoop::new()?;
+        #[cfg(feature = "backend-wgpu")]
+        {
+            self.display_handle = Some(events.owned_display_handle());
+        }
         let (proxy, receiver) = HostEventProxy::channel(events.create_proxy());
         self.proxy = Some(proxy.clone());
         self.events = Some(receiver);

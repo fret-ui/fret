@@ -604,12 +604,50 @@ impl SharedGpuContext {
         prefer_hardware: bool,
         observer: Option<&dyn GpuStartupObserver>,
     ) -> Result<Self, GpuError> {
+        let class = if prefer_hardware {
+            AdapterClass::HardwareOnly
+        } else {
+            AdapterClass::HardwareThenSoftware
+        };
+        Self::request_observed_class(instance, surface, requirements, class, observer)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    /// Requests a compatible software native device without re-probing hardware adapters.
+    pub fn request_software_observed(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        requirements: &GpuRequirements,
+        observer: Option<&dyn GpuStartupObserver>,
+    ) -> Result<Self, GpuError> {
+        Self::request_observed_class(
+            instance,
+            surface,
+            requirements,
+            AdapterClass::SoftwareOnly,
+            observer,
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn request_observed_class(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        requirements: &GpuRequirements,
+        class: AdapterClass,
+        observer: Option<&dyn GpuStartupObserver>,
+    ) -> Result<Self, GpuError> {
+        let mut error = gpu_error(match class {
+            AdapterClass::HardwareOnly => NO_HARDWARE_ADAPTER_MSG,
+            AdapterClass::SoftwareOnly | AdapterClass::HardwareThenSoftware => {
+                NO_COMPATIBLE_ADAPTER_MSG
+            }
+        });
         #[cfg(target_os = "windows")]
         {
             // Probe each backend at most once, stopping at the first usable device.
             // Hardware on any backend still takes precedence over software DX12.
             let mut software = Vec::new();
-            let mut error = gpu_error("no compatible graphics adapter");
             use wgpu::Backends;
             for backends in [
                 Backends::DX12,
@@ -619,9 +657,12 @@ impl SharedGpuContext {
                 for adapter in pollster::block_on(instance.enumerate_adapters(backends)) {
                     let info = adapter.get_info();
                     if is_software_adapter(&info) {
-                        if !prefer_hardware {
+                        if class != AdapterClass::HardwareOnly {
                             software.push((adapter, info.backend));
                         }
+                        continue;
+                    }
+                    if class == AdapterClass::SoftwareOnly {
                         continue;
                     }
                     if surface.is_some_and(|surface| !adapter.is_surface_supported(surface)) {
@@ -646,22 +687,44 @@ impl SharedGpuContext {
         }
         #[cfg(not(target_os = "windows"))]
         {
-            let adapter =
-                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                    compatible_surface: surface,
-                    power_preference: if prefer_hardware {
-                        wgpu::PowerPreference::LowPower
-                    } else {
-                        wgpu::PowerPreference::default()
-                    },
-                    ..Default::default()
-                }))
-                .map_err(gpu_error)?;
-            let info = adapter.get_info();
-            if prefer_hardware && is_software_adapter(&info) {
-                return Err(gpu_error("no compatible hardware adapter"));
+            // Enumerate all adapters exposed by this instance so a failing primary hardware
+            // adapter falls through to secondary hardware and (when allowed) software adapters.
+            // Hardware and software are partitioned separately so hardware always outranks CPU
+            // adapters; preserve driver order among hardware when no power preference is set
+            // and `HardwareThenSoftware` is requested, while still honoring `WGPU_POWER_PREF`.
+            let power_preference = default_power_preference(
+                wgpu::PowerPreference::from_env(),
+                class == AdapterClass::HardwareOnly,
+            );
+            let mut hardware = Vec::new();
+            let mut software = Vec::new();
+            for adapter in pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all())) {
+                let info = adapter.get_info();
+                if surface.is_some_and(|surface| !adapter.is_surface_supported(surface)) {
+                    continue;
+                }
+                if is_software_adapter(&info) {
+                    if class != AdapterClass::HardwareOnly {
+                        software.push((adapter, info.backend));
+                    }
+                } else if class != AdapterClass::SoftwareOnly {
+                    hardware.push((adapter, info.backend, info.device_type));
+                }
             }
-            Self::request_device(adapter, info.backend, requirements, observer)
+            sort_hardware_adapters(&mut hardware, power_preference);
+            for (adapter, backend, _) in hardware {
+                match Self::request_device(adapter, backend, requirements, observer) {
+                    Ok(gpu) => return Ok(gpu),
+                    Err(failed) => error = failed,
+                }
+            }
+            for (adapter, backend) in software {
+                match Self::request_device(adapter, backend, requirements, observer) {
+                    Ok(gpu) => return Ok(gpu),
+                    Err(failed) => error = failed,
+                }
+            }
+            Err(error)
         }
     }
 
@@ -781,8 +844,156 @@ impl SharedGpuContext {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+const NO_COMPATIBLE_ADAPTER_MSG: &str = "no compatible graphics adapter";
+#[cfg(not(target_arch = "wasm32"))]
+const NO_HARDWARE_ADAPTER_MSG: &str = "no compatible hardware adapter";
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AdapterClass {
+    HardwareOnly,
+    SoftwareOnly,
+    HardwareThenSoftware,
+}
+
+#[cfg(any(not(target_os = "windows"), test))]
+#[cfg(not(target_arch = "wasm32"))]
+fn default_power_preference(
+    env_pref: Option<wgpu::PowerPreference>,
+    prefer_low_power: bool,
+) -> wgpu::PowerPreference {
+    env_pref.unwrap_or(if prefer_low_power {
+        wgpu::PowerPreference::LowPower
+    } else {
+        wgpu::PowerPreference::None
+    })
+}
+
+#[cfg(any(not(target_os = "windows"), test))]
+#[cfg(not(target_arch = "wasm32"))]
+fn hardware_adapter_rank(
+    device_type: wgpu::DeviceType,
+    power_preference: wgpu::PowerPreference,
+) -> u8 {
+    match power_preference {
+        wgpu::PowerPreference::LowPower => match device_type {
+            wgpu::DeviceType::IntegratedGpu => 1,
+            wgpu::DeviceType::DiscreteGpu => 2,
+            wgpu::DeviceType::Other => 3,
+            wgpu::DeviceType::VirtualGpu => 4,
+            wgpu::DeviceType::Cpu => 5,
+        },
+        wgpu::PowerPreference::HighPerformance => match device_type {
+            wgpu::DeviceType::DiscreteGpu => 1,
+            wgpu::DeviceType::IntegratedGpu => 2,
+            wgpu::DeviceType::Other => 3,
+            wgpu::DeviceType::VirtualGpu => 4,
+            wgpu::DeviceType::Cpu => 5,
+        },
+        wgpu::PowerPreference::None => 0,
+    }
+}
+
+#[cfg(any(not(target_os = "windows"), test))]
+#[cfg(not(target_arch = "wasm32"))]
+fn sort_hardware_adapters<A>(
+    hardware: &mut [(A, wgpu::Backend, wgpu::DeviceType)],
+    power_preference: wgpu::PowerPreference,
+) {
+    if power_preference != wgpu::PowerPreference::None {
+        hardware.sort_by_key(|(_, _, device_type)| {
+            hardware_adapter_rank(*device_type, power_preference)
+        });
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn is_software_adapter(info: &wgpu::AdapterInfo) -> bool {
     info.device_type == wgpu::DeviceType::Cpu || (info.vendor, info.device) == (0x1414, 0x008c)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn hardware_adapter_sorting_respects_power_preference_and_preserves_none_order() {
+    let mut low = vec![
+        (
+            "discrete",
+            wgpu::Backend::Vulkan,
+            wgpu::DeviceType::DiscreteGpu,
+        ),
+        (
+            "integrated",
+            wgpu::Backend::Vulkan,
+            wgpu::DeviceType::IntegratedGpu,
+        ),
+        (
+            "virtual",
+            wgpu::Backend::Vulkan,
+            wgpu::DeviceType::VirtualGpu,
+        ),
+    ];
+    sort_hardware_adapters(&mut low, wgpu::PowerPreference::LowPower);
+    assert_eq!(
+        low.iter().map(|(n, _, _)| *n).collect::<Vec<_>>(),
+        vec!["integrated", "discrete", "virtual"]
+    );
+
+    let mut high = vec![
+        (
+            "integrated",
+            wgpu::Backend::Vulkan,
+            wgpu::DeviceType::IntegratedGpu,
+        ),
+        (
+            "discrete",
+            wgpu::Backend::Vulkan,
+            wgpu::DeviceType::DiscreteGpu,
+        ),
+    ];
+    sort_hardware_adapters(&mut high, wgpu::PowerPreference::HighPerformance);
+    assert_eq!(
+        high.iter().map(|(n, _, _)| *n).collect::<Vec<_>>(),
+        vec!["discrete", "integrated"]
+    );
+
+    let mut none = vec![
+        (
+            "virtual",
+            wgpu::Backend::Vulkan,
+            wgpu::DeviceType::VirtualGpu,
+        ),
+        (
+            "discrete",
+            wgpu::Backend::Vulkan,
+            wgpu::DeviceType::DiscreteGpu,
+        ),
+    ];
+    sort_hardware_adapters(&mut none, wgpu::PowerPreference::None);
+    assert_eq!(
+        none.iter().map(|(n, _, _)| *n).collect::<Vec<_>>(),
+        vec!["virtual", "discrete"]
+    );
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn default_power_preference_preserves_none_and_honors_env() {
+    assert_eq!(
+        default_power_preference(None, true),
+        wgpu::PowerPreference::LowPower
+    );
+    assert_eq!(
+        default_power_preference(None, false),
+        wgpu::PowerPreference::None
+    );
+    assert_eq!(
+        default_power_preference(Some(wgpu::PowerPreference::HighPerformance), true),
+        wgpu::PowerPreference::HighPerformance
+    );
+    assert_eq!(
+        default_power_preference(Some(wgpu::PowerPreference::None), true),
+        wgpu::PowerPreference::None
+    );
 }
 
 #[cfg(test)]
