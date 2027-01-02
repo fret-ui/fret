@@ -126,7 +126,7 @@ fn registry_corpus() {
     let expr_count = u64::try_from(exprs).unwrap();
     let item_count = u64::try_from(items).unwrap();
     // Enforce tight Arena HIR memory & allocation ceilings across the expanded official registries
-    // (319 files / 4,588 items / 108,271 exprs measured 28,567 B/file, 84.2 B/expr, 7.07 allocs/item).
+    // (321 files / 4,600+ items / 108,000+ exprs measured ~28,500 B/file, ~84.2 B/expr, ~7.07 allocs/item).
     assert!(
         retained <= i64::try_from(file_count * 30_000).unwrap(),
         "retained {retained} B exceeded 30,000 B/file budget across {} files",

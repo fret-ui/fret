@@ -555,19 +555,47 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         }
         if let Some(receiver) = self.body.state_receiver(expr_id) {
             if let crate::hir::StateReceiver::Handle(h) = receiver
-                && self
-                    .handle_nodes
-                    .get(&h)
-                    .and_then(|id| self.body.nodes().get(*id))
-                    .and_then(|n| nominal_name(self.body, n.tag))
-                    .and_then(|tag| self.universe.control(self.owner.file, &tag))
-                    .is_some_and(|c| c.outputs.iter().any(|o| o.key == member))
+                && (self.handle_has_data_output(h, member, env)
+                    || (!env.in_pseudo && self.is_catalog_control_handle(h)))
             {
                 return self.controller_output(h, member, env);
             }
             if crate::sema::lut::pseudo::<u32>(member).is_some() {
                 if self.body.root().kind != ItemKind::Component {
                     self.expr_error(expr_id, "E310", "state receivers require a component tree");
+                    return TypeId::ERROR;
+                }
+                if !env.in_pseudo {
+                    match receiver {
+                        crate::hir::StateReceiver::Handle(h) => {
+                            if self.handle_nodes.contains_key(&h) {
+                                let handle = self.body.text(h).unwrap_or_default().to_owned();
+                                self.expr_error_with_help(
+                                    expr_id,
+                                    "E211",
+                                    format!(
+                                        "visual pseudo-state `&{handle}.{member}` requires a `when` guard"
+                                    ),
+                                    format!(
+                                        "Move `&{handle}.{member}` into `when &{handle}.{member} {{ ... }}`, or project it with `@visual_from(&{handle}, .{member})` and style via `when .{member} {{ ... }}`."
+                                    ),
+                                );
+                            }
+                        }
+                        crate::hir::StateReceiver::Scope(s) => {
+                            let scope = self.body.text(s).unwrap_or_default().to_owned();
+                            self.expr_error_with_help(
+                                expr_id,
+                                "E211",
+                                format!(
+                                    "state scope pseudo-state `scope::{scope}.{member}` requires a `when` guard"
+                                ),
+                                format!(
+                                    "Move `scope::{scope}.{member}` into `when scope::{scope}.{member} {{ ... }}`."
+                                ),
+                            );
+                        }
+                    }
                     return TypeId::ERROR;
                 }
                 return self.prim(PrimitiveType::Bool);

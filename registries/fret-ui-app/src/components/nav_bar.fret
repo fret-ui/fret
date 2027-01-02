@@ -1,0 +1,171 @@
+@fret(1)
+import { AppTokens } from "../themes/light.fret"
+
+import { Icons } from "@fret_ui/icons"
+
+import { IconButton } from "./button.fret"
+
+import { AppTextSkin } from "./chrome.fret"
+
+import { frosted_surface } from "./overlay_motion.fret"
+
+export skin NavBarSkin(divider: Bool = true, translucent: Bool = false) {
+    ...AppTextSkin
+    w: 100%
+    bg: $AppTokens.surface.raised
+    text_style: $AppTokens.font.body
+    when divider {
+        border_bottom: { width: 1px, color: $AppTokens.border.subtle }
+        when .high_contrast { border_bottom_color: $AppTokens.border.strong }
+    }
+    when translucent {
+        bg: with_alpha($AppTokens.surface.overlay, $AppTokens.overlay.frosted_alpha)
+        backdrop_blur: $AppTokens.overlay.surface_blur
+        when .high_contrast {
+            bg: $AppTokens.surface.raised
+            backdrop_blur: 0px
+        }
+    }
+}
+
+component NavBarTitles(title: String, subtitle: String, centered: Bool, pad_start: Length = 0dp) {
+    col(
+        w: centered ? clamp(0dp, .fit, 220dp) : 1fr,
+        align_x: centered ? .center : .start,
+        pad_start: pad_start,
+        gap: 1dp,
+    ) {
+        if title != "" {
+            text(
+                title,
+                w: centered ? clamp(0dp, .fit, 100%) : 100%,
+                role: .heading,
+                heading_level: 1,
+                font_size: $AppTokens.font.size_lg,
+                font_weight: 600,
+                line_height: $AppTokens.font.leading_snug,
+                letter_spacing: $AppTokens.font.tracking_tight,
+                text_align: centered ? .center : .start,
+                max_lines: 1,
+                truncate: true,
+            ) as export part title: Skin<Paint, Typography>
+        }
+        if subtitle != "" {
+            text(
+                subtitle,
+                w: centered ? clamp(0dp, .fit, 100%) : 100%,
+                color: $AppTokens.text.muted,
+                font_size: $AppTokens.font.size_xs,
+                line_height: $AppTokens.font.leading_snug,
+                text_align: centered ? .center : .start,
+                max_lines: 1,
+                truncate: true,
+            ) as export part subtitle: Skin<Paint, Typography>
+        }
+    }
+}
+
+/// Mobile top app bar (`56dp` + `$view.safe_top`) with optional leading back button,
+/// centered or leading title/subtitle, trailing actions slot, and optional vibrancy.
+export component NavBar(
+    title: String = "",
+    subtitle: String = "",
+    centered: Bool = false,
+    show_back: Bool = false,
+    back_label: String = t("fret-ui-app-back"),
+    divider: Bool = true,
+    translucent: Bool = false,
+    respect_safe_area: Bool = true,
+    label: String = t("fret-ui-app-nav-bar"),
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event back()
+    let frosted = frosted_surface(
+        translucent,
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+    )
+    let safe_top = respect_safe_area ? $view.safe_top : 0dp
+    let safe_start = respect_safe_area ? $view.safe_start : 0dp
+    let safe_end = respect_safe_area ? $view.safe_end : 0dp
+    let has_leading = show_back || has_slot(leading)
+    col(
+        key: "nav_bar",
+        skin: NavBarSkin(divider: divider, translucent: frosted),
+        pad_top: safe_top,
+        pad_start: $AppTokens.space.sm + safe_start,
+        pad_end: $AppTokens.space.sm + safe_end,
+        role: .region,
+        a11y_label: title != "" ? title : label,
+        ...root,
+    ) as export part root: Skin<Layout, Paint, Typography> {
+        if centered {
+            grid(
+                w: 100%,
+                h: clamp(56dp, .fit, .unbounded),
+                cols: [1fr, .fit, 1fr],
+                rows: [.fit],
+                align_y: .center,
+                gap: $AppTokens.space.sm,
+            ) {
+                row(w: 100%, align_x: .start, align_y: .center, gap: $AppTokens.space.xs) {
+                    if show_back {
+                        IconButton(
+                            icon: $Icons.chevron_left,
+                            a11y_label: back_label,
+                            variant: .Ghost,
+                            size: .Md,
+                        ) {
+                            on activate => emit self::back()
+                        }
+                    }
+                    slot leading
+                }
+                NavBarTitles(title: title, subtitle: subtitle, centered: true) {
+                    export part title = title
+                    export part subtitle = subtitle
+                }
+                row(w: 100%, align_x: .end, align_y: .center, gap: $AppTokens.space.xs) {
+                    slot trailing
+                }
+            }
+        } else {
+            row(
+                w: 100%,
+                h: clamp(56dp, .fit, .unbounded),
+                align_y: .center,
+                gap: $AppTokens.space.sm,
+            ) {
+                if has_leading {
+                    row(w: .fit, align_y: .center, gap: $AppTokens.space.xs) {
+                        if show_back {
+                            IconButton(
+                                icon: $Icons.chevron_left,
+                                a11y_label: back_label,
+                                variant: .Ghost,
+                                size: .Md,
+                            ) {
+                                on activate => emit self::back()
+                            }
+                        }
+                        slot leading
+                    }
+                }
+                NavBarTitles(
+                    title: title,
+                    subtitle: subtitle,
+                    centered: false,
+                    pad_start: has_leading ? 0dp : $AppTokens.space.sm,
+                ) {
+                    export part title = title
+                    export part subtitle = subtitle
+                }
+                if has_slot(trailing) {
+                    row(w: .fit, align_y: .center, gap: $AppTokens.space.xs) {
+                        slot trailing
+                    }
+                }
+            }
+        }
+    }
+}

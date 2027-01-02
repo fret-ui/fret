@@ -493,6 +493,23 @@ impl<'a> ExprChecker<'a> {
     fn expr_error(&mut self, id: ExprId, code: &str, message: impl Into<String>) {
         self.push_error(self.expr_span(id), code, message);
     }
+
+    fn expr_error_with_help(
+        &mut self,
+        id: ExprId,
+        code: &str,
+        message: impl Into<String>,
+        help: impl Into<String>,
+    ) {
+        let mut diagnostic = CompilerDiagnostic::error(
+            code,
+            self.universe.path(self.owner.file),
+            self.expr_span(id),
+            message,
+        );
+        diagnostic.suggestion = Some(help.into());
+        self.resolver.diagnostics.push(diagnostic);
+    }
     fn finish(mut self) -> BodyCheckOutput {
         self.check_directives();
         self.check_static_styles();
