@@ -621,7 +621,7 @@ impl Menus {
         }
     }
 
-    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+    pub(crate) fn configure(&mut self, prop: TypedProps<'_>) {
         if self.kind == ControlKind::ContextMenu {
             self.context_anchor_source =
                 prop.vec2("placement-point").map(crate::AnchorSource::Point);
@@ -688,41 +688,7 @@ impl Menus {
     }
 }
 
-pub(super) enum SubtreeVisit<T> {
-    Found(T),
-    Descend,
-    SkipChildren,
-}
-
-pub(super) fn find_in_subtree<T>(
-    tree: &UiTree,
-    root: NodeId,
-    mut visit: impl FnMut(NodeId) -> SubtreeVisit<T>,
-) -> Option<T> {
-    if tree.children(root).is_empty() {
-        return None;
-    }
-    let mut stack: SmallVec<[(NodeId, usize); 16]> = SmallVec::new();
-    stack.push((root, 0));
-    while let Some((parent, index)) = stack.last_mut() {
-        let children = tree.children(*parent);
-        let Some(&node) = children.get(*index) else {
-            stack.pop();
-            continue;
-        };
-        *index += 1;
-        match visit(node) {
-            SubtreeVisit::Found(value) => return Some(value),
-            SubtreeVisit::Descend => {
-                if !tree.children(node).is_empty() {
-                    stack.push((node, 0));
-                }
-            }
-            SubtreeVisit::SkipChildren => {}
-        }
-    }
-    None
-}
+pub(super) use crate::controls::subtree::{SubtreeVisit, find_in_subtree, is_display_contents};
 
 pub(super) fn visit_subtree(tree: &UiTree, root: NodeId, mut visit: impl FnMut(NodeId) -> bool) {
     let _ = find_in_subtree(tree, root, |node| {
@@ -732,13 +698,6 @@ pub(super) fn visit_subtree(tree: &UiTree, root: NodeId, mut visit: impl FnMut(N
             SubtreeVisit::<()>::SkipChildren
         }
     });
-}
-
-pub(super) fn is_display_contents(tree: &UiTree, node: NodeId) -> bool {
-    matches!(
-        tree.effective_layout_display(node),
-        Some(fret_core::layout::Display::Contents)
-    )
 }
 
 pub(super) fn is_laid_out_node(tree: &UiTree, node: NodeId) -> bool {

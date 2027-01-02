@@ -82,12 +82,12 @@ pub(crate) struct Meter {
 
 impl Default for Meter {
     fn default() -> Self {
-        Self::from_props(TypedProps::new(|_: &str| UiValue::Null))
+        Self::from_props(TypedProps::new(&|_: &str| UiValue::Null))
     }
 }
 
 impl Meter {
-    pub(super) fn from_props(prop: TypedProps<impl Fn(&str) -> UiValue>) -> Self {
+    pub(super) fn from_props(prop: TypedProps<'_>) -> Self {
         let [min, max] = prop.numeric_bounds(0.0, 1.0);
         let low = prop.f64("low", min).clamp(min, max);
         let high = prop.f64("high", max).clamp(low, max);
@@ -169,9 +169,9 @@ impl Meter {
                     threshold
                 },
             );
-            next.attr("data-threshold", threshold);
-            next.attr("data-quality", quality);
-            next.attr("data-fill", fill.to_string());
+            next.attr_static("data-threshold", threshold);
+            next.attr_static("data-quality", quality);
+            next.attr("data-fill", smol_str::format_smolstr!("{fill}"));
             next.attr("data-readout", reading.clone());
             next
         };

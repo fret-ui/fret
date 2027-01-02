@@ -63,7 +63,20 @@ pub struct Projection {
 impl Projection {
     /// Adds an explicit value for a declared attribute, overriding its standard fallback.
     pub fn attr(&mut self, key: &'static str, value: impl Into<SmolStr>) {
-        self.attrs.push((key, value.into()));
+        self.push_attr(key, value.into());
+    }
+
+    #[inline(never)]
+    fn push_attr(&mut self, key: &'static str, value: SmolStr) {
+        self.attrs.push((key, value));
+    }
+
+    pub(crate) fn attr_static(&mut self, key: &'static str, value: &'static str) {
+        self.push_attr(key, SmolStr::new_static(value));
+    }
+
+    pub(crate) fn attr_bool(&mut self, key: &'static str, value: bool) {
+        self.attr_static(key, if value { "true" } else { "false" });
     }
 }
 
@@ -87,65 +100,110 @@ impl ControlProjector {
         self.channel
     }
 
+    #[inline(never)]
     pub(crate) fn project(
         &self,
         tree: &mut UiTree,
         spec: &ControlSpec,
         node: NodeId,
         part: Option<PartId>,
-        projection: Projection,
+        mut projection: Projection,
     ) {
-        self.project_with_attrs(tree, spec, node, part, projection, &[]);
+        self.project_kind_rules_with_attrs_and_control(
+            tree,
+            spec.kind,
+            spec.projections,
+            node,
+            part,
+            &mut projection,
+            &[],
+            None,
+        );
     }
 
+    #[inline(never)]
+    pub(crate) fn project_with_rules(
+        &self,
+        tree: &mut UiTree,
+        kind: crate::ControlKind,
+        rules: &[ProjectionSpec],
+        node: NodeId,
+        part: Option<PartId>,
+        mut projection: Projection,
+    ) {
+        self.project_kind_rules_with_attrs_and_control(
+            tree,
+            kind,
+            rules,
+            node,
+            part,
+            &mut projection,
+            &[],
+            None,
+        );
+    }
+
+    #[inline(never)]
     pub(crate) fn project_with_single_control(
         &self,
         tree: &mut UiTree,
         spec: &ControlSpec,
         node: NodeId,
         part: Option<PartId>,
-        projection: Projection,
+        mut projection: Projection,
         single_control: Option<NodeId>,
     ) {
-        self.project_with_attrs_and_control(
+        self.project_kind_rules_with_attrs_and_control(
             tree,
-            spec,
+            spec.kind,
+            spec.projections,
             node,
             part,
-            projection,
+            &mut projection,
             &[],
             Some(single_control),
         );
     }
 
+    #[inline(never)]
     pub(crate) fn project_with_attrs(
         &self,
         tree: &mut UiTree,
         spec: &ControlSpec,
         node: NodeId,
         part: Option<PartId>,
-        projection: Projection,
+        mut projection: Projection,
         extra_attrs: &[(&'static str, SmolStr)],
     ) {
-        self.project_with_attrs_and_control(tree, spec, node, part, projection, extra_attrs, None);
+        self.project_kind_rules_with_attrs_and_control(
+            tree,
+            spec.kind,
+            spec.projections,
+            node,
+            part,
+            &mut projection,
+            extra_attrs,
+            None,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn project_with_attrs_and_control(
+    fn project_kind_rules_with_attrs_and_control(
         &self,
         tree: &mut UiTree,
-        spec: &ControlSpec,
+        kind: crate::ControlKind,
+        rules: &[ProjectionSpec],
         node: NodeId,
         part: Option<PartId>,
-        projection: Projection,
+        projection: &mut Projection,
         extra_attrs: &[(&'static str, SmolStr)],
         single_control: Option<Option<NodeId>>,
     ) {
-        if spec.kind == crate::ControlKind::Button
+        if kind == crate::ControlKind::Button
             && tree
                 .authored_semantics(node)
                 .is_some_and(|s| s.role == fret_core::semantics::SemanticsRole::Link)
-            && let Some(rule) = spec.projections.iter().find(|rule| {
+            && let Some(rule) = rules.iter().find(|rule| {
                 rule.part() == part && rule.role() == fret_core::semantics::SemanticsRole::Button
             })
         {
@@ -163,7 +221,7 @@ impl ControlProjector {
             self.project_rules_with_attrs_and_control(
                 tree,
                 node,
-                spec.projections,
+                rules,
                 part,
                 projection,
                 extra_attrs,
@@ -188,6 +246,7 @@ impl ControlProjector {
             })
     }
 
+    #[inline(never)]
     pub(crate) fn project_owned(
         &self,
         tree: &mut UiTree,
@@ -195,12 +254,22 @@ impl ControlProjector {
         node: NodeId,
         rules: &[ProjectionSpec],
         part: Option<PartId>,
-        projection: Projection,
+        mut projection: Projection,
     ) -> bool {
         let Some(target_epoch) = tree.occupant_epoch(node) else {
             return false;
         };
-        if !source.is_live_in(tree) || !self.write_projection(tree, node, rules, part, projection) {
+        if !source.is_live_in(tree)
+            || !self.write_projection_with_attrs_and_control(
+                tree,
+                node,
+                rules,
+                part,
+                &mut projection,
+                &[],
+                None,
+            )
+        {
             return false;
         }
         let owner = ProjectionOwner {
@@ -211,24 +280,34 @@ impl ControlProjector {
         true
     }
 
+    #[inline(never)]
     pub(crate) fn project_rules(
         &self,
         tree: &mut UiTree,
         node: NodeId,
         rules: &[ProjectionSpec],
         part: Option<PartId>,
-        projection: Projection,
+        mut projection: Projection,
     ) -> bool {
-        self.project_rules_with_attrs(tree, node, rules, part, projection, &[])
+        self.project_rules_with_attrs_and_control(
+            tree,
+            node,
+            rules,
+            part,
+            &mut projection,
+            &[],
+            None,
+        )
     }
 
+    #[inline(never)]
     pub(crate) fn project_rules_with_single_control(
         &self,
         tree: &mut UiTree,
         node: NodeId,
         rules: &[ProjectionSpec],
         part: Option<PartId>,
-        projection: Projection,
+        mut projection: Projection,
         single_control: Option<NodeId>,
     ) -> bool {
         self.project_rules_with_attrs_and_control(
@@ -236,19 +315,20 @@ impl ControlProjector {
             node,
             rules,
             part,
-            projection,
+            &mut projection,
             &[],
             Some(single_control),
         )
     }
 
-    fn project_rules_with_attrs(
+    #[inline(never)]
+    pub(crate) fn project_rules_with_attrs(
         &self,
         tree: &mut UiTree,
         node: NodeId,
         rules: &[ProjectionSpec],
         part: Option<PartId>,
-        projection: Projection,
+        mut projection: Projection,
         extra_attrs: &[(&'static str, SmolStr)],
     ) -> bool {
         self.project_rules_with_attrs_and_control(
@@ -256,7 +336,7 @@ impl ControlProjector {
             node,
             rules,
             part,
-            projection,
+            &mut projection,
             extra_attrs,
             None,
         )
@@ -269,7 +349,7 @@ impl ControlProjector {
         node: NodeId,
         rules: &[ProjectionSpec],
         part: Option<PartId>,
-        projection: Projection,
+        projection: &mut Projection,
         extra_attrs: &[(&'static str, SmolStr)],
         single_control: Option<Option<NodeId>>,
     ) -> bool {
@@ -296,17 +376,6 @@ impl ControlProjector {
         true
     }
 
-    fn write_projection(
-        &self,
-        tree: &mut UiTree,
-        node: NodeId,
-        rules: &[ProjectionSpec],
-        part: Option<PartId>,
-        projection: Projection,
-    ) -> bool {
-        self.write_projection_with_attrs_and_control(tree, node, rules, part, projection, &[], None)
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn write_projection_with_attrs_and_control(
         &self,
@@ -314,7 +383,7 @@ impl ControlProjector {
         node: NodeId,
         rules: &[ProjectionSpec],
         part: Option<PartId>,
-        projection: Projection,
+        projection: &mut Projection,
         extra_attrs: &[(&'static str, SmolStr)],
         single_control: Option<Option<NodeId>>,
     ) -> bool {
@@ -324,14 +393,11 @@ impl ControlProjector {
         if self.tree != tree.id() || tree.kind(node).is_none() {
             return false;
         }
-        let Projection {
-            pseudo,
-            state: data_state,
-            active,
-            scrubbing,
-            mut semantics,
-            attrs,
-        } = projection;
+        let pseudo = projection.pseudo;
+        let data_state = projection.state;
+        let active = projection.active;
+        let scrubbing = projection.scrubbing;
+        let mut semantics = std::mem::take(&mut projection.semantics);
         semantics.role = rule.role();
         semantics.owned = rule.pseudo_states();
         semantics.state = pseudo;
@@ -344,7 +410,8 @@ impl ControlProjector {
         let state = tree.pseudo_state(node);
         tree.retain_state_attr_channel(node, self.channel, rule.state_attrs());
         for &key in rule.state_attrs() {
-            let value = attrs
+            let value = projection
+                .attrs
                 .iter()
                 .chain(extra_attrs.iter())
                 .find(|(name, _)| *name == key)

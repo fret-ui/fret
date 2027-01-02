@@ -136,7 +136,7 @@ pub(crate) struct Rating {
 }
 
 impl Rating {
-    pub(crate) fn configure(&mut self, props: TypedProps<impl Fn(&str) -> UiValue>) {
+    pub(crate) fn configure(&mut self, props: TypedProps<'_>) {
         let domain = RatingDomain::read(|name| props.raw(name));
         let raw = props.raw("item-label");
         let label = raw.as_str().unwrap_or_default();

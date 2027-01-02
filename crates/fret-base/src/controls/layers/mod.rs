@@ -623,10 +623,7 @@ impl SnapPoints {
         }
     }
 
-    fn reconfigure(
-        previous: Option<Box<Self>>,
-        prop: &TypedProps<impl Fn(&str) -> UiValue>,
-    ) -> Option<Box<Self>> {
+    fn reconfigure(previous: Option<Box<Self>>, prop: &TypedProps<'_>) -> Option<Box<Self>> {
         let value = prop.raw("snap-points");
         let list = value.as_list()?;
         let mut points = previous.unwrap_or_else(|| Box::new(Self::empty()));
@@ -884,11 +881,11 @@ impl Layers {
             touch_target: None,
             recovery: None,
         };
-        layers.configure(TypedProps::new(|_: &str| UiValue::Null));
+        layers.configure(TypedProps::new(&|_: &str| UiValue::Null));
         layers
     }
 
-    pub fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+    pub fn configure(&mut self, prop: TypedProps<'_>) {
         self.anchor_props = AnchorProps::read(&prop);
         self.modal = !matches!(
             self.kind,
@@ -981,7 +978,7 @@ impl Layers {
     }
 
     pub(in crate::runtime) fn is_display_contents(tree: &UiTree, node: NodeId) -> bool {
-        tree.effective_layout_display(node) == Some(fret_core::layout::Display::Contents)
+        crate::controls::subtree::is_display_contents(tree, node)
     }
 
     pub(super) fn is_trigger_wrapper(&self, tree: &UiTree, wrapper: Option<NodeId>) -> bool {
@@ -1076,7 +1073,7 @@ mod tests {
             (0.0, Duration::ZERO),
             (1.5, Duration::from_micros(1500)),
         ] {
-            tooltip.configure(TypedProps::new(|name: &str| match name {
+            tooltip.configure(TypedProps::new(&|name: &str| match name {
                 "delay-ms" => UiValue::F64(value),
                 _ => UiValue::Null,
             }));

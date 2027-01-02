@@ -5,11 +5,13 @@ pub(crate) use crate::runtime::sortable;
 pub(crate) use crate::runtime::typewriter;
 pub(crate) mod controlled;
 pub(crate) mod meter;
+pub(crate) mod motion_channel;
 pub(crate) mod pointer_lease;
 pub(crate) mod props;
 pub(crate) mod rating;
 pub(crate) mod reveal;
 pub(crate) mod split_pane;
+pub(crate) mod subtree;
 pub(crate) mod tabs;
 pub(crate) mod toggle;
 
@@ -109,7 +111,7 @@ impl Feedback {
         }
     }
 
-    pub fn configure(&mut self, prop: props::TypedProps<impl Fn(&str) -> UiValue>) {
+    pub fn configure(&mut self, prop: props::TypedProps<'_>) {
         match self {
             Self::Toast(deck) => deck.configure(prop),
             Self::Meter(meter) => *meter = meter::Meter::from_props(prop),
@@ -224,7 +226,10 @@ impl Behavior {
         now: std::time::Duration,
         view: Option<fret_core::layout::ViewportMetrics>,
     ) {
-        let prop = props::TypedProps::new(prop).with_view(view);
+        self.configure_props(props::TypedProps::new(&prop).with_view(view), now);
+    }
+
+    fn configure_props(&mut self, prop: props::TypedProps<'_>, now: std::time::Duration) {
         match self {
             Self::Toggle(toggle) => {
                 toggle.reset_on_disable = prop.bool("reset-on-disable", false);

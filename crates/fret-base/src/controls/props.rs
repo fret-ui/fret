@@ -40,7 +40,7 @@ pub(crate) struct AnchorProps {
 }
 
 impl AnchorProps {
-    pub(crate) fn read(prop: &TypedProps<impl Fn(&str) -> UiValue>) -> Self {
+    pub(crate) fn read(prop: &TypedProps<'_>) -> Self {
         use fret_core::behaviors::PlacementAlign::*;
         use fret_data::runtime::AnchorPlacementKeyword as K;
         let placement = prop.str("placement", K::from_name).flatten();
@@ -118,13 +118,14 @@ impl AnchorProps {
 }
 
 /// Reads evaluated controller props using the same conversions across control families.
-pub(crate) struct TypedProps<F> {
-    read: F,
+#[derive(Clone, Copy)]
+pub(crate) struct TypedProps<'a> {
+    read: &'a dyn Fn(&str) -> UiValue,
     view: Option<ViewportMetrics>,
 }
 
-impl<F: Fn(&str) -> UiValue> TypedProps<F> {
-    pub(crate) fn new(read: F) -> Self {
+impl<'a> TypedProps<'a> {
+    pub(crate) fn new(read: &'a dyn Fn(&str) -> UiValue) -> Self {
         Self { read, view: None }
     }
 
@@ -193,7 +194,8 @@ impl<F: Fn(&str) -> UiValue> TypedProps<F> {
     }
 
     pub(crate) fn length_px_or_scalar(&self, name: &str) -> Option<f64> {
-        length_px_or_scalar(name, self.view, &self.read)
+        let mut read = |key: &str| (self.read)(key);
+        length_px_or_scalar_dyn(name, self.view, &mut read)
     }
 
     pub(crate) fn pixels(&self, name: &str) -> Option<f32> {
@@ -293,6 +295,14 @@ pub(crate) fn length_px_or_scalar(
     name: &str,
     view: Option<ViewportMetrics>,
     mut read: impl FnMut(&str) -> UiValue,
+) -> Option<f64> {
+    length_px_or_scalar_dyn(name, view, &mut read)
+}
+
+fn length_px_or_scalar_dyn(
+    name: &str,
+    view: Option<ViewportMetrics>,
+    read: &mut dyn FnMut(&str) -> UiValue,
 ) -> Option<f64> {
     let value = read(name);
     let UiValue::Length(length) = value else {
@@ -521,7 +531,7 @@ mod tests {
     #[test]
     fn anchor_properties_resolve_inline_sides_and_preserve_host_defaults() {
         use fret_core::behaviors::{Placement, PlacementAlign, PlacementSide};
-        let args = AnchorProps::read(&TypedProps::new(|key: &str| match key {
+        let args = AnchorProps::read(&TypedProps::new(&|key: &str| match key {
             "placement" => "end_bottom".into(),
             "placement-gap" => UiValue::Length(Length::Px(8.0)),
             _ => UiValue::Null,
@@ -546,11 +556,11 @@ mod tests {
             (Length::Vmin(10.0), 60.0),
             (Length::Vmax(10.0), 80.0),
         ] {
-            let props = TypedProps::new(|key: &str| match key {
+            let read = |key: &str| match key {
                 "__controller_font_scale" => UiValue::F64(1.25),
                 _ => UiValue::Length(length),
-            })
-            .with_view(Some(view));
+            };
+            let props = TypedProps::new(&read).with_view(Some(view));
             assert_eq!(props.pixels("size"), Some(expected));
         }
     }
@@ -577,7 +587,7 @@ mod tests {
 
     #[test]
     fn numeric_props_reject_nonfinite_values_and_narrowing_overflow() {
-        let props = TypedProps::new(|name: &str| match name {
+        let props = TypedProps::new(&|name: &str| match name {
             "nan" => UiValue::F64(f64::NAN),
             "overflow" => UiValue::F64(f64::MAX),
             "pixel" => UiValue::Length(Length::Px(12.0)),
@@ -603,11 +613,13 @@ mod tests {
     #[test]
     fn nonnegative_props_check_the_sign_before_conversion() {
         for value in [-f64::from_bits(1), -1e-50, -0.0] {
-            let props = TypedProps::new(|_: &str| UiValue::F64(value));
+            let read = |_: &str| UiValue::F64(value);
+            let props = TypedProps::new(&read);
             assert_eq!(props.duration_ms("value"), None, "{value:?}");
             assert_eq!(props.nonnegative_pixels("value", 12.0), 12.0, "{value:?}");
         }
-        let props = TypedProps::new(|_: &str| UiValue::F64(0.0));
+        let read_zero = |_: &str| UiValue::F64(0.0);
+        let props = TypedProps::new(&read_zero);
         assert_eq!(props.duration_ms("value"), Some(Duration::ZERO));
         assert_eq!(props.nonnegative_pixels("value", 12.0).to_bits(), 0);
     }
