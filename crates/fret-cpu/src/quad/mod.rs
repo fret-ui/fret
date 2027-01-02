@@ -403,7 +403,7 @@ impl QuadStyle {
         let (inner_point, inner_coverage) = match self.padding {
             PaddingBox::Borderless => (point, coverage),
             PaddingBox::ParallelInset { width, .. } => {
-                let weight = edge.coverage(-width);
+                let weight = edge.coverage(-width, crisp);
                 let weight = if self.ring.is_some() {
                     ring_coverage(weight)
                 } else {
