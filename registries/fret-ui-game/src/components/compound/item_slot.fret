@@ -77,6 +77,7 @@ component ItemSlotTrigger(
     event activate()
     col &trigger(
         skin: ItemSlotSkin,
+        hit_slop: $env.pointer_coarse ? 4dp : 0dp,
         role: .button,
         arg: arg,
         w: 7rem,
@@ -528,6 +529,7 @@ export component ItemSlotTransferTarget(
 ) wraps headless::SlotTransfer::Slot {
     col(
         skin: CellSurface,
+        hit_slop: $env.pointer_coarse ? 4dp : 0dp,
         w: 7rem,
         h: 4rem,
         pad: $GameTokens.space_xs,

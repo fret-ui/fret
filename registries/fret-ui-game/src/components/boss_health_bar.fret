@@ -1,0 +1,59 @@
+@fret(1)
+export { BossBarEdge, BossPhaseNotch } from "./compound/boss_health_bar.fret"
+
+import {
+    BossHealthBarRoot,
+    BossHealthBarHeader,
+    BossHealthBarTrack,
+    BossHealthBarStagger,
+} from "./compound/boss_health_bar.fret"
+
+export component BossHealthBar(
+    title: String = t("fret-ui-game-boss-health"),
+    epithet: String = "",
+    current: Number = 1.0,
+    ghost: Number? = null,
+    stack_count: Int = 1,
+    phase_notches: List<BossPhaseNotch> = [],
+    stagger: Number? = null,
+    stagger_label: String = t("fret-ui-game-boss-stagger"),
+    combo_damage: Int = 0,
+    hit_epoch: Int = 0,
+    edge: BossBarEdge = .Top,
+    respect_safe_area: Bool = true,
+    retained: Bool = false,
+    fill_ink: Color? = null,
+    backing: Bool = true,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    BossHealthBarRoot(
+        title: title,
+        epithet: epithet,
+        current: current,
+        ghost: ghost,
+        stack_count: stack_count,
+        stagger: stagger,
+        combo_damage: combo_damage,
+        hit_epoch: hit_epoch,
+        edge: edge,
+        respect_safe_area: respect_safe_area,
+        retained: retained,
+        fill_ink: fill_ink,
+        backing: backing,
+        ...root,
+    ) as export part root = game_boss_health_bar_root: Skin<Paint, Typography, Motion> {
+        BossHealthBarHeader()
+            as export part header = game_boss_health_bar_header: Skin<Paint, Typography> {
+            export part combo = game_boss_health_bar_combo: Skin<Paint, Typography>
+            export part stacks = game_boss_health_bar_stacks: Skin<Paint, Typography>
+        }
+        BossHealthBarTrack(phase_notches: phase_notches)
+            as export part track = game_boss_health_bar_track: Skin<Paint> {
+            export part fill_bar = game_boss_health_bar_fill: Skin<Paint>
+            export part trail = game_boss_health_bar_trail: Skin<Paint>
+            export slot track_overlay
+        }
+        BossHealthBarStagger(label: stagger_label)
+            as export part stagger = game_boss_health_bar_stagger: Skin<Paint>
+    }
+}

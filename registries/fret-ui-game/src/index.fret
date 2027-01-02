@@ -3,9 +3,13 @@ export import "./themes.fret"
 
 export import "./components/aura_strip.fret"
 
+export import "./components/boss_health_bar.fret"
+
 export import "./components/cast_bar.fret"
 
 export import "./components/combat_vitals.fret"
+
+export import "./components/compass_bar.fret"
 
 export import "./components/compound/combat_and_inventory.fret"
 
@@ -29,7 +33,11 @@ export import "./components/primitives.fret"
 
 export import "./components/prompt_legend.fret"
 
+export import "./components/quest_tracker.fret"
+
 export import "./components/scoreboard.fret"
+
+export import "./components/skill_bar.fret"
 
 export import "./components/slot_activation.fret"
 
