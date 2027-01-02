@@ -465,3 +465,187 @@ fn one_pixel_inset_spatial_crop_does_not_duplicate_worker_scratch() {
     assert_eq!(r.pool.workers.len(), 0);
     assert_eq!(words[256 * 512 + 256], 0xffffff);
 }
+
+#[test]
+fn blurred_and_padded_custom_materials_match_single_thread_across_band_boundaries() {
+    struct FrostedGlowMaterial;
+    impl CpuMaterialHook for FrostedGlowMaterial {
+        fn supports(&self, material: MaterialId) -> bool {
+            matches!(material, MaterialId(10) | MaterialId(11) | MaterialId(12))
+        }
+        fn backdrop_blur_radius(&self, material: MaterialId) -> f32 {
+            match material {
+                MaterialId(10) => 0.0,
+                MaterialId(11) => 10.0,
+                MaterialId(12) => 6.0,
+                _ => 0.0,
+            }
+        }
+        fn padding(&self, material: MaterialId) -> f32 {
+            match material {
+                MaterialId(10) => 0.0,
+                MaterialId(11) => 16.0,
+                MaterialId(12) => 12.0,
+                _ => 0.0,
+            }
+        }
+        fn sample(&self, s: CpuMaterialSample<'_>) -> Color {
+            let phase = (s.time_seconds * 0.5).fract();
+            let inside = s.point[0] >= s.bounds.x
+                && s.point[0] < s.bounds.x + s.bounds.width
+                && s.point[1] >= s.bounds.y
+                && s.point[1] < s.bounds.y + s.bounds.height;
+            if inside {
+                Color::from_linear(
+                    (s.backdrop.r * 0.7 + 0.15 + phase * 0.1).clamp(0.0, 1.0),
+                    (s.backdrop.g * 0.7 + 0.1).clamp(0.0, 1.0),
+                    (s.backdrop.b * 0.7 + 0.2).clamp(0.0, 1.0),
+                    0.85,
+                )
+            } else {
+                // Soft outer glow in the padding halo using the blurred/raw backdrop.
+                Color::from_linear(
+                    (s.backdrop.r * 0.5 + 0.4).clamp(0.0, 1.0),
+                    (s.backdrop.g * 0.5 + 0.1).clamp(0.0, 1.0),
+                    (s.backdrop.b * 0.5 + 0.1).clamp(0.0, 1.0),
+                    0.4,
+                )
+            }
+        }
+    }
+
+    let fonts = font_resolver(|_| None);
+    let mut list = DrawList::new();
+    // High-contrast checkerboard stripes crossing every 128px band boundary.
+    list.push_quad(
+        Rect::new(0.0, 0.0, 512.0, 512.0),
+        Color::from_srgb8(18, 28, 44, 255),
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    for row in 0..16 {
+        for col in 0..16 {
+            if (row + col) % 2 == 0 {
+                list.push_quad(
+                    Rect::new(col as f32 * 32.0, row as f32 * 32.0, 32.0, 32.0),
+                    Color::from_srgb8(230, 90, 40, 255),
+                    Default::default(),
+                    1.0,
+                    Default::default(),
+                );
+            }
+        }
+    }
+    // 1) Raw-backdrop material spanning band seams.
+    list.push_material(
+        Rect::new(24.0, 96.0, 120.0, 320.0),
+        MaterialId(10),
+        &[],
+        0.9,
+        4,
+    );
+    // 2) Blurred + padded material spanning all band seams (y = 128, 256, 384).
+    list.push_material(
+        Rect::new(160.0, 108.0, 180.0, 296.0),
+        MaterialId(11),
+        &[],
+        1.0,
+        4,
+    );
+    // 3) Second overlapping blurred + padded material (tests chained non-independent blurs).
+    list.push_material(
+        Rect::new(260.0, 116.0, 200.0, 280.0),
+        MaterialId(12),
+        &[],
+        0.8,
+        4,
+    );
+
+    let mut single = vec![0u8; 512 * 512 * 4];
+    let mut multi = vec![0u8; 512 * 512 * 4];
+
+    let mut r = CpuUiRenderer::new();
+    r.set_time_seconds(2.5);
+    r.set_material_hook(Some(Box::new(FrostedGlowMaterial)));
+    r.set_threads(1);
+    r.render(
+        &list,
+        CpuTarget::new(&mut single, 512, 512, 2048, CpuPixelFormat::Rgba8Srgb, 1.0),
+        DamageRegion::FULL,
+        &fonts,
+    )
+    .unwrap();
+
+    r.set_threads(4);
+    r.pool.parallelism = Some(4);
+    r.render(
+        &list,
+        CpuTarget::new(&mut multi, 512, 512, 2048, CpuPixelFormat::Rgba8Srgb, 1.0),
+        DamageRegion::FULL,
+        &fonts,
+    )
+    .unwrap();
+    assert!(
+        !r.pool.workers.is_empty(),
+        "expected BandPool to use worker threads"
+    );
+    assert_eq!(multi, single);
+
+    // Steady-state re-render incurs zero allocations on the calling thread and worker threads.
+    let info = allocation_counter::measure(|| {
+        r.render(
+            &list,
+            CpuTarget::new(&mut multi, 512, 512, 2048, CpuPixelFormat::Rgba8Srgb, 1.0),
+            DamageRegion::FULL,
+            &fonts,
+        )
+        .unwrap();
+    });
+    assert_eq!(info.count_total, 0, "{info:?}");
+    assert_eq!(multi, single);
+
+    // Also verify exact parity for an independent blurred + padded material (independent_blurs == true).
+    let mut single_indep = DrawList::new();
+    single_indep.push_quad(
+        Rect::new(0.0, 0.0, 512.0, 512.0),
+        Color::from_srgb8(20, 40, 80, 255),
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    single_indep.push_quad(
+        Rect::new(0.0, 128.0, 512.0, 128.0),
+        Color::from_srgb8(240, 220, 60, 255),
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    single_indep.push_material(
+        Rect::new(80.0, 90.0, 352.0, 332.0),
+        MaterialId(11),
+        &[],
+        1.0,
+        4,
+    );
+    r.set_threads(1);
+    r.render(
+        &single_indep,
+        CpuTarget::new(&mut single, 512, 512, 2048, CpuPixelFormat::Rgba8Srgb, 1.0),
+        DamageRegion::FULL,
+        &fonts,
+    )
+    .unwrap();
+    assert!(r.frame.scene.independent_blurs);
+    r.set_threads(4);
+    r.pool.parallelism = Some(4);
+    r.render(
+        &single_indep,
+        CpuTarget::new(&mut multi, 512, 512, 2048, CpuPixelFormat::Rgba8Srgb, 1.0),
+        DamageRegion::FULL,
+        &fonts,
+    )
+    .unwrap();
+    assert!(!r.pool.workers.is_empty());
+    assert_eq!(multi, single);
+}

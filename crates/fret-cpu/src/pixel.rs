@@ -23,6 +23,19 @@ pub(crate) fn premultiply(color: Color) -> Pixel {
 }
 
 #[inline]
+pub(crate) fn unpremultiply([r, g, b, a]: Pixel) -> Color {
+    if a > 0.0 && a.is_finite() {
+        let channel = |v: f32| {
+            let out = v / a;
+            if out.is_finite() { out } else { 0.0 }
+        };
+        Color::from_linear(channel(r), channel(g), channel(b), a)
+    } else {
+        Color::TRANSPARENT
+    }
+}
+
+#[inline]
 pub(crate) fn scale(pixel: Pixel, weight: f32) -> Pixel {
     pixel.map(|v| v * weight)
 }
