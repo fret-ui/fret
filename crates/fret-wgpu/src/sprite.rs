@@ -77,6 +77,7 @@ pub fn upload_srgb_sprite(
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let srgb: [f32; 256] = std::array::from_fn(|i| Color::from_srgb8(i as u8, 0, 0, 255).r);
     let mut upload = Vec::new();

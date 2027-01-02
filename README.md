@@ -51,7 +51,7 @@ When `HostSchemaHash` stays the same, you can hot-reload HUD layout and styling 
 
 Use your engine's viewport, scale, and elapsed time in the loop. With `fret-wgpu`, pass
 `ui.draw_list()` and `ui.text()` to `prepare_with_resolver` and record into your active render pass.
-[egui coexistence sample](examples/egui-coexistence/) · [Downstream integration receipt](docs/downstream-integration-receipt.md)
+[3D sandbox](crates/fret-wgpu/examples/embedded_3d_sandbox.rs) · [Downstream integration receipt](docs/downstream-integration-receipt.md)
 
 ECS and multi-window engines can borrow their existing state directly with the
 zero-overhead `SurfaceFrame` and `UiSurfaceRuntime` APIs. [Engine integration](docs/engine-integration.md)

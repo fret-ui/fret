@@ -115,7 +115,7 @@ fn vello_layer_composites_and_tracks_submitted_revisions() {
         record_composite(&device, &mut encoder, &ui, &world, perspective, Some(1.0));
     let occluded_pixels =
         record_composite(&device, &mut encoder, &ui, &world, perspective, Some(0.5));
-    let submission = queue.submit([encoder.finish()]);
+    let submission = submit_receipt(&queue, encoder);
     prepass.submitted(&submission);
     assert_pixels(
         &device,
@@ -180,7 +180,7 @@ fn vello_layer_composites_and_tracks_submitted_revisions() {
     )
     .unwrap();
     let cleared_pixels = record_composite(&device, &mut encoder, &ui, &offscreen, ortho, None);
-    let submission = queue.submit([encoder.finish()]);
+    let submission = submit_receipt(&queue, encoder);
     prepass.submitted(&submission);
     assert_pixels(&device, &submission, &cleared_pixels, &[(16, 16, BLUE)]);
 
@@ -227,7 +227,7 @@ fn vello_layer_composites_and_tracks_submitted_revisions() {
             .unwrap();
         let resized_pixels =
             record_composite(&device, &mut encoder, &registry, &offscreen, ortho, None);
-        let submission = queue.submit([encoder.finish()]);
+        let submission = submit_receipt(&queue, encoder);
         staged.submitted(&submission);
         registry.submitted(&submission).unwrap();
         let committed = layers.external_texture(ID).unwrap();
@@ -318,7 +318,7 @@ fn vello_prepass_preserves_pending_layers_on_invalid_size() {
             )
             .unwrap()
     );
-    let submission = queue.submit([encoder.finish()]);
+    let submission = submit_receipt(&queue, encoder);
     prepass.submitted(&submission);
     assert_eq!(*layers.external_texture(ID).unwrap().view().unwrap(), view);
     assert!(layers.external_texture(second).is_some());
@@ -405,7 +405,7 @@ fn vello_prepass_composites_distinct_layers_with_opacity_in_one_submit() {
         ortho_projection(SIZE, SIZE),
         None,
     );
-    let submission = queue.submit([encoder.finish()]);
+    let submission = submit_receipt(&queue, encoder);
     prepass.submitted(&submission);
     assert!(layers.external_texture(ID).is_some());
     assert!(layers.external_texture(gradient_id).is_some());
@@ -461,7 +461,7 @@ fn vello_prepass_discards_pending_layers_on_render_error() {
         let desc = prepass.external_texture(ID).unwrap();
         let original = desc.view().unwrap().clone();
         ui.register_external_texture(TEXTURE, desc.clone()).unwrap();
-        prepass.submitted(&queue.submit([encoder.finish()]));
+        prepass.submitted(&submit_receipt(&queue, encoder));
         original
     };
 
@@ -545,7 +545,7 @@ fn vello_prepass_discards_pending_layers_on_render_error() {
             ortho_projection(SIZE, SIZE),
             None,
         );
-        let submission = queue.submit([encoder.finish()]);
+        let submission = submit_receipt(&queue, encoder);
         assert_pixels(&device, &submission, &pixels, &[(4, 32, [0, 255, 0, 255])]);
     }
 
@@ -571,7 +571,7 @@ fn vello_prepass_discards_pending_layers_on_render_error() {
         ortho_projection(SIZE, SIZE),
         None,
     );
-    let submission = queue.submit([encoder.finish()]);
+    let submission = submit_receipt(&queue, encoder);
     prepass.submitted(&submission);
     assert_pixels(
         &device,
@@ -617,7 +617,7 @@ fn vello_prepass_evictions_commit_with_the_batch() {
             registry.stage(TEXTURE, desc)
         })
         .unwrap();
-    let index = queue.submit([encoder.finish()]);
+    let index = submit_receipt(&queue, encoder);
     staged.submitted(&index);
     registry.submitted(&index).unwrap();
     assert!(layers.external_texture(canceled).is_none());
@@ -668,7 +668,7 @@ fn vello_prepass_evictions_commit_with_the_batch() {
             registry.stage(TEXTURE, desc.map(|desc| desc.with_owner(owner.clone())))
         })
         .unwrap();
-    let index = queue.submit([encoder.finish()]);
+    let index = submit_receipt(&queue, encoder);
     staged.submitted(&index);
     registry.submitted(&index).unwrap();
 
@@ -684,7 +684,11 @@ fn vello_prepass_evictions_commit_with_the_batch() {
             registry.stage(TEXTURE, desc)
         })
         .unwrap();
-    let index = queue.submit([]);
+    let index = fret_wgpu::SubmissionReceipt::from_index(
+        queue
+            .submit([])
+            .expect("empty vello submission was rejected"),
+    );
     staged.submitted(&index);
     registry.submitted(&index).unwrap();
     assert!(layers.external_texture(ID).is_none());
@@ -720,7 +724,7 @@ fn vello_registry_keeps_prepared_slots_isolated_until_submission() {
     let staged = prepass
         .stage_registry(|_, desc| registry.stage(TEXTURE, desc))
         .unwrap();
-    let index = queue.submit([encoder.finish()]);
+    let index = submit_receipt(&queue, encoder);
     staged.submitted(&index);
     registry.submitted(&index).unwrap();
 
@@ -777,7 +781,7 @@ fn vello_registry_keeps_prepared_slots_isolated_until_submission() {
         let candidate = pixels(&mut encoder, &registry, &candidate_pass);
         let committed = pixels(&mut encoder, &registry, &committed_pass);
         if submit {
-            let index = queue.submit([encoder.finish()]);
+            let index = submit_receipt(&queue, encoder);
             staged.submitted(&index);
             registry.submitted(&index).unwrap();
             assert_pixels(&device, &index, &candidate, &[(32, 32, red)]);
@@ -818,7 +822,7 @@ fn vello_registry_keeps_prepared_slots_isolated_until_submission() {
         }
         let committed = pixels(&mut encoder, &ui, &committed_pass);
         let previously_staged = pixels(&mut encoder, &ui, &candidate_pass);
-        let index = queue.submit([encoder.finish()]);
+        let index = submit_receipt(&queue, encoder);
         let expected = [(32, 32, if submit { red } else { green })];
         assert_pixels(&device, &index, &committed, &expected);
         assert_pixels(&device, &index, &previously_staged, &expected);
@@ -848,7 +852,7 @@ fn vello_layer_clear_and_reset_return_retired_ids_and_allow_reuse() {
             .clone();
         assert_ne!(last_view.as_ref(), Some(&view));
         last_view = Some(view);
-        prepass.submitted(&queue.submit([encoder.finish()]));
+        prepass.submitted(&submit_receipt(&queue, encoder));
         let ids = match reset {
             Some(true) => layers.reset_and_shrink(),
             Some(false) => layers.clear(),
@@ -884,7 +888,7 @@ fn ring_vello_rejects_same_id_mutations_and_publishes_only_accepted_changes() {
         .render(&mut encoder, ID, 1, &green, &bindings, Default::default())
         .unwrap();
     ui.submit_ring_with_vello::<_, VelloLayerError>(prepass, |_| {
-        Ok(Some((queue.submit([encoder.finish()]), ())))
+        Ok(Some((submit_receipt(&queue, encoder), ())))
     })
     .unwrap()
     .unwrap();
@@ -924,7 +928,7 @@ fn ring_vello_rejects_same_id_mutations_and_publishes_only_accepted_changes() {
                 ));
                 drop(nested);
                 if !accept || retire {
-                    return Ok(accept.then(|| (queue.submit([encoder.finish()]), ())));
+                    return Ok(accept.then(|| (submit_receipt(&queue, encoder), ())));
                 }
                 let mut candidate = ui.create_pass_state();
                 let mut ring = StagingRing::new(&device);
@@ -992,7 +996,7 @@ fn ring_vello_rejects_same_id_mutations_and_publishes_only_accepted_changes() {
             };
             assert_pixels(
                 &device,
-                &queue.submit([encoder.finish()]),
+                &submit_receipt(&queue, encoder),
                 &pixels,
                 &[(32, 32, color)],
             );
@@ -1020,7 +1024,7 @@ fn ring_vello_protects_same_view_redraws_in_sync_and_async_callbacks() {
             .unwrap()
     );
     ui.submit_ring_with_vello::<_, VelloLayerError>(prepass, |_| {
-        Ok(Some((queue.submit([encoder.finish()]), ())))
+        Ok(Some((submit_receipt(&queue, encoder), ())))
     })
     .unwrap()
     .unwrap();
@@ -1070,13 +1074,13 @@ fn ring_vello_protects_same_view_redraws_in_sync_and_async_callbacks() {
                         ui.texture_transaction().stage_async(TEXTURE, Some(original.clone())).await,
                         Err(RenderError::PendingTextureMutation(id)) if id == TEXTURE
                     ));
-                    Ok(commit.then(|| (queue.submit([encoder.finish()]), ())))
+                    Ok(commit.then(|| (submit_receipt(&queue, encoder), ())))
                 },
             ))
         } else {
             ui.submit_ring_with_vello_recording::<_, VelloLayerError>(prepass, |mut ui| {
                 assert_protected(&mut ui);
-                Ok(commit.then(|| (queue.submit([encoder.finish()]), ())))
+                Ok(commit.then(|| (submit_receipt(&queue, encoder), ())))
             })
         };
         assert_eq!(result.unwrap(), commit.then_some(()));
@@ -1105,7 +1109,7 @@ fn rejected_legacy_ring_callback_restores_the_original_registry_after_swap() {
         )
         .unwrap();
     ui.submit_ring_with_vello::<_, VelloLayerError>(prepass, |_| {
-        Ok(Some((queue.submit([encoder.finish()]), ())))
+        Ok(Some((submit_receipt(&queue, encoder), ())))
     })
     .unwrap()
     .unwrap();
@@ -1155,7 +1159,7 @@ fn unconfirmed_vello_submission_rerenders_the_overwritten_revision() {
         .render(&mut encoder, ID, 1, &original, &bindings, options)
         .unwrap();
     ui.submit_ring_with_vello::<_, VelloLayerError>(prepass, |_| {
-        Ok(Some((queue.submit([encoder.finish()]), ())))
+        Ok(Some((submit_receipt(&queue, encoder), ())))
     })
     .unwrap()
     .unwrap();
@@ -1174,7 +1178,7 @@ fn unconfirmed_vello_submission_rerenders_the_overwritten_revision() {
         );
         assert_pixels(
             &device,
-            &queue.submit([encoder.finish()]),
+            &submit_receipt(&queue, encoder),
             &pixels,
             &[(32, 32, color)],
         );
@@ -1196,7 +1200,7 @@ fn unconfirmed_vello_submission_rerenders_the_overwritten_revision() {
             let mut future = Box::pin(ui.submit_ring_with_vello_async::<(), VelloLayerError>(
                 prepass,
                 async |_| {
-                    queue.submit([encoder.finish()]);
+                    submit_receipt(&queue, encoder);
                     submitted = true;
                     pending().await
                 },
@@ -1212,7 +1216,7 @@ fn unconfirmed_vello_submission_rerenders_the_overwritten_revision() {
         } else {
             let accepted = ui
                 .submit_ring_with_vello::<(), VelloLayerError>(prepass, |_| {
-                    queue.submit([encoder.finish()]);
+                    submit_receipt(&queue, encoder);
                     Ok(None)
                 })
                 .unwrap();
@@ -1230,7 +1234,7 @@ fn unconfirmed_vello_submission_rerenders_the_overwritten_revision() {
                 .unwrap()
         );
         ui.submit_ring_with_vello::<_, VelloLayerError>(prepass, |_| {
-            Ok(Some((queue.submit([encoder.finish()]), ())))
+            Ok(Some((submit_receipt(&queue, encoder), ())))
         })
         .unwrap()
         .unwrap();
@@ -1262,7 +1266,7 @@ fn vello_conversion_eviction_preserves_recorded_content_and_output_identity() {
         let view = desc.view().unwrap().clone();
         ui.register_external_texture(TEXTURE, desc.clone().with_owner(owner))
             .unwrap();
-        prepass.submitted(&queue.submit([encoder.finish()]));
+        prepass.submitted(&submit_receipt(&queue, encoder));
         view
     };
 
@@ -1318,7 +1322,7 @@ fn vello_conversion_eviction_preserves_recorded_content_and_output_identity() {
         })
         .unwrap();
     assert_eq!(changes, 0);
-    let submission = queue.submit([encoder.finish()]);
+    let submission = submit_receipt(&queue, encoder);
     staged.submitted(&submission);
     assert_pixels(&device, &submission, &before, &[(32, 32, green)]);
     assert_pixels(&device, &submission, &after, &[(32, 32, red)]);
@@ -1389,7 +1393,7 @@ fn vello_layer_srgb_and_hdr_outputs_keep_premultiplied_color_with_depth() {
         ortho_projection(SIZE, SIZE),
         None,
     );
-    let submission = queue.submit([encoder.finish()]);
+    let submission = submit_receipt(&queue, encoder);
     registry.submitted(&submission).unwrap();
     staged.submitted(&submission);
     assert_pixels(
@@ -1467,7 +1471,7 @@ fn vello_layer_mips_average_linear_color_and_extend_the_padding() {
         glam::Mat4::IDENTITY.to_cols_array_2d(),
         Some(1.0),
     );
-    let submission = queue.submit([encoder.finish()]);
+    let submission = submit_receipt(&queue, encoder);
     registry.submitted(&submission).unwrap();
     staged.submitted(&submission);
     assert_pixels(
@@ -1539,9 +1543,20 @@ fn record_composite(
     .unwrap()
 }
 
+fn submit_receipt(
+    queue: &wgpu::Queue,
+    encoder: wgpu::CommandEncoder,
+) -> fret_wgpu::SubmissionReceipt {
+    fret_wgpu::SubmissionReceipt::from_index(
+        queue
+            .submit([encoder.finish()])
+            .expect("vello test GPU submission was rejected"),
+    )
+}
+
 fn assert_pixels(
     device: &wgpu::Device,
-    submission: &wgpu::SubmissionIndex,
+    submission: &fret_wgpu::SubmissionReceipt,
     readback: &TextureReadback,
     samples: &[(u32, u32, [u8; 4])],
 ) {

@@ -66,6 +66,7 @@ fn unorm_surface_composites_in_linear_light_with_or_without_an_srgb_view() {
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: view.as_slice(),
+                texture_binding_view_dimension: None,
             });
             let mut state = renderer
                 .create_sdr_surface_pass_state(format, [SIDE; 2], use_srgb_view)
@@ -239,6 +240,7 @@ fn transparent_unorm_presentation_matches_cpu_and_targets_only_the_base_mip() {
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[format.add_srgb_suffix()],
+                texture_binding_view_dimension: None,
             });
             let mut state = renderer
                 .create_sdr_surface_pass_state_with_alpha(

@@ -405,6 +405,7 @@ pub(super) fn texture(
         format,
         usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 

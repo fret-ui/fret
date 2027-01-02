@@ -37,6 +37,14 @@ impl PageKind {
         matches!(self, Self::Distance | Self::DistanceMtsdf)
     }
 
+    pub fn view_dimension(self) -> wgpu::TextureViewDimension {
+        if self.is_distance() {
+            wgpu::TextureViewDimension::D2Array
+        } else {
+            wgpu::TextureViewDimension::D2
+        }
+    }
+
     pub(super) const FAMILIES: usize = Self::COUNT;
 
     pub fn append_index(self) -> usize {
@@ -197,6 +205,7 @@ impl Page {
                 format: self.kind.format(),
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: Some(self.kind.view_dimension()),
             });
             let binding = crate::renderer::texture_binding(
                 device,
@@ -204,11 +213,7 @@ impl Page {
                 sampler,
                 &texture.create_view(&wgpu::TextureViewDescriptor {
                     label: Some(crate::debug_labels::VIEW_ATLAS_PAGE),
-                    dimension: Some(if self.kind.is_distance() {
-                        wgpu::TextureViewDimension::D2Array
-                    } else {
-                        wgpu::TextureViewDimension::D2
-                    }),
+                    dimension: Some(self.kind.view_dimension()),
                     ..Default::default()
                 }),
             );

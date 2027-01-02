@@ -1206,7 +1206,7 @@ fn interrupted_slot_replay_rolls_back_staged_backdrop_filters() {
             .unwrap();
     });
     ring.finish(&mut encoder).unwrap();
-    let submission = queue.submit([encoder.finish()]);
+    let submission = fret_wgpu::SubmissionReceipt::from_submit(queue.submit([encoder.finish()]));
     prepass.submitted(&submission);
     let pixels = read_pixels(&device, submission, &readback);
     for x in [24, 80] {
@@ -1248,6 +1248,7 @@ fn backdrop_copy_rejects_a_matching_extent_3d_texture() {
         format: FORMAT,
         usage: wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     assert!(matches!(
         renderer.prepare_layers(

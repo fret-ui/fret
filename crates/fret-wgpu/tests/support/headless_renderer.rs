@@ -34,6 +34,7 @@ fn rgba8_texture(device: &wgpu::Device, [width, height]: [u32; 2]) -> wgpu::Text
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
         usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 

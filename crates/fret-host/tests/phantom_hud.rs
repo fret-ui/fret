@@ -532,6 +532,7 @@ fn gpu_offscreen_capture() -> hud::Result<()> {
         format: FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&Default::default());
     let pitch = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
@@ -564,7 +565,7 @@ fn gpu_offscreen_capture() -> hud::Result<()> {
         });
         let timeout = Duration::from_secs(10);
         gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
+            submission_index: submission,
             timeout: Some(timeout),
         })?;
         receive.recv_timeout(timeout)??;

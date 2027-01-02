@@ -218,7 +218,7 @@ impl BrowserLiquidGlass {
                 .copied()
                 .unwrap_or(config.format);
             let mut pass = renderer.create_pass_state();
-            if !format.is_srgb() {
+            if !format.has_srgb_suffix() {
                 pass.set_target_encoding(ColorTransfer::Srgb);
             }
             (pass, PassTargetKey::new(format))

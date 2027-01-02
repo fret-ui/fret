@@ -136,6 +136,7 @@ fn create_target(
         format: FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | extra_usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&Default::default());
     (texture, view)
@@ -303,7 +304,7 @@ fn sample_gpu(
         let submission = queue.submit([encoder.finish()]);
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
+                submission_index: submission,
                 timeout: None,
             })
             .expect("poll frame");

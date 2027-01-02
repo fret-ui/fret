@@ -314,6 +314,7 @@ fn read_pixels<const N: usize>(
         format: config.format,
         usage: config.usage | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&Default::default());
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
@@ -368,7 +369,7 @@ fn read_pixels<const N: usize>(
     readback.map_async(wgpu::MapMode::Read, .., move |result| {
         send.send(result).unwrap()
     });
-    wait_for_submission(device, Some(submission), Duration::from_secs(10));
+    wait_for_submission(device, submission, Duration::from_secs(10));
     receive
         .recv_timeout(Duration::from_secs(10))
         .unwrap()

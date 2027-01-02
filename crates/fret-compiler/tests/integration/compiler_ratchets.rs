@@ -3425,11 +3425,31 @@ export component BadButton() wraps headless::Button {
         "without `on press`",
     );
 
-    // Positive: builtin `button` with raw `on click` and no `on press`.
-    let bad_builtin_button = package(
+    // Positive: `base_button` controller tag with raw `on click` and no `on press`.
+    let bad_base_button = package(
         "app",
         r#"
-export component BadBuiltinButton() {
+export component BadBaseButton() {
+    event activate()
+    base_button(a11y_label: "Run") {
+        on click => emit self::activate()
+        text("Run")
+    }
+}
+"#,
+    );
+    warns(
+        &bad_base_button,
+        "click_on_headless_control",
+        "without `on press`",
+    );
+
+    // Negative: bare primitive `button` (no `headless::Button` controller) uses `on click`
+    // for both pointer and keyboard Space/Enter activation.
+    let plain_builtin_button = package(
+        "app",
+        r#"
+export component PlainBuiltinButton() {
     event activate()
     button(a11y_label: "Run") {
         on click => emit self::activate()
@@ -3438,11 +3458,7 @@ export component BadBuiltinButton() {
 }
 "#,
     );
-    warns(
-        &bad_builtin_button,
-        "click_on_headless_control",
-        "without `on press`",
-    );
+    clean(&plain_builtin_button);
 
     // Positive: `wraps headless::Toggle` with raw `on click` and no `on change`.
     let bad_toggle = package(

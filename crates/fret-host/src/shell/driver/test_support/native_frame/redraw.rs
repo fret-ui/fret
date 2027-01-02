@@ -78,7 +78,7 @@ fn startup_trace_counts_only_cold_modules_and_pipelines_on_the_composition_targe
             .create_sdr_surface_pass_state(target.color_format(), [64; 2], true)
             .unwrap();
         let composition = pass.sdr_surface_format().unwrap();
-        assert!(composition.is_srgb());
+        assert!(composition.has_srgb_suffix());
         let mut ring = StagingRing::new(device);
         ring.begin_frame().unwrap();
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -185,6 +185,7 @@ fn static_gpu_redraw_publishes_recorded_stats_until_glyphs_settle() {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&Default::default());
 

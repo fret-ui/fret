@@ -211,7 +211,6 @@ cargo run -p fret-host --features dev --example live_hud -- --headless-input
 | Recipe / Bridge | Location | Command / Guide |
 | --- | --- | --- |
 | **Resource Producers** | [`crates/fret-host/examples/resource_producers/`](../crates/fret-host/examples/resource_producers/README.md) | `cargo run -p fret-host --example resource_producers` (`asset://`, `ninepatch://`, `rt://`, stale async banner discard & retry). |
-| **egui Coexistence** | [`examples/egui-coexistence/`](./egui-coexistence/) | Renders Fret and `egui` together in one `wgpu` pass. |
 | **Bevy Bridge** | [`bridges/fret-bevy/`](../bridges/fret-bevy/README.md) | Shared `wgpu::Device`/`Queue` + HDR/MSAA Bevy integration. |
 | **C99 FFI Bridge** | [`ffi/fret-ffi/`](../ffi/fret-ffi/README.md) | Zero-dependency C99 `DrawList` packet recording for C/C++ engines. |
 | **WebGPU & Canvas2D Demos** | [`site/wasm-demos/`](../site/wasm-demos/) | Live browser gallery, sandbox, Studio workbench, Phantom HUD, and Three Kingdoms at [fret-ui.dev](https://fret-ui.dev). |

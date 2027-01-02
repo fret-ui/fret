@@ -123,8 +123,8 @@ absolute alpha error between the backends was 0.3474 LSB over the full image.
 These timings describe the full vector redraw at this resolution and device.
 [Vector backend test](../crates/fret-wgpu/tests/vello_layer/vector_backend_calibration.rs)
 
-The root lockfile resolves `vello_gpu 0.5.0` and `wgpu 30.0.2`. Its
-`wgpu ^30` requirement resolves to the same crate as Fret, so the sparse-strip
+The root lockfile resolves `vello_gpu 0.5.0` (patched for `wgpu 31.0.1` via
+`[patch.crates-io]`) and `wgpu 31.0.1`, so the sparse-strip
 layer uses Fret's device and queue. `vello_cpu 0.5.0` uses the same
 `vello_common ^0.5.0` types, supports Rust 1.89 and up, and rasterizes through a
 CPU `RenderContext` to a software pixel target. It has no `wgpu` handle

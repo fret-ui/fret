@@ -107,7 +107,9 @@ fn staging_coalesces_dirty_words_across_one_and_a_half_kibibytes() {
     // The first two color words have a 1520-byte gap. The third is 1584 bytes away.
     assert_eq!(upload.stats().instance_upload_bytes, 24 * 64 + 2 * 16);
     belt.finish();
-    upload.submitted(&gpu.queue.submit([encoder.finish()]));
+    upload.submitted(&fret_wgpu::SubmissionReceipt::from_submit(
+        gpu.queue.submit([encoder.finish()]),
+    ));
     belt.recall();
     let pixels = gpu.pixels(&state).unwrap();
     for i in 0..100 {
@@ -443,7 +445,9 @@ fn ring_combines_scroll_offsets_and_exact_extent_inside_a_prepare_span() {
         }
         let token = result.unwrap();
         ring.finish(&mut encoder).unwrap();
-        token.submitted(&gpu.queue.submit([encoder.finish()]));
+        token.submitted(&fret_wgpu::SubmissionReceipt::from_submit(
+            gpu.queue.submit([encoder.finish()]),
+        ));
         ring.recall().unwrap();
     }
     let pixels = gpu.pixels(&state).unwrap();
@@ -522,7 +526,9 @@ fn dropped_scroll_staging_upload_is_retried_before_drawing() {
             );
             belt.finish();
             if submit {
-                frame.submitted(&gpu.queue.submit([encoder.finish()]));
+                frame.submitted(&fret_wgpu::SubmissionReceipt::from_submit(
+                    gpu.queue.submit([encoder.finish()]),
+                ));
                 belt.recall();
             }
         }

@@ -198,6 +198,7 @@ impl Gpu {
                 format: wgpu::TextureFormat::Rgba8UnormSrgb,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             // The default external sampler uses nearest minification and magnification.
             renderer
@@ -215,7 +216,7 @@ impl Gpu {
             textures.push(texture);
         }
         let mut pass = renderer.create_pass_state();
-        if !output.format.is_srgb() {
+        if !output.format.has_srgb_suffix() {
             pass.set_target_encoding(ColorTransfer::Srgb);
         }
         pass.set_glyph_display_transfer(ColorTransfer::Srgb);

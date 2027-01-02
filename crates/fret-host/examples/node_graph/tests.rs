@@ -717,6 +717,7 @@ export component Main() {
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = tex.create_view(&Default::default());
     let mut pass = renderer.create_pass_state();
@@ -857,6 +858,7 @@ fn gpu_wire_miter_premul_gradient_near_gap_bend_and_non_integer_zoom_grid_parity
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = tex.create_view(&Default::default());
         let mut pass = renderer.create_pass_state();

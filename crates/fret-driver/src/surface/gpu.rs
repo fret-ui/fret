@@ -518,22 +518,22 @@ impl WindowSubmissions {
         self.startup = None;
     }
 
-    /// Submits a completed frame to the device's queue and returns its submission index.
+    /// Submits a completed frame to the device's queue and returns its submission receipt.
     pub fn submit(
         &mut self,
         queue: &wgpu::Queue,
         frame: wgpu::CommandBuffer,
-    ) -> wgpu::SubmissionIndex {
+    ) -> fret_wgpu::SubmissionReceipt {
         let observer = self.startup.as_ref().filter(|_| self.count == 0);
         if let Some(observer) = &observer {
             observer.submit_started();
         }
-        let index = queue.submit([frame]);
+        let receipt = fret_wgpu::SubmissionReceipt::from_submit(queue.submit([frame]));
         if let Some(observer) = observer {
             observer.submit_finished();
         }
         self.count += 1;
-        index
+        receipt
     }
 }
 

@@ -390,7 +390,9 @@ fn abandoned_and_rejected_ring_prepares_reupload_indexed_paint_and_both_atlas_fo
         .unwrap();
     super::assert_no_upload(token.stats());
     ring.finish(&mut upload).unwrap();
-    token.submitted(&queue.submit([upload.finish()]));
+    token.submitted(&fret_wgpu::SubmissionReceipt::from_submit(
+        queue.submit([upload.finish()]),
+    ));
 }
 
 #[test]
@@ -480,4 +482,16 @@ fn a_rejected_copy_cannot_publish_the_previous_pixels_of_a_reused_slot() {
             assert_eq!(pixels.unwrap(), expected);
         }
     }
+}
+
+#[test]
+fn submit_checked_rejects_lost_native_device() {
+    let (_, device, queue) = isolated_gpu();
+    let encoder = device.create_command_encoder(&Default::default());
+    device.destroy();
+    let result = pollster::block_on(submit_checked(&device, &queue, encoder));
+    assert!(
+        result.is_err(),
+        "submit_checked must reject a lost native device even when error scopes return None"
+    );
 }

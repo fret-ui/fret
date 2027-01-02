@@ -91,7 +91,7 @@ impl Gpu {
         let mut renderer = WgpuUiRenderer::new(&device, adapter)?;
         let textures = PondTextures::register(&device, &mut renderer)?;
         let mut pass = renderer.create_pass_state();
-        if !format.is_srgb() {
+        if !format.has_srgb_suffix() {
             pass.set_target_encoding(ColorTransfer::Srgb);
         }
         pass.set_glyph_display_transfer(ColorTransfer::Srgb);
@@ -166,5 +166,6 @@ fn create_texture(device: &wgpu::Device, label: &'static str) -> wgpu::Texture {
         format: CAPTURE_FORMAT,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }

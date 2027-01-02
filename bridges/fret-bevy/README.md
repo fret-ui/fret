@@ -7,8 +7,8 @@ attachments, MSAA resolve, presentation and submission.
 
 ## Compatibility
 
-The bridge and `fret-wgpu` require `wgpu >=30.0.2, <31.0.0`. The standalone
-workspace locks `30.0.2` and exercises the bridge with bare `wgpu` handles. The
+The bridge and `fret-wgpu` require `wgpu >=31.0.1, <32.0.0`. The standalone
+workspace locks `31.0.1` and exercises the bridge with bare `wgpu` handles. The
 Bevy rows map released `bevy_render` manifests to that requirement. [Bridge manifest](Cargo.toml) · [Lockfile](Cargo.lock)
 
 This workspace compiles and tests the standalone row. The Bevy and
@@ -16,11 +16,11 @@ custom-host rows are version mappings from the linked release manifests.
 
 | Host or fixture | Host `wgpu` requirement | Integration path with this checkout | Evidence |
 | --- | --- | --- | --- |
-| Standalone headless fixture | `30.0.2` locked | Compiled and tested here. Shares the fixture's device, queue, attachments and render pass. | [Headless test](tests/headless.rs) |
-| Bevy 0.20.1 | `^30` | Mapped from the release manifest. Shares Bevy's device and queue when both resolve to the same `wgpu` package at `30.0.2` or later in the 30.x line. | [Release manifest][bevy-020] |
+| Standalone headless fixture | `31.0.1` locked | Compiled and tested here. Shares the fixture's device, queue, attachments and render pass. | [Headless test](tests/headless.rs) |
+| Custom host on `wgpu` 31.x | `^31` | Shares the host's device and queue when both resolve to the same `wgpu` package at `31.0.1` or later in the 31.x line. | [wgpu release manifest][wgpu-031] |
+| Bevy 0.20.1 | `^30` | Mapped from the release manifest. Requires an offscreen adapter boundary until Bevy moves to `wgpu` 31. | [Release manifest][bevy-020] |
 | Bevy 0.19.1 | `^29.0.3` | Mapped from the release manifest. Requires an offscreen adapter boundary. | [Release manifest][bevy-019] |
 | Bevy 0.18.1 | `^27` | Mapped from the release manifest. Requires an offscreen adapter boundary. | [Release manifest][bevy-018] |
-| Custom host on `wgpu` 31.x | `^31` | Mapped from the wgpu release manifest. Requires an offscreen adapter boundary. | [wgpu release manifest][wgpu-031] |
 
 For zero-copy rendering, Bevy and Fret must resolve to the same `wgpu` package
 version and source in the application's dependency graph. From the app, run

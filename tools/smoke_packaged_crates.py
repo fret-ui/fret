@@ -14,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 from time import monotonic
+import tomllib
 
 from check_package import companion_members, publishable_members
 
@@ -70,6 +71,33 @@ def unpack(path: Path, destination: Path) -> Path:
     return package
 
 
+def format_toml_value(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(format_toml_value(item) for item in value) + "]"
+    if isinstance(value, dict):
+        items = ", ".join(f"{key} = {format_toml_value(val)}" for key, val in value.items())
+        return "{ " + items + " }"
+    raise TypeError(f"unsupported TOML patch value: {value!r}")
+
+
+def external_crates_io_patches(packages: dict[str, tuple[str, str]]) -> list[str]:
+    repo_manifest = Path(__file__).resolve().parent.parent / "Cargo.toml"
+    manifest = tomllib.loads(repo_manifest.read_text(encoding="utf-8"))
+    raw_patches = manifest.get("patch", {}).get("crates-io", {})
+    forwarded = []
+    for name, spec in sorted(raw_patches.items()):
+        if name in packages:
+            continue
+        forwarded.append(f"{name} = {format_toml_value(spec)}")
+    return forwarded
+
+
 def workspace(root: Path, core: Path, kits: Path) -> list[dict]:
     manifests = [(core, publishable_members("Cargo.toml")), (kits, companion_members())]
     packages = {}
@@ -89,6 +117,7 @@ def workspace(root: Path, core: Path, kits: Path) -> list[dict]:
             options.append(f"features = {json.dumps(DIRECT_FEATURES[name])}")
         dependencies.append(f"{name} = {{ {', '.join(options)} }}")
     patches = [f'{name} = {{ path = {json.dumps(path)} }}' for name, (_, path) in sorted(packages.items())]
+    patches.extend(external_crates_io_patches(packages))
     (root / "Cargo.toml").write_text("\n".join([
         '[package]', 'name = "fret-packaged-smoke"', 'version = "0.0.0"', 'edition = "2024"',
         '[workspace]', 'resolver = "2"', f"members = {json.dumps(members)}",

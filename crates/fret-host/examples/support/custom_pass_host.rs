@@ -133,7 +133,7 @@ impl<G> OverlayGpu<G> {
             .get_capabilities(&adapter)
             .formats
             .into_iter()
-            .find(wgpu::TextureFormat::is_srgb)
+            .find(wgpu::TextureFormat::has_srgb_suffix)
         {
             config.format = format;
         }

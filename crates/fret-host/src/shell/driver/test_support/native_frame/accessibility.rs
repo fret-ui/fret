@@ -854,7 +854,7 @@ fn idle_status_is_coalesced_per_window_without_a_gpu_submission() {
     let gpu = host.rendering.gpu.as_mut().unwrap();
     let encoder = gpu.device.create_command_encoder(&Default::default());
     let submission = gpu.submissions.submit(&gpu.queue, encoder.finish());
-    wait_for_submission(&gpu.device, Some(submission), Duration::from_secs(5));
+    wait_for_submission(&gpu.device, submission.into_index(), Duration::from_secs(5));
     assert_eq!(gpu.window_submissions(), 1);
 
     let ui = &mut host.surfaces.get_mut(&SURFACE).unwrap().0;

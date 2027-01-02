@@ -1726,6 +1726,7 @@ fn dock_focus_rings_stay_out_of_the_neighbor_and_tab_header() {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
         let mut state = renderer.create_pass_state();
