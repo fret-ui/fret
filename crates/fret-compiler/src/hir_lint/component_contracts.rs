@@ -348,7 +348,9 @@ impl Walk<'_> {
         }
         let (kind, preferred) = match ctrl {
             Controller::Button => {
-                if wired_overlay_close || (tag != "button" && !wired_button_trigger) {
+                if wired_overlay_close
+                    || (!matches!(tag, "base_button" | "headless::Button") && !wired_button_trigger)
+                {
                     return;
                 }
                 ("headless::Button", "press")
