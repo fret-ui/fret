@@ -308,10 +308,16 @@ impl ResolvedStyles {
 
     pub(super) fn remove(&mut self, node: NodeId, style: StyleId) {
         self.release_style(style);
-        self.popups.remove(node);
-        self.calc_views.remove(&calc::node_index(node));
+        if !self.popups.is_empty() {
+            self.popups.remove(node);
+        }
+        if !self.calc_views.is_empty() {
+            self.calc_views.remove(&calc::node_index(node));
+        }
         self.remove_reveal(node);
-        self.split_leads.remove(node);
+        if !self.split_leads.is_empty() {
+            self.split_leads.remove(node);
+        }
     }
 
     // The representative is a newly interned node still live in this sync.
@@ -660,6 +666,7 @@ bitflags::bitflags! {
         const PROVISIONAL_LAYOUT = 2048;
         const RESET_AUTO_GUTTERS = 4096;
         const PENDING_SUBTREE = 8192;
+        const PENDING_FULL = 16384;
     }
 }
 
@@ -850,10 +857,28 @@ impl LayoutCaches {
             .remove(LayoutFlags::PROBES_DISCARDED | LayoutFlags::LEAF_PROBES);
     }
 
-    pub(super) fn remove(&mut self, id: NodeId, node: &mut LayoutNode) {
-        self.clear_hidden(id, node);
+    pub(super) fn remove(&mut self, id: NodeId, node: &mut LayoutNode, parent_live: bool) {
+        if !self.single_lines.is_empty() {
+            self.single_lines.remove(id);
+        }
         if !self.rows.is_empty() {
             self.rows.remove(id);
+            if parent_live
+                && let Some(parent) = node.parent
+                && let Some(plan) = self.rows.get_mut(parent)
+            {
+                plan.columns.clear();
+            }
+        }
+        self.remove_fixed(id);
+        self.entries.clear(&mut node.cache_id);
+        node.flags
+            .remove(LayoutFlags::PROBES_DISCARDED | LayoutFlags::LEAF_PROBES);
+        if !self.details.is_empty() {
+            self.details.remove(id);
+        }
+        if !self.contained.is_empty() {
+            self.contained.remove(id);
         }
     }
 
@@ -868,7 +893,9 @@ impl LayoutCaches {
     }
 
     fn remove_fixed(&mut self, id: NodeId) {
-        if let Some(FixedResults(keys)) = self.fixed.remove(id) {
+        if !self.fixed.is_empty()
+            && let Some(FixedResults(keys)) = self.fixed.remove(id)
+        {
             for key in keys {
                 self.results.release(key);
             }
@@ -1057,7 +1084,9 @@ impl LayoutNodes {
     }
 
     pub(super) fn remove(&mut self, id: NodeId) -> Option<LayoutNode> {
-        self.origins.remove(id);
+        if !self.origins.is_empty() {
+            self.origins.remove(id);
+        }
         let row = self.rows.get_mut(id)?;
         (row.0 == id).then(|| std::mem::take(row).1)
     }

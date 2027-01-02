@@ -225,7 +225,7 @@ impl<'a> SubtreeBatch<'_, 'a> {
             .pseudo_state(parent)
             .intersects(PseudoState::DISABLED | PseudoState::READ_ONLY);
         let groups = tree.flow_indices.contains_key(parent);
-        let mut foreground_metrics = None;
+        let mut batch_typography = tree.begin_batch_typography(parent);
         for _ in 0..copies {
             let base = ids.len();
             for entry in &entries {
@@ -233,9 +233,11 @@ impl<'a> SubtreeBatch<'_, 'a> {
                 let id = tree.allocate_node(Some(owner), entry.kind.clone(), entry.style.clone());
                 ids.push(id);
                 if entry.foreground && !parent_exiting {
-                    tree.seed_display_foreground(id, &mut foreground_metrics);
+                    tree.seed_display_foreground_batched(id, &mut batch_typography);
                 }
-                tree.refresh_typography_node(id, true);
+                if batch_typography.depends_on_tokens() {
+                    tree.refresh_typography_node(id, true);
+                }
                 if entry.sticky {
                     tree.sync_sticky_node(id);
                 }
@@ -268,7 +270,7 @@ impl<'a> SubtreeBatch<'_, 'a> {
                 }
             }
         }
-        if foreground_metrics.is_some() {
+        if batch_typography.seeded_foreground() {
             tree.dirty_visuals = true;
             tree.layout.dirty_all_surfaces();
         }

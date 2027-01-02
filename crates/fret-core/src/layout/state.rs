@@ -95,6 +95,11 @@ impl LayoutState {
                 pending.style |= flags.contains(DirtyFlags::STYLE);
                 pending.external |= !self.applying_feedback;
                 pending.stable_measure = false;
+                if pending.style && pending.external
+                    && let Some(node) = self.nodes.get_mut(id)
+                {
+                    node.flags.insert(LayoutFlags::PENDING_FULL);
+                }
             }
         };
         pub(crate) fn measured_scroll_overflow(&self, id: NodeId, bounds: Rect) -> Option<MeasuredScrollOverflow> = {
@@ -175,13 +180,32 @@ impl LayoutState {
             }
     }
 
+    pub(crate) fn is_fresh_pending(&self, id: NodeId) -> bool {
+        self.nodes.get(id).is_some_and(|node| {
+            node.style == solve::StyleId::default()
+                && node
+                    .flags
+                    .contains(LayoutFlags::PENDING_SUBTREE | LayoutFlags::PENDING_FULL)
+                && !node.flags.contains(LayoutFlags::EXITING)
+        })
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn is_pending_full(&self, id: NodeId) -> bool {
+        self.pending
+            .get(&id)
+            .is_some_and(|pending| pending.style && pending.external && !pending.stable_measure)
+    }
+
     pub(crate) fn invalidate_fixed_text(&mut self, id: NodeId) {
         self.invalidate_text_envelope(id);
         self.caches.clear(id, &mut self.nodes[id]);
     }
 
     pub(crate) fn invalidate_text_envelope(&mut self, id: NodeId) {
-        self.measured_text_envelopes.remove(&id);
+        if !self.measured_text_envelopes.is_empty() {
+            self.measured_text_envelopes.remove(&id);
+        }
     }
 
     pub(super) fn is_exiting(&self, id: NodeId) -> bool {
@@ -202,7 +226,9 @@ impl LayoutState {
             .update_parents(&self.nodes, parent, before, Default::default());
         self.roots.remove(&id);
         self.pending.remove(&id);
-        self.nodes[id].flags.remove(LayoutFlags::PENDING_SUBTREE);
+        self.nodes[id]
+            .flags
+            .remove(LayoutFlags::PENDING_SUBTREE | LayoutFlags::PENDING_FULL);
         self.relative.remove(&id);
         self.parent_placements.remove(id);
         if let Some(parent) = parent {
@@ -313,20 +339,40 @@ impl LayoutState {
         }
     }
 
-    pub(crate) fn remove(&mut self, id: NodeId) {
+    pub(crate) fn remove_detached(
+        &mut self,
+        id: NodeId,
+        detach_parent: bool,
+        detached_layout_parent: Option<NodeId>,
+    ) {
         if let Some(mut node) = self.nodes.remove(id) {
-            if let Some(parent) = node.parent {
-                self.detach_child(parent, id);
-                let before = self.split.contribution(id, &node);
-                self.split
-                    .update_parents(&self.nodes, Some(parent), before, Default::default());
+            let parent_live = node
+                .parent
+                .is_some_and(|parent| self.nodes.get(parent).is_some());
+            if let Some(parent) = node.parent
+                && parent_live
+            {
+                if detached_layout_parent != Some(parent)
+                    && (detach_parent || !self.children.is_empty())
+                {
+                    self.detach_child(parent, id);
+                }
+                if !self.split.is_empty() {
+                    let before = self.split.contribution(id, &node);
+                    self.split.update_parents(
+                        &self.nodes,
+                        Some(parent),
+                        before,
+                        Default::default(),
+                    );
+                }
             }
             if !self.split.is_empty() {
                 self.split.remove(id);
             }
             self.queries.remove(id);
             self.styles.remove(id, node.style);
-            self.caches.remove(id, &mut node);
+            self.caches.remove(id, &mut node, parent_live);
         }
         if !self.measured_text_envelopes.is_empty() {
             self.measured_text_envelopes.remove(&id);

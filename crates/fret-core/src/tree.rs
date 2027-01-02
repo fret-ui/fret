@@ -478,24 +478,28 @@ bitflags! {
         const SCROLL = 1 << 21;
         const SURFACE = 1 << 22;
         const LAID_OUT = 1 << 23;
+        const TYPOGRAPHY = 1 << 24;
     }
 }
 
+const SECRET_NODE_BIT: u32 = 1 << 30;
 const OPTICAL_STACK_BIT: u32 = 1 << 31;
+const NODE_LINKS_FLAG_BITS: u32 = OPTICAL_STACK_BIT | SECRET_NODE_BIT;
 
 #[derive(Debug, Default)]
 pub(crate) struct NodeLinks {
     pub(crate) parent: Option<NodeId>,
     // Scoped wake leases and accessibility subscriptions register through &UiTree.
     // Publication uses their own locks. Retirement has exclusive tree access.
-    // High bit (`OPTICAL_STACK_BIT`) caches whether this node is a multi-child vertical
-    // column stack that stops optical cap-height trimming for descendants (0 B/node).
+    // High bits cache mutable per-node booleans at 0 B/node:
+    // - `OPTICAL_STACK_BIT`: multi-child vertical column stack stopping optical cap-height trim
+    // - `SECRET_NODE_BIT`: authored `SemanticsFlags::SECRET` on this node
     capabilities: std::sync::atomic::AtomicU32,
 }
 
 impl NodeLinks {
     pub(crate) fn capabilities(&self) -> Caps {
-        Caps::from_bits_retain(self.capabilities.load(Ordering::Relaxed) & !OPTICAL_STACK_BIT)
+        Caps::from_bits_retain(self.capabilities.load(Ordering::Relaxed) & !NODE_LINKS_FLAG_BITS)
     }
 
     pub(crate) fn is_optical_stack(&self) -> bool {
@@ -512,6 +516,24 @@ impl NodeLinks {
             *bits |= OPTICAL_STACK_BIT;
         } else {
             *bits &= !OPTICAL_STACK_BIT;
+        }
+        true
+    }
+
+    pub(crate) fn is_secret(&self) -> bool {
+        (self.capabilities.load(Ordering::Relaxed) & SECRET_NODE_BIT) != 0
+    }
+
+    pub(crate) fn set_secret(&mut self, secret: bool) -> bool {
+        let bits = self.capabilities.get_mut();
+        let old = (*bits & SECRET_NODE_BIT) != 0;
+        if old == secret {
+            return false;
+        }
+        if secret {
+            *bits |= SECRET_NODE_BIT;
+        } else {
+            *bits &= !SECRET_NODE_BIT;
         }
         true
     }
@@ -701,14 +723,17 @@ impl KindColumn {
     }
 
     fn remove(&mut self, id: NodeId) {
-        self.text_leaves.remove(id);
         if let Some(row) = self.row(id) {
+            if !self.text_leaves.is_empty() {
+                self.text_leaves.remove(id);
+            }
             self.indices[id] = u32::MAX;
             self.payloads.swap_remove(row);
             if let Some((moved, _)) = self.payloads.get(row) {
                 self.indices[*moved] = row as u32;
             }
         }
+        debug_assert!(!self.text_leaves.contains_key(id));
     }
 
     fn edit<R>(&mut self, id: NodeId, edit: impl FnOnce(&mut NodeKind) -> R) -> R {
@@ -817,6 +842,9 @@ macro_rules! tree_columns {
         impl UiTree {
             $($(#[doc = $doc] pub fn $get(&self, id: NodeId) -> $out { self.$map.get(id)$($(.$method())+)? })?)*
             fn clear_columns(&mut self, id: NodeId, caps: Caps) {
+                if caps.contains(Caps::SEMANTICS) && self.links[id].set_secret(false) {
+                    self.secret_node_count -= 1;
+                }
                 if caps.contains(Caps::PAINT) && !self.styles.sizing.virtual_offsets.is_empty() {
                     self.styles.sizing.virtual_offsets.remove(id);
                 }
@@ -955,6 +983,7 @@ tree_columns! {
         pub(crate) a11y_changes: A11yChanges,
         pub(crate) occupants: OccupantTable,
         pub(crate) dirty_visuals: bool,
+        secret_node_count: usize,
         mod_runtime: mod_runtime::ModRuntime,
         paint_slots: paint_slots::PaintSlots,
     }
@@ -1029,6 +1058,41 @@ impl UiTree {
         if let Some(parent) = self.layout_box_parent(id) {
             self.refresh_optical_stack(parent);
         }
+    }
+
+    fn refresh_optical_parent_on_spawn(&mut self, id: NodeId) {
+        if let Some(parent) = self.layout_box_parent(id)
+            && !self.links[parent].is_optical_stack()
+        {
+            self.refresh_optical_stack(parent);
+        }
+    }
+
+    pub(crate) fn has_secret_nodes(&self) -> bool {
+        self.secret_node_count != 0
+    }
+
+    fn sync_secret_node(&mut self, id: NodeId) {
+        let is_secret = !self.semantics.is_empty()
+            && self.semantics.get(id).is_some_and(|node| {
+                node.flags
+                    .contains(crate::semantics::SemanticsFlags::SECRET)
+            });
+        if self.links[id].set_secret(is_secret) {
+            if is_secret {
+                self.secret_node_count += 1;
+            } else {
+                self.secret_node_count -= 1;
+            }
+        }
+    }
+
+    pub(crate) fn is_fresh_unlaid_node(&self, id: NodeId) -> bool {
+        self.dirty[id].0 == Dirty::ALL
+            && !self.links[id].capabilities().contains(Caps::LAID_OUT)
+            && self.dirty_visuals
+            && !self.paint_rev_observed.load(Ordering::Relaxed)
+            && self.layout.is_fresh_pending(id)
     }
 
     fn invalidate_optical_leaf(&mut self, id: NodeId) {
@@ -1286,6 +1350,7 @@ impl UiTree {
             }
         };
         pub(crate) fn invalidate_secret_presentation(&mut self, root: NodeId) -> () = {
+            self.sync_secret_node(root);
             self.clear_document_selections_in(root);
             let mut pending: SmallVec<[NodeId; 16]> = smallvec::smallvec![root];
             while let Some(id) = pending.pop() {
@@ -1606,7 +1671,7 @@ impl UiTree {
         self.layout.spawn(id, parent);
         // Bulk insertion also comes through here, before lexical children are published.
         if parent.is_some() {
-            self.refresh_optical_parent(id);
+            self.refresh_optical_parent_on_spawn(id);
         }
         if parent.is_none() {
             self.note(id, Caps::SURFACE);
@@ -1891,7 +1956,7 @@ impl UiTree {
             self.invalidate_inheriting_direction_descendants(child);
         }
         let masked = |id| self.text_presentation(id).is_masked();
-        if !self.semantics.is_empty() && old.is_some_and(masked) != parent.is_some_and(masked) {
+        if self.has_secret_nodes() && old.is_some_and(masked) != parent.is_some_and(masked) {
             self.invalidate_secret_presentation(child);
         } else if old_optical != self.inherited_optical_scope(parent)
             && self.visit_inheriting_node(child, &mut Self::invalidate_optical_leaf)
@@ -1913,7 +1978,7 @@ impl UiTree {
         if let Some(parent) = parent {
             self.on_item_group_child_removed(parent, id);
         }
-        self.remove_detached_subtrees(smallvec::smallvec![id]);
+        self.remove_detached_subtrees(smallvec::smallvec![(id, true)], None);
         self.children_changed(parent);
         true
     }
@@ -1974,7 +2039,8 @@ impl UiTree {
         // Layout removal detaches each root from its parent's list. Keep that
         // list absent during retirement, then rebuild it once from survivors.
         self.layout.reorder_children(parent, []);
-        self.remove_detached_subtrees(SmallVec::from_slice(roots));
+        let stack = roots.iter().copied().map(|id| (id, true)).collect();
+        self.remove_detached_subtrees(stack, Some(parent));
         self.sync_layout_child_order(parent);
         self.children_changed([parent]);
         Ok(())
@@ -1991,17 +2057,18 @@ impl UiTree {
         let remaining = self.child_lists.remove(parent).unwrap_or_default();
         self.nonzero_z_children.remove(parent);
         let removed = remaining.len();
-        let mut stack = SmallVec::new();
-        stack.extend(remaining);
+        let mut stack = SmallVec::with_capacity(removed);
+        stack.extend(remaining.into_iter().map(|id| (id, true)));
         self.layout.reorder_children(parent, []);
         self.on_item_group_children_cleared(parent);
         self.children_changed([parent]);
-        self.remove_detached_subtrees(stack);
+        self.remove_detached_subtrees(stack, Some(parent));
         Ok(removed)
     }
 
     #[cfg(debug_assertions)]
     fn assert_retired(&self, id: NodeId) {
+        assert!(self.links.get(id).is_none_or(|link| !link.is_secret()));
         assert!(self.visual_links_retired(id));
         assert!(self.a11y_changes.retired(id));
         assert!(self.wake_registry.retired(id));
@@ -2017,13 +2084,17 @@ impl UiTree {
         assert!(!self.styles.sizing.virtual_offsets.contains_key(id));
     }
 
-    fn remove_detached_subtrees(&mut self, mut stack: SmallVec<[NodeId; 16]>) {
+    fn remove_detached_subtrees(
+        &mut self,
+        mut stack: SmallVec<[(NodeId, bool); 16]>,
+        detached_layout_parent: Option<NodeId>,
+    ) {
         let record_removals = self.removals.begin();
         let record_a11y = self.a11y_changes.begin_removals();
         let pending_chords = self.has_pending_chords();
         let observed = self.observer().is_some();
         let mut removed = 0;
-        while let Some(curr) = stack.pop() {
+        while let Some((curr, detach_parent)) = stack.pop() {
             let caps = self.links[curr].capabilities();
             // The proof belongs to this generation. A host may have decorated
             // any member of an otherwise inert display row after publication.
@@ -2031,6 +2102,7 @@ impl UiTree {
                 .difference(
                     Caps::CHILDREN
                         | Caps::LAID_OUT
+                        | Caps::TYPOGRAPHY
                         | Caps::TEXT
                         | Caps::SEMANTICS
                         | Caps::PAINT
@@ -2041,13 +2113,25 @@ impl UiTree {
                 && !pending_chords;
             if !passive {
                 self.retire_relationships(curr, caps, record_a11y);
-            } else if record_a11y {
-                self.a11y_changes.remove_node(curr, false, true);
+            } else {
+                if record_a11y {
+                    self.a11y_changes.remove_node(curr, false, true);
+                }
+                if caps.contains(Caps::TYPOGRAPHY) {
+                    self.remove_node_typography_only(curr);
+                }
             }
-            self.layout.remove(curr);
+            self.layout
+                .remove_detached(curr, detach_parent, detached_layout_parent);
             self.spatial.remove(curr);
             if caps.contains(Caps::CHILDREN) {
-                stack.extend(self.child_lists.remove(curr).into_iter().flatten());
+                stack.extend(
+                    self.child_lists
+                        .remove(curr)
+                        .into_iter()
+                        .flatten()
+                        .map(|child| (child, false)),
+                );
             }
             if observed && let Some(owner) = self.occupant_id(curr) {
                 self.observe_occupant_retired(owner);
@@ -2122,6 +2206,8 @@ impl UiTree {
         }
         if caps.contains(Caps::THEME) {
             self.remove_node_theme(curr);
+        } else if caps.contains(Caps::TYPOGRAPHY) {
+            self.remove_node_typography_only(curr);
         }
         if caps.contains(Caps::SCROLL_MOTION) {
             self.retire_scroll_motion(curr);
@@ -2973,7 +3059,9 @@ impl UiTree {
         order_changed: bool,
         hit_shape_changed: bool,
     ) -> bool {
-        if flags.contains(DirtyFlags::LAYOUT) {
+        if flags.contains(DirtyFlags::LAYOUT)
+            && self.links[id].capabilities().contains(Caps::LAID_OUT)
+        {
             self.dirty_hit_branch(id);
         }
         if order_changed {
@@ -2998,7 +3086,7 @@ impl UiTree {
         self.invalidate_with_ink_hint(id, flags, cause, false);
     }
 
-    fn invalidate_with_ink_hint(
+    pub(super) fn invalidate_with_ink_hint(
         &mut self,
         id: NodeId,
         flags: DirtyFlags,
@@ -3006,6 +3094,40 @@ impl UiTree {
         color_only: bool,
     ) {
         if !flags.is_empty() && self.links.contains_key(id) {
+            if cause == InvalidationCause::Semantics {
+                self.sync_secret_node(id);
+            }
+            if !matches!(
+                cause,
+                InvalidationCause::Semantics | InvalidationCause::Transform
+            ) && self.is_fresh_unlaid_node(id)
+            {
+                #[cfg(debug_assertions)]
+                debug_assert!(self.layout.is_pending_full(id));
+                if flags.contains(DirtyFlags::A11Y)
+                    || flags.contains(TEXT_LAYOUT) && self.kinds[id].text_content().is_some()
+                {
+                    self.mark_semantics(id);
+                }
+                if flags.contains(Dirty::STYLE | Dirty::LAYOUT) {
+                    self.invalidate_authored_direction(id);
+                }
+                if flags.contains(Dirty::LAYOUT)
+                    && self.links[id].capabilities().contains(Caps::CHILDREN)
+                {
+                    self.refresh_optical_stack(id);
+                    if self.styles.flags[id].display() == Display::Contents {
+                        self.refresh_optical_parent(id);
+                    }
+                }
+                if flags.contains(DirtyFlags::HIT) {
+                    self.invalidate_pointer_geometry();
+                }
+                if self.observation.is_some() {
+                    self.observe_invalidation(id, flags, cause);
+                }
+                return;
+            }
             let (entry, index) = &mut self.dirty[id];
             if entry.is_empty() {
                 *index = self.dirty_queue.len() as u32;
@@ -3091,6 +3213,7 @@ impl UiTree {
     }
 
     pub(crate) fn surface_paint_revision(&self, id: NodeId) -> SurfacePaint {
+        self.paint_rev_observed.store(true, Ordering::Relaxed);
         self.surface_paint
             .get(self.layout_surface_root(id))
             .copied()
@@ -4071,6 +4194,7 @@ fn retirement_capabilities_cover_dynamic_relations_and_reset_on_slot_reuse() {
         .unwrap();
     tree.mount_theme_scope(group, ThemeContextId(1), [0; 4])
         .unwrap();
+    assert!(tree.set_node_typography_reset(target, true));
     tree.set_panel_presence(
         tree.occupant_id(panel).unwrap(),
         PanelPresence::Park {
@@ -4170,4 +4294,381 @@ fn mixed_static_and_virtual_keys_recycle_in_lexical_order_without_allocations() 
         }
     });
     assert_eq!((counts.count_total, counts.bytes_total), (0, 0));
+}
+
+#[cfg(test)]
+mod bulk_teardown_tests {
+    use super::*;
+    use crate::{
+        layout::{LayoutPass, Length, ViewportMetrics},
+        observe::SnapshotMode,
+        paint::{PaintCache, extract_draw_list},
+        runtime::{
+            InkSlotId, LayoutNodeFlags, MetricField, TextMetrics, ThemeContextId, TokenSchemaId,
+            TokenSlotId,
+        },
+        semantics::{SemanticsFlags, SemanticsNode, SemanticsRole},
+        text::TextLayoutCache,
+    };
+    use fret_render::DrawList;
+
+    #[test]
+    fn detached_subtree_teardown_retires_plain_typography_and_full_theme_scopes_cleanly() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let list = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+
+        let schema = TokenSchemaId(2);
+        let slot = TokenSlotId(0);
+        let mask = [1 << schema.0, 0, 0, 0];
+        let ctx = ThemeContextId(1);
+        assert!(tree.set_theme_metric_token(
+            ctx,
+            schema,
+            slot,
+            ThemeMetricValue::Length(Length::Px(18.0)),
+        ));
+
+        // 1. Plain typography leaves (only Caps::TYPOGRAPHY, never Caps::THEME).
+        let styled = NodeStyle::default().with(|s| {
+            s.text_color = Color::from_srgb8(40, 110, 210, 255);
+            s.width = Length::Px(120.0);
+            s.height = Length::Px(24.0);
+        });
+        let text_kind = NodeKind::Text("row".into());
+        let mut batch = tree.begin_subtree_batch(list, 2).unwrap();
+        let row = batch.spawn_child(None, &NodeKind::Box, &styled).unwrap();
+        batch.spawn_child(Some(row), &text_kind, &styled).unwrap();
+        let plain_ids = batch.commit_repeated(16).unwrap();
+
+        for &id in &plain_ids {
+            assert!(
+                tree.links[id].capabilities().contains(Caps::TYPOGRAPHY),
+                "plain foreground node must carry Caps::TYPOGRAPHY"
+            );
+            assert!(
+                !tree.links[id].capabilities().contains(Caps::THEME),
+                "plain foreground node must stay off heavy Caps::THEME teardown"
+            );
+        }
+
+        // 2. Full theme scope subtree (anchors, layout token, contrast reader, metric reader).
+        let themed_root = tree
+            .spawn_child(list, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        assert!(tree.mount_theme_scope(themed_root, ctx, mask).is_some());
+        let themed_leaf = tree
+            .spawn_child(
+                themed_root,
+                NodeKind::Text("themed".into()),
+                NodeStyle::default(),
+            )
+            .unwrap();
+        assert!(tree.set_node_typography(
+            themed_leaf,
+            TextMetrics {
+                font_size: MetricField::Token(schema, slot),
+                ..TextMetrics::default()
+            },
+            InkSlotId::default(),
+            LayoutNodeFlags::OVERRIDE_FONT_SIZE,
+        ));
+        assert!(tree.bind_node_layout_token(
+            themed_root,
+            ThemeLayoutProperty::Width,
+            Some((schema, slot)),
+        ));
+        tree.watch_theme_contrast(themed_leaf, true);
+        assert!(tree.links[themed_root].capabilities().contains(Caps::THEME));
+        assert!(tree.links[themed_leaf].capabilities().contains(Caps::THEME));
+
+        // Lay out once so layout caches, styles, and child lists are populated.
+        let mut text_cache = TextLayoutCache::new();
+        text_cache.register_font_bytes(font_test_data::AHEM);
+        tree.layout(
+            LayoutPass::new(ViewportMetrics::new([400.0, 400.0])).with_text(&mut text_cache, 1.0),
+        );
+
+        let all_retired: Vec<_> = plain_ids
+            .iter()
+            .copied()
+            .chain([themed_root, themed_leaf])
+            .collect();
+        assert_eq!(tree.remove_children(list).unwrap(), 17);
+        assert_eq!(tree.len(), 2);
+        assert!(tree.children(list).is_empty());
+
+        for id in all_retired {
+            assert!(tree.kind(id).is_none());
+            #[cfg(debug_assertions)]
+            tree.assert_retired(id);
+            #[cfg(debug_assertions)]
+            assert!(tree.theme_scopes.retired(id));
+        }
+    }
+
+    #[test]
+    fn secret_node_count_tracks_lifecycle_and_matches_ancestor_presentation() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let container = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let child = tree
+            .spawn_child(container, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let leaf = tree
+            .spawn_child(child, NodeKind::Text("token".into()), NodeStyle::default())
+            .unwrap();
+
+        assert!(!tree.has_secret_nodes());
+        assert_eq!(tree.secret_node_count, 0);
+        assert!(!tree.display_presentation(leaf).is_masked());
+
+        // Non-secret semantics must not bump secret_node_count.
+        let button_sem = SemanticsNode::new(SemanticsRole::Button);
+        tree.node_mut(container)
+            .unwrap()
+            .set_semantics(Some(button_sem.clone()))
+            .unwrap();
+        assert!(!tree.has_secret_nodes());
+        assert_eq!(tree.secret_node_count, 0);
+        assert!(!tree.display_presentation(leaf).is_masked());
+
+        // Setting SECRET on ancestor increments count and masks descendants.
+        let mut secret_sem = button_sem.clone();
+        secret_sem.flags.insert(SemanticsFlags::SECRET);
+        tree.node_mut(container)
+            .unwrap()
+            .set_semantics(Some(secret_sem.clone()))
+            .unwrap();
+        assert!(tree.has_secret_nodes());
+        assert_eq!(tree.secret_node_count, 1);
+        assert!(tree.display_presentation(leaf).is_masked());
+
+        // Setting SECRET on a second node increments to 2; re-setting is idempotent.
+        tree.node_mut(leaf)
+            .unwrap()
+            .set_semantics(Some(secret_sem.clone()))
+            .unwrap();
+        tree.node_mut(leaf)
+            .unwrap()
+            .set_semantics(Some(secret_sem))
+            .unwrap();
+        assert_eq!(tree.secret_node_count, 2);
+
+        // Reparenting leaf under non-secret root preserves count (2), keeps leaf masked.
+        let sibling = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let plain_under_sibling = tree
+            .spawn_child(sibling, NodeKind::Text("open".into()), NodeStyle::default())
+            .unwrap();
+        tree.append_child(sibling, leaf).unwrap();
+        assert_eq!(tree.secret_node_count, 2);
+        assert!(tree.display_presentation(leaf).is_masked());
+        assert!(!tree.display_presentation(plain_under_sibling).is_masked());
+
+        // Clearing SECRET on leaf decrements count to 1 and unmasks leaf.
+        tree.node_mut(leaf).unwrap().set_semantics(None).unwrap();
+        assert_eq!(tree.secret_node_count, 1);
+        assert!(!tree.display_presentation(leaf).is_masked());
+
+        // Reparenting leaf back under secret container masks it again without changing count.
+        tree.append_child(child, leaf).unwrap();
+        assert_eq!(tree.secret_node_count, 1);
+        assert!(tree.display_presentation(leaf).is_masked());
+
+        // Retiring the secret container decrements count back to 0 cleanly.
+        assert!(tree.remove_subtree(container));
+        assert!(!tree.has_secret_nodes());
+        assert_eq!(tree.secret_node_count, 0);
+        #[cfg(debug_assertions)]
+        tree.assert_retired(container);
+
+        // Re-spawning reuses slots with clean secret state.
+        let respawned = tree
+            .spawn_child(root, NodeKind::Text("fresh".into()), NodeStyle::default())
+            .unwrap();
+        assert!(!tree.has_secret_nodes());
+        assert_eq!(tree.secret_node_count, 0);
+        assert!(!tree.display_presentation(respawned).is_masked());
+    }
+
+    #[test]
+    fn fresh_node_initial_writes_match_post_layout_state_and_preserve_global_paint_rev() {
+        let build_and_render = |mutate_before_layout: bool| {
+            let mut tree = UiTree::new();
+            let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+            let mut text_cache = TextLayoutCache::new();
+            text_cache.register_font_bytes(font_test_data::AHEM);
+            let viewport = ViewportMetrics::new([320.0, 200.0]);
+            let a11y_cursor = tree.subscribe_a11y();
+
+            let default_style = NodeStyle::default();
+            let empty_text = NodeKind::Text("".into());
+            let mut batch = tree.begin_subtree_batch(root, 2).unwrap();
+            let card = batch
+                .spawn_child(None, &NodeKind::Box, &default_style)
+                .unwrap();
+            batch
+                .spawn_child(Some(card), &empty_text, &default_style)
+                .unwrap();
+            let ids = batch.commit().unwrap();
+            let [card_id, label_id] = [ids[0], ids[1]];
+
+            if !mutate_before_layout {
+                tree.layout(LayoutPass::new(viewport).with_text(&mut text_cache, 1.0));
+                tree.clear_dirty();
+            }
+
+            let rev_before = tree.global_paint_rev;
+            let text_ref = tree.push_scratch_str("Projected").unwrap();
+            assert!(tree.set_node_text_from_str_ref(label_id, &[], text_ref));
+            assert!(
+                tree.set_projected_px_size(card_id, Some(140.0), Some(44.0))
+                    .unwrap()
+            );
+            tree.node_mut(card_id)
+                .unwrap()
+                .set_background(Color::from_srgb8(30, 60, 90, 255))
+                .unwrap();
+            assert!(tree.project_node_typography(
+                label_id,
+                TextMetrics {
+                    font_size: MetricField::Literal(Length::Px(18.0)),
+                    ..TextMetrics::default()
+                },
+                LayoutNodeFlags::OVERRIDE_FONT_SIZE,
+            ));
+
+            // Childless leaf typography must never nuke global_paint_rev.
+            assert_eq!(tree.global_paint_rev, rev_before);
+            assert!(tree.has_dirty_visuals());
+            assert!(a11y_cursor.has_pending(&tree));
+            assert!(
+                tree.dirty_flags(label_id)
+                    .contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y)
+            );
+            assert!(
+                tree.dirty_flags(card_id)
+                    .contains(DirtyFlags::STYLE | DirtyFlags::LAYOUT | DirtyFlags::PAINT)
+            );
+
+            tree.layout(LayoutPass::new(viewport).with_text(&mut text_cache, 1.0));
+            let mut draw = DrawList::new();
+            extract_draw_list(
+                &tree,
+                root,
+                &mut text_cache,
+                &mut PaintCache::new(),
+                1.0,
+                &mut draw,
+            );
+            (
+                tree.bounds(card_id),
+                tree.bounds(label_id),
+                tree.snapshot(SnapshotMode::Public).fingerprint(),
+                draw.commands().to_vec(),
+                draw.glyphs().to_vec(),
+            )
+        };
+
+        let before = build_and_render(true);
+        let after = build_and_render(false);
+        assert_eq!(before.0, after.0);
+        assert_eq!(before.1, after.1);
+        assert_eq!(before.2, after.2);
+        assert_eq!(before.3, after.3);
+        assert_eq!(before.4, after.4);
+    }
+
+    #[test]
+    fn commit_repeated_inherits_parent_literal_and_token_typography_identically() {
+        let schema = TokenSchemaId(2);
+        let slot = TokenSlotId(0);
+        let mask = [1 << schema.0, 0, 0, 0];
+        let [light, dark] = [ThemeContextId(1), ThemeContextId(2)];
+
+        let setup = |use_batch: bool| {
+            let mut tree = UiTree::new();
+            assert!(tree.set_theme_metric_token(
+                light,
+                schema,
+                slot,
+                ThemeMetricValue::Length(Length::Px(14.0)),
+            ));
+            assert!(tree.set_theme_metric_token(
+                dark,
+                schema,
+                slot,
+                ThemeMetricValue::Length(Length::Px(22.0)),
+            ));
+            let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+            let scope = tree.mount_theme_scope(root, light, mask).unwrap();
+            assert!(tree.set_node_typography(
+                root,
+                TextMetrics {
+                    font_size: MetricField::Token(schema, slot),
+                    ..TextMetrics::default()
+                },
+                InkSlotId::default(),
+                LayoutNodeFlags::OVERRIDE_FONT_SIZE,
+            ));
+
+            let row_style = NodeStyle::default().with(|s| {
+                s.text_color = Color::from_srgb8(10, 80, 160, 255);
+            });
+            let leaf_style = NodeStyle::default().with(|s| {
+                s.text_color = Color::from_srgb8(200, 40, 40, 255);
+            });
+            let text_kind = NodeKind::Text("cell".into());
+
+            let ids = if use_batch {
+                let mut batch = tree.begin_subtree_batch(root, 2).unwrap();
+                let r = batch.spawn_child(None, &NodeKind::Box, &row_style).unwrap();
+                batch.spawn_child(Some(r), &text_kind, &leaf_style).unwrap();
+                batch.commit_repeated(4).unwrap()
+            } else {
+                let mut out = Vec::new();
+                for _ in 0..4 {
+                    let r = tree
+                        .spawn_child(root, NodeKind::Box, row_style.clone())
+                        .unwrap();
+                    let l = tree
+                        .spawn_child(r, text_kind.clone(), leaf_style.clone())
+                        .unwrap();
+                    out.extend([r, l]);
+                }
+                out
+            };
+
+            let mut cache = TextLayoutCache::new();
+            cache.register_font_bytes(font_test_data::AHEM);
+            let vp = ViewportMetrics::new([300.0, 200.0]);
+            tree.layout(LayoutPass::new(vp).with_text(&mut cache, 1.0));
+            let before_sizes: Vec<_> = ids.iter().map(|&id| tree.bounds(id)).collect();
+
+            // Switching the theme scope's metric token must invalidate batch-spawned text too.
+            let mut diff = ThemeScopeDiff::default();
+            diff.metrics[0] |= 1 << schema.0;
+            assert!(tree.switch_theme_scope(scope, dark, diff));
+            tree.layout(LayoutPass::new(vp).with_text(&mut cache, 1.0));
+            let after_sizes: Vec<_> = ids.iter().map(|&id| tree.bounds(id)).collect();
+            let slots: Vec<_> = ids
+                .iter()
+                .map(|&id| (tree.node_typography_slots(id), tree.node_foreground(id)))
+                .collect();
+            (before_sizes, after_sizes, slots)
+        };
+
+        let batched = setup(true);
+        let individual = setup(false);
+        assert_eq!(batched.0, individual.0);
+        assert_eq!(batched.1, individual.1);
+        assert_ne!(batched.0[1], batched.1[1]);
+        assert_eq!(batched.2, individual.2);
+    }
 }

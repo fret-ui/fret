@@ -284,7 +284,9 @@ impl UiTree {
     /// Copies a checked string into a plain display leaf's reusable storage.
     /// Editable or selectable text continues to use its existing document API.
     pub fn set_node_text_from_str_ref(&mut self, id: NodeId, rom: &[u8], text: StrRef) -> bool {
-        if self.text_edits.contains_key(id) || self.is_exiting_snapshot(id) {
+        if (!self.text_edits.is_empty() && self.text_edits.contains_key(id))
+            || self.is_exiting_snapshot(id)
+        {
             return false;
         }
         let Some(NodeKind::Text(_)) = self.kinds.get(id) else {
@@ -296,7 +298,8 @@ impl UiTree {
         if matches!(self.kinds.text_content(id), Some(TextContent::Plain(text)) if text == next) {
             return false;
         }
-        let fixed = self.text_change_preserves_layout(id, next, false);
+        let fixed =
+            !self.is_fresh_unlaid_node(id) && self.text_change_preserves_layout(id, next, false);
         let Some(leaf) = self
             .kinds
             .text_leaves

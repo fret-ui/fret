@@ -53,14 +53,35 @@ impl TextPresentation {
         edit: Option<&TextEditState>,
         has_layout_children: impl FnOnce() -> bool,
     ) -> Self {
+        Self::resolve_with_secret(
+            id,
+            links,
+            (semantics, controls),
+            (own, edit),
+            !semantics.is_empty(),
+            has_layout_children,
+        )
+    }
+
+    pub(crate) fn resolve_with_secret(
+        id: NodeId,
+        links: &SlotMap<NodeId, NodeLinks>,
+        (semantics, controls): (
+            &SparseSecondaryMap<NodeId, SemanticsNode>,
+            &SparseSecondaryMap<NodeId, ControlSemantics>,
+        ),
+        (own, edit): (Option<&SemanticsNode>, Option<&TextEditState>),
+        has_secret_nodes: bool,
+        has_layout_children: impl FnOnce() -> bool,
+    ) -> Self {
         let config = edit.and_then(|edit| edit.config);
         let is_secret = |node: &SemanticsNode| node.flags.contains(SemanticsFlags::SECRET);
         let secret = own.is_some_and(is_secret)
-            || !semantics.is_empty()
+            || has_secret_nodes
                 && successors(links.get(id).and_then(|link| link.parent), |&node| {
                     links.get(node)?.parent
                 })
-                .any(|node| semantics.get(node).is_some_and(is_secret));
+                .any(|node| links.get(node).is_some_and(NodeLinks::is_secret));
         // Static protected text uses the same bullet as authored redactions. Only
         // editors have a configurable mask (a larger black circle by default).
         let mask = secret.then(|| config.map_or('•', |config| config.mask));
@@ -81,12 +102,13 @@ impl TextPresentation {
                     && SemanticsRole::effective(own, controls.get(id))
                         .optical_leaf()
                         .unwrap_or_else(|| {
-                            Self::optical_ancestor(
-                                links.get(id).and_then(|link| link.parent),
-                                links,
-                                semantics,
-                                controls,
-                            )
+                            (!semantics.is_empty() || !controls.is_empty())
+                                && Self::optical_ancestor(
+                                    links.get(id).and_then(|link| link.parent),
+                                    links,
+                                    semantics,
+                                    controls,
+                                )
                         }),
             editable: config.is_some() || edit.is_some_and(TextEditState::is_editing),
         }
@@ -156,13 +178,12 @@ impl UiTree {
     }
 
     pub(crate) fn display_presentation(&self, id: NodeId) -> TextPresentation {
-        let mut presentation = TextPresentation::resolve(
+        let mut presentation = TextPresentation::resolve_with_secret(
             id,
             &self.links,
-            &self.semantics,
-            &self.control_semantics,
-            self.authored_semantics(id),
-            self.text_edit(id),
+            (&self.semantics, &self.control_semantics),
+            (self.authored_semantics(id), self.text_edit(id)),
+            self.has_secret_nodes(),
             || self.has_layout_children(id),
         );
         if let Some(optical_control) = self.frozen_text_optical_control(id) {
