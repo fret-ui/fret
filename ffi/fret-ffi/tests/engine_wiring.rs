@@ -1869,5 +1869,645 @@ fn null_invalid_handle_and_invalid_argument_guards_for_all_new_entrypoints() {
             ),
             FRET_ERR_INVALID_ARGUMENT
         );
+        // Mismatched non-zero chain.s_type on direct setters rejected.
+        let bad_env = FretSurfaceEnvironment {
+            chain: FretChainedStruct {
+                s_type: FRET_CHAIN_WORLD_SPACE_3D,
+                next_in_chain: ptr::null(),
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            fret_session_set_environment(&mut *host.pool, host.context, host.session, &bad_env),
+            FRET_ERR_INVALID_ARGUMENT
+        );
+        let bad_world = FretWorldSpaceDesc {
+            chain: FretChainedStruct {
+                s_type: FRET_CHAIN_SURFACE_ENVIRONMENT,
+                next_in_chain: ptr::null(),
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            fret_session_set_world_space(&mut *host.pool, host.context, host.session, &bad_world),
+            FRET_ERR_INVALID_ARGUMENT
+        );
+        // UTF-16 surrogate split & out-of-bounds IME selection rejected in direct and batch APIs.
+        // "😀" is 4 UTF-8 bytes and 2 UTF-16 code units; offset 1 splits the surrogate pair!
+        assert_eq!(
+            fret_session_ime_preedit(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                bytes("😀"),
+                1,
+                0,
+                1,
+                &mut u
+            ),
+            FRET_ERR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            fret_session_ime_preedit(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                bytes("abc"),
+                1,
+                0,
+                4,
+                &mut u
+            ),
+            FRET_ERR_INVALID_ARGUMENT
+        );
+        let emoji = "😀".as_bytes();
+        let bad_ime_event = [FretInputEvent {
+            kind: FRET_INPUT_IME_PREEDIT,
+            phase: 1,
+            device: 0,
+            seat: 1,
+            text: FretTapeRange {
+                offset: 0,
+                len: emoji.len() as u32,
+            },
+            ..Default::default()
+        }];
+        let bad_batch = FretInputBatch {
+            events: bad_ime_event.as_ptr(),
+            count: 1,
+            text_tape: FretBytes::of(emoji),
+            ..Default::default()
+        };
+        let mut res = FretInputBatchResult::default();
+        assert_eq!(
+            fret_session_dispatch_input_batch(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &bad_batch,
+                &mut res,
+                ptr::null_mut()
+            ),
+            FRET_ERR_INVALID_ARGUMENT
+        );
+    }
+}
+
+#[test]
+fn reset_atlas_entrypoint_forces_single_barrier_reupload_on_next_frame() {
+    let app = CompiledApp::compile(
+        r#"@fret(1)
+export component Main() {
+    col(w: 200px, h: 80px) {
+        text("AB")
+    }
+}
+"#,
+        &[],
+        &[],
+    );
+    let mut host = TestHost::new(FretSessionDesc {
+        width: 200.0,
+        height: 80.0,
+        scale: 1.0,
+        ..Default::default()
+    });
+    // SAFETY: FONT is static and valid.
+    unsafe {
+        assert_eq!(
+            fret_session_register_font(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                FretBytes::of(FONT)
+            ),
+            FRET_OK
+        );
+    }
+    assert_eq!(host.load(&app.desc()), FRET_OK);
+
+    let f1 = host.frame(FretFrameDesc::default());
+    assert!(f1.atlas_op_count > 0);
+    let f2 = host.frame(FretFrameDesc::default());
+    assert_eq!(f2.atlas_op_count, 0);
+
+    // Explicit device-lost / dropped-frame recovery via fret_session_reset_atlas.
+    // SAFETY: Pool and handles are valid.
+    unsafe {
+        assert_eq!(
+            fret_session_reset_atlas(&mut *host.pool, host.context, host.session),
+            FRET_OK
+        );
+    }
+    let f3 = host.frame(FretFrameDesc::default());
+    assert!(f3.atlas_op_count > 0);
+    // SAFETY: f3 borrows session packet storage.
+    let ops = unsafe { slice::from_raw_parts(f3.atlas_ops, f3.atlas_op_count) };
+    assert_ne!(ops[0].flags & FRET_ATLAS_RESET, 0);
+    for op in &ops[1..] {
+        assert_eq!(op.flags & FRET_ATLAS_RESET, 0);
+    }
+    let f4 = host.frame(FretFrameDesc::default());
+    assert_eq!(f4.atlas_op_count, 0);
+}
+
+#[test]
+fn font_scale_scales_rem_geometry_and_empty_locale_rtl_persists_across_frames() {
+    let app = CompiledApp::compile(
+        r#"@fret(1)
+export component Main() {
+    row(w: 200px, h: 80px) {
+        button &rem_box(w: 2rem, h: 30px, bg: #38afca)
+    }
+}
+"#,
+        &[],
+        &[],
+    );
+    let mut host = TestHost::new(FretSessionDesc {
+        width: 200.0,
+        height: 80.0,
+        scale: 1.0,
+        direction: FRET_DIRECTION_RTL,
+        ..Default::default()
+    });
+    assert_eq!(host.load(&app.desc()), FRET_OK);
+    host.frame(FretFrameDesc::default());
+
+    let rem_box = host.find("rem_box");
+    // In RTL with empty locale and default font_scale=1.0 (1rem = 16px => 2rem = 32px):
+    // &rem_box occupies x in [168, 200).
+    assert_eq!(host.hit(180.0, 15.0), rem_box);
+    assert_ne!(host.hit(150.0, 15.0), rem_box);
+    // Frame 2 must preserve RTL even with no locale set!
+    host.frame(FretFrameDesc::default());
+    assert_eq!(host.hit(180.0, 15.0), rem_box);
+    assert_ne!(host.hit(10.0, 15.0), rem_box);
+
+    // Updating font_scale to 2.0 doubles 2rem from 32px to 64px => x in [136, 200).
+    let env = FretSurfaceEnvironment {
+        font_scale: 2.0,
+        dpi: 2.5,
+        keyboard_inset_bottom: 40.0,
+        pointer_coarse: 1,
+        sdr_white_scale: 1.25,
+        ..Default::default()
+    };
+    // SAFETY: Pool and handles are valid.
+    unsafe {
+        assert_eq!(
+            fret_session_set_environment(&mut *host.pool, host.context, host.session, &env),
+            FRET_OK
+        );
+    }
+    host.frame(FretFrameDesc::default());
+    assert_eq!(host.hit(150.0, 15.0), rem_box);
+    assert_ne!(host.hit(120.0, 15.0), rem_box);
+}
+
+#[test]
+fn world_ray_validation_equal_depth_occlusion_capture_cancel_and_mode_disable() {
+    let app = CompiledApp::compile(
+        r#"@fret(1)
+action fired() = "test.wclick"
+export component Main() {
+    col(w: 200px, h: 100px, pad_start: 60px, pad_top: 30px) {
+        button &btn(w: 80px, h: 40px, bg: #38afca) {
+            on click => { emit fired() }
+        }
+    }
+}
+"#,
+        &[],
+        &["test.wclick"],
+    );
+    let mut host = TestHost::new(FretSessionDesc {
+        width: 200.0,
+        height: 100.0,
+        scale: 1.0,
+        ..Default::default()
+    });
+    assert_eq!(host.load(&app.desc()), FRET_OK);
+
+    let model_matrix: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -2.0, 1.0,
+    ];
+    // Over-sized world raster extent (> 16384 physical px) must be rejected cleanly.
+    let huge_world = FretWorldSpaceDesc {
+        enabled: 1,
+        cull_face: FRET_WORLD_CULL_BACK,
+        pixels_per_unit: 100.0,
+        raster_scale: 100.0,
+        model_matrix,
+        ..Default::default()
+    };
+    // SAFETY: Pool and handles are valid.
+    unsafe {
+        assert_eq!(
+            fret_session_set_world_space(&mut *host.pool, host.context, host.session, &huge_world),
+            FRET_ERR_INVALID_ARGUMENT
+        );
+    }
+
+    let world = FretWorldSpaceDesc {
+        enabled: 1,
+        cull_face: FRET_WORLD_CULL_BACK,
+        pixels_per_unit: 100.0,
+        raster_scale: 2.0,
+        model_matrix,
+        ..Default::default()
+    };
+    // SAFETY: Pool and handles are valid.
+    unsafe {
+        assert_eq!(
+            fret_session_set_world_space(&mut *host.pool, host.context, host.session, &world),
+            FRET_OK
+        );
+    }
+    host.frame(FretFrameDesc::default());
+
+    let front_ray = FretRay3 {
+        origin: [0.0, 0.0, 0.0],
+        dir: [0.0, 0.0, -1.0],
+    };
+    let miss_ray = FretRay3 {
+        origin: [10.0, 10.0, 0.0],
+        dir: [0.0, 0.0, -1.0],
+    };
+    let parallel_ray = FretRay3 {
+        origin: [0.0, 0.0, 0.0],
+        dir: [1.0, 0.0, 0.0],
+    };
+    let mut hit = FretWorldHit::default();
+    let mut consumed = 0;
+
+    // SAFETY: Pool and handles are valid.
+    unsafe {
+        // 1. Invalid button on MOVE must fail BEFORE returning early on ray miss.
+        let bad_move = FretWorldRayEvent {
+            ray: miss_ray,
+            ray_id: 1,
+            phase: FRET_POINTER_MOVE,
+            button: FRET_POINTER_BUTTON_SECONDARY,
+            ..Default::default()
+        };
+        assert_eq!(
+            fret_session_world_ray_pointer(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &bad_move,
+                &mut hit,
+                &mut consumed
+            ),
+            FRET_ERR_INVALID_ARGUMENT
+        );
+
+        // 2. Equal-depth scene occlusion (max_distance == hit.distance == 2.0) occludes the panel.
+        let eq_occluded = FretWorldRayEvent {
+            ray: front_ray,
+            ray_id: 1,
+            phase: FRET_POINTER_DOWN,
+            button: FRET_POINTER_BUTTON_PRIMARY,
+            max_distance: 2.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            fret_session_world_ray_pointer(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &eq_occluded,
+                &mut hit,
+                &mut consumed
+            ),
+            FRET_OK
+        );
+        assert_eq!((hit.hit, consumed), (0, 0));
+
+        // 3. Press with NULL out_hit captures pointer, then parallel ray cancels capture!
+        let down = FretWorldRayEvent {
+            ray: front_ray,
+            ray_id: 1,
+            phase: FRET_POINTER_DOWN,
+            button: FRET_POINTER_BUTTON_PRIMARY,
+            ..Default::default()
+        };
+        assert_eq!(
+            fret_session_world_ray_pointer(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &down,
+                ptr::null_mut(),
+                &mut consumed
+            ),
+            FRET_OK
+        );
+        assert_eq!(consumed, 1);
+        let mut verdict = 0;
+        assert_eq!(
+            fret_session_wants_pointer(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                ptr::null_mut(),
+                &mut verdict
+            ),
+            FRET_OK
+        );
+        assert_eq!(verdict, FRET_POINTER_VERDICT_CAPTURED_INTERACTIVE);
+
+        let parallel_move = FretWorldRayEvent {
+            ray: parallel_ray,
+            ray_id: 1,
+            phase: FRET_POINTER_MOVE,
+            ..Default::default()
+        };
+        assert_eq!(
+            fret_session_world_ray_pointer(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &parallel_move,
+                &mut hit,
+                &mut consumed
+            ),
+            FRET_OK
+        );
+        assert_eq!(
+            fret_session_wants_pointer(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                ptr::null_mut(),
+                &mut verdict
+            ),
+            FRET_OK
+        );
+        assert_eq!(verdict, FRET_POINTER_VERDICT_PASS_THROUGH);
+
+        // 4. Press again, then disable WorldSpace3D -> active ray capture is cancelled cleanly!
+        assert_eq!(
+            fret_session_world_ray_pointer(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &down,
+                ptr::null_mut(),
+                &mut consumed
+            ),
+            FRET_OK
+        );
+        let disable_world = FretWorldSpaceDesc {
+            enabled: 0,
+            ..Default::default()
+        };
+        assert_eq!(
+            fret_session_set_world_space(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                &disable_world
+            ),
+            FRET_OK
+        );
+        assert_eq!(
+            fret_session_wants_pointer(
+                &mut *host.pool,
+                host.context,
+                host.session,
+                ptr::null_mut(),
+                &mut verdict
+            ),
+            FRET_OK
+        );
+        assert_eq!(verdict, FRET_POINTER_VERDICT_PASS_THROUGH);
+    }
+}
+
+#[test]
+fn failed_asset_load_rolls_back_materials_and_unload_retires_them() {
+    let app = CompiledApp::compile(
+        r#"@fret(1)
+export component Main() {
+    frame &fx(w: 40px, h: 40px) @material("glow")
+}
+"#,
+        &[],
+        &[],
+    );
+    let mut host = TestHost::new(FretSessionDesc::default());
+    let duplicate_materials = [
+        FretMaterialBinding {
+            name: bytes("glow"),
+            host_path: bytes("host.mat.a"),
+            material_id: 55,
+            reserved: 0,
+            uniforms: ptr::null(),
+            uniform_count: 0,
+        },
+        FretMaterialBinding {
+            name: bytes("glow2"),
+            host_path: bytes("host.mat.b"),
+            material_id: 55, // duplicate material_id
+            reserved: 0,
+            uniforms: ptr::null(),
+            uniform_count: 0,
+        },
+    ];
+    let bad_res = FretAssetResources {
+        chain: FretChainedStruct {
+            s_type: FRET_CHAIN_ASSET_RESOURCES,
+            next_in_chain: ptr::null(),
+        },
+        materials: duplicate_materials.as_ptr(),
+        material_count: duplicate_materials.len(),
+        ..Default::default()
+    };
+    let mut desc = app.desc();
+    desc.next_in_chain = ptr::from_ref(&bad_res).cast();
+    assert_eq!(host.load(&desc), FRET_ERR_INVALID_ARGUMENT);
+
+    // Mount failure (wrong entry name) rolls back material registration cleanly so retry succeeds!
+    let good_materials = [FretMaterialBinding {
+        name: bytes("glow"),
+        host_path: bytes("host.mat.glow"),
+        material_id: 55,
+        reserved: 0,
+        uniforms: ptr::null(),
+        uniform_count: 0,
+    }];
+    let good_res = FretAssetResources {
+        chain: FretChainedStruct {
+            s_type: FRET_CHAIN_ASSET_RESOURCES,
+            next_in_chain: ptr::null(),
+        },
+        materials: good_materials.as_ptr(),
+        material_count: good_materials.len(),
+        ..Default::default()
+    };
+    let mut bad_entry = app.desc();
+    bad_entry.entry_name = bytes("DoesNotExist");
+    bad_entry.next_in_chain = ptr::from_ref(&good_res).cast();
+    assert_eq!(host.load(&bad_entry), FRET_ERR_ASSET);
+
+    // Valid load + unload + reload works cleanly without stale MaterialRegistry entries.
+    let mut ok_desc = app.desc();
+    ok_desc.next_in_chain = ptr::from_ref(&good_res).cast();
+    assert_eq!(host.load(&ok_desc), FRET_OK);
+    // SAFETY: Pool and handles are valid.
+    unsafe {
+        assert_eq!(
+            fret_session_unload_fretb(&mut *host.pool, host.context, host.session),
+            FRET_OK
+        );
+        assert_eq!(
+            fret_session_resume(&mut *host.pool, host.context, host.session),
+            FRET_OK
+        );
+    }
+    assert_eq!(host.load(&ok_desc), FRET_OK);
+}
+
+#[test]
+fn pending_damage_is_preserved_across_failed_frame_preparation() {
+    use std::alloc::{Layout, alloc, dealloc};
+    use std::cell::Cell;
+    use std::ffi::c_void;
+
+    #[derive(Default)]
+    struct FailAlloc {
+        fail_next: Cell<bool>,
+    }
+    unsafe extern "C" fn f_alloc(user: *mut c_void, size: usize, align: usize) -> *mut c_void {
+        // SAFETY: `user` points to a live `FailAlloc` for the test's lifetime.
+        let state = unsafe { &*user.cast::<FailAlloc>() };
+        if state.fail_next.get() {
+            return ptr::null_mut();
+        }
+        // SAFETY: Layout is constructed from non-zero allocator parameters passed by the session.
+        unsafe { alloc(Layout::from_size_align(size, align).unwrap()).cast() }
+    }
+    unsafe extern "C" fn f_free(_user: *mut c_void, ptr: *mut c_void, size: usize, align: usize) {
+        // SAFETY: `ptr` was allocated by `f_alloc` with the same `(size, align)` layout.
+        unsafe { dealloc(ptr.cast(), Layout::from_size_align(size, align).unwrap()) };
+    }
+    unsafe extern "C" fn f_realloc(
+        user: *mut c_void,
+        ptr: *mut c_void,
+        old: usize,
+        new: usize,
+        align: usize,
+    ) -> *mut c_void {
+        // SAFETY: `user` is forwarded to `f_alloc` and `f_free` within the same allocator contract.
+        let next = unsafe { f_alloc(user, new, align) };
+        if !next.is_null() {
+            // SAFETY: `next` is freshly allocated and disjoint from `ptr`.
+            unsafe {
+                ptr::copy_nonoverlapping(ptr.cast::<u8>(), next.cast::<u8>(), old.min(new));
+                f_free(user, ptr, old, align);
+            }
+        }
+        next
+    }
+
+    let app = CompiledApp::compile(
+        r#"@fret(1)
+export component Main() {
+    col(w: 200px, h: 100px) {
+        frame &box(w: 40px, h: 40px, bg: #38afca)
+    }
+}
+"#,
+        &[],
+        &[],
+    );
+    let alloc_state = Box::new(FailAlloc::default());
+    let ctx_desc = FretContextDesc {
+        allocator: FretAllocator {
+            alloc_fn: Some(f_alloc),
+            realloc_fn: Some(f_realloc),
+            free_fn: Some(f_free),
+            user_data: ptr::from_ref(&*alloc_state).cast_mut().cast(),
+        },
+        ..Default::default()
+    };
+    let mut pool = Box::<FretContextPool>::default();
+    let mut context = FretContextHandle::default();
+    let mut session = FretSessionHandle::default();
+    // SAFETY: Pool and alloc_state live in Boxes for the duration of the test.
+    unsafe {
+        assert_eq!(
+            fret_context_create(&mut *pool, &ctx_desc, &mut context),
+            FRET_OK
+        );
+        assert_eq!(
+            fret_session_create(
+                &mut *pool,
+                context,
+                &FretSessionDesc::default(),
+                &mut session
+            ),
+            FRET_OK
+        );
+        assert_eq!(
+            fret_session_load_fretb(&mut *pool, context, session, &app.desc()),
+            FRET_OK
+        );
+
+        // Fail frame 1 inside PacketBuilder::prepare (which uses the session custom allocator!).
+        alloc_state.fail_next.set(true);
+        let mut packet = FretRenderPacket::default();
+        let failed = fret_session_frame(
+            &mut *pool,
+            context,
+            session,
+            &FretFrameDesc::default(),
+            &mut packet,
+        );
+        assert_eq!(failed, FRET_ERR_OUT_OF_MEMORY);
+
+        // Allow allocation again and retry frame 1: pending damage from the repainted DrawList
+        // must NOT have been lost as EMPTY!
+        alloc_state.fail_next.set(false);
+        assert_eq!(
+            fret_session_frame(
+                &mut *pool,
+                context,
+                session,
+                &FretFrameDesc::default(),
+                &mut packet
+            ),
+            FRET_OK
+        );
+        let mut damage = FretDamageRegion::default();
+        assert_eq!(
+            fret_session_damage_region(&mut *pool, context, session, &mut damage),
+            FRET_OK
+        );
+        assert!(
+            damage.is_full == 1 || damage.rect_count > 0,
+            "pending damage must survive a failed packet prepare: {damage:?}"
+        );
+
+        // Subsequent unchanged frame now drains to EMPTY damage.
+        assert_eq!(
+            fret_session_frame(
+                &mut *pool,
+                context,
+                session,
+                &FretFrameDesc::default(),
+                &mut packet
+            ),
+            FRET_OK
+        );
+        assert_eq!(
+            fret_session_damage_region(&mut *pool, context, session, &mut damage),
+            FRET_OK
+        );
+        assert_eq!((damage.is_full, damage.rect_count), (0, 0));
+
+        assert_eq!(fret_context_destroy(&mut *pool, context), FRET_OK);
     }
 }

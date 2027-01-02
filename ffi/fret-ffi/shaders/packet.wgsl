@@ -595,7 +595,9 @@ fn packet_fs(input: Vertex) -> @location(0) vec4<f32> {
     var texel: vec4<f32>;
     if (refs.w & 64u) != 0u {
         let image_extent = vec2<f32>(textureDimensions(image));
-        let pixel = clamp(vec2<i32>(floor(coord * image_extent)), vec2<i32>(0), vec2<i32>(image_extent) - 1);
+        let lo = vec2<i32>(floor(min(uv.xy, uv.zw) * image_extent));
+        let hi = max(lo, vec2<i32>(ceil(max(uv.xy, uv.zw) * image_extent)) - 1);
+        let pixel = clamp(vec2<i32>(floor(coord * image_extent)), lo, hi);
         texel = textureLoad(image, pixel, 0);
     } else {
         texel = textureSampleLevel(image, image_sampler, coord, 0.0);

@@ -194,28 +194,25 @@ impl PacketBuilder {
         self.atlas_scope = Some(scope);
         self.atlas_scale_bits = scale_bits;
 
-        loop {
+        let auxiliary = loop {
             self.clear_frame();
             self.extent = extent;
             self.scale = scale;
-            let result = self.prepare_commands(list, fonts);
+            let result = self.prepare_commands_and_commit(list, fonts);
             match result {
-                Ok(()) => break,
+                Ok(auxiliary) => break auxiliary,
                 Err(FRET_ERR_CAPACITY) if self.atlas.overflowed() && !reset_this_frame => {
                     self.atlas.reset();
                     reset_this_frame = true;
                 }
                 Err(error) => {
-                    if self.atlas.has_pending_dirty() {
+                    if self.atlas.was_mutated_this_frame() {
                         self.atlas.reset();
                     }
                     return Err(error);
                 }
             }
-        }
-        let auxiliary =
-            FretRange32::new(size_of_val(&*self.instances), size_of_val(&*self.auxiliary))?;
-        self.instances.extend_from_slice(&self.auxiliary)?;
+        };
         // SAFETY: Words are arrays of initialized u32s with no padding. The byte view borrows
         // the same allocation and is valid for exactly as long as its original slice.
         let ssbo = unsafe {
@@ -243,14 +240,24 @@ impl PacketBuilder {
         })
     }
 
-    fn prepare_commands(&mut self, list: &DrawList, fonts: &dyn FontResolver) -> FretResult<()> {
+    fn prepare_commands_and_commit(
+        &mut self,
+        list: &DrawList,
+        fonts: &dyn FontResolver,
+    ) -> FretResult<FretRange32> {
         for command in list.commands() {
             self.command(list, fonts, command)?;
         }
         if !(self.layers.is_empty() && self.clips.is_empty() && self.transforms.is_empty()) {
             return Err(FRET_ERR_INVALID_ARGUMENT);
         }
-        self.atlas.finish()
+        let auxiliary =
+            FretRange32::new(size_of_val(&*self.instances), size_of_val(&*self.auxiliary))?;
+        self.instances.extend_from_slice(&self.auxiliary)?;
+        // Commit persistent atlas uploads as the final fallible step so an earlier OOM or
+        // validation error cannot retire dirty shelves without emitting a frame.
+        self.atlas.finish()?;
+        Ok(auxiliary)
     }
 
     fn clear_frame(&mut self) {
@@ -978,5 +985,148 @@ mod parity {
         };
         assert_eq!(header(1), [0, 1, 2 | 2 << 16, 0]);
         assert_eq!(header(2), [0, 1, 2 | 2 << 16, 0]);
+    }
+
+    #[test]
+    fn ssbo_oom_rolls_back_persistent_atlas_and_retry_stamps_reset_only_on_first_op() {
+        use std::{
+            alloc::{Layout, alloc, dealloc},
+            cell::Cell,
+            ffi::c_void,
+            ptr,
+        };
+
+        use fret_render::{FontSource, GlyphKey, GlyphRunSource, PositionedGlyph};
+        use skrifa::{FontRef, MetadataProvider};
+
+        #[derive(Default)]
+        struct CountingAlloc {
+            allocs: Cell<usize>,
+            fail_on: Cell<Option<usize>>,
+        }
+
+        unsafe extern "C" fn c_alloc(user: *mut c_void, size: usize, align: usize) -> *mut c_void {
+            let state = unsafe { &*user.cast::<CountingAlloc>() };
+            let next = state.allocs.get() + 1;
+            state.allocs.set(next);
+            if state.fail_on.get() == Some(next) {
+                return ptr::null_mut();
+            }
+            unsafe { alloc(Layout::from_size_align(size, align).unwrap()).cast() }
+        }
+        unsafe extern "C" fn c_free(
+            _user: *mut c_void,
+            ptr: *mut c_void,
+            size: usize,
+            align: usize,
+        ) {
+            unsafe { dealloc(ptr.cast(), Layout::from_size_align(size, align).unwrap()) };
+        }
+        unsafe extern "C" fn c_realloc(
+            user: *mut c_void,
+            ptr: *mut c_void,
+            old: usize,
+            new: usize,
+            align: usize,
+        ) -> *mut c_void {
+            let replacement = unsafe { c_alloc(user, new, align) };
+            if !replacement.is_null() {
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        ptr.cast::<u8>(),
+                        replacement.cast::<u8>(),
+                        old.min(new),
+                    );
+                    c_free(user, ptr, old, align);
+                }
+            }
+            replacement
+        }
+
+        const FONT: &[u8] =
+            include_bytes!("../../../../kits/fret-test/tests/fixtures/FiraMono-subset.ttf");
+        let face = FontRef::from_index(FONT, 0).unwrap();
+        let source = FontSource::new(FONT, 0, &[], false, None);
+        let glyph = |c, x| PositionedGlyph {
+            key: GlyphKey {
+                font_id: 1,
+                glyph_id: face.charmap().map(c).unwrap().to_u32().try_into().unwrap(),
+                size_px_q4: 20 * 16,
+            },
+            x,
+            y: 24.0,
+        };
+        let mut list = DrawList::new();
+        list.push(DrawCmd::PushClip(ClipShape::new(
+            Rect::new(0.0, 0.0, 120.0, 60.0),
+            Corners::all(4.0),
+        )));
+        list.push_glyph_run(&[glyph('A', 4.0)], Color::WHITE);
+        let GlyphRunSource::Text { start, count } =
+            list.append_glyphs_at(&[glyph('B', 24.0)], [0.0; 2])
+        else {
+            unreachable!()
+        };
+        list.push_glyph_pass(
+            GlyphRunSource::PrivateText { start, count },
+            Color::WHITE,
+            [0.0; 2],
+            0.0,
+        );
+        list.push(DrawCmd::PopClip);
+
+        let probe = CountingAlloc::default();
+        let probe_alloc = Allocator::new(crate::abi::FretAllocator {
+            alloc_fn: Some(c_alloc),
+            realloc_fn: Some(c_realloc),
+            free_fn: Some(c_free),
+            user_data: ptr::from_ref(&probe).cast_mut().cast(),
+        })
+        .unwrap();
+        let mut probe_builder = PacketBuilder::new(probe_alloc);
+        let ok_packet = probe_builder
+            .prepare(&list, &font_resolver(|_| Some(source)), [120.0, 60.0], 1.0)
+            .unwrap();
+        assert_eq!(ok_packet.atlas_op_count, 2);
+        let total_allocs = probe.allocs.get();
+        drop(probe_builder);
+
+        for fail_at in 1..=total_allocs {
+            let state = CountingAlloc {
+                allocs: Cell::new(0),
+                fail_on: Cell::new(Some(fail_at)),
+            };
+            let allocator = Allocator::new(crate::abi::FretAllocator {
+                alloc_fn: Some(c_alloc),
+                realloc_fn: Some(c_realloc),
+                free_fn: Some(c_free),
+                user_data: ptr::from_ref(&state).cast_mut().cast(),
+            })
+            .unwrap();
+            let mut builder = PacketBuilder::new(allocator);
+            assert_eq!(
+                builder
+                    .prepare(&list, &font_resolver(|_| Some(source)), [120.0, 60.0], 1.0)
+                    .unwrap_err(),
+                crate::abi::FRET_ERR_OUT_OF_MEMORY,
+                "expected OOM at allocation {fail_at}/{total_allocs}"
+            );
+            state.fail_on.set(None);
+            let retry = builder
+                .prepare(&list, &font_resolver(|_| Some(source)), [120.0, 60.0], 1.0)
+                .unwrap();
+            assert_eq!(
+                retry.atlas_op_count, 2,
+                "retry after OOM at {fail_at} must upload both shelves"
+            );
+            // SAFETY: retry borrows builder storage until the next prepare call.
+            let ops = unsafe { slice::from_raw_parts(retry.atlas_ops, retry.atlas_op_count) };
+            assert_eq!(ops[1].flags & FRET_ATLAS_RESET, 0);
+            let steady = builder
+                .prepare(&list, &font_resolver(|_| Some(source)), [120.0, 60.0], 1.0)
+                .unwrap();
+            assert_eq!(steady.atlas_op_count, 0);
+            drop(builder);
+        }
     }
 }

@@ -89,7 +89,9 @@ typedef struct FretResourceRef {
 
 /* Upload a dirty shelf sub-rectangle before pass zero. Atlas pages persist across
  * frames so steady-state frames emit zero ops when no new glyphs or icons are rasterized.
- * FRET_ATLAS_RESET signals that the atlas was compacted/reset since the previous frame.
+ * When the atlas has been reset or compacted (including after fret_session_reset_atlas()),
+ * FRET_ATLAS_RESET is stamped ONLY on atlas_ops[0].flags as a single pre-upload barrier:
+ * discard/clear all prior host atlas pages once before applying atlas_ops[0..atlas_op_count].
  * Coordinates and extents are texels. Staging offsets are 512-byte aligned and row pitches
  * are 256-byte aligned. Allocate one single-mip texture per page ID using page_extent and format. */
 typedef struct FretAtlasOp {

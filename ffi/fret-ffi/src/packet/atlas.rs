@@ -18,6 +18,7 @@ const ROW_ALIGNMENT: u32 = 256;
 const PLACEMENT_ALIGNMENT: u32 = 512;
 const MAX_ATLAS_PAGES: u32 = 16;
 const INITIAL_CACHE_SLOTS: usize = 256;
+const MAX_NEGATIVE_CACHE_ENTRIES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(super) enum RasterKey {
@@ -81,11 +82,12 @@ pub(super) struct Atlas {
     // Open shelves for the four format/privacy combinations.
     open: [Option<usize>; 4],
     pages: u32,
-    generation: u32,
     reset_pending: bool,
     overflowed: bool,
+    mutated_this_frame: bool,
     cache: Buffer<CacheSlot>,
     cache_len: usize,
+    negative_entries: usize,
     allocator: Allocator,
 }
 
@@ -100,11 +102,12 @@ impl Atlas {
             tiles: Buffer::new(allocator),
             open: [None; 4],
             pages: 0,
-            generation: 1,
             reset_pending: false,
             overflowed: false,
+            mutated_this_frame: false,
             cache: Buffer::new(allocator),
             cache_len: 0,
+            negative_entries: 0,
             allocator,
         }
     }
@@ -117,11 +120,12 @@ impl Atlas {
         self.tiles.clear();
         self.dirty_shelves.clear();
         self.overflowed = false;
+        self.mutated_this_frame = false;
     }
 
     /// Drops all cached glyphs/icons and pages, marking the next upload batch with `FRET_ATLAS_RESET`.
     pub fn reset(&mut self) {
-        let had_content = self.pages > 0 || self.cache_len > 0;
+        let had_content = self.pages > 0 || self.cache_len > 0 || self.mutated_this_frame;
         self.ops.clear();
         self.staging.clear();
         self.pixels.clear();
@@ -131,12 +135,13 @@ impl Atlas {
         self.open.fill(None);
         self.pages = 0;
         self.overflowed = false;
+        self.mutated_this_frame = false;
         self.cache_len = 0;
+        self.negative_entries = 0;
         for slot in &mut *self.cache {
             slot.key = None;
         }
         if had_content {
-            self.generation = self.generation.wrapping_add(1).max(1);
             self.reset_pending = true;
         }
     }
@@ -145,8 +150,8 @@ impl Atlas {
         self.pages > 0 || self.cache_len > 0
     }
 
-    pub fn has_pending_dirty(&self) -> bool {
-        !self.dirty_shelves.is_empty()
+    pub fn was_mutated_this_frame(&self) -> bool {
+        self.mutated_this_frame || !self.dirty_shelves.is_empty()
     }
 
     pub fn overflowed(&self) -> bool {
@@ -199,6 +204,10 @@ impl Atlas {
     }
 
     pub fn remember(&mut self, key: RasterKey, tile: Option<Tile>) -> FretResult<()> {
+        if tile.is_none() && self.negative_entries >= MAX_NEGATIVE_CACHE_ENTRIES {
+            return Ok(());
+        }
+        self.mutated_this_frame = true;
         if self.cache.is_empty() || (self.cache_len + 1) * 10 >= self.cache.len() * 7 {
             self.grow_cache()?;
         }
@@ -214,9 +223,17 @@ impl Atlas {
                     tile,
                 };
                 self.cache_len += 1;
+                if tile.is_none() {
+                    self.negative_entries += 1;
+                }
                 return Ok(());
             };
             if slot.hash == hash && slot_key == key {
+                if slot.tile.is_none() && tile.is_some() {
+                    self.negative_entries = self.negative_entries.saturating_sub(1);
+                } else if slot.tile.is_some() && tile.is_none() {
+                    self.negative_entries += 1;
+                }
                 slot.tile = tile;
                 return Ok(());
             }
@@ -238,6 +255,7 @@ impl Atlas {
             return Err(FRET_ERR_INVALID_ARGUMENT);
         }
 
+        self.mutated_this_frame = true;
         let shelf = self.shelf(width + 2, height + 2, color, private)?;
         let was_dirty = self.shelves[shelf].dirty;
         if !was_dirty {
@@ -321,11 +339,24 @@ impl Atlas {
         if self.dirty_shelves.is_empty() {
             return Ok(());
         }
-        let reset_flag = if self.reset_pending {
-            FRET_ATLAS_RESET
-        } else {
-            0
-        };
+        self.ops.reserve(self.dirty_shelves.len())?;
+        let mut total_staging = self.staging.len();
+        for &shelf_idx in &*self.dirty_shelves {
+            let shelf = self.shelves[shelf_idx];
+            let dirty_width = shelf.width - shelf.dirty_x;
+            let bytes_per_pixel = if shelf.color { 4 } else { 1 };
+            let row_pitch = (dirty_width * bytes_per_pixel).next_multiple_of(ROW_ALIGNMENT);
+            let start = total_staging
+                .checked_next_multiple_of(PLACEMENT_ALIGNMENT as usize)
+                .ok_or(FRET_ERR_CAPACITY)?;
+            let range = FretRange32::new(start, (row_pitch * shelf.dirty_height) as usize)?;
+            total_staging = start
+                .checked_add(range.count as usize)
+                .ok_or(FRET_ERR_CAPACITY)?;
+        }
+        self.staging.reserve(total_staging - self.staging.len())?;
+
+        // All allocations for ops and staging have succeeded; commit the upload records atomically.
         for op_idx in 0..self.dirty_shelves.len() {
             let shelf_idx = self.dirty_shelves[op_idx];
             let shelf = &mut self.shelves[shelf_idx];
@@ -342,10 +373,18 @@ impl Atlas {
                 .staging
                 .len()
                 .checked_next_multiple_of(PLACEMENT_ALIGNMENT as usize)
-                .ok_or(FRET_ERR_CAPACITY)?;
-            let staging = FretRange32::new(start, (row_pitch * dirty_height) as usize)?;
-            self.staging.resize(start + staging.count as usize, 0)?;
-            self.ops.push(FretAtlasOp {
+                .expect("pre-validated staging alignment");
+            let staging = FretRange32::new(start, (row_pitch * dirty_height) as usize)
+                .expect("pre-validated staging range");
+            self.staging
+                .resize(start + staging.count as usize, 0)
+                .expect("pre-reserved staging capacity");
+            let reset_flag = if op_idx == 0 && self.reset_pending {
+                FRET_ATLAS_RESET
+            } else {
+                0
+            };
+            self.ops.push_reserved(FretAtlasOp {
                 page: shelf.page,
                 format,
                 flags: (if shelf.private { FRET_ATLAS_PRIVATE } else { 0 }) | reset_flag,
@@ -354,7 +393,7 @@ impl Atlas {
                 extent: [dirty_width, dirty_height],
                 row_pitch,
                 staging,
-            })?;
+            });
         }
 
         for tile in &*self.tiles {
@@ -384,6 +423,7 @@ impl Atlas {
         }
         self.dirty_shelves.clear();
         self.reset_pending = false;
+        self.mutated_this_frame = false;
         Ok(())
     }
 }

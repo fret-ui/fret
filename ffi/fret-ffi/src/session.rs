@@ -6,23 +6,30 @@ use fret_base::{
 use fret_core::{
     ChangeReason, CursorIcon, Direction, FrameClockSample, ImePurpose, InputDeviceId, InputEvent,
     NodeEligibility, NodeId, NodeKind, NodeStyle, OccupantId, OverlayHostScope, PointerId, Ray3,
-    SeatId, UiAction, UiTree, WakeDemand, WorldUiFace, WorldUiQuad,
+    SeatId, UiAction, UiTree, UiValue, WakeDemand, WorldUiFace, WorldUiQuad,
     behaviors::ControllerGlyphFamily,
-    input::{DispatchOptions, PointerPhase},
-    layout::{Edges, ViewportMetrics},
+    input::{DispatchOptions, PointerPhase, ray_depth_occluded},
+    layout::{DEFAULT_ROOT_FONT_SIZE, Edges, ViewportMetrics},
     paint::PaintCache,
     semantics::{A11yAnnouncementCursor, A11yCursor, LiveRegion, SemanticsFlags},
     text::TextLayoutCache,
 };
 use fret_data::{
     ColorScheme, DataStore, PathId, PathPrivacy, SurfaceEnvironment,
-    frame::{PublishedAction, PublishedBatch, SettlementOutcome, SurfaceFrame, SurfaceFrameInput},
+    asset::material::MaterialGeneration,
+    frame::{
+        FrameEnvironment, PublishedAction, PublishedBatch, SettlementOutcome, SurfaceFrame,
+        SurfaceFrameInput,
+    },
     patch::VirtualAdapters,
     runtime::{BundleError, BundleMaterialBinding, BundleMountOptions, FretBundle, MountedBundle},
     schema::UniformDescriptor,
 };
 use fret_loader::{DOMAIN_HOSTABI, MountProfile, SectionKind, blake3_64, blake3_128_domain};
 use fret_render::{DamageRegion, DrawList, Icon, MaterialId, TextureId, UiSurface};
+
+const _: () = assert!(FRET_DAMAGE_MAX_RECTS == DamageRegion::MAX_RECTS);
+const MAX_TRACKED_RAYS: usize = 64;
 
 use crate::{
     abi::*,
@@ -59,7 +66,7 @@ pub(crate) struct Session {
     size: SurfaceSize,
     direction: Direction,
     locale: Option<String>,
-    last_ray_points: [Option<(u32, [f32; 2])>; 4],
+    last_ray_points: Vec<(u32, [f32; 2])>,
     clock: FrameClockSample,
     rows: FretVirtualSource,
     staged_rows: VirtualAdapters,
@@ -100,6 +107,7 @@ pub(crate) struct AppAsset<'a> {
 struct App {
     mount: MountedBundle,
     extern_paths: Vec<PathId>,
+    registered_materials: Vec<(PathId, MaterialId, MaterialGeneration)>,
 }
 
 #[derive(Clone, Copy)]
@@ -357,14 +365,33 @@ impl SurfaceSize {
             scale: if scale == 0.0 { self.scale } else { scale },
             ..self
         };
-        if next
+        next.validate_extents()?;
+        Ok(next)
+    }
+
+    fn validate_extents(self) -> FretResult<()> {
+        let valid_side = |side: f32, scale: f32| {
+            let physical = side * scale;
+            physical.is_finite() && (1.0..=16_384.0).contains(&physical)
+        };
+        if !self
             .logical
             .into_iter()
-            .any(|side| side * next.scale > 16_384.0 || side * next.scale < 1.0)
+            .all(|side| valid_side(side, self.scale))
         {
             return Err(FRET_ERR_INVALID_ARGUMENT);
         }
-        Ok(next)
+        if self.world.is_some() {
+            let raster = self.raster_scale();
+            if !self
+                .logical
+                .into_iter()
+                .all(|side| valid_side(side, raster))
+            {
+                return Err(FRET_ERR_INVALID_ARGUMENT);
+            }
+        }
+        Ok(())
     }
 
     fn apply_environment(&mut self, env: FretSurfaceEnvironment) -> FretResult<()> {
@@ -478,12 +505,18 @@ impl SurfaceSize {
         if WorldUiQuad::from_surface(surface).is_none() {
             return Err(FRET_ERR_INVALID_ARGUMENT);
         }
-        self.world = Some(WorldSpaceConfig {
+        let next_world = Some(WorldSpaceConfig {
             cull_face,
             pixels_per_unit: desc.pixels_per_unit,
             raster_scale: desc.raster_scale,
             model_matrix,
         });
+        let candidate = Self {
+            world: next_world,
+            ..*self
+        };
+        candidate.validate_extents()?;
+        self.world = next_world;
         Ok(())
     }
 
@@ -514,12 +547,15 @@ impl SurfaceSize {
     }
 
     fn viewport(self) -> ViewportMetrics {
-        ViewportMetrics::new(self.logical).with_safe_area(self.safe_area)
+        ViewportMetrics::new(self.logical)
+            .with_safe_area(self.safe_area)
+            .with_root_font_size(DEFAULT_ROOT_FONT_SIZE * self.font_scale)
     }
 
     fn metrics(self, root: NodeId, clock: FrameClockSample) -> SurfaceFrameInput {
         let input = SurfaceFrameInput::new(root, self.viewport(), self.scale, clock.dt_seconds)
-            .with_clock(clock);
+            .with_clock(clock)
+            .preserve_system_locale();
         if let Some(surface) = self.world_surface() {
             input.for_surface(surface)
         } else {
@@ -528,10 +564,11 @@ impl SurfaceSize {
     }
 
     fn environment(self) -> SurfaceEnvironment {
-        SurfaceEnvironment::new(self.viewport(), self.dpi.unwrap_or(self.scale), self.scale).with(
-            |env| {
-                env.font_scale = self.font_scale;
-                env.hud_scale = self.hud_scale;
+        let base_viewport = ViewportMetrics::new(self.logical).with_safe_area(self.safe_area);
+        SurfaceEnvironment::new(base_viewport, self.dpi.unwrap_or(self.scale), self.scale)
+            .with_font_scale(self.font_scale)
+            .with_hud_scale(self.hud_scale)
+            .with(|env| {
                 env.keyboard_inset_bottom = self.keyboard_inset_bottom;
                 env.hdr_headroom = self.hdr_headroom;
                 env.sdr_white_scale = self.sdr_white_scale;
@@ -540,8 +577,7 @@ impl SurfaceSize {
                 env.high_contrast = self.high_contrast;
                 env.reduced_transparency = self.reduced_transparency;
                 env.pointer_coarse = self.pointer_coarse;
-            },
-        )
+            })
     }
 }
 
@@ -569,6 +605,7 @@ struct Ui {
     root: NodeId,
     text: TextLayoutCache,
     paint: PaintCache,
+    pending_damage: DamageRegion,
     last_damage: DamageRegion,
     list: DrawList,
     announcements: A11yAnnouncementCursor,
@@ -594,7 +631,8 @@ impl Ui {
         let root = tree.spawn(NodeKind::Box, NodeStyle::default());
         let announcements = tree.subscribe_a11y_announcements(root);
         let mut store = DataStore::new();
-        store.set_system_locale(None, direction);
+        let initial_locale = (direction == Direction::Rtl).then_some("und");
+        store.set_system_locale(initial_locale, direction);
         let mut paint = PaintCache::new();
         paint.enable_damage_tracking();
         Self {
@@ -605,6 +643,7 @@ impl Ui {
             root,
             text: TextLayoutCache::new(),
             paint,
+            pending_damage: DamageRegion::EMPTY,
             last_damage: DamageRegion::EMPTY,
             list: DrawList::new(),
             announcements,
@@ -635,9 +674,8 @@ impl Ui {
         let metrics = size.metrics(root, clock);
         let env = size.environment();
         self.store.set_surface_environment(&self.tree, root, env);
-        if let Some(reduced) = env.reduced_motion {
-            self.tree.set_reduced_motion(reduced);
-        }
+        self.tree
+            .set_reduced_motion(env.reduced_motion.unwrap_or(false));
         if let Some(app) = &mut self.app {
             app.mount.set_surface_environment(env);
         }
@@ -649,6 +687,7 @@ impl Ui {
         let published = {
             let mut runtime = self.surface_runtime();
             runtime.set_frame_metrics(metrics);
+            runtime.set_frame_environment(FrameEnvironment::new(root, env));
             if paint {
                 runtime.frame.tree_mut().admit_anim_frame_requests(root);
                 runtime.advance(elapsed);
@@ -695,11 +734,9 @@ impl Ui {
                     |()| None,
                 )
                 .map_err(|_| FRET_ERR_REJECTED)?;
-            self.last_damage = if result.repainted() {
-                self.paint.damage_region()
-            } else {
-                DamageRegion::EMPTY
-            };
+            if result.repainted() {
+                self.pending_damage.merge(self.paint.damage_region());
+            }
         } else {
             runtime
                 .layout_for_input(metrics, SurfaceFrameInput::layout)
@@ -821,7 +858,7 @@ impl Session {
             size,
             direction,
             locale: None,
-            last_ray_points: [None; 4],
+            last_ray_points: Vec::new(),
             clock: FrameClockSample {
                 frame_epoch: 0,
                 dt_seconds: 0.0,
@@ -912,45 +949,86 @@ impl Session {
             .iter()
             .map(|&(name, seat)| (name.into(), seat))
             .collect();
-        let mut material_bindings = Vec::with_capacity(materials.len());
+
+        // Pre-validate every material host path and uniform layout before mutating MaterialRegistry.
+        let mut prepared_materials = Vec::with_capacity(materials.len());
         for material in materials {
+            if self
+                .ui
+                .store
+                .find_path(material.host_path)
+                .is_some_and(|p| self.ui.store.privacy(p) == Some(PathPrivacy::Secret))
+            {
+                return Err(FRET_ERR_INVALID_ARGUMENT);
+            }
             let path = self.ui.store.path(material.host_path);
             let binding = BundleMaterialBinding::new(material.name, path, &material.uniforms)
                 .map_err(|_| FRET_ERR_INVALID_ARGUMENT)?;
-            let generation = self
+            prepared_materials.push((path, MaterialId(material.material_id), binding));
+        }
+
+        let mut registered_materials: Vec<(PathId, MaterialId, MaterialGeneration)> =
+            Vec::with_capacity(prepared_materials.len());
+        let mut material_bindings = Vec::with_capacity(prepared_materials.len());
+        let rollback_materials =
+            |store: &mut DataStore, regs: &[(PathId, MaterialId, MaterialGeneration)]| {
+                for &(path, id, generation) in regs {
+                    store.material_registry_mut().retire(id, generation);
+                    let _ = store.set(path, UiValue::I64(0));
+                }
+            };
+        for (path, id, binding) in prepared_materials {
+            let generation = match self
                 .ui
                 .store
                 .material_registry_mut()
-                .register(MaterialId(material.material_id), binding.layout().clone())
-                .map_err(|_| FRET_ERR_INVALID_ARGUMENT)?;
-            self.ui
+                .register(id, binding.layout().clone())
+            {
+                Ok(generation) => generation,
+                Err(_) => {
+                    rollback_materials(&mut self.ui.store, &registered_materials);
+                    return Err(FRET_ERR_INVALID_ARGUMENT);
+                }
+            };
+            registered_materials.push((path, id, generation));
+            if self
+                .ui
                 .store
-                .set_registered_material(path, MaterialId(material.material_id), generation)
-                .map_err(|_| FRET_ERR_INVALID_ARGUMENT)?;
+                .set_registered_material(path, id, generation)
+                .is_err()
+            {
+                rollback_materials(&mut self.ui.store, &registered_materials);
+                return Err(FRET_ERR_INVALID_ARGUMENT);
+            }
             material_bindings.push(binding);
         }
-        let mut mount = bundle
-            .mount(
-                if entry.is_empty() { "Main" } else { entry },
-                &mut self.ui.tree,
-                &mut self.ui.store,
-                BundleMountOptions::default()
-                    .with_extern_paths(&extern_paths)
-                    .with_actions(actions)
-                    .with_input_roles(&input_roles)
-                    .with_textures(textures)
-                    .with_named_icons(named_icons)
-                    .with(|options| {
-                        options.icons = icons;
-                        options.materials = &material_bindings;
-                    })
-                    .with_tags(CONTROL_TAGS)
-                    .with(|options| options.host_schema_hash = Some(host_schema_hash))
-                    .with_environment(self.size.environment())
-                    .with_virtual_adapters(&self.staged_rows)
-                    .with(|options| options.profile = profile),
-            )
-            .map_err(|_| FRET_ERR_ASSET)?;
+
+        let mut mount = match bundle.mount(
+            if entry.is_empty() { "Main" } else { entry },
+            &mut self.ui.tree,
+            &mut self.ui.store,
+            BundleMountOptions::default()
+                .with_extern_paths(&extern_paths)
+                .with_actions(actions)
+                .with_input_roles(&input_roles)
+                .with_textures(textures)
+                .with_named_icons(named_icons)
+                .with(|options| {
+                    options.icons = icons;
+                    options.materials = &material_bindings;
+                })
+                .with_tags(CONTROL_TAGS)
+                .with(|options| options.host_schema_hash = Some(host_schema_hash))
+                .with_environment(self.size.environment())
+                .with_virtual_adapters(&self.staged_rows)
+                .with(|options| options.profile = profile),
+        ) {
+            Ok(mount) => mount,
+            Err(_) => {
+                rollback_materials(&mut self.ui.store, &registered_materials);
+                return Err(FRET_ERR_ASSET);
+            }
+        };
         if self
             .ui
             .controls
@@ -958,15 +1036,14 @@ impl Session {
             .is_err()
         {
             let _ = mount.unmount(&mut self.ui.tree, &mut self.ui.store);
+            rollback_materials(&mut self.ui.store, &registered_materials);
             return Err(FRET_ERR_ASSET);
         }
         let root = mount.root();
         self.ui.announcements = self.ui.tree.subscribe_a11y_announcements(root);
         let _ = self.ui.tree.remove_subtree(self.ui.root);
         self.ui.root = root;
-        self.ui
-            .tree
-            .set_root_language(self.direction, self.locale.as_deref().map(Into::into));
+        self.sync_language();
         if self.size.world.is_some() {
             let _ = self
                 .ui
@@ -976,6 +1053,7 @@ impl Session {
         self.ui.app = Some(App {
             mount,
             extern_paths,
+            registered_materials,
         });
         self.staged_rows = VirtualAdapters::default();
         self.input_dirty = true;
@@ -989,13 +1067,28 @@ impl Session {
         }
         self.cancel(FRET_CANCEL_HOST)?;
         let app = self.ui.app.take().ok_or(FRET_ERR_NOT_FOUND)?;
+        for (path, id, generation) in app.registered_materials {
+            self.ui.store.material_registry_mut().retire(id, generation);
+            let _ = self.ui.store.set(path, UiValue::I64(0));
+        }
         self.ui
             .controls
             .unmount_bundle(&mut self.ui.tree, &mut self.ui.store, app.mount)
             .map_err(|_| FRET_ERR_REJECTED)?;
         self.ui.root = self.ui.tree.spawn(NodeKind::Box, NodeStyle::default());
         self.ui.announcements = self.ui.tree.subscribe_a11y_announcements(self.ui.root);
+        self.sync_language();
+        if self.size.world.is_some() {
+            let _ = self
+                .ui
+                .tree
+                .set_overlay_host_scope(self.ui.root, OverlayHostScope::WorldSpace3D);
+        }
         self.ui.pending_bundle_batch = None;
+        self.ui.pending_damage = DamageRegion::EMPTY;
+        self.ui.last_damage = DamageRegion::EMPTY;
+        self.last_ray_points.clear();
+        self.packet.reset_atlas();
         self.exposures.clear();
         self.bindings = TelemetryBindings::default();
         self.tick_telemetry();
@@ -1004,6 +1097,10 @@ impl Session {
         self.input_dirty = true;
         self.projection_epoch = self.projection_epoch.wrapping_add(1);
         Ok(())
+    }
+
+    pub(crate) fn reset_atlas(&mut self) {
+        self.packet.reset_atlas();
     }
 
     pub(crate) fn register_font(&mut self, bytes: &[u8]) -> FretResult<()> {
@@ -1063,12 +1160,14 @@ impl Session {
         self.tick_telemetry();
         self.tick_fast_channel();
         self.publish(true)?;
-        self.packet.prepare(
+        let packet = self.packet.prepare(
             &self.ui.list,
             &self.ui.text,
             size.logical,
             size.raster_scale(),
-        )
+        )?;
+        self.ui.last_damage = std::mem::replace(&mut self.ui.pending_damage, DamageRegion::EMPTY);
+        Ok(packet)
     }
 
     fn has_pending_selector_changes(&self) -> bool {
@@ -1262,6 +1361,7 @@ impl Session {
         }
         self.suspended = true;
         self.input_dirty = true;
+        self.last_ray_points.clear();
         self.ui.dispatch(InputEvent::WindowFocus(false));
         Ok(())
     }
@@ -1510,7 +1610,7 @@ impl Session {
             .tree
             .pointer_hit_in(self.ui.root, PointerId::Mouse)
             .is_some()
-            || self.last_ray_points.iter().flatten().any(|&(ray_id, _)| {
+            || self.last_ray_points.iter().any(|&(ray_id, _)| {
                 self.ui
                     .tree
                     .pointer_hit_in(self.ui.root, PointerId::Ray(ray_id))
@@ -1559,14 +1659,28 @@ impl Session {
         self.ui
             .store
             .set_surface_environment(&self.ui.tree, self.ui.root, surface_env);
-        if let Some(reduced) = surface_env.reduced_motion {
-            self.ui.tree.set_reduced_motion(reduced);
-        }
+        self.ui
+            .tree
+            .set_reduced_motion(surface_env.reduced_motion.unwrap_or(false));
         if let Some(app) = &mut self.ui.app {
             app.mount.set_surface_environment(surface_env);
         }
         self.input_dirty = true;
         Ok(())
+    }
+
+    fn sync_language(&mut self) {
+        let store_locale = match (self.locale.as_deref(), self.direction) {
+            (Some(tag), _) => Some(tag),
+            (None, Direction::Rtl) => Some("und"),
+            (None, Direction::Ltr) => None,
+        };
+        self.ui
+            .store
+            .set_system_locale(store_locale, self.direction);
+        self.ui
+            .tree
+            .set_root_language(self.direction, self.locale.as_deref().map(Into::into));
     }
 
     pub(crate) fn set_direction(&mut self, direction: u32) -> FretResult<()> {
@@ -1576,24 +1690,14 @@ impl Session {
             _ => return Err(FRET_ERR_INVALID_ARGUMENT),
         };
         self.direction = direction;
-        self.ui
-            .tree
-            .set_root_language(direction, self.locale.as_deref().map(Into::into));
-        self.ui
-            .store
-            .set_system_locale(self.locale.as_deref(), direction);
+        self.sync_language();
         self.input_dirty = true;
         Ok(())
     }
 
     pub(crate) fn set_locale(&mut self, locale: &str) -> FretResult<()> {
         self.locale = (!locale.is_empty()).then(|| locale.to_owned());
-        self.ui
-            .tree
-            .set_root_language(self.direction, self.locale.as_deref().map(Into::into));
-        self.ui
-            .store
-            .set_system_locale(self.locale.as_deref(), self.direction);
+        self.sync_language();
         self.input_dirty = true;
         Ok(())
     }
@@ -1676,16 +1780,46 @@ impl Session {
     }
 
     pub(crate) fn set_world_space(&mut self, desc: FretWorldSpaceDesc) -> FretResult<()> {
+        let was_world = self.size.world.is_some();
         self.size.apply_world_space(desc)?;
-        let scope = if self.size.world.is_some() {
+        let is_world = self.size.world.is_some();
+        if was_world && !is_world {
+            self.cancel_active_world_rays();
+        }
+        let scope = if is_world {
             OverlayHostScope::WorldSpace3D
         } else {
             OverlayHostScope::Surface
         };
         let _ = self.ui.tree.set_overlay_host_scope(self.ui.root, scope);
-        self.last_ray_points = [None; 4];
+        self.last_ray_points.clear();
         self.input_dirty = true;
         Ok(())
+    }
+
+    fn cancel_active_world_rays(&mut self) {
+        let mut ray_ids: Vec<u32> = self.last_ray_points.iter().map(|&(id, _)| id).collect();
+        for (surface, capture) in self.ui.tree.pointer_captures() {
+            if surface == self.ui.root
+                && let PointerId::Ray(id) = capture.id()
+                && !ray_ids.contains(&id)
+            {
+                ray_ids.push(id);
+            }
+        }
+        for ray_id in ray_ids {
+            let id = PointerId::Ray(ray_id);
+            if self.ui.tree.pointer_capture(id).is_some() {
+                self.track_occupants(|session| {
+                    session.ui.dispatch(InputEvent::PointerCancel { id });
+                });
+            }
+            if self.ui.tree.pointer_hit_in(self.ui.root, id).is_some() {
+                self.track_occupants(|session| {
+                    session.ui.dispatch(InputEvent::PointerLeave { id });
+                });
+            }
+        }
     }
 
     pub(crate) fn world_clip_matrix(&self, view_projection: [f32; 16]) -> FretResult<[f32; 16]> {
@@ -1733,36 +1867,30 @@ impl Session {
     }
 
     fn remember_ray_point(&mut self, ray_id: u32, point: [f32; 2]) -> Option<[f32; 2]> {
-        for slot in &mut self.last_ray_points {
-            if let Some((id, prev)) = slot
-                && *id == ray_id
-            {
-                let old = *prev;
-                *prev = point;
-                return Some(old);
-            }
+        if let Some((_, prev)) = self
+            .last_ray_points
+            .iter_mut()
+            .find(|(id, _)| *id == ray_id)
+        {
+            let old = *prev;
+            *prev = point;
+            return Some(old);
         }
-        for slot in &mut self.last_ray_points {
-            if slot.is_none() {
-                *slot = Some((ray_id, point));
-                return None;
-            }
+        if self.last_ray_points.len() >= MAX_TRACKED_RAYS {
+            self.last_ray_points.remove(0);
         }
-        self.last_ray_points[0] = Some((ray_id, point));
+        self.last_ray_points.push((ray_id, point));
         None
     }
 
     fn clear_ray_point(&mut self, ray_id: u32) {
-        for slot in &mut self.last_ray_points {
-            if slot.is_some_and(|(id, _)| id == ray_id) {
-                *slot = None;
-            }
-        }
+        self.last_ray_points.retain(|(id, _)| *id != ray_id);
     }
 
     pub(crate) fn world_ray_pointer(
         &mut self,
         event: FretWorldRayEvent,
+        need_hit: bool,
         issue: impl FnOnce() -> FretResult<u32>,
     ) -> FretResult<(FretWorldHit, bool)> {
         if event.reserved != 0
@@ -1777,13 +1905,23 @@ impl Session {
             return Err(FRET_ERR_INVALID_ARGUMENT);
         }
         let modifiers = modifiers_from_bits(event.modifiers)?;
-        let (quad, cull) = self.size.world_quad().ok_or(FRET_ERR_INVALID_ARGUMENT)?;
-        let pointer_id = PointerId::Ray(event.ray_id);
-        match event.phase {
-            FRET_POINTER_CANCEL => {
+        let validated_button = match event.phase {
+            FRET_POINTER_MOVE | FRET_POINTER_CANCEL | FRET_POINTER_LEAVE => {
                 if event.button != 0 {
                     return Err(FRET_ERR_INVALID_ARGUMENT);
                 }
+                None
+            }
+            FRET_POINTER_DOWN | FRET_POINTER_UP => Some(pointer_button(event.button)?),
+            _ => return Err(FRET_ERR_INVALID_ARGUMENT),
+        };
+        let (quad, cull) = self.size.world_quad().ok_or(FRET_ERR_INVALID_ARGUMENT)?;
+        if self.suspended {
+            return Err(FRET_ERR_BUSY);
+        }
+        let pointer_id = PointerId::Ray(event.ray_id);
+        match event.phase {
+            FRET_POINTER_CANCEL => {
                 self.clear_ray_point(event.ray_id);
                 let consumed = self.input_decoded(DecodedInput {
                     event: InputEvent::PointerCancel { id: pointer_id },
@@ -1793,9 +1931,6 @@ impl Session {
                 return Ok((FretWorldHit::default(), consumed));
             }
             FRET_POINTER_LEAVE => {
-                if event.button != 0 {
-                    return Err(FRET_ERR_INVALID_ARGUMENT);
-                }
                 self.clear_ray_point(event.ray_id);
                 let consumed = self.input_decoded(DecodedInput {
                     event: InputEvent::PointerLeave { id: pointer_id },
@@ -1804,21 +1939,30 @@ impl Session {
                 })?;
                 return Ok((FretWorldHit::default(), consumed));
             }
-            FRET_POINTER_MOVE | FRET_POINTER_DOWN | FRET_POINTER_UP => {}
-            _ => return Err(FRET_ERR_INVALID_ARGUMENT),
+            _ => {}
         }
         let ray = Ray3 {
             origin: event.ray.origin,
             dir: event.ray.dir,
         };
         let captured = self.ui.tree.pointer_capture(pointer_id).is_some();
+        let scene_distance = (event.max_distance > 0.0).then_some(event.max_distance);
         let hit = if captured {
             quad.project_capture(ray)
         } else {
             quad.pick(ray, cull)
-                .filter(|hit| event.max_distance <= 0.0 || hit.distance <= event.max_distance)
+                .filter(|hit| !ray_depth_occluded(hit.distance, scene_distance))
         };
         let Some(hit) = hit else {
+            if captured {
+                self.clear_ray_point(event.ray_id);
+                let consumed = self.input_decoded(DecodedInput {
+                    event: InputEvent::PointerCancel { id: pointer_id },
+                    pointer_modifiers: Some(modifiers),
+                    pointer_seat: None,
+                })?;
+                return Ok((FretWorldHit::default(), consumed));
+            }
             if event.phase == FRET_POINTER_MOVE
                 && self
                     .ui
@@ -1838,9 +1982,6 @@ impl Session {
         let prev = self.remember_ray_point(event.ray_id, [hit.x, hit.y]);
         let core_event = match event.phase {
             FRET_POINTER_MOVE => {
-                if event.button != 0 {
-                    return Err(FRET_ERR_INVALID_ARGUMENT);
-                }
                 let delta = if event.dx != 0.0 || event.dy != 0.0 {
                     [event.dx, event.dy]
                 } else if let Some(prev) = prev {
@@ -1850,14 +1991,10 @@ impl Session {
                 };
                 PointerPhase::Move(delta).at(pointer_id, [hit.x, hit.y])
             }
-            FRET_POINTER_DOWN => {
-                let button = pointer_button(event.button)?;
-                PointerPhase::Down(button).at(pointer_id, [hit.x, hit.y])
-            }
-            FRET_POINTER_UP => {
-                let button = pointer_button(event.button)?;
-                PointerPhase::Up(button).at(pointer_id, [hit.x, hit.y])
-            }
+            FRET_POINTER_DOWN => PointerPhase::Down(validated_button.expect("validated button"))
+                .at(pointer_id, [hit.x, hit.y]),
+            FRET_POINTER_UP => PointerPhase::Up(validated_button.expect("validated button"))
+                .at(pointer_id, [hit.x, hit.y]),
             _ => unreachable!(),
         };
         let consumed = self.input_decoded(DecodedInput {
@@ -1865,11 +2002,11 @@ impl Session {
             pointer_modifiers: Some(modifiers),
             pointer_seat: None,
         })?;
-        let node = match self.hit([hit.x, hit.y]) {
-            Some(node) => self.expose(node, issue)?,
-            None => FretNodeHandle::default(),
-        };
-        Ok((
+        let out_hit = if need_hit {
+            let node = match self.hit([hit.x, hit.y]) {
+                Some(node) => self.expose(node, issue)?,
+                None => FretNodeHandle::default(),
+            };
             FretWorldHit {
                 hit: 1,
                 front_facing: u32::from(hit.front_facing),
@@ -1878,9 +2015,11 @@ impl Session {
                 distance: hit.distance,
                 reserved: 0,
                 node,
-            },
-            consumed,
-        ))
+            }
+        } else {
+            FretWorldHit::default()
+        };
+        Ok((out_hit, consumed))
     }
 
     pub(crate) fn pull_rows(&self, first: u64, count: u32) -> FretResult<FretVirtualRows> {
@@ -3599,5 +3738,30 @@ export component Main() {
             session.ui.store.public_value(dir_path),
             Some(&UiValue::Str("ltr".into()))
         );
+
+        // Explicit RTL with empty locale must survive across frames without reverting to LTR.
+        session.set_direction(FRET_DIRECTION_RTL).unwrap();
+        session.render(FretFrameDesc::default()).unwrap();
+        assert_eq!(session.ui.tree.root_direction(), Direction::Rtl);
+        assert_eq!(
+            session.ui.store.public_value(dir_path),
+            Some(&UiValue::Str("rtl".into()))
+        );
+
+        // Reduced motion transitioning REDUCE -> UNSPECIFIED must clear reduced_motion back to false.
+        session
+            .set_environment(FretSurfaceEnvironment {
+                reduced_motion: FRET_REDUCED_MOTION_REDUCE,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(session.ui.tree.reduced_motion());
+        session
+            .set_environment(FretSurfaceEnvironment {
+                reduced_motion: FRET_REDUCED_MOTION_UNSPECIFIED,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!session.ui.tree.reduced_motion());
     }
 }

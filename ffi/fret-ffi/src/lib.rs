@@ -16,6 +16,7 @@ mod telemetry;
 mod virtual_rows;
 
 use std::{
+    collections::BTreeSet,
     mem::{self, MaybeUninit},
     panic::{AssertUnwindSafe, catch_unwind},
     ptr::{self, NonNull},
@@ -24,14 +25,14 @@ use std::{
 
 use arena::{Allocator, Owned};
 use fret_core::{
-    ActiveInputDevice, InputEvent, NavDirection, PointerButton, PointerId, SeatId, Utf16Range,
+    ActiveInputDevice, InputEvent, NavDirection, PointerButton, PointerId, SeatId,
     input::PointerPhase,
 };
 use fret_data::schema::{UniformDescriptor, UniformSemantic, UniformType};
 use fret_render::{Icon, TextureId, UiSurface};
 use input::{
     ValidatedBatch, decode_key_event, decode_touch_event, gamepad_axis_from_abi,
-    gamepad_button_from_abi,
+    gamepad_button_from_abi, validate_ime_preedit,
 };
 use session::{AppAsset, ParsedMaterial, Session, handle_id, split_handle};
 
@@ -462,6 +463,9 @@ session_call! {
                 .checked_mul(mem::size_of::<FretMaterialBinding>())
                 .ok_or(FRET_ERR_CAPACITY)?;
             name_budget = name_budget.checked_sub(mat_bytes).ok_or(FRET_ERR_CAPACITY)?;
+            let mut seen_mat_ids = BTreeSet::new();
+            let mut seen_mat_names = BTreeSet::new();
+            let mut seen_mat_paths = BTreeSet::new();
             for item in read_slice(res.materials, res.material_count)? {
                 if item.reserved != 0 || item.material_id == 0 {
                     return Err(FRET_ERR_INVALID_ARGUMENT);
@@ -472,7 +476,12 @@ session_call! {
                     .ok_or(FRET_ERR_CAPACITY)?;
                 let name = item.name.utf8()?;
                 let host_path = item.host_path.utf8()?;
-                if name.is_empty() || host_path.is_empty() {
+                if name.is_empty()
+                    || host_path.is_empty()
+                    || !seen_mat_ids.insert(item.material_id)
+                    || !seen_mat_names.insert(name)
+                    || !seen_mat_paths.insert(host_path)
+                {
                     return Err(FRET_ERR_INVALID_ARGUMENT);
                 }
                 let u_bytes = item
@@ -480,8 +489,9 @@ session_call! {
                     .checked_mul(mem::size_of::<FretMaterialUniform>())
                     .ok_or(FRET_ERR_CAPACITY)?;
                 name_budget = name_budget.checked_sub(u_bytes).ok_or(FRET_ERR_CAPACITY)?;
-                let mut uniforms = Vec::with_capacity(item.uniform_count);
-                for u in read_slice(item.uniforms, item.uniform_count)? {
+                let raw_uniforms = read_slice(item.uniforms, item.uniform_count)?;
+                let mut uniforms = Vec::with_capacity(raw_uniforms.len());
+                for u in raw_uniforms {
                     if u.required > 1 {
                         return Err(FRET_ERR_INVALID_ARGUMENT);
                     }
@@ -546,6 +556,17 @@ session_call! {
     /// Checks a font and registers its bytes with this surface's font resolver.
     fn fret_session_register_font(font: FretBytes) |s, _generation| {
         s.register_font(font.read()?)
+    }
+}
+
+session_call! {
+    /// Resets the session's persistent glyph/icon atlas (for device-lost or dropped-frame recovery).
+    ///
+    /// The next successful frame re-uploads all visible glyphs/icons and stamps `FRET_ATLAS_RESET`
+    /// on `atlas_ops[0].flags`.
+    fn fret_session_reset_atlas() |s, _generation| {
+        s.reset_atlas();
+        Ok(())
     }
 }
 
@@ -730,17 +751,13 @@ session_call! {
         if text.len > s.max_asset {
             return Err(FRET_ERR_CAPACITY);
         }
-        if has_selection > 1
-            || (has_selection == 0 && (selection_start_utf16 != 0 || selection_end_utf16 != 0))
-            || (has_selection == 1 && selection_start_utf16 > selection_end_utf16)
-        {
-            return Err(FRET_ERR_INVALID_ARGUMENT);
-        }
         let preedit = text.utf8()?;
-        let selection_utf16 = (has_selection != 0).then_some(Utf16Range::new(
-            selection_start_utf16 as usize,
-            selection_end_utf16 as usize,
-        ));
+        let selection_utf16 = validate_ime_preedit(
+            preedit,
+            has_selection,
+            selection_start_utf16,
+            selection_end_utf16,
+        )?;
         write_out(consumed, || {
             s.input(InputEvent::ImePreedit {
                 text: preedit.into(),
@@ -801,6 +818,9 @@ session_call! {
     fn fret_session_set_environment(env: *const FretSurfaceEnvironment) |s, _generation| {
         checked_ptr(env)?;
         let env = descriptor(env)?;
+        if env.chain.s_type != 0 && env.chain.s_type != FRET_CHAIN_SURFACE_ENVIRONMENT {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
         no_chain(env.chain.next_in_chain)?;
         s.set_environment(env)
     }
@@ -844,6 +864,9 @@ session_call! {
     fn fret_session_set_world_space(desc: *const FretWorldSpaceDesc) |s, _generation| {
         checked_ptr(desc)?;
         let desc = descriptor(desc)?;
+        if desc.chain.s_type != 0 && desc.chain.s_type != FRET_CHAIN_WORLD_SPACE_3D {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
         no_chain(desc.chain.next_in_chain)?;
         s.set_world_space(desc)
     }
@@ -894,8 +917,11 @@ session_call! {
         if !out_hit.is_null() {
             checked_ptr(out_hit)?;
         }
-        let (hit, consumed) =
-            s.world_ray_pointer(descriptor(event)?, || Pool::issue(generation))?;
+        let (hit, consumed) = s.world_ray_pointer(
+            descriptor(event)?,
+            !out_hit.is_null(),
+            || Pool::issue(generation),
+        )?;
         if !out_hit.is_null() {
             // SAFETY: Checked nonnull and aligned writable output slot.
             out_hit.write(hit);

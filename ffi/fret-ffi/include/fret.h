@@ -618,6 +618,9 @@ FretStatus fret_session_load_fretb(FretContextPool *, FretContextHandle, FretSes
 /* Invalidates the mounted nodes, publishes cancellation, and leaves input suspended. */
 FretStatus fret_session_unload_fretb(FretContextPool *, FretContextHandle, FretSessionHandle);
 FretStatus fret_session_register_font(FretContextPool *, FretContextHandle, FretSessionHandle, FretBytes);
+/* Resets the persistent glyph/icon atlas (e.g. after GPU device-lost or a dropped frame).
+ * The next successful frame re-uploads all visible tiles and stamps FRET_ATLAS_RESET on atlas_ops[0]. */
+FretStatus fret_session_reset_atlas(FretContextPool *, FretContextHandle, FretSessionHandle);
 FretStatus fret_session_frame(FretContextPool *, FretContextHandle, FretSessionHandle, const FretFrameDesc *, FretRenderPacket *);
 /* Resolves an entry component's authored &handle without the & prefix, or a retained node key. */
 FretStatus fret_session_find_node(FretContextPool *, FretContextHandle, FretSessionHandle, FretBytes, FretNodeHandle *);

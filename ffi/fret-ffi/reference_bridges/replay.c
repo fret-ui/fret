@@ -49,8 +49,9 @@ static int fits_rectangle(const uint32_t origin[2], const uint32_t extent[2], co
            (uint64_t)origin[1] + extent[1] <= texture[1];
 }
 
-static int sampled_resource(const FretRenderPacket *packet, FretResourceRef resource,
-                            FretResourceRef attachment, size_t pass_idx) {
+static int sampled_resource(const FretRenderPacket *packet, const FretReferenceRecorder *recorder,
+                            FretResourceRef resource, FretResourceRef attachment, size_t pass_idx) {
+    size_t i;
     uint32_t origin[2], extent[2];
     switch (resource.kind) {
     case FRET_RESOURCE_NONE: return resource.id == 0;
@@ -59,8 +60,16 @@ static int sampled_resource(const FretRenderPacket *packet, FretResourceRef reso
         return !(attachment.kind == resource.kind && attachment.id == resource.id) &&
                texture_region(packet, resource, FRET_USAGE_SAMPLED, pass_idx, origin, extent);
     case FRET_RESOURCE_ATLAS:
-        /* Persistent atlas pages uploaded on earlier frames remain resident when a steady-state
-         * frame emits zero atlas_ops. */
+        for (i = 0; i < packet->atlas_op_count; ++i) {
+            if (packet->atlas_ops[i].page == resource.id) return 1;
+        }
+        /* After a reset barrier, prior pages are discarded so every sampled page must upload. */
+        if (packet->atlas_op_count > 0 && (packet->atlas_ops[0].flags & FRET_ATLAS_RESET) != 0) {
+            return 0;
+        }
+        if (recorder && recorder->has_atlas_page) {
+            return recorder->has_atlas_page(recorder->user, resource.id) != 0;
+        }
         return 1;
     default: return 0;
     }
@@ -85,8 +94,8 @@ static int graphics(const FretRenderPacket *packet, const FretReferenceRecorder 
         if (cmd->instances.count == 0 ||
             !range_fits(cmd->instances, packet->auxiliary.start / FRET_INSTANCE_STRIDE) ||
             !range_fits(cmd->payload, packet->material_payloads.len) ||
-            !sampled_resource(packet, cmd->source, pass->target, pass_idx) ||
-            !sampled_resource(packet, cmd->secondary_source, pass->target, pass_idx)) {
+            !sampled_resource(packet, recorder, cmd->source, pass->target, pass_idx) ||
+            !sampled_resource(packet, recorder, cmd->secondary_source, pass->target, pass_idx)) {
             ok = 0;
             break;
         }
@@ -154,6 +163,7 @@ int fret_reference_uploads(const FretRenderPacket *packet, const FretReferenceRe
         FretBytes bytes;
         uint32_t bpp = op->format == FRET_FORMAT_R8_UNORM ? 1u : 4u;
         if ((op->format != FRET_FORMAT_R8_UNORM && op->format != FRET_FORMAT_RGBA8_UNORM_SRGB) ||
+            (i > 0 && (op->flags & FRET_ATLAS_RESET) != 0) ||
             op->row_pitch == 0 || op->row_pitch % 256 != 0 || op->staging.start % 512 != 0 ||
             (uint64_t)op->extent[0] * bpp > op->row_pitch ||
             (uint64_t)op->extent[1] * op->row_pitch != op->staging.count ||

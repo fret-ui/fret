@@ -505,6 +505,44 @@ pub(crate) fn decode_touch_event(event: FretTouchEvent) -> FretResult<DecodedInp
     })
 }
 
+pub(crate) fn validate_ime_preedit(
+    text: &str,
+    has_selection: u32,
+    start: u32,
+    end: u32,
+) -> FretResult<Option<Utf16Range>> {
+    if has_selection > 1 {
+        return Err(FRET_ERR_INVALID_ARGUMENT);
+    }
+    if has_selection == 0 {
+        if start != 0 || end != 0 {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        return Ok(None);
+    }
+    if start > end {
+        return Err(FRET_ERR_INVALID_ARGUMENT);
+    }
+    let start = start as usize;
+    let end = end as usize;
+    let mut utf16 = 0usize;
+    let mut start_ok = start == 0;
+    let mut end_ok = end == 0;
+    for ch in text.chars() {
+        utf16 += ch.len_utf16();
+        if utf16 == start {
+            start_ok = true;
+        }
+        if utf16 == end {
+            end_ok = true;
+        }
+    }
+    if !start_ok || !end_ok {
+        return Err(FRET_ERR_INVALID_ARGUMENT);
+    }
+    Ok(Some(Utf16Range::new(start, end)))
+}
+
 fn text_slice(range: FretTapeRange, tape: &[u8]) -> FretResult<&str> {
     let start = range.offset as usize;
     let end = start
@@ -683,8 +721,7 @@ fn validate_event(event: &FretInputEvent, text_tape: &[u8]) -> FretResult<()> {
             Ok(())
         }
         FRET_INPUT_IME_PREEDIT => {
-            if event.phase > 1
-                || event.button != 0
+            if event.button != 0
                 || event.navigation != 0
                 || event.modifiers != 0
                 || event.x != 0.0
@@ -694,13 +731,8 @@ fn validate_event(event: &FretInputEvent, text_tape: &[u8]) -> FretResult<()> {
             {
                 return Err(FRET_ERR_INVALID_ARGUMENT);
             }
-            if event.phase == 0 && (event.device != 0 || event.seat != 0) {
-                return Err(FRET_ERR_INVALID_ARGUMENT);
-            }
-            if event.phase == 1 && event.device > event.seat {
-                return Err(FRET_ERR_INVALID_ARGUMENT);
-            }
-            let _ = text_slice(event.text, text_tape)?;
+            let text = text_slice(event.text, text_tape)?;
+            let _ = validate_ime_preedit(text, event.phase, event.device, event.seat)?;
             Ok(())
         }
         _ => Err(FRET_ERR_INVALID_ARGUMENT),

@@ -3,6 +3,7 @@
 
 #include "fret.h"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <new>
@@ -231,6 +232,9 @@ struct ShaderModuleView {
 }
 
 [[nodiscard]] inline std::uint32_t abi_version() noexcept { return ::fret_abi_version(); }
+[[nodiscard]] inline float world_raster_scale(float projected_density) noexcept {
+    return ::fret_world_raster_scale(projected_density);
+}
 
 // A zero id is empty. The noexcept deleter retains any parent state needed to destroy the handle.
 template <class Handle, class Deleter>
@@ -359,6 +363,7 @@ public:
     // Unload invalidates mounted node handles and suspends input until resume().
     Status unload_fretb() noexcept { return call(::fret_session_unload_fretb); }
     Status register_font(ByteSpan font) noexcept { return call(::fret_session_register_font, to_bytes(font)); }
+    Status reset_atlas() noexcept { return call(::fret_session_reset_atlas); }
 
     Result<RenderPacketView> frame(const FretFrameDesc& desc = {}) noexcept {
         RenderPacketView view{};
@@ -430,6 +435,11 @@ public:
     Result<FretDamageRegion> damage_region() noexcept { return read<FretDamageRegion>(::fret_session_damage_region); }
     Status set_world_space(const FretWorldSpaceDesc& desc) noexcept {
         return call(::fret_session_set_world_space, &desc);
+    }
+    Result<std::array<float, 16>> world_clip_matrix(std::span<const float, 16> view_projection) noexcept {
+        std::array<float, 16> clip{};
+        const auto status = call(::fret_session_world_clip_matrix, view_projection.data(), clip.data());
+        return {status, clip};
     }
     Result<FretWorldHit> world_ray_hit_test(const FretRay3& ray) noexcept {
         return read<FretWorldHit>(::fret_session_world_ray_hit_test, &ray);
