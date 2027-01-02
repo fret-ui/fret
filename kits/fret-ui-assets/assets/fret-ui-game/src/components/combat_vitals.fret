@@ -82,6 +82,8 @@ export component VitalBar(
                         radius: .concentric,
                         corner_smoothing: $GameTokens.radius_smoothing,
                     ) as export part segment = game_combat_vitals_track: Skin<Paint> {
+                        export part shield = game_combat_vitals_shield: Skin<Paint>
+                        export slot overlay
                         CombatVitalsTrail()
                             as export part trail = game_combat_vitals_trail: Skin<Paint>
                         CombatVitalsFill()

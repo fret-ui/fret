@@ -99,7 +99,6 @@ export(package) component PartyFrameEntry(
         w: .fill,
         gap: $GameTokens.space_xs,
         radius: .concentric,
-        radius_start: 0dp,
         corner_smoothing: $GameTokens.radius_smoothing,
         role: .listitem,
         hit: .none,

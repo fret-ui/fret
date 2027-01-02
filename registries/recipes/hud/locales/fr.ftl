@@ -12,6 +12,7 @@ fret-ui-hud-keybind-instruction = Appuyez sur une touche ou un bouton
 fret-ui-hud-keybind-cancelled = Capture annulée
 fret-ui-hud-keybind-conflict = Raccourci déjà utilisé
 fret-ui-hud-keybind-clear-action = { $clear } le raccourci de { $action }
+fret-ui-hud-keybind-unbound = Non assigné
 fret-ui-hud-hotbar = Barre de raccourcis
 fret-ui-hud-hotbar-count =
     { $count ->

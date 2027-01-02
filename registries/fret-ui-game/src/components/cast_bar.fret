@@ -74,7 +74,6 @@ export component CastBar(
             ticks: channel_ticks,
             w: inline_track ? 1fr : 100%,
             h: compact ? 4dp : 10dp * $GameViewportTokens.scale,
-            outline: { width: 1px, color: $GameTokens.outline, offset: 0px },
             overflow: .clip,
         ) as export part track = game_cast_bar_track: Skin<Paint> {
             CastBarFill() as export part fill_ink = game_cast_bar_fill: Skin<Paint>

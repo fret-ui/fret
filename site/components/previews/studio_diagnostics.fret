@@ -1,5 +1,7 @@
 @fret(1)
 
+import "@fret_ui/app" as app
+
 import "@fret_ui/studio" as studio
 
 extern readonly theme_name: String = "showcase.theme"
@@ -13,9 +15,46 @@ const sample_assets: List<studio::AssetItem> = [
     { id: 4u64, label: "BossIntro.anim", kind_label: "Clip" },
 ]
 
+const sample_frames: studio::FrameHistoryView = {
+    bars: [
+        { frame: 101u64, ms: 6.8, start: 0.00, width: 0.075, height: 0.34, over: false },
+        { frame: 102u64, ms: 7.4, start: 0.083, width: 0.075, height: 0.37, over: false },
+        { frame: 103u64, ms: 8.1, start: 0.166, width: 0.075, height: 0.405, over: false },
+        { frame: 104u64, ms: 12.6, start: 0.25, width: 0.075, height: 0.63, over: false },
+        { frame: 105u64, ms: 17.8, start: 0.333, width: 0.075, height: 0.89, over: true },
+        { frame: 106u64, ms: 9.2, start: 0.416, width: 0.075, height: 0.46, over: false },
+        { frame: 107u64, ms: 7.6, start: 0.50, width: 0.075, height: 0.38, over: false },
+        { frame: 108u64, ms: 8.0, start: 0.583, width: 0.075, height: 0.40, over: false },
+        { frame: 109u64, ms: 11.4, start: 0.666, width: 0.075, height: 0.57, over: false },
+        { frame: 110u64, ms: 18.4, start: 0.75, width: 0.075, height: 0.92, over: true },
+        { frame: 111u64, ms: 7.9, start: 0.833, width: 0.075, height: 0.395, over: false },
+        { frame: 112u64, ms: 6.5, start: 0.916, width: 0.075, height: 0.325, over: false },
+    ],
+    lines: [
+        { ms: 16.67, height: 0.833 },
+        { ms: 8.33, height: 0.417 },
+    ],
+}
+
+const sample_logs: List<studio::LogEntry> = [
+    { id: 1u64, time: "14:02:11", level: .Info, message: "Mounted HeroArmor.mesh (14,820 tris, 2 LODs)", detail: "assets/meshes/characters/HeroArmor.mesh" },
+    { id: 2u64, time: "14:02:12", level: .Success, message: "Shader cache warm — 0 steady-state frame allocations", detail: "wgpu pipeline ready in 4.2 ms" },
+    { id: 3u64, time: "14:02:14", level: .Warning, message: "Frame #105 exceeded 16.67 ms budget (17.80 ms)", detail: "Shadow cascade upload triggered spike" },
+    { id: 4u64, time: "14:02:15", level: .Error, message: "EmberCoat.mat normal map mip 3 missing — fell back to mip 2", detail: "Re-import with BC5 compression enabled" },
+    { id: 5u64, time: "14:02:18", level: .Info, message: "Hot-reloaded scene blueprint in 1.4 ms", detail: "Retained 100% of active viewport state" },
+]
+
 export component Demo() {
     state selected_asset: RowKey? = 1u64
     state ref_status: studio::ReferenceFieldStatus = .Assigned
+    state ref_note: String = "HeroArmor.mesh bound"
+    state logs_cleared: Bool = false
+    state show_info: Bool = true
+    state show_warning: Bool = true
+    state show_error: Bool = true
+    state show_success: Bool = true
+    let active_logs: List<studio::LogEntry> = logs_cleared ? [] : sample_logs
+
     scroll_view(
         w: $view.w,
         h: $view.h,
@@ -44,12 +83,22 @@ export component Demo() {
             row(w: 100%, gap: $studio::StudioTokens.space.md, align_y: .center, wrap: true) {
                 studio::AssetReferenceField(
                     label: "Primary Mesh",
-                    reference: "HeroArmor.mesh",
-                    subtitle: "meshes/characters",
+                    reference: ref_status == .Missing ? "" : "HeroArmor.mesh",
+                    subtitle: ref_note,
                     status: ref_status,
                 ) {
-                    on clear => set ref_status = .Missing
-                    on pick => set ref_status = .Assigned
+                    on clear => {
+                        set ref_status = .Missing
+                        set ref_note = "Reference cleared"
+                    }
+                    on pick => {
+                        set ref_status = .Assigned
+                        set ref_note = "Rebound HeroArmor.mesh"
+                    }
+                    on locate => {
+                        set selected_asset = 1u64
+                        set ref_note = "Located in Project Assets"
+                    }
                 }
                 studio::DiffStat(added: 142, removed: 38, show_blocks: true)
             }
@@ -60,10 +109,25 @@ export component Demo() {
                 view_height: 112dp,
             )
             studio::FrameHistoryBarChart(
-                label: "Frame Pacing (16.6 ms budget)",
+                view: sample_frames,
+                label: "Frame Pacing (16.67 ms / 8.33 ms budgets)",
                 plot_height: 88dp,
             )
-            studio::LogConsole(h: 136dp)
+            studio::LogConsole(
+                rows: active_logs,
+                info <=> show_info,
+                warning <=> show_warning,
+                error <=> show_error,
+                success <=> show_success,
+                view_height: 136dp,
+            ) {
+                on clear => set logs_cleared = true
+            }
+            if logs_cleared {
+                app::Button(label: "Restore Sample Logs", variant: .Outline, size: .Sm) {
+                    on activate => set logs_cleared = false
+                }
+            }
         }
     }
 }

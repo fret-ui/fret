@@ -110,6 +110,8 @@ export { Story as StudioGallery } from "./studio/gallery.fret"
 
 export { Story as StudioWorkspace } from "./studio/workspace.fret"
 
+export const kenney_ui_panel_brown_corners: AssetRef<Image> = "assets/kenney/ui/panel_brown_corners_a.png"
+
 export component AppRenderingPrimitives() {
     RenderingPrimitives()
 }

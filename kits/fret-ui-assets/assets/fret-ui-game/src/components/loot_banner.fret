@@ -35,10 +35,10 @@ export component LootBanner(
         respect_safe_area: respect_safe_area,
         ...root,
     ) as export part root = game_loot_banner_root: Skin<Paint, Typography, Motion> {
-        export part stripe = game_loot_banner_stripe: Skin<Paint>
         export part icon = game_loot_banner_icon: Skin<Paint>
         export part rarity = game_loot_banner_rarity: Skin<Paint, Typography>
         export part title = game_loot_banner_title: Skin<Paint, Typography>
         export part power = game_loot_banner_power: Skin<Paint, Typography>
+        fill => slot
     }
 }

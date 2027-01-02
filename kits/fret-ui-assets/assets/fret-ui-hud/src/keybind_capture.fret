@@ -67,13 +67,14 @@ const default_binding: String = "Key(E)"
 /// The controller projects capture status. The host accepts or rejects binding changes.
 export component KeybindCapture(
     action_label: String = t("fret-ui-hud-keybind-interact"),
-    binding: String = default_binding,
+    binding: String? = null,
     default_value: String? = null,
     allow_modifiers: Bool = true,
     disabled: Bool = false,
     read_only: Bool = false,
     allow_unbind: Bool = false,
     unbind_label: String = t("fret-ui-hud-keybind-clear"),
+    unbound_label: String = t("fret-ui-hud-keybind-unbound"),
     conflict: String = "",
     has_conflict: Bool = false,
     instruction: String = t("fret-ui-hud-keybind-instruction"),
@@ -87,16 +88,19 @@ export component KeybindCapture(
     event cancel()
     event clear()
     state capture_cancelled: Bool = false
+    state uncontrolled_binding: String? = null
 
+    let resolved_default = default_value ?? default_binding
+    let displayed_binding = binding ?? uncontrolled_binding ?? resolved_default
     let conflict_text = conflict != "" ? conflict : has_conflict ? t("fret-ui-hud-keybind-conflict") : ""
     let show_conflict = conflict_text != ""
     let show_cancelled = !show_conflict && (capture_cancelled || cancelled)
     let feedback = show_cancelled ? cancelled_label : conflict_text
-    let is_cleared = binding == ""
+    let is_cleared = displayed_binding == ""
 
     col &capture(
         value: binding,
-        default_value: default_value,
+        default_value: resolved_default,
         allow_modifiers: allow_modifiers,
         disabled: disabled,
         read_only: read_only,
@@ -111,6 +115,9 @@ export component KeybindCapture(
         }
         on change(next) => {
             set capture_cancelled = false
+            if binding == null {
+                set uncontrolled_binding = next
+            }
             emit self::change(next)
         }
         on cancel => {
@@ -137,7 +144,7 @@ export component KeybindCapture(
                 role: .button,
                 disabled: disabled,
                 read_only: read_only,
-                a11y_label: f"{action_label}: {binding}",
+                a11y_label: f"{action_label}: {is_cleared ? unbound_label : displayed_binding}",
                 described_by: feedback == "" ? null : &status,
             )
                 @wire(headless::InputCapture::Trigger)
@@ -147,7 +154,7 @@ export component KeybindCapture(
                     described_by: null
                 }
                 text(
-                    is_cleared ? "—" : binding,
+                    is_cleared ? "—" : displayed_binding,
                     direction: .ltr,
                     skin: CapturePromptSkin(
                         conflict: show_conflict,

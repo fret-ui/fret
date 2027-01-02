@@ -10,26 +10,6 @@ const compass_marks: List<game::CompassMark> = [
     { id: 3u64, glyph: "Camp", angle: 74deg, distance: "240m", elevation: .Below, faction: .Squad },
 ]
 
-const quests: List<game::Quest> = [
-    {
-        id: 1u64,
-        label: "The Cinder Spire",
-        tracked: true,
-        objectives: [
-            { id: 11u64, label: "Speak with Archmage Lyra", completed: true, count_text: "1 / 1" },
-            { id: 12u64, label: "Ignite the ward braziers", count_text: "2 / 3", progress: 0.66 },
-            { id: 13u64, label: "Claim the Sunforged Relic", count_text: "0 / 1" },
-        ],
-    },
-    {
-        id: 2u64,
-        label: "Alchemist's Request",
-        objectives: [
-            { id: 21u64, label: "Gather Frost Lotus petals", count_text: "4 / 6", progress: 0.66 },
-        ],
-    },
-]
-
 const dialogue_choices: List<game::DialogChoice> = [
     { id: 1u64, label: "Storm the main gate", binding: "1", gamepad_binding: "A" },
     { id: 2u64, label: "Take the flooded aqueduct", binding: "2", gamepad_binding: "B" },
@@ -37,9 +17,37 @@ const dialogue_choices: List<game::DialogChoice> = [
 ]
 
 export component Demo() {
+    state q1_collapsed: Bool = false
+    state q2_collapsed: Bool = false
+    state tracked_quest: RowKey = 1u64
     state speaker_idx: Int = 0
+    state dialogue_step: Int = 0
     state dialogue_line: String = "The spire's outer wards falter at dusk. Choose our approach before the Sovereign rallies her vanguard."
     state instant_reveal: Bool = false
+
+    let live_quests: List<game::Quest> = [
+        {
+            id: 1u64,
+            label: "The Cinder Spire",
+            collapsed: q1_collapsed,
+            tracked: tracked_quest == 1u64,
+            objectives: [
+                { id: 11u64, label: "Speak with Archmage Lyra", completed: true, count_text: "1 / 1" },
+                { id: 12u64, label: "Ignite the ward braziers", count_text: "2 / 3", progress: 0.66 },
+                { id: 13u64, label: "Claim the Sunforged Relic", count_text: "0 / 1" },
+            ],
+        },
+        {
+            id: 2u64,
+            label: "Alchemist's Request",
+            collapsed: q2_collapsed,
+            tracked: tracked_quest == 2u64,
+            objectives: [
+                { id: 21u64, label: "Gather Frost Lotus petals", count_text: "4 / 6", progress: 0.66 },
+            ],
+        },
+    ]
+
     scroll_view(
         w: $view.w,
         h: $view.h,
@@ -61,10 +69,21 @@ export component Demo() {
                 respect_safe_area: false,
             )
             game::QuestTracker(
-                quests: quests,
+                quests: live_quests,
                 show_track: true,
                 respect_safe_area: false,
-            )
+            ) {
+                on toggle(id) => {
+                    if id == 1u64 {
+                        set q1_collapsed = !q1_collapsed
+                    } else if id == 2u64 {
+                        set q2_collapsed = !q2_collapsed
+                    }
+                }
+                on track(id) => {
+                    set tracked_quest = tracked_quest == id ? 0u64 : id
+                }
+            }
             game::DialogueBox(
                 speaker: speaker_idx == 0 ? "Archmage Lyra" : "Cleric Sera",
                 speaker_title: speaker_idx == 0 ? "Keeper of the Spire" : "Sunward Healer",
@@ -89,7 +108,17 @@ export component Demo() {
                         set dialogue_line = "May the dawn steady your blade. Your party gains +25% Ward resistance for this assault."
                     }
                 }
-                on advance => set instant_reveal = !instant_reveal
+                on advance => {
+                    let next_step = (dialogue_step + 1) % 3
+                    set dialogue_step = next_step
+                    set instant_reveal = true
+                    set speaker_idx = next_step == 1 ? 1 : 0
+                    set dialogue_line = next_step == 0
+                        ? "The spire's outer wards falter at dusk. Choose our approach before the Sovereign rallies her vanguard."
+                        : next_step == 1
+                            ? "Our lanterns are lit. Keep close to the wardline once the iron gate drops."
+                            : "Look to the compass — Aurelia's guards patrol the upper causeway 42 meters ahead."
+                }
             }
         }
     }

@@ -188,12 +188,11 @@ export component KillFeedRow(
             )
             as export part game_kill_feed_row: Skin<Paint, Typography, Motion> {
             frame(
-                w: 3dp * scale,
-                h: 18dp * scale,
-                margin_start: 3dp * scale,
+                size: 4dp * scale,
+                margin_start: $GameTokens.space_sm * scale,
                 bg: stripe_color,
-                radius: .concentric,
-                corner_smoothing: $GameTokens.radius_smoothing,
+                radius: $GameTokens.radius == 0dp ? 0dp : $GameTokens.round_radius,
+                corner_smoothing: 0.0,
                 hit: .none,
                 a11y: .decorative,
             )

@@ -14,19 +14,61 @@ tokens ColorSampleSwatches {
     emerald: Color = #10B981
 }
 
-const ramp_stops: List<studio::GradientStop> = [
-    { id: 1u64, position: 0.0, color: $ColorSampleSwatches.shadow, label: "Shadow" },
-    { id: 2u64, position: 0.35, color: $ColorSampleSwatches.cobalt, label: "Midtone" },
-    { id: 3u64, position: 0.72, color: $ColorSampleSwatches.cyan, label: "Rim" },
-    { id: 4u64, position: 1.0, color: $ColorSampleSwatches.amber, label: "Highlight" },
-]
+fn stop_hex(id: u64, reversed: Bool) -> String {
+    let eff = reversed
+        ? (id == 1u64 ? 4u64 : id == 2u64 ? 3u64 : id == 3u64 ? 2u64 : id == 4u64 ? 1u64 : 5u64)
+        : id
+    match eff {
+        1u64 => "#111827",
+        2u64 => "#3B82F6",
+        3u64 => "#38BDF8",
+        4u64 => "#F59E0B",
+        _ => "#10B981",
+    }
+}
 
 export component Demo() {
     state picker_open: Bool = false
+    state workbench_open: Bool = false
     state hex_value: String = "#3B82F6"
+    state wb_color: Color = $ColorSampleSwatches.cobalt
+    state wb_swatches: studio::ColorPickerSwatches = {
+        saved: [
+            { id: 1u64, color: $ColorSampleSwatches.cobalt, display: $ColorSampleSwatches.cobalt, label: "Cobalt" },
+            { id: 2u64, color: $ColorSampleSwatches.emerald, display: $ColorSampleSwatches.emerald, label: "Emerald" },
+            { id: 3u64, color: $ColorSampleSwatches.amber, display: $ColorSampleSwatches.amber, label: "Amber" },
+        ],
+    }
     state interpolation: studio::GradientInterpolation = .Oklab
     state selected_stop: u64 = 2u64
-    state curve_preset: studio::CurvePreset = .EaseInOut
+    state p1: Number = 0.0
+    state p2: Number = 0.35
+    state p3: Number = 0.72
+    state p4: Number = 1.0
+    state p5: Number = 0.54
+    state has_extra: Bool = false
+    state has_rim: Bool = true
+    state reversed: Bool = false
+    state curve_preset: studio::CurvePreset = .Linear
+
+    let c1 = reversed ? $ColorSampleSwatches.amber : $ColorSampleSwatches.shadow
+    let c2 = reversed ? $ColorSampleSwatches.cyan : $ColorSampleSwatches.cobalt
+    let c3 = reversed ? $ColorSampleSwatches.cobalt : $ColorSampleSwatches.cyan
+    let c4 = reversed ? $ColorSampleSwatches.shadow : $ColorSampleSwatches.amber
+    let s1: studio::GradientStop = { id: 1u64, position: p1, color: c1, label: "Shadow" }
+    let s2: studio::GradientStop = { id: 2u64, position: p2, color: c2, label: "Midtone" }
+    let s3: studio::GradientStop = { id: 3u64, position: p3, color: c3, label: "Rim" }
+    let s4: studio::GradientStop = { id: 4u64, position: p4, color: c4, label: "Highlight" }
+    let s5: studio::GradientStop = { id: 5u64, position: p5, color: $ColorSampleSwatches.emerald, label: "Accent" }
+    let stops: List<studio::GradientStop> = has_extra && has_rim
+        ? [s1, s2, s5, s3, s4]
+        : has_extra
+            ? [s1, s2, s5, s4]
+            : has_rim
+                ? [s1, s2, s3, s4]
+                : [s1, s2, s4]
+    let active_hex = stop_hex(selected_stop, reversed)
+
     scroll_view(
         w: $view.w,
         h: $view.h,
@@ -58,18 +100,79 @@ export component Demo() {
                     hex <=> hex_value,
                 )
                 studio::WorkbenchColorPicker(
-                    color: $ColorSampleSwatches.cobalt,
+                    color: wb_color,
                     label: "Albedo Tint",
+                    open <=> workbench_open,
                     hex <=> hex_value,
-                    read_only: true,
-                )
+                    confirmed_view: { linear: wb_color, hex: hex_value },
+                    swatches <=> wb_swatches,
+                ) {
+                    on choose(c) => set wb_color = c
+                    on commit(c) => set wb_color = c
+                }
             }
             studio::GradientEditor(
-                stops: ramp_stops,
+                stops: stops,
                 active_stop_id: selected_stop,
+                active_hex: active_hex,
                 interpolation <=> interpolation,
             ) {
                 on select_stop(id) => set selected_stop = id
+                on move_stop(id, pos) => {
+                    let next = clamp(0.0, pos, 1.0)
+                    if id == 1u64 {
+                        set p1 = next
+                    } else if id == 2u64 {
+                        set p2 = next
+                    } else if id == 3u64 {
+                        set p3 = next
+                    } else if id == 4u64 {
+                        set p4 = next
+                    } else if id == 5u64 {
+                        set p5 = next
+                    }
+                }
+                on add_stop => {
+                    if !has_rim {
+                        set has_rim = true
+                        set p3 = 0.68
+                        set selected_stop = 3u64
+                    } else if !has_extra {
+                        set has_extra = true
+                        set p5 = 0.54
+                        set selected_stop = 5u64
+                    }
+                }
+                on delete_stop(id) => {
+                    if id == 5u64 && has_extra {
+                        set has_extra = false
+                        set selected_stop = 2u64
+                    } else if has_rim {
+                        set has_rim = false
+                        set selected_stop = 2u64
+                    } else if has_extra {
+                        set has_extra = false
+                        set selected_stop = 2u64
+                    }
+                }
+                on reverse_stops => set reversed = !reversed
+                on distribute_stops => {
+                    set p1 = 0.0
+                    set p4 = 1.0
+                    if has_extra && has_rim {
+                        set p2 = 0.25
+                        set p5 = 0.50
+                        set p3 = 0.75
+                    } else if has_extra {
+                        set p2 = 0.33
+                        set p5 = 0.67
+                    } else if has_rim {
+                        set p2 = 0.33
+                        set p3 = 0.67
+                    } else {
+                        set p2 = 0.50
+                    }
+                }
             }
             studio::CurveRampPreview(
                 label: "Easing Curve",

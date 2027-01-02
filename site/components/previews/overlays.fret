@@ -117,7 +117,11 @@ export component Demo() {
                                     on activate => set action_sheet_open = true
                                 }
                             }
-                            on select(id) => set status_text = f"Picked ActionSheet item #{id}"
+                            on select(id) => set status_text = id == 1u64
+                                ? "Picked: Duplicate workspace"
+                                : id == 2u64
+                                    ? "Picked: Export .fretpak bundle"
+                                    : "Picked: Archive permanently"
                         }
                     }
                 }

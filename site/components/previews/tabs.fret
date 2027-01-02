@@ -81,11 +81,16 @@ export component Demo() {
                     active <=> active_doc,
                     variant: .Tab,
                 ) {
-                    on close(id) => set docs = remove_tab(docs, id)
+                    on close(id) => {
+                        set docs = remove_tab(docs, id)
+                        if active_doc == id {
+                            set active_doc = 1u64
+                        }
+                    }
                     col(
                         w: 100%,
                         pad: $app::AppTokens.space.md,
-                        gap: $app::AppTokens.space.xs,
+                        gap: $app::AppTokens.space.sm,
                     ) {
                         text(
                             active_doc == 1u64 ? "index.fret — Pinned workspace entry point (cannot be closed)."
@@ -94,6 +99,18 @@ export component Demo() {
                                 : "host.rs — Native AppHost integration entry point.",
                             color: $app::AppTokens.text.secondary,
                         )
+                        if len(docs) < 4 {
+                            app::Button(label: "Restore Tabs", variant: .Outline, size: .Sm) {
+                                on activate => {
+                                    set docs = [
+                                        { id: 1u64, label: "index.fret", icon: $Icons.home, pinned: true, closable: false },
+                                        { id: 2u64, label: "button.fret", icon: $Icons.file, dirty: true, closable: true },
+                                        { id: 3u64, label: "themes.fret", icon: $Icons.palette, badge: "4", closable: true },
+                                        { id: 4u64, label: "host.rs", icon: $Icons.file, closable: true },
+                                    ]
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -14,49 +14,65 @@ const table_columns: List<app::DataTableColumn> = [
     { id: 3u64, label: "Status" },
 ]
 
-const table_rows: List<app::DataTableRow> = [
-    {
-        id: 1u64,
-        cells: [
-            { id: 1u64, label: "fret-core" },
-            { id: 2u64, label: "Layout & Paint" },
-            { id: 3u64, label: "0 B steady" },
-        ],
-    },
-    {
-        id: 2u64,
-        cells: [
-            { id: 1u64, label: "fret-data" },
-            { id: 2u64, label: "Reactive Store" },
-            { id: 3u64, label: "O(1) patch" },
-        ],
-    },
-    {
-        id: 3u64,
-        cells: [
-            { id: 1u64, label: "fret-wgpu" },
-            { id: 2u64, label: "WGSL GPU" },
-            { id: 3u64, label: "Instanced" },
-        ],
-    },
-    {
-        id: 4u64,
-        cells: [
-            { id: 1u64, label: "fret-cpu" },
-            { id: 2u64, label: "Software" },
-            { id: 3u64, label: "Parity OK" },
-        ],
-    },
-]
+const row_core: app::DataTableRow = {
+    id: 1u64,
+    cells: [
+        { id: 1u64, label: "fret-core" },
+        { id: 2u64, label: "Layout & Paint" },
+        { id: 3u64, label: "0 B steady" },
+    ],
+}
+
+const row_data: app::DataTableRow = {
+    id: 2u64,
+    cells: [
+        { id: 1u64, label: "fret-data" },
+        { id: 2u64, label: "Reactive Store" },
+        { id: 3u64, label: "O(1) patch" },
+    ],
+}
+
+const row_wgpu: app::DataTableRow = {
+    id: 3u64,
+    cells: [
+        { id: 1u64, label: "fret-wgpu" },
+        { id: 2u64, label: "WGSL GPU" },
+        { id: 3u64, label: "Instanced" },
+    ],
+}
+
+const row_cpu: app::DataTableRow = {
+    id: 4u64,
+    cells: [
+        { id: 1u64, label: "fret-cpu" },
+        { id: 2u64, label: "Software" },
+        { id: 3u64, label: "Parity OK" },
+    ],
+}
+
+const rows_default: List<app::DataTableRow> = [row_core, row_data, row_wgpu, row_cpu]
+const rows_crate_asc: List<app::DataTableRow> = [row_core, row_cpu, row_data, row_wgpu]
+const rows_crate_desc: List<app::DataTableRow> = [row_wgpu, row_data, row_cpu, row_core]
+const rows_layer_asc: List<app::DataTableRow> = [row_core, row_data, row_cpu, row_wgpu]
+const rows_layer_desc: List<app::DataTableRow> = [row_wgpu, row_cpu, row_data, row_core]
+const rows_status_asc: List<app::DataTableRow> = [row_core, row_wgpu, row_data, row_cpu]
+const rows_status_desc: List<app::DataTableRow> = [row_cpu, row_data, row_wgpu, row_core]
 
 export component Demo() {
     state selected_row: RowKey? = 1u64
+    state sort_col: RowKey? = null
+    state sort_dir: app::SortDirection = .None
+    state active_rows: List<app::DataTableRow> = rows_default
     state selected_tree: RowKey? = 3u64
     state registries_open: Bool = true
     state app_open: Bool = true
     state studio_open: Bool = false
     state game_open: Bool = false
     state page: Int = 2
+    let selected_crate = selected_row == 2u64 ? "fret-data"
+        : selected_row == 3u64 ? "fret-wgpu"
+        : selected_row == 4u64 ? "fret-cpu"
+        : "fret-core"
     scroll_view(
         w: $view.w,
         h: $view.h,
@@ -79,18 +95,34 @@ export component Demo() {
         col(w: 100%, h: .fit, pad: $app::AppTokens.space.xl, gap: $app::AppTokens.space.lg) {
             app::Card(
                 title: "DataTable & Pagination",
-                description: f"Selected row #{selected_row ?? 1u64} · Page {page} of 5",
+                description: f"Selected: {selected_crate} · Page {page} of 5",
                 show_footer: false,
             ) {
                 col(w: 100%, gap: $app::AppTokens.space.md) {
                     app::DataTable(
                         columns: table_columns,
-                        rows: table_rows,
+                        rows: active_rows,
                         selected: selected_row,
                         viewport_height: 152,
                         sortable: true,
+                        sort_column: sort_col,
+                        sort_direction: sort_dir,
                     ) {
                         on select(row) => set selected_row = row
+                        on sort(column) => {
+                            if sort_col != column {
+                                set sort_col = column
+                                set sort_dir = .Ascending
+                                set active_rows = column == 1u64 ? rows_crate_asc : column == 2u64 ? rows_layer_asc : rows_status_asc
+                            } else if sort_dir == .Ascending {
+                                set sort_dir = .Descending
+                                set active_rows = column == 1u64 ? rows_crate_desc : column == 2u64 ? rows_layer_desc : rows_status_desc
+                            } else {
+                                set sort_col = null
+                                set sort_dir = .None
+                                set active_rows = rows_default
+                            }
+                        }
                     }
                     app::Pagination(page <=> page, page_count: 5, show_status: true)
                 }

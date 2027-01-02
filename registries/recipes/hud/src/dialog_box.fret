@@ -35,7 +35,7 @@ export component DialogBox(
         cancel_label: cancel_label,
         show_advance: show_advance,
         show_cancel: show_cancel,
-        advance_ink: cue == HudCueProfile::Click ? click_ink() : $GameTokens.high_contrast ? $GameTokens.curtain : $GameTokens.ink,
+        advance_ink: $GameTokens.high_contrast ? $GameTokens.curtain : cue == HudCueProfile::Click ? click_ink() : $GameTokens.ink,
         cue_asset: feedback?.asset,
         cue_haptic: feedback?.haptic ?? .light,
         ...root,

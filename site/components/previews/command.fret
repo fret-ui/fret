@@ -89,7 +89,11 @@ export component Demo() {
                 }
             }
             app::Breadcrumb(items: crumbs, interactive: true) {
-                on select(id) => set last_cmd = f"Navigated breadcrumb #{id}"
+                on select(id) => set last_cmd = id == 1u64
+                    ? "Navigated to Workspace"
+                    : id == 2u64
+                        ? "Navigated to Design System"
+                        : "Navigated to Button"
             }
             app::Card(
                 title: "CodeBlock & Kbd Shortcuts",
@@ -105,7 +109,10 @@ export component Demo() {
                         copied: copied,
                         show_line_numbers: true,
                     ) {
-                        on copy(_) => set copied = true
+                        on copy(_) => {
+                            set copied = !copied
+                            set last_cmd = copied ? "Copied to clipboard" : "Ready to copy snippet"
+                        }
                     }
                     flow(w: 100%, wrap: true, gap: $app::AppTokens.space.sm, align_y: .center) {
                         text("Quick shortcuts:", font_size: $app::AppTokens.font.size_sm, color: $app::AppTokens.text.muted)

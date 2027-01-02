@@ -44,6 +44,8 @@ export component BossHealthBar(
     ) as export part root = game_boss_health_bar_root: Skin<Paint, Typography, Motion> {
         BossHealthBarHeader()
             as export part header = game_boss_health_bar_header: Skin<Paint, Typography> {
+            export part title = game_boss_health_bar_title: Skin<Paint, Typography>
+            export part epithet = game_boss_health_bar_epithet: Skin<Paint, Typography>
             export part combo = game_boss_health_bar_combo: Skin<Paint, Typography>
             export part stacks = game_boss_health_bar_stacks: Skin<Paint, Typography>
         }
@@ -51,6 +53,7 @@ export component BossHealthBar(
             as export part track = game_boss_health_bar_track: Skin<Paint> {
             export part fill_bar = game_boss_health_bar_fill: Skin<Paint>
             export part trail = game_boss_health_bar_trail: Skin<Paint>
+            export part notch = game_boss_health_bar_notch: Skin<Paint>
             export slot track_overlay
         }
         BossHealthBarStagger(label: stagger_label)

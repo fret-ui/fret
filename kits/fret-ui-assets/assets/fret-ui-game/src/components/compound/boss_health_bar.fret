@@ -233,7 +233,7 @@ export component BossHealthBarHeader(...root: Props<Layout, Paint, Typography>) 
                 color: $GameTokens.ink,
                 truncate: true,
                 max_lines: 1,
-            )
+            ) as export part game_boss_health_bar_title: Skin<Paint, Typography>
             if epithet != "" {
                 text(
                     epithet,
@@ -244,7 +244,7 @@ export component BossHealthBarHeader(...root: Props<Layout, Paint, Typography>) 
                     color: $GameTokens.muted,
                     truncate: true,
                     max_lines: 1,
-                )
+                ) as export part game_boss_health_bar_epithet: Skin<Paint, Typography>
             }
         }
         row(w: .fit, align_y: .center, gap: $GameTokens.space_xs * scale, hit: .none) {
@@ -341,7 +341,7 @@ export component BossHealthBarTrack(
                 key: f"boss-hit-{hit_epoch}",
                 w: .fill,
                 h: .fill,
-                bg: $GameTokens.ink,
+                bg: $GameTokens.light_surface ? $GameTokens.halo : $GameTokens.ink,
                 opacity: 0.0,
                 hit: .none,
                 a11y: .decorative,

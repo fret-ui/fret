@@ -204,6 +204,7 @@ export(package) component ItemSlotCardRoot(
         export on activate
         ItemSlotFace(w: 100%, h: 100%) {
             ItemSlotRarity(rarity: rarity, stripe_only: true)
+                as export part rarity_stripe = game_item_slot_rarity: Skin<Paint>
             slot face(
                 item: {
                     id: id,
@@ -246,10 +247,10 @@ export(package) component ItemSlotCardRoot(
                     }
                     ItemSlotStatus(activation: activation, quantity: quantity)
                         as export part status = status: Skin<Paint, Typography>
-                    if activation.reason == ActivationReason::Cooldown {
+                    if fraction > 0.0 {
                         HudProgress(
                             label: cooldown_name,
-                            progress: cooldown,
+                            progress: fraction,
                             ink: $GameTokens.signal.warning,
                             h: 3dp,
                         ) as export part cooldown = track: Skin<Paint>

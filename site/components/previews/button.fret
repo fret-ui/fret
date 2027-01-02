@@ -78,9 +78,16 @@ export component Demo() {
                             on activate => set last_action = "Size Lg activated"
                         }
                         app::Button(
-                            label: loading ? "Syncing..." : "Toggle Loading",
+                            label: loading ? "Syncing..." : "Sync Build",
                             variant: .Secondary,
                             loading: loading,
+                        ) {
+                            on activate => set last_action = "Sync Build triggered"
+                        }
+                        app::Button(
+                            label: loading ? "Stop Loading" : "Simulate Loading",
+                            variant: .Outline,
+                            size: .Sm,
                         ) {
                             on activate => {
                                 set loading = !loading

@@ -1,0 +1,889 @@
+@fret(1)
+
+import "@fret_ui/game" as game
+
+extern readonly theme_name: String = "showcase.theme"
+
+const boss_phases: List<game::BossPhaseNotch> = [
+    { id: 1u64, position: 0.25 },
+    { id: 2u64, position: 0.50 },
+    { id: 3u64, position: 0.75 },
+]
+
+component RpgNineSliceBar(
+    label: String,
+    readout: String,
+    fraction: Number,
+    fill_src: AssetRef<Image>,
+    ticks: Bool = false,
+) {
+    let clamped = clamp(0.0, fraction, 1.0)
+    col(w: 100%, gap: 3dp) {
+        row(w: 100%, align_x: .space_between, align_y: .baseline, gap: 8dp) {
+            text(
+                label,
+                color: #FFF4DC,
+                font_size: 11dp,
+                font_weight: 700,
+                letter_spacing: 0.04rem,
+            )
+            text(
+                readout,
+                color: #FFE4B0,
+                font_size: 11dp,
+                font_weight: 700,
+                font_numeric: .tabular,
+                direction: .ltr,
+            )
+        }
+        stack(
+            w: 100%,
+            h: 16dp,
+            role: .progressbar,
+            a11y_label: label,
+            aria_valuenow: clamped * 100.0,
+            aria_valuetext: readout,
+        ) {
+            nine_slice(
+                texture: "@fret_ui/stories/assets/kenney/ui/progress_transparent.png",
+                w: 100%,
+                h: 100%,
+                nine_slice: { top: 14px, bottom: 14px, start: 14px, end: 14px },
+                inset_scale: 2.0,
+                hit: .none,
+                a11y: .decorative,
+            )
+            if clamped > 0.0 {
+                frame(
+                    w: 100% * clamped,
+                    h: 100%,
+                    anchor: .top_start,
+                    overflow: .clip,
+                    hit: .none,
+                    a11y: .decorative,
+                ) {
+                    nine_slice(
+                        texture: fill_src,
+                        w: 100%,
+                        h: 100%,
+                        nine_slice: { top: 14px, bottom: 14px, start: 14px, end: 14px },
+                        inset_scale: 2.0,
+                        hit: .none,
+                        a11y: .decorative,
+                    )
+                }
+            }
+            if ticks {
+                for notch in [1, 2, 3] key notch {
+                    frame(
+                        w: 2dp,
+                        h: 100%,
+                        anchor: .top_start,
+                        offset_inline: (100% - 2dp) * notch / 4,
+                        bg: #2A140CC8,
+                        hit: .none,
+                        a11y: .decorative,
+                    )
+                }
+            }
+        }
+    }
+}
+
+component RpgBevelButton(
+    label: String,
+    src: AssetRef<Image>,
+    ink: Color = #FFFBF2,
+) wraps headless::Button {
+    event press()
+    stack &trigger(
+        w: clamp(112dp, .fit, 100%),
+        h: 40dp,
+        role: .button,
+        a11y_label: label,
+        cursor: .pointer,
+    ) @wire(headless::Button::Trigger) {
+        when .hover && !.pressed {
+            transform: { scale: 1.02 }
+        }
+        when .pressed {
+            transform: { scale: 0.97 }
+        }
+        on press => emit self::press()
+        nine_slice(
+            texture: src,
+            w: 100%,
+            h: 100%,
+            nine_slice: { top: 14px, bottom: 14px, start: 14px, end: 14px },
+            inset_scale: 2.0,
+            hit: .none,
+            a11y: .decorative,
+        )
+        row(
+            w: .fit,
+            h: 100%,
+            pad_x: 18dp,
+            align_x: .center,
+            align_y: .center,
+            hit: .none,
+        ) {
+            text(
+                label,
+                color: ink,
+                font_size: 13dp,
+                font_weight: 700,
+                line_height: 1.1x,
+                max_lines: 1,
+                truncate: true,
+                a11y: .decorative,
+            )
+        }
+    }
+}
+
+component RpgSkillSlot(
+    hotkey: String,
+    title: String,
+    cost: String,
+    icon_src: AssetRef<Image>,
+    selected: Bool = false,
+) wraps headless::Button {
+    event press()
+    stack &trigger(
+        w: clamp(112dp, 1fr, 168dp),
+        h: 82dp,
+        role: .button,
+        a11y_label: f"{title} ({hotkey}, {cost})",
+        selected: selected,
+        cursor: .pointer,
+    ) @wire(headless::Button::Trigger) {
+        when .hover && !.pressed {
+            transform: { scale: 1.02 }
+        }
+        when .pressed {
+            transform: { scale: 0.97 }
+        }
+        on press => emit self::press()
+        nine_slice(
+            texture: selected
+                ? "@fret_ui/stories/assets/kenney/ui/panel_brown_corners_a.png"
+                : "@fret_ui/stories/assets/kenney/ui/panel_brown.png",
+            w: 100%,
+            h: 100%,
+            nine_slice: selected
+                ? { top: 34px, bottom: 34px, start: 34px, end: 34px }
+                : { top: 24px, bottom: 24px, start: 24px, end: 24px },
+            inset_scale: 2.0,
+            hit: .none,
+            a11y: .decorative,
+        )
+        col(
+            w: 100%,
+            h: 100%,
+            pad_x: 12dp,
+            pad_y: 9dp,
+            align_x: .center,
+            align_y: .space_between,
+            hit: .none,
+        ) {
+            row(w: 100%, align_x: .space_between, align_y: .center, hit: .none) {
+                text(
+                    hotkey,
+                    pad_x: 5dp,
+                    pad_y: 1dp,
+                    bg: #5B381E,
+                    radius: 3dp,
+                    color: #FFF4DC,
+                    font_size: 10dp,
+                    font_weight: 800,
+                    direction: .ltr,
+                    a11y: .decorative,
+                )
+                text(
+                    cost,
+                    color: #6B4323,
+                    font_size: 10dp,
+                    font_weight: 700,
+                    font_numeric: .tabular,
+                    direction: .ltr,
+                    a11y: .decorative,
+                )
+            }
+            image(
+                src: icon_src,
+                size: 28dp,
+                fit: .contain,
+                hit: .none,
+                a11y: .decorative,
+            )
+            text(
+                title,
+                color: #2D1C10,
+                font_size: 11dp,
+                font_weight: 700,
+                max_lines: 1,
+                truncate: true,
+                text_align: .center,
+                a11y: .decorative,
+            )
+        }
+    }
+}
+
+component RpgRelicTile(
+    name: String,
+    tier: String,
+    icon_src: AssetRef<Image>,
+    selected: Bool = false,
+) wraps headless::Button {
+    event press()
+    stack &trigger(
+        w: clamp(132dp, 1fr, 220dp),
+        h: 64dp,
+        role: .button,
+        a11y_label: f"{name}, {tier}",
+        selected: selected,
+        cursor: .pointer,
+    ) @wire(headless::Button::Trigger) {
+        when .hover && !.pressed {
+            transform: { scale: 1.015 }
+        }
+        when .pressed {
+            transform: { scale: 0.98 }
+        }
+        on press => emit self::press()
+        nine_slice(
+            texture: selected
+                ? "@fret_ui/stories/assets/kenney/ui/panel_brown_dark.png"
+                : "@fret_ui/stories/assets/kenney/ui/panel_brown.png",
+            w: 100%,
+            h: 100%,
+            nine_slice: { top: 24px, bottom: 24px, start: 24px, end: 24px },
+            inset_scale: 2.0,
+            hit: .none,
+            a11y: .decorative,
+        )
+        row(
+            w: 100%,
+            h: 100%,
+            pad_x: 12dp,
+            pad_y: 8dp,
+            gap: 10dp,
+            align_y: .center,
+            hit: .none,
+        ) {
+            image(
+                src: icon_src,
+                size: 32dp,
+                fit: .contain,
+                hit: .none,
+                a11y: .decorative,
+            )
+            col(w: 1fr, gap: 2dp, hit: .none) {
+                text(
+                    name,
+                    color: selected ? #FFF7E4 : #2D1C10,
+                    font_size: 12dp,
+                    font_weight: 700,
+                    max_lines: 1,
+                    truncate: true,
+                    a11y: .decorative,
+                )
+                text(
+                    tier,
+                    color: selected ? #FFD996 : #6E4726,
+                    font_size: 10dp,
+                    font_weight: 700,
+                    max_lines: 1,
+                    truncate: true,
+                    a11y: .decorative,
+                )
+            }
+        }
+    }
+}
+
+export component Demo() {
+    state use_nine_slice: Bool = true
+    state boss_hp: Number = 0.72
+    state boss_ghost: Number = 0.84
+    state hero_hp: Number = 0.78
+    state hero_mp: Number = 0.65
+    state hero_xp: Number = 0.62
+    state potions: Int = 3
+    state active_skill: RowKey = 1u64
+    state selected_relic: RowKey = 1u64
+    state hit_epoch: Int = 1
+    state combat_log: String = "Aurelia ignites the Ember Throne. Choose a skill or strike."
+
+    let relic_title = selected_relic == 1u64 ? "Sunfire Greatsword"
+        : selected_relic == 2u64 ? "Bastion Kite Shield"
+        : selected_relic == 3u64 ? "Emberwoven Staff"
+        : "Sovereign's Coffer"
+    let relic_stats = selected_relic == 1u64 ? "Legendary · +84 Solar ATK · +16% Crit"
+        : selected_relic == 2u64 ? "Epic · +68 Guard · Reflects 12% Cinder"
+        : selected_relic == 3u64 ? "Rare · +52 Frost Power · -15% MP Cost"
+        : "Mythic Cache · 3 Relics · 480 Gold"
+    let relic_lore = selected_relic == 1u64 ? "Forged from a fallen star-anvil; cleaves armored plates and kindles bonus solar stacks."
+        : selected_relic == 2u64 ? "Riveted steel-oak bulwark carried by the Dawn Guard when holding the Ashbridge."
+        : selected_relic == 3u64 ? "Channels glacial focus to quench volcanic wards and restore mana on critical casts."
+        : "Sealed brass coffer claimed from the Cinder Keep vault after shattering Phase II."
+
+    scroll_view(
+        w: $view.w,
+        h: $view.h,
+        axis: .y,
+        bg: use_nine_slice ? #161210 : $game::GameTokens.curtain,
+        color: use_nine_slice ? #FFF5E1 : $game::GameTokens.ink,
+    )
+        @theme(
+            apply: use_nine_slice ? null
+                : $env.prefers_high_contrast || theme_name == "high-contrast" ? game::hud_high_contrast
+                : theme_name == "light" || theme_name == "pine" || $env.color_scheme == "light" ? game::hud_parchment_rpg
+                : null,
+        ) {
+        col(w: 100%, h: .fit, pad: 18dp, gap: 14dp) {
+            // Live Skin Mode Switcher — toggles Kenney 9-slice RPG skin vs Flat Tactical HUD on the same combat state.
+            flow(
+                w: 100%,
+                wrap: true,
+                align_x: .space_between,
+                align_y: .center,
+                gap: 8dp,
+            ) {
+                col(w: clamp(180dp, 1fr, 100%), gap: 2dp) {
+                    text(
+                        use_nine_slice ? "Kenney 2× Nine-Slice Fantasy RPG" : "Flat Tactical HUD (Shared State)",
+                        color: use_nine_slice ? #FFE4B0 : $game::GameTokens.accent,
+                        font_size: 13dp,
+                        font_weight: 800,
+                        letter_spacing: 0.04rem,
+                    )
+                    text(
+                        "Switch skins live without resetting HP, MP, potions, or relic selection.",
+                        color: use_nine_slice ? #C8B59B : $game::GameTokens.muted,
+                        font_size: 11dp,
+                    )
+                }
+                if use_nine_slice {
+                    RpgBevelButton(
+                        label: "Switch to Flat HUD",
+                        src: "@fret_ui/stories/assets/kenney/ui/button_grey.png",
+                        ink: #FFFBF2,
+                    ) {
+                        on press => {
+                            set use_nine_slice = false
+                        }
+                    }
+                } else {
+                    game::HudButton(label: "Switch to Nine-Slice RPG Art", primary: true) {
+                        on press => {
+                            set use_nine_slice = true
+                        }
+                    }
+                }
+            }
+
+            if use_nine_slice {
+                // 1. Top Crimson Boss Encounter Banner
+                stack(w: 100%, h: .fit) {
+                    nine_slice(
+                        texture: "@fret_ui/stories/assets/kenney/ui/banner_classic_curtain.png",
+                        w: 100%,
+                        h: 100%,
+                        nine_slice: { top: 24px, bottom: 32px, start: 72px, end: 72px },
+                        inset_scale: 2.0,
+                        hit: .none,
+                        a11y: .decorative,
+                    )
+                    col(
+                        w: 100%,
+                        pad_x: 28dp,
+                        pad_top: 12dp,
+                        pad_bottom: 22dp,
+                        gap: 6dp,
+                        align_x: .center,
+                    ) {
+                        row(w: 100%, align_x: .center, align_y: .center, gap: 8dp) {
+                            image(
+                                src: "@fret_ui/stories/assets/kenney/boss_helm.png",
+                                size: 22dp,
+                                fit: .contain,
+                                a11y: .decorative,
+                            )
+                            text(
+                                "AURELIA · THE CINDER SOVEREIGN",
+                                color: #FFF8E6,
+                                font_size: 13dp,
+                                font_weight: 800,
+                                letter_spacing: 0.06rem,
+                                max_lines: 1,
+                                truncate: true,
+                            )
+                        }
+                        RpgNineSliceBar(
+                            label: boss_hp > 0.0 ? "PHASE II · EMBER THRONE" : "SOVEREIGN VANQUISHED",
+                            readout: f"{boss_hp * 2400.0:.0} / 2400 HP",
+                            fraction: boss_hp,
+                            fill_src: "@fret_ui/stories/assets/kenney/ui/progress_red.png",
+                            ticks: true,
+                        )
+                    }
+                }
+
+                // 2. Hero Portrait Medallion & Oak Vitals Panel
+                flow(w: 100%, wrap: true, gap: 12dp, align_y: .center) {
+                    stack(size: 80dp) {
+                        image(
+                            src: "@fret_ui/stories/assets/kenney/ui/round_brown_dark.png",
+                            w: 100%,
+                            h: 100%,
+                            fit: .contain,
+                            hit: .none,
+                            a11y: .decorative,
+                        )
+                        image(
+                            src: "@fret_ui/stories/assets/kenney/hero_knight.png",
+                            size: 46dp,
+                            anchor: .center,
+                            fit: .contain,
+                            a11y_label: "Sir Rowan, Vanguard Knight",
+                        )
+                        text(
+                            "LV 24",
+                            anchor: .bottom_center,
+                            pad_x: 6dp,
+                            pad_y: 1dp,
+                            bg: #2D180E,
+                            border: { width: 1px, color: #D9A45B },
+                            radius: 999dp,
+                            color: #FFE7B3,
+                            font_size: 9dp,
+                            font_weight: 800,
+                            direction: .ltr,
+                        )
+                    }
+                    stack(w: clamp(220dp, 1fr, 100%), h: .fit) {
+                        nine_slice(
+                            texture: "@fret_ui/stories/assets/kenney/ui/panel_brown_dark_corners_a.png",
+                            w: 100%,
+                            h: 100%,
+                            nine_slice: { top: 34px, bottom: 34px, start: 34px, end: 34px },
+                            inset_scale: 2.0,
+                            hit: .none,
+                            a11y: .decorative,
+                        )
+                        col(w: 100%, pad: 16dp, gap: 8dp) {
+                            RpgNineSliceBar(
+                                label: "HEALTH",
+                                readout: f"{hero_hp * 240.0:.0} / 240",
+                                fraction: hero_hp,
+                                fill_src: "@fret_ui/stories/assets/kenney/ui/progress_red.png",
+                            )
+                            RpgNineSliceBar(
+                                label: "MANA",
+                                readout: f"{hero_mp * 120.0:.0} / 120",
+                                fraction: hero_mp,
+                                fill_src: "@fret_ui/stories/assets/kenney/ui/progress_blue.png",
+                            )
+                            RpgNineSliceBar(
+                                label: "EXPERIENCE",
+                                readout: f"{hero_xp * 100.0:.0}%",
+                                fraction: hero_xp,
+                                fill_src: "@fret_ui/stories/assets/kenney/ui/progress_green.png",
+                            )
+                        }
+                    }
+                }
+
+                // 3. Interactive Carved-Wood Skill & Action Dock
+                stack(w: 100%, h: .fit) {
+                    nine_slice(
+                        texture: "@fret_ui/stories/assets/kenney/ui/panel_brown_dark.png",
+                        w: 100%,
+                        h: 100%,
+                        nine_slice: { top: 24px, bottom: 24px, start: 24px, end: 24px },
+                        inset_scale: 2.0,
+                        hit: .none,
+                        a11y: .decorative,
+                    )
+                    col(w: 100%, pad: 14dp, gap: 12dp) {
+                        flow(w: 100%, wrap: true, gap: 8dp) {
+                            RpgSkillSlot(
+                                hotkey: "1",
+                                title: "Iron Slash",
+                                cost: "0 MP",
+                                icon_src: "@fret_ui/stories/assets/kenney/iron_sword.png",
+                                selected: active_skill == 1u64,
+                            ) {
+                                on press => {
+                                    set active_skill = 1u64
+                                    set boss_ghost = boss_hp
+                                    set boss_hp = max(0.0, boss_hp - 0.09)
+                                    set hero_xp = min(1.0, hero_xp + 0.05)
+                                    set hit_epoch = hit_epoch + 1
+                                    set combat_log = "Iron Slash cleaves Aurelia for 216 physical damage."
+                                }
+                            }
+                            RpgSkillSlot(
+                                hotkey: "2",
+                                title: "Solar Strike",
+                                cost: "18 MP",
+                                icon_src: "@fret_ui/stories/assets/kenney/gold_greatsword.png",
+                                selected: active_skill == 2u64,
+                            ) {
+                                on press => {
+                                    set active_skill = 2u64
+                                    if hero_mp >= 0.15 {
+                                        set boss_ghost = boss_hp
+                                        set boss_hp = max(0.0, boss_hp - 0.16)
+                                        set hero_mp = max(0.0, hero_mp - 0.15)
+                                        set hero_xp = min(1.0, hero_xp + 0.09)
+                                        set hit_epoch = hit_epoch + 1
+                                        set combat_log = "Solar Strike scorches Aurelia for 384 radiant damage!"
+                                    } else {
+                                        set combat_log = "Not enough Mana for Solar Strike — drink a Crimson Vial."
+                                    }
+                                }
+                            }
+                            RpgSkillSlot(
+                                hotkey: "3",
+                                title: "Frost Nova",
+                                cost: "14 MP",
+                                icon_src: "@fret_ui/stories/assets/kenney/frost_staff.png",
+                                selected: active_skill == 3u64,
+                            ) {
+                                on press => {
+                                    set active_skill = 3u64
+                                    if hero_mp >= 0.12 {
+                                        set boss_ghost = boss_hp
+                                        set boss_hp = max(0.0, boss_hp - 0.12)
+                                        set hero_mp = max(0.0, hero_mp - 0.12)
+                                        set hero_hp = max(0.18, hero_hp - 0.04)
+                                        set hit_epoch = hit_epoch + 1
+                                        set combat_log = "Frost Nova chills the Ember Throne for 288 frost damage."
+                                    } else {
+                                        set combat_log = "Mana depleted — channel or drink a potion to cast Frost Nova."
+                                    }
+                                }
+                            }
+                            RpgSkillSlot(
+                                hotkey: "Q",
+                                title: "Crimson Vial",
+                                cost: f"×{potions}",
+                                icon_src: "@fret_ui/stories/assets/kenney/potion_red.png",
+                                selected: active_skill == 4u64,
+                            ) {
+                                on press => {
+                                    set active_skill = 4u64
+                                    if potions > 0 {
+                                        set potions = potions - 1
+                                        set hero_hp = min(1.0, hero_hp + 0.28)
+                                        set hero_mp = min(1.0, hero_mp + 0.25)
+                                        set combat_log = "Drank Crimson Vial (+67 HP, +30 MP restored)."
+                                    } else {
+                                        set potions = 3
+                                        set combat_log = "Refilled 3 Crimson Vials from camp satchel."
+                                    }
+                                }
+                            }
+                        }
+                        flow(w: 100%, wrap: true, gap: 10dp, align_y: .center) {
+                            RpgBevelButton(
+                                label: "Strike Boss",
+                                src: "@fret_ui/stories/assets/kenney/ui/button_red.png",
+                                ink: #FFFBF2,
+                            ) {
+                                on press => {
+                                    set boss_ghost = boss_hp
+                                    set boss_hp = max(0.0, boss_hp - 0.14)
+                                    set hero_hp = max(0.16, hero_hp - 0.08)
+                                    set hero_xp = min(1.0, hero_xp + 0.08)
+                                    set hit_epoch = hit_epoch + 1
+                                    set combat_log = "Vanguard Strike lands for 336 dmg; Aurelia counters (-19 HP)."
+                                }
+                            }
+                            RpgBevelButton(
+                                label: "Drink Potion",
+                                src: "@fret_ui/stories/assets/kenney/ui/button_brown.png",
+                                ink: #2D1C10,
+                            ) {
+                                on press => {
+                                    if potions > 0 {
+                                        set potions = potions - 1
+                                        set hero_hp = min(1.0, hero_hp + 0.28)
+                                        set hero_mp = min(1.0, hero_mp + 0.25)
+                                        set combat_log = f"Crimson Vial restored health & mana ({potions} remaining)."
+                                    } else {
+                                        set potions = 3
+                                        set combat_log = "Restocked 3 fresh Crimson Vials."
+                                    }
+                                }
+                            }
+                            RpgBevelButton(
+                                label: "Reset Fight",
+                                src: "@fret_ui/stories/assets/kenney/ui/button_grey.png",
+                                ink: #FFFBF2,
+                            ) {
+                                on press => {
+                                    set boss_hp = 0.72
+                                    set boss_ghost = 0.84
+                                    set hero_hp = 0.78
+                                    set hero_mp = 0.65
+                                    set hero_xp = 0.62
+                                    set potions = 3
+                                    set active_skill = 1u64
+                                    set hit_epoch = hit_epoch + 1
+                                    set combat_log = "Encounter reset. Aurelia stands ready at the Ember Throne."
+                                }
+                            }
+                        }
+                        text(
+                            combat_log,
+                            w: 100%,
+                            pad_x: 10dp,
+                            pad_y: 6dp,
+                            bg: #26160D,
+                            border: { width: 1px, color: #7C5230 },
+                            radius: 4dp,
+                            color: #FFECC8,
+                            font_size: 12dp,
+                            line_height: 1.35x,
+                        )
+                    }
+                }
+
+                // 4. Ornate Parchment Equipment & Lore Panel
+                stack(w: 100%, h: .fit) {
+                    nine_slice(
+                        texture: "@fret_ui/stories/assets/kenney/ui/panel_brown_corners_a.png",
+                        w: 100%,
+                        h: 100%,
+                        nine_slice: { top: 34px, bottom: 34px, start: 34px, end: 34px },
+                        inset_scale: 2.0,
+                        hit: .none,
+                        a11y: .decorative,
+                    )
+                    col(w: 100%, pad: 18dp, gap: 12dp) {
+                        row(w: 100%, align_x: .space_between, align_y: .baseline, gap: 8dp) {
+                            text(
+                                "RELIC EQUIPMENT & LORE",
+                                color: #4A2A14,
+                                font_size: 12dp,
+                                font_weight: 800,
+                                letter_spacing: 0.06rem,
+                            )
+                            text(
+                                relic_title,
+                                color: #862B22,
+                                font_size: 12dp,
+                                font_weight: 800,
+                            )
+                        }
+                        flow(w: 100%, wrap: true, gap: 8dp) {
+                            RpgRelicTile(
+                                name: "Sunfire Greatsword",
+                                tier: "Legendary",
+                                icon_src: "@fret_ui/stories/assets/kenney/gold_greatsword.png",
+                                selected: selected_relic == 1u64,
+                            ) {
+                                on press => {
+                                    set selected_relic = 1u64
+                                    set combat_log = "Equipped Sunfire Greatsword (+84 Solar ATK)."
+                                }
+                            }
+                            RpgRelicTile(
+                                name: "Bastion Kite Shield",
+                                tier: "Epic",
+                                icon_src: "@fret_ui/stories/assets/kenney/iron_shield.png",
+                                selected: selected_relic == 2u64,
+                            ) {
+                                on press => {
+                                    set selected_relic = 2u64
+                                    set combat_log = "Equipped Bastion Kite Shield (+68 Guard)."
+                                }
+                            }
+                            RpgRelicTile(
+                                name: "Emberwoven Staff",
+                                tier: "Rare",
+                                icon_src: "@fret_ui/stories/assets/kenney/arcane_staff.png",
+                                selected: selected_relic == 3u64,
+                            ) {
+                                on press => {
+                                    set selected_relic = 3u64
+                                    set combat_log = "Equipped Emberwoven Staff (+52 Frost Power)."
+                                }
+                            }
+                            RpgRelicTile(
+                                name: "Sovereign's Coffer",
+                                tier: "Mythic Cache",
+                                icon_src: "@fret_ui/stories/assets/kenney/loot_chest.png",
+                                selected: selected_relic == 4u64,
+                            ) {
+                                on press => {
+                                    set selected_relic = 4u64
+                                    set combat_log = "Inspected Sovereign's Coffer (3 Relics, 480 Gold)."
+                                }
+                            }
+                        }
+                        col(
+                            w: 100%,
+                            pad: 12dp,
+                            gap: 4dp,
+                            bg: #F3DFB8,
+                            border: { width: 1px, color: #B88B53 },
+                            radius: 4dp,
+                        ) {
+                            text(
+                                relic_stats,
+                                color: #7C2B1D,
+                                font_size: 12dp,
+                                font_weight: 800,
+                            )
+                            text(
+                                relic_lore,
+                                color: #2D1C10,
+                                font_size: 12dp,
+                                line_height: 1.4x,
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Flat Tactical HUD Mode — exact same live combat state!
+                game::BossHealthBar(
+                    w: 100%,
+                    title: "Aurelia, Cinder Sovereign",
+                    epithet: "Phase II · Ember Throne",
+                    current: boss_hp,
+                    ghost: boss_ghost,
+                    stack_count: 2,
+                    phase_notches: boss_phases,
+                    hit_epoch: hit_epoch,
+                    respect_safe_area: false,
+                )
+                col(w: 100%, skin: game::HudPanelSkin, pad: 14dp, gap: 10dp) {
+                    game::VitalBar(
+                        label: "Health",
+                        kind: .Health,
+                        current: hero_hp,
+                        readout: f"{hero_hp * 240.0:.0} / 240",
+                    )
+                    game::VitalBar(
+                        label: "Mana",
+                        kind: .Mana,
+                        current: hero_mp,
+                        segmented: true,
+                        readout: f"{hero_mp * 120.0:.0} / 120",
+                    )
+                    game::VitalBar(
+                        label: "Experience",
+                        kind: .Stamina,
+                        current: hero_xp,
+                        readout: f"{hero_xp * 100.0:.0}%",
+                    )
+                    game::SkillBar(
+                        current: active_skill,
+                        slots: [
+                            { id: 1u64, label: "Iron Slash", binding: "1", icon: "@fret_ui/stories/assets/kenney/iron_sword.png" },
+                            { id: 2u64, label: "Solar Strike", binding: "2", icon: "@fret_ui/stories/assets/kenney/gold_greatsword.png" },
+                            { id: 3u64, label: "Frost Nova", binding: "3", icon: "@fret_ui/stories/assets/kenney/frost_staff.png" },
+                            { id: 4u64, label: "Crimson Vial", binding: "Q", count: potions, icon: "@fret_ui/stories/assets/kenney/potion_red.png" },
+                        ],
+                    ) {
+                        on activate(id) => {
+                            set active_skill = id
+                            if id == 1u64 {
+                                set boss_ghost = boss_hp
+                                set boss_hp = max(0.0, boss_hp - 0.09)
+                                set hit_epoch = hit_epoch + 1
+                                set combat_log = "Iron Slash cleaves Aurelia for 216 physical damage."
+                            } else if id == 2u64 && hero_mp >= 0.15 {
+                                set boss_ghost = boss_hp
+                                set boss_hp = max(0.0, boss_hp - 0.16)
+                                set hero_mp = max(0.0, hero_mp - 0.15)
+                                set hit_epoch = hit_epoch + 1
+                                set combat_log = "Solar Strike scorches Aurelia for 384 radiant damage!"
+                            } else if id == 3u64 && hero_mp >= 0.12 {
+                                set boss_ghost = boss_hp
+                                set boss_hp = max(0.0, boss_hp - 0.12)
+                                set hero_mp = max(0.0, hero_mp - 0.12)
+                                set hit_epoch = hit_epoch + 1
+                                set combat_log = "Frost Nova chills Aurelia for 288 frost damage."
+                            } else if id == 4u64 {
+                                if potions > 0 {
+                                    set potions = potions - 1
+                                    set hero_hp = min(1.0, hero_hp + 0.28)
+                                    set hero_mp = min(1.0, hero_mp + 0.25)
+                                    set combat_log = "Drank Crimson Vial (+67 HP, +30 MP)."
+                                } else {
+                                    set potions = 3
+                                    set combat_log = "Refilled 3 Crimson Vials."
+                                }
+                            }
+                        }
+                    }
+                    flow(wrap: true, gap: 8dp) {
+                        game::HudButton(label: "Strike Boss", primary: true) {
+                            on press => {
+                                set boss_ghost = boss_hp
+                                set boss_hp = max(0.0, boss_hp - 0.14)
+                                set hero_hp = max(0.16, hero_hp - 0.08)
+                                set hero_xp = min(1.0, hero_xp + 0.08)
+                                set hit_epoch = hit_epoch + 1
+                                set combat_log = "Vanguard Strike lands for 336 dmg; Aurelia counters (-19 HP)."
+                            }
+                        }
+                        game::HudButton(label: "Drink Potion") {
+                            on press => {
+                                if potions > 0 {
+                                    set potions = potions - 1
+                                    set hero_hp = min(1.0, hero_hp + 0.28)
+                                    set hero_mp = min(1.0, hero_mp + 0.25)
+                                    set combat_log = f"Crimson Vial restored health & mana ({potions} left)."
+                                } else {
+                                    set potions = 3
+                                    set combat_log = "Restocked 3 fresh Crimson Vials."
+                                }
+                            }
+                        }
+                        game::HudButton(label: "Reset Fight") {
+                            on press => {
+                                set boss_hp = 0.72
+                                set boss_ghost = 0.84
+                                set hero_hp = 0.78
+                                set hero_mp = 0.65
+                                set hero_xp = 0.62
+                                set potions = 3
+                                set active_skill = 1u64
+                                set hit_epoch = hit_epoch + 1
+                                set combat_log = "Encounter reset."
+                            }
+                        }
+                    }
+                    text(combat_log, color: $game::GameTokens.muted, font_size: 12dp)
+                }
+                game::InventoryGrid(
+                    selected: selected_relic,
+                    slot_views: [
+                        { item: { id: 1u64, label: "Sunfire Greatsword", quantity: 1, rarity: .Legendary }, show_rarity: true, details: relic_stats },
+                        { item: { id: 2u64, label: "Bastion Kite Shield", quantity: 1, rarity: .Epic }, show_rarity: true, details: relic_stats },
+                        { item: { id: 3u64, label: "Emberwoven Staff", quantity: 1, rarity: .Rare }, show_rarity: true, details: relic_stats },
+                        { item: { id: 4u64, label: "Sovereign's Coffer", quantity: 3, rarity: .Legendary }, show_rarity: true, details: relic_stats },
+                    ],
+                    slot_states: [
+                        { id: 1u64, icon: "@fret_ui/stories/assets/kenney/gold_greatsword.png" },
+                        { id: 2u64, icon: "@fret_ui/stories/assets/kenney/iron_shield.png" },
+                        { id: 3u64, icon: "@fret_ui/stories/assets/kenney/arcane_staff.png" },
+                        { id: 4u64, icon: "@fret_ui/stories/assets/kenney/loot_chest.png" },
+                    ],
+                ) {
+                    on activate(id) => {
+                        set selected_relic = id
+                        set combat_log = f"Selected relic slot #{id}."
+                    }
+                }
+            }
+        }
+    }
+}

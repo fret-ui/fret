@@ -123,7 +123,8 @@ export skin HudActionSurfaceSkin {
 
 export skin HudActionSkin(primary: Bool = false) {
     ...HudActionSurfaceSkin
-    when primary {
+    @transition(prop: .bg, duration: 0ms, curve: .linear)
+    when primary && !.disabled {
         bg: $GameTokens.high_contrast ? $GameTokens.accent : mix_color(
             hud_backing($GameTokens.band),
             $GameTokens.accent,
@@ -550,7 +551,7 @@ export fn resource_ink(kind: ResourceKind) -> Color {
 keyframes danger_pulse { from { opacity: 1.0 } to { opacity: 0.72 } }
 
 // Separate the shield from both the bright fill and the dark track in high contrast.
-fn shield_ink() -> Color {
+export fn shield_ink() -> Color {
     $GameTokens.high_contrast ? mix_color($GameTokens.outline, $GameTokens.track, 0.16) : $GameTokens.resource.shield
 }
 
@@ -819,7 +820,7 @@ export component CombatVitalsTrack(
             if segment == null || amount > 0.0 {
                 HudFill(
                     fraction: amount,
-                    ink: segment == null ? shield_ink() : $GameTokens.resource.shield,
+                    ink: shield_ink(),
                     h: segment == null ? 4dp : 3dp * $GameViewportTokens.scale + 1px,
                     shield: true,
                 ) as export part game_combat_vitals_shield = ink: Skin<Paint>

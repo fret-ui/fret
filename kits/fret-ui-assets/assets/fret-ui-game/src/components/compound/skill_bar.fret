@@ -135,8 +135,12 @@ export component SkillSlotCooldownSweep(fraction: Number, ...root: Props<Layout,
     let elapsed = ratio(elapsed_num)
     let edge = ratio(clamp(0.0, elapsed_num + 0.012, 1.0))
     let dim_start = ratio(clamp(0.0, elapsed_num + 0.028, 1.0))
+    let sweep_base = $GameTokens.light_surface ? with_alpha($GameTokens.scrim, 0.60) : with_alpha(
+        $GameTokens.curtain,
+        0.72,
+    )
     let wedge_ink = mix_color(
-        with_alpha($GameTokens.curtain, 0.68),
+        sweep_base,
         with_alpha($GameTokens.signal.warning, 0.16),
         0.20,
     )
@@ -225,6 +229,7 @@ export component SkillSlot(
     let keycap_color = binding_ink ?? (
         !activation.enabled || !selected ? $GameTokens.muted : $GameTokens.accent
     )
+    let centered_countdown = !has_slot(face) && icon_ready && icon != null && cd > 0.0 && time != ""
 
     col &trigger(
         skin: SkillSlotSkin(resource_shortage: activation.reason == ActivationReason::Resource),
@@ -359,7 +364,7 @@ export component SkillSlot(
                                 direction: $view.is_rtl ? .rtl : .ltr,
                                 font_numeric: .tabular,
                             ) as export part status: Skin<Paint, Typography>
-                            if time != "" {
+                            if time != "" && !centered_countdown {
                                 text(
                                     time,
                                     skin: HudLegibleTextSkin(heavy: false),
@@ -378,7 +383,7 @@ export component SkillSlot(
                     }
                 }
             }
-            if !has_slot(face) && icon_ready && icon != null && cd > 0.0 && time != "" {
+            if centered_countdown {
                 frame(
                     w: .fill,
                     h: .fill,

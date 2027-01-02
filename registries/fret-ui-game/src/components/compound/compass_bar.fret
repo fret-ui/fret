@@ -121,7 +121,9 @@ component RetainedCompassTape(labels: List<String>, marks: List<CompassMark>, be
         skin: CompassSurfaceSkin,
         key: "hud-compass",
         w: .fill,
-        h: clamp(46dp * scale, .fit, .unbounded),
+        h: clamp(62dp * scale, .fit, .unbounded),
+        pad_bottom: 3dp * scale,
+        gap: 2dp * scale,
         radius: $GameTokens.radius,
         corner_smoothing: $GameTokens.radius_smoothing,
         font_family: $GameTokens.font,
@@ -130,8 +132,11 @@ component RetainedCompassTape(labels: List<String>, marks: List<CompassMark>, be
         direction: .ltr,
     ) as export part game_compass_bar_tape: Skin<Paint> {
         CompassTickStrip()
-        stack(w: .fill, h: clamp(26dp * scale, .fit, .unbounded)) {
+        // Dedicated cardinal lane so bearing letters never collide with POI markers.
+        stack(w: .fill, h: 16dp * scale) {
             CompassCardinalRow(bearing: bearing)
+        }
+        stack(w: .fill, h: clamp(28dp * scale, .fit, .unbounded)) {
             for index in compass_slots key index {
                 let mark: CompassMark? = index < len(marks) ? marks[index] : null
                 let turns = ((mark?.angle ?? bearing) - bearing) / 1turn
@@ -141,51 +146,54 @@ component RetainedCompassTape(labels: List<String>, marks: List<CompassMark>, be
                 let chev = elevation_chevron(elev)
                 let dist = mark?.distance ?? ""
                 let mark_color = faction_ink(mark?.faction ?? Faction::Friendly)
-                stack(
+                col(
                     key: f"hud-compass-{index}",
                     item_key: index,
                     w: mark_width,
-                    h: clamp(24dp * scale, .fit, .unbounded),
+                    h: .fit,
+                    pad_x: 3dp,
+                    align_x: .center,
                     align_y: .center,
                     anchor: .center,
                     offset_inline: active ? travel * (2 * distance) : 0dp,
                     opacity: active ? 1.0 : 0.0,
                     aria_hidden: !active,
                     color: mark_color,
-                    font_size: $GameTokens.label_size * scale,
-                    line_height: $GameTokens.line_height,
-                    font_weight: 600,
-                    font_numeric: .tabular,
+                    gap: 1dp,
                 ) as export part slot: Skin<Paint, Typography, Motion> {
-                    text(
-                        index < len(labels) ? labels[index] : mark?.glyph ?? "◆",
-                        skin: HudLegibleTextSkin(heavy: false),
-                        w: .fill,
-                        text_align: .center,
-                        truncate: true,
-                    )
-                    if active && chev != "" {
+                    row(align_x: .center, align_y: .center, gap: 2dp, hit: .none) {
+                        if active && chev != "" {
+                            text(
+                                chev,
+                                skin: HudLegibleTextSkin(heavy: false),
+                                font_family: $HudSymbols.font,
+                                font_size: $GameTokens.font_size.radial_hint * scale,
+                                line_height: $GameTokens.leading_none,
+                                color: $GameTokens.accent,
+                                a11y: .decorative,
+                            )
+                        }
                         text(
-                            chev,
-                            anchor: elev == CompassElevation::Above ? .top : .bottom,
-                            font_family: $HudSymbols.font,
-                            font_size: $GameTokens.font_size.radial_compact * scale,
+                            index < len(labels) ? labels[index] : mark?.glyph ?? "◆",
+                            skin: HudLegibleTextSkin(heavy: false),
+                            font_size: $GameTokens.font_size.caption * scale,
                             line_height: $GameTokens.leading_none,
-                            color: $GameTokens.accent,
-                            hit: .none,
-                            a11y: .decorative,
+                            font_weight: 700,
+                            truncate: true,
+                            max_lines: 1,
                         )
                     }
                     if active && dist != "" {
                         text(
                             dist,
-                            anchor: .bottom,
+                            skin: HudLegibleTextSkin(heavy: false),
                             direction: .ltr,
                             font_numeric: .tabular,
-                            font_size: $GameTokens.font_size.radial_hint * scale,
+                            font_size: $GameTokens.font_size.radial_value * scale,
                             line_height: $GameTokens.leading_none,
                             font_weight: 600,
-                            color: $GameTokens.muted,
+                            color: $GameTokens.ink,
+                            max_lines: 1,
                             hit: .none,
                             a11y: .decorative,
                         )

@@ -1,7 +1,10 @@
-Kenney Tiny Dungeon (v1.0) — Curated RPG Icons Subset
-Creator: Kenney (https://kenney.nl/assets/tiny-dungeon)
+Kenney Tiny Dungeon (v1.0) & UI Pack: Adventure (2x) — Curated RPG Assets Subset
+Creator: Kenney
+  - Tiny Dungeon: https://kenney.nl/assets/tiny-dungeon
+  - UI Pack: Adventure: https://kenney.nl/assets/ui-pack-adventure
 License: Creative Commons Zero (CC0 1.0 Universal)
 https://creativecommons.org/publicdomain/zero/1.0/
 
 These 16 pixel-art RPG sprites (4x nearest-neighbor upscaled to 64x64 RGBA PNG)
-are dedicated to the public domain under CC0 1.0 Universal.
+and 16 nine-slice UI Pack: Adventure 2x textures (`ui/*.png`) are dedicated to
+the public domain under CC0 1.0 Universal.
