@@ -219,6 +219,21 @@ fn fs_backdrop_coverage(input: FretVertex) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0, 0.0, 0.0, coverage);
 }
 
+@vertex
+fn vs_material_coverage(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> FretVertex {
+    let word = instance * 6u;
+    let pad = bitcast<f32>(fret_instances[word + 5u].w);
+    return fret_vertex_from_bounds(vertex, word, fret_float_word(word), vec2<f32>(pad));
+}
+
+@fragment
+fn fs_material_coverage(input: FretVertex) -> @location(0) vec4<f32> {
+    let refs = fret_instances[input.instance + 5u];
+    let coverage = fret_clip_coverage(input, refs.x) * bitcast<f32>(refs.z);
+    if coverage <= 0.0 { discard; }
+    return vec4<f32>(0.0, 0.0, 0.0, coverage);
+}
+
 fn filtered_backdrop(pixel: vec2<f32>) -> vec4<f32> {
     let stride = blur_params.step.x;
     let sample_pixel = clamp(pixel / stride, vec2<f32>(0.5), ceil(vec2<f32>(blur_params.extent) / stride) - 0.5);

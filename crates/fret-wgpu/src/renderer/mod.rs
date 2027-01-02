@@ -21,14 +21,17 @@ mod target;
 mod texture_transaction;
 mod uniforms;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 
 use fret_render::glyph::DEFAULT_GLYPH_DISPLAY_TRANSFER;
 use fret_render::{
     BatchBreakCounts, BlendMode, ColorTransfer, DrawListCacheKey, MaterialId, PaintPayloadCacheKey,
     TextureId, UiSurface,
 };
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use thiserror::Error;
 
 mod warmup;
@@ -46,7 +49,7 @@ pub use admission::{
 pub use backdrop::BackdropSource;
 use backdrop::{BackdropDraw, BackdropPipelines, BackdropState};
 use clip::ClipState;
-pub use fret_render::{QUAD_SHADER_PRELUDE, glyph::GammaParams};
+pub use fret_render::{QUAD_BACKDROP_SHADER_PRELUDE, QUAD_SHADER_PRELUDE, glyph::GammaParams};
 use indexed_paint::PaintBuffers;
 pub(crate) use layers::bucket_extent;
 use layers::{LayerGeometry, LayerState};
@@ -101,6 +104,69 @@ const IDENTITY: Matrix = [
 ];
 type Matrix = [[f32; 4]; 4];
 
+pub(super) fn sanitize_padding(padding: f32) -> f32 {
+    if padding.is_finite() && padding > 0.0 {
+        padding
+    } else {
+        0.0
+    }
+}
+
+/// Configures whether a custom quad material reads the painted scene behind it via group 1.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[non_exhaustive]
+pub enum BackdropSampling {
+    /// Does not read the painted scene behind the quad (user groups start at group 1).
+    #[default]
+    None,
+    /// Captures the sharp painted scene behind the quad with zero filter passes (group 1 is backdrop; user groups start at group 2).
+    Raw {
+        /// Extra logical padding around the quad bounds captured for refraction/displacement.
+        padding: f32,
+    },
+    /// Captures both sharp and blurred scene behind the quad (group 1 is backdrop; user groups start at group 2).
+    Blurred {
+        /// Logical blur radius in pixels.
+        radius: f32,
+        /// Vibrancy / saturation hint passed in `FretBackdropParams.saturation`.
+        saturation: f32,
+        /// Extra logical padding around the quad bounds captured for refraction/displacement.
+        padding: f32,
+    },
+}
+
+impl BackdropSampling {
+    pub(super) const fn is_active(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    pub(super) fn sanitized(self) -> Self {
+        match self {
+            Self::None => Self::None,
+            Self::Raw { padding } => Self::Raw {
+                padding: sanitize_padding(padding),
+            },
+            Self::Blurred {
+                radius,
+                saturation,
+                padding,
+            } => Self::Blurred {
+                radius: if radius.is_finite() && radius > 0.0 {
+                    radius
+                } else {
+                    0.0
+                },
+                saturation: if saturation.is_finite() {
+                    saturation.max(0.0)
+                } else {
+                    1.0
+                },
+                padding: sanitize_padding(padding),
+            },
+        }
+    }
+}
+
 /// Pipeline and batching contract for one target of a named custom material.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -113,7 +179,11 @@ pub struct MaterialDesc<'a> {
     pub shader_clipped: bool,
     /// Four-vertex draws can share a batch. Other vertex counts always preserve paint order.
     pub batchable: bool,
-    /// Caller layouts starting at group 1, with optional gaps.
+    /// Extra logical padding expanded around quad bounds by `fret_quad_vertex(v, i, padding)`.
+    pub padding: f32,
+    /// Whether the material samples the scene behind the quad via group 1.
+    pub backdrop: BackdropSampling,
+    /// Caller layouts starting at group 1 (or group 2 when `backdrop` is active), with optional gaps.
     pub extra_layouts: Vec<Option<&'a wgpu::BindGroupLayout>>,
 }
 
@@ -125,6 +195,8 @@ impl<'a> MaterialDesc<'a> {
             pipeline,
             shader_clipped: false,
             batchable: false,
+            padding: 0.0,
+            backdrop: BackdropSampling::None,
             extra_layouts: Vec::new(),
         }
     }
@@ -143,7 +215,23 @@ impl<'a> MaterialDesc<'a> {
         self
     }
 
-    /// Supplies optional caller layouts starting at group 1.
+    /// Declares the logical padding passed to `fret_quad_vertex` so CPU culling, overlap
+    /// ordering, and isolated-layer bounds stay synchronized with the expanded quad geometry.
+    /// Non-finite or negative values are clamped to `0.0`.
+    #[must_use]
+    pub fn with_padding(mut self, padding: f32) -> Self {
+        self.padding = sanitize_padding(padding);
+        self
+    }
+
+    /// Configures group 1 backdrop scene capture for this material.
+    #[must_use]
+    pub fn with_backdrop(mut self, backdrop: BackdropSampling) -> Self {
+        self.backdrop = backdrop.sanitized();
+        self
+    }
+
+    /// Supplies optional caller layouts starting at group 1 (or group 2 when `backdrop` is active).
     #[must_use]
     pub fn with_extra_layouts(
         mut self,
@@ -155,7 +243,7 @@ impl<'a> MaterialDesc<'a> {
         }
         self
     }
-    /// Supplies consecutive material layouts starting at group 1.
+    /// Supplies consecutive material layouts starting at group 1 (or group 2 when `backdrop` is active).
     #[must_use]
     pub fn with_bind_group_layouts(mut self, layouts: &[&'a wgpu::BindGroupLayout]) -> Self {
         self.extra_layouts = layouts.iter().copied().map(Some).collect();
@@ -595,12 +683,33 @@ fn pixel_area([width, height]: [u32; 2]) -> u64 {
 struct Material {
     distance_pipeline: Option<wgpu::RenderPipeline>,
     revision: u64,
+    content_revision: AtomicU64,
     pipeline: wgpu::RenderPipeline,
     shader_clipped: bool,
     enforce_rect_scissor: bool,
     batchable: bool,
+    padding: f32,
+    backdrop: BackdropSampling,
     extra_layouts: Vec<Option<wgpu::BindGroupLayout>>,
     extra_groups: Mutex<Vec<Option<wgpu::BindGroup>>>,
+}
+
+impl Material {
+    fn first_user_group(&self) -> u32 {
+        if self.distance_pipeline.is_some() || self.backdrop.is_active() {
+            2
+        } else {
+            1
+        }
+    }
+
+    fn content_revision(&self) -> u64 {
+        self.content_revision.load(Ordering::Relaxed)
+    }
+
+    fn bump_content_revision(&self) {
+        self.content_revision.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 #[derive(Debug)]
@@ -625,10 +734,32 @@ struct PreparedTexture {
     binding: Option<Arc<TextureSlot>>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PreparedMaterial {
+    revision: u64,
+    content_revision: u64,
+}
+
+impl PreparedMaterial {
+    fn from_material(material: &Material) -> Self {
+        Self {
+            revision: material.revision,
+            content_revision: material.content_revision(),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct ResourceRevisions {
     textures: FxHashMap<TextureId, PreparedTexture>,
-    materials: FxHashSet<(MaterialId, PassTargetKey, u64)>,
+    materials: FxHashMap<(MaterialId, PassTargetKey), PreparedMaterial>,
+}
+
+impl ResourceRevisions {
+    fn record_material(&mut self, id: MaterialId, target: PassTargetKey, material: &Material) {
+        self.materials
+            .insert((id, target), PreparedMaterial::from_material(material));
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1048,6 +1179,7 @@ pub struct WgpuUiRenderer {
     capabilities: RendererCapabilities,
     id: Arc<()>,
     frame_layout: wgpu::BindGroupLayout,
+    backdrop_material_layout: wgpu::BindGroupLayout,
     textures_layout: wgpu::BindGroupLayout,
     images_layout: wgpu::BindGroupLayout,
     sdf_layout: wgpu::BindGroupLayout,
@@ -1146,6 +1278,7 @@ impl WgpuUiRenderer {
         let capabilities = RendererCapabilities::for_device(adapter, device);
         target::validate_device(&device.limits(), adapter.get_downlevel_capabilities().flags)?;
         let frame_layout = frame_layout(device);
+        let backdrop_material_layout = backdrop::backdrop_material_layout(device);
         let textures_layout = texture_layout(device);
         let images_layout = resources::image_texture_layout(device);
         let sdf_layout =
@@ -1168,6 +1301,7 @@ impl WgpuUiRenderer {
             capabilities,
             id: Arc::new(()),
             frame_layout,
+            backdrop_material_layout,
             textures_layout,
             images_layout,
             sdf_layout,
@@ -1256,7 +1390,7 @@ impl WgpuUiRenderer {
         self.pipeline_cache.as_ref()
     }
 
-    pub(super) fn raw_pipeline_cache(&self) -> Option<&wgpu::PipelineCache> {
+    pub(crate) fn raw_pipeline_cache(&self) -> Option<&wgpu::PipelineCache> {
         self.pipeline_cache
             .as_ref()
             .map(RendererPipelineCache::as_wgpu)
@@ -1491,6 +1625,8 @@ mod tests {
         assert_eq!(std::mem::offset_of!(Globals, flags), 152);
         assert_eq!(std::mem::offset_of!(Globals, gamma_ratios), 160);
         assert_eq!(std::mem::offset_of!(Globals, glyph_contrast), 176);
+        assert_eq!(std::mem::offset_of!(Globals, time_seconds), 180);
+        assert_eq!(std::mem::offset_of!(Globals, layer_origin_px), 184);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

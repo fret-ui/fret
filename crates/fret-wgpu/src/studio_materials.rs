@@ -76,6 +76,31 @@ pub fn register_quad_material(
     )
 }
 
+/// Register a batched, shader-clipped `QUAD_SHADER_PRELUDE` quad material across all targets
+/// needed to render a frame with `target`: `target`, `target.backdrop_prefix()` (when distinct),
+/// [`WgpuUiRenderer::isolated_layer_target`], and `Rgba8UnormSrgb` (for compact / SDR isolated
+/// layers). Returns `None` if `target` is unsupported on the device.
+pub fn register_quad_material_for_frame(
+    device: &wgpu::Device,
+    renderer: &mut WgpuUiRenderer,
+    name: &str,
+    wgsl: &str,
+    target: PassTargetKey,
+) -> Option<MaterialId> {
+    if renderer.validate_target(target).is_err() {
+        return None;
+    }
+    let targets = [
+        Some(target),
+        Some(target.backdrop_prefix()),
+        renderer.isolated_layer_target(),
+        Some(PassTargetKey::new(wgpu::TextureFormat::Rgba8UnormSrgb)),
+    ]
+    .into_iter()
+    .flatten();
+    register_targets(device, renderer, name, wgsl, targets)
+}
+
 fn register_targets(
     device: &wgpu::Device,
     renderer: &mut WgpuUiRenderer,
@@ -93,12 +118,7 @@ fn register_targets(
             continue;
         }
         let material_layout = renderer.material_layout().clone();
-        let resources = if studio {
-            &mut renderer.studio_shader
-        } else {
-            &mut local
-        };
-        let (shader, layout) = resources.get_or_insert_with(|| {
+        let build_resources = || {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(crate::debug_labels::SHADER_QUAD_MATERIAL),
                 source: wgpu::ShaderSource::Wgsl(format!("{QUAD_SHADER_PRELUDE}\n{wgsl}").into()),
@@ -109,7 +129,15 @@ fn register_targets(
                 immediate_size: 0,
             });
             (shader, layout)
-        });
+        };
+        let (shader, layout) = if studio {
+            if renderer.studio_shader.is_none() {
+                renderer.studio_shader = Some(build_resources());
+            }
+            renderer.studio_shader.as_ref().expect("studio shader")
+        } else {
+            local.get_or_insert_with(build_resources)
+        };
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(crate::debug_labels::PIPELINE_QUAD_MATERIAL),
             layout: Some(layout),
@@ -140,7 +168,7 @@ fn register_targets(
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: renderer.raw_pipeline_cache(),
         });
         let registered = renderer.register_material(
             name,
@@ -176,21 +204,15 @@ pub fn register_studio_materials_for_target(
     register_targets(device, renderer, SV_MATERIAL, COLOR_SHADER, [target]).unwrap_or(MaterialId(0))
 }
 
-/// Registers the picker for both the main pass and any isolated opacity layers.
+/// Registers the picker for the main pass, backdrop prefix replay, isolated opacity layers,
+/// and compact SDR isolated layers.
 pub fn register_studio_materials_for_frame(
     device: &wgpu::Device,
     renderer: &mut WgpuUiRenderer,
     target: PassTargetKey,
 ) -> MaterialId {
-    let id = register_studio_materials_for_target(device, renderer, target);
-    if id != MaterialId(0)
-        && let Some(layer) = renderer
-            .isolated_layer_target()
-            .filter(|key| *key != target)
-    {
-        register_studio_materials_for_target(device, renderer, layer);
-    }
-    id
+    register_quad_material_for_frame(device, renderer, SV_MATERIAL, COLOR_SHADER, target)
+        .unwrap_or(MaterialId(0))
 }
 
 const COLOR_SHADER: &str = r"

@@ -37,10 +37,11 @@ pub use readback::{AsyncReadbackQueue, ReadbackError, ReadbackTicket, Rgba8Readb
 #[cfg(feature = "vello")]
 pub use renderer::VelloRingRecording;
 pub use renderer::{
-    BackdropCapabilities, BackdropSource, ExternalTextureDesc, ExternalTextureHandle, FrameStats,
-    GammaParams, GlyphMaterialDesc, GlyphRunPaint, GpuAdmissionLimits, GpuAdmissionResource,
-    InstanceUpload, LayerPrepass, LayerPrepassConfig, MaterialDesc, PassTargetKey, PrepareConfig,
-    PrepareFallbackReason, PrepareReuseOutcome, PrepareSpan, RecordStats, RenderError,
+    BackdropCapabilities, BackdropSampling, BackdropSource, ExternalTextureDesc,
+    ExternalTextureHandle, FrameStats, GammaParams, GlyphMaterialDesc, GlyphRunPaint,
+    GpuAdmissionLimits, GpuAdmissionResource, InstanceUpload, LayerPrepass, LayerPrepassConfig,
+    MaterialDesc, PassTargetKey, PrepareConfig, PrepareFallbackReason, PrepareReuseOutcome,
+    PrepareSpan, QUAD_BACKDROP_SHADER_PRELUDE, QUAD_SHADER_PRELUDE, RecordStats, RenderError,
     RenderSlotCall, RendererCapabilities, RendererPipelineCache, RendererRequirements,
     SandboxRenderQuota, SdrPresentationAlpha, StagedRecording, StagingUploadToken, TextureLease,
     TextureSamplerDesc, TextureTransaction, UiPassState, UiRenderPass, WgpuUiRenderer,
@@ -54,7 +55,7 @@ pub use staging::{
     DEFAULT_STAGING_CHUNK_SIZE, FrameRingUpload, STAGING_TEXTURE_ROW_ALIGNMENT, StagingError,
     StagingRing,
 };
-pub use studio_materials::register_quad_material;
+pub use studio_materials::{register_quad_material, register_quad_material_for_frame};
 pub use submission::submit_checked;
 #[cfg(feature = "vello")]
 pub use vello_layer::{

@@ -247,7 +247,9 @@ impl PreparedOp {
             )
             | Self::Backdrop(_)
             | Self::Layer(_) => size_of::<ImageInstance>(),
-            Draw(DrawPipeline::Custom(_)) => size_of::<MaterialInstance>(),
+            Draw(DrawPipeline::Custom(_) | DrawPipeline::BackdropCustom(..)) => {
+                size_of::<MaterialInstance>()
+            }
             Self::RenderSlot(_) => 0,
         };
         (bytes / size_of::<Word>()) as u32

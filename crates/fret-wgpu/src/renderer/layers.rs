@@ -1619,7 +1619,8 @@ impl WgpuUiRenderer {
             let index = scope.cursor;
             scope.cursor = self.next_batch(state, index);
             match state.geometry.batcher.batches[index].key.op {
-                PreparedOp::Backdrop(id) => {
+                PreparedOp::Backdrop(id)
+                | PreparedOp::Draw(super::DrawPipeline::BackdropCustom(_, id)) => {
                     let id = id as usize;
                     self.record_scope_prefix(state, encoder, &mut scope, index, &mut slots)?;
                     let (size, filters, filter_pixels) = state

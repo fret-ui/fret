@@ -16,8 +16,9 @@ use super::pipeline::{
 };
 use super::record::{CaptureSlots, screen_projection};
 use super::{
-    BatchResources, Bounds, Draw, DrawPipeline, Geometry, Material, PassTargetKey, PreparedOp,
-    RenderError, ResourceRevisions, TextureSamplerDesc, UiPassState, WgpuUiRenderer, bucket_extent,
+    BackdropSampling, BatchResources, Bounds, Draw, DrawPipeline, Geometry, Material,
+    PassTargetKey, PreparedOp, RenderError, ResourceRevisions, TextureSamplerDesc, UiPassState,
+    WgpuUiRenderer, bucket_extent,
 };
 use crate::StagingRing;
 use crate::debug_labels::{self, EncoderDebugGroup};
@@ -72,10 +73,17 @@ impl CaptureUploads<'_> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BackdropDrawKind {
+    BuiltinBlur,
+    CustomMaterial { blurred: bool },
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct BackdropDraw {
     pub(super) sample_bounds: Bounds,
     pub(super) scope: u32,
+    pub(super) kind: BackdropDrawKind,
     sigma: f32,
     reductions: u32,
     saturation: f32,
@@ -92,6 +100,7 @@ impl BackdropDraw {
         let padding = (3.0 * sigma.ceil() + 2.0) * (1 << reductions) as f32 / scale;
         Self {
             scope: 0,
+            kind: BackdropDrawKind::BuiltinBlur,
             sample_bounds: Bounds {
                 min: bounds.min.map(|value| value - padding),
                 max: bounds.max.map(|value| value + padding),
@@ -106,12 +115,67 @@ impl BackdropDraw {
         }
     }
 
+    pub(super) fn for_material(
+        visible_padded: Bounds,
+        sampling: BackdropSampling,
+        scale: f32,
+    ) -> Self {
+        let (blurred, sigma, reductions, saturation, extra_padding) = match sampling.sanitized() {
+            BackdropSampling::Raw { padding } => (false, 0.0, 0, 1.0, padding),
+            BackdropSampling::Blurred {
+                radius,
+                saturation,
+                padding,
+            } if radius > 0.0 => {
+                let mut sigma = (0.5 * radius * scale).clamp(0.35, 256.0);
+                let mut reductions = 0;
+                while sigma > 4.0 {
+                    reductions += 1;
+                    sigma *= 0.5;
+                }
+                let blur_padding = (3.0 * sigma.ceil() + 2.0) * (1 << reductions) as f32 / scale;
+                (
+                    true,
+                    sigma,
+                    reductions,
+                    saturation,
+                    blur_padding.max(padding),
+                )
+            }
+            BackdropSampling::Blurred {
+                saturation,
+                padding,
+                ..
+            } => (false, 0.0, 0, saturation, padding),
+            BackdropSampling::None => unreachable!("inactive backdrop sampling"),
+        };
+        Self {
+            scope: 0,
+            kind: BackdropDrawKind::CustomMaterial { blurred },
+            sample_bounds: Bounds {
+                min: visible_padded.min.map(|value| value - extra_padding),
+                max: visible_padded.max.map(|value| value + extra_padding),
+            },
+            sigma,
+            reductions,
+            saturation,
+        }
+    }
+
+    pub(super) const fn has_blur(self) -> bool {
+        match self.kind {
+            BackdropDrawKind::BuiltinBlur => true,
+            BackdropDrawKind::CustomMaterial { blurred } => blurred,
+        }
+    }
+
     fn capture(self, target: RecordTarget, scale: f32) -> CaptureKey {
         CaptureKey {
             region: self.capture_region(target.pixels, scale),
             format: target.key.color_format(),
             decode_srgb: target.encoding() == 2,
             white: target.white_scale(),
+            kind: self.kind,
             sigma: self.sigma,
             reductions: self.reductions,
             saturation: self.saturation,
@@ -152,11 +216,14 @@ impl BackdropDraw {
             .check(u64::from(size[0].max(size[1])), budget.max_dimension)?;
         let mut extent = capture_extent(size, retained, id, budget.max_dimension);
         budget.reserve([extent.width, extent.height], 1)?;
-        for _ in 0..self.reductions {
-            extent = reduced_extent(extent);
-            budget.reserve([extent.width, extent.height], 1)?;
+        if self.has_blur() {
+            for _ in 0..self.reductions {
+                extent = reduced_extent(extent);
+                budget.reserve([extent.width, extent.height], 1)?;
+            }
+            budget.reserve([extent.width, extent.height], 2)?;
         }
-        budget.reserve([extent.width, extent.height], 2)
+        Ok(())
     }
 
     pub(super) fn filter_work(
@@ -168,6 +235,9 @@ impl BackdropDraw {
     ) -> (u64, u64) {
         let mut size = self.capture_region(pixels, scale).size;
         let area = |[width, height]: [u32; 2]| u64::from(width) * u64::from(height);
+        if !self.has_blur() {
+            return (0, area(size).saturating_mul(2 + composite_samples));
+        }
         let mut backing = capture_extent(size, retained, id, limit);
         let mut work = area(size).saturating_mul(2 + 2 * composite_samples);
         for _ in 0..self.reductions {
@@ -226,15 +296,179 @@ impl Default for FilterParams {
     }
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+struct MaterialBackdropParams {
+    origin_px: [f32; 2],
+    extent_px: [f32; 2],
+    blurred_scale: [f32; 2],
+    blurred_extent_px: [f32; 2],
+    flags: u32,
+    white_scale: f32,
+    saturation: f32,
+    reserved: u32,
+}
+
+const _: () = assert!(size_of::<MaterialBackdropParams>() == 48);
+
+pub(super) fn backdrop_material_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let texture = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(debug_labels::BIND_GROUP_LAYOUT_BACKDROP_MATERIAL),
+        entries: &[
+            texture(0),
+            texture(1),
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(
+                        size_of::<MaterialBackdropParams>() as u64
+                    ),
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct CaptureKey {
     region: PixelRegion,
     format: wgpu::TextureFormat,
     decode_srgb: bool,
     white: f32,
+    kind: BackdropDrawKind,
     sigma: f32,
     reductions: u32,
     saturation: f32,
+}
+
+impl CaptureKey {
+    const fn has_blur(self) -> bool {
+        match self.kind {
+            BackdropDrawKind::BuiltinBlur => true,
+            BackdropDrawKind::CustomMaterial { blurred } => blurred,
+        }
+    }
+
+    const fn is_material(self) -> bool {
+        matches!(self.kind, BackdropDrawKind::CustomMaterial { .. })
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct MaterialBackdropBinding {
+    pub(super) group: wgpu::BindGroup,
+    pub(super) pin: Arc<()>,
+    uniform: wgpu::Buffer,
+    params: MaterialBackdropParams,
+    valid: bool,
+    pending: bool,
+}
+
+#[derive(Debug)]
+struct MaterialBackdropBindings {
+    sharp: wgpu::TextureView,
+    blurred: wgpu::TextureView,
+    slots: Vec<MaterialBackdropBinding>,
+    current: usize,
+}
+
+impl MaterialBackdropBindings {
+    fn new(sharp: &wgpu::TextureView, blurred: &wgpu::TextureView) -> Self {
+        Self {
+            sharp: sharp.clone(),
+            blurred: blurred.clone(),
+            slots: Vec::new(),
+            current: 0,
+        }
+    }
+
+    fn current(&self) -> &MaterialBackdropBinding {
+        &self.slots[self.current]
+    }
+
+    fn update(
+        &mut self,
+        renderer: &WgpuUiRenderer,
+        (encoder, uploads): (&mut wgpu::CommandEncoder, &mut CaptureUploads<'_>),
+        params: MaterialBackdropParams,
+    ) -> Result<&MaterialBackdropBinding, RenderError> {
+        self.current = if let Some(index) = self
+            .slots
+            .iter()
+            .position(|slot| slot.valid && slot.params == params)
+        {
+            index
+        } else {
+            let index = if let Some(index) = self
+                .slots
+                .iter()
+                .position(|slot| Arc::strong_count(&slot.pin) == 1)
+            {
+                index
+            } else {
+                self.slots.push(renderer.material_backdrop_binding(
+                    &self.sharp,
+                    &self.blurred,
+                    params,
+                ));
+                self.slots.len() - 1
+            };
+            let slot = &mut self.slots[index];
+            slot.valid = false;
+            slot.pending = uploads.write(encoder, &slot.uniform, bytemuck::bytes_of(&params))?;
+            slot.params = params;
+            slot.valid = true;
+            index
+        };
+        Ok(self.current())
+    }
+
+    fn resolve_uploads(&mut self, submitted: bool) {
+        for slot in &mut self.slots {
+            if std::mem::take(&mut slot.pending) {
+                slot.valid = submitted;
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+enum CaptureBinding {
+    Builtin(FilterBindings),
+    Material(MaterialBackdropBindings),
+}
+
+impl CaptureBinding {
+    fn resolve_uploads(&mut self, submitted: bool) {
+        match self {
+            Self::Builtin(bindings) => bindings.resolve_uploads(submitted),
+            Self::Material(bindings) => bindings.resolve_uploads(submitted),
+        }
+    }
+
+    const fn is_material(&self) -> bool {
+        matches!(self, Self::Material(_))
+    }
 }
 
 #[derive(Debug)]
@@ -427,8 +661,8 @@ fn filter_view(
 #[derive(Debug)]
 struct Capture {
     sharp: wgpu::Texture,
-    passes: GaussianPasses,
-    composite: FilterBindings,
+    passes: Option<GaussianPasses>,
+    binding: CaptureBinding,
 }
 
 impl Capture {
@@ -448,12 +682,19 @@ impl Capture {
         let sharp_view = sharp.create_view(&debug_labels::view_descriptor(
             debug_labels::VIEW_BACKDROP_SNAPSHOT,
         ));
-        let passes = GaussianPasses::new(renderer, &sharp_view, extent, format, key.reductions);
-        let composite = FilterBindings::new(&sharp_view, passes.view());
+        let passes = key
+            .has_blur()
+            .then(|| GaussianPasses::new(renderer, &sharp_view, extent, format, key.reductions));
+        let blurred_view = passes.as_ref().map_or(&sharp_view, GaussianPasses::view);
+        let binding = if key.is_material() {
+            CaptureBinding::Material(MaterialBackdropBindings::new(&sharp_view, blurred_view))
+        } else {
+            CaptureBinding::Builtin(FilterBindings::new(&sharp_view, blurred_view))
+        };
         Self {
             sharp,
             passes,
-            composite,
+            binding,
         }
     }
 
@@ -464,7 +705,7 @@ impl Capture {
         (source, uploads): (&wgpu::Texture, &mut CaptureUploads<'_>),
         key: CaptureKey,
         pins: &mut Vec<Arc<()>>,
-    ) -> Result<u64, RenderError> {
+    ) -> Result<(u32, u64), RenderError> {
         let mut copy = source.as_image_copy();
         [copy.origin.x, copy.origin.y] = key.region.origin.map(|value| value as u32);
         encoder.insert_debug_marker(debug_labels::MARKER_BACKDROP_CAPTURE);
@@ -473,34 +714,70 @@ impl Capture {
             self.sharp.as_image_copy(),
             attachment_extent(key.region.size),
         );
-        let filter_pixels = self.passes.record(
-            renderer,
-            encoder,
-            uploads,
-            key.reductions,
-            FilterParams {
-                flags: u32::from(key.decode_srgb),
-                white: key.white,
-                sigma: key.sigma,
-                extent: key.region.size,
-                ..FilterParams::default()
-            },
-            pins,
-        )?;
-        self.composite.update(
-            renderer,
-            (encoder, uploads),
-            FilterParams {
-                offset: key.region.origin.map(|value| value as f32),
-                step: [(1 << key.reductions) as f32; 2],
-                flags: u32::from(key.decode_srgb),
-                white: key.white,
-                saturation: key.saturation,
-                extent: key.region.size,
-                ..FilterParams::default()
-            },
-        )?;
-        Ok(filter_pixels)
+        let (filter_passes, filter_pixels) = if let Some(passes) = &mut self.passes {
+            let pixels = passes.record(
+                renderer,
+                encoder,
+                uploads,
+                key.reductions,
+                FilterParams {
+                    flags: u32::from(key.decode_srgb),
+                    white: key.white,
+                    sigma: key.sigma,
+                    extent: key.region.size,
+                    ..FilterParams::default()
+                },
+                pins,
+            )?;
+            (key.reductions + 2, pixels)
+        } else {
+            (0, 0)
+        };
+        match &mut self.binding {
+            CaptureBinding::Builtin(composite) => {
+                composite.update(
+                    renderer,
+                    (encoder, uploads),
+                    FilterParams {
+                        offset: key.region.origin.map(|value| value as f32),
+                        step: [(1 << key.reductions) as f32; 2],
+                        flags: u32::from(key.decode_srgb),
+                        white: key.white,
+                        saturation: key.saturation,
+                        extent: key.region.size,
+                        ..FilterParams::default()
+                    },
+                )?;
+            }
+            CaptureBinding::Material(material) => {
+                let has_blurred = self.passes.is_some();
+                let extent_px = key.region.size.map(|value| value as f32);
+                let (blurred_scale, blurred_extent_px) = if has_blurred {
+                    let stride = 1_u32 << key.reductions;
+                    (
+                        [1.0 / stride as f32; 2],
+                        key.region.size.map(|side| side.div_ceil(stride) as f32),
+                    )
+                } else {
+                    ([1.0, 1.0], extent_px)
+                };
+                material.update(
+                    renderer,
+                    (encoder, uploads),
+                    MaterialBackdropParams {
+                        origin_px: key.region.origin.map(|value| value as f32),
+                        extent_px,
+                        blurred_scale,
+                        blurred_extent_px,
+                        flags: u32::from(key.decode_srgb) | (u32::from(has_blurred) << 1),
+                        white_scale: key.white,
+                        saturation: key.saturation,
+                        reserved: 0,
+                    },
+                )?;
+            }
+        }
+        Ok((filter_passes, filter_pixels))
     }
 }
 
@@ -872,8 +1149,10 @@ impl BackdropState {
 
     pub(super) fn resolve_uploads(&mut self, submitted: bool) {
         for capture in self.captures.iter_mut().flatten() {
-            capture.passes.resolve_uploads(submitted);
-            capture.composite.resolve_uploads(submitted);
+            if let Some(passes) = &mut capture.passes {
+                passes.resolve_uploads(submitted);
+            }
+            capture.binding.resolve_uploads(submitted);
         }
         for seed in self.seeds.values_mut() {
             seed.bindings.resolve_uploads(submitted);
@@ -896,7 +1175,7 @@ impl BackdropState {
         let last_reader = batches.iter().rposition(|batch| {
             batch.key.scope == 0
                 && match batch.key.op {
-                    PreparedOp::Backdrop(_) => true,
+                    PreparedOp::Backdrop(_) | Draw(DrawPipeline::BackdropCustom(..)) => true,
                     PreparedOp::Layer(id) => {
                         let layer = &geometry.layers.draws[id as usize];
                         layer.pixels.is_some() && layer.reads_parent_prefix()
@@ -992,10 +1271,10 @@ impl BackdropState {
                 Draw(DrawPipeline::MaterialGlyph(_, id)) => {
                     let id = MaterialId(id);
                     let material = renderer.glyph_material(id, key)?;
-                    revisions.materials.insert((id, key, material.revision));
+                    revisions.record_material(id, key, &material);
                     self.prefix_materials.insert(index, material);
                 }
-                Draw(DrawPipeline::Custom(id)) => {
+                Draw(DrawPipeline::Custom(id) | DrawPipeline::BackdropCustom(id, _)) => {
                     let id = MaterialId(id);
                     let material = renderer
                         .materials
@@ -1005,6 +1284,8 @@ impl BackdropState {
                     let original = &renderer.materials[&(id, main)];
                     if original.shader_clipped != material.shader_clipped
                         || original.batchable != material.batchable
+                        || original.padding.to_bits() != material.padding.to_bits()
+                        || original.backdrop != material.backdrop
                     {
                         return Err(RenderError::IncompatibleBackdropMaterial(id));
                     }
@@ -1020,10 +1301,10 @@ impl BackdropState {
                     {
                         return Err(RenderError::MissingMaterialBindGroup(
                             id,
-                            missing as u32 + 1,
+                            missing as u32 + material.first_user_group(),
                         ));
                     }
-                    revisions.materials.insert((id, key, material.revision));
+                    revisions.record_material(id, key, material);
                     self.prefix_materials.insert(index, Arc::clone(material));
                 }
                 PreparedOp::Backdrop(_) | PreparedOp::RenderSlot(_) => {}
@@ -1093,16 +1374,36 @@ impl BackdropState {
                 .captures
                 .iter()
                 .flatten()
-                .map(|capture| texture_bytes(&capture.sharp) + capture.passes.attachment_bytes())
+                .map(|capture| {
+                    texture_bytes(&capture.sharp)
+                        + capture
+                            .passes
+                            .as_ref()
+                            .map_or(0, GaussianPasses::attachment_bytes)
+                })
                 .sum::<u64>()
     }
 
     pub(super) fn binding(&self, index: usize) -> &FilterBinding {
-        self.captures[index]
+        match &self.captures[index]
             .as_ref()
             .expect("prepared backdrop")
-            .composite
-            .current()
+            .binding
+        {
+            CaptureBinding::Builtin(composite) => composite.current(),
+            CaptureBinding::Material(_) => unreachable!("expected built-in backdrop binding"),
+        }
+    }
+
+    pub(super) fn material_binding(&self, index: usize) -> &MaterialBackdropBinding {
+        match &self.captures[index]
+            .as_ref()
+            .expect("prepared backdrop")
+            .binding
+        {
+            CaptureBinding::Material(material) => material.current(),
+            CaptureBinding::Builtin(_) => unreachable!("expected material backdrop binding"),
+        }
     }
 
     pub(super) fn capture(
@@ -1132,17 +1433,24 @@ impl BackdropState {
         let slot = &mut self.captures[id];
         if slot.as_ref().is_none_or(|slot| {
             slot.sharp.format() != key.format
-                || slot.passes.view().texture().format() != format
                 || slot.sharp.size() != bucket
-                || slot.passes.0.len() != key.reductions as usize + 2
+                || slot.binding.is_material() != key.is_material()
+                || match (&slot.passes, key.has_blur()) {
+                    (Some(passes), true) => {
+                        passes.view().texture().format() != format
+                            || passes.0.len() != key.reductions as usize + 2
+                    }
+                    (None, false) => false,
+                    _ => true,
+                }
         }) {
             *slot = Some(Capture::new(renderer, key, bucket, format));
         }
-        let filter_pixels = slot
-            .as_mut()
-            .ok_or(RenderError::LayersNotPrepared)?
-            .record(renderer, encoder, source, key, &mut self.pins.current)?;
-        Ok((key.region.size, key.reductions + 2, filter_pixels))
+        let (filter_passes, filter_pixels) =
+            slot.as_mut()
+                .ok_or(RenderError::LayersNotPrepared)?
+                .record(renderer, encoder, source, key, &mut self.pins.current)?;
+        Ok((key.region.size, filter_passes, filter_pixels))
     }
 
     pub(super) fn seed(
@@ -1200,6 +1508,7 @@ impl BackdropState {
 pub(super) struct BackdropUsage {
     pub(super) captures_in_layer: bool,
     pub(super) coverage: bool,
+    pub(super) material_coverage: bool,
     pub(super) scene_layers: [bool; 2],
     pub(super) scene_masks: [bool; 6],
     pub(super) filtered_scene_coverage: bool,
@@ -1209,6 +1518,7 @@ impl BackdropUsage {
     pub(super) fn needs_pipelines(&self) -> bool {
         self.captures_in_layer
             || self.coverage
+            || self.material_coverage
             || self.scene_layers.contains(&true)
             || self.scene_masks.contains(&true)
             || self.filtered_scene_coverage
@@ -1237,8 +1547,10 @@ impl FilterStages {
     };
 
     pub(super) fn capture(&mut self, draw: BackdropDraw) {
-        self.gaussian = true;
-        self.reduce |= draw.reductions > 0;
+        if draw.has_blur() {
+            self.gaussian = true;
+            self.reduce |= draw.reductions > 0;
+        }
     }
 
     pub(super) fn layer(&mut self, effect: LayerEffect, scale: f32, scene: bool) {
@@ -1276,6 +1588,7 @@ pub(super) struct BackdropPipelines {
     layer_isolate: OnceLock<wgpu::RenderPipeline>,
     composite: FxHashMap<PassTargetKey, LayerBlendPipelines>,
     coverage: Option<wgpu::RenderPipeline>,
+    material_coverage: Option<wgpu::RenderPipeline>,
     pub(super) filtered_scene_coverage: Option<wgpu::RenderPipeline>,
     scene_masks: [Option<LayerBlendPipelines>; 6],
     scene_layer: FxHashMap<(PassTargetKey, bool), LayerBlendPipelines>,
@@ -1385,6 +1698,7 @@ impl BackdropPipelines {
             scene_src_in_layout,
             composite: FxHashMap::default(),
             coverage: None,
+            material_coverage: None,
             filtered_scene_coverage: None,
             scene_masks: Default::default(),
             scene_layer: FxHashMap::default(),
@@ -1502,6 +1816,12 @@ impl BackdropPipelines {
         self.coverage.as_ref().expect("backdrop coverage pipeline")
     }
 
+    pub(super) fn material_coverage(&self) -> &wgpu::RenderPipeline {
+        self.material_coverage
+            .as_ref()
+            .expect("material coverage pipeline")
+    }
+
     pub(super) fn scene_mask_index(mode: BlendMode, filtered: bool) -> usize {
         let base = match mode {
             BlendMode::DstIn => 0,
@@ -1567,6 +1887,7 @@ impl WgpuUiRenderer {
         let BackdropUsage {
             captures_in_layer,
             coverage,
+            material_coverage,
             scene_layers,
             scene_masks,
             filtered_scene_coverage,
@@ -1592,7 +1913,9 @@ impl WgpuUiRenderer {
         } else {
             pipelines
         };
-        if coverage && pipelines.coverage.is_none() {
+        let needs_coverage = coverage && pipelines.coverage.is_none();
+        let needs_material_coverage = material_coverage && pipelines.material_coverage.is_none();
+        if needs_coverage || needs_material_coverage {
             let isolated = layer_target.expect("isolated backdrop target");
             let layout = self
                 .device
@@ -1601,19 +1924,36 @@ impl WgpuUiRenderer {
                     bind_group_layouts: &[Some(&self.frame_layout)],
                     immediate_size: 0,
                 });
-            pipelines.coverage = Some(
-                RenderPipelineSpec {
-                    label: debug_labels::PIPELINE_BACKDROP_COVERAGE,
-                    layout: &layout,
-                    module: external_module,
-                    target: isolated,
-                    vertex_entry: "vs_main",
-                    fragment_entry: "fs_backdrop_coverage",
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    constants: &[],
-                }
-                .build(&self.device, cache, observer),
-            );
+            if needs_coverage {
+                pipelines.coverage = Some(
+                    RenderPipelineSpec {
+                        label: debug_labels::PIPELINE_BACKDROP_COVERAGE,
+                        layout: &layout,
+                        module: external_module,
+                        target: isolated,
+                        vertex_entry: "vs_main",
+                        fragment_entry: "fs_backdrop_coverage",
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        constants: &[],
+                    }
+                    .build(&self.device, cache, observer),
+                );
+            }
+            if needs_material_coverage {
+                pipelines.material_coverage = Some(
+                    RenderPipelineSpec {
+                        label: debug_labels::PIPELINE_MATERIAL_COVERAGE,
+                        layout: &layout,
+                        module: external_module,
+                        target: isolated,
+                        vertex_entry: "vs_material_coverage",
+                        fragment_entry: "fs_material_coverage",
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        constants: &[],
+                    }
+                    .build(&self.device, cache, observer),
+                );
+            }
         }
         let scene_layout = || {
             self.device
@@ -1876,6 +2216,52 @@ impl WgpuUiRenderer {
                 textures[3].clone(),
             ],
         })
+    }
+
+    fn material_backdrop_binding(
+        &self,
+        sharp: &wgpu::TextureView,
+        blurred: &wgpu::TextureView,
+        params: MaterialBackdropParams,
+    ) -> MaterialBackdropBinding {
+        let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(debug_labels::BUFFER_BACKDROP_MATERIAL),
+            size: size_of::<MaterialBackdropParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(debug_labels::BIND_GROUP_BACKDROP_MATERIAL),
+            layout: &self.backdrop_material_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(sharp),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(blurred),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(
+                        &self.samplers[&TextureSamplerDesc::LINEAR].sampler,
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: uniform.as_entire_binding(),
+                },
+            ],
+        });
+        MaterialBackdropBinding {
+            group,
+            pin: Arc::new(()),
+            uniform,
+            params,
+            valid: false,
+            pending: false,
+        }
     }
 
     fn filter_binding(

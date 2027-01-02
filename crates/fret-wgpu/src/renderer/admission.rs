@@ -414,6 +414,9 @@ pub(super) fn needs_compositing_preflight(
 ) -> bool {
     let limits = pass.signature.admission;
     if let Some(summary) = list.summary() {
+        if summary.has_custom_materials() {
+            return true;
+        }
         let clip_upper =
             u64::from(summary.max_clip_depth()) + u64::from(summary.has_texture_paint());
         if !summary.has_layers_or_blurs() && clip_upper <= u64::from(limits.max_clip_paths) {
@@ -479,6 +482,7 @@ pub(super) fn needs_compositing_preflight(
                     return true;
                 }
             }
+            DrawCmd::CustomMaterial { .. } => return true,
             DrawCmd::Sprite { paint, .. } | DrawCmd::ExternalTexture { paint, .. }
                 if clip_depth == clip_limit
                     && paint

@@ -157,7 +157,9 @@ impl<'a> DrawCommands<'a, '_> {
             Draw(DrawPipeline::Sprite(_))
             | Draw(DrawPipeline::BgImage(_))
             | Draw(DrawPipeline::External(_)) => debug_labels::MARKER_DRAW_SPRITES,
-            Draw(DrawPipeline::Custom(_)) => debug_labels::MARKER_DRAW_MATERIAL,
+            Draw(DrawPipeline::Custom(_) | DrawPipeline::BackdropCustom(..)) => {
+                debug_labels::MARKER_DRAW_MATERIAL
+            }
             PreparedOp::RenderSlot(_) => debug_labels::MARKER_DRAW_SLOT,
             PreparedOp::Layer(_) => debug_labels::MARKER_LAYER_COMPOSITE,
             PreparedOp::Backdrop(_) => debug_labels::MARKER_BACKDROP_COMPOSITE,
@@ -732,7 +734,12 @@ impl WgpuUiRenderer {
             primitive_aux_start: state.geometry.instances.extra_start(),
             gamma_ratios: gamma.gamma_ratios,
             glyph_contrast: gamma.contrast,
-            reserved: [frame.style.time_seconds.to_bits(), 0, 0],
+            time_seconds: frame.style.time_seconds,
+            layer_origin_px: if target.is_layer {
+                target.pixels.origin.map(|value| value as f32)
+            } else {
+                [0.0, 0.0]
+            },
         }
     }
 
@@ -875,7 +882,7 @@ impl WgpuUiRenderer {
                 .and_then(|labels| match batch.key.op {
                     PreparedOp::Layer(id) => labels.layers.label(id),
                     PreparedOp::Backdrop(id) => labels.backdrops.label(id),
-                    Draw(DrawPipeline::Custom(_))
+                    Draw(DrawPipeline::Custom(_) | DrawPipeline::BackdropCustom(..))
                     | Draw(DrawPipeline::External(_))
                     | PreparedOp::RenderSlot(_) => {
                         // A merged draw is represented by its first labelled instance.
@@ -1034,28 +1041,51 @@ impl WgpuUiRenderer {
                                 pass.set_pipeline(pipeline);
                                 pass.set_texture(Cow::Borrowed(binding));
                             }
-                            DrawPipeline::Custom(id) => {
-                                let BatchResources::Custom(material) = resources else {
-                                    return Err(RenderError::MissingMaterial(
-                                        fret_render::MaterialId(id),
-                                    ));
-                                };
-                                let material =
-                                    if !target.is_layer && target.key != frame.signature.target {
+                            DrawPipeline::Custom(id) | DrawPipeline::BackdropCustom(id, _) => {
+                                if target.coverage_only {
+                                    let pipelines = self
+                                        .backdrop_pipelines
+                                        .as_ref()
+                                        .expect("backdrop pipelines")
+                                        .for_layer(frame.signature.layer_target);
+                                    pass.set_pipeline(pipelines.material_coverage());
+                                } else {
+                                    let BatchResources::Custom(material) = resources else {
+                                        return Err(RenderError::MissingMaterial(
+                                            fret_render::MaterialId(id),
+                                        ));
+                                    };
+                                    let material = if !target.is_layer
+                                        && target.key != frame.signature.target
+                                    {
                                         let backdrop =
                                             state.backdrop.as_ref().expect("backdrop prefix");
                                         &backdrop.prefix_materials[&batch_index]
                                     } else {
                                         material
                                     };
-                                pass.set_pipeline(&material.pipeline);
-                                let groups = material
-                                    .extra_groups
-                                    .lock()
-                                    .unwrap_or_else(PoisonError::into_inner);
-                                for (index, group) in groups.iter().enumerate() {
-                                    if let Some(group) = group {
-                                        pass.set_bind_group(index as u32 + 1, group, &[]);
+                                    pass.set_pipeline(&material.pipeline);
+                                    if let DrawPipeline::BackdropCustom(_, backdrop_id) = pipeline {
+                                        let backdrop =
+                                            state.backdrop.as_ref().expect("backdrop state");
+                                        let binding =
+                                            backdrop.material_binding(backdrop_id as usize);
+                                        retained.retain(binding.pin.clone(), &self.pass_pin_pool);
+                                        pass.set_bind_group(1, &binding.group, &[]);
+                                    }
+                                    let first_user_group = material.first_user_group();
+                                    let groups = material
+                                        .extra_groups
+                                        .lock()
+                                        .unwrap_or_else(PoisonError::into_inner);
+                                    for (index, group) in groups.iter().enumerate() {
+                                        if let Some(group) = group {
+                                            pass.set_bind_group(
+                                                index as u32 + first_user_group,
+                                                group,
+                                                &[],
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -1187,9 +1217,18 @@ impl WgpuUiRenderer {
                 pass.set_bind_group(0, &uniform.binding, &[uniform.offset(transform)]);
                 active_transform = Some(transform);
             }
+            let draw_vertices = if target.coverage_only
+                && matches!(
+                    op,
+                    Draw(DrawPipeline::Custom(_) | DrawPipeline::BackdropCustom(..))
+                ) {
+                4
+            } else {
+                vertex_count
+            };
             pass.draw(
                 label,
-                0..vertex_count,
+                0..draw_vertices,
                 state
                     .geometry
                     .instances

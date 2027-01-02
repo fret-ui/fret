@@ -2,22 +2,23 @@
 
 use std::{
     future::Future,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError, atomic::AtomicU64},
     task::{Context, Poll, Waker},
 };
 
 use fret_render::{
     ColorTransfer, MaterialAdmissionError, MaterialAdmissionPolicy, MaterialAdmissionReceipt,
     MaterialId, MaterialShaderDigest, MaterialShaderReflection, ShaderFeatureFlags,
-    ShaderModuleSource, TextureId, admit_material_wesl, custom_material_wgsl_source,
+    ShaderModuleSource, TextureId, admit_backdrop_material_wesl, admit_material_wesl,
+    custom_backdrop_material_wgsl_source, custom_material_wgsl_source,
 };
 use rustc_hash::FxHashMap;
 use wgpu::{ErrorFilter, TextureDimension, TextureFormat, TextureUsages};
 
 use super::resources::{ImageSampler, TextureBinding};
 use super::{
-    ExternalTextureDesc, Material, MaterialDesc, PassTargetKey, RenderError, TextureSlot,
-    WgpuUiRenderer,
+    BackdropSampling, ExternalTextureDesc, Material, MaterialDesc, PassTargetKey, RenderError,
+    TextureSlot, WgpuUiRenderer, sanitize_padding,
 };
 
 #[derive(Debug, Default)]
@@ -345,6 +346,12 @@ impl WgpuUiRenderer {
         &self.frame_layout
     }
 
+    /// Returns Fret's group 1 layout for custom backdrop-sampling materials.
+    /// [`fret_render::QUAD_BACKDROP_SHADER_PRELUDE`] provides the WGSL ABI.
+    pub fn backdrop_material_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.backdrop_material_layout
+    }
+
     /// Looks up the stable ID assigned to a material name by this renderer.
     pub fn material_id(&self, name: &str) -> Option<MaterialId> {
         self.material_names.get(name).copied()
@@ -493,13 +500,127 @@ impl WgpuUiRenderer {
         policy: &MaterialAdmissionPolicy,
         check_layout: impl FnOnce(&MaterialShaderReflection) -> Result<(), String>,
     ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
+        self.admit_custom_backdrop_material_wgsl_checked_async(
+            name,
+            target,
+            source,
+            BackdropSampling::None,
+            extra_bind_group_layouts,
+            policy,
+            check_layout,
+        )
+        .await
+    }
+
+    /// Validates and installs a backdrop-capable WGSL quad material when the device validates
+    /// synchronously. Use [`Self::admit_custom_backdrop_material_wgsl_async`] on browser WebGPU.
+    /// When `backdrop` is not [`BackdropSampling::None`], group 1 is Fret's backdrop binding
+    /// (`QUAD_BACKDROP_SHADER_PRELUDE`) and `extra_bind_group_layouts` start at group 2.
+    pub fn admit_custom_backdrop_material_wgsl(
+        &mut self,
+        name: &str,
+        target: PassTargetKey,
+        source: &str,
+        backdrop: BackdropSampling,
+        extra_bind_group_layouts: &[&wgpu::BindGroupLayout],
+        policy: &MaterialAdmissionPolicy,
+    ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
         let retained = self.previous_material_generation(name, target);
+        poll_material_admission(
+            name,
+            retained,
+            "admit_custom_backdrop_material_wgsl_async",
+            self.admit_custom_backdrop_material_wgsl_async(
+                name,
+                target,
+                source,
+                backdrop,
+                extra_bind_group_layouts,
+                policy,
+            ),
+        )
+    }
+
+    /// Admits authored backdrop-capable WGSL and awaits device validation before publishing the
+    /// pipeline. When `backdrop` is active, group 1 is Fret's backdrop binding and user layouts
+    /// start at group 2.
+    pub async fn admit_custom_backdrop_material_wgsl_async(
+        &mut self,
+        name: &str,
+        target: PassTargetKey,
+        source: &str,
+        backdrop: BackdropSampling,
+        extra_bind_group_layouts: &[&wgpu::BindGroupLayout],
+        policy: &MaterialAdmissionPolicy,
+    ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
+        self.admit_custom_backdrop_material_wgsl_checked_async(
+            name,
+            target,
+            source,
+            backdrop,
+            extra_bind_group_layouts,
+            policy,
+            |_| Ok(()),
+        )
+        .await
+    }
+
+    /// Validates and installs a backdrop-capable WGSL quad material synchronously, invoking
+    /// `check_layout` against the reflected shader before GPU compilation or pipeline publication.
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_custom_backdrop_material_wgsl_checked(
+        &mut self,
+        name: &str,
+        target: PassTargetKey,
+        source: &str,
+        backdrop: BackdropSampling,
+        extra_bind_group_layouts: &[&wgpu::BindGroupLayout],
+        policy: &MaterialAdmissionPolicy,
+        check_layout: impl FnOnce(&MaterialShaderReflection) -> Result<(), String>,
+    ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
+        let retained = self.previous_material_generation(name, target);
+        poll_material_admission(
+            name,
+            retained,
+            "admit_custom_backdrop_material_wgsl_checked_async",
+            self.admit_custom_backdrop_material_wgsl_checked_async(
+                name,
+                target,
+                source,
+                backdrop,
+                extra_bind_group_layouts,
+                policy,
+                check_layout,
+            ),
+        )
+    }
+
+    /// Admits authored backdrop-capable WGSL, invokes `check_layout` against the reflected shader
+    /// before GPU compilation, and awaits device validation before publishing the pipeline.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn admit_custom_backdrop_material_wgsl_checked_async(
+        &mut self,
+        name: &str,
+        target: PassTargetKey,
+        source: &str,
+        backdrop: BackdropSampling,
+        extra_bind_group_layouts: &[&wgpu::BindGroupLayout],
+        policy: &MaterialAdmissionPolicy,
+        check_layout: impl FnOnce(&MaterialShaderReflection) -> Result<(), String>,
+    ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
+        let retained = self.previous_material_generation(name, target);
+        let backdrop = backdrop.sanitized();
         let policy = &self.enabled_policy(*policy);
-        let composed = custom_material_wgsl_source(source, "vs_main", "fs_main", policy)
-            .map_err(|error| MaterialAdmissionReceipt::rejected(name, retained, None, error))?;
+        let composed = if backdrop.is_active() {
+            custom_backdrop_material_wgsl_source(source, "vs_main", "fs_main", policy)
+        } else {
+            custom_material_wgsl_source(source, "vs_main", "fs_main", policy)
+        }
+        .map_err(|error| MaterialAdmissionReceipt::rejected(name, retained, None, error))?;
         self.admit_composed_material_async(
             (name, target, retained),
             composed,
+            backdrop,
             extra_bind_group_layouts,
             policy,
             check_layout,
@@ -613,20 +734,156 @@ impl WgpuUiRenderer {
         policy: &MaterialAdmissionPolicy,
         check_layout: impl FnOnce(&MaterialShaderReflection) -> Result<(), String>,
     ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
-        let retained = self.previous_material_generation(name, target);
-        let policy = &self.enabled_policy(*policy);
-        let composed = admit_material_wesl(
+        self.admit_custom_backdrop_material_wesl_checked_async(
+            name,
+            target,
             modules,
             entry_module,
             features,
-            "vs_main",
-            "fs_main",
+            BackdropSampling::None,
+            extra_bind_group_layouts,
             policy,
+            check_layout,
         )
+        .await
+    }
+
+    /// Links, validates, and installs a backdrop-capable WESL quad material synchronously.
+    /// Use [`Self::admit_custom_backdrop_material_wesl_async`] on browser WebGPU.
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_custom_backdrop_material_wesl(
+        &mut self,
+        name: &str,
+        target: PassTargetKey,
+        modules: &[ShaderModuleSource<'_>],
+        entry_module: &str,
+        features: ShaderFeatureFlags<'_>,
+        backdrop: BackdropSampling,
+        extra_bind_group_layouts: &[&wgpu::BindGroupLayout],
+        policy: &MaterialAdmissionPolicy,
+    ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
+        let retained = self.previous_material_generation(name, target);
+        poll_material_admission(
+            name,
+            retained,
+            "admit_custom_backdrop_material_wesl_async",
+            self.admit_custom_backdrop_material_wesl_async(
+                name,
+                target,
+                modules,
+                entry_module,
+                features,
+                backdrop,
+                extra_bind_group_layouts,
+                policy,
+            ),
+        )
+    }
+
+    /// Links and admits authored backdrop-capable WESL modules and awaits device validation
+    /// before publishing the pipeline.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn admit_custom_backdrop_material_wesl_async(
+        &mut self,
+        name: &str,
+        target: PassTargetKey,
+        modules: &[ShaderModuleSource<'_>],
+        entry_module: &str,
+        features: ShaderFeatureFlags<'_>,
+        backdrop: BackdropSampling,
+        extra_bind_group_layouts: &[&wgpu::BindGroupLayout],
+        policy: &MaterialAdmissionPolicy,
+    ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
+        self.admit_custom_backdrop_material_wesl_checked_async(
+            name,
+            target,
+            modules,
+            entry_module,
+            features,
+            backdrop,
+            extra_bind_group_layouts,
+            policy,
+            |_| Ok(()),
+        )
+        .await
+    }
+
+    /// Links, validates, and installs a backdrop-capable WESL quad material synchronously,
+    /// invoking `check_layout` against the reflected shader before GPU compilation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_custom_backdrop_material_wesl_checked(
+        &mut self,
+        name: &str,
+        target: PassTargetKey,
+        modules: &[ShaderModuleSource<'_>],
+        entry_module: &str,
+        features: ShaderFeatureFlags<'_>,
+        backdrop: BackdropSampling,
+        extra_bind_group_layouts: &[&wgpu::BindGroupLayout],
+        policy: &MaterialAdmissionPolicy,
+        check_layout: impl FnOnce(&MaterialShaderReflection) -> Result<(), String>,
+    ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
+        let retained = self.previous_material_generation(name, target);
+        poll_material_admission(
+            name,
+            retained,
+            "admit_custom_backdrop_material_wesl_checked_async",
+            self.admit_custom_backdrop_material_wesl_checked_async(
+                name,
+                target,
+                modules,
+                entry_module,
+                features,
+                backdrop,
+                extra_bind_group_layouts,
+                policy,
+                check_layout,
+            ),
+        )
+    }
+
+    /// Links and admits authored backdrop-capable WESL modules, invokes `check_layout` against
+    /// the reflected shader before GPU compilation, and awaits device validation.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn admit_custom_backdrop_material_wesl_checked_async(
+        &mut self,
+        name: &str,
+        target: PassTargetKey,
+        modules: &[ShaderModuleSource<'_>],
+        entry_module: &str,
+        features: ShaderFeatureFlags<'_>,
+        backdrop: BackdropSampling,
+        extra_bind_group_layouts: &[&wgpu::BindGroupLayout],
+        policy: &MaterialAdmissionPolicy,
+        check_layout: impl FnOnce(&MaterialShaderReflection) -> Result<(), String>,
+    ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
+        let retained = self.previous_material_generation(name, target);
+        let backdrop = backdrop.sanitized();
+        let policy = &self.enabled_policy(*policy);
+        let composed = if backdrop.is_active() {
+            admit_backdrop_material_wesl(
+                modules,
+                entry_module,
+                features,
+                "vs_main",
+                "fs_main",
+                policy,
+            )
+        } else {
+            admit_material_wesl(
+                modules,
+                entry_module,
+                features,
+                "vs_main",
+                "fs_main",
+                policy,
+            )
+        }
         .map_err(|error| MaterialAdmissionReceipt::rejected(name, retained, None, error))?;
         self.admit_composed_material_async(
             (name, target, retained),
             composed,
+            backdrop,
             extra_bind_group_layouts,
             policy,
             check_layout,
@@ -638,17 +895,20 @@ impl WgpuUiRenderer {
         &mut self,
         (name, target, retained): (&str, PassTargetKey, Option<u64>),
         (source, reflection): (String, MaterialShaderReflection),
+        backdrop: BackdropSampling,
         extra_bind_group_layouts: &[&wgpu::BindGroupLayout],
         policy: &MaterialAdmissionPolicy,
         check_layout: impl FnOnce(&MaterialShaderReflection) -> Result<(), String>,
     ) -> Result<(MaterialId, MaterialAdmissionReceipt), MaterialAdmissionReceipt> {
         let reject =
             |error| MaterialAdmissionReceipt::rejected(name, retained, Some(&reflection), error);
+        let reserved = if backdrop.is_active() { 2 } else { 1 };
+        let allowed = policy.extra_groups_after(reserved);
         let supplied = u32::try_from(extra_bind_group_layouts.len()).unwrap_or(u32::MAX);
-        if supplied > policy.max_extra_bind_groups() {
+        if supplied > allowed {
             return Err(reject(MaterialAdmissionError::BindGroupOutOfRange {
-                group: supplied,
-                max_group: policy.max_extra_bind_groups(),
+                group: supplied.saturating_add(reserved - 1),
+                max_group: allowed + reserved - 1,
             }));
         }
         let required = reflection.extra_bind_group_count();
@@ -656,7 +916,8 @@ impl WgpuUiRenderer {
             return Err(reject(MaterialAdmissionError::LayoutMismatch {
                 expected_digest: *reflection.digest().as_bytes(),
                 detail: format!(
-                    "shader requires group {required} and {supplied} extra layouts were supplied"
+                    "shader requires group {} and {supplied} extra layouts were supplied",
+                    required + reserved - 1
                 ),
             }));
         }
@@ -682,17 +943,32 @@ impl WgpuUiRenderer {
             self.device.features(),
             &reflection,
             extra_bind_group_layouts.len(),
-            1,
+            if backdrop.is_active() {
+                ReservedResources::BACKDROP_QUAD
+            } else {
+                ReservedResources::QUAD
+            },
             policy,
         )
         .map_err(reject)?;
         let pipeline = self
-            .compile_material_pipeline(target, source, &reflection, extra_bind_group_layouts, None)
+            .compile_material_pipeline(
+                target,
+                source,
+                &reflection,
+                extra_bind_group_layouts,
+                if backdrop.is_active() {
+                    MaterialPipelineKind::BackdropQuad
+                } else {
+                    MaterialPipelineKind::Quad
+                },
+            )
             .await
             .map_err(reject)?;
         let desc = MaterialDesc::new(target, pipeline)
             .with_shader_clipping(reflection.uses_fret_clip_coverage())
-            .with_batching(true)
+            .with_batching(!backdrop.is_active())
+            .with_backdrop(backdrop)
             .with_bind_group_layouts(extra_bind_group_layouts);
         let (id, generation) = self.install_material(name, desc, Some(reflection.digest()), None);
         Ok((
@@ -736,17 +1012,20 @@ impl WgpuUiRenderer {
         features: wgpu::Features,
         reflection: &MaterialShaderReflection,
         supplied: usize,
-        reserved: u32,
+        reserved: ReservedResources,
         policy: &MaterialAdmissionPolicy,
     ) -> Result<(), MaterialAdmissionError> {
         use fret_render::MaterialBindingKind::*;
-        let allowed = policy
-            .extra_groups_after(reserved)
-            .min(limits.max_bind_groups.min(8).saturating_sub(reserved));
+        let allowed = policy.extra_groups_after(reserved.groups).min(
+            limits
+                .max_bind_groups
+                .min(8)
+                .saturating_sub(reserved.groups),
+        );
         if supplied > allowed as usize {
             return Err(MaterialAdmissionError::BindGroupOutOfRange {
-                group: (supplied as u32).saturating_add(reserved - 1),
-                max_group: allowed + reserved - 1,
+                group: (supplied as u32).saturating_add(reserved.groups - 1),
+                max_group: allowed + reserved.groups - 1,
             });
         }
         let mismatch = |detail: String| MaterialAdmissionError::LayoutMismatch {
@@ -794,7 +1073,6 @@ impl WgpuUiRenderer {
         {
             return Err(MaterialAdmissionError::BindingArraysDisallowed);
         }
-        let atlas = reserved - 1;
         for (name, count, limit, used) in [
             (
                 "storage buffers",
@@ -806,19 +1084,19 @@ impl WgpuUiRenderer {
                 "uniform buffers",
                 uniforms,
                 limits.max_uniform_buffers_per_shader_stage,
-                1,
+                reserved.uniforms,
             ),
             (
                 "sampled textures",
                 sampled,
                 limits.max_sampled_textures_per_shader_stage,
-                atlas,
+                reserved.sampled,
             ),
             (
                 "samplers",
                 reflection.sampler_binding_count(),
                 limits.max_samplers_per_shader_stage,
-                atlas,
+                reserved.samplers,
             ),
             (
                 "storage textures",
@@ -883,7 +1161,7 @@ impl WgpuUiRenderer {
             self.device.features(),
             &reflection,
             layouts.len(),
-            2,
+            ReservedResources::GLYPH,
             &policy,
         )?;
         if self.registration_serial == u64::MAX || self.next_material_id == u32::MAX {
@@ -925,7 +1203,7 @@ impl WgpuUiRenderer {
                 link(super::pipeline::BuiltinShaders::GLYPH),
                 &reflection,
                 layouts,
-                Some(false),
+                MaterialPipelineKind::Glyph { distance: false },
             )
             .await?;
         let distance = self
@@ -934,7 +1212,7 @@ impl WgpuUiRenderer {
                 link(super::pipeline::BuiltinShaders::DISTANCE_GLYPH),
                 &reflection,
                 layouts,
-                Some(true),
+                MaterialPipelineKind::Glyph { distance: true },
             )
             .await?;
         let desc = MaterialDesc::new(target, coverage)
@@ -958,7 +1236,7 @@ impl WgpuUiRenderer {
         source: String,
         reflection: &MaterialShaderReflection,
         extra_layouts: &[&wgpu::BindGroupLayout],
-        glyph: Option<bool>,
+        kind: MaterialPipelineKind,
     ) -> Result<wgpu::RenderPipeline, MaterialAdmissionError> {
         let device = &self.device;
         let memory = device.push_error_scope(ErrorFilter::OutOfMemory);
@@ -969,12 +1247,18 @@ impl WgpuUiRenderer {
             source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let mut layouts = vec![Some(self.material_layout())];
-        if let Some(distance) = glyph {
-            layouts.push(Some(if distance {
-                &self.sdf_layout
-            } else {
-                &self.textures_layout
-            }));
+        match kind {
+            MaterialPipelineKind::Quad => {}
+            MaterialPipelineKind::BackdropQuad => {
+                layouts.push(Some(self.backdrop_material_layout()));
+            }
+            MaterialPipelineKind::Glyph { distance } => {
+                layouts.push(Some(if distance {
+                    &self.sdf_layout
+                } else {
+                    &self.textures_layout
+                }));
+            }
         }
         layouts.extend(extra_layouts.iter().copied().map(Some));
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -992,12 +1276,13 @@ impl WgpuUiRenderer {
         let memory = device.push_error_scope(ErrorFilter::OutOfMemory);
         let internal = device.push_error_scope(ErrorFilter::Internal);
         let validation = device.push_error_scope(ErrorFilter::Validation);
+        let is_glyph = matches!(kind, MaterialPipelineKind::Glyph { .. });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("fret.wgpu.material.pipeline"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some(if glyph.is_some() {
+                entry_point: Some(if is_glyph {
                     "vs_main"
                 } else {
                     reflection.vertex_entry()
@@ -1017,13 +1302,15 @@ impl WgpuUiRenderer {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some(match glyph {
-                    Some(true) => "fs_distance",
-                    Some(false) => "fs_main",
-                    None => reflection.fragment_entry(),
+                entry_point: Some(match kind {
+                    MaterialPipelineKind::Glyph { distance: true } => "fs_distance",
+                    MaterialPipelineKind::Glyph { distance: false } => "fs_main",
+                    MaterialPipelineKind::Quad | MaterialPipelineKind::BackdropQuad => {
+                        reflection.fragment_entry()
+                    }
                 }),
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: if glyph.is_some() {
+                    constants: if is_glyph {
                         super::pipeline::coverage_constants(target)
                     } else {
                         &[]
@@ -1037,7 +1324,7 @@ impl WgpuUiRenderer {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: self.raw_pipeline_cache(),
         });
         // Pop each scope before awaiting so cancellation leaves the device's stack intact.
         let validation = validation.pop();
@@ -1051,28 +1338,30 @@ impl WgpuUiRenderer {
 
     /// Registers a custom pipeline for a name such as `@pkg/name` and one pass target.
     /// The same name returns the same ID across targets and pipeline replacements.
-    /// Returns the pending ID zero if the layout exceeds device limits.
+    /// Returns the pending ID zero if the target is unsupported or the layout exceeds device limits.
     pub fn register_material(&mut self, name: &str, desc: MaterialDesc<'_>) -> MaterialId {
         self.try_register_material(name, desc)
             .unwrap_or(MaterialId(0))
     }
 
-    /// Checks layout count for a host-created pipeline before publication.
+    /// Checks target compatibility and layout count for a host-created pipeline before publication.
     pub fn try_register_material(
         &mut self,
         name: &str,
         desc: MaterialDesc<'_>,
     ) -> Result<MaterialId, RenderError> {
-        let max_group = self
+        self.validate_target(desc.target)?;
+        let reserved = if desc.backdrop.is_active() { 2 } else { 1 };
+        let allowed = self
             .device
             .limits()
             .max_bind_groups
             .min(8)
-            .saturating_sub(1);
-        if desc.extra_layouts.len() > max_group as usize {
+            .saturating_sub(reserved);
+        if desc.extra_layouts.len() > allowed as usize {
             return Err(MaterialAdmissionError::BindGroupOutOfRange {
-                group: desc.extra_layouts.len() as u32,
-                max_group,
+                group: (desc.extra_layouts.len() as u32).saturating_add(reserved - 1),
+                max_group: allowed + reserved - 1,
             }
             .into());
         }
@@ -1091,8 +1380,12 @@ impl WgpuUiRenderer {
             pipeline,
             shader_clipped,
             batchable,
+            padding,
+            backdrop,
             extra_layouts,
         } = desc;
+        let padding = sanitize_padding(padding);
+        let backdrop = backdrop.sanitized();
         let names = if distance_pipeline.is_some() {
             &mut self.glyph_material_names
         } else {
@@ -1115,7 +1408,9 @@ impl WgpuUiRenderer {
             .map(|layout| layout.cloned())
             .collect();
         let mut extra_groups = vec![None; extra_layouts.len()];
-        if let Some(material) = self.materials.get(&key) {
+        if let Some(material) = self.materials.get(&key)
+            && material.backdrop.is_active() == backdrop.is_active()
+        {
             let old = material
                 .extra_groups
                 .lock()
@@ -1132,10 +1427,13 @@ impl WgpuUiRenderer {
             Arc::new(Material {
                 distance_pipeline,
                 revision,
+                content_revision: AtomicU64::new(0),
                 pipeline,
                 shader_clipped,
                 enforce_rect_scissor: digest.is_some(),
                 batchable,
+                padding,
+                backdrop,
                 extra_layouts,
                 extra_groups: Mutex::new(extra_groups),
             }),
@@ -1152,7 +1450,7 @@ impl WgpuUiRenderer {
         (id, generation)
     }
 
-    /// Sets a user binding after the reserved quad or glyph groups.
+    /// Sets a user binding after the reserved quad, backdrop, or glyph groups.
     #[must_use]
     pub fn set_material_bind_group(
         &mut self,
@@ -1164,11 +1462,7 @@ impl WgpuUiRenderer {
         let Some(material) = self.materials.get(&(id, target)) else {
             return false;
         };
-        let first = if material.distance_pipeline.is_some() {
-            2
-        } else {
-            1
-        };
+        let first = material.first_user_group();
         let Some(index) = group.checked_sub(first).map(|i| i as usize) else {
             return false;
         };
@@ -1183,7 +1477,43 @@ impl WgpuUiRenderer {
             .extra_groups
             .lock()
             .unwrap_or_else(PoisonError::into_inner)[index] = Some(bind_group);
+        material.bump_content_revision();
         true
+    }
+
+    /// Sets a user binding at `group` across every registered target for `id` that accepts it.
+    /// Returns the number of targets updated.
+    #[must_use]
+    pub fn set_material_bind_group_all_targets(
+        &mut self,
+        id: MaterialId,
+        group: u32,
+        bind_group: wgpu::BindGroup,
+    ) -> usize {
+        let mut updated = 0;
+        for (&(registered, _), material) in &self.materials {
+            if registered != id {
+                continue;
+            }
+            let first = material.first_user_group();
+            let Some(index) = group.checked_sub(first).map(|i| i as usize) else {
+                continue;
+            };
+            if !material
+                .extra_layouts
+                .get(index)
+                .is_some_and(Option::is_some)
+            {
+                continue;
+            }
+            material
+                .extra_groups
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)[index] = Some(bind_group.clone());
+            material.bump_content_revision();
+            updated += 1;
+        }
+        updated
     }
 
     /// Removes all target pipelines for a material ID. Returns whether the ID was registered.
@@ -1232,6 +1562,42 @@ impl WgpuUiRenderer {
             .expect("resource revisions exhausted");
         self.registration_serial
     }
+}
+
+#[derive(Clone, Copy)]
+struct ReservedResources {
+    groups: u32,
+    uniforms: u32,
+    sampled: u32,
+    samplers: u32,
+}
+
+impl ReservedResources {
+    const QUAD: Self = Self {
+        groups: 1,
+        uniforms: 1,
+        sampled: 0,
+        samplers: 0,
+    };
+    const BACKDROP_QUAD: Self = Self {
+        groups: 2,
+        uniforms: 2,
+        sampled: 2,
+        samplers: 1,
+    };
+    const GLYPH: Self = Self {
+        groups: 2,
+        uniforms: 1,
+        sampled: 1,
+        samplers: 1,
+    };
+}
+
+#[derive(Clone, Copy)]
+enum MaterialPipelineKind {
+    Quad,
+    BackdropQuad,
+    Glyph { distance: bool },
 }
 
 pub(super) fn immediate_texture_validation<T>(
@@ -1339,7 +1705,14 @@ mod tests {
             ..Default::default()
         };
         let check = |limits: &wgpu::Limits, features| {
-            WgpuUiRenderer::check_resources(limits, features, &reflection, 1, 2, &policy)
+            WgpuUiRenderer::check_resources(
+                limits,
+                features,
+                &reflection,
+                1,
+                ReservedResources::GLYPH,
+                &policy,
+            )
         };
         let textures = wgpu::Features::TEXTURE_BINDING_ARRAY;
         let storage = wgpu::Features::STORAGE_RESOURCE_BINDING_ARRAY;
