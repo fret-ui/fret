@@ -145,3 +145,4 @@ fret-ui-game-compare-equip = Ausrüsten
 fret-ui-game-compare-dismantle = Zerlegen
 fret-ui-game-compare-toggle = Vergleichen
 fret-ui-game-glossary-locked = Fixiert
+fret-ui-game-glossary-depth = E{ $depth }

@@ -7,7 +7,7 @@ import { StudioCollectionScrollBar, StudioScrollViewportSkin } from "./scroll_ar
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
-import { IconButton, StudioButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
+import { IconButton, StudioButtonSkin } from "./icon_button.fret"
 
 import { StudioPopupSkin, studio_popup_enter, studio_popup_exit } from "./asset_picker_popover.fret"
 
@@ -31,18 +31,46 @@ export struct CommandGroupSection {
 }
 
 export skin StudioCommandOptionSkin {
-    ...StudioSelectionSkin
+    h: clamp(max($StudioDensityTokens.density.row, $StudioTokens.font.size_md * 1.4), .fit, 64dp)
     gap: $StudioTokens.space.sm
     pad_x: $StudioTokens.space.md
     pad_y: 0.125rem
-    cursor: .default
     radius: .concentric
-    when .active || .selected {
-        bg: $StudioTokens.surface.hover
+    corner_smoothing: $StudioTokens.radius.smoothing
+    color: $StudioTokens.text.primary
+    cursor: .default
+    border: { width: $StudioTokens.border.control_width, color: .transparent }
+    when .hover && !.active && !.selected { bg: $StudioTokens.surface.hover }
+    when .active && !.selected {
+        bg: $StudioTokens.surface.selected_secondary
+        border_color: $StudioTokens.border.default
         color: $StudioTokens.text.primary
         when .high_contrast { border_color: $StudioTokens.border.strong }
     }
-    when .pressed { bg: $StudioTokens.surface.pressed }
+    when .selected {
+        bg: $StudioTokens.accent.subtle
+        border_color: $StudioTokens.accent.text
+        color: $StudioTokens.accent.text
+    }
+    when .pressed {
+        bg: $StudioTokens.surface.pressed
+        color: $StudioTokens.text.primary
+    }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+    when .disabled { color: $StudioTokens.text.disabled }
+    when .disabled && .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
 }
 
 export skin StudioCommandSearchSkin {
@@ -185,7 +213,6 @@ export component CommandSeparator(...root: Props<Layout, Paint, A11y>) {
 }
 
 export component CommandOption(command: CommandItem? = null, ...root: Props<Layout, Paint, A11y>) wraps headless::CommandPalette::Option {
-    event select(RowKey)
     row &option(w: 1fr, align_y: .center, skin: StudioCommandOptionSkin, ...root)
         @container(axis: .inline)
         as export part option: Skin<Paint> {
@@ -193,13 +220,6 @@ export component CommandOption(command: CommandItem? = null, ...root: Props<Layo
             a11y_label: command?.label
             aria_keyshortcuts: command?.shortcut
             disabled: command?.disabled ?? false
-        }
-        on click => {
-            if let item = command {
-                if !item.disabled {
-                    emit self::select(item.id)
-                }
-            }
         }
         if let glyph = command?.icon {
             Icon(glyph: glyph, size: 14dp, color: $StudioTokens.text.secondary, a11y: .decorative)
@@ -316,6 +336,7 @@ export component CommandPalette(
     back_label: String = t("fret-ui-studio-previous-page"),
     inout? open: Bool,
     default_open: Bool = false,
+    show_trigger: Bool = true,
     trigger_key: String = "studio_command_palette_trigger",
     inout? query: String,
     default_query: String = "",
@@ -348,6 +369,7 @@ export component CommandPalette(
 
     col(
         w: .fit,
+        display: show_trigger ? .auto : .contents,
         ...root,
         open <=>? open,
         default_open: default_open,
@@ -371,17 +393,19 @@ export component CommandPalette(
             }
         }
         on back => emit self::back()
-        row(display: .contents) @wire(headless::CommandPalette::Trigger) {
-            slot trigger {
-                button(
-                    key: trigger_key,
-                    skin: StudioButtonSkin,
-                    align_y: .center,
-                    a11y_label: palette_label,
-                ) as export part trigger: Skin<Paint> {
-                    on press => emit self::open()
-                    text(t("fret-ui-studio-commands"), color: $StudioTokens.text.primary) {
-                        when .disabled { color: $StudioTokens.text.disabled }
+        if show_trigger {
+            row(display: .contents) @wire(headless::CommandPalette::Trigger) {
+                slot trigger {
+                    button(
+                        key: trigger_key,
+                        skin: StudioButtonSkin,
+                        align_y: .center,
+                        a11y_label: palette_label,
+                    ) as export part trigger: Skin<Paint> {
+                        on click => emit self::open()
+                        text(t("fret-ui-studio-commands"), color: $StudioTokens.text.primary) {
+                            when .disabled { color: $StudioTokens.text.disabled }
+                        }
                     }
                 }
             }

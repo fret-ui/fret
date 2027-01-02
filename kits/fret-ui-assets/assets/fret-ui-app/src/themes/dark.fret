@@ -101,7 +101,7 @@ export theme dark for AppTokens {
         rim_solid = #FFFFFF38
     }
     scrim {
-        modal = #0000001A
+        modal = #0000008C
     }
     overlay {
         frosted_alpha = 0.82

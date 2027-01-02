@@ -122,6 +122,7 @@ pub struct EditorView {
     tracked_proposals: Vec<ProposalId>,
     pending_cancel_proposals: Vec<ProposalId>,
     pending_cancel_composition: Option<CompositionGeneration>,
+    pending_publish_folds: bool,
     isolate: bool,
     store: SharedEditorStore,
     key: ViewKey,
@@ -290,6 +291,7 @@ impl EditorView {
             tracked_proposals: Vec::new(),
             pending_cancel_proposals: Vec::new(),
             pending_cancel_composition: None,
+            pending_publish_folds: false,
             isolate: false,
             store,
             key,
@@ -458,14 +460,26 @@ impl EditorView {
         for id in std::mem::take(&mut self.pending_cancel_proposals) {
             let _ = store.settle_host_proposal(id, HostSettlementDecision::Superseded);
         }
-        if let Some(g) = self.pending_cancel_composition.take() {
-            store.cancel_composition(self.key, g);
+        if let Some(g) = self.pending_cancel_composition.take()
+            && store.cancel_composition(self.key, g)
+            && let Some(view) = store.view(self.key)
+        {
+            self.store_selection_gen = view.selection_generation();
+        }
+        if self.pending_publish_folds {
+            self.pending_publish_folds = false;
+            if let Some(folds) = store.folds_mut(self.key) {
+                *folds = self.viewport.folds().clone();
+            }
         }
     }
     // A host callback can retire the view while holding either store guard.
     // Finish scoped withdrawal before importing state so a retired mark cannot reappear.
     pub(super) fn flush_cancellations(&mut self) -> bool {
-        if self.pending_cancel_proposals.is_empty() && self.pending_cancel_composition.is_none() {
+        if self.pending_cancel_proposals.is_empty()
+            && self.pending_cancel_composition.is_none()
+            && !self.pending_publish_folds
+        {
             return true;
         }
         let shared = Rc::clone(&self.store);
@@ -675,8 +689,13 @@ impl EditorView {
     }
     fn publish_folds(&mut self) {
         self.work.folds_dirty = true;
-        if let Some(folds) = self.store.borrow_mut().folds_mut(self.key) {
-            *folds = self.viewport.folds().clone();
+        if let Ok(mut store) = self.store.try_borrow_mut() {
+            if let Some(folds) = store.folds_mut(self.key) {
+                *folds = self.viewport.folds().clone();
+            }
+            self.pending_publish_folds = false;
+        } else {
+            self.pending_publish_folds = true;
         }
         self.needs_layout = true;
     }
@@ -1162,7 +1181,8 @@ impl EditorView {
     pub fn ensure_primary_caret_visible(&mut self, text_cache: &mut TextLayoutCache) {
         // The initial caret query can itself prepare the queued user scroll.
         self.pointer.drag_rehit_pending = false;
-        for _ in 0..2 {
+        let mut scrolled_y = false;
+        for _ in 0..4 {
             let Some(caret) = self.primary_caret_rect(text_cache) else {
                 return;
             };
@@ -1175,13 +1195,26 @@ impl EditorView {
             } else {
                 break;
             };
+            if delta.abs() < 0.5 {
+                break;
+            }
+            let prev_y = self.scroll_y;
             self.set_scroll_internal(self.scroll_x, self.scroll_y + f64::from(delta), false);
+            if self.scroll_y != prev_y {
+                scrolled_y = true;
+            }
+            if (self.scroll_y - prev_y).abs() < 0.5 {
+                break;
+            }
         }
         if self.config.word_wrap {
+            if scrolled_y {
+                self.ensure_frame(text_cache);
+            }
             return;
         }
         // A newly resident preceding slice may replace an estimated advance.
-        for _ in 0..2 {
+        for _ in 0..4 {
             let Some(caret) = self.primary_caret_rect(text_cache) else {
                 return;
             };
@@ -1196,8 +1229,12 @@ impl EditorView {
             if delta.abs() < 0.01 {
                 break;
             }
+            let prev_x = self.scroll_x;
             self.set_scroll_internal(self.scroll_x + f64::from(delta), self.scroll_y, false);
             self.ensure_frame(text_cache);
+            if (self.scroll_x - prev_x).abs() < 0.01 {
+                break;
+            }
         }
     }
 
@@ -1346,5 +1383,74 @@ mod embedded_tests {
         v.toggle_fold_range(FoldRange::new(0, 2));
         v.prepare_frame(bounds, &mut cache);
         assert!(v.is_at_last_visual_line());
+    }
+    #[test]
+    fn shared_store_read_borrow_defers_focus_pointer_and_fold_without_panicking() {
+        let mut store = EditorStore::new();
+        let doc = store.open_document("first line\nsecond line\nthird line", SettlementMode::Standalone);
+        let k1 = store.open_view(doc).unwrap();
+        let k2 = store.open_view(doc).unwrap();
+        let store = Rc::new(RefCell::new(store));
+        let mut v1 = EditorView::from_store(store.clone(), k1).unwrap();
+        let v2 = EditorView::from_store(store.clone(), k2).unwrap();
+        let mut cache = TextLayoutCache::with_bundled_fonts();
+        let bounds = Rect::new(0., 0., 400., 200.);
+        v1.prepare_frame(bounds, &mut cache);
+        v1.set_focused(true, 0);
+
+        v1.ime_set_preedit(Some(ActivePreedit::new(0, "pre", 3..3)))
+            .unwrap();
+        {
+            let _doc = v2.document().unwrap();
+            v1.set_focused(false, 0);
+            assert!(v1.active_preedit().is_none());
+            assert!(matches!(
+                v1.execute_command(CommandId::Undo, 0),
+                Err(TransactionError::InvalidHandle)
+            ));
+        }
+        v1.synchronize();
+        assert!(store.borrow().view(k1).unwrap().composition().is_none());
+
+        v1.set_focused(true, 0);
+        v1.ime_set_preedit(Some(ActivePreedit::new(0, "mark", 4..4)))
+            .unwrap();
+        {
+            let _doc = v2.document().unwrap();
+            let _ = v1.pointer_down([10., 10.], 1, EditorModifiers::default(), 0, &mut cache);
+            assert!(v1.active_preedit().is_none());
+            v1.toggle_fold_range(FoldRange::new(0, 1));
+        }
+        v1.synchronize();
+        assert!(store.borrow().view(k1).unwrap().composition().is_none());
+        assert!(store.borrow().view(k1).unwrap().folds().is_line_hidden(1));
+    }
+    #[test]
+    fn word_wrap_ensure_primary_caret_visible_settles_frame_and_caret() {
+        let mut text = String::new();
+        for i in 0..30 {
+            text.push_str(&format!(
+                "line {i}: long wrapped paragraph with many words to force multi-row wrapping\n"
+            ));
+        }
+        let mut v = EditorView::new(
+            &text,
+            EditorViewConfig::default().with(|c| {
+                c.show_gutter = false;
+                c.show_minimap = false;
+                c.word_wrap = true;
+            }),
+            EditorTheme::dark(),
+        );
+        let mut cache = TextLayoutCache::with_bundled_fonts();
+        let bounds = Rect::new(0., 0., 160., 120.);
+        v.prepare_frame(bounds, &mut cache);
+        v.set_selection(SelectionSet::caret(v.rope().len_bytes()));
+        v.ensure_primary_caret_visible(&mut cache);
+        assert!(!v.needs_layout());
+        let caret = v.frame.caret.expect("settled caret rect");
+        let code = v.snapshot().regions().code_rect;
+        assert!(caret.y >= code.y - 0.5);
+        assert!(caret.y + caret.height <= code.y + code.height + 0.5);
     }
 }

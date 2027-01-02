@@ -1,8 +1,15 @@
 @fret(1)
-
 import "@fret_ui/app" as app
 
-import { dark, light, pine_light, high_contrast, compact, regular, comfortable } from "@fret_ui/app/themes"
+import {
+    dark,
+    light,
+    pine_light,
+    high_contrast,
+    compact,
+    regular,
+    comfortable,
+} from "@fret_ui/app/themes"
 
 import { Icons } from "@fret_ui/icons"
 
@@ -17,10 +24,34 @@ const crumbs: List<app::ChoiceItem> = [
 ]
 
 const palette_items: List<app::CommandOptionData> = [
-    { id: 1u64, label: "Switch Theme to Pine", shortcut: "Ctrl+T", icon: $Icons.palette, detail: "Appearance" },
-    { id: 2u64, label: "Run Layout Audit", shortcut: "Ctrl+Shift+L", icon: $Icons.sliders, detail: "Diagnostics" },
-    { id: 3u64, label: "Export .fretpak Bundle", shortcut: "Ctrl+E", icon: $Icons.external_link, detail: "Build" },
-    { id: 4u64, label: "Open Component Reference", shortcut: "F1", icon: $Icons.search, detail: "Docs" },
+    {
+        id: 1u64,
+        label: "Switch Theme to Pine",
+        shortcut: "Ctrl+T",
+        icon: $Icons.palette,
+        detail: "Appearance",
+    },
+    {
+        id: 2u64,
+        label: "Run Layout Audit",
+        shortcut: "Ctrl+Shift+L",
+        icon: $Icons.sliders,
+        detail: "Diagnostics",
+    },
+    {
+        id: 3u64,
+        label: "Export .fretpak Bundle",
+        shortcut: "Ctrl+E",
+        icon: $Icons.external_link,
+        detail: "Build",
+    },
+    {
+        id: 4u64,
+        label: "Open Component Reference",
+        shortcut: "F1",
+        icon: $Icons.search,
+        detail: "Docs",
+    },
 ]
 
 const code_lines: List<app::CodeLine> = [
@@ -44,13 +75,8 @@ export component Demo() {
     )
         @theme(
             apply: [
-                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
-                    : theme_name == "pine" ? pine_light
-                    : theme_name == "light" || $env.color_scheme == "light" ? light
-                    : dark,
-                density_name == "compact" ? compact
-                    : density_name == "comfortable" ? comfortable
-                    : regular,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast : theme_name == "pine" ? pine_light : theme_name == "light" || $env.color_scheme == "light" ? light : dark,
+                density_name == "compact" ? compact : density_name == "comfortable" ? comfortable : regular,
             ],
         ) {
         col(w: 100%, h: .fit, pad: $app::AppTokens.space.xl, gap: $app::AppTokens.space.lg) {
@@ -79,21 +105,14 @@ export component Demo() {
                             }
                         }
                         on select(id) => {
-                            set last_cmd = id == 1u64 ? "Ran: Switch Theme"
-                                : id == 2u64 ? "Ran: Layout Audit"
-                                : id == 3u64 ? "Ran: Export .fretpak"
-                                : "Ran: Component Reference"
+                            set last_cmd = id == 1u64 ? "Ran: Switch Theme" : id == 2u64 ? "Ran: Layout Audit" : id == 3u64 ? "Ran: Export .fretpak" : "Ran: Component Reference"
                             set cmd_open = false
                         }
                     }
                 }
             }
             app::Breadcrumb(items: crumbs, interactive: true) {
-                on select(id) => set last_cmd = id == 1u64
-                    ? "Navigated to Workspace"
-                    : id == 2u64
-                        ? "Navigated to Design System"
-                        : "Navigated to Button"
+                on select(id) => set last_cmd = id == 1u64 ? "Navigated to Workspace" : id == 2u64 ? "Navigated to Design System" : "Navigated to Button"
             }
             app::Card(
                 title: "CodeBlock & Kbd Shortcuts",
@@ -115,7 +134,11 @@ export component Demo() {
                         }
                     }
                     flow(w: 100%, wrap: true, gap: $app::AppTokens.space.sm, align_y: .center) {
-                        text("Quick shortcuts:", font_size: $app::AppTokens.font.size_sm, color: $app::AppTokens.text.muted)
+                        text(
+                            "Quick shortcuts:",
+                            font_size: $app::AppTokens.font.size_sm,
+                            color: $app::AppTokens.text.muted,
+                        )
                         app::Kbd(chord: "Ctrl+K")
                         app::Kbd(chord: "Shift+Alt+F")
                         app::Kbd(label: "Esc")

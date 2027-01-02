@@ -1,5 +1,4 @@
 @fret(1)
-
 import "@fret_ui/game" as game
 
 extern readonly theme_name: String = "showcase.theme"
@@ -81,17 +80,39 @@ export component Demo() {
         color: $game::GameTokens.ink,
     )
         @theme(
-            apply: $env.prefers_high_contrast || theme_name == "high-contrast" ? game::hud_high_contrast
-                : theme_name == "light" || theme_name == "pine" || $env.color_scheme == "light" ? game::hud_parchment_rpg
-                : null,
+            apply: $env.prefers_high_contrast || theme_name == "high-contrast" ? game::hud_high_contrast : theme_name == "light" || theme_name == "pine" || $env.color_scheme == "light" ? game::hud_parchment_rpg : null,
         ) {
         col(w: 100%, h: .fit, pad: 20dp, gap: 16dp) {
             row(w: 100%, gap: 12dp, align_y: .center, wrap: true) {
                 row(gap: 6dp, align_y: .center) {
-                    image(src: "@fret_ui/stories/assets/kenney/hero_knight.png", w: 28dp, h: 28dp, fit: .contain, a11y_label: "Aldric")
-                    image(src: "@fret_ui/stories/assets/kenney/hero_mage.png", w: 28dp, h: 28dp, fit: .contain, a11y_label: "Lyra")
-                    image(src: "@fret_ui/stories/assets/kenney/hero_ranger.png", w: 28dp, h: 28dp, fit: .contain, a11y_label: "Kael")
-                    image(src: "@fret_ui/stories/assets/kenney/hero_cleric.png", w: 28dp, h: 28dp, fit: .contain, a11y_label: "Sera")
+                    image(
+                        src: "@fret_ui/stories/assets/kenney/hero_knight.png",
+                        w: 28dp,
+                        h: 28dp,
+                        fit: .contain,
+                        a11y_label: "Aldric",
+                    )
+                    image(
+                        src: "@fret_ui/stories/assets/kenney/hero_mage.png",
+                        w: 28dp,
+                        h: 28dp,
+                        fit: .contain,
+                        a11y_label: "Lyra",
+                    )
+                    image(
+                        src: "@fret_ui/stories/assets/kenney/hero_ranger.png",
+                        w: 28dp,
+                        h: 28dp,
+                        fit: .contain,
+                        a11y_label: "Kael",
+                    )
+                    image(
+                        src: "@fret_ui/stories/assets/kenney/hero_cleric.png",
+                        w: 28dp,
+                        h: 28dp,
+                        fit: .contain,
+                        a11y_label: "Sera",
+                    )
                 }
                 game::PromptLegend(prompts: prompt_bindings)
             }

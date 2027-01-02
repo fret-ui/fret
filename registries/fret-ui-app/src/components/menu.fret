@@ -75,9 +75,7 @@ component MenuBranch(
                 vertical_inset: overlay_vertical_inset(safe),
             ),
             a11y_label: item.label,
-        )
-            @wire(headless::Menu::Content)
-            as export part content: Skin<Paint, Typography> {
+        ) @wire(headless::Menu::Content) as export part content: Skin<Paint, Typography> {
             provide menu_show_arrow: show_arrow
             provide menu_safe_corridor: safe_corridor
             MenuViewport() {

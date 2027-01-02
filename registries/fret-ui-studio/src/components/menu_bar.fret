@@ -21,10 +21,15 @@ export skin StudioMenuBarSkin {
     w: 1fr
     h: clamp($StudioDensityTokens.density.chrome, .fit, .unbounded)
     pad_x: $StudioTokens.space.sm
+    pad_y: 0dp
     gap: $StudioTokens.space.xs
+    radius: 0dp
     bg: $StudioTokens.surface.frame
     color: $StudioTokens.text.primary
     text_style: $StudioTokens.font.body
+    border_top_width: 0px
+    border_start_width: 0px
+    border_end_width: 0px
     border_bottom: { width: $StudioTokens.border.divider_width, color: $StudioTokens.border.subtle }
     when .high_contrast { border_bottom_color: $StudioTokens.border.strong }
 }
@@ -45,33 +50,26 @@ export component MenuBar(
     event fallback(key: RowKey)
     event check(request: MenuCheckRequest)
 
-    MenubarRoot(
-        label: label,
-        safe_corridor: safe_corridor,
-        w: 1fr,
-        h: clamp($StudioDensityTokens.density.chrome, .fit, .unbounded),
-        pad_x: $StudioTokens.space.sm,
-        pad_y: 0dp,
-        gap: $StudioTokens.space.xs,
-        radius: 0dp,
-        bg: $StudioTokens.surface.frame,
-        color: $StudioTokens.text.primary,
-        text_style: $StudioTokens.font.body,
-        border_top_width: 0px,
-        border_start_width: 0px,
-        border_end_width: 0px,
-        border_bottom_width: $StudioTokens.border.divider_width,
-        border_bottom_color: $StudioTokens.border.subtle,
-        ...root,
-    ) @theme(patch: {
-        $AppTokens.surface.raised: $StudioTokens.surface.frame,
-        $AppTokens.border.default: $StudioTokens.border.subtle,
-        $AppTokens.border.strong: $StudioTokens.border.strong,
-        $AppTokens.text.primary: $StudioTokens.text.primary,
-        $AppTokens.font.ui: $StudioTokens.font.ui,
-        $AppDensityTokens.control.height: $StudioDensityTokens.density.chrome,
-    }) as export part menu_bar = root: Skin<Paint> {
-        flow(w: 1fr, h: .fit, dir: .row, wrap: true, align_y: .center, gap: $StudioTokens.space.xs) {
+    MenubarRoot(label: label, safe_corridor: safe_corridor, skin: StudioMenuBarSkin, ...root)
+        @theme(
+            patch: {
+                $AppTokens.surface.raised: $StudioTokens.surface.frame,
+                $AppTokens.border.default: $StudioTokens.border.subtle,
+                $AppTokens.border.strong: $StudioTokens.border.strong,
+                $AppTokens.text.primary: $StudioTokens.text.primary,
+                $AppTokens.font.ui: $StudioTokens.font.ui,
+                $AppDensityTokens.control.height: $StudioDensityTokens.density.chrome,
+            },
+        )
+        as export part menu_bar = root: Skin<Paint> {
+        flow(
+            w: 1fr,
+            h: .fit,
+            dir: .row,
+            wrap: true,
+            align_y: .center,
+            gap: $StudioTokens.space.xs,
+        ) {
             if let name = icon_name {
                 NamedIcon(
                     name: name,

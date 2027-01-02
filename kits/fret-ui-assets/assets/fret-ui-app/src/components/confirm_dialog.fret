@@ -21,15 +21,20 @@ import {
 } from "./button.fret"
 
 import {
-    frosted_surface,
-    modal_scrim,
     ElevatedSurfaceSkin,
     DialogTitleSkin,
     OverlayDescriptionSkin,
     ModalMotionSkin,
 } from "./overlay_motion.fret"
 
-import { bottom_clearance } from "./mobile_layout.fret"
+import {
+    overlay_center_offset,
+    overlay_frosted,
+    overlay_max_height,
+    overlay_max_width,
+    overlay_modal_scrim,
+    overlay_safe_insets,
+} from "./overlay_shell.fret"
 
 export enum AlertDialogSize { Default, Sm }
 
@@ -71,7 +76,7 @@ export component AlertDialogRoot(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::AlertDialog {
     event open_change(Bool)
-    let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
+    let scrim = overlay_modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
     col &dialog(
         key: "alert_dialog",
         w: .fit,
@@ -130,25 +135,27 @@ export component AlertDialogContent(
 ) wraps headless::AlertDialog::Content {
     event dismiss()
     let has_header = has_slot(header)
-    let frosted = frosted_surface(
+    let frosted = overlay_frosted(
         translucent,
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
     )
-    let safe_x = respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
-    let safe_top = respect_safe_area ? $view.safe_top : 0dp
-    let safe_bottom = respect_safe_area ? bottom_clearance(
+    let safe = overlay_safe_insets(
+        respect_safe_area,
+        $view.safe_top,
         $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
         $env.keyboard_inset_bottom,
-    ) : 0dp
+    )
     col(
         key: "dialog_panel",
-        w: clamp(0dp, size == .Sm ? 320dp : 512dp, max(0px, 100vw - 32dp - safe_x)),
-        h: clamp(0dp, .fit, min(560dp, max(0dp, 100vh - 32dp - safe_top - safe_bottom))),
+        w: clamp(0dp, size == .Sm ? 320dp : 512dp, overlay_max_width(safe, 32dp)),
+        h: clamp(0dp, .fit, min(560dp, overlay_max_height(safe, 32dp))),
         skin: [AlertDialogContentSkin(translucent: frosted), ModalMotionSkin],
         overflow: .clip,
         anchor: .center,
-        offset_block: (safe_top - safe_bottom) * 0.5,
+        offset_block: overlay_center_offset(safe),
         ...root,
     ) as export part content: Skin<Paint, Typography> {
         provide alert_dialog_size: size
@@ -306,7 +313,7 @@ export component AlertDialogAction(
     variant: ButtonVariant = .Solid,
     size: ButtonSize = .Md,
     destructive: Bool = false,
-    hold_ms: Int? = null,
+    hold_duration: Duration? = null,
     auto_close: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
@@ -324,7 +331,7 @@ export component AlertDialogAction(
         ),
         ...root,
     ) {
-        if hold_ms == null && auto_close {
+        if hold_duration == null && auto_close {
             row(
                 key: "alert_dialog_action",
                 skin: [ButtonSkin(variant: effective_variant), ButtonSizeSkin(size: size)],
@@ -344,7 +351,7 @@ export component AlertDialogAction(
                 }
                 slot suffix
             }
-        } else if hold_ms != null && auto_close {
+        } else if hold_duration != null && auto_close {
             col(display: .contents)
                 @wire(headless::AlertDialog::Close)
                 as export part close: Skin<Paint, Typography> {
@@ -354,7 +361,7 @@ export component AlertDialogAction(
                     min_w: size == .Icon ? 0dp : 88dp,
                     variant: effective_variant,
                     size: size,
-                    hold_ms: hold_ms,
+                    hold_duration: hold_duration,
                     block: true,
                 ) {
                     on activate => emit self::activate()
@@ -369,7 +376,7 @@ export component AlertDialogAction(
                 min_w: size == .Icon ? 0dp : 88dp,
                 variant: effective_variant,
                 size: size,
-                hold_ms: hold_ms,
+                hold_duration: hold_duration,
                 block: true,
             ) {
                 on activate => emit self::activate()
@@ -389,11 +396,12 @@ export component ConfirmDialog(
     description: String = "",
     impact: String = "",
     trigger_label: String = t("fret-ui-app-confirm-open"),
+    show_trigger: Bool = true,
     attached: Bool = false,
     cancel_label: String = t("fret-ui-app-cancel"),
     confirm_label: String = t("fret-ui-app-confirm"),
     destructive: Bool = false,
-    confirm_hold_ms: Int? = null,
+    confirm_hold: Duration? = null,
     request_open: Bool = false,
     request_cancel: Bool = false,
     dismiss_on_backdrop: Bool = false,
@@ -406,9 +414,11 @@ export component ConfirmDialog(
     let show_description = description != "" && description != title
     let has_body = show_description || impact != "" || has_slot(body)
     let is_attached = attached || has_slot(trigger)
+    let render_trigger = show_trigger && (trigger_label != "" || has_slot(trigger))
     AlertDialogRoot(
         key: "confirm_dialog",
         w: 100%,
+        display: render_trigger ? .auto : .contents,
         ...root,
         open <=>? open,
         default_open: default_open,
@@ -419,10 +429,12 @@ export component ConfirmDialog(
     ) {
         export part root = root
         export on { open_change }
-        AlertDialogTrigger(label: trigger_label, attached: is_attached) {
-            export part trigger = trigger
-            export on { open }
-            fill => slot trigger
+        if render_trigger {
+            AlertDialogTrigger(label: trigger_label, attached: is_attached) {
+                export part trigger = trigger
+                export on { open }
+                fill => slot trigger
+            }
         }
         AlertDialogContent(
             size: size,
@@ -478,7 +490,7 @@ export component ConfirmDialog(
                             AlertDialogAction(
                                 label: confirm_label,
                                 destructive: destructive,
-                                hold_ms: confirm_hold_ms,
+                                hold_duration: confirm_hold,
                                 auto_close: false,
                             ) {
                                 on activate => emit self::confirm()
@@ -499,11 +511,12 @@ export component AlertDialog(
     description: String = "",
     impact: String = "",
     trigger_label: String = t("fret-ui-app-confirm-open"),
+    show_trigger: Bool = true,
     attached: Bool = false,
     cancel_label: String = t("fret-ui-app-cancel"),
     confirm_label: String = t("fret-ui-app-confirm"),
     destructive: Bool = false,
-    confirm_hold_ms: Int? = null,
+    confirm_hold: Duration? = null,
     request_open: Bool = false,
     request_cancel: Bool = false,
     dismiss_on_backdrop: Bool = false,
@@ -519,11 +532,12 @@ export component AlertDialog(
         description: description,
         impact: impact,
         trigger_label: trigger_label,
+        show_trigger: show_trigger,
         attached: attached,
         cancel_label: cancel_label,
         confirm_label: confirm_label,
         destructive: destructive,
-        confirm_hold_ms: confirm_hold_ms,
+        confirm_hold: confirm_hold,
         request_open: request_open,
         request_cancel: request_cancel,
         dismiss_on_backdrop: dismiss_on_backdrop,

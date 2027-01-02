@@ -29,6 +29,7 @@ export component CastBar(
     failed_label: String = t("fret-ui-game-cast-failed"),
     completed_label: String = t("fret-ui-game-cast-completed"),
     compact: Bool = false,
+    slant: Angle = 0deg,
     seconds_unit: String = t("fret-ui-game-aura-short-seconds"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
@@ -72,9 +73,9 @@ export component CastBar(
         }
         CastBarTrack(
             ticks: channel_ticks,
+            slant: slant,
             w: inline_track ? 1fr : 100%,
-            h: compact ? 4dp : 10dp * $GameViewportTokens.scale,
-            overflow: .clip,
+            h: (compact ? 4dp : 10dp) * $GameViewportTokens.scale,
         ) as export part track = game_cast_bar_track: Skin<Paint> {
             CastBarFill() as export part fill_ink = game_cast_bar_fill: Skin<Paint>
         }

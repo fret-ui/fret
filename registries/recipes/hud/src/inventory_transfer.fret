@@ -83,7 +83,7 @@ export skin TransferSlotSkin(
     }
 }
 
-component TransferCell(
+export component TransferCell(
     view: TransferCellView,
     cell_width: Size,
     cell_height: Size,

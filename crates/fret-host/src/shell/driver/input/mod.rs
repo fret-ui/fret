@@ -554,6 +554,9 @@ impl<A: HostApp> Driver<A> {
                     );
                     self.session
                         .modal_redraw
+                        .sync_wake(self.session.proxy.as_ref());
+                    self.session
+                        .modal_redraw
                         .schedule(&window.window, window.modal_deadline(timer_deadline));
                 }
             }
@@ -568,9 +571,14 @@ impl<A: HostApp> Driver<A> {
                 );
                 window.redraw_on_move(now, timer_due);
                 #[cfg(target_os = "windows")]
-                self.session
-                    .modal_redraw
-                    .schedule(&window.window, window.modal_deadline(timer_deadline));
+                {
+                    self.session
+                        .modal_redraw
+                        .sync_wake(self.session.proxy.as_ref());
+                    self.session
+                        .modal_redraw
+                        .schedule(&window.window, window.modal_deadline(timer_deadline));
+                }
                 #[cfg(not(target_os = "windows"))]
                 let _ = timer_deadline;
                 self.session.record_dock_window_placement(id);
@@ -589,6 +597,9 @@ impl<A: HostApp> Driver<A> {
                             &self.session.surfaces,
                             now,
                         );
+                        self.session
+                            .modal_redraw
+                            .sync_wake(self.session.proxy.as_ref());
                         self.session
                             .modal_redraw
                             .schedule(&window.window, window.modal_deadline(timer_deadline));

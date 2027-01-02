@@ -203,6 +203,8 @@ impl Native {
             .and_then(|value| mount.native_output_value(ty, &value))
             .unwrap_or(match ty {
                 TY_BOOL_ID => UiValue::Bool(false),
+                TY_INT_ID => UiValue::I64(0),
+                TY_NUMBER_ID | TY_RATIO_ID => UiValue::F64(0.0),
                 TY_STRING_ID => UiValue::from(""),
                 _ => UiValue::Null,
             })

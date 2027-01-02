@@ -15,27 +15,33 @@ import {
     OverlayTitleSkin,
     OverlayDescriptionSkin,
     PopupMotionSkin,
-    frosted_surface,
     inverted_surface,
 } from "./overlay_motion.fret"
+
+import {
+    overlay_frosted,
+    overlay_horizontal_inset,
+    overlay_max_height,
+    overlay_max_width,
+    overlay_safe_insets,
+    overlay_vertical_inset,
+} from "./overlay_shell.fret"
 
 import { PopupArrowGlyph, PopupPanelSkin, PopupSurfaceSkin } from "./popup_chrome.fret"
 
 import { PopupSide, PopupAlign, anchor_side, anchor_align } from "./popover.fret"
 
-import { bottom_clearance } from "./mobile_layout.fret"
+context tooltip_delay: Duration = 500ms
 
-context tooltip_delay: Int = 500
-
-context tooltip_skip_delay: Number = 400.0
+context tooltip_skip_delay: Duration = 400ms
 
 context tooltip_interactive: Bool = false
 
 /// Shares hover timing and peer handoff among descendant tooltips.
-export component TooltipProvider(delay_ms: Int = 500, skip_delay_ms: Number = 300.0) {
+export component TooltipProvider(delay: Duration = 500ms, skip_delay: Duration = 300ms) {
     col(display: .contents) {
-        provide tooltip_delay: delay_ms
-        provide tooltip_skip_delay: skip_delay_ms
+        provide tooltip_delay: delay
+        provide tooltip_skip_delay: skip_delay
         slot
     }
 }
@@ -44,19 +50,20 @@ export component TooltipRoot(
     inout? open: Bool,
     default_open: Bool = false,
     delay: Duration? = null,
+    lock_delay: Duration? = null,
     close_delay: Duration = 0ms,
     attached: Bool = false,
     warm_group: String = "",
     side: PopupSide = .Top,
     align: PopupAlign = .Center,
-    placement_gap: Int = 0,
-    placement_margin: Int = 4,
+    placement_gap: Length = 0dp,
+    placement_margin: Length = 4dp,
     only_when_truncated: Bool = false,
     interactive: Bool = false,
     follow_cursor: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Tooltip {
-    event open_change()
+    event open_change(Bool)
     consume tooltip_delay as inherited_delay
     consume tooltip_skip_delay as inherited_skip_delay
     col(
@@ -66,20 +73,21 @@ export component TooltipRoot(
         ...root,
         open <=>? open,
         default_open: default_open,
-        delay: delay ?? 1ms * inherited_delay,
-        skip_delay_ms: inherited_skip_delay,
+        delay: delay ?? inherited_delay,
+        lock_delay: lock_delay,
+        skip_delay_ms: inherited_skip_delay / 1ms,
         close_delay: close_delay,
         warm_group: warm_group,
         trigger_wrapper: attached,
         side: anchor_side(side),
         align: anchor_align(align),
-        placement_gap: 1dp * placement_gap,
-        placement_margin: 1dp * placement_margin,
+        placement_gap: placement_gap,
+        placement_margin: placement_margin,
         only_when_truncated: only_when_truncated,
         interactive: interactive,
         follow_cursor: follow_cursor,
     ) as export part root: Skin<Paint> {
-        on open_change => emit self::open_change()
+        on open_change(open: next) => emit self::open_change(next)
         provide tooltip_interactive: interactive
         slot
     }
@@ -136,11 +144,11 @@ export component TooltipTrigger(
     }
 }
 
-export skin TooltipContentSkin {
+export skin TooltipContentSkin(horizontal_inset: Length = 0dp, vertical_inset: Length = 0dp) {
     ...PopupSurfaceSkin(inverted: true)
     ...PopupMotionSkin(tooltip: true)
-    w: clamp(0dp, .fit, min(17rem, max(0dp, 100vw - 16dp)))
-    h: clamp(0dp, .fit, max(0dp, 100vh - 16dp))
+    w: clamp(0dp, .fit, min(17rem, max(0dp, 100vw - 16dp - horizontal_inset)))
+    h: clamp(0dp, .fit, max(0dp, 100vh - 16dp - vertical_inset))
     line_height: $AppTokens.font.leading_snug
     pad_x: $AppTokens.space.md
     pad_y: 6dp
@@ -149,12 +157,23 @@ export skin TooltipContentSkin {
     when .high_contrast { border: { width: 1px, color: $AppTokens.border.default } }
 }
 
-export(package) component TooltipTextContent(message: String) wraps headless::Tooltip::Content {
+export(package) component TooltipTextContent(message: String, respect_safe_area: Bool = true) wraps headless::Tooltip::Content {
     event dismiss()
+    let safe = overlay_safe_insets(
+        respect_safe_area,
+        $view.safe_top,
+        $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
+        $env.keyboard_inset_bottom,
+    )
     text(
         message,
         key: "tooltip_content",
-        skin: TooltipContentSkin,
+        skin: TooltipContentSkin(
+            horizontal_inset: overlay_horizontal_inset(safe),
+            vertical_inset: overlay_vertical_inset(safe),
+        ),
         overflow_wrap: .anywhere,
         hit: .none,
     ) as export part content: Skin<Paint, Typography> {
@@ -162,12 +181,27 @@ export(package) component TooltipTextContent(message: String) wraps headless::To
     }
 }
 
-export(package) component TooltipMessageContent(message: String, show_arrow: Bool = true) wraps headless::Tooltip::Content {
+export(package) component TooltipMessageContent(
+    message: String,
+    show_arrow: Bool = true,
+    respect_safe_area: Bool = true,
+) wraps headless::Tooltip::Content {
     event dismiss()
     consume tooltip_interactive as interactive
+    let safe = overlay_safe_insets(
+        respect_safe_area,
+        $view.safe_top,
+        $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
+        $env.keyboard_inset_bottom,
+    )
     col(
         key: "tooltip_content",
-        skin: TooltipContentSkin,
+        skin: TooltipContentSkin(
+            horizontal_inset: overlay_horizontal_inset(safe),
+            vertical_inset: overlay_vertical_inset(safe),
+        ),
         a11y_label: message,
         hit: interactive ? .opaque : .none,
     ) as export part content: Skin<Paint, Typography> {
@@ -198,13 +232,25 @@ component TooltipContentRow(message: String) {
 export component TooltipContent(
     message: String = "",
     show_arrow: Bool = true,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) wraps headless::Tooltip::Content {
     event dismiss()
     consume tooltip_interactive as interactive
+    let safe = overlay_safe_insets(
+        respect_safe_area,
+        $view.safe_top,
+        $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
+        $env.keyboard_inset_bottom,
+    )
     col(
         key: "tooltip_content",
-        skin: TooltipContentSkin,
+        skin: TooltipContentSkin(
+            horizontal_inset: overlay_horizontal_inset(safe),
+            vertical_inset: overlay_vertical_inset(safe),
+        ),
         pad_start: $AppTokens.space.md,
         pad_end: message != "" && has_slot() ? 6dp : $AppTokens.space.md,
         a11y_label: message != "" ? message : null,
@@ -249,19 +295,22 @@ export component Tooltip(
     inout? open: Bool,
     default_open: Bool = false,
     delay: Duration? = null,
+    lock_delay: Duration? = null,
     close_delay: Duration = 0ms,
     attached: Bool = false,
     warm_group: String = "",
     side: PopupSide = .Top,
     align: PopupAlign = .Start,
-    placement_gap: Int = 0,
-    placement_margin: Int = 4,
+    placement_gap: Length = 0dp,
+    placement_margin: Length = 4dp,
     show_arrow: Bool = true,
     only_when_truncated: Bool = false,
     interactive: Bool = false,
     follow_cursor: Bool = false,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
+    event open_change(Bool)
     let is_attached = attached || has_slot(trigger)
     col(key: message == "" ? "tooltip" : "tooltip_host", w: .fit, skin: AppTextSkin, ...root)
         as export part root: Skin<Paint> {
@@ -279,6 +328,7 @@ export component Tooltip(
                 open <=>? open,
                 default_open: default_open,
                 delay: delay,
+                lock_delay: lock_delay,
                 close_delay: close_delay,
                 attached: is_attached,
                 warm_group: warm_group,
@@ -290,7 +340,7 @@ export component Tooltip(
                 interactive: interactive,
                 follow_cursor: follow_cursor,
             ) {
-                export on { open_change }
+                on open_change(next) => emit self::open_change(next)
                 TooltipTrigger(label: trigger_label, attached: is_attached) {
                     export part trigger = trigger
                     slot trigger(tooltip_text: message) {
@@ -300,11 +350,15 @@ export component Tooltip(
                     }
                 }
                 if !interactive && !show_arrow {
-                    TooltipTextContent(message: message) {
+                    TooltipTextContent(message: message, respect_safe_area: respect_safe_area) {
                         export part content = content
                     }
                 } else {
-                    TooltipMessageContent(message: message, show_arrow: show_arrow) {
+                    TooltipMessageContent(
+                        message: message,
+                        show_arrow: show_arrow,
+                        respect_safe_area: respect_safe_area,
+                    ) {
                         export part { content, arrow }
                     }
                 }
@@ -317,18 +371,19 @@ export component HoverCardRoot(
     inout? open: Bool,
     default_open: Bool = false,
     delay: Duration = 400ms,
+    lock_delay: Duration? = null,
     close_delay: Duration = 0ms,
     attached: Bool = false,
     warm_group: String = "",
     side: PopupSide = .Bottom,
     align: PopupAlign = .Center,
-    placement_gap: Int = 4,
-    placement_margin: Int = 4,
+    placement_gap: Length = 4dp,
+    placement_margin: Length = 4dp,
     follow_cursor: Bool = false,
     safe_corridor: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::HoverCard {
-    event open_change()
+    event open_change(Bool)
     col(
         key: "hover_card",
         w: .fit,
@@ -337,17 +392,18 @@ export component HoverCardRoot(
         open <=>? open,
         default_open: default_open,
         delay: delay,
+        lock_delay: lock_delay,
         close_delay: close_delay,
         warm_group: warm_group,
         side: anchor_side(side),
         align: anchor_align(align),
-        placement_gap: 1dp * placement_gap,
-        placement_margin: 1dp * placement_margin,
+        placement_gap: placement_gap,
+        placement_margin: placement_margin,
         follow_cursor: follow_cursor,
         safe_corridor: safe_corridor,
         trigger_wrapper: attached,
     ) as export part root: Skin<Paint> {
-        on open_change => emit self::open_change()
+        on open_change(open: next) => emit self::open_change(next)
         slot
     }
 }
@@ -386,20 +442,23 @@ export component HoverCardContent(
     ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) wraps headless::HoverCard::Content {
     event dismiss()
-    let frosted = frosted_surface(
+    let frosted = overlay_frosted(
         translucent,
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
     )
-    let safe_x = respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
-    let safe_y = respect_safe_area ? $view.safe_top + bottom_clearance(
+    let safe = overlay_safe_insets(
+        respect_safe_area,
+        $view.safe_top,
         $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
         $env.keyboard_inset_bottom,
-    ) : 0dp
+    )
     col(
         key: "hover_card_content",
-        w: clamp(0dp, 256dp, max(0dp, 100vw - 16dp - safe_x)),
-        h: clamp(0dp, .fit, min(400dp, max(0dp, 100vh - 16dp - safe_y))),
+        w: clamp(0dp, 256dp, overlay_max_width(safe, 16dp)),
+        h: clamp(0dp, .fit, min(400dp, overlay_max_height(safe, 16dp))),
         skin: HoverCardContentSkin(translucent: frosted),
         ...root,
     )
@@ -471,19 +530,22 @@ export component HoverCard(
     inout? open: Bool,
     default_open: Bool = false,
     delay: Duration = 400ms,
+    lock_delay: Duration? = null,
     close_delay: Duration = 0ms,
     attached: Bool = false,
     warm_group: String = "",
     side: PopupSide = .Bottom,
     align: PopupAlign = .Start,
-    placement_gap: Int = 8,
-    placement_margin: Int = 4,
+    placement_gap: Length = 8dp,
+    placement_margin: Length = 4dp,
     show_arrow: Bool = false,
     follow_cursor: Bool = false,
     safe_corridor: Bool = true,
     translucent: Bool = false,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
+    event open_change(Bool)
     let has_description = description != "" && description != title
     let has_header = title != "" || description != ""
     let is_attached = attached || has_slot(trigger)
@@ -500,6 +562,7 @@ export component HoverCard(
             open <=>? open,
             default_open: default_open,
             delay: delay,
+            lock_delay: lock_delay,
             close_delay: close_delay,
             attached: is_attached,
             warm_group: warm_group,
@@ -511,7 +574,7 @@ export component HoverCard(
             safe_corridor: safe_corridor,
             ...root,
         ) {
-            export on { open_change }
+            on open_change(next) => emit self::open_change(next)
             export part root = root
             HoverCardTrigger(
                 key: "tooltip_trigger",
@@ -522,7 +585,11 @@ export component HoverCard(
                 export part trigger = trigger
                 fill => slot trigger
             }
-            HoverCardContent(show_arrow: show_arrow, translucent: translucent) {
+            HoverCardContent(
+                show_arrow: show_arrow,
+                translucent: translucent,
+                respect_safe_area: respect_safe_area,
+            ) {
                 export part { content, arrow }
                 if has_header {
                     HoverCardHeader() {

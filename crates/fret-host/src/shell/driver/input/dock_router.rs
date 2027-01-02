@@ -789,6 +789,173 @@ fn native_splitter_keyboard_owns_only_its_pressed_keys() {
 }
 
 #[test]
+fn splitter_focus_releases_on_modified_shortcuts_and_overflow_popup_traps_typing() {
+    use crate::session::{
+        HostSession, HostedSurface, SurfaceCoordinates, driver::native_shutdown::NoWindows,
+    };
+    use dockspace::{Axis, DockLayout, DockNode};
+    use fret_core::{KeyCode, KeyStroke, NavDirection, NodeKind, NodeStyle, UiTree};
+
+    let surface = || {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Text("edit".into()),
+            NodeStyle::default().with(|s| s.focus_mode = fret_core::FocusMode::All),
+        );
+        tree.set_text_input(root, Some(Default::default()));
+        tree.set_focus(Some(root));
+        HostedSurface::new(tree, Default::default(), Default::default(), root)
+    };
+    let mut session = HostSession::new_with_fonts(
+        Default::default(),
+        surface(),
+        crate::FontPolicy::BundledOnly,
+    );
+    let sibling = SurfaceId(SurfaceId::ROOT.0 + 1);
+    assert!(session.add_tab(
+        sibling,
+        surface(),
+        fret_core::behaviors::KeepLifecycle::Keep
+    ));
+    let split = DockNode::split(
+        Axis::Horizontal,
+        [SurfaceId::ROOT, sibling].map(|id| (DockNode::pane(ItemId::try_new(id.0).unwrap()), 1.)),
+    )
+    .unwrap();
+    session.set_dockspace(DockLayout::single(split)).unwrap();
+    let mut driver = Driver::new(session, ());
+    let mapping = SurfaceCoordinates::new([900, 600], 1., 1.).mapping();
+    let present = |driver: &mut Driver<()>| {
+        let dock = driver.session.dock.as_mut().unwrap();
+        let frame = dock
+            .prepare(&(), &mut driver.session.text, mapping.logical_size(), 1.)
+            .unwrap();
+        let x = frame
+            .layout()
+            .all_splitters()
+            .next()
+            .unwrap()
+            .draw_bounds
+            .x();
+        dock.present_for_test(frame, mapping).unwrap();
+        x
+    };
+    let send = |driver: &mut Driver<()>, stroke: KeyStroke| {
+        let down = driver.handle_dock_popup_key(
+            &NoWindows,
+            &InputEvent::KeyDown {
+                stroke: stroke.clone(),
+                repeat: false,
+            },
+        );
+        assert_eq!(
+            driver.handle_dock_popup_key(&NoWindows, &InputEvent::KeyUp { stroke }),
+            down
+        );
+        down
+    };
+    let before = present(&mut driver);
+    let editor = driver.session.surfaces[&SurfaceId::ROOT]
+        .0
+        .tree
+        .focused()
+        .unwrap();
+
+    // Enter splitter focus, move it, then press Ctrl+S: movement commits, focus returns to
+    // the editor, and Ctrl+S is NOT swallowed (returns false so the app receives it).
+    assert!(send(
+        &mut driver,
+        KeyStroke::logical(KeyCode::Function(6), Modifiers::default())
+    ));
+    assert!(send(
+        &mut driver,
+        KeyStroke::logical(
+            KeyCode::Arrow(NavDirection::Right),
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            }
+        )
+    ));
+    assert!(!send(
+        &mut driver,
+        KeyStroke::logical(
+            KeyCode::Character("s".into()),
+            Modifiers {
+                ctrl: true,
+                ..Default::default()
+            }
+        )
+    ));
+    assert!(
+        driver
+            .session
+            .dock
+            .as_ref()
+            .unwrap()
+            .input
+            .focused_splitter()
+            .is_none()
+    );
+    assert_eq!(
+        driver.session.surfaces[&SurfaceId::ROOT].0.tree.focused(),
+        Some(editor)
+    );
+    assert!((present(&mut driver) - before - 32.).abs() < 0.01);
+
+    // Overflow popup opened before its next presented frame: non-shortcut typing/Backspace
+    // must be consumed (never leak behind it), and Escape MUST still dismiss it.
+    let dock = driver.session.dock.as_mut().unwrap();
+    let tabs_node = dock
+        .dock
+        .item_location(ItemId::try_new(SurfaceId::ROOT.0).unwrap())
+        .unwrap()
+        .node;
+    dock.chrome.open_popup(
+        tabs_node,
+        dockspace::LogicalRect::new(0., 0., 20., 20.).unwrap(),
+    );
+    assert!(dock.chrome.has_open_popup());
+    assert!(send(
+        &mut driver,
+        KeyStroke::logical(KeyCode::Character("x".into()), Modifiers::default())
+    ));
+    assert!(send(
+        &mut driver,
+        KeyStroke::logical(KeyCode::Backspace, Modifiers::default())
+    ));
+    assert!(driver.session.dock.as_ref().unwrap().chrome.has_open_popup());
+    assert!(send(
+        &mut driver,
+        KeyStroke::logical(KeyCode::Escape, Modifiers::default())
+    ));
+    assert!(!driver.session.dock.as_ref().unwrap().chrome.has_open_popup());
+
+    // Modified shortcuts while overflow popup is open dismiss the popup and reach the app.
+    driver
+        .session
+        .dock
+        .as_mut()
+        .unwrap()
+        .chrome
+        .open_popup(
+            tabs_node,
+            dockspace::LogicalRect::new(0., 0., 20., 20.).unwrap(),
+        );
+    assert!(!send(
+        &mut driver,
+        KeyStroke::logical(
+            KeyCode::Character("w".into()),
+            Modifiers {
+                ctrl: true,
+                ..Default::default()
+            }
+        )
+    ));
+    assert!(!driver.session.dock.as_ref().unwrap().chrome.has_open_popup());
+}
+
+#[test]
 fn modal_pane_under_overlay_bypasses_non_modal_overlay_for_pointer_and_scroll() {
     use crate::session::{HostSession, HostedSurface, SurfaceCoordinates, WindowChromeSlots};
     use dockspace::{DockLayout, DockNode};

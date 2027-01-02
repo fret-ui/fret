@@ -547,7 +547,7 @@ export component Story() {
                 }
             }
         }
-        AccordionRoot::<String>(expanded <=> acc_open, reveal_duration: 0) {
+        AccordionRoot::<String>(expanded <=> acc_open, reveal_duration: 0ms) {
             AccordionSection &acc_section(value: "a") {
                 AccordionTrigger &acc_trigger(label: "Details")
                 AccordionContent &acc_content() {
@@ -555,7 +555,7 @@ export component Story() {
                 }
             }
         }
-        Collapsible &collapsible(open <=> col_open, reveal_duration: 0, label: "More") {
+        Collapsible &collapsible(open <=> col_open, reveal_duration: 0ms, label: "More") {
             text("Collapsible body", selectable: false)
         }
         ConfirmDialog &confirm_dialog(open <=> overlay_open)

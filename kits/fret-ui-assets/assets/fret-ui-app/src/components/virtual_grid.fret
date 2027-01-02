@@ -5,6 +5,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import {
     ScrollBounce,
+    ScrollOverscroll,
     ScrollThumbSkin,
     ScrollTrackSkin,
     ScrollViewportSkin,
@@ -37,7 +38,7 @@ export component VirtualGrid<T>(
     loading: Bool = false,
     empty_label: String = t("fret-ui-app-no-options"),
     loading_label: String = t("fret-ui-app-loading"),
-    overscroll: String = "contain",
+    overscroll: ScrollOverscroll = .Contain,
     scroll_bounce: ScrollBounce? = null,
     visibility: Visibility = .scrolling,
     pad: Length = 0dp,
@@ -67,7 +68,7 @@ export component VirtualGrid<T>(
             size: 100%,
             pad: pad,
             axis: .both,
-            overscroll: overscroll == "contain" ? .contain : .propagate,
+            overscroll: match overscroll { .Contain | .None => .contain, .Auto => .propagate },
             scroll_bounce: scroll_bounce,
             cursor: .default,
             a11y_label: label,

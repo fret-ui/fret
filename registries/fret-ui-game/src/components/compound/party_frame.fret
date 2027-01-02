@@ -94,7 +94,11 @@ export(package) component PartyFrameEntry(
 ) {
     let status = member.downed ? downed_label : member.status
     let leader = member.leader ? leader_label : ""
-    let snap = hud_reduced_motion()
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     col(
         w: .fill,
         gap: $GameTokens.space_xs,
@@ -119,7 +123,12 @@ export(package) component PartyFrameEntry(
         provide party_ghost: member.downed ? 0.0 : member.ghost
         provide party_shield: member.downed ? 0.0 : member.shield
         slot {
-            row(w: .fill, wrap: true, align_y: .center, gap: $GameTokens.space_xs * $GameViewportTokens.scale) {
+            row(
+                w: .fill,
+                wrap: true,
+                align_y: .center,
+                gap: $GameTokens.space_xs * $GameViewportTokens.scale,
+            ) {
                 PartyFrameName(w: clamp(4rem * $GameViewportTokens.scale, 1fr, 100%))
                 PartyFrameBadges()
             }

@@ -18,6 +18,29 @@ export tokens AppDensityTokens as app_density {
     }
 }
 
+export enum ControlSize { Sm, Md, Lg }
+
+export(package) fn control_height(size: ControlSize) -> Length = match size {
+    .Sm => $AppDensityTokens.control.height_sm,
+    .Md => $AppDensityTokens.control.height,
+    .Lg => $AppDensityTokens.control.height_lg,
+}
+
+export(package) fn control_pad_x(size: ControlSize) -> Length = match size {
+    .Sm => $AppDensityTokens.control.pad_x + 2dp,
+    .Md => $AppDensityTokens.control.pad_x + 4dp,
+    .Lg => $AppDensityTokens.control.pad_x + 6dp,
+}
+
+export(package) fn control_action_size(size: ControlSize, coarse: Bool) -> Length = app_target(
+    coarse,
+    match size {
+        .Sm => max(20dp, $AppDensityTokens.control.height_sm - 8dp),
+        .Md => max(24dp, $AppDensityTokens.control.height - 8dp),
+        .Lg => max(28dp, $AppDensityTokens.control.height_lg - 8dp),
+    },
+)
+
 export(package) fn app_target(coarse: Bool, size: Length) -> Length {
     coarse ? max(44dp, size) : size
 }

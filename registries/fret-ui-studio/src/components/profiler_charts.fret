@@ -149,12 +149,10 @@ export component FrameHistoryBarChart(
     ...root: Props<Layout, Paint, A11y>,
 ) {
     state sample_index: Int = 0
-    state hovered_index: Int? = null
+    state hovered_frame: u64? = null
+    state hovered_summary: String = ""
     let active = clamp(0, sample_index, max(0, len(view.bars) - 1))
-    let has_hover = hovered_index != null && (hovered_index ?? -1) >= 0 && (hovered_index ?? -1) < len(
-        view.bars,
-    )
-    let hovered_summary = has_hover ? f"#{view.bars[hovered_index ?? 0].frame}   {view.bars[hovered_index ?? 0].ms:.2} ms" : ""
+    let has_hover = hovered_frame != null && hovered_summary != ""
     col(skin: StudioChartSurfaceSkin(framed: framed), ...root, a11y_label: label)
         as export part chart: Skin<Paint> {
         flow(
@@ -182,7 +180,10 @@ export component FrameHistoryBarChart(
         }
         stack(w: 1fr, h: plot_height + 1.5rem, direction: .ltr, skin: StudioChartPlotSkin)
             as export part plot: Skin<Paint> {
-            on pointer_leave => set hovered_index = null
+            on pointer_leave => {
+                set hovered_frame = null
+                set hovered_summary = ""
+            }
             for bar, index in view.bars key bar.frame {
                 let summary = f"#{bar.frame}   {bar.ms:.2} ms"
                 FrameSample &sample(
@@ -192,10 +193,14 @@ export component FrameHistoryBarChart(
                     selected: index == active,
                 ) as export part sample = trigger: Skin<Paint> {
                     on activate => set sample_index = index
-                    on hover_enter => set hovered_index = index
+                    on hover_enter => {
+                        set hovered_frame = bar.frame
+                        set hovered_summary = summary
+                    }
                     on hover_leave => {
-                        if hovered_index == index {
-                            set hovered_index = null
+                        if hovered_frame == bar.frame {
+                            set hovered_frame = null
+                            set hovered_summary = ""
                         }
                     }
                 }
@@ -217,7 +222,8 @@ export component FrameHistoryBarChart(
                 w: clamp(0dp, .fit, 100%),
                 direction: .ltr,
                 text_align: .center,
-                overflow_wrap: .anywhere,
+                max_lines: 1,
+                truncate: true,
                 anchor: .top_center,
                 offset_block: 2dp,
                 pad_x: $StudioTokens.space.sm,

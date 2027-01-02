@@ -1123,8 +1123,8 @@ let host = AppHost::with_mount(HostConfig::new("RPG Systems", 1280, 860), |(tree
     shortTitle: 'Nine-Slice RPG UI',
     title: 'Production Fantasy RPG HUD (Kenney 2× Nine-Slice + Live Skin Swap)',
     summary: 'Commercial-grade interactive fantasy RPG interface built with Fret native nine_slice textures, glossy segmented vitals, carved-wood skill docks, parchment relic lore cards, and live flat-HUD skin swapping over shared state.',
-    components: ['nine_slice', 'BossHealthBar', 'VitalBar', 'SkillBar', 'InventoryGrid'],
-    aliases: ['rpg', 'nineslice', 'nine-slice', 'fantasy', 'kenney', 'skin', 'parchment', 'game-ui'],
+    components: ['BossHealthBar', 'VitalBar', 'SkillBar', 'InventoryGrid'],
+    aliases: ['nine_slice', 'rpg', 'nineslice', 'nine-slice', 'fantasy', 'kenney', 'skin', 'parchment', 'game-ui'],
     keyboard: [
       ['Tab / Shift+Tab', 'Move focus across skill slots, combat buttons, and relic cards'],
       ['Enter / Space', 'Cast skills, drink potions, inspect relics, or swap skins live'],

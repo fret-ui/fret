@@ -181,10 +181,7 @@ export component ScrollArea(
                 w: 100%,
                 h: 100%,
                 axis: orientation == .Both ? .both : orientation == .Horizontal ? .x : .y,
-                overscroll: match overscroll {
-                    .Contain | .None => .contain,
-                    .Auto => .propagate,
-                },
+                overscroll: match overscroll { .Contain | .None => .contain, .Auto => .propagate },
                 scroll_bounce: scroll_bounce,
                 align_x: .stretch,
                 a11y_label: label,

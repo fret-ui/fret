@@ -751,7 +751,7 @@ impl LintRuleSpec {
                 rationale: "Public component parameters for lengths or durations should use typed `Length` or `Duration` values instead of raw `Int`/`Number` scalars so unit conversions, accessibility text scaling, and design tokens compose safely.",
                 bad: "@fret(1)\nexport component Panel(panel_width: Int = 240, delay_ms: Int = 150) {\n    col {}\n}",
                 good: "@fret(1)\nexport component Panel(panel_width: Length = 240dp, delay_ms: Duration = 150ms) {\n    col {}\n}",
-                fix: "Use `Duration` for `*_ms` parameters and `Length` for width, height, gap, margin, or radius parameters.",
+                fix: "Use `Duration` for `*_ms`, delay, duration, and timeout parameters and `Length` for width, height, gap, margin, radius, padding, offset, and inset parameters.",
             },
             "directional_icon_requires_mirror_rtl" => LintExplanation {
                 rationale: "Directional icons such as arrows, chevrons, undo, and redo reverse meaning in right-to-left locales; leaving `mirror_rtl:` implicit makes RTL mirroring easy to overlook.",

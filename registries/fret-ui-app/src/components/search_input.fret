@@ -1,11 +1,7 @@
 @fret(1)
 import "../themes/radius.fret" as radii
 
-import {
-    AppDensityTokens,
-    ControlSize,
-    control_action_size,
-} from "../themes/comfortable.fret"
+import { AppDensityTokens, ControlSize, control_action_size } from "../themes/comfortable.fret"
 
 import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
@@ -57,7 +53,7 @@ export component SearchInput(
         key: "search_frame",
         read_only: read_only,
         w: 100%,
-        skin: FieldSkin(invalid: invalid, size: size),
+        skin: FieldSkin(invalid: invalid, size: size, coarse: $env.pointer_coarse),
         gap: $AppTokens.space.xs,
         align_y: .center,
         pad_start: $AppDensityTokens.control.pad_x,

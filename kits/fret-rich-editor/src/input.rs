@@ -140,6 +140,7 @@ impl RichEditorView {
             )?
         };
         self.after_change(&old, &commit, false);
+        self.flow.pending_caret_reveal = true;
         Ok(())
     }
     /// Restore a single document history frame, including embedded sources.
@@ -152,6 +153,7 @@ impl RichEditorView {
     }
     fn travel(&mut self, undo: bool) -> Result<bool, DocError> {
         self.whole_document_selected = false;
+        let before_selection = self.selection;
         let was_composing = self.cancel_composition();
         let old = self.doc.snapshot();
         let commit = if undo {
@@ -161,7 +163,10 @@ impl RichEditorView {
         }
         .cloned();
         if let Some(c) = &commit {
-            self.after_change(&old, c, undo)
+            self.after_change(&old, c, undo);
+            if self.selection != before_selection {
+                self.flow.pending_caret_reveal = true;
+            }
         }
         if was_composing {
             self.flush_pending_stream();
@@ -196,8 +201,10 @@ impl RichEditorView {
         let range = if double && !n.kind().atomic() {
             if let Some(rope) = n.code() {
                 fret_editor::word_range_at(rope, p.offset())
+            } else if let Some(inline) = n.inline() {
+                word_range_in_inline(inline, p.offset())
             } else {
-                fret_editor::word_range_at(&doc::Rope::from_text(&n.text()), p.offset())
+                None
             }
         } else {
             None
@@ -248,5 +255,57 @@ pub(super) fn replacement_selection(
         )))
     } else {
         Ok(c.caret().map(|p| DocSelection::Text(p, p)))
+    }
+}
+
+fn word_range_in_inline(inline: &doc::InlineContent, offset: usize) -> Option<Range<usize>> {
+    const WINDOW_HALF: usize = 256;
+    match inline.storage() {
+        doc::BlockText::Rope(rope) => {
+            let snapped = rope.snap_grapheme_floor(offset);
+            let line = rope.byte_to_line(snapped);
+            let content = rope.line_content_range(line)?;
+            if content.is_empty() {
+                return None;
+            }
+            if content.len() <= WINDOW_HALF * 2 {
+                return fret_editor::word_range_at(rope, snapped);
+            }
+            let clamped = snapped.clamp(content.start, content.end);
+            let win_start =
+                rope.snap_boundary_floor(clamped.saturating_sub(WINDOW_HALF).max(content.start));
+            let win_end =
+                rope.snap_boundary_ceil(clamped.saturating_add(WINDOW_HALF).min(content.end));
+            let slice = rope.slice(win_start..win_end).ok()?;
+            let cow = slice.to_cow();
+            fret_editor::word_range_at(&doc::Rope::from_text(&cow), clamped - win_start)
+                .map(|r| (win_start + r.start)..(win_start + r.end))
+        }
+        doc::BlockText::Compact(text) => {
+            if text.is_empty() {
+                return None;
+            }
+            let clamped = text.floor_char_boundary(offset.min(text.len()));
+            let line_start = text[..clamped].rfind('\n').map_or(0, |i| i + 1);
+            let mut line_end = text[clamped..]
+                .find('\n')
+                .map_or(text.len(), |i| clamped + i);
+            if line_end > line_start && text.as_bytes()[line_end - 1] == b'\r' {
+                line_end -= 1;
+            }
+            if line_start >= line_end {
+                return None;
+            }
+            let clamped = clamped.min(line_end);
+            let win_start =
+                text.floor_char_boundary(clamped.saturating_sub(WINDOW_HALF).max(line_start));
+            let win_end =
+                text.ceil_char_boundary(clamped.saturating_add(WINDOW_HALF).min(line_end));
+            fret_editor::word_range_at(
+                &doc::Rope::from_text(&text[win_start..win_end]),
+                clamped - win_start,
+            )
+            .map(|r| (win_start + r.start)..(win_start + r.end))
+        }
     }
 }

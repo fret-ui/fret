@@ -1,4 +1,7 @@
-use std::ops::Range;
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use fret_core::{
     SeatId,
@@ -8,10 +11,132 @@ use fret_core::{
 };
 
 use crate::{
-    CellKey, CellSelection, RowKey, Table, TableWindow,
+    CellKey, CellSelection, RawRows, RowKey, Table, TableRow, TableWindow,
     rows::{data_keys, row_topology},
     viewport::overlapping_rows,
 };
+
+#[derive(Debug, Default)]
+pub(crate) struct RowMarqueeOverlay {
+    previews: HashMap<SeatId, RowMarqueePreview>,
+}
+
+#[derive(Debug)]
+struct RowMarqueePreview {
+    rows: RowMarqueeSpan,
+    denied_rows: HashSet<RowKey>,
+}
+
+#[derive(Debug)]
+enum RowMarqueeSpan {
+    Projected(Range<usize>),
+    Keys(HashSet<RowKey>),
+}
+
+impl RowMarqueeOverlay {
+    pub fn is_empty(&self) -> bool {
+        self.previews.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.previews.clear();
+    }
+
+    pub fn preview<'a>(
+        &mut self,
+        seat: SeatId,
+        rows: Range<usize>,
+        denied_rows: impl Iterator<Item = &'a RowKey>,
+    ) {
+        if rows.is_empty() {
+            self.cancel(seat);
+            return;
+        }
+        let preview = match self.previews.entry(seat) {
+            std::collections::hash_map::Entry::Vacant(slot) => slot.insert(RowMarqueePreview {
+                rows: RowMarqueeSpan::Projected(rows),
+                denied_rows: HashSet::new(),
+            }),
+            std::collections::hash_map::Entry::Occupied(slot) => {
+                let preview = slot.into_mut();
+                preview.rows = RowMarqueeSpan::Projected(rows);
+                preview.denied_rows.clear();
+                preview
+            }
+        };
+        preview.denied_rows.extend(denied_rows.cloned());
+    }
+
+    pub fn cancel(&mut self, seat: SeatId) -> bool {
+        self.previews.remove(&seat).is_some()
+    }
+
+    fn take(&mut self, seat: SeatId) -> Option<RowMarqueePreview> {
+        self.previews.remove(&seat)
+    }
+
+    pub fn contains(&self, rank: usize, key: &str) -> bool {
+        self.previews.values().any(|preview| {
+            !preview.denied_rows.contains(key)
+                && match &preview.rows {
+                    RowMarqueeSpan::Projected(range) => range.contains(&rank),
+                    RowMarqueeSpan::Keys(keys) => keys.contains(key),
+                }
+        })
+    }
+
+    pub fn exclude(&mut self, key: &RowKey, rank: usize) {
+        for preview in self.previews.values_mut() {
+            let covered = match &preview.rows {
+                RowMarqueeSpan::Projected(range) => range.contains(&rank),
+                RowMarqueeSpan::Keys(keys) => keys.contains(key),
+            };
+            if covered {
+                preview.denied_rows.insert(key.clone());
+            }
+        }
+    }
+
+    pub fn single_projected(&self) -> Option<(Range<usize>, &HashSet<RowKey>)> {
+        if self.previews.len() != 1 {
+            return None;
+        }
+        let preview = self.previews.values().next()?;
+        match &preview.rows {
+            RowMarqueeSpan::Projected(range) => Some((range.clone(), &preview.denied_rows)),
+            RowMarqueeSpan::Keys(_) => None,
+        }
+    }
+
+    pub fn freeze(&mut self, projected_rows: &[TableRow]) {
+        for preview in self.previews.values_mut() {
+            if let RowMarqueeSpan::Projected(range) = &preview.rows {
+                let end = range.end.min(projected_rows.len());
+                let start = range.start.min(end);
+                let keys: HashSet<RowKey> = data_keys(&projected_rows[start..end])
+                    .filter(|key| !preview.denied_rows.contains(*key))
+                    .cloned()
+                    .collect();
+                preview.denied_rows.clear();
+                preview.rows = RowMarqueeSpan::Keys(keys);
+            }
+        }
+    }
+
+    pub fn retain(&mut self, raw: &RawRows) {
+        self.previews.retain(|_, preview| match &mut preview.rows {
+            RowMarqueeSpan::Keys(keys) => {
+                keys.retain(|key| raw.get(key).is_some());
+                preview.denied_rows.retain(|key| keys.contains(key));
+                !keys.is_empty()
+            }
+            RowMarqueeSpan::Projected(_) => {
+                preview.denied_rows.retain(|key| raw.get(key).is_some());
+                true
+            }
+        });
+    }
+}
 
 /// Selection unit affected by a drag rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,7 +307,11 @@ impl Table {
         }
         if !additive {
             match marquee.target {
-                MarqueeTarget::Rows => self.selected_rows.clear(&mut self.row_selection_delta),
+                MarqueeTarget::Rows => {
+                    self.row_marquee.clear();
+                    self.row_count_cache.take();
+                    self.selected_rows.clear(&mut self.row_selection_delta);
+                }
                 MarqueeTarget::Cells => {
                     self.cell_regions.clear();
                     self.selected_cells.clear(&mut self.cell_selection_delta);
@@ -219,22 +348,38 @@ impl Table {
             return false;
         };
         match marquee.target {
-            MarqueeTarget::Rows => {
-                let topology = row_topology(
-                    &self.projected_rows,
-                    &self.raw,
-                    self.engine.prepared(),
-                    |key| !self.disabled_rows.contains(key) && row_eligible(key),
-                );
-                self.row_count_cache.take();
-                self.selected_rows.apply_range_contribution(
-                    seat,
-                    data_keys(&self.projected_rows[rows]),
-                    &topology,
-                    &mut self.row_selection_delta,
-                );
-                self.row_selection_delta.clear();
-            }
+            MarqueeTarget::Rows => match self.selected_rows.mode() {
+                SelectionMode::Single => {
+                    let first = data_keys(&self.projected_rows[rows])
+                        .find(|key| !self.disabled_rows.contains(*key) && row_eligible(key))
+                        .cloned();
+                    let topology = row_topology(
+                        &self.projected_rows,
+                        &self.raw,
+                        self.engine.prepared(),
+                        |key| !self.disabled_rows.contains(key) && row_eligible(key),
+                    );
+                    self.row_count_cache.take();
+                    self.selected_rows.apply_range_contribution(
+                        seat,
+                        first.as_slice(),
+                        &topology,
+                        &mut self.row_selection_delta,
+                    );
+                    self.row_selection_delta.clear();
+                }
+                SelectionMode::Multiple => {
+                    let (raw, view) = (&self.raw, self.engine.prepared());
+                    let range = rows.clone();
+                    let in_rows = |row: &RowKey| {
+                        crate::rows::data_index(raw, view, row)
+                            .is_some_and(|rank| range.contains(&rank))
+                    };
+                    self.row_count_cache.take();
+                    self.row_marquee
+                        .preview(seat, rows, denied_rows.filter(|row| in_rows(row)));
+                }
+            },
             MarqueeTarget::Cells => {
                 let columns = self.columns.view(self.engine.solved_columns());
                 if self.selected_cells.mode() == SelectionMode::Single {
@@ -302,7 +447,7 @@ impl Table {
     /// Commits this seat's preview without retracting overlapping selections.
     pub fn finish_marquee(&mut self, seat: SeatId, target: MarqueeTarget) {
         match target {
-            MarqueeTarget::Rows => self.selected_rows.finish_range_contribution(seat),
+            MarqueeTarget::Rows => self.finish_row_marquee(seat),
             MarqueeTarget::Cells => {
                 self.finish_cell_marquee(seat);
                 self.selected_cells.finish_range_contribution(seat);
@@ -310,8 +455,54 @@ impl Table {
         }
     }
 
+    pub(crate) fn freeze_row_marquee(&mut self) {
+        self.row_marquee.freeze(&self.projected_rows);
+    }
+
+    fn finish_row_marquee(&mut self, seat: SeatId) {
+        let Some(preview) = self.row_marquee.take(seat) else {
+            self.selected_rows.finish_range_contribution(seat);
+            return;
+        };
+        self.row_count_cache.take();
+        let topology = row_topology(
+            &self.projected_rows,
+            &self.raw,
+            self.engine.prepared(),
+            |key| !self.disabled_rows.contains(key) && !preview.denied_rows.contains(key),
+        );
+        match preview.rows {
+            RowMarqueeSpan::Projected(range) => {
+                let end = range.end.min(self.projected_rows.len());
+                let start = range.start.min(end);
+                self.selected_rows.apply_range_contribution(
+                    seat,
+                    data_keys(&self.projected_rows[start..end]),
+                    &topology,
+                    &mut self.row_selection_delta,
+                );
+            }
+            RowMarqueeSpan::Keys(keys) => {
+                self.selected_rows.apply_range_contribution(
+                    seat,
+                    keys.iter(),
+                    &topology,
+                    &mut self.row_selection_delta,
+                );
+            }
+        }
+        self.selected_rows.finish_range_contribution(seat);
+        self.row_selection_delta.clear();
+    }
+
     /// Retracts only this seat's uncommitted contribution.
     pub fn cancel_marquee(&mut self, seat: SeatId, target: MarqueeTarget) {
+        if target == MarqueeTarget::Rows && self.selected_rows.mode() == SelectionMode::Multiple {
+            if self.row_marquee.cancel(seat) {
+                self.row_count_cache.take();
+            }
+            return;
+        }
         if target == MarqueeTarget::Cells && self.selected_cells.mode() == SelectionMode::Multiple {
             self.cell_regions.cancel(seat);
             return;
@@ -353,5 +544,66 @@ fn interval(marquee: TableMarquee, axis: usize) -> Range<f64> {
         end.next_up()
     } else {
         end
+    }
+}
+
+#[cfg(test)]
+mod row_marquee_tests {
+    use super::*;
+    use crate::Row;
+
+    #[test]
+    fn row_marquee_drag_tracks_interval_and_commits_or_freezes_on_rebind() {
+        let mut table = Table::default();
+        table.set_row_height(24.0);
+        table
+            .set_rows((0..2_000).map(|i| Row::new(format!("r{i}"))).collect())
+            .unwrap();
+        table.set_selection_mode(SelectionMode::Multiple, SelectionMode::None);
+
+        let seat = SeatId::PRIMARY;
+        let drag = |rows: usize| {
+            TableMarquee::new(MarqueeTarget::Rows, [0.0, 0.0], [0.0, rows as f64 * 24.0])
+        };
+
+        // Preview spans 1,500 rows without materializing explicit keys into SelectionCore.
+        assert!(table.preview_marquee(seat, drag(1_500)));
+        assert_eq!(table.row_selection().len(), 0);
+        assert_eq!(table.selected_row_count(), 1_500);
+        assert!(table.is_row_selected("r0"));
+        assert!(table.is_row_selected("r1499"));
+        assert!(!table.is_row_selected("r1500"));
+
+        // Shrinking retracts immediately in O(1).
+        assert!(table.preview_marquee(seat, drag(10)));
+        assert_eq!(table.selected_row_count(), 10);
+        assert!(!table.is_row_selected("r10"));
+
+        // Rebinding rows while preview is live freezes surviving keys.
+        table
+            .set_rows(
+                (5..20)
+                    .rev()
+                    .map(|i| Row::new(format!("r{i}")))
+                    .collect(),
+            )
+            .unwrap();
+        assert_eq!(table.selected_row_count(), 5);
+        assert!(table.is_row_selected("r5"));
+        assert!(table.is_row_selected("r9"));
+        assert!(!table.is_row_selected("r10"));
+
+        // Commit materializes surviving preview keys into SelectionCore.
+        table.finish_marquee(seat, MarqueeTarget::Rows);
+        assert_eq!(table.row_selection().len(), 5);
+        assert_eq!(table.selected_row_count(), 5);
+        assert!(table.is_row_selected("r5"));
+
+        // Cancel after a fresh preview leaves committed selection intact.
+        assert!(table.preview_marquee(seat, drag(15)));
+        assert_eq!(table.selected_row_count(), 15);
+        table.cancel_marquee(seat, MarqueeTarget::Rows);
+        assert_eq!(table.selected_row_count(), 5);
+        assert!(!table.is_row_selected("r10"));
     }
 }

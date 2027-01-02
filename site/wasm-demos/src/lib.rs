@@ -114,6 +114,15 @@ impl WebPlayer {
         })
     }
 
+    /// Registers an additional fallback font (for example, lazy-loaded CJK glyphs) in place.
+    pub fn register_font(&mut self, bytes: &[u8]) -> Result<u32, JsError> {
+        let faces = self.session.register_font_bytes(bytes);
+        if faces == 0 {
+            return Err(error("Fret fallback font registration failed"));
+        }
+        Ok(faces as u32)
+    }
+
     pub fn resize(&mut self, width: f32, height: f32, dpr: f32) {
         if [width, height, dpr].into_iter().all(f32::is_finite) {
             self.session.resize(Size::new(width, height, dpr));

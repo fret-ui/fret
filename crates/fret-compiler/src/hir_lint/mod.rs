@@ -330,27 +330,6 @@ impl Walk<'_> {
             );
         }
     }
-    fn is_non_null_scalar_literal(b: &BodyHir, expr: ExprId) -> bool {
-        let expr = sema::unwrap_group(b, expr);
-        match b.exprs().get(expr) {
-            Some(HirExpr::Literal(
-                Literal::Bool(_)
-                | Literal::Int(_)
-                | Literal::U64(_)
-                | Literal::Float(_)
-                | Literal::Str(_)
-                | Literal::RawStr(_),
-            )) => true,
-            Some(HirExpr::Unary {
-                op: UnaryOp::Negate,
-                expr: inner,
-            }) => matches!(
-                b.exprs().get(sema::unwrap_group(b, *inner)),
-                Some(HirExpr::Literal(Literal::Int(_) | Literal::Float(_)))
-            ),
-            _ => false,
-        }
-    }
     #[allow(clippy::too_many_arguments)]
     fn readonly_inout(
         &mut self,
@@ -384,7 +363,12 @@ impl Walk<'_> {
                 .is_some()
         {
             self.lint(attr, "W_READONLY_INOUT_BINDING", &format!("constant input locks `{name}`, omit it for local state or bind writable state with <=>"));
-        } else if kind == InoutKind::Relay && Self::is_non_null_scalar_literal(b, expr) {
+        } else if kind == InoutKind::Relay
+            && matches!(
+                resolver.eval_const_expr(self.owner, b, expr, &BTreeMap::new(), None),
+                Some(value) if !matches!(value, V::Null)
+            )
+        {
             let default_name = format!("default_{name}");
             if callee.parameters.contains_key(&default_name) {
                 self.lint(
@@ -887,7 +871,7 @@ impl Walk<'_> {
             return;
         }
         self.component_events();
-        self.check_overlay_open_change_bool();
+        self.check_overlay_open_change_bool(resolver);
         self.shadow_state();
         self.keys();
         self.hit_paths(resolver);

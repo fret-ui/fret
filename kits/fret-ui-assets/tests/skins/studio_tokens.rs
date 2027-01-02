@@ -30,7 +30,7 @@ const BORDERS: [&str; 7] = [
 const SURFACE_COLORS: [[&str; 10]; 4] = [
     [
         "#0E0E10", "#121215", "#141417", "#121215", "#1A1A1E", "#25252A", "#27272C", "#2E2E34",
-        "#38383E", "#242429",
+        "#38383E", "#2C2C32",
     ],
     [
         "#111112", "#141416", "#1B1B1E", "#171719", "#212125", "#27272B", "#2E2E33", "#38383D",
@@ -42,7 +42,7 @@ const SURFACE_COLORS: [[&str; 10]; 4] = [
     ],
     [
         "#000000", "#08080A", "#050506", "#0A0A0D", "#111114", "#18181D", "#1F1F26", "#2A2A2E",
-        "#14141A", "#141418",
+        "#26262E", "#222228",
     ],
 ];
 
@@ -261,7 +261,7 @@ fn studio_palette_keeps_the_calibrated_surfaces_typography_and_density() {
         }
         for (alias, role) in [
             ("base", "frame"),
-            ("raised", "input"),
+            ("raised", "panel"),
             ("elevated", "section"),
         ] {
             assert_eq!(

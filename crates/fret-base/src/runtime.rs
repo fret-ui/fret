@@ -731,6 +731,7 @@ impl BaseRuntime {
         self.reconcile_exiting_collections(tree);
         self.settle_floating_hover(tree, store);
         carousel::Carousel::refresh_timers(self, tree);
+        typewriter::Typewriter::refresh_timers(self, tree);
         let mut active = std::mem::take(&mut self.scratch.timed);
         active.extend(self.timed.iter().copied());
         active.sort_unstable();

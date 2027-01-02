@@ -550,7 +550,17 @@ export component ItemSlotTransferTarget(
         provide item_label: label
         stack(w: .fill, h: .fill, hit: .none, a11y: .decorative) {
             slot {
-                ItemSlotFace()
+                ItemSlotFace() {
+                    if let tier = rarity {
+                        ItemSlotRarity(rarity: tier, stripe_only: tier == .Common)
+                    }
+                    ItemSlotArt()
+                    if let count = quantity {
+                        ItemSlotQuantity(count: count)
+                    }
+                    ItemSlotCooldown()
+                    ItemSlotOverlay()
+                }
             }
         }
     }

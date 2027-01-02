@@ -213,7 +213,11 @@ export component SkillSlot(
     let scale = $GameViewportTokens.scale
     let coarse = $env.pointer_coarse
     let cd = clamp(0.0, cooldown, 1.0)
-    let snap = hud_reduced_motion()
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     let resolved_glyph = prompt_glyph(device, binding ?? "", gamepad_binding ?? (binding ?? ""))
     let quantity = charges != null && max_charges != null ? t(
         "fret-ui-game-skill-charges",

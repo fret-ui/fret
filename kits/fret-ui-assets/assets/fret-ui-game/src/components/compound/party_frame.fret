@@ -3,7 +3,7 @@ import { GameTokens } from "../../tokens.fret"
 
 import { GameViewportTokens } from "../../themes/desktop.fret"
 
-import { CombatVitalsReadout, HudPanelSkin } from "../primitives.fret"
+import { CombatVitalsReadout, HudPanelSkin, hud_reduced_motion } from "../primitives.fret"
 
 import { CombatVitalsResource, CombatVitalsTrack } from "./combat_vitals.fret"
 
@@ -58,7 +58,7 @@ export(package) component PartyFrameList(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     col(
-        w: clamp(0dp, 100%, 260dp),
+        w: clamp(0dp, 100%, 260dp * $GameViewportTokens.scale),
         skin: HudPanelSkin,
         hit: .none,
         role: .list,
@@ -94,7 +94,11 @@ export(package) component PartyFrameEntry(
 ) {
     let status = member.downed ? downed_label : member.status
     let leader = member.leader ? leader_label : ""
-    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     col(
         w: .fill,
         gap: $GameTokens.space_xs,
@@ -119,8 +123,13 @@ export(package) component PartyFrameEntry(
         provide party_ghost: member.downed ? 0.0 : member.ghost
         provide party_shield: member.downed ? 0.0 : member.shield
         slot {
-            row(w: .fill, wrap: true, align_y: .center, gap: $GameTokens.space_xs) {
-                PartyFrameName(w: clamp(4rem, 1fr, 100%))
+            row(
+                w: .fill,
+                wrap: true,
+                align_y: .center,
+                gap: $GameTokens.space_xs * $GameViewportTokens.scale,
+            ) {
+                PartyFrameName(w: clamp(4rem * $GameViewportTokens.scale, 1fr, 100%))
                 PartyFrameBadges()
             }
             PartyFrameVitals()
@@ -209,7 +218,7 @@ export component PartyFrameVitals(
         }
         CombatVitalsTrack(
             segment: health_label == null ? null : 0,
-            h: health_label == null ? 9dp : 12dp * $GameViewportTokens.scale,
+            h: (health_label == null ? 9dp : 12dp) * $GameViewportTokens.scale,
             radius: .concentric,
             corner_smoothing: $GameTokens.radius_smoothing,
         ) as export part segment = game_combat_vitals_track: Skin<Paint>

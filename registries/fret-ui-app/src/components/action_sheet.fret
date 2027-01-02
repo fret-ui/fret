@@ -58,7 +58,7 @@ export skin ActionSheetItemSkin(tone: ActionSheetItemTone = .Default) {
     font_weight: 500
     line_height: $AppTokens.font.leading_snug
     cursor: .default
-    when .first_item { border_top_color: .transparent }
+    when .first_item { border_top_width: 0px }
     when .pressed {
         bg: tone == .Destructive ? $AppTokens.status.danger_tint_active : $AppTokens.surface.pressed
     }
@@ -66,12 +66,19 @@ export skin ActionSheetItemSkin(tone: ActionSheetItemTone = .Default) {
         bg: tone == .Destructive ? $AppTokens.status.danger_tint_hover : $AppTokens.surface.hover
     }
     when .disabled {
+        bg: .transparent
         color: $AppTokens.text.disabled
         cursor: .default
         @transition(prop: .bg, duration: motion_instant, curve: .linear)
+        when .high_contrast {
+            color: $AppTokens.text.primary
+            border_width: 1px
+            border_style: .dashed
+            border_color: $AppTokens.text.primary
+        }
     }
     when .high_contrast {
-        when !.first_item { border_top_color: $AppTokens.border.strong }
+        when !.first_item && !.disabled { border_top_color: $AppTokens.border.strong }
     }
 }
 
@@ -168,7 +175,14 @@ export component ActionSheetContent(
         ...root,
     ) as export part content = content {
         on dismiss => emit self::dismiss()
-        col(w: 100%, h: .fit, gap: $AppTokens.space.sm, pad_bottom: safe.bottom) {
+        col(
+            w: 100%,
+            h: .fit,
+            gap: $AppTokens.space.sm,
+            pad_start: safe.start,
+            pad_end: safe.end,
+            pad_bottom: safe.bottom,
+        ) {
             slot
         }
     }

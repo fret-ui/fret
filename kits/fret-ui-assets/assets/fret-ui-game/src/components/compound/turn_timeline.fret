@@ -3,7 +3,7 @@ import { GameTokens, hud_backing } from "../../tokens.fret"
 
 import { GameViewportTokens } from "../../themes/desktop.fret"
 
-import { HudLabel, HudTypography } from "../primitives.fret"
+import { HudLabel, HudTypography, hud_reduced_motion } from "../primitives.fret"
 
 import { Faction, faction_ink } from "./scoreboard.fret"
 
@@ -108,7 +108,7 @@ export(package) component TurnTimelineEntry(
 ) {
     consume turn_active as active
     let current = unit.id == active
-    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
+    let snap = hud_reduced_motion()
     let side = match unit.faction {
         .Enemy => enemy_label,
         .Neutral => neutral_label,

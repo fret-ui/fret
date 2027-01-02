@@ -50,8 +50,8 @@ export struct HotbarSlotState {
 /// Optional host-registered WGSL radial cooldown sweep adapter (`fret.game.radial_sweep`).
 export component RadialSweepMaterialOverlay(
     progress: Number,
-    inner_radius: Number = 0.0,
-    outer_radius: Number = 0.5,
+    inner_radius: Ratio = 0.0,
+    outer_radius: Ratio = 0.5,
     active_color: Color = $GameTokens.light_surface ? with_alpha($GameTokens.scrim, 0.60) : with_alpha(
         $GameTokens.curtain,
         0.72,
@@ -74,8 +74,8 @@ export component RadialSweepMaterialOverlay(
             params: {
                 progress: clamp(0.0, progress, 1.0),
                 start_angle_rad: -1.5707964,
-                inner_radius: inner_radius,
-                outer_radius: outer_radius,
+                inner_radius: clamp(0.0, inner_radius, 0.49),
+                outer_radius: clamp(0.01, outer_radius, 0.5),
                 active_color: active_color,
                 track_color: track_color,
             },

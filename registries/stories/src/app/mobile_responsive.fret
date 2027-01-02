@@ -6,8 +6,6 @@ import "@fret_ui/app" as app
 
 import { Icons } from "@fret_ui/icons"
 
-import { light, dark, high_contrast } from "./support/themes/index.fret"
-
 export import "./support/themes/index.fret"
 
 const quality_options: List<app::ChoiceItem> = [

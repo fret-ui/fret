@@ -823,10 +823,12 @@ impl BaseRuntime {
             .and_then(|node| self.floating.expected_opening(node))
             .is_some();
         let was_requested = layers.requested_open;
+        let mut unregistered_live = false;
         if layers.content != content {
             layers.snap_clip_scroll_restore = None;
             layers.clear_snap_clip(tree);
             if let Some(previous) = layers.content {
+                unregistered_live = was_presented || layer_live(tree, previous);
                 if layers.retreat.applied {
                     tree.set_paint_transform(previous, None);
                 }
@@ -845,13 +847,26 @@ impl BaseRuntime {
             }
         }
         let Some(content) = content else {
+            let queue_hover = if layers.hover_kind() {
+                layers.hover.lock = TooltipLock::default();
+                layers.hover.progress = 0.0;
+                layers.mark_hover_outputs_if_changed(tree)
+            } else {
+                false
+            };
             layers.reconcile_swipe(tree, None, now);
             layers.projected_title = None;
             layers.projected_description = None;
+            if queue_hover {
+                self.queue_value_output(id);
+            }
             self.index.anchored_overlays.remove(&id);
             self.timed.remove(&id);
             self.sync_wrapped_trigger(tree, id);
             self.sync_spring_target(tree, id, false);
+            if unregistered_live {
+                self.reproject_cascade_closed_hover_layers(tree, id);
+            }
             return;
         };
         let surface = self.floating.surface(tree, root, layers.content);
@@ -1353,6 +1368,37 @@ impl BaseRuntime {
             && (presented || was_presented)
         {
             self.sync_sibling_tooltips(tree, id);
+        }
+        if (was_presented && !presented) || unregistered_live {
+            self.reproject_cascade_closed_hover_layers(tree, id);
+        }
+    }
+
+    fn reproject_cascade_closed_hover_layers(&mut self, tree: &mut UiTree, closed: ControlId) {
+        let mut affected: SmallVec<[ControlId; 4]> = SmallVec::new();
+        for &candidate in &self.index.anchored_overlays {
+            if candidate == closed {
+                continue;
+            }
+            let Some(control) = self.controls.get(candidate) else {
+                continue;
+            };
+            let Behavior::Layers(layers) = &control.behavior else {
+                continue;
+            };
+            if !layers.hover_kind() {
+                continue;
+            }
+            let cascade_closed = layers.content.is_some_and(|node| {
+                self.floating.expected_opening(node).is_some()
+                    && self.floating.opening(tree, node) != self.floating.expected_opening(node)
+            });
+            if cascade_closed {
+                affected.push(candidate);
+            }
+        }
+        for child in affected {
+            self.project(tree, child);
         }
     }
 

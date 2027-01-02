@@ -140,6 +140,7 @@ impl Table {
         if self.last_scroll_y.is_some() && is_identity_flat {
             self.prepare_engine();
         }
+        self.freeze_row_marquee();
         self.freeze_cell_region();
         let previous_cells = self.cell_order_before_removal(|key| raw.get(&key.row).is_none());
         let previous_rows = std::mem::take(&mut self.projected_rows);
@@ -197,6 +198,7 @@ impl Table {
     pub fn set_sort(&mut self, sort: Vec<SortColumn>) {
         if self.sort != sort {
             self.sort = sort;
+            self.sort_revision = self.sort_revision.wrapping_add(1);
             let keys = self
                 .sort
                 .iter()
@@ -336,6 +338,7 @@ impl Table {
     }
 
     fn invalidate_projection(&mut self) {
+        self.freeze_row_marquee();
         self.freeze_cell_region();
         self.rows_dirty = true;
         self.geometry_changed(true);

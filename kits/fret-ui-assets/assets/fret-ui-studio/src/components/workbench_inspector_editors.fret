@@ -18,7 +18,7 @@ import {
     ColorReadout,
 } from "./color_picker_popover.fret"
 
-import { StudioScrollViewportSkin } from "./scroll_area.fret"
+import { StudioCollectionScrollBar, StudioScrollViewportSkin } from "./scroll_area.fret"
 
 import { ScrubField, StudioInputSkin } from "./scrub_number.fret"
 
@@ -217,7 +217,7 @@ component InspectorChoiceField(
                 a11y: .decorative,
             )
         }
-        scroll_view(
+        scroll_view &choice_popup(
             w: clamp(0dp, max(176dp, pct(100.0)), 100vw),
             h: clamp($StudioTokens.control.minimum_hit_extent, .fit, 220dp),
             axis: .y,
@@ -226,6 +226,7 @@ component InspectorChoiceField(
             skin: StudioInspectorSelectPopupSkin,
         )
             @wire(headless::Select::Content)
+            @portal_host(space: .local, clip: .surface, modal: .surface)
             @animation(
                 frames: studio_popup_enter,
                 duration: enter_duration,
@@ -258,6 +259,9 @@ component InspectorChoiceField(
                         when .disabled { color: $StudioTokens.text.disabled }
                     }
                 }
+            }
+            stack(size: 100%, hit: .passthrough) @portal(to: &choice_popup) {
+                StudioCollectionScrollBar(label: label)
             }
         }
     }

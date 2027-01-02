@@ -2,7 +2,7 @@
 @fret(1)
 @story("hud.mission")
 
-import { hud_high_contrast } from "@fret_ui/game"
+import { GameTokens, hud_high_contrast } from "@fret_ui/game"
 
 import "@fret_ui/hud_recipes" as hud
 
@@ -43,7 +43,7 @@ export component Story() {
         w: 100%,
         h: clamp(0dp, 100vh, 100%),
         axis: .y,
-        bg: $MissionStoryTokens.background,
+        bg: $GameTokens.curtain,
     )
         @theme(
             apply: [

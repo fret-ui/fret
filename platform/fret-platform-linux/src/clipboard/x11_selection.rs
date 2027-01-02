@@ -7,7 +7,7 @@ use std::{
 
 pub(super) struct Offer {
     pub(super) target: u32,
-    pub(super) bytes: Vec<u8>,
+    pub(super) bytes: Arc<[u8]>,
 }
 
 type Formats = Arc<[Arc<Offer>]>;
@@ -138,7 +138,7 @@ fn poisoned_offer_can_still_publish_serve_and_clear() {
     let published = PublishedOffer::default();
     let offer: Formats = Arc::from([Arc::new(Offer {
         target: 1,
-        bytes: vec![42],
+        bytes: Arc::from([42]),
     })]);
     let publish = || {
         published.claim(
@@ -167,7 +167,7 @@ fn panicking_ownership_check_releases_pending_requests() {
         let _ = published.claim(
             Arc::from([Arc::new(Offer {
                 target: 1,
-                bytes: vec![42],
+                bytes: Arc::from([42]),
             })]),
             || Ok((1, || Ok::<(), ()>(()))),
             || panic!("ownership check failed"),
@@ -184,7 +184,7 @@ fn selection_clear_during_claim_rechecks_the_owner_before_finalizing() {
         let published = PublishedOffer::default();
         let next: Formats = Arc::from([Arc::new(Offer {
             target: 1,
-            bytes: vec![42],
+            bytes: Arc::from([42]),
         })]);
         let mut queries = 0;
         let claimed = published
@@ -224,11 +224,11 @@ fn clipboard_requests_keep_their_generation_across_claim_commit_and_rollback() {
         let published = PublishedOffer::default();
         let original: Formats = Arc::from([Arc::new(Offer {
             target: 1,
-            bytes: vec![11],
+            bytes: Arc::from([11]),
         })]);
         let replacement: Formats = Arc::from([Arc::new(Offer {
             target: 1,
-            bytes: vec![22],
+            bytes: Arc::from([22]),
         })]);
         assert!(
             published
@@ -327,7 +327,7 @@ fn incr_rejects_the_seventeenth_request_until_an_existing_transfer_is_idle() {
     let mut transfers = Transfers::new();
     let offer = Arc::new(Offer {
         target: 1,
-        bytes: vec![1, 2, 3, 4],
+        bytes: Arc::from([1, 2, 3, 4]),
     });
     for window in 1..=16 {
         assert!(admit_transfer(

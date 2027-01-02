@@ -11,6 +11,8 @@ export enum CardVariant { Outlined, Filled, Elevated }
 
 context card_size: CardSize = .Default
 
+context card_pad: Length? = null
+
 fn card_spacing(size: CardSize) -> Length = match size {
     .Default => $AppTokens.space.lg,
     .Sm => $AppTokens.space.md,
@@ -53,14 +55,14 @@ export skin PanelSkin(variant: CardVariant = .Outlined) {
 
 skin CardRootSkin(size: CardSize = .Default, variant: CardVariant = .Outlined) {
     ...CardSurfaceSkin(variant: variant)
-    pad_y: card_spacing(size)
     gap: card_spacing(size)
 }
 
-skin CardHeaderSkin(size: CardSize = .Default, bordered: Bool = false) {
-    let spacing = card_spacing(size)
+skin CardHeaderSkin(spacing: Length = $AppTokens.space.lg, bordered: Bool = false) {
     pad_x: spacing
     gap: $AppTokens.space.sm
+    when .first_item { pad_top: spacing }
+    when .last_item && !bordered { pad_bottom: spacing }
     when bordered {
         pad_bottom: spacing
         border_bottom: { width: 1px, color: $AppTokens.border.subtle }
@@ -68,13 +70,14 @@ skin CardHeaderSkin(size: CardSize = .Default, bordered: Bool = false) {
     }
 }
 
-skin CardContentSkin(size: CardSize = .Default) {
-    pad_x: card_spacing(size)
+skin CardContentSkin(size: CardSize = .Default, spacing: Length = $AppTokens.space.lg) {
+    pad_x: spacing
     gap: match size { .Default => $AppTokens.space.md, .Sm => $AppTokens.space.sm }
+    when .first_item { pad_top: spacing }
+    when .last_item { pad_bottom: spacing }
 }
 
-skin CardFooterSkin(size: CardSize = .Default, bordered: Bool = true) {
-    let spacing = card_spacing(size)
+skin CardFooterSkin(spacing: Length = $AppTokens.space.lg, bordered: Bool = true) {
     pad: spacing
     gap: $AppTokens.space.sm
     bg: $AppTokens.surface.muted_subtle
@@ -83,7 +86,6 @@ skin CardFooterSkin(size: CardSize = .Default, bordered: Bool = true) {
         when .high_contrast { border_top: { width: 1px, color: $AppTokens.border.strong } }
     }
     when .last_item {
-        margin_bottom: 0dp - spacing
         radius: .concentric
         radius_top: 0dp
     }
@@ -92,12 +94,14 @@ skin CardFooterSkin(size: CardSize = .Default, bordered: Bool = true) {
 export component CardRoot(
     size: CardSize = .Default,
     variant: CardVariant = .Outlined,
-    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+    pad: Length? = null,
+    ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
 ) {
     col(w: 100%, skin: CardRootSkin(size: size, variant: variant), ...root)
         @item_group
         as export part card_root: Skin<Paint, Typography> {
         provide card_size: size
+        provide card_pad: pad
         slot
         slot footer
     }
@@ -108,8 +112,14 @@ export component CardHeader(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     consume card_size as size
-    row(w: 100%, align_y: .start, skin: CardHeaderSkin(size: size, bordered: bordered), ...root)
-        as export part card_header: Skin<Layout, Paint, Typography> {
+    consume card_pad as pad_override
+    let spacing = pad_override ?? card_spacing(size)
+    row(
+        w: 100%,
+        align_y: .start,
+        skin: CardHeaderSkin(spacing: spacing, bordered: bordered),
+        ...root,
+    ) as export part card_header: Skin<Layout, Paint, Typography> {
         col(w: 1fr, gap: $AppTokens.space.xs) {
             slot
         }
@@ -185,7 +195,9 @@ export component CardAction(...root: Props<Layout, Paint, Typography, A11y>) {
 
 export component CardContent(...root: Props<Layout, Paint, Typography, A11y>) {
     consume card_size as size
-    col(w: 100%, skin: CardContentSkin(size: size), ...root)
+    consume card_pad as pad_override
+    let spacing = pad_override ?? card_spacing(size)
+    col(w: 100%, skin: CardContentSkin(size: size, spacing: spacing), ...root)
         as export part card_content: Skin<Layout, Paint, Typography> {
         slot
     }
@@ -196,13 +208,15 @@ export component CardFooter(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     consume card_size as size
+    consume card_pad as pad_override
+    let spacing = pad_override ?? card_spacing(size)
     flow(
         dir: .row,
         wrap: true,
         w: 100%,
         align_y: .center,
         distribute: .end,
-        skin: CardFooterSkin(size: size, bordered: bordered),
+        skin: CardFooterSkin(spacing: spacing, bordered: bordered),
         ...root,
     ) as export part card_footer: Skin<Layout, Paint> {
         slot
@@ -271,25 +285,28 @@ export component Card(
     show_footer: Bool = true,
     variant: CardVariant = .Outlined,
     size: CardSize = .Default,
-    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+    pad: Length? = null,
+    ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
 ) {
-    CardRoot(key: "card", size: size, variant: variant, ...root)
+    CardRoot(key: "card", size: size, variant: variant, pad: pad, ...root)
         as export part root = card_root: Skin<Paint, Typography> {
-        if has_slot(header) || title != "" || description != "" {
-            CardHeader() as export part header = card_header: Skin<Layout, Paint, Typography> {
-                slot header {
-                    if title != "" {
-                        CardTitle(title: title) as export part title = card_title
-                    }
-                    if description != "" {
-                        CardDescription(description: description)
+        fill {
+            if has_slot(header) || title != "" || description != "" {
+                CardHeader() as export part header = card_header: Skin<Layout, Paint, Typography> {
+                    slot header {
+                        if title != "" {
+                            CardTitle(title: title) as export part title = card_title
+                        }
+                        if description != "" {
+                            CardDescription(description: description)
+                        }
                     }
                 }
             }
-        }
-        if has_slot() {
-            CardContent() as export part body = card_content: Skin<Paint> {
-                slot
+            if has_slot() {
+                CardContent() as export part body = card_content: Skin<Paint> {
+                    slot
+                }
             }
         }
         fill footer when show_footer && has_slot(footer) {
@@ -306,7 +323,8 @@ export component CardFrame(
     show_footer: Bool = true,
     variant: CardVariant = .Outlined,
     size: CardSize = .Default,
-    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+    pad: Length? = null,
+    ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
 ) {
     Card(
         title: title,
@@ -314,6 +332,7 @@ export component CardFrame(
         show_footer: show_footer,
         variant: variant,
         size: size,
+        pad: pad,
         ...root,
     ) {
         export part { root, body, header, title, footer }

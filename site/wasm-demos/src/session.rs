@@ -454,6 +454,20 @@ impl Session {
         env
     }
 
+    pub(crate) fn register_font_bytes(&mut self, bytes: &[u8]) -> usize {
+        let count = self.text.register_font_bytes(bytes);
+        if count > 0 {
+            self.force_extract = true;
+            if let Some(root) = self.root() {
+                self.tree.mark_dirty(
+                    root,
+                    fret_core::DirtyFlags::LAYOUT | fret_core::DirtyFlags::PAINT,
+                );
+            }
+        }
+        count
+    }
+
     pub(crate) fn set_text_scale(&mut self, scale: f32) -> Result<f32, String> {
         if !scale.is_finite() || !(MIN_TEXT_SCALE..=MAX_TEXT_SCALE).contains(&scale) {
             return Err(format!(
@@ -1195,8 +1209,8 @@ fn component_library_previews_mount_and_paint() {
         .collect();
     entries.sort();
     assert!(
-        entries.len() >= 25,
-        "expected at least 25 component library previews, found {}",
+        entries.len() >= 27,
+        "expected at least 27 component library previews, found {}",
         entries.len()
     );
     for path in entries {

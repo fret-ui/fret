@@ -36,7 +36,7 @@ component NumberEditor(
     row(
         key: "number_frame",
         w: 100%,
-        skin: FieldSkin(invalid: invalid, size: size),
+        skin: FieldSkin(invalid: invalid, size: size, coarse: $env.pointer_coarse),
         pad_x: $AppTokens.space.xs,
         // The border and inset together leave 24dp for the steppers at 32dp.
         pad_y: $AppTokens.space.xs - 1px,

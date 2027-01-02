@@ -47,7 +47,7 @@ export component Story() {
         bg: $studio::StudioTokens.surface.frame,
         text_style: $studio::StudioTokens.font.body,
         color: $studio::StudioTokens.text.primary,
-    ) {
+    ) @theme(apply: $env.prefers_high_contrast ? studio::studio_high_contrast : null) {
         col(w: 100%, h: .fit, pad: 16dp, gap: 10dp) {
             studio::MenuBar(
                 menus: [

@@ -162,8 +162,9 @@ impl Tables {
             let viewport = mounted
                 .surface_viewport(tree, store)
                 .or_else(|| tree.layout_view(id));
-            let height = mounted
-                .active_prop(store, id, ROW_HEIGHT_PROP)
+            state.authored_row_height_value = mounted.active_prop(store, id, ROW_HEIGHT_PROP);
+            let height = state
+                .authored_row_height_value
                 .as_ref()
                 .and_then(|value| resolve_row_height(viewport, value))
                 .filter(|px| px.is_finite() && *px > 0.0)
@@ -175,21 +176,18 @@ impl Tables {
             }
         }
         let surface_viewport = mounted.surface_viewport(tree, store);
+        let headers_dirty = !delta.spawned.is_empty()
+            || !delta.removed.is_empty()
+            || !delta.props_changed.is_empty()
+            || !delta.dirty_parents.is_empty()
+            || !delta.parts_changed.is_empty()
+            || !delta.sessions_reset.is_empty();
         for table in self.tables.values_mut() {
-            let viewport = surface_viewport.or_else(|| tree.layout_view(table.root));
-            if table.last_viewport != viewport {
-                table.last_viewport = viewport;
-                let height = mounted
-                    .active_prop(store, table.root, ROW_HEIGHT_PROP)
-                    .as_ref()
-                    .and_then(|value| resolve_row_height(viewport, value))
-                    .filter(|px| px.is_finite() && *px > 0.0)
-                    .unwrap_or(DEFAULT_ROW_HEIGHT);
-                if table.authored_row_height != height {
-                    table.authored_row_height = height;
-                    table.table.set_row_height(height);
-                }
+            if headers_dirty {
+                table.header_revision = table.header_revision.wrapping_add(1);
             }
+            let viewport = surface_viewport.or_else(|| tree.layout_view(table.root));
+            table.refresh_row_height(viewport);
             let old_root = table.semantic_root;
             if old_root.is_none()
                 || !delta.dirty_parents.is_empty()
@@ -214,6 +212,7 @@ impl Tables {
                 .and_then(|node| self.tables.get_mut(&node))
             {
                 headers::bind_header_key(&mut table.header_keys, store, mounted, id);
+                table.header_revision = table.header_revision.wrapping_add(1);
             }
         }
     }
@@ -292,7 +291,9 @@ pub struct MountedTable {
     pub table: Table,
     root: NodeId,
     authored_row_height: f32,
+    authored_row_height_value: Option<fret_data::UiValue>,
     last_viewport: Option<ViewportMetrics>,
+    header_revision: u64,
     semantic_root: Option<NodeId>,
     defaulted_role: bool,
     header_height: Option<(NodeId, Option<AxisSizing>, AxisSizing)>,
@@ -349,7 +350,9 @@ impl MountedTable {
             table,
             root,
             authored_row_height: DEFAULT_ROW_HEIGHT,
+            authored_row_height_value: None,
             last_viewport: None,
+            header_revision: 0,
             semantic_root: None,
             defaulted_role: false,
             header_height: None,
@@ -436,6 +439,23 @@ impl MountedTable {
         Ok(window)
     }
 
+    fn refresh_row_height(&mut self, viewport: Option<ViewportMetrics>) {
+        if self.last_viewport == viewport {
+            return;
+        }
+        self.last_viewport = viewport;
+        let height = self
+            .authored_row_height_value
+            .as_ref()
+            .and_then(|value| resolve_row_height(viewport, value))
+            .filter(|px| px.is_finite() && *px > 0.0)
+            .unwrap_or(DEFAULT_ROW_HEIGHT);
+        if self.authored_row_height != height {
+            self.authored_row_height = height;
+            self.table.set_row_height(height);
+        }
+    }
+
     fn plan_window(
         &mut self,
         tree: &UiTree,
@@ -444,6 +464,9 @@ impl MountedTable {
         previous: Option<TableWindow>,
     ) -> TableWindow {
         self.sync_direction(tree);
+        if let Some(viewport) = tree.layout_view(self.root) {
+            self.refresh_row_height(Some(viewport));
+        }
         let size = request
             .viewport
             .map(|size| crate::viewport::normalize_viewport_extent(size).1);
@@ -475,6 +498,7 @@ impl MountedTable {
         let direction = tree.resolved_layout_direction(self.root);
         if self.table.direction != direction {
             self.table.direction = direction;
+            self.table.columns_changed();
             self.table.geometry_changed(true);
         }
     }
@@ -551,6 +575,9 @@ impl MountedTable {
             self.disabled_core_anchor = true;
         }
         self.sync_direction(tree);
+        if let Some(viewport) = tree.layout_view(self.root) {
+            self.refresh_row_height(Some(viewport));
+        }
         let direction = self.table.direction;
         let columns = if window.direction == direction {
             Cow::Borrowed(window.columns.as_slice())
@@ -1321,8 +1348,16 @@ fn resolve_row_height(
         ViewportMetrics::new([0.0, 0.0]).with_root_font_size(DEFAULT_ROOT_FONT_SIZE)
     });
     if let Some(decoded) = CalcLengths::decode_program(value) {
-        let ops: Vec<CalcOp> = decoded.collect();
-        return CalcLengths::resolve_program(&ops, metrics, 0.0);
+        let mut ops = [CalcOp::Scalar(0.0); CalcLengths::MAX_OPS];
+        let mut len = 0usize;
+        for op in decoded {
+            if matches!(op, CalcOp::Length(Length::Percent(_))) || len >= ops.len() {
+                return None;
+            }
+            ops[len] = op;
+            len += 1;
+        }
+        return CalcLengths::resolve_program(&ops[..len], metrics, 0.0);
     }
     let [width, height] = metrics.size();
     match value.length()? {
@@ -1338,6 +1373,38 @@ fn resolve_row_height(
         | Length::SafeInset(_, _)
         | Length::MinContent
         | Length::MaxContent => None,
+    }
+}
+
+#[cfg(test)]
+mod row_height_tests {
+    use super::*;
+    use fret_data::UiValue;
+
+    #[test]
+    fn resolve_row_height_rejects_percent_in_calc_and_resolves_viewport_units() {
+        let pct_calc = CalcLengths::compose(
+            "+",
+            &[
+                UiValue::Length(Length::Px(12.0)),
+                UiValue::Length(Length::Percent(50.0)),
+            ],
+        )
+        .expect("valid calc expression");
+        let small = ViewportMetrics::new([800.0, 400.0]);
+        assert_eq!(resolve_row_height(Some(small), &pct_calc), None);
+
+        let vh_calc = CalcLengths::compose(
+            "+",
+            &[
+                UiValue::Length(Length::Px(10.0)),
+                UiValue::Length(Length::Vh(5.0)),
+            ],
+        )
+        .expect("valid vh calc expression");
+        assert_eq!(resolve_row_height(Some(small), &vh_calc), Some(30.0));
+        let large = ViewportMetrics::new([800.0, 1000.0]);
+        assert_eq!(resolve_row_height(Some(large), &vh_calc), Some(60.0));
     }
 }
 

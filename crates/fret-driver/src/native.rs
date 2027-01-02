@@ -181,6 +181,22 @@ impl<Owner: PartialEq> ImeHandoffSession<Owner> {
         }
     }
 
+    /// Associates an already-enabled platform context with the desired editor,
+    /// transitioning directly to active admission without waiting for an enable ack.
+    pub fn activate_for(&mut self, owner: Owner) {
+        if !self.replacement_blocked() && self.owner.is_none() {
+            self.owner = Some(owner);
+            self.state = ImeState::Active;
+        } else if self.owns(Some(owner))
+            && matches!(
+                self.state,
+                ImeState::AwaitingEnable | ImeState::Disabled { .. }
+            )
+        {
+            self.state = ImeState::Active;
+        }
+    }
+
     /// Whether the host has enabled a platform context for the current owner.
     pub fn is_enabled(&self) -> bool {
         self.owner.is_some()
@@ -563,4 +579,39 @@ fn disabled_native_context_admits_only_one_trailing_commit() {
     ] {
         assert_eq!(ime.admit(&tree, Some(&query), event), admitted, "{event:?}");
     }
+}
+
+#[test]
+fn activate_for_admits_direct_commits_without_enable_ack_and_respects_fence() {
+    use ImeWindowEvent::*;
+
+    let mut session = ImeHandoffSession::default();
+    session.activate_for(1u32);
+    assert!(session.is_enabled());
+    assert!(session.is_active());
+    assert!(!session.reenable_pending());
+    assert!(session.admit(Some(1), Commit));
+    assert!(session.admit(Some(1), Commit));
+    assert!(!session.admit(Some(2), Commit));
+
+    // After Disabled, AlreadyEnabled re-activation restores active admission directly.
+    assert!(session.admit(Some(1), Disabled));
+    assert!(session.reenable_pending());
+    session.activate_for(1);
+    assert!(session.is_active());
+    assert!(!session.reenable_pending());
+    assert!(session.admit(Some(1), Commit));
+    assert!(session.admit(Some(1), Commit));
+
+    // Retirement fence still blocks activation until the disable batch drains.
+    assert!(session.retire());
+    session.activate_for(2);
+    assert!(!session.owns(Some(2)));
+    assert!(session.disable(|| true));
+    session.activate_for(2);
+    assert!(!session.owns(Some(2)));
+    assert!(session.finish_event_batch());
+    session.activate_for(2);
+    assert!(session.is_active());
+    assert!(session.admit(Some(2), Commit));
 }

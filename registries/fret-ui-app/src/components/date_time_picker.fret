@@ -5,13 +5,15 @@ import { AppTokens } from "../themes/light.fret"
 
 import { CalendarView, CalendarBody, calendar_page_width } from "./calendar.fret"
 
-import { AppTextSkin } from "./chrome.fret"
+import { AppTextSkin, SolidFocusSkin } from "./chrome.fret"
 
 import { DateFieldView, DateSegments, DateValidationMessage } from "./date_field.fret"
 
 import { FieldLabelSkin } from "./field.fret"
 
-import { TimePickerView, TimeSegments } from "./time_picker.fret"
+import { ChoiceRow } from "./select.fret"
+
+import { TimePickerSlot, TimePickerView, TimeSegments, TimeSlotListSkin } from "./time_picker.fret"
 
 export struct DateTimePickerView {
     value: String,
@@ -43,15 +45,65 @@ export skin DateTimeCalendarSkin(embedded: Bool = false) {
     }
 }
 
+component DateTimeSlotList(
+    slots: List<TimePickerSlot>,
+    selected: String,
+    label: String,
+    disabled: Bool = false,
+    read_only: Bool = false,
+    embedded: Bool = false,
+) wraps headless::Listbox {
+    event change(String)
+    scroll_view(
+        w: 100%,
+        h: clamp(0dp, .fit, 200dp),
+        axis: .y,
+        overscroll: .contain,
+        skin: embedded ? SolidFocusSkin(inset: true) : TimeSlotListSkin,
+        value: selected,
+        disabled: disabled,
+        read_only: read_only,
+        a11y_label: label,
+    ) @wire(headless::Listbox::Content) as export part content: Skin<Paint> {
+        on change(key: time) => {
+            if !disabled && !read_only {
+                emit self::change(time)
+            }
+        }
+        for item in slots key item.time {
+            ChoiceRow(key_value: item.time, label: item.label, disabled: disabled || read_only)
+                @wire(headless::Listbox::Option)
+                as export part option = option: Skin<Paint, Typography> {
+                fill caption {
+                    text(
+                        item.label,
+                        w: clamp(0dp, .fit, 100%),
+                        direction: .ltr,
+                        truncate: true,
+                        a11y: .decorative,
+                    ) @wire(headless::Listbox::OptionLabel)
+                }
+            }
+        }
+    }
+}
+
 export component DateTimePicker(
     view: DateTimePickerView,
+    selected_date: String? = null,
     disabled: Bool = false,
     read_only: Bool = false,
     label: String = t("fret-ui-app-date-time"),
+    slots_label: String = t("fret-ui-app-suggested-times"),
+    show_slots: Bool = false,
     embedded: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::DateTimePicker {
+    event select_date(String)
+    event navigate(Int)
+    event select_slot(String)
     let has_error = view.invalid && view.error != null
+    let render_slots = show_slots && len(view.time.slots) > 0
     col(
         w: 100%,
         gap: $AppTokens.space.sm,
@@ -110,7 +162,14 @@ export component DateTimePicker(
             disabled: disabled,
             read_only: read_only,
         ) {
-            CalendarBody(view: view.calendar) {
+            CalendarBody(
+                view: view.calendar,
+                disabled: disabled,
+                read_only: read_only,
+                selected_date: selected_date,
+            ) {
+                on select_date(date) => emit self::select_date(date)
+                on navigate(delta) => emit self::navigate(delta)
                 export part {
                     grid,
                     week,
@@ -123,6 +182,18 @@ export component DateTimePicker(
                     month_jump,
                     year_jump,
                 }
+            }
+        }
+        if render_slots {
+            DateTimeSlotList(
+                slots: view.time.slots,
+                selected: view.time.value,
+                label: slots_label,
+                disabled: disabled,
+                read_only: read_only,
+                embedded: embedded,
+            ) {
+                on change(time) => emit self::select_slot(time)
             }
         }
     }

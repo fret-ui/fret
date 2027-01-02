@@ -1,5 +1,7 @@
 use super::*;
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+use super::super::window_seam::ImeEnableOutcome;
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_platform_linux::LinuxImeCapabilities;
 use fret_platform_linux::{LinuxImeCommand as C, LinuxImeEvent as E};
 
@@ -16,34 +18,39 @@ impl ImeCache {
         let wayland = platform.supports_surrounding_text();
         let mut initial = None;
         let epoch = self.ime_session_epoch;
-        self.sync_target(target, query, mapping, |update| {
-            if let ImeUpdate::Enable(area) = update
-                && wayland
-                && let Some((surface, ui)) = active
-                && let Some(target) = target
-            {
-                let Some(occupant) = ui.tree.occupant_id(target.owner.node) else {
-                    return false;
-                };
-                let Some((_, doc_revision)) =
-                    ImeTarget::resolve(surface, ui).filter(|(owner, _)| *owner == target)
-                else {
-                    return false;
-                };
-                let stamp = ImeSessionStamp {
-                    surface,
-                    occupant,
-                    ime_session_epoch: epoch,
-                    doc_revision,
-                };
-                initial = SurroundingSnapshot::new(stamp, ui);
-                if let Some((snapshot, excerpt)) = &initial {
-                    return platform
-                        .ime_enable_with_surrounding(area, snapshot.update(excerpt.clone()));
+        self.sync_target(
+            target,
+            query,
+            mapping,
+            |area| {
+                if wayland
+                    && let Some((surface, ui)) = active
+                    && let Some(target) = target
+                {
+                    let Some(occupant) = ui.tree.occupant_id(target.owner.node) else {
+                        return ImeEnableOutcome::Failed;
+                    };
+                    let Some((_, doc_revision)) =
+                        ImeTarget::resolve(surface, ui).filter(|(owner, _)| *owner == target)
+                    else {
+                        return ImeEnableOutcome::Failed;
+                    };
+                    let stamp = ImeSessionStamp {
+                        surface,
+                        occupant,
+                        ime_session_epoch: epoch,
+                        doc_revision,
+                    };
+                    initial = SurroundingSnapshot::new(stamp, ui);
+                    if let Some((snapshot, excerpt)) = &initial {
+                        return platform
+                            .ime_enable_with_surrounding(area, snapshot.update(excerpt.clone()));
+                    }
                 }
-            }
-            platform.ime_update(update)
-        });
+                platform.ime_enable(area)
+            },
+            |update| platform.ime_update(update),
+        );
         self.occupant = active.and_then(|(_, ui)| ui.tree.occupant_id(self.target?.owner.node));
         let Some((surface, ui)) = active else { return };
         let Some(stamp) = self.stamp(surface, ui) else {

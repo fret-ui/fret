@@ -290,7 +290,11 @@ export component ItemCompareOverlayRoot(
     consume hud_safe_applied as safe_applied
     let scale = $GameViewportTokens.scale
     let solid = $env.prefers_reduced_transparency || $env.prefers_high_contrast || $GameTokens.high_contrast || $GameTokens.light_surface
-    let snap = hud_reduced_motion()
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     let power_delta: Int? = equipped.power != null && candidate.power != null ? (
         (candidate.power ?? 0) - (equipped.power ?? 0)
     ) : null

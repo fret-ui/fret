@@ -26,21 +26,24 @@ export component Story() {
     state hp_ghost: Number = 0.86
     state shield: Number = 0.28
     state qi: Number = 0.64
-    state slot_a: String = "青龙偃月刀"
+    state slot_a: String = "青龙月刃"
+    state slot_a_qty: Int = 1
     state slot_b: String = "玄铁护盾"
+    state slot_b_qty: Int = 1
+    state slot_c: String = "回春丹"
     state slot_c_qty: Int = 4
-    state drag_label: String = "青龙偃月刀"
+    state drag_label: String = "青龙月刃"
     state transfer_rejected: Bool = false
     state transfer_target: RowKey? = null
     state transfer_log: String = "Drag a slot, Shift-click to quick transfer, or Ctrl-click to split."
     state rtl_mode: Bool = true
 
-    let active_speaker = dialogue_step == 1 ? "关羽 · 武圣" : "谋士 · 墨玄"
-    let active_title = dialogue_step == 1 ? "青龙偃月" : "长坂坡斥候"
+    let active_speaker = dialogue_step == 1 ? "关羽 · 武将" : "谋士 · 墨玄"
+    let active_title = dialogue_step == 1 ? "青龙月刃" : "长坂坡前锋"
     let active_portrait = dialogue_step == 1 ? portrait_knight : portrait_mage
     let active_rich = dialogue_step == 1 ? rich(
         [
-            span("敌军重甲已现裂痕。施放 "),
+            span("敌军重甲已裂。施放 "),
             span("破甲 / Sunder", color: $game::GameTokens.accent, font_weight: 700),
             span(" 后全队暴击提升 "),
             span("+25% 伤害", color: $game::GameTokens.signal.danger, font_weight: 700),
@@ -48,21 +51,21 @@ export component Story() {
         ],
     ) : dialogue_step == 2 ? rich(
         [
-            span("阵型已稳固。护盾吸收 "),
-            span("340 护甲值", color: $game::GameTokens.resource.shield, font_weight: 700),
-            span("，并保留 "),
+            span("阵势已稳固。护盾挡御 "),
+            span("340 护甲", color: $game::GameTokens.resource.shield, font_weight: 700),
+            span("，并保 "),
             span("真气 · Qi", color: $game::GameTokens.resource.mana, font_weight: 700),
             span(" 用于反击。"),
         ],
     ) : rich(
         [
-            span("前方隘口有重甲守卫。先以 "),
+            span("前方坡道有重甲守军。先以 "),
             span("破甲 / Sunder", color: $game::GameTokens.accent, font_weight: 700),
             span(" 削弱 "),
             span("30% 护甲", color: $game::GameTokens.signal.danger, font_weight: 700),
-            span("，再衔接 "),
-            span("脆弱 / Vulnerable", color: $game::GameTokens.signal.warning, font_weight: 700),
-            span(" 终结技。"),
+            span("，再连 "),
+            span("弱甲 / Vulnerable", color: $game::GameTokens.signal.warning, font_weight: 700),
+            span(" 绝技。"),
         ],
     )
 
@@ -103,7 +106,7 @@ export component Story() {
                                     ),
                                     span(" for 6 s and opens targets to "),
                                     span(
-                                        "脆弱 / Vulnerable",
+                                        "弱甲 / Vulnerable",
                                         color: $game::GameTokens.accent,
                                         font_weight: 700,
                                     ),
@@ -118,20 +121,26 @@ export component Story() {
                                     font_size: $game::GameTokens.font_size.caption,
                                 )
                                 game::GlossaryTooltip(
-                                    title: "脆弱 · Vulnerable",
+                                    title: "弱甲 · Vulnerable",
                                     category: "NESTED KEYWORD",
-                                    trigger_label: "脆弱 / Vulnerable",
+                                    trigger_label: "弱甲 / Vulnerable",
                                     lock_delay: 600ms,
                                     side: .Right,
                                     summary: "Increases incoming physical and elemental damage by +25% for 4 s.",
                                 )
                             }
+                            row(w: 100%, align_x: .end) {
+                                game::HudButton(label: "Close Glossary") {
+                                    on press => set parent_tip_open = false
+                                }
+                            }
                         }
                         game::HudButton(
-                            label: parent_tip_open ? "Close Glossary" : "Open Glossary",
+                            label: "Open Glossary",
                             primary: true,
+                            disabled: parent_tip_open,
                         ) {
-                            on press => set parent_tip_open = !parent_tip_open
+                            on press => set parent_tip_open = true
                         }
                     }
                     text(
@@ -154,15 +163,15 @@ export component Story() {
                     )
                     row(w: 100%, gap: 16dp, align_x: .center, align_y: .start, wrap: true) {
                         game::VerticalNameplate(
-                            title: "青龙偃月",
-                            subtitle: "武圣 · 关羽",
-                            seal: "印",
+                            title: "青龙月刃",
+                            subtitle: "武将 · 关羽",
+                            seal: "武",
                             orientation: .Upright,
                             crisp: true,
                         )
                         game::VerticalNameplate(
-                            title: "第 03 章 · 长坂坡",
-                            subtitle: "战记 · 演义",
+                            title: "三回 · 长坂坡",
+                            subtitle: "战志 · 演武",
                             seal: "卷",
                             orientation: .Mixed,
                             crisp: true,
@@ -214,6 +223,7 @@ export component Story() {
                     game::HudButton(label: "Next Line", primary: true) {
                         on press => {
                             set dialogue_step = (dialogue_step + 1) % 3
+                            set instant_reveal = false
                             set dialogue_note = f"Line #{dialogue_step + 1} active"
                         }
                     }
@@ -239,12 +249,12 @@ export component Story() {
                         preview_target: transfer_target,
                     ) {
                         on pickup(id) => {
-                            set drag_label = id == 1u64 ? slot_a : id == 2u64 ? slot_b : f"回春丹 x{slot_c_qty}"
+                            set drag_label = id == 1u64 ? slot_a : id == 2u64 ? slot_b : f"{slot_c} x{slot_c_qty}"
                             set transfer_log = f"Picked up slot #{id}"
                         }
                         on preview(intent) => {
                             set transfer_target = intent.to
-                            set transfer_rejected = intent.to == 3u64 && intent.from == 1u64
+                            set transfer_rejected = intent.from == intent.to
                         }
                         on cancel(_) => {
                             set transfer_target = null
@@ -252,25 +262,80 @@ export component Story() {
                             set transfer_log = "Transfer cancelled"
                         }
                         on transfer(intent) => {
-                            if intent.from != intent.to && !(
-                                intent.to == 3u64 && intent.from == 1u64
+                            if intent.from == intent.to {
+                                set transfer_log = f"Kept slot #{intent.from} in place"
+                            } else if (intent.from == 1u64 && intent.to == 2u64) || (
+                                intent.from == 2u64 && intent.to == 1u64
                             ) {
                                 let prev_a = slot_a
+                                let prev_a_qty = slot_a_qty
                                 set slot_a = slot_b
+                                set slot_a_qty = slot_b_qty
                                 set slot_b = prev_a
+                                set slot_b_qty = prev_a_qty
                                 set transfer_log = f"Transferred slot #{intent.from} -> #{intent.to}"
-                            } else {
-                                set transfer_log = "Drop rejected on sealed potion stack"
+                            } else if (intent.from == 1u64 && intent.to == 3u64) || (
+                                intent.from == 3u64 && intent.to == 1u64
+                            ) {
+                                let prev_a = slot_a
+                                let prev_a_qty = slot_a_qty
+                                set slot_a = slot_c
+                                set slot_a_qty = slot_c_qty
+                                set slot_c = prev_a
+                                set slot_c_qty = prev_a_qty
+                                set transfer_log = f"Transferred slot #{intent.from} -> #{intent.to}"
+                            } else if (intent.from == 2u64 && intent.to == 3u64) || (
+                                intent.from == 3u64 && intent.to == 2u64
+                            ) {
+                                let prev_b = slot_b
+                                let prev_b_qty = slot_b_qty
+                                set slot_b = slot_c
+                                set slot_b_qty = slot_c_qty
+                                set slot_c = prev_b
+                                set slot_c_qty = prev_b_qty
+                                set transfer_log = f"Transferred slot #{intent.from} -> #{intent.to}"
                             }
                             set transfer_target = null
                             set transfer_rejected = false
                         }
                         on quick_transfer(id) => {
-                            set transfer_log = f"quick_transfer emitted for slot #{id}"
+                            if id == 1u64 {
+                                let prev_a = slot_a
+                                let prev_a_qty = slot_a_qty
+                                set slot_a = slot_b
+                                set slot_a_qty = slot_b_qty
+                                set slot_b = prev_a
+                                set slot_b_qty = prev_a_qty
+                                set transfer_log = "quick_transfer: swapped slot #1 <-> #2"
+                            } else if id == 2u64 {
+                                let prev_b = slot_b
+                                let prev_b_qty = slot_b_qty
+                                set slot_b = slot_c
+                                set slot_b_qty = slot_c_qty
+                                set slot_c = prev_b
+                                set slot_c_qty = prev_b_qty
+                                set transfer_log = "quick_transfer: swapped slot #2 <-> #3"
+                            } else {
+                                let prev_c = slot_c
+                                let prev_c_qty = slot_c_qty
+                                set slot_c = slot_a
+                                set slot_c_qty = slot_a_qty
+                                set slot_a = prev_c
+                                set slot_a_qty = prev_c_qty
+                                set transfer_log = "quick_transfer: swapped slot #3 <-> #1"
+                            }
                         }
                         on split_transfer(id) => {
-                            set slot_c_qty = max(1, slot_c_qty - 1)
-                            set transfer_log = f"split_transfer emitted for slot #{id}"
+                            if id == 1u64 {
+                                set slot_a_qty = slot_a_qty > 1 ? slot_a_qty - 1 : 2
+                                set transfer_log = f"split_transfer: {slot_a} stack now x{slot_a_qty}"
+                            } else if id == 2u64 {
+                                set slot_b_qty = slot_b_qty > 1 ? slot_b_qty - 1 : 2
+                                set transfer_log = f"split_transfer: {slot_b} stack now x{slot_b_qty}"
+                            } else {
+                                set slot_c_qty = slot_c_qty > 1 ? slot_c_qty - 1 : 4
+                                set transfer_log = f"split_transfer: {slot_c} stack now x{slot_c_qty}"
+                            }
                         }
                         fill drag_overlay(dragging: dragging) {
                             text(
@@ -285,19 +350,21 @@ export component Story() {
                             id: 1u64,
                             label: slot_a,
                             rarity: .Legendary,
+                            quantity: slot_a_qty > 1 ? slot_a_qty : null,
                             w: clamp(92dp, 1fr, 160dp),
                         )
                         game::ItemSlotTransferTarget(
                             id: 2u64,
                             label: slot_b,
                             rarity: .Epic,
+                            quantity: slot_b_qty > 1 ? slot_b_qty : null,
                             w: clamp(92dp, 1fr, 160dp),
                         )
                         game::ItemSlotTransferTarget(
                             id: 3u64,
-                            label: "回春丹",
+                            label: slot_c,
                             rarity: .Rare,
-                            quantity: slot_c_qty,
+                            quantity: slot_c_qty > 1 ? slot_c_qty : null,
                             w: clamp(92dp, 1fr, 160dp),
                         )
                     }
@@ -305,15 +372,18 @@ export component Story() {
                         game::HudButton(label: "Quick Transfer") {
                             on press => {
                                 let prev_a = slot_a
+                                let prev_a_qty = slot_a_qty
                                 set slot_a = slot_b
+                                set slot_a_qty = slot_b_qty
                                 set slot_b = prev_a
+                                set slot_b_qty = prev_a_qty
                                 set transfer_log = "quick_transfer: swapped primary gear slots"
                             }
                         }
                         game::HudButton(label: "Split Stack") {
                             on press => {
                                 set slot_c_qty = slot_c_qty > 1 ? slot_c_qty - 1 : 4
-                                set transfer_log = f"split_transfer: 回春丹 stack now x{slot_c_qty}"
+                                set transfer_log = f"split_transfer: {slot_c} stack now x{slot_c_qty}"
                             }
                         }
                     }
@@ -399,7 +469,7 @@ export component Story() {
                             a11y: .decorative,
                         )
                         text(
-                            "الدرع المكسور · 破甲追踪 · BiDi HUD Flow",
+                            "破甲追击 · Sunder Tracker · BiDi HUD Flow",
                             w: clamp(160dp, 1fr, .unbounded),
                             font_weight: 600,
                             overflow_wrap: .anywhere,
@@ -413,7 +483,7 @@ export component Story() {
                         )
                     }
                     game::CombatVitalsResource(
-                        label: "تقدم المهمة · 战线推进",
+                        label: "战线推进 · Frontline Advance",
                         kind: .Stamina,
                         current: 0.68,
                         readout: "68%",

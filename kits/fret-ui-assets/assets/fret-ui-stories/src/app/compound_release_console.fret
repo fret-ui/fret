@@ -213,7 +213,8 @@ export component Story() {
                                 }
                             }
                         }
-                        grid(w: 100%, cols: [1fr, 1fr], gap: 16dp) {
+                        grid(w: 100%, cols: [1fr, 1fr], gap: 16dp) @container(axis: .inline) {
+                            when container.w < 680dp { cols: [1fr] }
                             app::Card(title: "Field & InputGroup", show_footer: false) {
                                 app::FieldRoot(
                                     label: "Subdomain",

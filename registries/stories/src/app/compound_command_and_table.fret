@@ -6,8 +6,6 @@ import "@fret_ui/app" as app
 
 import { Icons } from "@fret_ui/icons"
 
-import { light, dark, high_contrast } from "./support/themes/index.fret"
-
 export import "./support/themes/index.fret"
 
 export component Story() {
@@ -132,10 +130,12 @@ export component Story() {
                                     }
                                 }
                                 app::TableBody() {
+                                    let first_id = sort_asc ? "inv-001" : "inv-003"
+                                    let third_id = sort_asc ? "inv-003" : "inv-001"
                                     app::TableRow(
-                                        key: "row_inv_001",
-                                        selected: selected_row == "inv-001",
-                                        item_key: "inv-001",
+                                        key: first_id,
+                                        selected: selected_row == first_id,
+                                        item_key: first_id,
                                     ) {
                                         app::TableCell() {
                                             app::Button(
@@ -145,7 +145,7 @@ export component Story() {
                                                 pad_x: 4dp,
                                             ) {
                                                 on activate => {
-                                                    set selected_row = "inv-001"
+                                                    set selected_row = first_id
                                                     set last_command = sort_asc ? "Selected INV-001" : "Selected INV-003"
                                                 }
                                             }
@@ -157,7 +157,7 @@ export component Story() {
                                         )
                                     }
                                     app::TableRow(
-                                        key: "row_inv_002",
+                                        key: "inv-002",
                                         selected: selected_row == "inv-002",
                                         item_key: "inv-002",
                                     ) {
@@ -178,9 +178,9 @@ export component Story() {
                                         app::TableCell(label: "$180.00", numeric: true)
                                     }
                                     app::TableRow(
-                                        key: "row_inv_003",
-                                        selected: selected_row == "inv-003",
-                                        item_key: "inv-003",
+                                        key: third_id,
+                                        selected: selected_row == third_id,
+                                        item_key: third_id,
                                     ) {
                                         app::TableCell() {
                                             app::Button(
@@ -190,7 +190,7 @@ export component Story() {
                                                 pad_x: 4dp,
                                             ) {
                                                 on activate => {
-                                                    set selected_row = "inv-003"
+                                                    set selected_row = third_id
                                                     set last_command = sort_asc ? "Selected INV-003" : "Selected INV-001"
                                                 }
                                             }

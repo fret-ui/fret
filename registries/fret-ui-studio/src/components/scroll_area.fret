@@ -3,7 +3,7 @@ import { AppTokens, ScrollArea, ScrollBarPlacement, ScrollBounce } from "@fret_u
 
 import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
 
-export { ScrollBarPlacement, ScrollBounce } from "@fret_ui/app"
+export { ScrollBarPlacement, ScrollBounce } from "@fret_ui/app/core"
 
 export enum StudioScrollOrientation { Horizontal, Vertical, Both }
 
@@ -68,26 +68,23 @@ export component StudioScrollArea(
         scroll_bounce: scroll_bounce,
         skin: StudioPaneTypography,
         ...root,
-    ) @theme(patch: {
-        $AppTokens.text.primary: $StudioTokens.text.primary,
-        $AppTokens.text.secondary: $StudioTokens.text.secondary,
-        $AppTokens.text.muted: $StudioTokens.scrollbar.thumb_hover,
-        $AppTokens.border.default: $StudioTokens.scrollbar.thumb,
-        $AppTokens.border.focus: $StudioTokens.focus.color,
-        $AppTokens.focus.ring_color: $StudioTokens.focus.color,
-        $AppTokens.control.scroll_track_hover: $StudioTokens.scrollbar.track_hover,
-        $AppTokens.radius.md: $StudioTokens.radius.md,
-        $AppTokens.radius.full: $StudioTokens.scrollbar.radius,
-        $AppTokens.motion.fast: $StudioTokens.motion.hover_duration,
-        $AppTokens.motion.slide: $StudioTokens.motion.hover_duration,
-    }) {
-        export part {
-            viewport,
-            vertical_track,
-            vertical_thumb,
-            horizontal_track,
-            horizontal_thumb,
-        }
+    )
+        @theme(
+            patch: {
+                $AppTokens.text.primary: $StudioTokens.text.primary,
+                $AppTokens.text.secondary: $StudioTokens.text.secondary,
+                $AppTokens.text.muted: $StudioTokens.scrollbar.thumb_hover,
+                $AppTokens.border.default: $StudioTokens.scrollbar.thumb,
+                $AppTokens.border.focus: $StudioTokens.focus.color,
+                $AppTokens.focus.ring_color: $StudioTokens.focus.color,
+                $AppTokens.control.scroll_track_hover: $StudioTokens.scrollbar.track_hover,
+                $AppTokens.radius.md: $StudioTokens.radius.md,
+                $AppTokens.radius.full: $StudioTokens.scrollbar.radius,
+                $AppTokens.motion.fast: $StudioTokens.motion.hover_duration,
+                $AppTokens.motion.slide: $StudioTokens.motion.hover_duration,
+            },
+        ) {
+        export part { viewport, vertical_track, vertical_thumb, horizontal_track, horizontal_thumb }
         fill => slot
         fill empty when has_slot(empty) => slot empty
         fill viewport(bounce: bounce) when has_slot(viewport) => slot viewport(bounce: bounce)

@@ -261,7 +261,7 @@ export component Story() {
         bg: $studio::StudioTokens.surface.frame,
         color: $studio::StudioTokens.text.primary,
         text_style: $studio::StudioTokens.font.body,
-    ) {
+    ) @theme(apply: $env.prefers_high_contrast ? studio::studio_high_contrast : null) {
         col(w: 100%, h: max(720dp, 100vh)) {
             if $view.w < 480dp {
                 Inspector()

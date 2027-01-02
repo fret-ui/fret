@@ -2595,3 +2595,191 @@ export component Main() {
         Some(new_label)
     );
 }
+
+#[test]
+fn listbox_preserves_authored_table_and_row_roles_with_keyboard_and_pointer_selection() {
+    use fret_core::semantics::{SemanticsFlags, SemanticsRole};
+
+    let source = r#"@fret(1)
+action picked(RowKey) = "picked"
+export component Main() {
+    col(key: "table", w: 300px, h: 200px, a11y_role: .table, a11y_label: "Exports") {
+        listbox(key: "collection", w: 300px, h: 120px, a11y_role: .group, a11y_label: "Rows") {
+            on change(key: next) => {
+                if let row_id = next {
+                    emit picked(row_id)
+                }
+            }
+            row(key: "r1", w: 300px, h: 24px, item_key: "r1", hit: .opaque, a11y_role: .row) @wire(headless::Listbox::Option) {
+                text("Alpha", hit: .none, a11y_role: .cell)
+            }
+            row(key: "r2", w: 300px, h: 24px, item_key: "r2", disabled: true, hit: .opaque, a11y_role: .row) @wire(headless::Listbox::Option) {
+                text("Beta", hit: .none, a11y_role: .cell)
+            }
+            row(key: "r3", w: 300px, h: 24px, item_key: "r3", hit: .opaque, a11y_role: .row) @wire(headless::Listbox::Option) {
+                text("Gamma", hit: .none, a11y_role: .cell)
+            }
+            row(key: "r4", w: 300px, h: 24px, item_key: "r4", hit: .opaque, a11y_role: .row) @wire(headless::Listbox::Option) {
+                text("Delta", hit: .none, a11y_role: .cell)
+            }
+        }
+        listbox(key: "table_root", w: 300px, h: 24px, a11y_role: .table, a11y_label: "Direct Table") {
+            row(key: "tr1", w: 300px, h: 24px, item_key: "tr1", hit: .opaque, a11y_role: .row) @wire(headless::Listbox::Option) {
+                text("Only", hit: .none, a11y_role: .cell)
+            }
+        }
+        listbox(key: "plain_list", w: 300px, h: 24px, a11y_label: "Plain List") {
+            row(key: "po1", w: 300px, h: 24px, item_key: "po1", hit: .opaque) @wire(headless::Listbox::Option) {
+                text("Plain", hit: .none)
+            }
+        }
+    }
+}
+"#;
+    let mut fixture = Fixture::from_source(source);
+    let table = fixture.node("table");
+    let collection = fixture.node("collection");
+    let r1 = fixture.node("r1");
+    let r2 = fixture.node("r2");
+    let r3 = fixture.node("r3");
+    let r4 = fixture.node("r4");
+    let table_root = fixture.node("table_root");
+    let tr1 = fixture.node("tr1");
+    let plain_list = fixture.node("plain_list");
+    let po1 = fixture.node("po1");
+
+    // Authored table/group/row semantics are preserved; default listbox retains ListBox/Option.
+    assert_eq!(
+        fixture.tree.semantic_node(table).unwrap().role,
+        SemanticsRole::Table
+    );
+    assert_eq!(
+        fixture.tree.semantic_node(collection).unwrap().role,
+        SemanticsRole::Group
+    );
+    for row in [r1, r2, r3, r4] {
+        assert_eq!(
+            fixture.tree.semantic_node(row).unwrap().role,
+            SemanticsRole::Row
+        );
+    }
+    assert_eq!(
+        fixture.tree.semantic_node(table_root).unwrap().role,
+        SemanticsRole::Table
+    );
+    assert_eq!(
+        fixture.tree.semantic_node(tr1).unwrap().role,
+        SemanticsRole::Row
+    );
+    assert_eq!(
+        fixture.tree.semantic_node(plain_list).unwrap().role,
+        SemanticsRole::ListBox
+    );
+    assert_eq!(
+        fixture.tree.semantic_node(po1).unwrap().role,
+        SemanticsRole::Option
+    );
+
+    let take_picked = |fixture: &mut Fixture| -> Vec<Option<UiValue>> {
+        let actions: Vec<_> = fixture
+            .store
+            .publish_frame(&mut fixture.tree, [])
+            .unwrap()
+            .into_actions()
+            .collect();
+        actions
+            .into_iter()
+            .filter_map(|action| match action {
+                UiAction::Trigger {
+                    action, payload, ..
+                } if fixture.store.action_interner().resolve(action) == Some("picked") => {
+                    Some(payload)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Keyboard navigation: Home -> ArrowDown (skipping disabled r2) -> Enter selects r3.
+    fixture.focus("collection");
+    fixture.key(KeyCode::Home);
+    assert_eq!(fixture.collection().highlighted_key(), Some("r1"));
+    assert_eq!(
+        fixture.tree.semantic_node(collection).unwrap().active_descendant,
+        Some(r1)
+    );
+    assert_eq!(fixture.tree.state_attr(r1, "data-active"), Some("true"));
+
+    fixture.key(KeyCode::Arrow(NavDirection::Down));
+    assert_eq!(fixture.collection().highlighted_key(), Some("r3"));
+    assert_eq!(
+        fixture.tree.semantic_node(collection).unwrap().active_descendant,
+        Some(r3)
+    );
+    assert_eq!(fixture.tree.state_attr(r3, "data-active"), Some("true"));
+
+    fixture.key(KeyCode::Enter);
+    assert_eq!(
+        fixture.runtime.state(fixture.id()).unwrap().accepted_value(),
+        &UiValue::from("r3")
+    );
+    assert!(fixture.tree.pseudo_state(r3).contains(PseudoState::SELECTED));
+    assert!(
+        fixture
+            .tree
+            .semantic_node(r3)
+            .unwrap()
+            .flags
+            .contains(SemanticsFlags::SELECTED)
+    );
+    assert_eq!(fixture.tree.state_attr(r3, "data-selected"), Some("true"));
+    assert_eq!(take_picked(&mut fixture), vec![Some(UiValue::from("r3"))]);
+
+    // End + Space selects r4 and updates selection cleanly.
+    fixture.key(KeyCode::End);
+    assert_eq!(fixture.collection().highlighted_key(), Some("r4"));
+    fixture.key(KeyCode::Space);
+    assert_eq!(
+        fixture.runtime.state(fixture.id()).unwrap().accepted_value(),
+        &UiValue::from("r4")
+    );
+    assert!(!fixture.tree.pseudo_state(r3).contains(PseudoState::SELECTED));
+    assert!(fixture.tree.pseudo_state(r4).contains(PseudoState::SELECTED));
+    assert_eq!(take_picked(&mut fixture), vec![Some(UiValue::from("r4"))]);
+
+    // ArrowUp moves r4 -> r3 -> r1 (skipping disabled r2).
+    fixture.key(KeyCode::Arrow(NavDirection::Up));
+    assert_eq!(fixture.collection().highlighted_key(), Some("r3"));
+    fixture.key(KeyCode::Arrow(NavDirection::Up));
+    assert_eq!(fixture.collection().highlighted_key(), Some("r1"));
+
+    // Pointer click on r3 selects r3 without double-emitting and preserves Row/Group roles.
+    let bounds = fixture.tree.visual_bounds(r3).unwrap();
+    let point = [
+        bounds.x + bounds.width * 0.5,
+        bounds.y + bounds.height * 0.5,
+    ];
+    let id = PointerId::Mouse;
+    let button = PointerButton::Primary;
+    fixture.event(InputEvent::PointerDown { id, point, button });
+    fixture.event(InputEvent::PointerUp { id, point, button });
+    assert_eq!(
+        fixture.runtime.state(fixture.id()).unwrap().accepted_value(),
+        &UiValue::from("r3")
+    );
+    assert_eq!(fixture.tree.focused(), Some(collection));
+    assert_eq!(
+        fixture.tree.semantic_node(collection).unwrap().active_descendant,
+        Some(r3)
+    );
+    assert!(fixture.tree.pseudo_state(r3).contains(PseudoState::SELECTED));
+    assert_eq!(take_picked(&mut fixture), vec![Some(UiValue::from("r3"))]);
+    assert_eq!(
+        fixture.tree.semantic_node(collection).unwrap().role,
+        SemanticsRole::Group
+    );
+    assert_eq!(
+        fixture.tree.semantic_node(r3).unwrap().role,
+        SemanticsRole::Row
+    );
+}

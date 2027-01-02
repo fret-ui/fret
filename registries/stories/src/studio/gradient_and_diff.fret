@@ -106,8 +106,8 @@ export component Story() {
     state curve_preset: CurvePreset = .EaseInOut
 
     scroll_view(
-        w: 100vw,
-        h: 100vh,
+        w: 100%,
+        h: clamp(0dp, 100vh, 100%),
         axis: .y,
         bg: $StudioTokens.surface.frame,
         a11y_label: "Studio gradient editor, curve preview and diff review showcase",

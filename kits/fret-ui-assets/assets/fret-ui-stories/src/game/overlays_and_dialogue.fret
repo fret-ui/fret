@@ -186,7 +186,7 @@ component OverlaysAndDialogueScene(
     state selected_wheel: String? = "ward"
     let compact_handheld = viewport == game::HudViewport::Handheld
 
-    stack(w: 100%, h: clamp(0dp, 100vh, 100%))
+    scroll_view(w: 100%, h: clamp(0dp, 100vh, 100%), axis: .y, overscroll: .contain)
         @theme(
             apply: [
                 viewport == game::HudViewport::Desktop ? game::desktop : null,
@@ -195,82 +195,84 @@ component OverlaysAndDialogueScene(
                 $env.prefers_high_contrast ? game::hud_high_contrast : null,
             ],
         ) {
-        SceneBackdrop()
-        game::HudSafeFrame(band: .Title, w: 100%, h: 100%) {
-            fill content {
-                row(
-                    w: .fill,
-                    h: .fill,
-                    pad: compact_handheld ? 6dp : 14dp,
-                    gap: compact_handheld ? 10dp : 16dp,
-                    align_y: .stretch,
-                ) {
-                    // Left column: LootBanner (top) + RadialWheel (center) + DialogueBox (bottom)
-                    col(
-                        w: 1fr,
+        stack(w: 100%, h: max(compact_handheld ? 600dp : 760dp, 100vh)) {
+            SceneBackdrop()
+            game::HudSafeFrame(band: .Title, w: 100%, h: 100%) {
+                fill content {
+                    row(
+                        w: .fill,
                         h: .fill,
-                        gap: compact_handheld ? 6dp : 12dp,
-                        align_y: .space_between,
+                        pad: compact_handheld ? 6dp : 14dp,
+                        gap: compact_handheld ? 10dp : 16dp,
+                        align_y: .stretch,
                     ) {
-                        game::LootBanner(
-                            title: "Sunbreaker Lance",
-                            rarity: .Legendary,
-                            subtitle: "Solar Pulse Rifle",
-                            power: 1840,
-                            level: 50,
-                            icon: icon_sunbreaker,
-                            icon_glyph: "★",
-                            respect_safe_area: false,
-                            w: clamp(280dp, 62%, 380dp),
-                        )
-                        frame(w: .fill, align_x: .center, align_y: .center) {
-                            game::RadialWheel(
-                                items: wheel_items,
-                                short_labels: wheel_short_labels,
-                                disabled_reasons: wheel_disabled_reasons,
-                                value: selected_wheel,
-                                size: compact_handheld ? 268 : 312,
-                            ) {
-                                on select(id) => set selected_wheel = id
+                        // Left column: LootBanner (top) + RadialWheel (center) + DialogueBox (bottom)
+                        col(
+                            w: 1fr,
+                            h: .fill,
+                            gap: compact_handheld ? 6dp : 12dp,
+                            align_y: .space_between,
+                        ) {
+                            game::LootBanner(
+                                title: "Sunbreaker Lance",
+                                rarity: .Legendary,
+                                subtitle: "Solar Pulse Rifle",
+                                power: 1840,
+                                level: 50,
+                                icon: icon_sunbreaker,
+                                icon_glyph: "★",
+                                respect_safe_area: false,
+                                w: clamp(280dp, 62%, 380dp),
+                            )
+                            frame(w: .fill, align_x: .center, align_y: .center) {
+                                game::RadialWheel(
+                                    items: wheel_items,
+                                    short_labels: wheel_short_labels,
+                                    disabled_reasons: wheel_disabled_reasons,
+                                    value: selected_wheel,
+                                    size: compact_handheld ? 268 : 312,
+                                ) {
+                                    on select(id) => set selected_wheel = id
+                                }
                             }
+                            game::DialogueBox(
+                                speaker: "Commander Vega",
+                                speaker_title: "Vanguard Lead",
+                                portrait: portrait_vega,
+                                portrait_glyph: "VG",
+                                line: "The outer wards are down. Pick our breach vector before Aurelia cycles the spire core.",
+                                choices: dialogue_choices,
+                                device: device,
+                                instant: true,
+                                revealing: false,
+                                prompt_fallback: device == game::PromptDevice::Keyboard ? "Space" : "A",
+                                respect_safe_area: false,
+                                w: .fill,
+                            )
                         }
-                        game::DialogueBox(
-                            speaker: "Commander Vega",
-                            speaker_title: "Vanguard Lead",
-                            portrait: portrait_vega,
-                            portrait_glyph: "VG",
-                            line: "The outer wards are down. Pick our breach vector before Aurelia cycles the spire core.",
-                            choices: dialogue_choices,
-                            device: device,
-                            instant: true,
-                            revealing: false,
-                            prompt_fallback: device == game::PromptDevice::Keyboard ? "Space" : "A",
-                            respect_safe_area: false,
-                            w: .fill,
-                        )
-                    }
 
-                    // Right column: KillFeed (top-end) + ItemCompareOverlay (bottom-end)
-                    col(
-                        w: clamp(460dp, 43%, 540dp),
-                        h: .fill,
-                        gap: compact_handheld ? 8dp : 12dp,
-                        align_x: .end,
-                        align_y: .space_between,
-                    ) {
-                        game::KillFeed(
-                            entries: kill_entries,
-                            respect_safe_area: false,
-                            w: clamp(320dp, 82%, 440dp),
-                        )
-                        game::ItemCompareOverlay(
-                            equipped: equipped_weapon,
-                            candidate: candidate_weapon,
-                            stats: compact_handheld ? handheld_compare_stats : compare_stats,
-                            device: device,
-                            respect_safe_area: false,
-                            w: .fill,
-                        )
+                        // Right column: KillFeed (top-end) + ItemCompareOverlay (bottom-end)
+                        col(
+                            w: clamp(460dp, 43%, 540dp),
+                            h: .fill,
+                            gap: compact_handheld ? 8dp : 12dp,
+                            align_x: .end,
+                            align_y: .space_between,
+                        ) {
+                            game::KillFeed(
+                                entries: kill_entries,
+                                respect_safe_area: false,
+                                w: clamp(320dp, 82%, 440dp),
+                            )
+                            game::ItemCompareOverlay(
+                                equipped: equipped_weapon,
+                                candidate: candidate_weapon,
+                                stats: compact_handheld ? handheld_compare_stats : compare_stats,
+                                device: device,
+                                respect_safe_area: false,
+                                w: .fill,
+                            )
+                        }
                     }
                 }
             }

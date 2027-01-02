@@ -32,8 +32,12 @@ export skin VerticalNameplateTextSkin(
     ...HudTypography
     writing_mode: .vertical_rl
     match orientation {
-        .Upright => { text_orientation: .upright },
-        .Mixed => { text_orientation: .mixed },
+        .Upright => {
+            text_orientation: .upright
+        },
+        .Mixed => {
+            text_orientation: .mixed
+        },
     }
     text_render_mode: .auto
     when crisp { text_render_mode: .pixel_crisp }
@@ -49,6 +53,10 @@ skin VerticalSealSkin {
     }
     radius: $GameTokens.marker_radius
     corner_smoothing: 0.0
+    when .high_contrast {
+        bg: $GameTokens.accent
+        border_color: $GameTokens.accent
+    }
 }
 
 /// Vertical RPG character nameplate, seal sidebar, or scroll title using `writing_mode: .vertical_rl`.
@@ -59,6 +67,7 @@ export component VerticalNameplate(
     orientation: VerticalOrientation = .Upright,
     crisp: Bool = true,
     accent_edge: Bool = true,
+    max_height: Length = 320dp * $GameViewportTokens.scale,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     let scale = $GameViewportTokens.scale
@@ -66,14 +75,20 @@ export component VerticalNameplate(
     col &nameplate(
         skin: VerticalNameplateSkin(accent_edge: accent_edge),
         w: .fit,
-        h: .fit,
+        h: clamp(0dp, .fit, max_height),
         align_x: .center,
         hit: .none,
         role: .group,
         a11y_label: spoken,
         ...root,
     ) as export part root: Skin<Paint, Typography> {
-        row(w: .fit, h: .fit, align_y: .start, gap: $GameTokens.space_xs * scale, hit: .none) {
+        row(
+            w: .fit,
+            h: clamp(0dp, .fit, 1fr),
+            align_y: .start,
+            gap: $GameTokens.space_xs * scale,
+            hit: .none,
+        ) {
             if subtitle != "" {
                 text(
                     subtitle,
@@ -113,7 +128,9 @@ export component VerticalNameplate(
                     line_height: $GameTokens.leading_none,
                     color: $GameTokens.high_contrast ? $GameTokens.curtain : $GameTokens.signal.danger,
                     a11y: .decorative,
-                )
+                ) {
+                    when .high_contrast { color: $GameTokens.curtain }
+                }
             }
         }
         slot {}

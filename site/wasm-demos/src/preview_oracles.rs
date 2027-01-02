@@ -1,20 +1,29 @@
-//! Automated runtime QA oracles across all 25 site component library previews.
+//! Automated runtime QA oracles across all 27 site component library previews.
 //!
 //! Each oracle mounts real `.fret` preview modules through [`Session`] without human clicks:
 //! 1. `preview_hit_grid_has_zero_dead_zones` — samples a 3x3 interior hit grid on every visible
-//!    enabled interactive control across 390/768/1280px viewports to catch dead hover/click zones.
+//!    enabled interactive control across 390/768/1280px viewports (including scrolled sections)
+//!    to catch dead hover/click zones.
 //! 2. `preview_has_zero_double_chrome_triggers` — detects nested interactive triggers that paint
 //!    redundant borders or background chrome around a wrapped `Button`/trigger.
 //! 3. `preview_interactive_controls_have_observable_effect` — clicks every enabled interactive
-//!    control on a fresh mount and verifies an observable state, visual, layer, or action change.
+//!    control across scroll stops on a fresh mount and compares against an identical unclicked
+//!    A/B baseline advanced over the exact same clock schedule so ongoing animations never mask
+//!    dead controls.
+//! 4. `catalog_skin_override_parts_exist` — parses `site/components/catalog.js` `skin` snippets
+//!    with string/comment and generic `::<T>` awareness and verifies every `override part`
+//!    directly against `fret-compiler`'s resolved library [`PublicInterfaceModel`].
 
 use std::{
-    collections::hash_map::DefaultHasher,
+    collections::{BTreeMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock},
 };
 
+use fret_compiler::{
+    CompileOptions, PackageFs, PublicInterfaceModel, compile_package_with_contracts,
+};
 use fret_core::{
     HitMode, InputEvent, NodeId, PointerButton, PointerId, PseudoState, UiTree,
     input::PointerPhase,
@@ -37,23 +46,27 @@ struct CompiledPreview {
     blueprint: UiBlueprint,
 }
 
-type FontPair = (Arc<[u8]>, Arc<[u8]>);
+struct OracleFonts {
+    ui: Arc<[u8]>,
+    mono: Arc<[u8]>,
+    cjk: Arc<[u8]>,
+}
 
-static FONTS: LazyLock<FontPair> = LazyLock::new(|| {
-    let ui: Arc<[u8]> = Arc::from(
+static FONTS: LazyLock<OracleFonts> = LazyLock::new(|| OracleFonts {
+    ui: Arc::from(
         include_bytes!("../../../registries/fret-ui-app/fonts/InterVariable.ttf").as_slice(),
-    );
-    let mono: Arc<[u8]> = Arc::from(
+    ),
+    mono: Arc::from(
         include_bytes!("../../../registries/fret-ui-app/fonts/JetBrainsMonoVariable.ttf")
             .as_slice(),
-    );
-    (ui, mono)
+    ),
+    cjk: Arc::from(
+        include_bytes!("../../demos/three-kingdoms/fonts/NotoSansSC-Menu.ttf").as_slice(),
+    ),
 });
 
 static PREVIEWS: LazyLock<Vec<CompiledPreview>> = LazyLock::new(|| {
-    let (ui, mono) = &*FONTS;
-    let previews_dir =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../components/previews");
+    let previews_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../components/previews");
     let mut entries: Vec<PathBuf> = std::fs::read_dir(&previews_dir)
         .expect("read site/components/previews")
         .filter_map(Result::ok)
@@ -62,8 +75,8 @@ static PREVIEWS: LazyLock<Vec<CompiledPreview>> = LazyLock::new(|| {
         .collect();
     entries.sort();
     assert!(
-        entries.len() >= 25,
-        "expected at least 25 component library previews, found {}",
+        entries.len() >= 27,
+        "expected at least 27 component library previews, found {}",
         entries.len()
     );
 
@@ -78,8 +91,8 @@ static PREVIEWS: LazyLock<Vec<CompiledPreview>> = LazyLock::new(|| {
                 .to_owned();
             let source = std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
-            let blueprint =
-                crate::source::read(&source, &policy, ui, mono).unwrap_or_else(|issues| {
+            let blueprint = crate::source::read(&source, &policy, &FONTS.ui, &FONTS.mono)
+                .unwrap_or_else(|issues| {
                     panic!(
                         "{name} produced {} source diagnostics: {issues:?}",
                         issues.len()
@@ -91,10 +104,10 @@ static PREVIEWS: LazyLock<Vec<CompiledPreview>> = LazyLock::new(|| {
 });
 
 fn mount_preview(preview: &CompiledPreview, width: f32, height: f32) -> (Session, NodeId) {
-    let (ui, mono) = &*FONTS;
     let mut text = TextLayoutCache::new();
-    assert_ne!(text.register_font_bytes(ui), 0, "{}", preview.name);
-    assert_ne!(text.register_font_bytes(mono), 0, "{}", preview.name);
+    assert_ne!(text.register_font_bytes(&FONTS.ui), 0, "{}", preview.name);
+    assert_ne!(text.register_font_bytes(&FONTS.mono), 0, "{}", preview.name);
+    assert_ne!(text.register_font_bytes(&FONTS.cjk), 0, "{}", preview.name);
 
     let mut session = Session::new(text, false, true);
     session.resize(Size::new(width, height, 1.0));
@@ -111,6 +124,60 @@ fn mount_preview(preview: &CompiledPreview, width: f32, height: f32) -> (Session
         .tick(32.0)
         .unwrap_or_else(|err| panic!("{} settle tick failed: {err}", preview.name));
     (session, root)
+}
+
+fn find_primary_vertical_scroller(tree: &UiTree, root: NodeId) -> Option<NodeId> {
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if tree.effective_layout_display(id) == Some(Display::None) {
+            continue;
+        }
+        if tree.can_scroll(id)[1] && tree.scroll_limit(id)[1] > 1.0 {
+            return Some(id);
+        }
+        for &child in tree.children(id).iter().rev() {
+            stack.push(child);
+        }
+    }
+    None
+}
+
+fn vertical_scroll_stops(tree: &UiTree, root: NodeId, viewport_height: f32) -> Vec<f32> {
+    let mut stops = vec![0.0_f32];
+    let Some(scroller) = find_primary_vertical_scroller(tree, root) else {
+        return stops;
+    };
+    let max_y = tree.scroll_limit(scroller)[1];
+    if max_y <= 1.0 || !max_y.is_finite() {
+        return stops;
+    }
+    let step = (viewport_height * 0.75).max(120.0);
+    let mut y = step;
+    while y < max_y - 1.0 {
+        stops.push(y);
+        y += step;
+    }
+    stops.push(max_y);
+    stops
+}
+
+fn apply_vertical_scroll(
+    session: &mut Session,
+    root: NodeId,
+    scroll_y: f32,
+    timestamp_ms: f64,
+    preview_name: &str,
+) {
+    if scroll_y <= 0.0 {
+        return;
+    }
+    if let Some(scroller) = find_primary_vertical_scroller(&session.tree, root) {
+        let _ = session.tree.set_scroll_offset(scroller, [0.0, scroll_y]);
+        session.force_repaint();
+        session
+            .tick(timestamp_ms)
+            .unwrap_or_else(|e| panic!("{preview_name} scroll tick failed: {e}"));
+    }
 }
 
 fn is_interactive_control_role(role: SemanticsRole) -> bool {
@@ -451,8 +518,9 @@ fn is_hover_only_tooltip_trigger(tree: &UiTree, id: NodeId) -> bool {
     false
 }
 
-/// Oracle 1: Every visible, enabled interactive control across all 25 previews at 390/768/1280px
-/// must respond to hover and hit-testing across its full 3x3 interior grid without dead zones.
+/// Oracle 1: Every visible, enabled interactive control across all 27 previews at 390/768/1280px
+/// (including controls below the initial fold inside vertical scroll views) must respond to hover
+/// and hit-testing across its full 3x3 interior grid without dead zones.
 #[test]
 fn preview_hit_grid_has_zero_dead_zones() {
     let mut failures: Vec<String> = Vec::new();
@@ -463,75 +531,95 @@ fn preview_hit_grid_has_zero_dead_zones() {
         for &(width, height) in &ORACLE_VIEWPORTS {
             let viewport = Rect::new(0.0, 0.0, width, height);
             let (mut session, root) = mount_preview(preview, width, height);
-            let controls = collect_visible_interactive_controls(&session.tree, root, viewport);
-            total_controls += controls.len();
+            let scroll_stops = vertical_scroll_stops(&session.tree, root, height);
+            let mut tested_controls: HashSet<NodeId> = HashSet::new();
 
-            for ctrl in &controls {
-                for &fx in &[0.2_f32, 0.5, 0.8] {
-                    for &fy in &[0.2_f32, 0.5, 0.8] {
-                        let point = [
-                            ctrl.rect.x + ctrl.rect.width * fx,
-                            ctrl.rect.y + ctrl.rect.height * fy,
-                        ];
+            for (stop_idx, &scroll_y) in scroll_stops.iter().enumerate() {
+                if stop_idx > 0 {
+                    apply_vertical_scroll(
+                        &mut session,
+                        root,
+                        scroll_y,
+                        32.0 + (stop_idx as f64) * 16.0,
+                        &preview.name,
+                    );
+                }
+                let controls = collect_visible_interactive_controls(&session.tree, root, viewport);
 
-                        // Skip only when a nested descendant interactive control covers this point.
-                        let covered_by_nested = controls.iter().any(|other| {
-                            other.id != ctrl.id
-                                && is_ancestor(&session.tree, ctrl.id, other.id)
-                                && rect_contains(other.rect, point)
-                        });
-                        if covered_by_nested {
-                            continue;
-                        }
+                for ctrl in &controls {
+                    if !tested_controls.insert(ctrl.id) {
+                        continue;
+                    }
+                    total_controls += 1;
 
-                        let hit = session.tree.hit_test(root, point);
-                        if let Some(hit_node) = hit
-                            && is_covered_by_separate_open_layer(
-                                &session.tree,
-                                root,
-                                ctrl.id,
-                                hit_node,
-                            )
-                        {
-                            continue;
-                        }
+                    for &fx in &[0.2_f32, 0.5, 0.8] {
+                        for &fy in &[0.2_f32, 0.5, 0.8] {
+                            let point = [
+                                ctrl.rect.x + ctrl.rect.width * fx,
+                                ctrl.rect.y + ctrl.rect.height * fy,
+                            ];
 
-                        total_samples += 1;
+                            // Skip only when a nested descendant interactive control covers this point.
+                            let covered_by_nested = controls.iter().any(|other| {
+                                other.id != ctrl.id
+                                    && is_ancestor(&session.tree, ctrl.id, other.id)
+                                    && rect_contains(other.rect, point)
+                            });
+                            if covered_by_nested {
+                                continue;
+                            }
 
-                        // Clear prior hover before probing this grid cell.
-                        session.input(InputEvent::PointerLeave {
-                            id: PointerId::Mouse,
-                        });
-                        session.input(PointerPhase::Move([0.0, 0.0]).at(PointerId::Mouse, point));
+                            let hit = session.tree.hit_test(root, point);
+                            if let Some(hit_node) = hit
+                                && is_covered_by_separate_open_layer(
+                                    &session.tree,
+                                    root,
+                                    ctrl.id,
+                                    hit_node,
+                                )
+                            {
+                                continue;
+                            }
 
-                        let hit_ok =
-                            hit.is_some_and(|h| hit_belongs_to_control(&session.tree, ctrl.id, h));
-                        let hover_ok = hovered_in_control_family(&session.tree, ctrl.id);
+                            total_samples += 1;
 
-                        if !hit_ok || !hover_ok {
-                            let mut proj = session.tree.semantics_projection();
-                            let hit_info = match hit {
-                                Some(h) => {
-                                    let sem = proj.node(h);
-                                    let disp = session.tree.effective_layout_display(h);
-                                    format!(
-                                        "{} (display={disp:?}, hit_mode={:?})",
-                                        describe_node(&session.tree, h, sem.as_ref()),
-                                        session.tree.style(h).map(|s| s.hit_mode)
-                                    )
-                                }
-                                None => "NONE (dead-zone black hole)".to_owned(),
-                            };
-                            failures.push(format!(
-                                "| {:20} | {:>4}px | {:36} | ({:.0}%,{:.0}%) @ [{:.1},{:.1}] | hit_ok={hit_ok} hover_ok={hover_ok} | hit: {hit_info} |",
-                                preview.name,
-                                width as u32,
-                                ctrl.label,
-                                fx * 100.0,
-                                fy * 100.0,
-                                point[0],
-                                point[1],
-                            ));
+                            // Clear prior hover before probing this grid cell.
+                            session.input(InputEvent::PointerLeave {
+                                id: PointerId::Mouse,
+                            });
+                            session
+                                .input(PointerPhase::Move([0.0, 0.0]).at(PointerId::Mouse, point));
+
+                            let hit_ok = hit
+                                .is_some_and(|h| hit_belongs_to_control(&session.tree, ctrl.id, h));
+                            let hover_ok = hovered_in_control_family(&session.tree, ctrl.id);
+
+                            if !hit_ok || !hover_ok {
+                                let mut proj = session.tree.semantics_projection();
+                                let hit_info = match hit {
+                                    Some(h) => {
+                                        let sem = proj.node(h);
+                                        let disp = session.tree.effective_layout_display(h);
+                                        format!(
+                                            "{} (display={disp:?}, hit_mode={:?})",
+                                            describe_node(&session.tree, h, sem.as_ref()),
+                                            session.tree.style(h).map(|s| s.hit_mode)
+                                        )
+                                    }
+                                    None => "NONE (dead-zone black hole)".to_owned(),
+                                };
+                                failures.push(format!(
+                                    "| {:20} | {:>4}px | {:36} | ({:.0}%,{:.0}%) @ [{:.1},{:.1}] (y={:.0}) | hit_ok={hit_ok} hover_ok={hover_ok} | hit: {hit_info} |",
+                                    preview.name,
+                                    width as u32,
+                                    ctrl.label,
+                                    fx * 100.0,
+                                    fy * 100.0,
+                                    point[0],
+                                    point[1],
+                                    scroll_y,
+                                ));
+                            }
                         }
                     }
                 }
@@ -552,7 +640,7 @@ fn preview_hit_grid_has_zero_dead_zones() {
 }
 
 /// Oracle 2: No interactive control or trigger may wrap another visible interactive Button/Trigger
-/// while painting redundant double border or background chrome.
+/// while painting redundant double border or background chrome (sweeping all vertical scroll stops).
 #[test]
 fn preview_has_zero_double_chrome_triggers() {
     let mut violations: Vec<String> = Vec::new();
@@ -561,112 +649,136 @@ fn preview_has_zero_double_chrome_triggers() {
     for preview in PREVIEWS.iter() {
         for &(width, height) in &ORACLE_VIEWPORTS {
             let viewport = Rect::new(0.0, 0.0, width, height);
-            let (session, root) = mount_preview(preview, width, height);
-            let tree = &session.tree;
-            let mut proj = tree.semantics_projection();
+            let (mut session, root) = mount_preview(preview, width, height);
+            let scroll_stops = vertical_scroll_stops(&session.tree, root, height);
+            let mut seen_outers: HashSet<NodeId> = HashSet::new();
+            let mut seen_pairs: HashSet<(NodeId, NodeId)> = HashSet::new();
 
-            let mut all_nodes = Vec::new();
-            let mut stack = vec![root];
-            while let Some(id) = stack.pop() {
-                if tree.effective_layout_display(id) == Some(Display::None) {
-                    continue;
+            for (stop_idx, &scroll_y) in scroll_stops.iter().enumerate() {
+                if stop_idx > 0 {
+                    apply_vertical_scroll(
+                        &mut session,
+                        root,
+                        scroll_y,
+                        32.0 + (stop_idx as f64) * 16.0,
+                        &preview.name,
+                    );
                 }
-                if let Some(style) = tree.style(id)
-                    && style.opacity <= 0.001
-                {
-                    continue;
-                }
-                let sem = proj.node(id);
-                if sem
-                    .as_ref()
-                    .is_some_and(|s| s.flags.contains(SemanticsFlags::HIDDEN))
-                {
-                    continue;
-                }
-                all_nodes.push((id, sem));
-                for &child in tree.children(id).iter().rev() {
-                    stack.push(child);
-                }
-            }
+                let tree = &session.tree;
+                let mut proj = tree.semantics_projection();
 
-            for (outer_id, outer_sem) in &all_nodes {
-                let Some(outer_sem) = outer_sem else {
-                    continue;
-                };
-                if !is_trigger_like(tree, *outer_id, outer_sem) {
-                    continue;
-                }
-                let Some(outer_rect) = visible_clipped_rect(tree, *outer_id, viewport) else {
-                    continue;
-                };
-                checked_nodes += 1;
-
-                let outer_border = has_visible_border(tree, *outer_id);
-                let outer_bg = has_visible_bg(tree, *outer_id);
-                if !outer_border && !outer_bg {
-                    continue;
-                }
-
-                // Look for a wrapped visible interactive Button/Trigger descendant.
-                for (inner_id, inner_sem) in &all_nodes {
-                    if inner_id == outer_id || !is_ancestor(tree, *outer_id, *inner_id) {
+                let mut all_nodes = Vec::new();
+                let mut stack = vec![root];
+                while let Some(id) = stack.pop() {
+                    if tree.effective_layout_display(id) == Some(Display::None) {
                         continue;
                     }
-                    let Some(inner_sem) = inner_sem else {
-                        continue;
-                    };
-                    if !matches!(inner_sem.role, SemanticsRole::Button)
-                        && !tree
-                            .key(*inner_id)
-                            .is_some_and(|k| k.to_ascii_lowercase().contains("trigger"))
+                    if let Some(style) = tree.style(id)
+                        && style.opacity <= 0.001
                     {
                         continue;
                     }
-                    let Some(inner_rect) = visible_clipped_rect(tree, *inner_id, viewport) else {
+                    let sem = proj.node(id);
+                    if sem
+                        .as_ref()
+                        .is_some_and(|s| s.flags.contains(SemanticsFlags::HIDDEN))
+                    {
+                        continue;
+                    }
+                    all_nodes.push((id, sem));
+                    for &child in tree.children(id).iter().rev() {
+                        stack.push(child);
+                    }
+                }
+
+                for (outer_id, outer_sem) in &all_nodes {
+                    let Some(outer_sem) = outer_sem else {
                         continue;
                     };
+                    if !is_trigger_like(tree, *outer_id, outer_sem) {
+                        continue;
+                    }
+                    let Some(outer_rect) = visible_clipped_rect(tree, *outer_id, viewport) else {
+                        continue;
+                    };
+                    if seen_outers.insert(*outer_id) {
+                        checked_nodes += 1;
+                    }
 
-                    // Ignore small corner accessory buttons inside a wide tab/row
-                    // (e.g. a close button on the trailing edge of a wide tab).
-                    let inset_left = (inner_rect.x - outer_rect.x).max(0.0);
-                    let inset_top = (inner_rect.y - outer_rect.y).max(0.0);
-                    let inset_right = ((outer_rect.x + outer_rect.width)
-                        - (inner_rect.x + inner_rect.width))
-                        .max(0.0);
-                    let inset_bottom = ((outer_rect.y + outer_rect.height)
-                        - (inner_rect.y + inner_rect.height))
-                        .max(0.0);
-                    let max_inset = inset_left.max(inset_top).max(inset_right).max(inset_bottom);
-                    let area_ratio = (inner_rect.width * inner_rect.height)
-                        / (outer_rect.width * outer_rect.height).max(1.0);
-                    let is_tight_wrapper =
-                        max_inset <= DOUBLE_CHROME_MAX_INSET || area_ratio >= 0.45;
-                    if !is_tight_wrapper {
+                    let outer_border = has_visible_border(tree, *outer_id);
+                    let outer_bg = has_visible_bg(tree, *outer_id);
+                    if !outer_border && !outer_bg {
                         continue;
                     }
 
-                    let inner_border = has_visible_border(tree, *inner_id);
-                    let inner_bg = has_visible_bg(tree, *inner_id);
+                    // Look for a wrapped visible interactive Button/Trigger descendant.
+                    for (inner_id, inner_sem) in &all_nodes {
+                        if inner_id == outer_id || !is_ancestor(tree, *outer_id, *inner_id) {
+                            continue;
+                        }
+                        let Some(inner_sem) = inner_sem else {
+                            continue;
+                        };
+                        if !matches!(inner_sem.role, SemanticsRole::Button)
+                            && !tree
+                                .key(*inner_id)
+                                .is_some_and(|k| k.to_ascii_lowercase().contains("trigger"))
+                        {
+                            continue;
+                        }
+                        let Some(inner_rect) = visible_clipped_rect(tree, *inner_id, viewport)
+                        else {
+                            continue;
+                        };
+                        if !seen_pairs.insert((*outer_id, *inner_id)) {
+                            continue;
+                        }
 
-                    let both_chrome = (outer_border && inner_border)
-                        || (outer_bg && inner_bg && max_inset <= DOUBLE_CHROME_MAX_INSET)
-                        || (outer_border && inner_bg && max_inset <= DOUBLE_CHROME_MAX_INSET)
-                        || (outer_bg && inner_border && max_inset <= DOUBLE_CHROME_MAX_INSET);
-                    let bordered_trigger_wrapping_button =
-                        outer_border && inner_sem.role == SemanticsRole::Button;
+                        // Ignore small corner accessory buttons inside a wide tab/row
+                        // (e.g. a close button on the trailing edge of a wide tab).
+                        let inset_left = (inner_rect.x - outer_rect.x).max(0.0);
+                        let inset_top = (inner_rect.y - outer_rect.y).max(0.0);
+                        let inset_right = ((outer_rect.x + outer_rect.width)
+                            - (inner_rect.x + inner_rect.width))
+                            .max(0.0);
+                        let inset_bottom = ((outer_rect.y + outer_rect.height)
+                            - (inner_rect.y + inner_rect.height))
+                            .max(0.0);
+                        let max_inset = inset_left
+                            .max(inset_top)
+                            .max(inset_right)
+                            .max(inset_bottom);
+                        let area_ratio = (inner_rect.width * inner_rect.height)
+                            / (outer_rect.width * outer_rect.height).max(1.0);
+                        let is_tight_wrapper =
+                            max_inset <= DOUBLE_CHROME_MAX_INSET || area_ratio >= 0.45;
+                        if !is_tight_wrapper {
+                            continue;
+                        }
 
-                    if both_chrome || bordered_trigger_wrapping_button {
-                        violations.push(format!(
-                            "| {:20} | {:>4}px | outer={} (border={outer_border}, bg={outer_bg}, {:.0}x{:.0}) -> inner={} (border={inner_border}, bg={inner_bg}, {:.0}x{:.0}, max_inset={max_inset:.1}dp) |",
-                            preview.name,
-                            width as u32,
-                            describe_node(tree, *outer_id, Some(outer_sem)),
-                            outer_rect.width,
-                            outer_rect.height,
-                            describe_node(tree, *inner_id, Some(inner_sem)),
-                            inner_rect.width,
-                            inner_rect.height,
-                        ));
+                        let inner_border = has_visible_border(tree, *inner_id);
+                        let inner_bg = has_visible_bg(tree, *inner_id);
+
+                        let both_chrome = (outer_border && inner_border)
+                            || (outer_bg && inner_bg && max_inset <= DOUBLE_CHROME_MAX_INSET)
+                            || (outer_border && inner_bg && max_inset <= DOUBLE_CHROME_MAX_INSET)
+                            || (outer_bg && inner_border && max_inset <= DOUBLE_CHROME_MAX_INSET);
+                        let bordered_trigger_wrapping_button =
+                            outer_border && inner_sem.role == SemanticsRole::Button;
+
+                        if both_chrome || bordered_trigger_wrapping_button {
+                            violations.push(format!(
+                                "| {:20} | {:>4}px | outer={} (border={outer_border}, bg={outer_bg}, {:.0}x{:.0}) -> inner={} (border={inner_border}, bg={inner_bg}, {:.0}x{:.0}, max_inset={max_inset:.1}dp) |",
+                                preview.name,
+                                width as u32,
+                                describe_node(tree, *outer_id, Some(outer_sem)),
+                                outer_rect.width,
+                                outer_rect.height,
+                                describe_node(tree, *inner_id, Some(inner_sem)),
+                                inner_rect.width,
+                                inner_rect.height,
+                            ));
+                        }
                     }
                 }
             }
@@ -763,9 +875,43 @@ fn collect_effect_candidates(tree: &UiTree, root: NodeId, viewport: Rect) -> Vec
     controls
 }
 
-/// Oracle 3: Clicking any enabled visible interactive control on a fresh preview mount must produce
-/// at least one observable effect (visual draw change, store change, overlay opened, selection/
-/// checked/expanded/value change, focus moved elsewhere, or host action emitted).
+struct EffectSnapshot {
+    draw: (usize, usize, u64),
+    store: u64,
+    sem: u64,
+    layers: usize,
+    nodes: u32,
+    actions: u64,
+}
+
+fn advance_and_snapshot(
+    session: &mut Session,
+    root: NodeId,
+    preview_name: &str,
+) -> EffectSnapshot {
+    for step in 1..=20 {
+        let ts = 48.0 + (step as f64) * 50.0;
+        session
+            .tick(ts)
+            .unwrap_or_else(|e| panic!("{preview_name} settle tick failed: {e}"));
+    }
+    session.force_repaint();
+    session
+        .tick(1100.0)
+        .unwrap_or_else(|e| panic!("{preview_name} final settle tick failed: {e}"));
+    EffectSnapshot {
+        draw: draw_list_fingerprint(session),
+        store: store_fingerprint(session),
+        sem: tree_semantic_fingerprint(&session.tree, root),
+        layers: session.tree.surface_layers(root).count(),
+        nodes: session.live_node_count(),
+        actions: session.host_action_count(),
+    }
+}
+
+/// Oracle 3: Clicking any enabled visible interactive control (across all vertical scroll stops)
+/// on a fresh preview mount must produce at least one observable difference at t = 1100ms relative
+/// to an identical unclicked A/B twin session advanced over the exact same clock schedule.
 #[test]
 fn preview_interactive_controls_have_observable_effect() {
     let viewport = Rect::new(0.0, 0.0, EFFECT_VIEWPORT.0, EFFECT_VIEWPORT.1);
@@ -773,101 +919,120 @@ fn preview_interactive_controls_have_observable_effect() {
     let mut total_clicked = 0usize;
 
     for preview in PREVIEWS.iter() {
-        let (probe_session, probe_root) =
+        let (mut probe_session, probe_root) =
             mount_preview(preview, EFFECT_VIEWPORT.0, EFFECT_VIEWPORT.1);
-        let initial_controls = collect_effect_candidates(&probe_session.tree, probe_root, viewport);
+        let scroll_stops = vertical_scroll_stops(&probe_session.tree, probe_root, EFFECT_VIEWPORT.1);
+        let mut seen_ids: HashSet<NodeId> = HashSet::new();
 
-        // Identify candidate controls by their index in the deterministic tree walk.
-        let candidates: Vec<(usize, String, Rect)> = initial_controls
-            .iter()
-            .enumerate()
-            .filter(|(_, ctrl)| {
-                !is_already_active_selection(ctrl, &probe_session.tree)
-                    && !is_hover_only_tooltip_trigger(&probe_session.tree, ctrl.id)
-            })
-            .map(|(idx, ctrl)| (idx, ctrl.label.clone(), ctrl.rect))
-            .collect();
+        for (stop_idx, &scroll_y) in scroll_stops.iter().enumerate() {
+            if stop_idx > 0 {
+                apply_vertical_scroll(
+                    &mut probe_session,
+                    probe_root,
+                    scroll_y,
+                    48.0 + (stop_idx as f64) * 16.0,
+                    &preview.name,
+                );
+            }
+            let stop_controls =
+                collect_effect_candidates(&probe_session.tree, probe_root, viewport);
 
-        for (ctrl_idx, label, rect) in candidates {
-            let (mut session, root) = mount_preview(preview, EFFECT_VIEWPORT.0, EFFECT_VIEWPORT.1);
-            let controls = collect_effect_candidates(&session.tree, root, viewport);
-            let Some(ctrl) = controls.get(ctrl_idx) else {
-                continue;
-            };
-            let center = [
-                ctrl.rect.x + ctrl.rect.width * 0.5,
-                ctrl.rect.y + ctrl.rect.height * 0.5,
-            ];
+            // Identify unseen candidate controls by their index in the deterministic tree walk at this scroll stop.
+            let candidates: Vec<(usize, String, Rect)> = stop_controls
+                .iter()
+                .enumerate()
+                .filter(|(_, ctrl)| {
+                    seen_ids.insert(ctrl.id)
+                        && !is_already_active_selection(ctrl, &probe_session.tree)
+                        && !is_hover_only_tooltip_trigger(&probe_session.tree, ctrl.id)
+                })
+                .map(|(idx, ctrl)| (idx, ctrl.label.clone(), ctrl.rect))
+                .collect();
 
-            // Skip if an initial overlay covers this control's center.
-            if let Some(hit) = session.tree.hit_test(root, center)
-                && is_covered_by_separate_open_layer(&session.tree, root, ctrl.id, hit)
-            {
+            if candidates.is_empty() {
                 continue;
             }
 
-            total_clicked += 1;
+            // Advance an identical unclicked twin session over the exact same timestamps so
+            // ambient typewriter / spinner animations never masquerade as a click effect.
+            let (mut baseline_session, baseline_root) =
+                mount_preview(preview, EFFECT_VIEWPORT.0, EFFECT_VIEWPORT.1);
+            apply_vertical_scroll(
+                &mut baseline_session,
+                baseline_root,
+                scroll_y,
+                48.0,
+                &preview.name,
+            );
+            let baseline =
+                advance_and_snapshot(&mut baseline_session, baseline_root, &preview.name);
 
-            let before_draw = draw_list_fingerprint(&session);
-            let before_store = store_fingerprint(&session);
-            let before_sem = tree_semantic_fingerprint(&session.tree, root);
-            let before_layers = session.tree.surface_layers(root).count();
-            let before_nodes = session.live_node_count();
-            let before_focus = session.tree.focused();
-            let before_actions = session.host_action_count();
+            for (ctrl_idx, label, rect) in candidates {
+                let (mut session, root) =
+                    mount_preview(preview, EFFECT_VIEWPORT.0, EFFECT_VIEWPORT.1);
+                apply_vertical_scroll(&mut session, root, scroll_y, 48.0, &preview.name);
+                let controls = collect_effect_candidates(&session.tree, root, viewport);
+                let Some(ctrl) = controls.get(ctrl_idx) else {
+                    continue;
+                };
+                let center = [
+                    ctrl.rect.x + ctrl.rect.width * 0.5,
+                    ctrl.rect.y + ctrl.rect.height * 0.5,
+                ];
 
-            // Click center of the control, then move pointer away and advance the clock past
-            // transient hover/press transitions so only genuine state or visual effects remain.
-            session.input(PointerPhase::Move([0.0, 0.0]).at(PointerId::Mouse, center));
-            session.input(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, center));
-            session.input(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, center));
-            session.input(InputEvent::PointerLeave {
-                id: PointerId::Mouse,
-            });
-            for step in 1..=20 {
-                let ts = 32.0 + (step as f64) * 50.0;
-                session
-                    .tick(ts)
-                    .unwrap_or_else(|e| panic!("{} post-click tick failed: {e}", preview.name));
-            }
-            session.force_repaint();
-            session
-                .tick(1100.0)
-                .unwrap_or_else(|e| panic!("{} settle tick failed: {e}", preview.name));
+                // Skip if an initial overlay covers this control's center.
+                if let Some(hit) = session.tree.hit_test(root, center)
+                    && is_covered_by_separate_open_layer(&session.tree, root, ctrl.id, hit)
+                {
+                    continue;
+                }
 
-            let after_draw = draw_list_fingerprint(&session);
-            let after_store = store_fingerprint(&session);
-            let after_sem = tree_semantic_fingerprint(&session.tree, root);
-            let after_layers = session.tree.surface_layers(root).count();
-            let after_nodes = session.live_node_count();
-            let after_focus = session.tree.focused();
-            let after_actions = session.host_action_count();
+                total_clicked += 1;
 
-            let draw_changed = after_draw != before_draw;
-            let store_changed = after_store != before_store;
-            let sem_changed = after_sem != before_sem;
-            let layers_changed = after_layers != before_layers;
-            let nodes_changed = after_nodes != before_nodes;
-            let actions_changed = after_actions != before_actions;
-            // Focus moving onto a *different* node (e.g. a newly opened dialog/menu/input)
-            // counts, whereas merely focusing the clicked button itself does not.
-            let focus_moved_elsewhere = after_focus != before_focus
-                && after_focus
-                    .is_some_and(|f| f != ctrl.id && !is_ancestor(&session.tree, ctrl.id, f));
+                let before_focus = session.tree.focused();
 
-            let observable = draw_changed
-                || store_changed
-                || sem_changed
-                || layers_changed
-                || nodes_changed
-                || actions_changed
-                || focus_moved_elsewhere;
+                // Click center of the control, then move pointer away and advance the clock on the
+                // exact same schedule as the unclicked A/B baseline.
+                session.input(PointerPhase::Move([0.0, 0.0]).at(PointerId::Mouse, center));
+                session.input(
+                    PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, center),
+                );
+                session.input(
+                    PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, center),
+                );
+                session.input(InputEvent::PointerLeave {
+                    id: PointerId::Mouse,
+                });
 
-            if !observable {
-                no_ops.push(format!(
-                    "| {:20} | {:42} | center=[{:.1},{:.1}] ({:.0}x{:.0}) | NO EFFECT |",
-                    preview.name, label, center[0], center[1], rect.width, rect.height,
-                ));
+                let after = advance_and_snapshot(&mut session, root, &preview.name);
+                let after_focus = session.tree.focused();
+
+                let draw_changed = after.draw != baseline.draw;
+                let store_changed = after.store != baseline.store;
+                let sem_changed = after.sem != baseline.sem;
+                let layers_changed = after.layers != baseline.layers;
+                let nodes_changed = after.nodes != baseline.nodes;
+                let actions_changed = after.actions != baseline.actions;
+                // Focus moving onto a *different* node (e.g. a newly opened dialog/menu/input)
+                // counts, whereas merely focusing the clicked button itself does not.
+                let focus_moved_elsewhere = after_focus != before_focus
+                    && after_focus
+                        .is_some_and(|f| f != ctrl.id && !is_ancestor(&session.tree, ctrl.id, f));
+
+                let observable = draw_changed
+                    || store_changed
+                    || sem_changed
+                    || layers_changed
+                    || nodes_changed
+                    || actions_changed
+                    || focus_moved_elsewhere;
+
+                if !observable {
+                    no_ops.push(format!(
+                        "| {:20} | {:42} | center=[{:.1},{:.1}] ({:.0}x{:.0}, y={:.0}) | NO EFFECT |",
+                        preview.name, label, center[0], center[1], rect.width, rect.height, scroll_y,
+                    ));
+                }
             }
         }
     }
@@ -875,8 +1040,8 @@ fn preview_interactive_controls_have_observable_effect() {
     assert!(
         no_ops.is_empty(),
         "Oracle 3 (No-Op Interactive Control Sweeper) found {} no-op controls out of {} clicked across {} previews:\n\
-         | Preview              | Control                                    | Bounds                          | Result    |\n\
-         |----------------------|--------------------------------------------|---------------------------------|-----------|\n{}",
+         | Preview              | Control                                    | Bounds                                   | Result    |\n\
+         |----------------------|--------------------------------------------|------------------------------------------|-----------|\n{}",
         no_ops.len(),
         total_clicked,
         PREVIEWS.len(),
@@ -884,88 +1049,326 @@ fn preview_interactive_controls_have_observable_effect() {
     );
 }
 
-/// Oracle 4: Every `override part <name>` documented in `site/components/catalog.js`'s `skin`
-/// snippets must reference an actual exported part on that kit component (verified against the
-/// live `fret-compiler` registry contracts, never stale docs!).
-#[test]
-fn catalog_skin_override_parts_exist() {
-    let catalog_path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../components/catalog.js");
-    let catalog_src = std::fs::read_to_string(&catalog_path).expect("read catalog.js");
+struct DiskPackageFs {
+    root: PathBuf,
+}
 
-    // Extract `(namespace, Component, part_name)` pairs from each `skin: ` template block.
-    let mut checks: Vec<(String, String, String)> = Vec::new();
-    let mut cursor = catalog_src.as_str();
-    while let Some(idx) = cursor.find("skin: `") {
-        let rest = &cursor[idx + 7..];
-        let Some(end) = rest.find("`,") else {
-            break;
+impl PackageFs for DiskPackageFs {
+    fn list_dir(&self, dir: &str) -> Option<Vec<String>> {
+        let rel = dir.trim_matches('/');
+        let target = if rel.is_empty() || rel == "." {
+            self.root.clone()
+        } else {
+            self.root.join(rel)
         };
-        let block = &rest[..end];
-        cursor = &rest[end + 2..];
+        let mut entries: Vec<String> = std::fs::read_dir(target)
+            .ok()?
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        entries.sort();
+        Some(entries)
+    }
 
-        let mut current_comp: Option<(String, String)> = None;
-        for line in block.lines() {
-            let trimmed = line.trim();
-            for ns in ["app::", "studio::", "game::"] {
-                if let Some(pos) = trimmed.find(ns) {
-                    let after = &trimmed[pos + ns.len()..];
-                    let comp: String = after
-                        .chars()
-                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                        .collect();
-                    if comp.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-                        && after[comp.len()..].starts_with('(')
-                    {
-                        current_comp = Some((ns.trim_end_matches("::").to_owned(), comp));
-                    }
+    fn read_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        let rel = path.trim_matches('/');
+        let target = if rel.is_empty() || rel == "." {
+            self.root.clone()
+        } else {
+            self.root.join(rel)
+        };
+        std::fs::read(target).ok()
+    }
+}
+
+static KIT_INTERFACES: LazyLock<BTreeMap<&'static str, PublicInterfaceModel>> = LazyLock::new(
+    || {
+        let fs = DiskPackageFs {
+            root: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registries"),
+        };
+        let opts = CompileOptions::default();
+        let mut interfaces = BTreeMap::new();
+        for (ns, dir) in [
+            ("app", "fret-ui-app"),
+            ("studio", "fret-ui-studio"),
+            ("game", "fret-ui-game"),
+        ] {
+            let output = compile_package_with_contracts(&fs, dir, None, &opts);
+            let interface = output.public_interface.unwrap_or_else(|| {
+                panic!(
+                    "Oracle 4 failed to compile {dir} public interface: {:?}",
+                    output.diagnostics
+                )
+            });
+            interfaces.insert(ns, interface);
+        }
+        interfaces
+    },
+);
+
+#[derive(Debug, PartialEq, Eq)]
+enum SnippetTok<'a> {
+    Ident(&'a str),
+    ColonColon,
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    LAngle,
+    RAngle,
+}
+
+fn tokenize_fret_snippet(src: &str) -> Vec<SnippetTok<'_>> {
+    let bytes = src.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if b == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
                 }
             }
-            if let Some(rest_part) = trimmed.strip_prefix("override part ") {
-                let part: String = rest_part
-                    .chars()
-                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                    .collect();
-                if !part.is_empty()
-                    && let Some((ns, comp)) = &current_comp
-                {
-                    checks.push((ns.clone(), comp.clone(), part));
+            continue;
+        }
+        if b == b':' && bytes.get(i + 1) == Some(&b':') {
+            tokens.push(SnippetTok::ColonColon);
+            i += 2;
+            continue;
+        }
+        match b {
+            b'(' => {
+                tokens.push(SnippetTok::LParen);
+                i += 1;
+            }
+            b')' => {
+                tokens.push(SnippetTok::RParen);
+                i += 1;
+            }
+            b'{' => {
+                tokens.push(SnippetTok::LBrace);
+                i += 1;
+            }
+            b'}' => {
+                tokens.push(SnippetTok::RBrace);
+                i += 1;
+            }
+            b'<' => {
+                tokens.push(SnippetTok::LAngle);
+                i += 1;
+            }
+            b'>' => {
+                tokens.push(SnippetTok::RAngle);
+                i += 1;
+            }
+            _ if b.is_ascii_alphabetic() || b == b'_' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
                 }
+                tokens.push(SnippetTok::Ident(&src[start..i]));
+            }
+            _ => {
+                i += 1;
             }
         }
     }
+    tokens
+}
+
+fn extract_override_parts_from_snippet(snippet: &str) -> Vec<(String, String, String)> {
+    let tokens = tokenize_fret_snippet(snippet);
+    let mut checks = Vec::new();
+    let mut paren_depth = 0usize;
+    let mut pending_comp: Option<(String, String)> = None;
+    let mut brace_scopes: Vec<Option<(String, String)>> = Vec::new();
+
+    let mut i = 0;
+    while i < tokens.len() {
+        match tokens[i] {
+            SnippetTok::LParen => {
+                paren_depth += 1;
+                i += 1;
+            }
+            SnippetTok::RParen => {
+                paren_depth = paren_depth.saturating_sub(1);
+                i += 1;
+            }
+            SnippetTok::LBrace => {
+                if paren_depth == 0 {
+                    brace_scopes.push(pending_comp.take());
+                }
+                i += 1;
+            }
+            SnippetTok::RBrace => {
+                if paren_depth == 0 {
+                    brace_scopes.pop();
+                }
+                i += 1;
+            }
+            SnippetTok::Ident(ns)
+                if paren_depth == 0 && matches!(ns, "app" | "studio" | "game") =>
+            {
+                if tokens.get(i + 1) == Some(&SnippetTok::ColonColon)
+                    && let Some(SnippetTok::Ident(comp)) = tokens.get(i + 2)
+                    && comp.bytes().next().is_some_and(|b| b.is_ascii_uppercase())
+                {
+                    let mut next = i + 3;
+                    if tokens.get(next) == Some(&SnippetTok::ColonColon)
+                        && tokens.get(next + 1) == Some(&SnippetTok::LAngle)
+                    {
+                        let mut angle_depth = 1usize;
+                        next += 2;
+                        while next < tokens.len() && angle_depth > 0 {
+                            match tokens[next] {
+                                SnippetTok::LAngle => angle_depth += 1,
+                                SnippetTok::RAngle => angle_depth -= 1,
+                                _ => {}
+                            }
+                            next += 1;
+                        }
+                    }
+                    if tokens.get(next) == Some(&SnippetTok::LParen) {
+                        pending_comp = Some((ns.to_owned(), (*comp).to_owned()));
+                        i = next;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+            SnippetTok::Ident("override") if paren_depth == 0 => {
+                if tokens.get(i + 1) == Some(&SnippetTok::Ident("part"))
+                    && let Some(SnippetTok::Ident(part)) = tokens.get(i + 2)
+                {
+                    if let Some((ns, comp)) = brace_scopes.iter().rev().flatten().next() {
+                        checks.push((ns.clone(), comp.clone(), (*part).to_owned()));
+                    }
+                    i += 3;
+                    continue;
+                }
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    checks
+}
+
+fn extract_catalog_skin_blocks(catalog_src: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let bytes = catalog_src.as_bytes();
+    let mut pos = 0;
+    while let Some(rel) = catalog_src[pos..].find("skin:") {
+        let mut cursor = pos + rel + "skin:".len();
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if bytes.get(cursor) != Some(&b'`') {
+            pos = cursor;
+            continue;
+        }
+        cursor += 1;
+        let mut block = String::new();
+        while cursor < bytes.len() {
+            if bytes[cursor] == b'\\' && cursor + 1 < bytes.len() {
+                let escaped = bytes[cursor + 1];
+                match escaped {
+                    b'`' | b'\\' | b'$' => block.push(escaped as char),
+                    _ => {
+                        block.push('\\');
+                        block.push(escaped as char);
+                    }
+                }
+                cursor += 2;
+            } else if bytes[cursor] == b'`' {
+                cursor += 1;
+                break;
+            } else {
+                let ch = catalog_src[cursor..].chars().next().unwrap();
+                block.push(ch);
+                cursor += ch.len_utf8();
+            }
+        }
+        blocks.push(block);
+        pos = cursor;
+    }
+    blocks
+}
+
+fn verify_component_part_exists(
+    interfaces: &BTreeMap<&'static str, PublicInterfaceModel>,
+    ns: &str,
+    comp: &str,
+    part: &str,
+) -> Result<(), String> {
+    let interface = interfaces
+        .get(ns)
+        .ok_or_else(|| format!("unknown kit namespace `{ns}`"))?;
+    let entry = interface
+        .entry(".", comp)
+        .ok_or_else(|| format!("{ns}::{comp} is not exported from kit root `.`"))?;
+    if entry.parts.contains_key(part) {
+        Ok(())
+    } else {
+        let available: Vec<&str> = entry.parts.keys().map(String::as_str).collect();
+        Err(format!(
+            "{ns}::{comp} has no exported part `{part}` (exported parts: {available:?})"
+        ))
+    }
+}
+
+/// Oracle 4: Every `override part <name>` documented in `site/components/catalog.js`'s `skin`
+/// snippets must reference an actual exported part on that kit component (verified directly
+/// against `fret-compiler`'s resolved [`PublicInterfaceModel`] part contracts).
+#[test]
+fn catalog_skin_override_parts_exist() {
+    let catalog_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../components/catalog.js");
+    let catalog_src = std::fs::read_to_string(&catalog_path).expect("read catalog.js");
+
+    let mut checks: Vec<(String, String, String)> = Vec::new();
+    for block in extract_catalog_skin_blocks(&catalog_src) {
+        checks.extend(extract_override_parts_from_snippet(&block));
+    }
 
     assert!(
-        checks.len() >= 15,
-        "expected >= 15 `override part` snippets in catalog.js, found {}",
+        checks.len() >= 30,
+        "expected >= 30 `override part` snippets in catalog.js (including generic calls), found {}",
         checks.len()
     );
 
-    // Compile each component's real `override part` check through `crate::source::read`.
-    let (ui, mono) = &*FONTS;
-    let policy = Session::new(TextLayoutCache::new(), false, true).policy;
     let mut invalid: Vec<String> = Vec::new();
     for (ns, comp, part) in &checks {
-        let pkg = match ns.as_str() {
-            "app" => "@fret_ui/app",
-            "studio" => "@fret_ui/studio",
-            "game" => "@fret_ui/game",
-            _ => continue,
-        };
-        let snippet = format!(
-            "@fret(1)\nimport \"{pkg}\" as {ns}\nexport component Demo() {{\n    {ns}::{comp}() {{\n        override part {part} {{ opacity: 1.0 }}\n    }}\n}}\n"
-        );
-        if let Err(issues) = crate::source::read(&snippet, &policy, ui, mono) {
-            for diag in &issues {
-                let text = format!("{diag:?}");
-                if text.contains("unknown part")
-                    || text.contains("has no exported part")
-                    || text.contains("does not export part")
-                    || text.contains("E414")
-                {
-                    invalid.push(format!("{ns}::{comp} -> `override part {part}`: {text}"));
-                }
-            }
+        if let Err(reason) = verify_component_part_exists(&KIT_INTERFACES, ns, comp, part) {
+            invalid.push(format!("{ns}::{comp} -> `override part {part}`: {reason}"));
         }
     }
 
@@ -974,5 +1377,68 @@ fn catalog_skin_override_parts_exist() {
         "Oracle 4 (catalog.js override part verifier) found {} invalid part overrides:\n{}",
         invalid.len(),
         invalid.join("\n")
+    );
+}
+
+/// Negative canary for Oracle 4: ensures string/comment-aware generic parsing catches
+/// `override part __oracle_canary_missing__` and rejects it against real compiler contracts.
+#[test]
+fn catalog_skin_override_part_canary_rejects_missing_part() {
+    let canary_snippet = r#"@fret(1)
+import "@fret_ui/app" as app
+
+// app::Button(label: "ignored comment")
+app::CodeBlock(code: "@fret(1)\napp::Button(label: \"ignored string\")") {
+    override part root { opacity: 1.0 }
+}
+
+app::Slider::<Number>(value <=> gain, min: 0.0, max: 100.0, label: "Gain") {
+    override part __oracle_canary_missing__ { opacity: 1.0 }
+}
+
+app::Button(label: "Canary") {
+    override part __oracle_canary_missing__ { opacity: 1.0 }
+}
+"#;
+
+    let extracted = extract_override_parts_from_snippet(canary_snippet);
+    assert_eq!(
+        extracted,
+        vec![
+            ("app".to_owned(), "CodeBlock".to_owned(), "root".to_owned()),
+            (
+                "app".to_owned(),
+                "Slider".to_owned(),
+                "__oracle_canary_missing__".to_owned()
+            ),
+            (
+                "app".to_owned(),
+                "Button".to_owned(),
+                "__oracle_canary_missing__".to_owned()
+            ),
+        ]
+    );
+
+    assert!(verify_component_part_exists(&KIT_INTERFACES, "app", "CodeBlock", "root").is_ok());
+    assert!(verify_component_part_exists(&KIT_INTERFACES, "app", "Button", "trigger").is_ok());
+    assert!(
+        verify_component_part_exists(
+            &KIT_INTERFACES,
+            "app",
+            "Slider",
+            "__oracle_canary_missing__"
+        )
+        .is_err(),
+        "Oracle 4 canary must reject nonexistent part on generic app::Slider"
+    );
+    assert!(
+        verify_component_part_exists(
+            &KIT_INTERFACES,
+            "app",
+            "Button",
+            "__oracle_canary_missing__"
+        )
+        .is_err(),
+        "Oracle 4 canary must reject nonexistent part on app::Button"
     );
 }

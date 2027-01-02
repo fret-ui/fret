@@ -1,5 +1,4 @@
 @fret(1)
-
 import "@fret_ui/studio" as studio
 
 extern readonly theme_name: String = "showcase.theme"
@@ -23,10 +22,7 @@ export component Demo() {
     state active_tab: RowKey? = 1u64
     state active_tool: RowKey? = 2u64
     state split_ratio: Number = 0.62
-    let active_tool_name = active_tool == 1u64 ? "Select"
-        : active_tool == 3u64 ? "Rotate"
-        : active_tool == 4u64 ? "Scale"
-        : "Move"
+    let active_tool_name = active_tool == 1u64 ? "Select" : active_tool == 3u64 ? "Rotate" : active_tool == 4u64 ? "Scale" : "Move"
 
     scroll_view(
         w: $view.w,
@@ -38,17 +34,9 @@ export component Demo() {
     )
         @theme(
             apply: [
-                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_high_contrast
-                    : theme_name == "pine" ? studio::slate_dark
-                    : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_light
-                    : studio::studio_dark,
-                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_app_high_contrast
-                    : theme_name == "pine" ? studio::studio_app_slate_dark
-                    : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_app_light
-                    : studio::studio_app_dark,
-                density_name == "compact" ? studio::compact
-                    : density_name == "comfortable" ? studio::studio_comfortable
-                    : studio::studio_standard,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_high_contrast : theme_name == "pine" ? studio::slate_dark : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_light : studio::studio_dark,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_app_high_contrast : theme_name == "pine" ? studio::studio_app_slate_dark : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_app_light : studio::studio_app_dark,
+                density_name == "compact" ? studio::compact : density_name == "comfortable" ? studio::studio_comfortable : studio::studio_standard,
             ],
         ) {
         col(w: 100%, h: max($view.h, 460dp)) {
@@ -67,15 +55,14 @@ export component Demo() {
                 pad_x: $studio::StudioTokens.space.sm,
                 pad_y: $studio::StudioTokens.space.xs,
                 bg: $studio::StudioTokens.surface.panel,
-                border_bottom: { width: $studio::StudioTokens.border.divider_width, color: $studio::StudioTokens.border.subtle },
+                border_bottom: {
+                    width: $studio::StudioTokens.border.divider_width,
+                    color: $studio::StudioTokens.border.subtle,
+                },
                 align_y: .center,
                 gap: $studio::StudioTokens.space.sm,
             ) {
-                studio::ToolStrip(
-                    tools: viewport_tools,
-                    active_key: active_tool,
-                    exclusive: true,
-                ) {
+                studio::ToolStrip(tools: viewport_tools, active_key: active_tool, exclusive: true) {
                     on activate(id) => set active_tool = id
                 }
             }
@@ -99,9 +86,7 @@ export component Demo() {
                             gap: $studio::StudioTokens.space.xs,
                         ) {
                             text(
-                                active_tab == 1u64 ? "3D Viewport Canvas"
-                                    : active_tab == 2u64 ? "Shader Graph (Unsaved)"
-                                    : "Frame Profiler",
+                                active_tab == 1u64 ? "3D Viewport Canvas" : active_tab == 2u64 ? "Shader Graph (Unsaved)" : "Frame Profiler",
                                 font_weight: 600,
                             )
                             text(

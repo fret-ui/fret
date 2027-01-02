@@ -47,6 +47,24 @@ use crate::records;
 ))]
 pub(super) const IME_SURROUNDING_MAX_BYTES: usize = ImeSurroundingText::MAX_TEXT_BYTES - 1;
 
+/// Result of requesting native IME enablement on a window.
+#[cfg(any(
+    test,
+    all(
+        not(target_os = "windows"),
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    )
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::session) enum ImeEnableOutcome {
+    /// Native IME was freshly enabled; await the platform's `Ime::Enabled` ack.
+    EnabledPendingAck,
+    /// Native IME was already enabled and updated in place; no fresh ack will arrive.
+    AlreadyActive,
+    /// Enabling or updating native IME failed and should be retried.
+    Failed,
+}
+
 /// The native input and window operations required by a hosted surface.
 pub(in crate::session) trait PlatformWindowSeam {
     type Event;
@@ -84,12 +102,35 @@ pub(in crate::session) trait PlatformWindowSeam {
     fn supports_surrounding_text(&self) -> bool;
     #[cfg(any(test, not(target_os = "windows")))]
     fn ime_update(&self, update: ImeUpdate) -> bool;
+    #[cfg(any(
+        test,
+        all(
+            not(target_os = "windows"),
+            any(feature = "backend-cpu", feature = "backend-wgpu")
+        )
+    ))]
+    fn ime_enable(&self, area: [f64; 4]) -> ImeEnableOutcome {
+        if self.ime_update(ImeUpdate::Enable(area)) {
+            ImeEnableOutcome::EnabledPendingAck
+        } else {
+            ImeEnableOutcome::Failed
+        }
+    }
     #[cfg(all(
         target_os = "linux",
         any(test, feature = "backend-cpu", feature = "backend-wgpu")
     ))]
-    fn ime_enable_with_surrounding(&self, area: [f64; 4], surrounding: ImeUpdate) -> bool {
-        self.ime_update(ImeUpdate::Enable(area)) && self.ime_update(surrounding)
+    fn ime_enable_with_surrounding(
+        &self,
+        area: [f64; 4],
+        surrounding: ImeUpdate,
+    ) -> ImeEnableOutcome {
+        let outcome = self.ime_enable(area);
+        if outcome != ImeEnableOutcome::Failed && self.ime_update(surrounding) {
+            outcome
+        } else {
+            ImeEnableOutcome::Failed
+        }
     }
 
     #[cfg(test)]
@@ -210,20 +251,58 @@ impl PlatformWindowSeam for dyn Window + '_ {
     }
 
     #[cfg(all(
+        not(target_os = "windows"),
+        any(test, feature = "backend-cpu", feature = "backend-wgpu")
+    ))]
+    fn ime_enable(&self, [x, y, width, height]: [f64; 4]) -> ImeEnableOutcome {
+        let area = ImeRequestData::default().with_cursor_area(
+            LogicalPosition::new(x, y).into(),
+            LogicalSize::new(width, height).into(),
+        );
+        let mut caps = ImeCapabilities::new().with_cursor_area();
+        let mut data = area.clone();
+        if self.supports_surrounding_text() {
+            caps = caps.with_surrounding_text();
+            let Ok(empty) = ImeSurroundingText::new(String::new(), 0, 0) else {
+                return ImeEnableOutcome::Failed;
+            };
+            data = data.with_surrounding_text(empty);
+        }
+        let Some(enable) = ImeEnableRequest::new(caps, data) else {
+            return ImeEnableOutcome::Failed;
+        };
+        match self.request_ime_update(ImeRequest::Enable(enable)) {
+            Ok(()) => ImeEnableOutcome::EnabledPendingAck,
+            Err(ImeRequestError::AlreadyEnabled) => {
+                if self.request_ime_update(ImeRequest::Update(area)).is_ok() {
+                    ImeEnableOutcome::AlreadyActive
+                } else {
+                    ImeEnableOutcome::Failed
+                }
+            }
+            Err(_) => ImeEnableOutcome::Failed,
+        }
+    }
+
+    #[cfg(all(
         target_os = "linux",
         any(test, feature = "backend-cpu", feature = "backend-wgpu")
     ))]
-    fn ime_enable_with_surrounding(&self, [x, y, w, h]: [f64; 4], surrounding: ImeUpdate) -> bool {
+    fn ime_enable_with_surrounding(
+        &self,
+        [x, y, w, h]: [f64; 4],
+        surrounding: ImeUpdate,
+    ) -> ImeEnableOutcome {
         let ImeUpdate::Surrounding {
             text,
             cursor,
             anchor,
         } = surrounding
         else {
-            return false;
+            return ImeEnableOutcome::Failed;
         };
         let Ok(excerpt) = ImeSurroundingText::new(text, cursor, anchor) else {
-            return false;
+            return ImeEnableOutcome::Failed;
         };
         let caps = ImeCapabilities::new()
             .with_cursor_area()
@@ -235,13 +314,18 @@ impl PlatformWindowSeam for dyn Window + '_ {
             )
             .with_surrounding_text(excerpt);
         let Some(enable) = ImeEnableRequest::new(caps, data.clone()) else {
-            return false;
+            return ImeEnableOutcome::Failed;
         };
         match self.request_ime_update(ImeRequest::Enable(enable)) {
+            Ok(()) => ImeEnableOutcome::EnabledPendingAck,
             Err(ImeRequestError::AlreadyEnabled) => {
-                self.request_ime_update(ImeRequest::Update(data)).is_ok()
+                if self.request_ime_update(ImeRequest::Update(data)).is_ok() {
+                    ImeEnableOutcome::AlreadyActive
+                } else {
+                    ImeEnableOutcome::Failed
+                }
             }
-            result => result.is_ok(),
+            Err(_) => ImeEnableOutcome::Failed,
         }
     }
 
@@ -256,22 +340,7 @@ impl PlatformWindowSeam for dyn Window + '_ {
         let request = match update {
             #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
             ImeUpdate::Enable(rect) => {
-                let mut caps = ImeCapabilities::new().with_cursor_area();
-                let mut data = area(rect);
-                if self.supports_surrounding_text() {
-                    caps = caps.with_surrounding_text();
-                    let Ok(empty) = ImeSurroundingText::new(String::new(), 0, 0) else {
-                        return false;
-                    };
-                    data = data.with_surrounding_text(empty);
-                }
-                let Some(enable) = ImeEnableRequest::new(caps, data) else {
-                    return false;
-                };
-                match self.request_ime_update(ImeRequest::Enable(enable)) {
-                    Err(ImeRequestError::AlreadyEnabled) => ImeRequest::Update(area(rect)),
-                    result => return result.is_ok(),
-                }
+                return self.ime_enable(rect) != ImeEnableOutcome::Failed;
             }
             ImeUpdate::Disable => {
                 return match self.request_ime_update(ImeRequest::Disable) {

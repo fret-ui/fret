@@ -87,8 +87,8 @@ export component CollectionsPage(
                     app::DataTable &exports_table(
                         variant: .Default,
                         show_header: false,
-                        row_height: 32,
-                        viewport_height: 96,
+                        row_height: 32dp,
+                        viewport_height: 96dp,
                         columns: export_columns ?? default_columns,
                         rows: hosted_collections ? null : export_page == 2 ? older_export_rows ?? older : export_rows ?? recent,
                         selected: export_page == 1 ? 1u64 : 3u64,
@@ -103,9 +103,9 @@ export component CollectionsPage(
                         selection <=> selected_preview,
                         selected_keys <=> previews,
                         embedded: true,
-                        tile_width: 120,
-                        tile_height: 72,
-                        viewport_height: 148,
+                        tile_width: 120dp,
+                        tile_height: 72dp,
+                        viewport_height: 148dp,
                         show_header: false,
                     ) {
                         fill tile {

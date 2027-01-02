@@ -22,7 +22,7 @@ export component RadialWheel(
     stick_deadzone: Number? = null,
     start_angle: Int = -90,
     drag_through: Bool = false,
-    confirm_radius: Number? = null,
+    confirm_radius: Length? = null,
     disabled: Bool = false,
     show_cancel: Bool = false,
     respect_safe_area: Bool = false,

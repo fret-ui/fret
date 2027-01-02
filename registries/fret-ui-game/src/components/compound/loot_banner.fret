@@ -64,7 +64,10 @@ skin LootBadgeChipSkin(ink: Color = $GameTokens.accent) {
     radius: .concentric
     corner_smoothing: $GameTokens.radius_smoothing
     line_height: $GameTokens.leading_none
-    when .high_contrast { bg_clip: .border_box }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: ink
+    }
 }
 
 export component LootBannerIcon(
@@ -129,7 +132,11 @@ export component LootBannerRoot(
     let scale = $GameViewportTokens.scale
     let ink = rarity_ink(rarity)
     let tier_name = rarity_label ?? loot_rarity_name(rarity)
-    let snap = hud_reduced_motion()
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     let power_note = power != null ? f", {t("fret-ui-game-loot-power", args: { power: power ?? 0 })}" : ""
 
     col &loot_host(

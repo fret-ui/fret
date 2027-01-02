@@ -325,7 +325,12 @@ export component DialogueTypewriterRoot(
     let scale = $GameViewportTokens.scale
     let coarse = $env.pointer_coarse
     let solid = $env.prefers_reduced_transparency || $env.prefers_high_contrast || $GameTokens.high_contrast || $GameTokens.light_surface
-    let snap = hud_reduced_motion(instant: instant)
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+        instant,
+    )
     let has_portrait = portrait != null || portrait_glyph != ""
 
     col &tw(
@@ -336,7 +341,7 @@ export component DialogueTypewriterRoot(
         punctuation_pause: punctuation_pause,
         paused: paused,
         disabled: disabled,
-        reduced_motion: $env.prefers_reduced_motion || instant,
+        reduced_motion: snap,
         a11y_label: speaker == "" ? t("fret-ui-game-dialogue") : speaker,
         ...root,
     )
@@ -533,8 +538,14 @@ export component DialogueStaticRoot(
 
     let scale = $GameViewportTokens.scale
     let solid = $env.prefers_reduced_transparency || $env.prefers_high_contrast || $GameTokens.high_contrast || $GameTokens.light_surface
-    let snap = hud_reduced_motion()
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     let has_portrait = portrait != null || portrait_glyph != ""
+    let announcement_body = rich_line != null && line == "" ? label : line
+    let announcement_label = speaker == "" ? announcement_body : announcement_body != "" ? f"{speaker}: {announcement_body}" : speaker
     let has_prompt = rich_prompt != null || (
         prompt_fallback != "" && (prompt_action != "" || advance_label != "")
     )
@@ -619,7 +630,7 @@ export component DialogueStaticRoot(
                         size: 0dp,
                         role: .status,
                         aria_live: .polite,
-                        aria_label: speaker == "" ? line : f"{speaker}: {line}",
+                        aria_label: announcement_label,
                     ) as export part game_dialogue_announcement: Skin<A11y>
                 }
             }

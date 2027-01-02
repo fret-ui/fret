@@ -153,6 +153,9 @@ component PresetButton(label: String, enabled: Bool) {
 export component Calendar(
     view: CalendarView,
     embedded: Bool = false,
+    disabled: Bool = false,
+    read_only: Bool = false,
+    selected_date: String? = null,
     previous_decade_label: String = t("fret-ui-app-calendar-previous-decade"),
     next_decade_label: String = t("fret-ui-app-calendar-next-decade"),
     previous_year_label: String = t("fret-ui-app-calendar-previous-year"),
@@ -164,6 +167,8 @@ export component Calendar(
     range_presets: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::Calendar {
+    event select_date(String)
+    event navigate(Int)
     let padding = embedded ? 0dp : $AppTokens.space.sm
     let page_width = calendar_page_width(view.visible_months)
     let preset_extent = quick_presets != null ? calendar_presets_extent() : 0dp
@@ -237,6 +242,9 @@ export component Calendar(
             CalendarBody(
                 view: view,
                 embedded: embedded,
+                disabled: disabled,
+                read_only: read_only,
+                selected_date: selected_date,
                 w: clamp(0dp, page_width, 100%),
                 previous_decade_label: previous_decade_label,
                 next_decade_label: next_decade_label,
@@ -246,6 +254,8 @@ export component Calendar(
                 next_year_label: next_year_label,
                 drill_up_label: drill_up_label,
             ) {
+                on select_date(date) => emit self::select_date(date)
+                on navigate(delta) => emit self::navigate(delta)
                 export part {
                     grid,
                     week,
@@ -270,6 +280,9 @@ export component Calendar(
 
 export component CalendarBody(
     embedded: Bool = false,
+    disabled: Bool = false,
+    read_only: Bool = false,
+    selected_date: String? = null,
     view: CalendarView,
     previous_decade_label: String = t("fret-ui-app-calendar-previous-decade"),
     next_decade_label: String = t("fret-ui-app-calendar-next-decade"),
@@ -280,6 +293,8 @@ export component CalendarBody(
     drill_up_label: String = t("fret-ui-app-calendar-drill-up"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
+    event select_date(String)
+    event navigate(Int)
     // At large text sizes the icons already fill the navigation targets.
     let large_text = $view.text_a11y_scale > 1.5
     let coarse = $env.pointer_coarse
@@ -296,16 +311,28 @@ export component CalendarBody(
                 skin: CalendarNavSkin(coarse: coarse),
                 pad_x: large_text ? 0dp : 2dp,
                 gap: 0dp,
+                hit: .opaque,
                 a11y_label: previous_year_label,
             ) as export part previous_year: Skin<Paint> {
+                on click => {
+                    if !disabled {
+                        emit self::navigate(-12)
+                    }
+                }
                 icon($Icons.chevron_left, size: 0.625rem, mirror_rtl: true, a11y: .decorative)
                 icon($Icons.chevron_left, size: 0.625rem, mirror_rtl: true, a11y: .decorative)
             }
             frame(
                 skin: CalendarNavSkin(coarse: coarse),
                 pad_x: large_text ? 0dp : 3dp,
+                hit: .opaque,
                 a11y_label: years ? previous_decade_label : months ? previous_year_label : previous_month_label,
             ) as export part previous_month: Skin<Paint> {
+                on click => {
+                    if !disabled {
+                        emit self::navigate(-1)
+                    }
+                }
                 icon($Icons.chevron_left, size: 0.875rem, mirror_rtl: true, a11y: .decorative)
             }
             flow(dir: .row, w: 1fr, wrap: true, gap: 2dp, align_x: .center, align_y: .center) {
@@ -351,16 +378,28 @@ export component CalendarBody(
             frame(
                 skin: CalendarNavSkin(coarse: coarse),
                 pad_x: large_text ? 0dp : 3dp,
+                hit: .opaque,
                 a11y_label: years ? next_decade_label : months ? next_year_label : next_month_label,
             ) as export part next_month: Skin<Paint> {
+                on click => {
+                    if !disabled {
+                        emit self::navigate(1)
+                    }
+                }
                 icon($Icons.chevron_right, size: 0.875rem, mirror_rtl: true, a11y: .decorative)
             }
             row(
                 skin: CalendarNavSkin(coarse: coarse),
                 pad_x: large_text ? 0dp : 2dp,
                 gap: 0dp,
+                hit: .opaque,
                 a11y_label: next_year_label,
             ) as export part next_year: Skin<Paint> {
+                on click => {
+                    if !disabled {
+                        emit self::navigate(12)
+                    }
+                }
                 icon($Icons.chevron_right, size: 0.625rem, mirror_rtl: true, a11y: .decorative)
                 icon($Icons.chevron_right, size: 0.625rem, mirror_rtl: true, a11y: .decorative)
             }
@@ -416,9 +455,10 @@ export component CalendarBody(
                             item_key: week.key,
                         ) as export part week: Skin<Paint> {
                             for day in week.cells key day.date {
+                                let day_selected = selected_date != null ? day.date == selected_date : day.is_selected
                                 let solid = !day.is_disabled && (
                                     day.is_range_start || day.is_range_end || (
-                                        day.is_selected && !day.is_in_range
+                                        day_selected && !day.is_in_range
                                     )
                                 )
                                 let band = !day.is_disabled && (
@@ -435,18 +475,21 @@ export component CalendarBody(
                                     item_key: day.date,
                                     a11y_label: day.label,
                                     disabled: day.is_disabled,
-                                    selected: day.is_selected,
+                                    selected: day_selected,
                                     hit: .opaque,
-                                )
-                                    as export part day: Skin<Paint, Typography>
-                                    @visual_from(&grid, .focus_visible) {
+                                ) as export part day: Skin<Paint, Typography> {
+                                    on click => {
+                                        if !disabled && !read_only && !day.is_disabled {
+                                            emit self::select_date(day.date)
+                                        }
+                                    }
                                     when band && (!solid || joined) && !.pressed {
                                         bg: day.is_in_range ? $AppTokens.accent.selection_subtle : $AppTokens.surface.hover
                                         when .high_contrast { bg: $AppTokens.text.selection }
                                     }
                                     when band && day.joins_before { radius_start: 0dp }
                                     when band && day.joins_after { radius_end: 0dp }
-                                    when day.is_focused && .focus_visible && !solid {
+                                    when day.is_focused && &grid.focus_visible && !solid {
                                         outline: {
                                             width: 2px,
                                             offset: -2px,

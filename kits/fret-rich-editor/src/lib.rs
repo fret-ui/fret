@@ -194,6 +194,10 @@ impl RichEditorView {
         }
         self.focused = value;
         self.blink = true;
+        let caret_block = self.selection.map(|[_, b]| b.block());
+        for slot in &mut self.pool.slots {
+            slot.set_focus(value && caret_block == Some(slot.id));
+        }
         self.paint_rev += 1;
     }
     /// Update the blink phase from host time. A zero half-period keeps a solid caret.

@@ -615,7 +615,7 @@ export component SparkBar(
     max: Number = 100.0,
     label: String = t("fret-ui-app-metric"),
     tone: SparkTone = .Neutral,
-    bar_width: Int = 72,
+    bar_width: Length = 72dp,
     show_value: Bool = true,
     value_text: String? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
@@ -643,7 +643,7 @@ export component SparkBar(
         aria_valuenow: fraction * 100.0,
         aria_valuetext: reading,
     ) as export part root: Skin<Paint, Typography> {
-        row(w: bar_width * 1dp, skin: ProgressTrackSkin, a11y: .decorative)
+        row(w: bar_width, skin: ProgressTrackSkin, a11y: .decorative)
             as export part track: Skin<Paint, Motion> {
             frame(
                 skin: ProgressFillSkin(fill_color: ink),

@@ -22,7 +22,7 @@ export struct DamageSpan {
 export component SegmentedGaugeMaterialOverlay(
     current: Number,
     segments: Int = 4,
-    gap: Number = 0.04,
+    gap: Ratio = 0.04,
     ghost: Number = 0.0,
     fill_color: Color = $GameTokens.resource.health,
     track_color: Color = $GameTokens.track,
@@ -75,7 +75,7 @@ component ResourceTrack(
     hit_flash: Number = 0.0,
     last_damage_span: DamageSpan? = null,
     segments: Int = 1,
-    segment_gap: Number = 0.04,
+    segment_gap: Ratio = 0.04,
     use_segmented_material: Bool = false,
     slant: Angle = 0deg,
 ) wraps headless::GameResourceBar {
@@ -92,63 +92,71 @@ component ResourceTrack(
 
     stack &track(
         key: "hud-resource",
-        skin: ResourceTrackSkin,
+        w: .fill,
+        h: 14dp * $GameViewportTokens.scale,
         hit: .none,
         role: .progressbar,
         a11y_label: label,
         aria_valuenow: fraction * 100.0,
         aria_valuetext: readout,
-        transform: { skew_x: slant },
-    ) as export part track: Skin<Paint> {
-        when slanted && .rtl { transform: { skew_x: -slant } }
-        HudFill(fraction: trail, ink: $GameTokens.damage_ghost, trail_motion: sample)
-            as export part ghost_trail = ink: Skin<Paint>
-        HudFill(fraction: fraction, ink: resource_ink(kind), edge: trail > fraction)
-            as export part current = ink: Skin<Paint>
-        frame(
-            w: sample ? full_width * preview_span : 100%,
-            h: .fill,
-            anchor: .top_start,
-            margin_start: sample ? full_width * preview_lo : 0%,
-            bg: $GameTokens.accent,
-            opacity: sample && preview_span > 0.0 ? 0.45 : 0.0,
-            border: { width: $GameTokens.outline_width, color: $GameTokens.accent },
-            transform: { scale_x: 1.0, pivot: (0.0, 0.5) },
-        ) as export part preview: Skin<Paint> {
-            when .rtl { transform: { pivot: (1.0, 0.5) } }
-        }
-        frame(
-            w: 100%,
-            h: 3dp * $GameViewportTokens.scale + 1px,
-            border_bottom_width: 1px,
-            border_color: $GameTokens.curtain,
-            anchor: .top_start,
-            bg: shield_ink(),
-            opacity: sample ? 1.0 : 0.0,
-            transform: { scale_x: sample ? clamp(0.0, shield, 1.0) : 1.0, pivot: (0.0, 0.5) },
-        ) as export part shield: Skin<Paint> {
-            when .rtl { transform: { pivot: (1.0, 0.5) } }
-        }
-        slot track_overlay(hit_flash: flash, last_damage_span: last_damage_span) {
-            if use_segmented_material && !$GameTokens.high_contrast {
-                SegmentedGaugeMaterialOverlay(
-                    current: fraction,
-                    segments: segments,
-                    gap: segment_gap,
-                    ghost: trail,
-                    fill_color: resource_ink(kind),
-                    track_color: $GameTokens.track,
-                )
+    ) {
+        stack(skin: ResourceTrackSkin, w: .fill, h: .fill, hit: .none, transform: { skew_x: slant })
+            as export part track: Skin<Paint> {
+            when slanted && .rtl { transform: { skew_x: -slant } }
+            HudFill(fraction: trail, ink: $GameTokens.damage_ghost, trail_motion: sample)
+                as export part ghost_trail = ink: Skin<Paint>
+            HudFill(fraction: fraction, ink: resource_ink(kind), edge: trail > fraction)
+                as export part current = ink: Skin<Paint>
+            frame(
+                w: sample ? full_width * preview_span : 100%,
+                h: .fill,
+                anchor: .top_start,
+                margin_start: sample ? full_width * preview_lo : 0%,
+                bg: $GameTokens.accent,
+                opacity: sample && preview_span > 0.0 ? 0.45 : 0.0,
+                border: { width: $GameTokens.outline_width, color: $GameTokens.accent },
+                transform: { scale_x: 1.0, pivot: (0.0, 0.5) },
+            ) as export part preview: Skin<Paint> {
+                when .rtl { transform: { pivot: (1.0, 0.5) } }
             }
             frame(
                 w: 100%,
-                h: .fill,
+                h: 3dp * $GameViewportTokens.scale + 1px,
+                border_bottom_width: 1px,
+                border_color: $GameTokens.curtain,
                 anchor: .top_start,
-                bg: $GameTokens.light_surface ? $GameTokens.halo : $GameTokens.ink,
-                opacity: $GameTokens.high_contrast ? 0.0 : flash * 0.35,
-                hit: .none,
-                a11y: .decorative,
-            )
+                bg: shield_ink(),
+                opacity: sample ? 1.0 : 0.0,
+                transform: { scale_x: sample ? clamp(0.0, shield, 1.0) : 1.0, pivot: (0.0, 0.5) },
+            ) as export part shield: Skin<Paint> {
+                when .rtl { transform: { pivot: (1.0, 0.5) } }
+            }
+            if !has_slot(track_overlay) {
+                if use_segmented_material && !$GameTokens.high_contrast {
+                    SegmentedGaugeMaterialOverlay(
+                        current: fraction,
+                        segments: segments,
+                        gap: segment_gap,
+                        ghost: trail,
+                        fill_color: resource_ink(kind),
+                        track_color: $GameTokens.track,
+                    )
+                }
+                frame(
+                    w: 100%,
+                    h: .fill,
+                    anchor: .top_start,
+                    bg: $GameTokens.light_surface ? $GameTokens.halo : $GameTokens.ink,
+                    opacity: $GameTokens.high_contrast ? 0.0 : flash * 0.35,
+                    hit: .none,
+                    a11y: .decorative,
+                )
+            }
+        }
+        if has_slot(track_overlay) {
+            stack(w: .fill, h: .fill, hit: .none) {
+                slot track_overlay(hit_flash: flash, last_damage_span: last_damage_span) {}
+            }
         }
     }
 }
@@ -168,7 +176,7 @@ export component ResourceBar(
     hit_flash: Number = 0.0,
     last_damage_span: DamageSpan? = null,
     segments: Int = 1,
-    segment_gap: Number = 0.04,
+    segment_gap: Ratio = 0.04,
     use_segmented_material: Bool = false,
     slant: Angle = 0deg,
     backing: Bool = true,

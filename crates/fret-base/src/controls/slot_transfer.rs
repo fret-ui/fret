@@ -648,6 +648,10 @@ impl SlotTransfer {
         self.dragging_output = subscribed;
     }
 
+    pub(in crate::runtime) fn has_dragging_output(&self) -> bool {
+        self.dragging_output
+    }
+
     pub(in crate::runtime) fn is_dragging(&self, tree: &UiTree, control: &ControlState) -> bool {
         self.active.as_ref().is_some_and(|pick| {
             pick.pending.is_none()

@@ -104,7 +104,11 @@ skin QuestMetaChipSkin {
 
 component ObjectiveGlyph(completed: Bool) {
     let scale = $GameViewportTokens.scale
-    let snap = hud_reduced_motion()
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     frame(
         w: 0.9rem * scale,
         h: 1.15rem * scale,
@@ -196,7 +200,11 @@ export component QuestTrackerObjectiveRow(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     let scale = $GameViewportTokens.scale
-    let snap = hud_reduced_motion()
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     let has_prompt = (objective.prompt_fallback ?? "") != ""
     let has_count = (objective.count_text ?? "") != ""
     let has_timer = (objective.timer_text ?? "") != ""
@@ -377,7 +385,11 @@ export component QuestTrackerItem(
 
     let scale = $GameViewportTokens.scale
     let coarse = $env.pointer_coarse
-    let snap = hud_reduced_motion()
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     let has_objectives = len(quest.objectives) > 0
     col(
         w: .fill,

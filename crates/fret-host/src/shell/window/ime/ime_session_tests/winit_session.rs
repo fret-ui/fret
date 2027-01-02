@@ -1,3 +1,4 @@
+use super::super::super::window_seam::ImeEnableOutcome;
 use super::*;
 use dispatch::{WinitGeometry, winit_cursor_query};
 use fret_dockspace::PanePlacement;
@@ -51,6 +52,10 @@ fn winit_cursor_intersects_pane_and_letterbox_before_dpi_conversion() {
                 WinitGeometry {
                     mapping: map,
                     pane: Some(pane()),
+                },
+                |area| {
+                    updates.push(ImeUpdate::Enable(area));
+                    ImeEnableOutcome::EnabledPendingAck
                 },
                 |update| {
                     updates.push(update);
@@ -141,10 +146,18 @@ fn fractional_ime_updates_fit_inside_both_pane_and_content_edges() {
                     false,
                     None,
                 );
-                cache.sync_for_window(Some(query), geometry(), |update| {
-                    updates.push(update);
-                    true
-                });
+                cache.sync_for_window(
+                    Some(query),
+                    geometry(),
+                    |area| {
+                        updates.push(ImeUpdate::Enable(area));
+                        ImeEnableOutcome::EnabledPendingAck
+                    },
+                    |update| {
+                        updates.push(update);
+                        true
+                    },
+                );
             }
             let x = 8. + right * 2.;
             let y = 12. + bottom * 2.;
@@ -361,6 +374,59 @@ impl crate::session::driver::Driver<()> {
             assert_eq!(driver.app.0, usize::from(!rejected));
         }
     }
+}
+
+#[test]
+fn already_active_enable_admits_direct_commits_without_enable_ack() {
+    let (ui, mut text, [node, _]) = editors_with_text("");
+    let mut cache = ImeCache::default();
+    let target = ImeTarget::current(SURFACE, &ui);
+    let query = ui.tree.ime_query(ui.root, &mut text);
+    let map = mapping(1., 1.);
+
+    // Winit AlreadyEnabled -> ImeEnableOutcome::AlreadyActive skips awaiting Ime::Enabled.
+    cache.sync_target(
+        target,
+        query.clone(),
+        map,
+        |_| ImeEnableOutcome::AlreadyActive,
+        |_| true,
+    );
+    cache.occupant = ui.tree.occupant_id(node);
+    assert!(cache.handoff.is_active());
+    assert!(
+        cache
+            .admit_event(SURFACE, &ui, &Ime::Commit("你".into()))
+            .is_some()
+    );
+    assert!(
+        cache
+            .admit_event(SURFACE, &ui, &Ime::Commit("好".into()))
+            .is_some()
+    );
+
+    // After native Ime::Disabled, re-enable returning AlreadyActive also restores active admission.
+    assert!(cache.admit_event(SURFACE, &ui, &Ime::Disabled).is_some());
+    assert!(cache.handoff.reenable_pending());
+    cache.sync_target(
+        target,
+        query,
+        map,
+        |_| ImeEnableOutcome::AlreadyActive,
+        |_| true,
+    );
+    assert!(cache.handoff.is_active());
+    assert!(!cache.handoff.reenable_pending());
+    assert!(
+        cache
+            .admit_event(SURFACE, &ui, &Ime::Commit("!".into()))
+            .is_some()
+    );
+    assert!(
+        cache
+            .admit_event(SURFACE, &ui, &Ime::Commit("?".into()))
+            .is_some()
+    );
 }
 
 #[cfg(all(target_os = "macos", panic = "abort", feature = "native-ime-replay"))]

@@ -18,6 +18,8 @@ import {
     PluginMenu,
 } from "../context_menu.fret"
 
+import { StudioMenuBarSkin } from "../menu_bar.fret"
+
 import { ContextMenuAction, MenuPopupSurface } from "./context_menu.fret"
 
 context bar_group: String = "studio_menu_bar"
@@ -40,32 +42,18 @@ export component MenuBarRoot(
     event fallback(key: RowKey)
     event check(request: MenuCheckRequest)
 
-    MenubarRoot(
-        label: label,
-        safe_corridor: safe_corridor,
-        w: 1fr,
-        h: clamp($StudioDensityTokens.density.chrome, .fit, .unbounded),
-        pad_x: $StudioTokens.space.sm,
-        pad_y: 0dp,
-        gap: $StudioTokens.space.xs,
-        radius: 0dp,
-        bg: $StudioTokens.surface.frame,
-        color: $StudioTokens.text.primary,
-        text_style: $StudioTokens.font.body,
-        border_top_width: 0px,
-        border_start_width: 0px,
-        border_end_width: 0px,
-        border_bottom_width: $StudioTokens.border.divider_width,
-        border_bottom_color: $StudioTokens.border.subtle,
-        ...root,
-    ) @theme(patch: {
-        $AppTokens.surface.raised: $StudioTokens.surface.frame,
-        $AppTokens.border.default: $StudioTokens.border.subtle,
-        $AppTokens.border.strong: $StudioTokens.border.strong,
-        $AppTokens.text.primary: $StudioTokens.text.primary,
-        $AppTokens.font.ui: $StudioTokens.font.ui,
-        $AppDensityTokens.control.height: $StudioDensityTokens.density.chrome,
-    }) as export part studio_menu_bar_root = root: Skin<Paint> {
+    MenubarRoot(label: label, safe_corridor: safe_corridor, skin: StudioMenuBarSkin, ...root)
+        @theme(
+            patch: {
+                $AppTokens.surface.raised: $StudioTokens.surface.frame,
+                $AppTokens.border.default: $StudioTokens.border.subtle,
+                $AppTokens.border.strong: $StudioTokens.border.strong,
+                $AppTokens.text.primary: $StudioTokens.text.primary,
+                $AppTokens.font.ui: $StudioTokens.font.ui,
+                $AppDensityTokens.control.height: $StudioDensityTokens.density.chrome,
+            },
+        )
+        as export part studio_menu_bar_root = root: Skin<Paint> {
         on select(key) => {
             if let k = key {
                 if len(menus) == 0 && len(plugin_menus) == 0 {
@@ -73,7 +61,14 @@ export component MenuBarRoot(
                 }
             }
         }
-        flow(w: 1fr, h: .fit, dir: .row, wrap: true, align_y: .center, gap: $StudioTokens.space.xs) {
+        flow(
+            w: 1fr,
+            h: .fit,
+            dir: .row,
+            wrap: true,
+            align_y: .center,
+            gap: $StudioTokens.space.xs,
+        ) {
             if let name = icon_name {
                 NamedIcon(
                     name: name,

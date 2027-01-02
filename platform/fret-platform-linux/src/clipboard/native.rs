@@ -316,15 +316,14 @@ impl X11Writer {
         let owner = &self.owner;
         let connection = &owner.connection;
         let mut next = Vec::new();
-        for &(mime, bytes) in formats {
+        for (mime, bytes) in super::expand_x11_targets(formats) {
             let target = connection
                 .intern_atom(false, mime.as_bytes())?
                 .reply()?
                 .atom;
-            next.push(Arc::new(Offer {
-                target,
-                bytes: bytes.to_vec(),
-            }));
+            if !next.iter().any(|existing: &Arc<Offer>| existing.target == target) {
+                next.push(Arc::new(Offer { target, bytes }));
+            }
         }
         self.offer.claim(
             next.into(),

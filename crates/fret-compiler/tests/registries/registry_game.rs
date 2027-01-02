@@ -160,7 +160,7 @@ export component GameHud(viewport: game::HudViewport = .Desktop, contrast: Bool 
                         game::InventorySlotCard(label: "Medkit", quantity: 3, rarity: .Rare, show_rarity: true, selected: true, details: "Restores health", cooldown: 0.3)
                         game::InventoryGrid(slots: [{ id: 1u64, label: "Medkit", quantity: 3, rarity: .Rare }])
                         game::PartyFrame(members: [{ id: 1u64, name: "Vega", role_label: "Support", health: 0.64, leader: true }])
-                        game::PerfOverlay(fps: 120.0, frame_ms: 8.3, draw_calls: 42, memory_mib: 64.0)
+                        game::PerfOverlay(fps: 120.0, frame_time: 8.3ms, draw_calls: 42, memory_mib: 64.0)
                         game::PromptLegend(prompts: [{ id: 1u64, action_label: "Map", keyboard: "M", gamepad: "View" }], device: .Gamepad)
                         game::Scoreboard(teams: [{ id: 1u64, label: "Relay team", faction: .Friendly, affiliation: "Allies", players: [{ id: 10u64, rank: 1, callsign: "Vega", kills: 3, deaths: 1, assists: 7, ping_ms: 18 }] }], local_player: 10u64)
                         game::StatDiffCard(stats: [{ id: 1u64, label: "Shield", equipped: 40.0, candidate: 52.0 }])

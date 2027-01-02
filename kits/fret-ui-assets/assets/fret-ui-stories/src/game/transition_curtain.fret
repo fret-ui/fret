@@ -9,11 +9,15 @@ import {
     HudLabel,
     HudTypography,
     TransitionCurtain,
+    hud_high_contrast,
 } from "@fret_ui/game"
+
+export { hud_high_contrast as high_contrast } from "@fret_ui/game"
 
 export component Story() {
     state covered: Bool = true
-    stack(w: 100vw, h: clamp(0dp, 100vh, 100%), bg: $GameTokens.panel, skin: HudTypography) {
+    stack(w: 100vw, h: clamp(0dp, 100vh, 100%), bg: $GameTokens.panel, skin: HudTypography)
+        @theme(apply: $env.prefers_high_contrast ? hud_high_contrast : null) {
         col(
             size: .fill,
             pad: $GameTokens.space_lg * $GameViewportTokens.scale,

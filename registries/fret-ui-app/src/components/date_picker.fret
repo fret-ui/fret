@@ -19,11 +19,7 @@ import {
     calendar_presets_extent,
 } from "./calendar.fret"
 
-import {
-    overlay_max_height,
-    overlay_max_width,
-    overlay_safe_insets,
-} from "./overlay_shell.fret"
+import { overlay_max_height, overlay_max_width, overlay_safe_insets } from "./overlay_shell.fret"
 
 import { PopupPanelSkin } from "./popup_chrome.fret"
 
@@ -50,6 +46,7 @@ export skin DatePickerTriggerSkin(coarse: Bool = false, size: ControlSize = .Md)
 export component DatePicker(
     view: DatePickerView,
     calendar_view: CalendarView,
+    selected_date: String? = null,
     label: String = t("fret-ui-app-date"),
     placeholder: String = "",
     size: ControlSize = .Md,
@@ -61,6 +58,8 @@ export component DatePicker(
 ) wraps headless::DatePicker {
     event open_change(Bool)
     event dismiss()
+    event select_date(String)
+    event navigate(Int)
     let preset_width = view.presets != null ? calendar_presets_extent() : 0dp
     let popup_inset = $AppTokens.space.sm + 3px
     let popup_width = calendar_page_width(calendar_view.visible_months) + preset_width + 2 * popup_inset
@@ -91,7 +90,7 @@ export component DatePicker(
         row &anchor(w: 100%, gap: $AppTokens.space.xs, align_y: .center) {
             text_input &input(
                 w: 1fr,
-                skin: FieldSkin(invalid: view.invalid, size: size),
+                skin: FieldSkin(invalid: view.invalid, size: size, coarse: $env.pointer_coarse),
                 value: view.draft,
                 disabled: disabled,
                 placeholder: placeholder,
@@ -162,9 +161,23 @@ export component DatePicker(
                 Calendar(
                     view: calendar_view,
                     embedded: true,
+                    disabled: disabled,
+                    selected_date: selected_date,
                     quick_presets: view.presets,
                     range_presets: view.range_presets,
-                )
+                ) {
+                    on select_date(date) => {
+                        if !disabled {
+                            emit self::select_date(date)
+                            emit self::open_change(false)
+                        }
+                    }
+                    on navigate(delta) => {
+                        if !disabled {
+                            emit self::navigate(delta)
+                        }
+                    }
+                }
                 if has_slot(footer) {
                     row(h: .fit, gap: $AppTokens.space.xs, align_y: .center)
                         as export part footer: Skin<Paint> {

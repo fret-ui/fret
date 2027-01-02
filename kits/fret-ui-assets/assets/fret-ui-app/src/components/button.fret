@@ -755,7 +755,7 @@ export(package) component PressButton(
 
 export component HoldButton(
     label: String = t("fret-ui-app-confirm"),
-    hold_ms: Int = 600,
+    hold_duration: Duration = 600ms,
     disabled: Bool = false,
     loading: Bool = false,
     pending: Bool = false,
@@ -766,7 +766,7 @@ export component HoldButton(
     selected: Bool = false,
     role: ButtonRole = .Auto,
     test_id: String? = null,
-    cancel_threshold: Number? = null,
+    cancel_threshold: Length? = null,
     decay_rate: Number? = null,
     hold_key: String? = null,
     min_w: Length = 0dp,
@@ -821,8 +821,8 @@ export component HoldButton(
         ),
         a11y_label: label,
         ...root,
-        hold_ms: hold_ms,
-        cancel_threshold: (cancel_threshold ?? 12.0) * 1dp,
+        hold_duration: hold_duration,
+        cancel_threshold: cancel_threshold ?? 12dp,
         decay_rate: decay_rate ?? 0.0,
         hold_key: hold_key,
         disabled: disabled,
@@ -904,16 +904,13 @@ export component Button(
     selected: Bool = false,
     role: ButtonRole = .Auto,
     test_id: String? = null,
-    hold_ms: Int? = null,
-    cancel_threshold: Number? = null,
+    hold_duration: Duration? = null,
+    cancel_threshold: Length? = null,
     decay_rate: Number? = null,
     hold_key: String? = null,
     a11y_label: String? = null,
-    aria_label: String? = null,
     a11y_description: String? = null,
-    aria_description: String? = null,
     a11y_keyshortcuts: String? = null,
-    aria_keyshortcuts: String? = null,
     aria_expanded: Bool? = null,
     aria_pressed: Bool? = null,
     aria_current: AriaCurrent? = null,
@@ -922,10 +919,8 @@ export component Button(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event activate()
-    let resolved_label = a11y_label ?? aria_label ?? label
-    let resolved_description = a11y_description ?? aria_description
-    let resolved_shortcuts = a11y_keyshortcuts ?? aria_keyshortcuts
-    if hold_ms == null {
+    let resolved_label = a11y_label ?? label
+    if hold_duration == null {
         PressButton(
             detent: variant != .Link && aria_expanded == null && aria_pressed == null && (
                 role == .Auto || role == .Button
@@ -943,8 +938,8 @@ export component Button(
             role: role,
             test_id: test_id,
             a11y_label: resolved_label,
-            a11y_description: resolved_description,
-            a11y_keyshortcuts: resolved_shortcuts,
+            a11y_description: a11y_description,
+            a11y_keyshortcuts: a11y_keyshortcuts,
             aria_expanded: aria_expanded,
             aria_pressed: aria_pressed,
             aria_current: match aria_current {
@@ -966,7 +961,7 @@ export component Button(
     } else {
         HoldButton(
             label: label,
-            hold_ms: hold_ms ?? 600,
+            hold_duration: hold_duration ?? 600ms,
             variant: variant,
             size: size,
             block: block,
@@ -982,8 +977,8 @@ export component Button(
             decay_rate: decay_rate,
             hold_key: hold_key,
             a11y_label: resolved_label,
-            a11y_description: resolved_description,
-            a11y_keyshortcuts: resolved_shortcuts,
+            a11y_description: a11y_description,
+            a11y_keyshortcuts: a11y_keyshortcuts,
             aria_expanded: aria_expanded,
             aria_pressed: aria_pressed,
             aria_current: match aria_current {

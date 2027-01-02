@@ -97,6 +97,7 @@ export component CastBarRoot(
     interruptible: Bool = true,
     progress: Number = 0.0,
     compact: Bool = false,
+    slant: Angle = 0deg,
     remaining: String = "",
     interruptible_label: String = t("fret-ui-game-interruptible"),
     shielded_label: String = t("fret-ui-game-shielded"),
@@ -117,7 +118,11 @@ export component CastBarRoot(
         failed_label,
         completed_label,
     )
-    let snap = hud_reduced_motion()
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     col(
         skin: CastBarPanelSkin,
         hit: .none,
@@ -146,7 +151,7 @@ export component CastBarRoot(
                 }
                 CastBarLabel(compact: compact, remaining: remaining)
             }
-            CastBarTrack(h: (compact ? 4dp : 10dp) * $GameViewportTokens.scale)
+            CastBarTrack(slant: slant, h: (compact ? 4dp : 10dp) * $GameViewportTokens.scale)
         }
     }
 }
@@ -178,7 +183,11 @@ export(package) component CastBarFlow(
         completed_label,
     )
     let inline_track = compact && 100vh < 20rem
-    let snap = hud_reduced_motion()
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     flow(
         dir: inline_track ? .row : .col,
         wrap: false,
@@ -282,28 +291,35 @@ export component CastBarTrack(
     consume cast_active as casting
     let slanted = slant != 0deg
     stack(
-        skin: CastBarTrackSkin,
+        w: .fill,
+        h: 10dp * $GameViewportTokens.scale,
         hit: .none,
         a11y: .decorative,
-        transform: { skew_x: slant },
-        ...root,
-    ) as export part game_cast_bar_track: Skin<Paint> {
-        when slanted && .rtl { transform: { skew_x: -slant } }
-        slot {
-            CastBarFill()
-        }
-        if casting {
-            for tick in ticks key tick.id {
-                CastBarTick(fraction: tick.fraction)
+        ...root<Layout>,
+    ) {
+        stack(
+            skin: CastBarTrackSkin,
+            w: .fill,
+            h: .fill,
+            hit: .none,
+            a11y: .decorative,
+            transform: { skew_x: slant },
+            ...root<Paint>,
+        ) as export part game_cast_bar_track: Skin<Paint> {
+            when slanted && .rtl { transform: { skew_x: -slant } }
+            slot {
+                CastBarFill()
+            }
+            if casting {
+                for tick in ticks key tick.id {
+                    CastBarTick(fraction: tick.fraction)
+                }
             }
         }
-        if slanted {
-            frame(w: .fill, h: .fill, hit: .none, transform: { skew_x: -slant }) {
-                when .rtl { transform: { skew_x: slant } }
+        if has_slot(overlay) {
+            stack(w: .fill, h: .fill, hit: .none, a11y: .decorative) {
                 slot overlay {}
             }
-        } else {
-            slot overlay {}
         }
     }
 }

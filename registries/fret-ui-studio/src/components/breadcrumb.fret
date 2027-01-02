@@ -74,7 +74,7 @@ export component Breadcrumb(
     /// Links reserve Space for scrolling. Use button semantics for Space and Enter activation.
     links: Bool = true,
     wrap: Bool = true,
-    ...root: Props<Layout, Paint, A11y>,
+    ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     event select(RowKey)
 
@@ -89,19 +89,23 @@ export component Breadcrumb(
             ($StudioDensityTokens.density.section - $StudioDensityTokens.density.row) / 2,
         ),
         ...root,
-    ) @theme(patch: {
-        $AppTokens.text.primary: $StudioTokens.text.primary,
-        $AppTokens.text.secondary: $StudioTokens.text.secondary,
-        $AppTokens.text.muted: $StudioTokens.text.secondary,
-        $AppTokens.text.disabled: $StudioTokens.text.disabled,
-        $AppTokens.surface.hover: $StudioTokens.surface.hover,
-        $AppTokens.surface.pressed: $StudioTokens.surface.pressed,
-        $AppTokens.border.focus: $StudioTokens.focus.color,
-        $AppTokens.radius.xs: $StudioTokens.radius.xs,
-        $AppTokens.font.ui: $StudioTokens.font.ui,
-        $AppTokens.font.size_md: $StudioTokens.font.size_md,
-        $AppDensityTokens.control.height_xs: $StudioDensityTokens.density.row,
-    }) as export part breadcrumb = root: Skin<Paint, Layout, A11y> {
+    )
+        @theme(
+            patch: {
+                $AppTokens.text.primary: $StudioTokens.text.primary,
+                $AppTokens.text.secondary: $StudioTokens.text.secondary,
+                $AppTokens.text.muted: $StudioTokens.text.secondary,
+                $AppTokens.text.disabled: $StudioTokens.text.disabled,
+                $AppTokens.surface.hover: $StudioTokens.surface.hover,
+                $AppTokens.surface.pressed: $StudioTokens.surface.pressed,
+                $AppTokens.border.focus: $StudioTokens.focus.color,
+                $AppTokens.radius.xs: $StudioTokens.radius.xs,
+                $AppTokens.font.ui: $StudioTokens.font.ui,
+                $AppTokens.font.size_md: $StudioTokens.font.size_md,
+                $AppDensityTokens.control.height_xs: $StudioDensityTokens.density.row,
+            },
+        )
+        as export part breadcrumb = root: Skin<Paint, Typography> {
         AppBreadcrumbList(wrap: effective_wrap, gap: $StudioTokens.space.xs) {
             for item, index in items key item.id {
                 let is_current = index + 1 == len(items)
@@ -112,7 +116,7 @@ export component Breadcrumb(
                     gap: $StudioTokens.space.xs,
                 ) {
                     if index > 0 {
-                        AppBreadcrumbSeparator() as part separator = separator {
+                        AppBreadcrumbSeparator() as export part separator = separator {
                             slot separator {
                                 icon(
                                     $Icons.chevron_right,
@@ -168,7 +172,8 @@ export component Breadcrumb(
                             ),
                             pad_y: 0dp,
                             role: links ? .link : .button,
-                        ) as part segment = trigger {
+                        ) as export part segment = trigger {
+                            when links && !.disabled { cursor: .pointer }
                             on activate => emit self::select(item.id)
                             row(
                                 w: clamp(0dp, .fit, 1fr),

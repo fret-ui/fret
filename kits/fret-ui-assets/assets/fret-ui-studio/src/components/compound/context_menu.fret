@@ -39,6 +39,8 @@ export component ContextMenuPopupRoot(
     presentations: List<MenuPresentation> = [],
     depth_label: String = t("fret-ui-studio-menu-depth"),
     palette_label: String = t("fret-ui-studio-command-palette"),
+    show_trigger: Bool = true,
+    safe_corridor: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::ContextMenu {
     event open()
@@ -49,6 +51,7 @@ export component ContextMenuPopupRoot(
     event fallback(RowKey)
     col(
         w: .fit,
+        display: show_trigger && (has_slot(target) || has_slot()) ? .auto : .contents,
         ...root,
         open <=>? open,
         default_open: default_open,
@@ -57,6 +60,7 @@ export component ContextMenuPopupRoot(
         placement_point: placement_point,
         disabled: disabled,
         close_on_select: close_on_select,
+        safe_corridor: safe_corridor,
         a11y_label: label,
     ) as export part studio_context_menu_popup_root: Skin<Paint> {
         on open_change(open: next) => {
@@ -87,6 +91,7 @@ export component ContextMenuPopupRoot(
                                 close_on_select: close_on_select,
                                 depth_label: depth_label,
                                 palette_label: palette_label,
+                                safe_corridor: safe_corridor,
                             ) @wire(headless::ContextMenu::Entry) {
                                 on select(key) => emit self::select(key)
                                 on fallback(key) => emit self::fallback(key)
@@ -117,6 +122,7 @@ export component ContextMenuPopupRoot(
                                 w: 1fr,
                                 options: entry.items,
                                 close_on_select: entry.close_on_select ?? close_on_select,
+                                safe_corridor: safe_corridor,
                             ) @wire(headless::ContextMenu::Entry) {
                                 on select(key) => emit self::select(key)
                                 on check(request) => emit self::check(request)
@@ -205,6 +211,7 @@ export component ContextMenuSubmenu(
     item_key: RowKey,
     inout? open: Bool,
     disabled: Bool = false,
+    safe_corridor: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event open_change(Bool)
@@ -218,6 +225,7 @@ export component ContextMenuSubmenu(
         value: item_key,
         open <=>? open,
         disabled: disabled,
+        safe_corridor: safe_corridor,
     ) @wire(headless::ContextMenu::Entry) as export part entry: Skin<Paint> {
         on open_change(open: next) => emit self::open_change(next)
         on dismiss => emit self::dismiss()

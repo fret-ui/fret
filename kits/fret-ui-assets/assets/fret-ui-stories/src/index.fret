@@ -80,6 +80,8 @@ export { Story as GameOverlaysAndDialogue } from "./game/overlays_and_dialogue.f
 
 export { Story as GamePauseMenu } from "./game/pause_menu.fret"
 
+export { Story as GameRpgSystems } from "./game/rpg_systems.fret"
+
 export { Story as GameTacticalHud } from "./game/tactical_hud.fret"
 
 export { Story as GameTransitionCurtain } from "./game/transition_curtain.fret"

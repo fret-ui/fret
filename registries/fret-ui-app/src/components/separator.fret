@@ -46,7 +46,7 @@ export component Separator(
         if has_label {
             frame(
                 w: vertical ? $AppTokens.space.hairline : 1fr,
-                h: vertical ? 1fr : $AppTokens.space.hairline,
+                h: vertical ? clamp(8dp, 1fr, .unbounded) : $AppTokens.space.hairline,
                 skin: SeparatorLineSkin,
                 a11y: .decorative,
             ) as export part line: Skin<Paint>
@@ -57,7 +57,7 @@ export component Separator(
             ) as export part label: Skin<Paint, Typography>
             frame(
                 w: vertical ? $AppTokens.space.hairline : 1fr,
-                h: vertical ? 1fr : $AppTokens.space.hairline,
+                h: vertical ? clamp(8dp, 1fr, .unbounded) : $AppTokens.space.hairline,
                 skin: SeparatorLineSkin,
                 a11y: .decorative,
             ) as export part line: Skin<Paint>

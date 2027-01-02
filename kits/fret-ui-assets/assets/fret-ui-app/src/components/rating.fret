@@ -68,7 +68,8 @@ export skin RatingItemSkin(filled: Bool = true) {
 }
 
 export component Rating(
-    inout value: Number = state(0.0),
+    inout? value: Number,
+    default_value: Number = 0.0,
     count: Number = 5.0,
     allow_half: Bool = false,
     allow_clear: Bool = false,
@@ -78,26 +79,25 @@ export component Rating(
     item_label: String = "",
     show_value: Bool = false,
     invalid: Bool = false,
-    aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Rating {
     event change(Number)
-    let is_invalid = invalid || aria_invalid
     let extent = app_target($env.pointer_coarse, max(32dp, 2rem))
     flow &rating(
         dir: .row,
         wrap: show_value,
-        skin: RatingSkin(invalid: is_invalid),
+        skin: RatingSkin(invalid: invalid),
         w: .fit,
         h: .fit,
         ...root,
         value <=>? value,
+        default_value: default_value,
         count: count,
         allow_half: allow_half,
         allow_clear: allow_clear,
         read_only: read_only,
         disabled: disabled,
-        aria_invalid: is_invalid,
+        aria_invalid: invalid,
         a11y_label: a11y_label,
         item_label: item_label,
     ) as export part root: Skin<Paint> {

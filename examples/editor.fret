@@ -311,7 +311,7 @@ export component EditorWorkspace() {
                                             skin: WorkbenchButton,
                                             a11y_label: "Smaller asset tiles",
                                         ) as part asset_zoom_out {
-                                            on press => emit editor_asset_zoom_out()
+                                            on click => emit editor_asset_zoom_out()
                                             text("−", selectable: false)
                                         }
                                         text &asset_zoom(
@@ -324,7 +324,7 @@ export component EditorWorkspace() {
                                             skin: WorkbenchButton,
                                             a11y_label: "Larger asset tiles",
                                         ) as part asset_zoom_in {
-                                            on press => emit editor_asset_zoom_in()
+                                            on click => emit editor_asset_zoom_in()
                                             text("+", selectable: false)
                                         }
                                     }
@@ -400,7 +400,7 @@ export component EditorWorkspace() {
             ConfirmDialog(
                 key: "editor_close_confirmation",
                 attached: true,
-                open: true,
+                default_open: true,
                 title: "Discard unsaved changes?",
                 description: "Closing will discard your unsaved scene changes.",
                 request_cancel: true,
@@ -430,7 +430,7 @@ export component EditorConsole() {
                 skin: WorkbenchButton,
                 a11y_label: editor_window_action,
             ) as part console_window {
-                on press => emit editor_window()
+                on click => emit editor_window()
                 text(editor_window_action, selectable: false)
             }
         }
@@ -454,16 +454,16 @@ export component EditorConsole() {
             fill tools {
                 button &row_mode(skin: WorkbenchButton, a11y_label: editor_row_mode_text)
                     as part row_mode {
-                    on press => emit editor_row_mode()
+                    on click => emit editor_row_mode()
                     text(editor_row_mode_text, selectable: false)
                 }
                 button &latest(skin: WorkbenchButton, a11y_label: "Latest") as part latest {
-                    on press => emit editor_latest()
+                    on click => emit editor_latest()
                     text("Latest", selectable: false)
                 }
                 button &append(key: "append", skin: WorkbenchButton, a11y_label: "Append entry")
                     as part append {
-                    on press => emit editor_append()
+                    on click => emit editor_append()
                     text("Append entry", selectable: false)
                 }
             }
@@ -482,7 +482,7 @@ export component EditorPreview() {
         row(skin: WorkbenchToolbar) {
             button &preview_window(skin: WorkbenchButton, a11y_label: editor_preview_window_action)
                 as part preview_window {
-                on press => emit editor_preview_window()
+                on click => emit editor_preview_window()
                 text(editor_preview_window_action, selectable: false)
             }
         }
@@ -524,7 +524,7 @@ export component DetachedInspector() {
                 pad: 10dp,
                 bg: $Studio.surface.control,
             ) as part panel_unpin {
-                on press => emit panel_unpin()
+                on click => emit panel_unpin()
                 text("Follow active document", selectable: false)
             }
         }

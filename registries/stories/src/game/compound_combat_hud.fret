@@ -123,7 +123,7 @@ export component RaidHud(active: List<game::AuraEffect> = effects) {
                             game::AuraStripIcon()
                             text(aura.label, hit: .none)
                             game::AuraStripStacks()
-                            game::AuraStripTimer(duration: 10.0)
+                            game::AuraStripTimer(duration: 10s)
                         }
                     }
                     fill {

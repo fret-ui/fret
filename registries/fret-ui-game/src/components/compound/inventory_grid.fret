@@ -24,6 +24,7 @@ export skin InventoryDragOverlaySkin {
         bg: $GameTokens.curtain
         bg_clip: .border_box
         box_shadow: null
+        opacity: 1.0
     }
 }
 
@@ -92,6 +93,7 @@ export component InventoryGridTransfer(
     out dragging: Bool = &transfer.dragging
 
     let scale = $GameViewportTokens.scale
+    let show_overlay = has_slot(drag_overlay) || drag_label != ""
 
     stack &transfer(
         skin: HudTypography,
@@ -110,13 +112,14 @@ export component InventoryGridTransfer(
         }
         frame &drag_overlay(
             key: "inventory-drag-overlay",
-            skin: InventoryDragOverlaySkin,
-            w: clamp(56dp * scale, .fit, 160dp * scale),
-            h: clamp(40dp * scale, .fit, 72dp * scale),
+            skin: show_overlay ? InventoryDragOverlaySkin : null,
+            display: show_overlay ? .auto : .none,
+            w: show_overlay ? clamp(56dp * scale, .fit, 160dp * scale) : 0dp,
+            h: show_overlay ? clamp(40dp * scale, .fit, 72dp * scale) : 0dp,
             align_x: .center,
             align_y: .center,
             anchor: .top_start,
-            opacity: &transfer.dragging ? 0.94 : 0.0,
+            opacity: show_overlay && &transfer.dragging ? ($GameTokens.high_contrast ? 1.0 : 0.94) : 0.0,
             hit: .none,
             a11y: .decorative,
         )

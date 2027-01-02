@@ -146,7 +146,11 @@ export component KillFeedRow(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     let scale = $GameViewportTokens.scale
-    let snap = hud_reduced_motion()
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     let actor_color = faction_ink(entry.actor_faction)
     let target_color = faction_ink(entry.target_faction)
     let stripe_color = entry.local_involved ? $GameTokens.accent : actor_color

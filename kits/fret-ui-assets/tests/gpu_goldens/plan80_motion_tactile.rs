@@ -731,7 +731,7 @@ export component Main() {
             Badge(label: "C1 Interruptible")
         }
         Card(w: 100%, title: "Collapsible Panel", show_footer: false) {
-            CollapsibleRoot(key: "col_root", open: open, reveal_duration: 200) {
+            CollapsibleRoot(key: "col_root", open: open, reveal_duration: 200ms) {
                 CollapsibleTrigger(label: "Spring Reveal Details")
                 CollapsibleContent {
                     col(w: 100%, gap: 8dp) {

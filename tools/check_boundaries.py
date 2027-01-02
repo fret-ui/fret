@@ -1570,7 +1570,6 @@ EXISTING_REGISTRY_SHELLS = {
     ("fret-ui-studio", "OutlinerPoolActionButton", "button", "accessory"),
     ("fret-ui-studio", "PickerButton", "button", "action"),
     ("fret-ui-studio", "ProfilerFlameGraph", "button", "span"),
-    ("fret-ui-studio", "StudioDataTableRowView", "row", "row"),
     ("fret-ui-studio", "SwatchButton", "button", "swatch"),
 }
 

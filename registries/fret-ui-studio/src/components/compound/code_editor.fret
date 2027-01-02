@@ -444,6 +444,7 @@ export component CodeEditorFoldToggle(inout folded: Bool = state(false)) wraps h
         Icon(
             glyph: folded ? $Icons.chevron_right : $Icons.chevron_down,
             size: $StudioTokens.control.icon_size,
+            mirror_rtl: true,
             a11y: .decorative,
         )
     }

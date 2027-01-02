@@ -25,6 +25,8 @@ struct State {
     outcome: Option<Outcome>,
     #[cfg(target_os = "linux")]
     portal: Arc<fret_platform_linux::file_dialog::PortalCancelToken>,
+    #[cfg(target_os = "linux")]
+    parent_window: Option<String>,
 }
 
 // Revocation and dispatch compete for one notification. Once claimed, a callback
@@ -51,6 +53,8 @@ pub struct NativeFileDialogProvider {
     sender: Option<mpsc::SyncSender<(Request, Ticket)>>,
     worker: Option<thread::JoinHandle<()>>,
     runner: Option<Runner>,
+    #[cfg(target_os = "linux")]
+    parent_window: Option<String>,
 }
 
 impl fmt::Debug for NativeFileDialogProvider {
@@ -81,6 +85,35 @@ impl NativeFileDialogProvider {
             runner: Some(Arc::new(run_native)),
             #[cfg(not(any(target_os = "windows", target_os = "linux")))]
             runner: None,
+            #[cfg(target_os = "linux")]
+            parent_window: None,
+        }
+    }
+
+    /// Attach a native parent window handle so dialogs can anchor to it when supported
+    /// (for example, X11 `x11:<hex-xid>` parent identifiers on the XDG FileChooser portal).
+    #[must_use]
+    pub fn with_parent_window_handle(
+        mut self,
+        handle: raw_window_handle::WindowHandle<'_>,
+    ) -> Self {
+        self.set_parent_window_handle(Some(handle));
+        self
+    }
+
+    /// Update or clear the native parent window handle used for subsequent dialogs.
+    pub fn set_parent_window_handle(
+        &mut self,
+        handle: Option<raw_window_handle::WindowHandle<'_>>,
+    ) {
+        #[cfg(target_os = "linux")]
+        {
+            self.parent_window =
+                handle.and_then(|handle| portal_parent_window_from_handle(handle.as_raw()));
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = handle;
         }
     }
 
@@ -128,6 +161,10 @@ impl FileDialogProvider for NativeFileDialogProvider {
             return false;
         }
         let ticket = Ticket::default();
+        #[cfg(target_os = "linux")]
+        {
+            lock_recover(&ticket).parent_window = self.parent_window.clone();
+        }
         if let Some(run) = self.runner.clone() {
             if !self.enqueue(run, request, ticket.clone()) {
                 return false;
@@ -290,6 +327,18 @@ fn decode_uri(uri: &str) -> Result<std::path::PathBuf, &'static str> {
         .ok_or("Expected a local file URI")
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn portal_parent_window_from_handle(handle: raw_window_handle::RawWindowHandle) -> Option<String> {
+    let xid = match handle {
+        raw_window_handle::RawWindowHandle::Xlib(handle) => {
+            u32::try_from(handle.window).ok().filter(|&id| id != 0)?
+        }
+        raw_window_handle::RawWindowHandle::Xcb(handle) => handle.window.get(),
+        _ => return None,
+    };
+    Some(format!("x11:{xid:x}"))
+}
+
 #[cfg(target_os = "linux")]
 fn run_native(request: &Request, ticket: &Ticket) -> Outcome {
     use fret_platform_linux::file_dialog as dialog;
@@ -300,9 +349,13 @@ fn run_native(request: &Request, ticket: &Ticket) -> Outcome {
         Kind::Save => dialog::Kind::Save,
     };
     let token = format!("fret_{}", uuid::Uuid::new_v4().simple());
-    let cancel = lock_recover(ticket).portal.clone();
+    let (cancel, parent_window) = {
+        let state = lock_recover(ticket);
+        (state.portal.clone(), state.parent_window.clone())
+    };
     match dialog::choose_uris(
         kind,
+        parent_window.as_deref(),
         request.title(),
         request.default_name(),
         request.default_directory(),
@@ -498,6 +551,39 @@ mod tests {
         drop(service);
         release.wait();
         assert!(now.elapsed() < crate::worker::SHUTDOWN_TIMEOUT + Duration::from_secs(1));
+    }
+
+    #[test]
+    fn portal_parent_window_formats_x11_handles_and_ignores_others() {
+        use raw_window_handle::{
+            RawWindowHandle, Win32WindowHandle, XcbWindowHandle, XlibWindowHandle,
+        };
+        use std::num::{NonZeroIsize, NonZeroU32};
+
+        assert_eq!(
+            portal_parent_window_from_handle(RawWindowHandle::Xlib(XlibWindowHandle::new(
+                0x2a00ff
+            )))
+            .as_deref(),
+            Some("x11:2a00ff")
+        );
+        assert_eq!(
+            portal_parent_window_from_handle(RawWindowHandle::Xlib(XlibWindowHandle::new(0))),
+            None
+        );
+        assert_eq!(
+            portal_parent_window_from_handle(RawWindowHandle::Xcb(XcbWindowHandle::new(
+                NonZeroU32::new(0x1234abcd).unwrap()
+            )))
+            .as_deref(),
+            Some("x11:1234abcd")
+        );
+        assert_eq!(
+            portal_parent_window_from_handle(RawWindowHandle::Win32(Win32WindowHandle::new(
+                NonZeroIsize::new(1).unwrap()
+            ))),
+            None
+        );
     }
 
     #[cfg(target_os = "linux")]

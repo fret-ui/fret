@@ -25,9 +25,13 @@ export enum InputGroupAddonAlign { InlineStart, InlineEnd, BlockStart, BlockEnd 
 
 context group_orientation: LayoutOrientation = .Horizontal
 
-export skin InputGroupSkin(vertical: Bool = false, invalid: Bool = false) {
-    ...FieldSkin(invalid: invalid)
-    h: vertical ? .fit : clamp($AppDensityTokens.control.height, .fit, .unbounded)
+export skin InputGroupSkin(vertical: Bool = false, invalid: Bool = false, coarse: Bool = false) {
+    ...FieldSkin(invalid: invalid, coarse: coarse)
+    h: vertical ? .fit : clamp(
+        app_target(coarse, $AppDensityTokens.control.height),
+        .fit,
+        .unbounded,
+    )
     pad_x: vertical ? 0dp : $AppTokens.space.xs
     pad_y: vertical ? 0dp : $AppDensityTokens.control.tray_pad
     gap: vertical ? 0dp : $AppDensityTokens.control.pad_x
@@ -62,7 +66,7 @@ export component InputGroup(
         dir: vertical ? .col : .row,
         wrap: false,
         w: 100%,
-        skin: InputGroupSkin(vertical: vertical, invalid: invalid),
+        skin: InputGroupSkin(vertical: vertical, invalid: invalid, coarse: $env.pointer_coarse),
         align_y: vertical ? .stretch : .center,
         ...root,
         role: .group,

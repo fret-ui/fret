@@ -108,7 +108,11 @@ export(package) component TurnTimelineEntry(
 ) {
     consume turn_active as active
     let current = unit.id == active
-    let snap = hud_reduced_motion()
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     let side = match unit.faction {
         .Enemy => enemy_label,
         .Neutral => neutral_label,

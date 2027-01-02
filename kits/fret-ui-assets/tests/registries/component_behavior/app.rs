@@ -2249,13 +2249,13 @@ extern readonly open: Bool = "open"
 extern readonly expanded: RowKey? = "expanded"
 extern note: String = "note""#,
         r#"
-Collapsible(label: "Section", open: open, reveal_duration: 0) {
+Collapsible(label: "Section", open: open, reveal_duration: 0ms) {
     text_input(key: "child_input", value <=> note, w: 160dp, h: 32dp)
 }
 Accordion(
     items: [{ id: 1u64, label: "One" }],
     expanded: expanded,
-    reveal_duration: 0,
+    reveal_duration: 0ms,
 ) {
     fill content {
         text_input(key: "acc_input", value <=> note, w: 160dp, h: 32dp)

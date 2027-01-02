@@ -85,7 +85,7 @@ export component DateField(
                 overflow_wrap: .anywhere,
             )
         }
-        DateSegments(view: view) {
+        DateSegments(view: view, disabled: disabled, read_only: read_only) {
             export part { year, month, date_day }
         }
         if view.invalid && view.error != null {
@@ -103,6 +103,8 @@ skin DateSegmentSkin(coarse: Bool = false) {
 
 export component DateSegments(
     view: DateFieldView,
+    disabled: Bool = false,
+    read_only: Bool = false,
     year_label: String = t("fret-ui-app-year"),
     month_label: String = t("fret-ui-app-month"),
     day_label: String = t("fret-ui-app-day"),
@@ -120,6 +122,8 @@ export component DateSegments(
         direction: .ltr,
         align_y: .center,
         ...root,
+        disabled: disabled,
+        read_only: read_only,
         aria_invalid: view.invalid,
     ) as export part frame: Skin<Paint> @visual_from(&segments, .focused) {
         flow &segments(
@@ -133,14 +137,18 @@ export component DateSegments(
                 // Keep each separator with its segment when a narrow field wraps.
                 row(w: clamp(0dp, .fit, 100%), gap: 2dp, align_y: .center) {
                     if index > 0 {
-                        text(view.separator, color: $AppTokens.text.muted, a11y: .decorative) {
-                            when .disabled { color: $AppTokens.text.disabled }
-                        }
+                        text(
+                            view.separator,
+                            color: disabled ? $AppTokens.text.disabled : $AppTokens.text.muted,
+                            a11y: .decorative,
+                        )
                     }
                     match segment.key {
                         "year" => {
                             frame(
                                 skin: DateSegmentSkin(coarse: coarse),
+                                disabled: disabled,
+                                read_only: read_only,
                                 a11y_label: year_label,
                                 aria_invalid: view.invalid,
                             ) as export part year: Skin<Paint, Typography> {
@@ -150,6 +158,8 @@ export component DateSegments(
                         "month" => {
                             frame(
                                 skin: DateSegmentSkin(coarse: coarse),
+                                disabled: disabled,
+                                read_only: read_only,
                                 a11y_label: month_label,
                                 aria_invalid: view.invalid,
                             ) as export part month: Skin<Paint, Typography> {
@@ -159,6 +169,8 @@ export component DateSegments(
                         _ => {
                             frame(
                                 skin: DateSegmentSkin(coarse: coarse),
+                                disabled: disabled,
+                                read_only: read_only,
                                 a11y_label: day_label,
                                 aria_invalid: view.invalid,
                             ) as export part date_day: Skin<Paint, Typography> {

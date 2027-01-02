@@ -32,15 +32,15 @@ export(package) skin EditorInk {
 
 export(package) skin SingleLineEditorInk(coarse: Bool = false) {
     ...EditorInk
-    h: clamp(app_target(coarse, 1.25rem), .fit, .unbounded)
+    h: clamp(1.25rem, .fit, .unbounded)
     overflow: .clip
 }
 
-export skin FieldSkin(invalid: Bool = false, size: ControlSize = .Md) {
+export skin FieldSkin(invalid: Bool = false, size: ControlSize = .Md, coarse: Bool = false) {
     ...EditorInk
     let danger_halo = with_alpha($AppTokens.status.danger, $AppTokens.focus.invalid_alpha)
     h: clamp(
-        max(control_height(size), size == .Sm ? 1.5rem : 1.75rem),
+        max(app_target(coarse, control_height(size)), size == .Sm ? 1.5rem : 1.75rem),
         .fit,
         size == .Lg ? 96dp : 88dp,
     )

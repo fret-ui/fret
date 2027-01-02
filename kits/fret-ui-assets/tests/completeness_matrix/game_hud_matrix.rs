@@ -545,7 +545,7 @@ export component Scene() {{
                         ResourceBar(label: "Shield", kind: .Shield, current: 0.50, readout: "50 / 100", w: 260dp)
                     }}
                     CastBar(spell: "Nova", progress: 0.65, remaining_seconds: 1.4)
-                    PerfOverlay(fps: 120.0, frame_ms: 8.3, draw_calls: 420, memory_mib: 512.0)
+                    PerfOverlay(fps: 120.0, frame_time: 8.3ms, draw_calls: 420, memory_mib: 512.0)
                     PartyFrame(members: [{{ id: 1u64, name: "Vanguard", role_label: "Tank", health: 0.82 }}])
                     InventoryGrid(slots: [{{ id: 1u64, label: "Medkit", quantity: 3 }}])
                     StatDiffCard(stats: [{{ id: 1u64, label: "Armor", equipped: 40, candidate: 52 }}])
@@ -665,7 +665,7 @@ export component Scene() {
                 VitalBar(label: "Health", current: 0.6, readout: "60 / 100", w: 360dp)
                 ResourceBar(label: "Energy", kind: .Mana, current: 0.4, readout: "40 / 100", w: 360dp)
                 CastBar(spell: "Barrier", progress: 0.5, remaining_seconds: 1.8)
-                PerfOverlay(fps: 90.0, frame_ms: 11.1, draw_calls: 310, memory_mib: 410.0)
+                PerfOverlay(fps: 90.0, frame_time: 11.1ms, draw_calls: 310, memory_mib: 410.0)
                 Scoreboard(teams: [{
                     id: 1u64,
                     label: "Blue",
@@ -717,7 +717,7 @@ export component Scene() {
                 }
                 CastBar(spell: "Pulse", progress: 0.4, remaining_seconds: 2.5)
                 ResourceBar(label: "Health", readout: "80 / 100", current: 0.8, w: 300dp)
-                PerfOverlay(fps: 60.0, frame_ms: 16.6, draw_calls: 256, memory_mib: 384.0)
+                PerfOverlay(fps: 60.0, frame_time: 16.6ms, draw_calls: 256, memory_mib: 384.0)
             }
         }
     }

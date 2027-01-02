@@ -1,8 +1,15 @@
 @fret(1)
-
 import "@fret_ui/app" as app
 
-import { dark, light, pine_light, high_contrast, compact, regular, comfortable } from "@fret_ui/app/themes"
+import {
+    dark,
+    light,
+    pine_light,
+    high_contrast,
+    compact,
+    regular,
+    comfortable,
+} from "@fret_ui/app/themes"
 
 import { Icons } from "@fret_ui/icons"
 
@@ -28,7 +35,11 @@ fn drop_tab_4(xs: List<app::WorkspaceTab>, id: RowKey) -> List<app::WorkspaceTab
     let b = xs[1]
     let c = xs[2]
     let d = xs[3]
-    a.id == id ? [b, c, d] : b.id == id ? [a, c, d] : c.id == id ? [a, b, d] : d.id == id ? [a, b, c] : xs
+    a.id == id ? [b, c, d] : b.id == id ? [a, c, d] : c.id == id ? [a, b, d] : d.id == id ? [
+        a,
+        b,
+        c,
+    ] : xs
 }
 
 fn remove_tab(xs: List<app::WorkspaceTab>, id: RowKey) -> List<app::WorkspaceTab> {
@@ -60,13 +71,8 @@ export component Demo() {
     )
         @theme(
             apply: [
-                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
-                    : theme_name == "pine" ? pine_light
-                    : theme_name == "light" || $env.color_scheme == "light" ? light
-                    : dark,
-                density_name == "compact" ? compact
-                    : density_name == "comfortable" ? comfortable
-                    : regular,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast : theme_name == "pine" ? pine_light : theme_name == "light" || $env.color_scheme == "light" ? light : dark,
+                density_name == "compact" ? compact : density_name == "comfortable" ? comfortable : regular,
             ],
         ) {
         col(w: 100%, h: .fit, pad: $app::AppTokens.space.xl, gap: $app::AppTokens.space.lg) {
@@ -75,38 +81,49 @@ export component Demo() {
                 description: "Pinned, dirty-indicator, badge, and closable document tabs with middle-click close.",
                 show_footer: false,
             ) {
-                app::TabPanel(
-                    w: 100%,
-                    tabs: docs,
-                    active <=> active_doc,
-                    variant: .Tab,
-                ) {
+                app::TabPanel(w: 100%, tabs: docs, active <=> active_doc, variant: .Tab) {
                     on close(id) => {
                         set docs = remove_tab(docs, id)
                         if active_doc == id {
                             set active_doc = 1u64
                         }
                     }
-                    col(
-                        w: 100%,
-                        pad: $app::AppTokens.space.md,
-                        gap: $app::AppTokens.space.sm,
-                    ) {
+                    col(w: 100%, pad: $app::AppTokens.space.md, gap: $app::AppTokens.space.sm) {
                         text(
-                            active_doc == 1u64 ? "index.fret — Pinned workspace entry point (cannot be closed)."
-                                : active_doc == 2u64 ? "button.fret — Unsaved changes (amber dirty indicator dot)."
-                                : active_doc == 3u64 ? "themes.fret — 4 theme scopes: Dark, Light, Pine, High Contrast."
-                                : "host.rs — Native AppHost integration entry point.",
+                            active_doc == 1u64 ? "index.fret — Pinned workspace entry point (cannot be closed)." : active_doc == 2u64 ? "button.fret — Unsaved changes (amber dirty indicator dot)." : active_doc == 3u64 ? "themes.fret — 4 theme scopes: Dark, Light, Pine, High Contrast." : "host.rs — Native AppHost integration entry point.",
                             color: $app::AppTokens.text.secondary,
                         )
                         if len(docs) < 4 {
                             app::Button(label: "Restore Tabs", variant: .Outline, size: .Sm) {
                                 on activate => {
                                     set docs = [
-                                        { id: 1u64, label: "index.fret", icon: $Icons.home, pinned: true, closable: false },
-                                        { id: 2u64, label: "button.fret", icon: $Icons.file, dirty: true, closable: true },
-                                        { id: 3u64, label: "themes.fret", icon: $Icons.palette, badge: "4", closable: true },
-                                        { id: 4u64, label: "host.rs", icon: $Icons.file, closable: true },
+                                        {
+                                            id: 1u64,
+                                            label: "index.fret",
+                                            icon: $Icons.home,
+                                            pinned: true,
+                                            closable: false,
+                                        },
+                                        {
+                                            id: 2u64,
+                                            label: "button.fret",
+                                            icon: $Icons.file,
+                                            dirty: true,
+                                            closable: true,
+                                        },
+                                        {
+                                            id: 3u64,
+                                            label: "themes.fret",
+                                            icon: $Icons.palette,
+                                            badge: "4",
+                                            closable: true,
+                                        },
+                                        {
+                                            id: 4u64,
+                                            label: "host.rs",
+                                            icon: $Icons.file,
+                                            closable: true,
+                                        },
                                     ]
                                 }
                             }
@@ -119,12 +136,14 @@ export component Demo() {
                 description: "Roving arrow-key focus, Home/End traversal, and animated sliding indicator.",
                 show_footer: false,
             ) {
-                app::Tabs(items: basic_tabs, selected <=> active_basic, label: "Component sections") {
+                app::Tabs(
+                    items: basic_tabs,
+                    selected <=> active_basic,
+                    label: "Component sections",
+                ) {
                     fill panel {
                         text(
-                            active_basic == 1u64 ? "Overview: Retained component tree with O(1) skin predicate evaluation."
-                                : active_basic == 2u64 ? "Tokens: Scoped @theme overrides with zero remounting."
-                                : "Accessibility: Full WAI-ARIA tablist roles projected to AccessKit.",
+                            active_basic == 1u64 ? "Overview: Retained component tree with O(1) skin predicate evaluation." : active_basic == 2u64 ? "Tokens: Scoped @theme overrides with zero remounting." : "Accessibility: Full WAI-ARIA tablist roles projected to AccessKit.",
                             color: $app::AppTokens.text.muted,
                             font_size: $app::AppTokens.font.size_sm,
                         )

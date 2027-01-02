@@ -982,6 +982,14 @@ impl Layers {
         self.hover_kind() && self.hover_output_mask != 0
     }
 
+    pub(in crate::runtime) fn content_node(&self) -> Option<NodeId> {
+        self.content
+    }
+
+    pub(in crate::runtime) fn lock_delay_is_zero(&self) -> bool {
+        self.lock_delay.is_some_and(|delay| delay.is_zero())
+    }
+
     pub(in crate::runtime) fn hover_outputs(&self, tree: &UiTree) -> (bool, f64, i64) {
         if !self.hover_kind() || !self.presented(tree) {
             return (false, 0.0, 0);

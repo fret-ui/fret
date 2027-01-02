@@ -16,12 +16,7 @@ import {
     DockTab,
 } from "../dock_tab_bar.fret"
 
-import {
-    SortableRoot,
-    SortableDragEvent,
-    SortableMoveEvent,
-    TooltipProvider,
-} from "@fret_ui/app"
+import { SortableRoot, SortableDragEvent, SortableMoveEvent, TooltipProvider } from "@fret_ui/app"
 
 import { StudioCollectionScrollBar } from "../scroll_area.fret"
 

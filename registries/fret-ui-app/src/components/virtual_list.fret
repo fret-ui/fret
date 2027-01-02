@@ -72,10 +72,7 @@ export component VirtualList<T>(
             h: 100%,
             pad: pad,
             axis: horizontal ? .x : .y,
-            overscroll: match overscroll {
-                .Contain | .None => .contain,
-                .Auto => .propagate,
-            },
+            overscroll: match overscroll { .Contain | .None => .contain, .Auto => .propagate },
             scroll_bounce: scroll_bounce,
             a11y_label: label,
         ) @wire(headless::ScrollArea::Viewport) as export part viewport: Skin<Layout, Paint> {

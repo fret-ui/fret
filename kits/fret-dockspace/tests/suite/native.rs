@@ -191,6 +191,128 @@ fn a_tab_drag_cancels_its_preview_or_opens_exactly_one_native_window() {
 }
 
 #[test]
+fn pointer_up_on_desktop_preserves_tear_off_across_subpixel_release_delta() {
+    let main = SurfaceId::const_new::<1>();
+    let pane = ItemId::const_new::<1>();
+    let layout = DockLayout::new([DockSurface::new(
+        main,
+        DockRoot::new(
+            RootId::const_new::<1>(),
+            DockNode::tabs([pane, ItemId::const_new::<2>()]),
+        ),
+    )])
+    .unwrap();
+    let mut dock = Dockspace::from_layout(
+        layout,
+        DockPolicy {
+            allow_multiview: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let area = PhysicalRect::new(-1920.0, 0.0, 1920.0, 1200.0).unwrap();
+    let move_desktop = DesktopDragInput {
+        cursor: PhysicalPoint::new(-960.0, 200.0).unwrap(),
+        hovered_surface: None,
+        hovered_local_pos: None,
+        over_foreign_window: false,
+        over_own_chrome: false,
+        monitors: vec![MonitorWorkArea::physical(
+            area,
+            area,
+            ScaleFactor::new(1.5).unwrap(),
+            false,
+        )],
+        viewports: Vec::new(),
+    };
+    let mut release_desktop = move_desktop.clone();
+    release_desktop.cursor = PhysicalPoint::new(-959.5, 200.25).unwrap();
+
+    let mut chrome = DockChromeState::new();
+    let mut input = DockInputController::new();
+    let mut text = TextLayoutCache::new();
+    let mut titles = TabTextNodes::new();
+    let style = TextStyle::default();
+    let mut labels = TabLabelMeasurer::new(
+        &mut text,
+        &mut titles,
+        style.resolve(Direction::Ltr, None, 13.0),
+        1.0,
+    );
+    let frame = chrome
+        .solve(
+            &dock,
+            main,
+            LogicalRect::new(0.0, 0.0, 640.0, 480.0).unwrap(),
+            LayoutDirection::Ltr,
+            &DefaultMetrics,
+            &mut labels,
+        )
+        .unwrap();
+    let tab = frame
+        .tabs()
+        .iter()
+        .find(|tab| tab.item() == Some(pane))
+        .unwrap();
+    let start = LogicalPoint::new(
+        f64::from(tab.bounds().x + 10.0),
+        f64::from(tab.bounds().y + tab.bounds().height * 0.5),
+    )
+    .unwrap();
+    let (route, _) = input
+        .pointer_down(
+            &mut dock,
+            &mut chrome,
+            &frame,
+            start,
+            PointerButton::Primary,
+            PointerClearance::Unobstructed,
+            &DefaultMetrics,
+        )
+        .unwrap();
+    assert_eq!(route, PointerRoute::Dock);
+
+    let outside = LogicalPoint::new(-300.0, 200.0).unwrap();
+    input
+        .pointer_move_on_desktop(
+            &mut dock,
+            &frame,
+            outside,
+            DragModifiers::default(),
+            fret_dockspace::DockPress::new(
+                PointerButton::Primary,
+                fret_core::SeatId::PRIMARY,
+                Duration::from_millis(50),
+            ),
+            &DefaultMetrics,
+            Some(move_desktop),
+        )
+        .unwrap();
+    let _ = dock.drain_effects();
+
+    let released = LogicalPoint::new(-299.75, 200.25).unwrap();
+    let finished = input
+        .pointer_up_on_desktop(
+            &mut dock,
+            &mut chrome,
+            &frame,
+            released,
+            PointerButton::Primary,
+            &DefaultMetrics,
+            Some(release_desktop),
+        )
+        .unwrap();
+    let popped = dock.item_location(pane).unwrap().surface;
+    assert_ne!(popped, main);
+    assert!(
+        finished
+            .window_effects
+            .iter()
+            .any(|effect| matches!(effect, DockEffect::OpenSurface { surface, .. } if *surface == popped))
+    );
+}
+
+#[test]
 fn native_window_lifecycle_uses_the_workspace_outbox_and_close_tokens() {
     let main = SurfaceId::const_new::<1>();
     let (source, sibling) = (ItemId::const_new::<1>(), ItemId::const_new::<2>());

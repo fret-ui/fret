@@ -1,5 +1,4 @@
 @fret(1)
-
 import "@fret_ui/app" as app
 
 import "@fret_ui/studio" as studio
@@ -30,18 +29,45 @@ const sample_frames: studio::FrameHistoryView = {
         { frame: 111u64, ms: 7.9, start: 0.833, width: 0.075, height: 0.395, over: false },
         { frame: 112u64, ms: 6.5, start: 0.916, width: 0.075, height: 0.325, over: false },
     ],
-    lines: [
-        { ms: 16.67, height: 0.833 },
-        { ms: 8.33, height: 0.417 },
-    ],
+    lines: [{ ms: 16.67, height: 0.833 }, { ms: 8.33, height: 0.417 }],
 }
 
 const sample_logs: List<studio::LogEntry> = [
-    { id: 1u64, time: "14:02:11", level: .Info, message: "Mounted HeroArmor.mesh (14,820 tris, 2 LODs)", detail: "assets/meshes/characters/HeroArmor.mesh" },
-    { id: 2u64, time: "14:02:12", level: .Success, message: "Shader cache warm — 0 steady-state frame allocations", detail: "wgpu pipeline ready in 4.2 ms" },
-    { id: 3u64, time: "14:02:14", level: .Warning, message: "Frame #105 exceeded 16.67 ms budget (17.80 ms)", detail: "Shadow cascade upload triggered spike" },
-    { id: 4u64, time: "14:02:15", level: .Error, message: "EmberCoat.mat normal map mip 3 missing — fell back to mip 2", detail: "Re-import with BC5 compression enabled" },
-    { id: 5u64, time: "14:02:18", level: .Info, message: "Hot-reloaded scene blueprint in 1.4 ms", detail: "Retained 100% of active viewport state" },
+    {
+        id: 1u64,
+        time: "14:02:11",
+        level: .Info,
+        message: "Mounted HeroArmor.mesh (14,820 tris, 2 LODs)",
+        detail: "assets/meshes/characters/HeroArmor.mesh",
+    },
+    {
+        id: 2u64,
+        time: "14:02:12",
+        level: .Success,
+        message: "Shader cache warm — 0 steady-state frame allocations",
+        detail: "wgpu pipeline ready in 4.2 ms",
+    },
+    {
+        id: 3u64,
+        time: "14:02:14",
+        level: .Warning,
+        message: "Frame #105 exceeded 16.67 ms budget (17.80 ms)",
+        detail: "Shadow cascade upload triggered spike",
+    },
+    {
+        id: 4u64,
+        time: "14:02:15",
+        level: .Error,
+        message: "EmberCoat.mat normal map mip 3 missing — fell back to mip 2",
+        detail: "Re-import with BC5 compression enabled",
+    },
+    {
+        id: 5u64,
+        time: "14:02:18",
+        level: .Info,
+        message: "Hot-reloaded scene blueprint in 1.4 ms",
+        detail: "Retained 100% of active viewport state",
+    },
 ]
 
 export component Demo() {
@@ -65,21 +91,17 @@ export component Demo() {
     )
         @theme(
             apply: [
-                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_high_contrast
-                    : theme_name == "pine" ? studio::slate_dark
-                    : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_light
-                    : studio::studio_dark,
-                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_app_high_contrast
-                    : theme_name == "pine" ? studio::studio_app_slate_dark
-                    : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_app_light
-                    : studio::studio_app_dark,
-                density_name == "compact" ? studio::compact
-                    : density_name == "comfortable" ? studio::studio_comfortable
-                    : studio::studio_standard,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_high_contrast : theme_name == "pine" ? studio::slate_dark : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_light : studio::studio_dark,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_app_high_contrast : theme_name == "pine" ? studio::studio_app_slate_dark : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_app_light : studio::studio_app_dark,
+                density_name == "compact" ? studio::compact : density_name == "comfortable" ? studio::studio_comfortable : studio::studio_standard,
             ],
         ) {
-        col(w: 100%, h: .fit, pad: $studio::StudioTokens.space.xl, gap: $studio::StudioTokens.space.md)
-            @container(axis: .inline) {
+        col(
+            w: 100%,
+            h: .fit,
+            pad: $studio::StudioTokens.space.xl,
+            gap: $studio::StudioTokens.space.md,
+        ) @container(axis: .inline) {
             row(w: 100%, gap: $studio::StudioTokens.space.md, align_y: .center, wrap: true) {
                 studio::AssetReferenceField(
                     label: "Primary Mesh",

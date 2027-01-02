@@ -5,7 +5,13 @@ import { GameViewportTokens } from "../../themes/desktop.fret"
 
 import { HudSafeBand, HudSafeEdgeInsetSkin, hud_safe_applied } from "../hud_safe_frame.fret"
 
-import { HudLegibleTextSkin, HudSymbols, HudTypography, hud_fade_out } from "../primitives.fret"
+import {
+    HudLegibleTextSkin,
+    HudSymbols,
+    HudTypography,
+    hud_fade_out,
+    hud_reduced_motion,
+} from "../primitives.fret"
 
 import { Faction, faction_ink } from "./scoreboard.fret"
 
@@ -23,7 +29,9 @@ export struct KillFeedEntry {
     assist: String = ""
 }
 
-keyframes kill_feed_enter { from { x: 16dp; opacity: 0.0 } to { x: 0dp; opacity: 1.0 } }
+keyframes kill_feed_enter_ltr { from { x: 16dp; opacity: 0.0 } to { x: 0dp; opacity: 1.0 } }
+
+keyframes kill_feed_enter_rtl { from { x: -16dp; opacity: 0.0 } to { x: 0dp; opacity: 1.0 } }
 
 fn modifier_glyph(modifier: KillModifier) -> String {
     match modifier {
@@ -138,7 +146,11 @@ export component KillFeedRow(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     let scale = $GameViewportTokens.scale
-    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     let actor_color = faction_ink(entry.actor_faction)
     let target_color = faction_ink(entry.target_faction)
     let stripe_color = entry.local_involved ? $GameTokens.accent : actor_color
@@ -173,13 +185,6 @@ export component KillFeedRow(
             ...root<Paint, Typography, A11y>,
         )
             @animation(
-                frames: kill_feed_enter,
-                track: "kill-enter",
-                duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.popup_enter,
-                curve: .ease_out,
-                phase: .enter,
-            )
-            @animation(
                 frames: hud_fade_out,
                 track: "kill-exit",
                 duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.toast_exit,
@@ -187,6 +192,24 @@ export component KillFeedRow(
                 phase: .exit,
             )
             as export part game_kill_feed_row: Skin<Paint, Typography, Motion> {
+            when !snap && !.rtl {
+                @animation(
+                    frames: kill_feed_enter_ltr,
+                    track: "kill-enter-ltr",
+                    duration: $GameTokens.motion.popup_enter,
+                    curve: .ease_out,
+                    phase: .enter,
+                )
+            }
+            when !snap && .rtl {
+                @animation(
+                    frames: kill_feed_enter_rtl,
+                    track: "kill-enter-rtl",
+                    duration: $GameTokens.motion.popup_enter,
+                    curve: .ease_out,
+                    phase: .enter,
+                )
+            }
             frame(
                 size: 4dp * scale,
                 margin_start: $GameTokens.space_sm * scale,

@@ -304,20 +304,22 @@ component ToolToggle(
 component ToolHint(item: ToolItem, binding: ShortcutBinding) {
     TooltipRoot(
         delay: $StudioTokens.motion.tooltip_delay,
-        lock_delay: $StudioTokens.motion.tooltip_delay,
         close_delay: $StudioTokens.motion.tooltip_close_delay,
         warm_group: "studio-tools",
         attached: true,
         side: .Bottom,
-    ) @theme(patch: {
-        $AppTokens.surface.overlay: $StudioTokens.surface.overlay,
-        $AppTokens.text.primary: $StudioTokens.text.primary,
-        $AppTokens.text.on_accent: $StudioTokens.text.primary,
-        $AppTokens.accent.primary: $StudioTokens.surface.overlay,
-        $AppTokens.border.default: $StudioTokens.border.control,
-        $AppTokens.radius.md: $StudioTokens.radius.sm,
-        $AppTokens.font.ui: $StudioTokens.font.ui,
-    }) {
+    )
+        @theme(
+            patch: {
+                $AppTokens.surface.overlay: $StudioTokens.surface.overlay,
+                $AppTokens.text.primary: $StudioTokens.text.primary,
+                $AppTokens.text.on_accent: $StudioTokens.text.primary,
+                $AppTokens.accent.primary: $StudioTokens.surface.overlay,
+                $AppTokens.border.default: $StudioTokens.border.control,
+                $AppTokens.radius.md: $StudioTokens.radius.sm,
+                $AppTokens.font.ui: $StudioTokens.font.ui,
+            },
+        ) {
         TooltipTrigger(label: item.label, attached: true) {
             slot
         }

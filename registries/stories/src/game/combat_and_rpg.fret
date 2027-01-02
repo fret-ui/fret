@@ -257,7 +257,7 @@ component Encounter() {
                     heading_level: 1,
                     w: clamp(0dp, .fit, 100%),
                 )
-                game::PerfOverlay(fps: 120.0, frame_ms: 8.3, draw_calls: 28, memory_mib: 312.4)
+                game::PerfOverlay(fps: 120.0, frame_time: 8.3ms, draw_calls: 28, memory_mib: 312.4)
             }
             InventoryShowcase()
             game::TurnTimeline(

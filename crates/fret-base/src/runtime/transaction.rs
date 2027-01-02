@@ -1545,6 +1545,23 @@ impl BaseRuntime {
         control
             .value_state
             .rebind(next, binding_changed, secret, policy);
+        if privacy_changed {
+            match &mut control.behavior {
+                Behavior::Layers(layers) if layers.has_hover_outputs() => {
+                    layers.hover_outputs_pending = true;
+                }
+                Behavior::Typewriter(tw) if tw.has_outputs() => {
+                    tw.outputs_pending = true;
+                }
+                Behavior::SlotTransfer(st) if st.has_dragging_output() => {
+                    st.outputs_pending = true;
+                }
+                Behavior::Carousel(carousel) if carousel.has_meta_outputs() => {
+                    carousel.meta_outputs_pending = true;
+                }
+                _ => {}
+            }
+        }
         // Preserve the raw observation for host echoes. A changed grid also needs to
         // re-snap an edited local slot even when its old default matches the result.
         if let Behavior::Rating(rating) = &control.behavior

@@ -746,14 +746,14 @@ export component Scene() {
                 .find(|&n| ui.tree.text_content(n).is_some_and(|t| t.as_str() == label))
                 .unwrap()
         };
-        let weight = text("▼ -3.0");
+        let weight = text("▼ -3");
         assert_eq!(
             ui.tree.style(weight).unwrap().text_color,
-            ui.tree.style(text("▲ +14.0")).unwrap().text_color
+            ui.tree.style(text("▲ +14")).unwrap().text_color
         );
         assert_eq!(
             AccessKitFrame::new(&ui).node(weight).label(),
-            Some("Better, -3.0")
+            Some("Better, -3")
         );
         let slot = ui
             .tree

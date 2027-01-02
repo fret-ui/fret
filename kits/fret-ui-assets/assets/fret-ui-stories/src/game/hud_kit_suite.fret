@@ -2,9 +2,17 @@
 @fret(1)
 @story("game.hud-kit-suite")
 
-import { GameTokens, GameViewportTokens, HudButton, HudLabel } from "@fret_ui/game"
+import {
+    GameTokens,
+    GameViewportTokens,
+    HudButton,
+    HudLabel,
+    hud_high_contrast,
+} from "@fret_ui/game"
 
 import "@fret_ui/hud_recipes" as hud
+
+export { hud_high_contrast as high_contrast } from "@fret_ui/game"
 
 tokens MinimapStoryTokens {
     marker_size: Length = 12dp
@@ -58,7 +66,13 @@ export component Story() {
         axis: .y,
         bg: $GameTokens.curtain,
         color: $GameTokens.ink,
-    ) {
+    )
+        @theme(
+            apply: [
+                $env.prefers_high_contrast ? hud_high_contrast : null,
+                $env.prefers_high_contrast ? hud::accessible : null,
+            ],
+        ) {
         col(w: 100%, h: clamp(100%, .fit, .unbounded), pad: 20dp, gap: 14dp) {
             HudLabel(label: "Relay outpost", heading: true, role: .heading, heading_level: 1)
             stack &field(

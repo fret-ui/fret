@@ -1,5 +1,4 @@
 @fret(1)
-
 import "@fret_ui/studio" as studio
 
 import { Icons } from "@fret_ui/icons"
@@ -23,27 +22,60 @@ export component Demo() {
     state rim_locked: Bool = false
     state base_locked: Bool = true
 
-    let outliner_items: List<studio::OutlinerItem> = !main_open
-        ? [{ id: 1u64, label: "MainScene", glyph: $Icons.folder, branch: true, expanded: false }]
-        : !rig_open
-            ? [
-                { id: 1u64, label: "MainScene", glyph: $Icons.folder_open, branch: true, expanded: true },
-                { id: 2u64, label: "KeyLight", glyph: $Icons.point_light, indent: 14dp },
-                { id: 3u64, label: "HeroRig", glyph: $Icons.mesh, indent: 14dp, branch: true, expanded: false },
-                { id: 5u64, label: "MainCamera", glyph: $Icons.camera, indent: 14dp },
-            ]
-            : [
-                { id: 1u64, label: "MainScene", glyph: $Icons.folder_open, branch: true, expanded: true },
-                { id: 2u64, label: "KeyLight", glyph: $Icons.point_light, indent: 14dp },
-                { id: 3u64, label: "HeroRig", glyph: $Icons.mesh, indent: 14dp, branch: true, expanded: true },
-                { id: 4u64, label: "ArmorMat", glyph: $Icons.material, indent: 28dp },
-                { id: 5u64, label: "MainCamera", glyph: $Icons.camera, indent: 14dp },
-            ]
+    let outliner_items: List<studio::OutlinerItem> = !main_open ? [
+        { id: 1u64, label: "MainScene", glyph: $Icons.folder, branch: true, expanded: false },
+    ] : !rig_open ? [
+        { id: 1u64, label: "MainScene", glyph: $Icons.folder_open, branch: true, expanded: true },
+        { id: 2u64, label: "KeyLight", glyph: $Icons.point_light, indent: 14dp },
+        {
+            id: 3u64,
+            label: "HeroRig",
+            glyph: $Icons.mesh,
+            indent: 14dp,
+            branch: true,
+            expanded: false,
+        },
+        { id: 5u64, label: "MainCamera", glyph: $Icons.camera, indent: 14dp },
+    ] : [
+        { id: 1u64, label: "MainScene", glyph: $Icons.folder_open, branch: true, expanded: true },
+        { id: 2u64, label: "KeyLight", glyph: $Icons.point_light, indent: 14dp },
+        {
+            id: 3u64,
+            label: "HeroRig",
+            glyph: $Icons.mesh,
+            indent: 14dp,
+            branch: true,
+            expanded: true,
+        },
+        { id: 4u64, label: "ArmorMat", glyph: $Icons.material, indent: 28dp },
+        { id: 5u64, label: "MainCamera", glyph: $Icons.camera, indent: 14dp },
+    ]
 
     let layer_items: List<studio::LayerItem> = [
-        { id: 1u64, label: "Bloom Pass", glyph: $Icons.layers, visible: bloom_visible, locked: bloom_locked, opacity: 85.0 },
-        { id: 2u64, label: "Rim Lighting", glyph: $Icons.light, visible: rim_visible, locked: rim_locked, opacity: 100.0 },
-        { id: 3u64, label: "Base Albedo", glyph: $Icons.material, visible: base_visible, locked: base_locked, opacity: 100.0 },
+        {
+            id: 1u64,
+            label: "Bloom Pass",
+            glyph: $Icons.layers,
+            visible: bloom_visible,
+            locked: bloom_locked,
+            opacity: 85.0,
+        },
+        {
+            id: 2u64,
+            label: "Rim Lighting",
+            glyph: $Icons.light,
+            visible: rim_visible,
+            locked: rim_locked,
+            opacity: 100.0,
+        },
+        {
+            id: 3u64,
+            label: "Base Albedo",
+            glyph: $Icons.material,
+            visible: base_visible,
+            locked: base_locked,
+            opacity: 100.0,
+        },
     ]
 
     scroll_view(
@@ -56,20 +88,17 @@ export component Demo() {
     )
         @theme(
             apply: [
-                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_high_contrast
-                    : theme_name == "pine" ? studio::slate_dark
-                    : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_light
-                    : studio::studio_dark,
-                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_app_high_contrast
-                    : theme_name == "pine" ? studio::studio_app_slate_dark
-                    : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_app_light
-                    : studio::studio_app_dark,
-                density_name == "compact" ? studio::compact
-                    : density_name == "comfortable" ? studio::studio_comfortable
-                    : studio::studio_standard,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_high_contrast : theme_name == "pine" ? studio::slate_dark : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_light : studio::studio_dark,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_app_high_contrast : theme_name == "pine" ? studio::studio_app_slate_dark : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_app_light : studio::studio_app_dark,
+                density_name == "compact" ? studio::compact : density_name == "comfortable" ? studio::studio_comfortable : studio::studio_standard,
             ],
         ) {
-        col(w: 100%, h: .fit, pad: $studio::StudioTokens.space.xl, gap: $studio::StudioTokens.space.md) {
+        col(
+            w: 100%,
+            h: .fit,
+            pad: $studio::StudioTokens.space.xl,
+            gap: $studio::StudioTokens.space.md,
+        ) {
             studio::InspectorSection(label: "Scene Outliner", expanded <=> section_open) {
                 studio::TreeOutliner(
                     mode: .Inline,

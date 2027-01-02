@@ -18,9 +18,12 @@ export fn hud_coarse_hit_slop(visual_size: Length, coarse: Bool = false) -> Leng
 }
 
 /// Unified reduced-motion gate across Game/HUD animations, FLIP transitions, and ambient pulses.
-export fn hud_reduced_motion(instant: Bool = false) -> Bool {
-    $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast || instant
-}
+export fn hud_reduced_motion(
+    prefers_reduced_motion: Bool,
+    prefers_high_contrast: Bool,
+    theme_high_contrast: Bool,
+    instant: Bool = false,
+) -> Bool = prefers_reduced_motion || prefers_high_contrast || theme_high_contrast || instant
 
 export skin HudTypography {
     color: $GameTokens.ink
@@ -378,7 +381,11 @@ export(package) component ObjectiveBannerSurface(
         .Urgent => $GameTokens.signal.warning,
         .Complete => $GameTokens.resource.health,
     }
-    let snap = hud_reduced_motion()
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     col &objective(
         skin: HudSafeEdgeInsetSkin(
             top: true,
@@ -778,7 +785,7 @@ component RetainedResourceTrack() wraps headless::GameResourceBar {
 }
 
 /// In retained mode attach GameHudMount to hud-resource and project before first paint.
-/// Pass a non-zero `slant` (e.g. `-12deg`) for stylized kinetic angled bars; overlay children are counter-skewed.
+/// Pass a non-zero `slant` (e.g. `-12deg`) for stylized kinetic angled bars; overlay children render unskewed above the track.
 export component CombatVitalsTrack(
     segmented: Bool = false,
     segment: Int? = null,
@@ -791,76 +798,79 @@ export component CombatVitalsTrack(
     let scale = $GameViewportTokens.scale
     let count = segmented && segment != null ? 4 : 1
     let current = value * count - (segment ?? 0)
-    let snap = hud_reduced_motion()
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     let slanted = slant != 0deg
     consume vital_critical as critical
-    stack(
-        w: .fill,
-        h: 14dp * scale,
-        bg: $GameTokens.track,
-        radius: .concentric,
-        corner_smoothing: $GameTokens.radius_smoothing,
-        hit: .none,
-        overflow: .clip,
-        border: {
-            width: $GameTokens.outline_width,
-            color: critical ? $GameTokens.signal.danger : $GameTokens.outline,
-        },
-        border_style: .solid,
-        transform: { skew_x: slant },
-        ...root,
-    ) as export part game_combat_vitals_track: Skin<Paint> {
-        when slanted && .rtl { transform: { skew_x: -slant } }
-        when .high_contrast && critical { border_style: .dashed }
-        provide vital_segment: segment
-        provide vital_segments: count
-        when segment != null && !retained && critical && current > 0.0 && !snap && !.reduced_motion && !.high_contrast {
-            @animation(
-                frames: danger_pulse,
-                duration: $GameTokens.motion.hold_confirm,
-                iterations: .infinite,
-                direction: .alternate,
-                track: "critical-health",
-                curve: .ease_in_out,
-            )
-        }
-        if retained {
-            RetainedResourceTrack()
-        } else {
-            slot {
-                CombatVitalsTrail()
-                CombatVitalsFill()
-            }
-            let amount = shield * count - (segment ?? 0)
-            if segment == null || amount > 0.0 {
-                HudFill(
-                    fraction: amount,
-                    ink: shield_ink(),
-                    h: segment == null ? 4dp * scale : 3dp * scale + 1px,
-                    shield: true,
-                ) as export part game_combat_vitals_shield = ink: Skin<Paint>
-            }
-        }
-        if segmented && segment == null {
-            for divider in [1, 2, 3] key divider {
-                frame(
-                    w: 2dp * scale,
-                    h: .fill,
-                    anchor: .top_start,
-                    offset_inline: (100% - 2dp * scale) * divider / 4,
-                    bg: $GameTokens.curtain,
-                    a11y: .decorative,
-                    hit: .none,
+    stack(w: .fill, h: 14dp * scale, hit: .none, ...root<Layout>) {
+        stack(
+            w: .fill,
+            h: .fill,
+            bg: $GameTokens.track,
+            radius: .concentric,
+            corner_smoothing: $GameTokens.radius_smoothing,
+            hit: .none,
+            overflow: .clip,
+            border: {
+                width: $GameTokens.outline_width,
+                color: critical ? $GameTokens.signal.danger : $GameTokens.outline,
+            },
+            border_style: .solid,
+            transform: { skew_x: slant },
+            ...root<Paint>,
+        ) as export part game_combat_vitals_track: Skin<Paint> {
+            when slanted && .rtl { transform: { skew_x: -slant } }
+            when .high_contrast && critical { border_style: .dashed }
+            provide vital_segment: segment
+            provide vital_segments: count
+            when segment != null && !retained && critical && current > 0.0 && !snap && !.reduced_motion && !.high_contrast {
+                @animation(
+                    frames: danger_pulse,
+                    duration: $GameTokens.motion.hold_confirm,
+                    iterations: .infinite,
+                    direction: .alternate,
+                    track: "critical-health",
+                    curve: .ease_in_out,
                 )
             }
+            if retained {
+                RetainedResourceTrack()
+            } else {
+                slot {
+                    CombatVitalsTrail()
+                    CombatVitalsFill()
+                }
+                let amount = shield * count - (segment ?? 0)
+                if segment == null || amount > 0.0 {
+                    HudFill(
+                        fraction: amount,
+                        ink: shield_ink(),
+                        h: segment == null ? 4dp * scale : 3dp * scale + 1px,
+                        shield: true,
+                    ) as export part game_combat_vitals_shield = ink: Skin<Paint>
+                }
+            }
+            if segmented && segment == null {
+                for divider in [1, 2, 3] key divider {
+                    frame(
+                        w: 2dp * scale,
+                        h: .fill,
+                        anchor: .top_start,
+                        offset_inline: (100% - 2dp * scale) * divider / 4,
+                        bg: $GameTokens.curtain,
+                        a11y: .decorative,
+                        hit: .none,
+                    )
+                }
+            }
         }
-        if slanted {
-            frame(w: .fill, h: .fill, hit: .none, transform: { skew_x: -slant }) {
-                when .rtl { transform: { skew_x: slant } }
+        if has_slot(overlay) {
+            stack(w: .fill, h: .fill, hit: .none) {
                 slot overlay {}
             }
-        } else {
-            slot overlay {}
         }
     }
 }

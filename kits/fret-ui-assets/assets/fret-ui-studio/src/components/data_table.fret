@@ -3,7 +3,12 @@ import { Icon, Icons, NamedIcon } from "@fret_ui/icons"
 
 import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
 
-import { TableScrollBar, StudioScrollArea, StudioScrollViewportSkin } from "./scroll_area.fret"
+import {
+    StudioCollectionScrollBar,
+    TableScrollBar,
+    StudioScrollArea,
+    StudioScrollViewportSkin,
+} from "./scroll_area.fret"
 
 import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
@@ -269,7 +274,7 @@ component ColumnPicker(labels: ColumnLabels, options: List<TableColumnOption>, i
             }
             text(labels.title == "" ? t("fret-ui-studio-columns") : labels.title)
         }
-        scroll_view(
+        scroll_view &column_picker_view(
             key: "column-picker",
             w: clamp(0dp, max(288dp, 19rem), 100vw),
             h: clamp(0dp, .fit, 296dp),
@@ -280,6 +285,7 @@ component ColumnPicker(labels: ColumnLabels, options: List<TableColumnOption>, i
             a11y_label: labels.settings == "" ? t("fret-ui-studio-column-settings") : labels.settings,
         )
             @wire(headless::Popover::Content)
+            @portal_host(space: .local, clip: .surface, modal: .surface)
             @animation(
                 frames: studio_popup_enter,
                 duration: instant_motion ? 0ms : $StudioTokens.motion.popup_enter,
@@ -369,6 +375,11 @@ component ColumnPicker(labels: ColumnLabels, options: List<TableColumnOption>, i
                     }
                 }
             }
+            stack(size: 100%, hit: .passthrough) @portal(to: &column_picker_view) {
+                StudioCollectionScrollBar(
+                    label: labels.settings == "" ? t("fret-ui-studio-column-settings") : labels.settings,
+                )
+            }
         }
     }
 }
@@ -387,20 +398,20 @@ component StudioTableCells(item: StudioDataTableRow, wrap_cells: Bool = false) {
     }
 }
 
-component StudioDataTableRowView(
+export(package) component StudioDataTableRowView(
     item: StudioDataTableRow,
     row_height: Length,
     label: String,
     selected: RowKey?,
     wrap_cells: Bool = false,
-) {
-    event select(RowKey)
+) wraps headless::Listbox::Option {
     let is_selected = item.id == selected
     row(
         w: 1fr,
         h: clamp(row_height, .fit, .unbounded),
         align_y: wrap_cells ? .start : .center,
         key: item.id,
+        item_key: item.id,
         a11y_label: len(item.cells) > 0 ? item.cells[0].label : label,
         focusable: true,
         hit: .opaque,
@@ -408,8 +419,23 @@ component StudioDataTableRowView(
         skin: StudioTableRowSkin(selected: is_selected),
         a11y_role: .row,
     ) as export part row: Skin<Paint> {
-        on click => emit self::select(item.id)
         slot cell(row: item)
+    }
+}
+
+export(package) component StudioDataTableListbox(
+    label: String,
+    selected: RowKey?,
+    viewport_height: Size = .fit,
+) wraps headless::Listbox {
+    event select(RowKey)
+    col(w: 1fr, h: viewport_height, value: selected, a11y_role: .group, a11y_label: label) {
+        on change(key: next) => {
+            if let picked = next {
+                emit self::select(picked)
+            }
+        }
+        slot
     }
 }
 
@@ -682,46 +708,47 @@ export component DataTable(
                 }
             }
         } else if let window = adapter {
-            StudioScrollArea(w: 1fr, h: viewport_height, label: label) {
-                fill empty {
-                    col(w: 100%, h: .fit) @wire(headless::ScrollArea::Empty) {
+            StudioDataTableListbox(
+                label: label,
+                selected: selected,
+                viewport_height: viewport_height,
+            ) {
+                on select(id) => emit self::select(id)
+                scroll_view &virtual_viewport(
+                    skin: StudioScrollViewportSkin,
+                    w: 1fr,
+                    h: 100%,
+                    axis: .y,
+                    overscroll: .contain,
+                    a11y_label: label,
+                )
+                    @wire(headless::Listbox::Content)
+                    @portal_host(space: .local, clip: .surface, modal: .surface)
+                    as export part viewport: Skin<Layout, Paint> {
+                    col(w: 100%, h: .fit) @wire(headless::Listbox::Empty) {
                         slot empty {
                             TableStatus(label: empty_label)
                         }
                     }
-                }
-                fill viewport(bounce: bounce) {
-                    scroll_view(
-                        scroll_bounce: bounce,
-                        w: 1fr,
-                        h: 100%,
-                        axis: .y,
-                        overscroll: .contain,
-                        a11y_label: label,
-                    ) as export part viewport: Skin<Layout, Paint> {
-                        for height in [virtual_height] key 0 {
-                            for item in @virtual(
-                                window,
-                                extent: height,
-                                capacity: 128,
-                                overscan: 4,
-                            ) {
-                                StudioDataTableRowView(
-                                    item: item,
-                                    row_height: height,
-                                    label: label,
-                                    selected: selected,
-                                    wrap_cells: wrap_cells,
-                                ) as export part row = row {
-                                    on select(id) => emit self::select(id)
-                                    fill cell(row: row) => slot cell(row: row) {
-                                        StudioTableCells(item: row, wrap_cells: wrap_cells) {
-                                            export part cell = cell
-                                        }
+                    for height in [virtual_height] key 0 {
+                        for item in @virtual(window, extent: height, capacity: 128, overscan: 4) {
+                            StudioDataTableRowView(
+                                item: item,
+                                row_height: height,
+                                label: label,
+                                selected: selected,
+                                wrap_cells: wrap_cells,
+                            ) as export part row = row {
+                                fill cell(row: row) => slot cell(row: row) {
+                                    StudioTableCells(item: row, wrap_cells: wrap_cells) {
+                                        export part cell = cell
                                     }
                                 }
                             }
                         }
+                    }
+                    stack(size: 100%, hit: .passthrough) @portal(to: &virtual_viewport) {
+                        StudioCollectionScrollBar(label: label)
                     }
                 }
             }
@@ -736,20 +763,25 @@ export component DataTable(
                         overscroll: .contain,
                         a11y_label: label,
                     ) as export part viewport: Skin<Layout, Paint> {
-                        col(w: 1fr, h: .fit) {
-                            slot rows {
-                                for item in inline_rows key item.id {
-                                    StudioDataTableRowView(
-                                        item: item,
-                                        row_height: row_height,
-                                        label: label,
-                                        selected: selected,
-                                        wrap_cells: wrap_cells,
-                                    ) as export part row = row {
-                                        on select(id) => emit self::select(id)
-                                        fill cell(row: row) => slot cell(row: row) {
-                                            StudioTableCells(item: row, wrap_cells: wrap_cells) {
-                                                export part cell = cell
+                        StudioDataTableListbox(label: label, selected: selected) {
+                            on select(id) => emit self::select(id)
+                            col(w: 1fr, h: .fit) @wire(headless::Listbox::Content) {
+                                slot rows {
+                                    for item in inline_rows key item.id {
+                                        StudioDataTableRowView(
+                                            item: item,
+                                            row_height: row_height,
+                                            label: label,
+                                            selected: selected,
+                                            wrap_cells: wrap_cells,
+                                        ) as export part row = row {
+                                            fill cell(row: row) => slot cell(row: row) {
+                                                StudioTableCells(
+                                                    item: row,
+                                                    wrap_cells: wrap_cells,
+                                                ) {
+                                                    export part cell = cell
+                                                }
                                             }
                                         }
                                     }

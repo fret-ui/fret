@@ -45,7 +45,11 @@ export component ToastQueue(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     consume hud_safe_applied as safe_applied
-    let snap = hud_reduced_motion()
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     col &queue(
         skin: [
             HudTypography,

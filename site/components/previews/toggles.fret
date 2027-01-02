@@ -1,8 +1,15 @@
 @fret(1)
-
 import "@fret_ui/app" as app
 
-import { dark, light, pine_light, high_contrast, compact, regular, comfortable } from "@fret_ui/app/themes"
+import {
+    dark,
+    light,
+    pine_light,
+    high_contrast,
+    compact,
+    regular,
+    comfortable,
+} from "@fret_ui/app/themes"
 
 extern readonly theme_name: String = "showcase.theme"
 
@@ -51,13 +58,8 @@ export component Demo() {
     )
         @theme(
             apply: [
-                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
-                    : theme_name == "pine" ? pine_light
-                    : theme_name == "light" || $env.color_scheme == "light" ? light
-                    : dark,
-                density_name == "compact" ? compact
-                    : density_name == "comfortable" ? comfortable
-                    : regular,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast : theme_name == "pine" ? pine_light : theme_name == "light" || $env.color_scheme == "light" ? light : dark,
+                density_name == "compact" ? compact : density_name == "comfortable" ? comfortable : regular,
             ],
         ) {
         col(w: 100%, h: .fit, pad: $app::AppTokens.space.xl, gap: $app::AppTokens.space.lg) {
@@ -67,9 +69,20 @@ export component Demo() {
                 show_footer: false,
             ) {
                 col(w: 100%, gap: $app::AppTokens.space.md) {
-                    app::Switch(checked <=> auto_save, label: "Auto-save on hot reload", block: true)
-                    app::Switch(checked <=> strict_sandbox, label: "Enforce Mod sandbox limits", block: true)
-                    app::Checkbox(checked <=> telemetry, label: "Collect frame timing HUD telemetry")
+                    app::Switch(
+                        checked <=> auto_save,
+                        label: "Auto-save on hot reload",
+                        block: true,
+                    )
+                    app::Switch(
+                        checked <=> strict_sandbox,
+                        label: "Enforce Mod sandbox limits",
+                        block: true,
+                    )
+                    app::Checkbox(
+                        checked <=> telemetry,
+                        label: "Collect frame timing HUD telemetry",
+                    )
                     app::CheckboxGroup(
                         items: feature_items,
                         selected <=> features,

@@ -72,9 +72,14 @@ pub type PortalFilter = (String, Vec<(u32, String)>);
 
 /// Open a chooser using a fresh caller-provided handle token. Returns the raw
 /// selection URIs for host validation or `Ok(None)` on cancellation.
+///
+/// `parent_window` is an optional XDG portal window identifier (such as
+/// `x11:<hex-xid>` or `wayland:<exported-handle>`) used to anchor the dialog.
 #[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
 pub fn choose_uris(
     kind: Kind,
+    parent_window: Option<&str>,
     title: Option<&str>,
     default_name: Option<&str>,
     default_directory: Option<&std::path::Path>,
@@ -84,6 +89,7 @@ pub fn choose_uris(
 ) -> Result<Option<Vec<String>>, String> {
     zbus::block_on(portal(
         kind,
+        parent_window,
         title,
         default_name,
         default_directory,
@@ -95,8 +101,10 @@ pub fn choose_uris(
 }
 
 #[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
 async fn portal(
     kind: Kind,
+    parent_window: Option<&str>,
     title: Option<&str>,
     default_name: Option<&str>,
     default_directory: Option<&std::path::Path>,
@@ -178,13 +186,16 @@ async fn portal(
     if cancel.cancelled.load(Ordering::Acquire) {
         return Ok(None);
     }
+    let parent_window = parent_window
+        .filter(|id| !id.contains('\0'))
+        .unwrap_or_default();
     let result = bus
         .call_method(
             Some(owner.as_str()),
             "/org/freedesktop/portal/desktop",
             Some("org.freedesktop.portal.FileChooser"),
             if save { "SaveFile" } else { "OpenFile" },
-            &("", title.unwrap_or_default(), options),
+            &(parent_window, title.unwrap_or_default(), options),
         )
         .await?;
     let path: OwnedObjectPath = result.body().deserialize()?;
@@ -202,14 +213,17 @@ async fn portal(
         })
         .await;
         let Some((owner_event, message)) = event else {
-            bus.call_method(
-                Some(owner.as_str()),
-                path.as_str(),
-                Some(REQUEST),
-                "Close",
-                &(),
-            )
-            .await?;
+            // Best-effort close: the portal may already have closed and removed
+            // the Request object (returning `UnknownObject`) during cancellation.
+            let _ = bus
+                .call_method(
+                    Some(owner.as_str()),
+                    path.as_str(),
+                    Some(REQUEST),
+                    "Close",
+                    &(),
+                )
+                .await;
             return Ok(None);
         };
         let message = message.ok_or("Portal bus disconnected")??;

@@ -17,6 +17,11 @@ export fn hud_coarse_hit_slop(visual_size: Length, coarse: Bool = false) -> Leng
     coarse ? max(4dp, (44dp - visual_size) / 2) : 0dp
 }
 
+/// Unified reduced-motion gate across Game/HUD animations, FLIP transitions, and ambient pulses.
+export fn hud_reduced_motion(instant: Bool = false) -> Bool {
+    $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast || instant
+}
+
 export skin HudTypography {
     color: $GameTokens.ink
     font_family: $GameTokens.font
@@ -65,6 +70,7 @@ export skin HudReadoutSkin(backing: Bool = true) {
 export skin HudFocusSkin {
     when .focus_visible {
         outline: { width: $GameTokens.focus_width, color: $GameTokens.accent, offset: 2dp }
+        box_shadow: { spread: $GameTokens.focus_width + 3dp, color: $GameTokens.halo }
     }
 }
 
@@ -117,6 +123,7 @@ export skin HudActionSurfaceSkin {
         cursor: .auto
         when .focus_visible {
             outline: { width: $GameTokens.focus_width, color: $GameTokens.muted, offset: 2dp }
+            box_shadow: { spread: $GameTokens.focus_width + 3dp, color: $GameTokens.halo }
         }
     }
 }
@@ -371,6 +378,7 @@ export(package) component ObjectiveBannerSurface(
         .Urgent => $GameTokens.signal.warning,
         .Complete => $GameTokens.resource.health,
     }
+    let snap = hud_reduced_motion()
     col &objective(
         skin: HudSafeEdgeInsetSkin(
             top: true,
@@ -399,13 +407,13 @@ export(package) component ObjectiveBannerSurface(
                 @animation(
                     frames: hud_fade_in,
                     track: "arrival",
-                    duration: $GameTokens.motion.popup_enter,
+                    duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.popup_enter,
                     phase: .enter,
                 )
                 @animation(
                     frames: hud_fade_out,
                     track: "departure",
-                    duration: $GameTokens.motion.normal,
+                    duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.normal,
                     curve: .ease_out,
                     phase: .exit,
                 )
@@ -757,7 +765,7 @@ component RetainedResourceTrack() wraps headless::GameResourceBar {
         ) as export part preview: Skin<Paint>
         frame(
             w: .fill,
-            h: 4dp,
+            h: 4dp * $GameViewportTokens.scale,
             anchor: .top_start,
             bg: shield_ink(),
             border_bottom_width: 1px,
@@ -770,20 +778,25 @@ component RetainedResourceTrack() wraps headless::GameResourceBar {
 }
 
 /// In retained mode attach GameHudMount to hud-resource and project before first paint.
+/// Pass a non-zero `slant` (e.g. `-12deg`) for stylized kinetic angled bars; overlay children are counter-skewed.
 export component CombatVitalsTrack(
     segmented: Bool = false,
     segment: Int? = null,
+    slant: Angle = 0deg,
     ...root: Props<Layout, Paint>,
 ) {
     consume vital_retained as retained
     consume vital_shield as shield
     consume vital_fraction as value
+    let scale = $GameViewportTokens.scale
     let count = segmented && segment != null ? 4 : 1
     let current = value * count - (segment ?? 0)
+    let snap = hud_reduced_motion()
+    let slanted = slant != 0deg
     consume vital_critical as critical
     stack(
         w: .fill,
-        h: 14dp,
+        h: 14dp * scale,
         bg: $GameTokens.track,
         radius: .concentric,
         corner_smoothing: $GameTokens.radius_smoothing,
@@ -794,12 +807,14 @@ export component CombatVitalsTrack(
             color: critical ? $GameTokens.signal.danger : $GameTokens.outline,
         },
         border_style: .solid,
+        transform: { skew_x: slant },
         ...root,
     ) as export part game_combat_vitals_track: Skin<Paint> {
+        when slanted && .rtl { transform: { skew_x: -slant } }
         when .high_contrast && critical { border_style: .dashed }
         provide vital_segment: segment
         provide vital_segments: count
-        when segment != null && !retained && critical && current > 0.0 && !.reduced_motion && !.high_contrast {
+        when segment != null && !retained && critical && current > 0.0 && !snap && !.reduced_motion && !.high_contrast {
             @animation(
                 frames: danger_pulse,
                 duration: $GameTokens.motion.hold_confirm,
@@ -821,7 +836,7 @@ export component CombatVitalsTrack(
                 HudFill(
                     fraction: amount,
                     ink: shield_ink(),
-                    h: segment == null ? 4dp : 3dp * $GameViewportTokens.scale + 1px,
+                    h: segment == null ? 4dp * scale : 3dp * scale + 1px,
                     shield: true,
                 ) as export part game_combat_vitals_shield = ink: Skin<Paint>
             }
@@ -829,16 +844,23 @@ export component CombatVitalsTrack(
         if segmented && segment == null {
             for divider in [1, 2, 3] key divider {
                 frame(
-                    w: 2dp,
+                    w: 2dp * scale,
                     h: .fill,
                     anchor: .top_start,
-                    offset_inline: (100% - 2dp) * divider / 4,
+                    offset_inline: (100% - 2dp * scale) * divider / 4,
                     bg: $GameTokens.curtain,
                     a11y: .decorative,
                     hit: .none,
                 )
             }
         }
-        slot overlay {}
+        if slanted {
+            frame(w: .fill, h: .fill, hit: .none, transform: { skew_x: -slant }) {
+                when .rtl { transform: { skew_x: slant } }
+                slot overlay {}
+            }
+        } else {
+            slot overlay {}
+        }
     }
 }

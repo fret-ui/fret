@@ -68,10 +68,7 @@ export component VirtualGrid<T>(
             size: 100%,
             pad: pad,
             axis: .both,
-            overscroll: match overscroll {
-                .Contain | .None => .contain,
-                .Auto => .propagate,
-            },
+            overscroll: match overscroll { .Contain | .None => .contain, .Auto => .propagate },
             scroll_bounce: scroll_bounce,
             cursor: .default,
             a11y_label: label,

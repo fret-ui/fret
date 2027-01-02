@@ -78,6 +78,8 @@ component TimeSlotList(
     slots: List<TimePickerSlot>,
     selected: String,
     label: String,
+    disabled: Bool = false,
+    read_only: Bool = false,
     embedded: Bool = false,
 ) wraps headless::Listbox {
     event change(String)
@@ -88,11 +90,17 @@ component TimeSlotList(
         overscroll: .contain,
         skin: embedded ? SolidFocusSkin(inset: true) : TimeSlotListSkin,
         value: selected,
+        disabled: disabled,
+        read_only: read_only,
         a11y_label: label,
     ) @wire(headless::Listbox::Content) as export part content: Skin<Paint> {
-        on change(key: time) => emit self::change(time)
+        on change(key: time) => {
+            if !disabled && !read_only {
+                emit self::change(time)
+            }
+        }
         for item in slots key item.time {
-            ChoiceRow(key_value: item.time, label: item.label)
+            ChoiceRow(key_value: item.time, label: item.label, disabled: disabled || read_only)
                 @wire(headless::Listbox::Option)
                 as export part option = option: Skin<Paint, Typography> {
                 fill caption {
@@ -144,6 +152,8 @@ export component TimePicker(
         }
         TimeSegments(
             view: view,
+            disabled: disabled,
+            read_only: read_only,
             w: clamp(0dp, .fit, 100%),
             hour_label: hour_label,
             minute_label: minute_label,
@@ -157,6 +167,8 @@ export component TimePicker(
                 slots: view.slots,
                 selected: view.value,
                 label: slots_label,
+                disabled: disabled,
+                read_only: read_only,
                 embedded: embedded,
             ) {
                 on change(time) => emit self::select_slot(time)
@@ -167,6 +179,8 @@ export component TimePicker(
 
 export component TimeSegments(
     view: TimePickerView,
+    disabled: Bool = false,
+    read_only: Bool = false,
     invalid: Bool = false,
     hour_label: String = t("fret-ui-app-hours"),
     minute_label: String = t("fret-ui-app-minutes"),
@@ -184,6 +198,8 @@ export component TimeSegments(
         gap: 2dp,
         align_y: .center,
         ...root,
+        disabled: disabled,
+        read_only: read_only,
         aria_invalid: is_invalid,
     ) as export part frame: Skin<Paint> @visual_from(&segments, .focused) {
         flow &segments(
@@ -196,14 +212,18 @@ export component TimeSegments(
             row(w: clamp(0dp, .fit, 1fr), direction: .ltr, gap: 2dp, align_y: .center) {
                 for segment, index in view.segments key segment.key {
                     if index > 0 && segment.key != "meridiem" {
-                        text(":", color: $AppTokens.text.muted, a11y: .decorative) {
-                            when .disabled { color: $AppTokens.text.disabled }
-                        }
+                        text(
+                            ":",
+                            color: disabled ? $AppTokens.text.disabled : $AppTokens.text.muted,
+                            a11y: .decorative,
+                        )
                     }
                     match segment.key {
                         "hour" => {
                             frame(
                                 skin: TimeDigitSkin(coarse: coarse),
+                                disabled: disabled,
+                                read_only: read_only,
                                 a11y_label: hour_label,
                                 aria_invalid: is_invalid,
                             ) as export part hour: Skin<Paint, Typography> {
@@ -213,6 +233,8 @@ export component TimeSegments(
                         "minute" => {
                             frame(
                                 skin: TimeDigitSkin(coarse: coarse),
+                                disabled: disabled,
+                                read_only: read_only,
                                 a11y_label: minute_label,
                                 aria_invalid: is_invalid,
                             ) as export part minute: Skin<Paint, Typography> {
@@ -222,6 +244,8 @@ export component TimeSegments(
                         "second" => {
                             frame(
                                 skin: TimeDigitSkin(coarse: coarse),
+                                disabled: disabled,
+                                read_only: read_only,
                                 a11y_label: second_label,
                                 aria_invalid: is_invalid,
                             ) as export part second: Skin<Paint, Typography> {
@@ -236,6 +260,8 @@ export component TimeSegments(
                 if segment.key == "meridiem" {
                     frame(
                         skin: DateTimeSegmentSkin(coarse: coarse),
+                        disabled: disabled,
+                        read_only: read_only,
                         a11y_label: meridiem_label,
                         aria_invalid: is_invalid,
                     ) as export part meridiem: Skin<Paint, Typography> {

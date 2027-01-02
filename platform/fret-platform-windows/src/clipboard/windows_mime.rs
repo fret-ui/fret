@@ -1,7 +1,75 @@
 //! Logical lengths for registered MIME formats in padded global memory.
 use std::num::NonZeroUsize;
 
-use super::ReadError;
+use super::{ReadError, RgbaImage};
+
+const BITMAPV5HEADER_SIZE: usize = 124;
+const BI_BITFIELDS: u32 = 3;
+const LCS_SRGB: u32 = 0x7352_4742;
+const LCS_GM_IMAGES: u32 = 4;
+
+/// Encodes top-down straight-alpha RGBA8 pixels into a `CF_DIBV5` payload
+/// (`BITMAPV5HEADER` followed by bottom-up BGRA32 scanlines).
+pub fn encode_dibv5(image: RgbaImage<'_>) -> Result<Vec<u8>, ReadError> {
+    let width = image.width;
+    let height = image.height;
+    if width == 0 || height == 0 || width > i32::MAX as u32 / 4 || height > i32::MAX as u32 {
+        return Err(ReadError::PayloadTooLarge);
+    }
+    let row_bytes = (width as usize)
+        .checked_mul(4)
+        .ok_or(ReadError::PayloadTooLarge)?;
+    let pixel_bytes = row_bytes
+        .checked_mul(height as usize)
+        .ok_or(ReadError::PayloadTooLarge)?;
+    let size_image = u32::try_from(pixel_bytes).map_err(|_| ReadError::PayloadTooLarge)?;
+    let total_bytes = BITMAPV5HEADER_SIZE
+        .checked_add(pixel_bytes)
+        .filter(|&n| n <= isize::MAX as usize)
+        .ok_or(ReadError::PayloadTooLarge)?;
+    if image.rgba.len() != pixel_bytes {
+        return Err(ReadError::Native(
+            "clipboard image buffer length does not match dimensions".into(),
+        ));
+    }
+
+    let mut out = Vec::new();
+    out.try_reserve_exact(total_bytes)
+        .map_err(|_| ReadError::PayloadTooLarge)?;
+    out.extend_from_slice(&(BITMAPV5HEADER_SIZE as u32).to_le_bytes()); // bV5Size
+    out.extend_from_slice(&(width as i32).to_le_bytes()); // bV5Width
+    out.extend_from_slice(&(height as i32).to_le_bytes()); // bV5Height (positive = bottom-up)
+    out.extend_from_slice(&1u16.to_le_bytes()); // bV5Planes
+    out.extend_from_slice(&32u16.to_le_bytes()); // bV5BitCount
+    out.extend_from_slice(&BI_BITFIELDS.to_le_bytes()); // bV5Compression
+    out.extend_from_slice(&size_image.to_le_bytes()); // bV5SizeImage
+    out.extend_from_slice(&0i32.to_le_bytes()); // bV5XPelsPerMeter
+    out.extend_from_slice(&0i32.to_le_bytes()); // bV5YPelsPerMeter
+    out.extend_from_slice(&0u32.to_le_bytes()); // bV5ClrUsed
+    out.extend_from_slice(&0u32.to_le_bytes()); // bV5ClrImportant
+    out.extend_from_slice(&0x00FF_0000u32.to_le_bytes()); // bV5RedMask
+    out.extend_from_slice(&0x0000_FF00u32.to_le_bytes()); // bV5GreenMask
+    out.extend_from_slice(&0x0000_00FFu32.to_le_bytes()); // bV5BlueMask
+    out.extend_from_slice(&0xFF00_0000u32.to_le_bytes()); // bV5AlphaMask
+    out.extend_from_slice(&LCS_SRGB.to_le_bytes()); // bV5CSType
+    out.extend_from_slice(&[0u8; 36]); // bV5Endpoints (CIEXYZTRIPLE)
+    out.extend_from_slice(&0u32.to_le_bytes()); // bV5GammaRed
+    out.extend_from_slice(&0u32.to_le_bytes()); // bV5GammaGreen
+    out.extend_from_slice(&0u32.to_le_bytes()); // bV5GammaBlue
+    out.extend_from_slice(&LCS_GM_IMAGES.to_le_bytes()); // bV5Intent
+    out.extend_from_slice(&0u32.to_le_bytes()); // bV5ProfileData
+    out.extend_from_slice(&0u32.to_le_bytes()); // bV5ProfileSize
+    out.extend_from_slice(&0u32.to_le_bytes()); // bV5Reserved
+    debug_assert_eq!(out.len(), BITMAPV5HEADER_SIZE);
+
+    // Emit bottom-up BGRA32 rows for maximum Win32 app compatibility (Paint, Word, Slack, arboard).
+    for row in image.rgba.chunks_exact(row_bytes).rev() {
+        for px in row.chunks_exact(4) {
+            out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        }
+    }
+    Ok(out)
+}
 
 const MIME_LABEL_MAX: usize = 127;
 // One custom label and optional PNG plus their lengths fit in 512 padded bytes.
@@ -308,6 +376,100 @@ mod tests {
         );
         assert!(matches!(
             build_length_records(&[("text/plain", &[0xff])], true),
+            Err(ReadError::Native(_))
+        ));
+    }
+
+    #[test]
+    fn dibv5_encoder_writes_valid_header_and_bottom_up_bgra_pixels() {
+        #[cfg(target_os = "windows")]
+        assert_eq!(
+            BITMAPV5HEADER_SIZE,
+            std::mem::size_of::<windows::Win32::Graphics::Gdi::BITMAPV5HEADER>()
+        );
+        // 2x2 RGBA: top row = [red, green], bottom row = [blue, semi-white]
+        let rgba = [
+            255, 0, 0, 255, 0, 255, 0, 200, // row 0 (top)
+            0, 0, 255, 128, 10, 20, 30, 40, // row 1 (bottom)
+        ];
+        let bytes = encode_dibv5(RgbaImage {
+            width: 2,
+            height: 2,
+            rgba: &rgba,
+        })
+        .unwrap();
+        assert_eq!(bytes.len(), BITMAPV5HEADER_SIZE + rgba.len());
+        let u32_at = |offset: usize| {
+            u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+        };
+        let u16_at = |offset: usize| {
+            u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
+        };
+        assert_eq!(u32_at(0), 124); // bV5Size
+        assert_eq!(u32_at(4) as i32, 2); // bV5Width
+        assert_eq!(u32_at(8) as i32, 2); // bV5Height (bottom-up)
+        assert_eq!(u16_at(12), 1); // bV5Planes
+        assert_eq!(u16_at(14), 32); // bV5BitCount
+        assert_eq!(u32_at(16), BI_BITFIELDS); // bV5Compression
+        assert_eq!(u32_at(20), 16); // bV5SizeImage
+        assert_eq!(u32_at(40), 0x00FF_0000); // bV5RedMask
+        assert_eq!(u32_at(44), 0x0000_FF00); // bV5GreenMask
+        assert_eq!(u32_at(48), 0x0000_00FF); // bV5BlueMask
+        assert_eq!(u32_at(52), 0xFF00_0000); // bV5AlphaMask
+        assert_eq!(u32_at(56), LCS_SRGB); // bV5CSType
+        assert_eq!(u32_at(108), LCS_GM_IMAGES); // bV5Intent
+
+        let pixels = &bytes[BITMAPV5HEADER_SIZE..];
+        // Bottom row first, BGRA byte order.
+        assert_eq!(
+            pixels,
+            &[
+                255, 0, 0, 128, 30, 20, 10, 40, // original row 1 in BGRA
+                0, 0, 255, 255, 0, 255, 0, 200, // original row 0 in BGRA
+            ]
+        );
+    }
+
+    #[test]
+    fn dibv5_encoder_rejects_zero_overflowing_and_mismatched_buffers() {
+        assert_eq!(
+            encode_dibv5(RgbaImage {
+                width: 0,
+                height: 1,
+                rgba: &[]
+            }),
+            Err(ReadError::PayloadTooLarge)
+        );
+        assert_eq!(
+            encode_dibv5(RgbaImage {
+                width: 1,
+                height: 0,
+                rgba: &[]
+            }),
+            Err(ReadError::PayloadTooLarge)
+        );
+        assert_eq!(
+            encode_dibv5(RgbaImage {
+                width: u32::MAX,
+                height: 2,
+                rgba: &[]
+            }),
+            Err(ReadError::PayloadTooLarge)
+        );
+        assert_eq!(
+            encode_dibv5(RgbaImage {
+                width: 65_536,
+                height: 65_536,
+                rgba: &[]
+            }),
+            Err(ReadError::PayloadTooLarge)
+        );
+        assert!(matches!(
+            encode_dibv5(RgbaImage {
+                width: 2,
+                height: 2,
+                rgba: &[0; 12]
+            }),
             Err(ReadError::Native(_))
         ));
     }

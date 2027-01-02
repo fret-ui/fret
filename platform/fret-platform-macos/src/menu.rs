@@ -143,7 +143,7 @@ impl MacOsMenuQueue {
         self.events.borrow_mut().push(event);
         if let Some(wake) = &self.wake {
             // A client-provided waker must not unwind across Objective-C.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(wake));
+            crate::ffi_guard::catch_ffi_unwind((), wake);
         }
     }
 }
@@ -200,8 +200,10 @@ define_class!(
     impl MenuTarget {
         #[unsafe(method(fretActivate:))]
         fn activate(&self, _sender: &AnyObject) {
-            let action = self.ivars();
-            action.callbacks.activate(action.token);
+            crate::ffi_guard::catch_ffi_unwind((), || {
+                let action = self.ivars();
+                action.callbacks.activate(action.token);
+            });
         }
     }
 );
@@ -513,8 +515,16 @@ impl Popup {
             .window()
             .is_some_and(|window| window.isKeyWindow())
         {
+            struct TrackingGuard<'a>(&'a Cell<bool>);
+            impl Drop for TrackingGuard<'_> {
+                fn drop(&mut self) {
+                    self.0.set(false);
+                }
+            }
+
             let point = view_point(self.view.bounds(), self.view.isFlipped(), self.anchor);
             self.tracking.set(true);
+            let _tracking_guard = TrackingGuard(&self.tracking);
             // No queue, host or handler borrow spans this nested event loop. The
             // dispatcher's local Rc keeps the entire tree pinned through cancel.
             self.tree.root.popUpMenuPositioningItem_atLocation_inView(
@@ -522,7 +532,7 @@ impl Popup {
                 point,
                 Some(&self.view),
             );
-            self.tracking.set(false);
+            drop(_tracking_guard);
         }
         callbacks.finish_root();
     }
@@ -540,9 +550,11 @@ define_class!(
     impl MenuDispatch {
         #[unsafe(method(fretTrack:))]
         fn track(&self, _sender: Option<&AnyObject>) {
-            if let Some(popup) = self.ivars().upgrade() {
-                popup.track();
-            }
+            crate::ffi_guard::catch_ffi_unwind((), || {
+                if let Some(popup) = self.ivars().upgrade() {
+                    popup.track();
+                }
+            });
         }
     }
 );

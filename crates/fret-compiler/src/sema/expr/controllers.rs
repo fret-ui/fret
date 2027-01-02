@@ -626,7 +626,7 @@ impl ExprChecker<'_> {
                 (Some("key".into()), item?),
                 (Some("label".into()), text),
             ]),
-            (SlotTransfer, "transfer") => Some(vec![
+            (SlotTransfer, "transfer" | "preview") => Some(vec![
                 (Some("from".into()), item?),
                 (Some("to".into()), item?),
             ]),

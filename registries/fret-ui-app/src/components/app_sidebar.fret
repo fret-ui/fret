@@ -10,6 +10,7 @@ import {
     AppShellNavItemSkin,
     NavRailHint,
     rail_button_width,
+    rail_pane_width,
 } from "./adaptive_shell.fret"
 
 import { ResizableHandle } from "./resizable.fret"
@@ -99,8 +100,8 @@ export component AppSidebar(
     active: RowKey? = null,
     label: String = t("fret-ui-app-sidebar-navigation"),
     inout collapsed: Bool = state(false),
-    inout? expanded_width: Number,
-    default_expanded_width: Number = 240.0,
+    inout? expanded_width: Length,
+    default_expanded_width: Length = 240dp,
     reveal_duration: Duration = $AppTokens.motion.spring_snappy_response,
     min_width: Length = 168dp,
     max_width: Length = 360dp,
@@ -110,9 +111,11 @@ export component AppSidebar(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::SplitPane {
     event navigate(RowKey)
+    state local_expanded_width: Number = default_expanded_width / 1dp
+    let resolved_expanded_width = is_provided(expanded_width) ? expanded_width / 1dp : local_expanded_width
     let duration = $env.prefers_reduced_motion || $env.prefers_high_contrast || $AppTokens.contrast.high ? 0ms : reveal_duration
     let inset = variant == .Inset
-    let rail_width = ($env.pointer_coarse ? 60dp : 48dp) * $view.hud_scale
+    let rail_width = rail_pane_width($env.pointer_coarse) * $view.hud_scale
     let safe_top = respect_safe_area ? $view.safe_top : 0dp
     let safe_bottom = respect_safe_area ? $view.safe_bottom : 0dp
     let safe_start = respect_safe_area ? $view.safe_start : 0dp
@@ -123,14 +126,21 @@ export component AppSidebar(
         orientation: .horizontal,
         value_unit: .pixels,
         reveal_duration: duration,
-        value <=>? expanded_width,
-        default_value: default_expanded_width,
+        value: resolved_expanded_width,
+        default_value: default_expanded_width / 1dp,
         reset_size: reset_width,
         step: 8.0,
         min_first: collapsed ? rail_width : min_width,
         max_first: collapsed ? rail_width : max_width,
         min_second: collapsed ? 0dp : 128dp,
     ) as export part root: Skin<Paint> {
+        on change(value: next) => {
+            if is_provided(expanded_width) {
+                emit write_intent(expanded_width, next * 1dp)
+            } else {
+                set local_expanded_width = next
+            }
+        }
         provide sidebar_motion: duration
         when inset { bg: $AppTokens.surface.base }
         col(
@@ -293,7 +303,7 @@ export component Sidebar(
     consume sidebar_motion as duration
     let collapsed = collapsible == .Icon && ctx_collapsed
     let inset = variant == .Inset
-    let rail_width = $env.pointer_coarse ? 60dp : 48dp
+    let rail_width = rail_pane_width($env.pointer_coarse)
     let hidden = collapsible == .Offcanvas && ctx_collapsed
     let resolved_w = width ?? ctx_width
     let safe_top = respect_safe_area ? $view.safe_top : 0dp

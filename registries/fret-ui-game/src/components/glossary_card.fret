@@ -10,7 +10,7 @@ export enum GlossarySide { Top, Right, Bottom, Left }
 export enum GlossaryAlign { Start, Center, End }
 
 fn glossary_anchor_side(side: GlossarySide) -> AnchorSide {
-    match side { .Top => .top, .Right => .right, .Bottom => .bottom, .Left => .left }
+    match side { .Top => .top, .Right => .end, .Bottom => .bottom, .Left => .start }
 }
 
 fn glossary_anchor_align(align: GlossaryAlign) -> AnchorAlign {
@@ -43,12 +43,13 @@ export component GlossaryCard(
     col(
         skin: HudPanelSkin,
         w: clamp(0dp, 100%, 320dp * scale),
+        h: clamp(0dp, .fit, max(0dp, 100vh - 16dp)),
         border_color: locked ? $GameTokens.accent : $GameTokens.outline,
         role: .group,
         a11y_label: title,
         ...root,
     ) as export part root: Skin<Paint, Typography> {
-        if category != "" || depth > 0 || locked {
+        if category != "" || depth > 1 || locked {
             row(w: .fill, gap: $GameTokens.space_xs * scale, align_y: .center, color: ink) {
                 if category != "" {
                     text(
@@ -91,9 +92,9 @@ export component GlossaryCard(
                         )
                     }
                 }
-                if depth > 0 {
+                if depth > 1 {
                     text(
-                        f"{depth}",
+                        t("fret-ui-game-glossary-depth", args: { depth: depth }),
                         pad_x: $GameTokens.space_sm * scale,
                         bg: $GameTokens.local_row,
                         radius: $GameTokens.marker_radius,
@@ -121,7 +122,11 @@ export component GlossaryCard(
             HudFill(fraction: locked ? 1.0 : lock_progress, ink: $GameTokens.accent)
                 as export part progress = ink: Skin<Paint>
         }
-        slot {}
+        scroll_view(w: .fill, h: clamp(0dp, .fit, 1fr), axis: .y, overscroll: .contain) {
+            col(w: .fill, h: .fit, gap: $GameTokens.space_xs * scale) {
+                slot {}
+            }
+        }
     }
 }
 
@@ -156,6 +161,10 @@ export component GlossaryTooltip(
     let scale = $GameViewportTokens.scale
     let caption = trigger_label != "" ? trigger_label : title
     let custom_trigger = has_slot(trigger)
+    let safe_x = $view.safe_start + $view.safe_end
+    let safe_y = $view.safe_top + max($view.safe_bottom, $env.keyboard_inset_bottom)
+    let max_content_w = max(0dp, 100vw - 16dp - safe_x)
+    let max_content_h = max(0dp, 100vh - 16dp - safe_y)
 
     col &tip(
         w: .fit,
@@ -177,12 +186,13 @@ export component GlossaryTooltip(
         on open_change(next) => emit self::open_change(next)
 
         row &trigger(
-            skin: GlossaryTriggerSkin(locked: &tip.locked),
+            display: custom_trigger ? .contents : .auto,
+            skin: custom_trigger ? null : GlossaryTriggerSkin(locked: &tip.locked),
             w: .fit,
             h: .fit,
             align_y: .center,
             gap: $GameTokens.space_xs * scale,
-            a11y_label: caption,
+            a11y_label: custom_trigger ? null : caption,
         ) @wire(headless::HoverCard::Trigger) as export part trigger: Skin<Paint, Typography> {
             slot trigger {
                 text(
@@ -196,8 +206,8 @@ export component GlossaryTooltip(
         }
 
         col &content(
-            w: clamp(0dp, 320dp * scale, max(0dp, 100vw - 16dp)),
-            h: clamp(0dp, .fit, max(0dp, 100vh - 16dp)),
+            w: clamp(0dp, 320dp * scale, max_content_w),
+            h: clamp(0dp, .fit, max_content_h),
             hit: .opaque,
         ) @wire(headless::HoverCard::Content) as export part content: Skin<Paint, Typography> {
             GlossaryCard(
@@ -208,6 +218,7 @@ export component GlossaryTooltip(
                 depth: &tip.stack_depth,
                 locked_label: locked_label,
                 w: .fill,
+                h: clamp(0dp, .fit, max_content_h),
             ) as export part card = root: Skin<Paint, Typography> {
                 export part { category, lock_badge, depth, title, track, progress }
                 if let rich = body {

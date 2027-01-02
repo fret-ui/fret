@@ -427,6 +427,7 @@ impl Table {
         self.last_scroll_x = None;
         self.retain_selected_cells(previous);
         self.invalidate_row_measurements();
+        self.columns_changed();
         self.geometry_changed(true);
         Ok(())
     }
@@ -457,6 +458,7 @@ impl Table {
         self.columns.defs[index].visible = self.engine.columns()[index].visible;
         self.last_scroll_x = None;
         self.sync_column_measurements();
+        self.columns_changed();
         self.geometry_changed(true);
         true
     }
@@ -477,6 +479,7 @@ impl Table {
         self.columns.defs[index].pin = self.engine.columns()[index].pin.into();
         self.last_scroll_x = None;
         self.sync_column_measurements();
+        self.columns_changed();
         self.geometry_changed(true);
         true
     }
@@ -590,6 +593,9 @@ impl Table {
         let width = self.column_width_subpx(index);
         self.columns.defs[index].size = px(u64::from(width)) as f32;
         self.sync_column_measurements();
+        if width != before {
+            self.columns_changed();
+        }
         self.geometry_changed(width != before);
         width != before
     }
@@ -619,6 +625,7 @@ impl Table {
         }
         self.last_scroll_x = None;
         self.sync_column_measurements();
+        self.columns_changed();
         self.geometry_changed(true);
         true
     }
@@ -729,6 +736,7 @@ impl Table {
             self.last_scroll_x = None;
             self.retain_selected_cells(None);
             self.sync_column_measurements();
+            self.columns_changed();
             self.geometry_changed(true);
         }
         Ok(())

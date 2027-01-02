@@ -328,19 +328,57 @@ impl MacOsShadowState {
     /// Return the caret or longest cached prefix of the requested range and its bounds.
     pub fn first_rect(&self, r: Range<usize>) -> Option<(Range<usize>, LogicalRect)> {
         self.selection()?;
+        if r.start > r.end {
+            return None;
+        }
+        let mut end = r.end.min(self.text.len());
+        if r.end > self.text.len()
+            && end > r.start
+            && matches!(self.text.get(end), Some(0xdc00..=0xdfff))
+        {
+            end -= 1;
+        }
+        let r = r.start..end;
         if !valid(&self.text, &r) {
             return None;
         }
-        if r.is_empty() && r.start == self.selection[1] {
-            return Some((r, self.caret?));
+        if r.is_empty() {
+            if r.start == self.selection[1] {
+                return Some((r, self.caret?));
+            }
+            if let Some((k, rect, _)) = self.rects.iter().find(|(k, _, _)| *k == r) {
+                return Some((k.clone(), *rect));
+            }
+            if let Some((_, rect, _)) = self
+                .rects
+                .iter()
+                .filter(|(k, _, _)| k.start == r.start && !k.is_empty())
+                .min_by_key(|(k, _, _)| k.len())
+            {
+                return Some((
+                    r,
+                    LogicalRect {
+                        width: 0.0,
+                        ..*rect
+                    },
+                ));
+            }
+            let sel = sorted(self.selection);
+            let in_selection = r.start >= sel.start && r.start <= sel.end;
+            let in_mark = self
+                .marked
+                .as_ref()
+                .is_some_and(|m| r.start >= m.range.start && r.start <= m.range.end);
+            if in_selection || in_mark {
+                return Some((r, self.caret?));
+            }
+            return None;
         }
         self.rects
             .iter()
-            .filter(|(k, _, _)| {
-                k.start == r.start && k.end <= r.end && k.is_empty() == r.is_empty()
-            })
+            .filter(|(k, _, _)| k.start == r.start && k.end <= r.end && !k.is_empty())
             .max_by_key(|(k, _, _)| k.len())
-            .map(|(k, r, _)| (k.clone(), *r))
+            .map(|(k, rect, _)| (k.clone(), *rect))
     }
     /// Hit-test a point in logical view coordinates against the caret and segments.
     pub fn index_at(&self, [x, y]: [f64; 2]) -> Option<usize> {
@@ -350,10 +388,13 @@ impl MacOsShadowState {
         if self.caret.as_ref().is_some_and(hit) {
             return Some(self.selection()?[1]);
         }
-        self.rects
-            .iter()
-            .find(|(_, r, _)| hit(r))
-            .and_then(|(_, r, h)| h[usize::from(x >= r.x + r.width * 0.5)])
+        self.rects.iter().find_map(|(_, r, h)| {
+            if hit(r) {
+                h[usize::from(x >= r.x + r.width * 0.5)]
+            } else {
+                None
+            }
+        })
     }
     /// Whether any speculative edits await delivery.
     pub fn has_events(&self) -> bool {
@@ -785,5 +826,73 @@ mod tests {
         assert!(s.cancel());
         assert_eq!(s.substring(0..3).as_deref(), Some("azb"));
         assert_eq!(s.selection(), Some([2, 2]));
+    }
+
+    #[test]
+    fn first_rect_clips_oversized_end_and_resolves_empty_mark_anchor() {
+        let mut s = MacOsShadowState::default();
+        assert!(s.publish_authoritative(
+            [1; 4],
+            "a😀b",
+            [4, 4],
+            Some(1..4),
+            [0, 0],
+            (false, [false; 2]),
+        ));
+        let caret = LogicalRect {
+            x: 40.,
+            y: 10.,
+            width: 1.,
+            height: 16.,
+        };
+        let wide_mark = LogicalRect {
+            x: 12.,
+            y: 10.,
+            width: 28.,
+            height: 32.,
+        };
+        let cell = LogicalRect {
+            x: 12.,
+            y: 10.,
+            width: 14.,
+            height: 16.,
+        };
+        s.set_caret(Some(caret));
+        // Before caching segments at mark start, empty query inside mark falls back to caret,
+        // while an empty query outside both mark and selection stays None.
+        assert_eq!(s.first_rect(1..1), Some((1..1, caret)));
+        assert_eq!(s.first_rect(0..0), None);
+
+        // With non-empty segments cached at pos, empty query derives a zero-width left edge
+        // from the shortest segment (preserving single-line height).
+        s.cache_segment(1..4, wide_mark, [None, None]);
+        s.cache_segment(1..3, cell, [Some(1), Some(3)]);
+        assert_eq!(
+            s.first_rect(1..1),
+            Some((
+                1..1,
+                LogicalRect {
+                    width: 0.0,
+                    ..cell
+                }
+            ))
+        );
+        // Oversized end is clipped to text.len() while in-bounds split surrogate stays rejected.
+        assert_eq!(s.first_rect(1..30), Some((1..4, wide_mark)));
+        assert_eq!(s.first_rect(1..2), None);
+        assert_eq!(s.first_rect(5..30), None);
+
+        // An explicitly cached empty segment takes precedence and does not shadow cell hit-tests.
+        let exact_empty = LogicalRect {
+            x: 12.,
+            y: 10.,
+            width: 1.,
+            height: 16.,
+        };
+        s.set_caret(Some(caret));
+        s.cache_segment(1..1, exact_empty, [None, None]);
+        s.cache_segment(1..3, cell, [Some(1), Some(3)]);
+        assert_eq!(s.first_rect(1..1), Some((1..1, exact_empty)));
+        assert_eq!(s.index_at([12.5, 18.]), Some(1));
     }
 }

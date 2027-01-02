@@ -40,11 +40,8 @@ export component Stepper(
                 error: step.id == error_step,
             ) {
                 // The visible completion label supplies the description once.
-                StepperTrigger(
-                    label: step.label,
-                    aria_describedby: &completed,
-                    a11y_description: null,
-                ) as export part step = trigger {
+                StepperTrigger(label: step.label, described_by: &completed, a11y_description: null)
+                    as export part step = trigger {
                     on activate => emit self::request_step(step.id)
                     StepperIndicator()
                     col(w: clamp(0dp, .fit, 1fr), gap: 0.375rem) {

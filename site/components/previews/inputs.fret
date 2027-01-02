@@ -47,7 +47,7 @@ export component Demo() {
                         query <=> query,
                         label: "Filter components",
                         placeholder: "Search by name or tag...",
-                        match_count: query == "" ? 25 : 4,
+                        match_count: query == "" ? 27 : 4,
                     ) {
                         on submit => set submitted = f"Searched: {query}"
                     }

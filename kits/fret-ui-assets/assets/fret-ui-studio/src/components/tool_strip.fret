@@ -2,12 +2,17 @@
 import { StudioTokens } from "../themes/dark.fret"
 
 import {
+    AppTokens,
     shortcut_with_modifiers,
     ShortcutBinding,
     shortcut_caption,
     shortcut_name,
     shortcut_keys,
-} from "@fret_ui/app/core"
+    TooltipContent,
+    TooltipProvider,
+    TooltipRoot,
+    TooltipTrigger,
+} from "@fret_ui/app"
 
 import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
@@ -16,6 +21,8 @@ import { Icons, NamedIcon } from "@fret_ui/icons"
 import { StudioIconButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
 
 import { StudioMenuSurfaceSkin } from "./context_menu.fret"
+
+import { StudioCollectionScrollBar } from "./scroll_area.fret"
 
 import { studio_popup_enter, studio_popup_exit } from "./asset_picker_popover.fret"
 
@@ -121,20 +128,6 @@ export skin StudioToolJoinedSkin(vertical: Bool = false) {
 export(package) skin StudioToolDividerSkin {
     bg: $StudioTokens.border.separator
     when .high_contrast { bg: $StudioTokens.border.strong }
-}
-
-skin ToolTooltipSkin {
-    radius: $StudioTokens.radius.sm
-    corner_smoothing: $StudioTokens.radius.smoothing
-    bg: $StudioTokens.surface.overlay
-    bg_clip: .padding_box
-    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
-    box_shadow: { offset_y: 4dp, blur: 12dp, color: $StudioTokens.shadow.overlay }
-    when .high_contrast {
-        bg_clip: .border_box
-        border_color: $StudioTokens.border.strong
-        box_shadow: null
-    }
 }
 
 component ToolCaption(
@@ -308,41 +301,56 @@ component ToolToggle(
     }
 }
 
-component ToolHint(item: ToolItem, binding: ShortcutBinding) wraps headless::Tooltip {
-    col(
-        w: .fit,
-        h: .fit,
-        delay: 450ms,
+component ToolHint(item: ToolItem, binding: ShortcutBinding) {
+    TooltipRoot(
+        delay: $StudioTokens.motion.tooltip_delay,
+        close_delay: $StudioTokens.motion.tooltip_close_delay,
         warm_group: "studio-tools",
-        trigger_wrapper: true,
-        side: .bottom,
-    ) {
-        row(w: .fit, h: .fit, hit: .passthrough) @wire(headless::Tooltip::Trigger) {
+        attached: true,
+        side: .Bottom,
+    )
+        @theme(
+            patch: {
+                $AppTokens.surface.overlay: $StudioTokens.surface.overlay,
+                $AppTokens.text.primary: $StudioTokens.text.primary,
+                $AppTokens.text.on_accent: $StudioTokens.text.primary,
+                $AppTokens.accent.primary: $StudioTokens.surface.overlay,
+                $AppTokens.border.default: $StudioTokens.border.control,
+                $AppTokens.radius.md: $StudioTokens.radius.sm,
+                $AppTokens.font.ui: $StudioTokens.font.ui,
+            },
+        ) {
+        TooltipTrigger(label: item.label, attached: true) {
             slot
         }
-        flow(
-            dir: .row,
-            wrap: true,
+        TooltipContent(
+            show_arrow: false,
             w: clamp(0dp, .fit, min(320dp, 100vw - 16dp)),
-            h: .fit,
-            align_y: .center,
-            gap: $StudioTokens.space.lg,
             pad: $StudioTokens.space.md,
-            typography_boundary: .reset,
-            skin: ToolTooltipSkin,
-            hit: .none,
-        ) @wire(headless::Tooltip::Content) {
-            text(item.label, color: $StudioTokens.text.primary)
-            if let shortcut = binding.chord.key == "" ? item.shortcut : shortcut_caption(binding) {
-                if shortcut != "" {
-                    text(
-                        shortcut,
-                        a11y_label: shortcut_name(binding),
-                        a11y: binding.chord.key == "" ? .decorative : .auto,
-                        direction: .ltr,
-                        font_numeric: .tabular,
-                        color: $StudioTokens.text.secondary,
-                    )
+            bg: $StudioTokens.surface.overlay,
+            color: $StudioTokens.text.primary,
+            border: {
+                width: $StudioTokens.border.control_width,
+                color: $StudioTokens.border.control,
+            },
+            box_shadow: { offset_y: 4dp, blur: 12dp, color: $StudioTokens.shadow.overlay },
+        ) {
+            row(w: .fit, h: .fit, align_y: .center, gap: $StudioTokens.space.lg, hit: .none) {
+                text(item.label, color: $StudioTokens.text.primary, hit: .none)
+                if let shortcut = binding.chord.key == "" ? item.shortcut : shortcut_caption(
+                    binding,
+                ) {
+                    if shortcut != "" {
+                        text(
+                            shortcut,
+                            a11y_label: shortcut_name(binding),
+                            a11y: binding.chord.key == "" ? .decorative : .auto,
+                            direction: .ltr,
+                            font_numeric: .tabular,
+                            color: $StudioTokens.text.secondary,
+                            hit: .none,
+                        )
+                    }
                 }
             }
         }
@@ -599,7 +607,7 @@ export(package) component ToolOverflow(
         $env.prefers_reduced_motion,
         $env.prefers_high_contrast,
     )
-    col(w: .fit, ...root) {
+    col(w: .fit, ...root, safe_corridor: true) {
         row(
             skin: StudioIconButtonSkin,
             w: studio_target($env.pointer_coarse, 32dp),
@@ -620,7 +628,7 @@ export(package) component ToolOverflow(
                 when .disabled { color: $StudioTokens.text.disabled }
             }
         }
-        scroll_view(
+        scroll_view &overflow_panel(
             w: clamp(min(176dp, 100vw), .fit, min(320dp, 100vw)),
             h: clamp(0dp, .fit, 296dp),
             axis: .y,
@@ -632,6 +640,7 @@ export(package) component ToolOverflow(
             a11y_label: label,
         )
             @wire(headless::Menu::Content)
+            @portal_host(space: .local, clip: .surface, modal: .surface)
             @animation(
                 frames: studio_popup_enter,
                 duration: instant_motion ? 0ms : $StudioTokens.motion.popup_enter,
@@ -678,6 +687,9 @@ export(package) component ToolOverflow(
                     }
                 }
             }
+            stack(size: 100%, hit: .passthrough) @portal(to: &overflow_panel) {
+                StudioCollectionScrollBar(label: label)
+            }
         }
     }
 }
@@ -709,51 +721,17 @@ export component ToolStrip(
         ...root,
         orientation: vertical ? .vertical : .horizontal,
     ) as export part toolbar: Skin<Layout, Paint, A11y> {
-        if vertical {
-            flow(w: 1fr, h: .fit, dir: .col, wrap: true, gap: joined ? 0dp : $StudioTokens.space.sm)
-                @item_group
-                as export part tools: Skin<Layout> {
-                for item, index in tools key item.id {
-                    row(w: .fit) @state_scope(studio_tool_slot) {
-                        ToolGroupItem(
-                            item: item,
-                            binding: index < len(bindings) ? bindings[index] : {},
-                            icon_name: index < len(icon_names) ? icon_names[index] : null,
-                            selected: tool_selected(item, exclusive, active_key),
-                            exclusive: exclusive,
-                            compact: compact,
-                            vertical: vertical,
-                            separator_before: separator_before,
-                            first: index == 0,
-                            joined: joined,
-                        ) @wire(headless::Toolbar::Item) {
-                            on activate => emit self::activate(item.id)
-                        }
-                    }
-                }
-            }
-            if has_slot(trailing) {
-                slot trailing
-            }
-        } else {
-            row(w: 1fr, h: .fit, align_y: .center, gap: $StudioTokens.space.sm)
-                @container(axis: .inline) {
-                let overflow = priority_count >= 0 && priority_count < len(tools)
+        TooltipProvider(delay: $StudioTokens.motion.tooltip_delay) {
+            if vertical {
                 flow(
-                    w: overflow ? clamp(0dp, .fit, 1fr) : 1fr,
+                    w: 1fr,
                     h: .fit,
-                    dir: .row,
+                    dir: .col,
                     wrap: true,
                     gap: joined ? 0dp : $StudioTokens.space.sm,
                 ) @item_group as export part tools: Skin<Layout> {
-                    when overflow && priority_count == 0 {
-                        when container.w < 320dp { display: .none }
-                    }
                     for item, index in tools key item.id {
                         row(w: .fit) @state_scope(studio_tool_slot) {
-                            when overflow && index >= priority_count {
-                                when container.w < 320dp { display: .none }
-                            }
                             ToolGroupItem(
                                 item: item,
                                 binding: index < len(bindings) ? bindings[index] : {},
@@ -761,7 +739,7 @@ export component ToolStrip(
                                 selected: tool_selected(item, exclusive, active_key),
                                 exclusive: exclusive,
                                 compact: compact,
-                                vertical: false,
+                                vertical: vertical,
                                 separator_before: separator_before,
                                 first: index == 0,
                                 joined: joined,
@@ -771,24 +749,64 @@ export component ToolStrip(
                         }
                     }
                 }
-                if overflow {
-                    row(w: .fit) {
-                        when container.w >= 320dp { display: .none }
-                        ToolOverflow(
-                            label: overflow_label,
-                            tools: tools,
-                            icon_names: icon_names,
-                            bindings: bindings,
-                            first: priority_count,
-                            exclusive: exclusive,
-                            active_key: active_key,
-                        ) @wire(headless::Toolbar::Item) {
-                            on activate(key) => emit self::activate(key)
-                        }
-                    }
-                }
                 if has_slot(trailing) {
                     slot trailing
+                }
+            } else {
+                row(w: 1fr, h: .fit, align_y: .center, gap: $StudioTokens.space.sm)
+                    @container(axis: .inline) {
+                    let overflow = priority_count >= 0 && priority_count < len(tools)
+                    flow(
+                        w: overflow ? clamp(0dp, .fit, 1fr) : 1fr,
+                        h: .fit,
+                        dir: .row,
+                        wrap: true,
+                        gap: joined ? 0dp : $StudioTokens.space.sm,
+                    ) @item_group as export part tools: Skin<Layout> {
+                        when overflow && priority_count == 0 {
+                            when container.w < 320dp { display: .none }
+                        }
+                        for item, index in tools key item.id {
+                            row(w: .fit) @state_scope(studio_tool_slot) {
+                                when overflow && index >= priority_count {
+                                    when container.w < 320dp { display: .none }
+                                }
+                                ToolGroupItem(
+                                    item: item,
+                                    binding: index < len(bindings) ? bindings[index] : {},
+                                    icon_name: index < len(icon_names) ? icon_names[index] : null,
+                                    selected: tool_selected(item, exclusive, active_key),
+                                    exclusive: exclusive,
+                                    compact: compact,
+                                    vertical: false,
+                                    separator_before: separator_before,
+                                    first: index == 0,
+                                    joined: joined,
+                                ) @wire(headless::Toolbar::Item) {
+                                    on activate => emit self::activate(item.id)
+                                }
+                            }
+                        }
+                    }
+                    if overflow {
+                        row(w: .fit) {
+                            when container.w >= 320dp { display: .none }
+                            ToolOverflow(
+                                label: overflow_label,
+                                tools: tools,
+                                icon_names: icon_names,
+                                bindings: bindings,
+                                first: priority_count,
+                                exclusive: exclusive,
+                                active_key: active_key,
+                            ) @wire(headless::Toolbar::Item) {
+                                on activate(key) => emit self::activate(key)
+                            }
+                        }
+                    }
+                    if has_slot(trailing) {
+                        slot trailing
+                    }
                 }
             }
         }

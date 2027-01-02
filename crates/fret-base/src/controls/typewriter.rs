@@ -199,17 +199,39 @@ impl Typewriter {
         )
     }
 
+    pub(in crate::runtime) fn part_text<'a>(
+        tree: &'a UiTree,
+        control: &ControlState,
+    ) -> Option<&'a str> {
+        control
+            .part(TEXT)
+            .and_then(|node| tree.text_content(node))
+            .map(TextContent::as_str)
+    }
+
     pub(in crate::runtime) fn outputs_for_props(
         &self,
         tree: &UiTree,
         text_prop: Option<&str>,
+        part_text: Option<&str>,
         reduced_motion_prop: Option<bool>,
     ) -> (i64, f64, bool) {
         let reduced = reduced_motion_prop.unwrap_or(self.reduced_motion) || tree.reduced_motion();
-        if let Some(next_text) = text_prop
-            && (!self.has_text_prop || next_text != self.text.as_str())
+        if let Some(next_text) = text_prop {
+            if !self.has_text_prop || next_text != self.text.as_str() {
+                let total = fret_core::text::reveal_grapheme_count(next_text);
+                return Self::compute_outputs(total, 0, reduced);
+            }
+        } else if self.has_text_prop {
+            let source = part_text.unwrap_or("");
+            if source != self.text.as_str() {
+                let total = fret_core::text::reveal_grapheme_count(source);
+                return Self::compute_outputs(total, 0, reduced);
+            }
+        } else if let Some(source) = part_text
+            && source != self.text.as_str()
         {
-            let total = fret_core::text::reveal_grapheme_count(next_text);
+            let total = fret_core::text::reveal_grapheme_count(source);
             return Self::compute_outputs(total, 0, reduced);
         }
         Self::compute_outputs(self.total_chars, self.revealed_graphemes, reduced)
@@ -219,12 +241,15 @@ impl Typewriter {
         previous: Option<&Self>,
         tree: &UiTree,
         text_prop: Option<&str>,
+        part_text: Option<&str>,
         reduced_motion: bool,
     ) -> (i64, f64, bool) {
         if let Some(prev) = previous {
-            return prev.outputs_for_props(tree, text_prop, Some(reduced_motion));
+            return prev.outputs_for_props(tree, text_prop, part_text, Some(reduced_motion));
         }
-        let total = text_prop.map_or(0, fret_core::text::reveal_grapheme_count);
+        let total = text_prop
+            .or(part_text)
+            .map_or(0, fret_core::text::reveal_grapheme_count);
         Self::compute_outputs(total, 0, reduced_motion || tree.reduced_motion())
     }
 

@@ -12,11 +12,11 @@ export tokens StudioTokens as studio {
         control: Color = #27272C
         hover: Color = #2E2E34
         pressed: Color = #38383E
-        overlay: Color = #242429
+        overlay: Color = #2C2C32
         overlay_frosted: Color = with_alpha($studio.surface.overlay, 0.88)
         viewport_hud: Color = with_alpha($studio.surface.overlay, 0.80)
         base: Color = $studio.surface.frame
-        raised: Color = $studio.surface.input
+        raised: Color = $studio.surface.panel
         elevated: Color = $studio.surface.section
         selected_secondary: Color = #273143
     }

@@ -18,23 +18,23 @@ export skin GroupCheckboxSkin(coarse: Bool = false, invalid: Bool = false) {
 
 export component CheckboxGroup(
     items: List<ChoiceItem>,
-    inout selected: List<RowKey> = state([]),
+    inout? selected: List<RowKey>,
+    default_selected: List<RowKey> = [],
     label: String = t("fret-ui-app-options"),
     select_all_label: String = "",
     disabled: Bool = false,
     invalid: Bool = false,
-    aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event change(List<RowKey>)
-    let is_invalid = invalid || aria_invalid
     CheckboxGroupRoot::<RowKey>(
         key: "checkbox_group",
         ...root,
         value <=>? selected,
+        default_value: default_selected,
         label: label,
         disabled: disabled,
-        invalid: is_invalid,
+        invalid: invalid,
     ) {
         export part root = root: Skin<Paint>
         on change(next) => emit self::change(next)
@@ -63,11 +63,9 @@ export component CheckboxGroupRoot<K>(
     label: String = t("fret-ui-app-options"),
     disabled: Bool = false,
     invalid: Bool = false,
-    aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::CheckboxGroup {
     event change(List<K>)
-    let is_invalid = invalid || aria_invalid
     col(
         key: "checkbox_group_root",
         w: 100%,
@@ -77,10 +75,10 @@ export component CheckboxGroupRoot<K>(
         default_value: default_value ?? [],
         disabled: disabled,
         a11y_label: label,
-        aria_invalid: is_invalid,
+        aria_invalid: invalid,
     ) as export part root: Skin<Layout, Paint, Typography> {
         on change(keys: next) => emit self::change(next)
-        provide checkbox_group_invalid: is_invalid
+        provide checkbox_group_invalid: invalid
         slot
     }
 }
@@ -89,11 +87,10 @@ export component CheckboxGroupSelectAll(
     label: String = "",
     disabled: Bool = false,
     invalid: Bool = false,
-    aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::CheckboxGroup::Trigger {
     consume checkbox_group_invalid as group_invalid
-    let is_invalid = invalid || aria_invalid || group_invalid
+    let is_invalid = invalid || group_invalid
     row &all(
         key: "checkbox_group_all",
         w: 100%,
@@ -127,11 +124,10 @@ export component CheckboxGroupItem<K>(
     label: String = "",
     disabled: Bool = false,
     invalid: Bool = false,
-    aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::CheckboxGroup::Item {
     consume checkbox_group_invalid as group_invalid
-    let is_invalid = invalid || aria_invalid || group_invalid
+    let is_invalid = invalid || group_invalid
     row &option(
         w: 100%,
         skin: GroupCheckboxSkin(invalid: is_invalid, coarse: $env.pointer_coarse),

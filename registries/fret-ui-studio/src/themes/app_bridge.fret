@@ -240,9 +240,9 @@ export theme studio_app_light for AppTokens extends studio_app_dark {
         subtle = #D8DBE2
         default = #5C5C68
         ring = #D8DBE2
-        input = #C2C6CE
-        outline = #C8CBD2
-        tab_active = #C8CBD2
+        input = #989EA9
+        outline = #A4AAB6
+        tab_active = #A4AAB6
         strong = #4D4D57
         focus = #2563EB
     }
@@ -288,10 +288,10 @@ export theme studio_app_high_contrast for AppTokens extends studio_app_dark @hig
         raised = #111114
         elevated = #18181D
         tab_active = $AppTokens.accent.primary
-        overlay = #141418
+        overlay = #222228
         input = #0A0A0D
         hover = #2A2A2E
-        pressed = #14141A
+        pressed = #26262E
         track = #08080A
         placeholder = #DCDCE8
     }

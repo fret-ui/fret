@@ -11,7 +11,11 @@ import { OutlinerRow } from "./outliner_row.fret"
 
 import { ScrubNumber } from "./scrub_number.fret"
 
-import { StudioScrollArea, StudioScrollViewportSkin } from "./scroll_area.fret"
+import {
+    StudioCollectionScrollBar,
+    StudioScrollArea,
+    StudioScrollViewportSkin,
+} from "./scroll_area.fret"
 
 import { studio_glass, studio_instant_motion } from "./studio_surface.fret"
 
@@ -183,7 +187,7 @@ component BlendModeSelect(label: String, mode: LayerBlendMode, disabled: Bool = 
                 a11y: .decorative,
             )
         }
-        scroll_view(
+        scroll_view &blend_popup(
             w: clamp(0dp, max(168dp, pct(100.0)), 100vw),
             h: clamp($StudioTokens.control.minimum_hit_extent, .fit, 240dp),
             axis: .y,
@@ -195,6 +199,7 @@ component BlendModeSelect(label: String, mode: LayerBlendMode, disabled: Bool = 
             a11y_label: label,
         )
             @wire(headless::Select::Content)
+            @portal_host(space: .local, clip: .surface, modal: .surface)
             @animation(
                 frames: studio_popup_enter,
                 duration: instant_motion ? 0ms : $StudioTokens.motion.popup_enter,
@@ -224,6 +229,9 @@ component BlendModeSelect(label: String, mode: LayerBlendMode, disabled: Bool = 
                         line_height: $StudioTokens.font.leading_snug,
                     ) @wire(headless::Select::OptionLabel)
                 }
+            }
+            stack(size: 100%, hit: .passthrough) @portal(to: &blend_popup) {
+                StudioCollectionScrollBar(label: label)
             }
         }
     }

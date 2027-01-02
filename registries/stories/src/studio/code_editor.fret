@@ -140,7 +140,7 @@ export component Story() {
         axis: .y,
         overscroll: .contain,
         bg: $studio::StudioTokens.surface.frame,
-    ) {
+    ) @theme(apply: $env.prefers_high_contrast ? studio::studio_high_contrast : null) {
         studio::CodeEditorRoot(w: 100%, h: max(760dp, 100vh), label: "Scene navigator source") {
             studio::CodeEditorHeader(path: "src  /  panels  /  navigator.fret", dirty: true) {
                 fill actions {

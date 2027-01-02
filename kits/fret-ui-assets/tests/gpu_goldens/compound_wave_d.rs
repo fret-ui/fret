@@ -118,7 +118,7 @@ export component Main() {{
                         key: "line_tabs_root",
                         selected <=> line_tab,
                         variant: .Underline,
-                        indicator_duration: 120,
+                        indicator_duration: 120ms,
                     ) {{
                         TabsList(key: "line_tabs_list") {{
                             fill indicator {{
@@ -153,7 +153,7 @@ export component Main() {{
                         key: "acc_root",
                         expanded <=> faq_open,
                         collapsible: true,
-                        reveal_duration: 120,
+                        reveal_duration: 120ms,
                     ) {{
                         AccordionSection(key: "acc_sec_shipping", value: "shipping") {{
                             AccordionTrigger(key: "acc_trig_shipping", label: "How fast is delivery?")
@@ -172,7 +172,7 @@ export component Main() {{
                     CollapsibleRoot(
                         key: "col_root",
                         open <=> details_open,
-                        reveal_duration: 120,
+                        reveal_duration: 120ms,
                     ) {{
                         row(w: 100%, distribute: .space_between, align_y: .center) {{
                             text("Build artifacts", font_weight: 500, selectable: false)
@@ -296,7 +296,7 @@ export component Main() {
                 text("Second tab panel content", selectable: false)
             }
         }
-        AccordionRoot::<String>(key: "rtl_acc", expanded <=> acc, reveal_duration: 0) {
+        AccordionRoot::<String>(key: "rtl_acc", expanded <=> acc, reveal_duration: 0ms) {
             AccordionSection(value: "one", divider: false) {
                 AccordionTrigger(key: "rtl_acc_trig", label: "Expanded details")
                 AccordionContent(key: "rtl_acc_content") {

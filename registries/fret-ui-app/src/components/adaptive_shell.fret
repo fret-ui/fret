@@ -27,11 +27,7 @@ import { AppNavItem, BottomNavBar, NavLabelBehavior } from "./mobile_navigation.
 
 import { InteractiveSurfaceMotionSkin, PopupMotionSkin } from "./overlay_motion.fret"
 
-import {
-    overlay_max_height,
-    overlay_max_width,
-    overlay_safe_insets,
-} from "./overlay_shell.fret"
+import { overlay_max_height, overlay_max_width, overlay_safe_insets } from "./overlay_shell.fret"
 
 import { PageHeader } from "./page_header.fret"
 

@@ -116,7 +116,7 @@ import { studio_dark } from "@fret_ui/studio/themes"
 
 export component ControlledTest() {
     col(w: 320px) {
-        Accordion(items: accordion_rows, expanded: accordion_value, reveal_duration: 0) {
+        Accordion(items: accordion_rows, expanded: accordion_value, reveal_duration: 0ms) {
             on toggle(value) => emit select(value)
         }
         Button(label: "Save", disabled: blocked) {
@@ -194,10 +194,10 @@ export component DisclosureTest() {
             expanded: expanded,
             multiple: multiple,
             collapsible: false,
-            reveal_duration: 0,
+            reveal_duration: 0ms,
             heading_level: 4,
         )
-        Collapsible(open <=> disclosure_open, reveal_duration: 0) {
+        Collapsible(open <=> disclosure_open, reveal_duration: 0ms) {
             text("More details")
         }
     }

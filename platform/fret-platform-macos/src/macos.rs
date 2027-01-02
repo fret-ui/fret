@@ -2,6 +2,7 @@
 //! table owns no raw Rust pointers and no borrow spans a message to AppKit.
 use crate::{
     MacOsImeEvent, MacOsShadowState, PreeditClauseStyle,
+    ffi_guard::catch_ffi_unwind,
     store::{Clause, Stamp},
 };
 use objc2::{
@@ -26,7 +27,6 @@ use std::{
     ffi::CString,
     fmt,
     ops::Range,
-    panic::{AssertUnwindSafe, catch_unwind},
     ptr,
     rc::Rc,
 };
@@ -122,9 +122,6 @@ fn installed(class: Class) -> Option<(Class, Class)> {
             .find_map(|c| m.iter().copied().find(|&(_, child)| ptr::eq(c, child)))
     })
 }
-fn guarded<T>(fallback: T, f: impl FnOnce() -> T) -> T {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
-}
 const MISSING: NSRange = NSRange::new(isize::MAX as usize, 0);
 fn range(r: NSRange) -> Option<Range<usize>> {
     if r.location >= MISSING.location {
@@ -209,13 +206,13 @@ macro_rules! forward_detached {
     };
 }
 unsafe extern "C-unwind" fn has_mark(view: &AnyObject, _: Sel) -> Bool {
-    guarded(Bool::NO, || {
+    catch_ffi_unwind(Bool::NO, || {
         forward_detached!(view, hasMarkedText);
         Bool::new(binding(view).is_some_and(|b| b.shadow.borrow().marked_range().is_some()))
     })
 }
 unsafe extern "C-unwind" fn marked(view: &AnyObject, _: Sel) -> NSRange {
-    guarded(MISSING, || {
+    catch_ffi_unwind(MISSING, || {
         forward_detached!(view, markedRange);
         binding(view)
             .and_then(|b| b.shadow.borrow().marked_range())
@@ -223,7 +220,7 @@ unsafe extern "C-unwind" fn marked(view: &AnyObject, _: Sel) -> NSRange {
     })
 }
 unsafe extern "C-unwind" fn selected(view: &AnyObject, _: Sel) -> NSRange {
-    guarded(MISSING, || {
+    catch_ffi_unwind(MISSING, || {
         forward_detached!(view, selectedRange);
         binding(view)
             .and_then(|b| b.shadow.borrow().selection())
@@ -237,7 +234,7 @@ unsafe extern "C-unwind" fn set_mark(
     selected: NSRange,
     replace: NSRange,
 ) {
-    guarded((), || {
+    catch_ffi_unwind((), || {
         forward_detached!(view, setMarkedText:value, selectedRange:selected, replacementRange:replace);
         // SAFETY: AppKit retains non-null callback arguments through this invocation.
         let Some(value) = (unsafe { value.as_ref() }) else {
@@ -263,7 +260,7 @@ unsafe extern "C-unwind" fn insert(
     value: *const AnyObject,
     replace: NSRange,
 ) {
-    guarded((), || {
+    catch_ffi_unwind((), || {
         forward_detached!(view, insertText:value, replacementRange:replace);
         // SAFETY: AppKit retains non-null callback arguments through this invocation.
         let Some(value) = (unsafe { value.as_ref() }) else {
@@ -275,7 +272,7 @@ unsafe extern "C-unwind" fn insert(
     })
 }
 unsafe extern "C-unwind" fn unmark(view: &AnyObject, _: Sel) {
-    guarded((), || {
+    catch_ffi_unwind((), || {
         forward_detached!(view, unmarkText);
         if let Some(b) = binding(view) {
             b.edit(MacOsShadowState::unmark);
@@ -283,7 +280,7 @@ unsafe extern "C-unwind" fn unmark(view: &AnyObject, _: Sel) {
     })
 }
 unsafe extern "C-unwind" fn attributes(view: &AnyObject, _: Sel) -> *mut NSArray<NSString> {
-    guarded(ptr::null_mut(), || {
+    catch_ffi_unwind(ptr::null_mut(), || {
         forward_detached!(view, validAttributesForMarkedText);
         // SAFETY: Both keys are immutable AppKit global NSString constants.
         let keys = unsafe {
@@ -301,7 +298,7 @@ unsafe extern "C-unwind" fn substring(
     proposed: NSRange,
     out: *mut NSRange,
 ) -> *mut NSAttributedString {
-    guarded(ptr::null_mut(), || {
+    catch_ffi_unwind(ptr::null_mut(), || {
         forward_detached!(view, attributedSubstringForProposedRange:proposed, actualRange:out);
         actual(out, MISSING);
         let Some((returned, text)) =
@@ -322,7 +319,7 @@ unsafe extern "C-unwind" fn rect(
     proposed: NSRange,
     out: *mut NSRange,
 ) -> NSRect {
-    guarded(NSRect::ZERO, || {
+    catch_ffi_unwind(NSRect::ZERO, || {
         forward_detached!(view, firstRectForCharacterRange:proposed, actualRange:out);
         actual(out, MISSING);
         let Some((r, p)) =
@@ -331,7 +328,7 @@ unsafe extern "C-unwind" fn rect(
             return NSRect::ZERO;
         };
         let Some(view) = view.downcast_ref::<NSView>() else {
-            return Default::default();
+            return NSRect::ZERO;
         };
         let Some(w) = view.window() else {
             return NSRect::ZERO;
@@ -342,10 +339,10 @@ unsafe extern "C-unwind" fn rect(
     })
 }
 unsafe extern "C-unwind" fn index(view: &AnyObject, _: Sel, point: NSPoint) -> usize {
-    guarded(MISSING.location, || {
+    catch_ffi_unwind(MISSING.location, || {
         forward_detached!(view, characterIndexForPoint:point);
         let Some(view) = view.downcast_ref::<NSView>() else {
-            return Default::default();
+            return MISSING.location;
         };
         let Some(w) = view.window() else {
             return MISSING.location;
@@ -357,7 +354,7 @@ unsafe extern "C-unwind" fn index(view: &AnyObject, _: Sel, point: NSPoint) -> u
     })
 }
 unsafe extern "C-unwind" fn command(view: &AnyObject, _: Sel, selector: Sel) {
-    guarded((), || {
+    catch_ffi_unwind((), || {
         if binding(view).is_some_and(|b| b.route_command()) {
             return;
         }
@@ -370,7 +367,7 @@ unsafe extern "C-unwind" fn command(view: &AnyObject, _: Sel, selector: Sel) {
     })
 }
 unsafe extern "C-unwind" fn key_down(view: &AnyObject, _: Sel, event: *const NSEvent) {
-    guarded((), || {
+    catch_ffi_unwind((), || {
         // SAFETY: AppKit keeps a non-null event live through key dispatch.
         let Some(event) = (unsafe { event.as_ref() }) else {
             return;
@@ -388,7 +385,7 @@ unsafe extern "C-unwind" fn key_down(view: &AnyObject, _: Sel, event: *const NSE
                     return false;
                 }
                 b.keys.borrow_mut().push(Key::default());
-                let handled = guarded(false, || {
+                let handled = catch_ffi_unwind(false, || {
                     view.downcast_ref::<NSView>()
                         .and_then(NSView::inputContext)
                         .is_some_and(|ctx| ctx.handleEvent(event))
@@ -406,7 +403,7 @@ unsafe extern "C-unwind" fn key_down(view: &AnyObject, _: Sel, event: *const NSE
     })
 }
 unsafe extern "C-unwind" fn key_up(view: &AnyObject, _: Sel, event: *const NSEvent) {
-    guarded((), || {
+    catch_ffi_unwind((), || {
         // SAFETY: AppKit keeps a non-null event live through key dispatch.
         let Some(event) = (unsafe { event.as_ref() }) else {
             return;

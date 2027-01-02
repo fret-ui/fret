@@ -33,7 +33,7 @@ export component DamageNumberPool(
         for index in damage_slots key index {
             let item: DamageNumber? = index < len(values) ? values[index] : null
             let kind = item?.kind ?? DamageKind::Normal
-            let suppress_outline = $GameTokens.high_contrast || $GameTokens.light_surface || $GameTokens.halo_blur == 0dp
+            let suppress_outline = $GameTokens.high_contrast || $env.prefers_high_contrast || $GameTokens.light_surface || $GameTokens.halo_blur == 0dp
             let ink = match kind {
                 .Normal => $GameTokens.ink,
                 .Critical => $GameTokens.signal.warning,
@@ -81,7 +81,9 @@ export component DamageNumberPool(
                     },
                     truncate: true,
                     a11y: .decorative,
-                )
+                ) {
+                    when .high_contrast { text_outline: { width: 0dp, color: $GameTokens.halo } }
+                }
             }
         }
     }

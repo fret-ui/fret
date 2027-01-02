@@ -16,17 +16,25 @@ const quality_options: List<app::ChoiceItem> = [
     { id: 3, label: "Battery Saver" },
 ]
 
-const mobile_tree: List<app::TreeItem> = [
+const mobile_tree_expanded: List<app::TreeItem> = [
     { id: 1, label: "Projects", depth: 0, branch: true, expanded: true, icon: $Icons.folder_open },
     { id: 2, label: "Mobile Shell", depth: 1, selected: true, icon: $Icons.file, detail: "390dp" },
     { id: 3, label: "Design Tokens", depth: 1, icon: $Icons.palette, detail: "M3" },
 ]
 
+const mobile_tree_collapsed: List<app::TreeItem> = [
+    { id: 1, label: "Projects", depth: 0, branch: true, expanded: false, icon: $Icons.folder },
+]
+
 export component Story() {
     state quality: RowKey? = 1
     state selected_file: RowKey? = 2
+    state projects_open: Bool = true
     state notify: Bool = true
     state tag_visible: Bool = true
+    state compact_mode: Bool = true
+    state display_selected: Bool = true
+    state status_msg: String = "Clearance active"
     let size_class = app::window_size_class($view.w)
     let compact = app::is_compact_viewport($view.w)
     let size_badge = match size_class {
@@ -65,35 +73,68 @@ export component Story() {
                             id: 2,
                             label: "View",
                             items: [
-                                { id: 20, label: "Compact Mode", kind: .Checkbox, checked: true },
+                                {
+                                    id: 20,
+                                    label: "Compact Mode",
+                                    kind: .Checkbox,
+                                    checked: compact_mode,
+                                },
                             ],
                         },
                     ],
-                )
-                app::Select(label: "Render Profile", options: quality_options, value <=> quality)
-                if tag_visible {
-                    row(w: 100%, gap: 8dp, align_y: .center, wrap: true) {
-                        app::Tag(label: "Touch Ready", tone: .Success, dismissible: true) {
-                            on dismiss => set tag_visible = false
-                        }
-                        app::Tag(label: "Safe Area", tone: .Info)
-                        app::Spinner(size: 1rem, label: "Live", show_label: true)
+                ) {
+                    on select(key) => {
+                        set status_msg = key == 10 ? "Exported preset" : f"Menu item #{key}"
                     }
+                    on check_request(_) => {
+                        set compact_mode = !compact_mode
+                        set status_msg = compact_mode ? "Compact mode on" : "Compact mode off"
+                    }
+                }
+                app::Select(label: "Render Profile", options: quality_options, value <=> quality)
+                row(w: 100%, gap: 8dp, align_y: .center, wrap: true) {
+                    if tag_visible {
+                        app::Tag(label: "Touch Ready", tone: .Success, dismissible: true) {
+                            on dismiss => {
+                                set tag_visible = false
+                                set status_msg = "Dismissed Touch Ready"
+                            }
+                        }
+                    } else {
+                        app::Button(label: "Restore Touch Ready", variant: .Outline, size: .Xs) {
+                            on activate => {
+                                set tag_visible = true
+                                set status_msg = "Restored Touch Ready"
+                            }
+                        }
+                    }
+                    app::Tag(label: "Safe Area", tone: .Info)
+                    app::Spinner(size: 1rem, label: "Live", show_label: true)
                 }
                 app::TreeView(
                     label: "Mobile explorer",
-                    items: mobile_tree,
+                    items: projects_open ? mobile_tree_expanded : mobile_tree_collapsed,
                     selected <=> selected_file,
                 ) {
-                    on toggle_expand(key) => set selected_file = key
+                    on toggle_expand(key) => {
+                        if key == 1 {
+                            set projects_open = !projects_open
+                            set status_msg = projects_open ? "Expanded Projects" : "Collapsed Projects"
+                        }
+                    }
                 }
                 app::Card(title: "Touch Rows", show_footer: false) {
                     col(w: 100%, gap: 4dp) {
                         app::ListRow(
                             title: "Display & Brightness",
                             subtitle: "Adaptive 44dp coarse touch row",
-                            selected: true,
-                        )
+                            selected: display_selected,
+                        ) {
+                            on activate => {
+                                set display_selected = !display_selected
+                                set status_msg = display_selected ? "Selected Display & Brightness" : "Deselected Display & Brightness"
+                            }
+                        }
                         app::SettingsRow(
                             label: "Haptic feedback",
                             description: "Confirm presses on touch devices",
@@ -123,12 +164,15 @@ export component Story() {
         app::ActionBar(pad_x: compact ? 16dp : 24dp) {
             fill leading {
                 text(
-                    "Clearance active",
+                    status_msg,
+                    role: .status,
                     font_size: $app::AppTokens.font.size_xs,
                     color: $app::AppTokens.text.muted,
                 )
             }
-            app::Button(label: "Apply", variant: .Solid)
+            app::Button(label: "Apply", variant: .Solid) {
+                on activate => set status_msg = "Applied device settings"
+            }
         }
     }
 }

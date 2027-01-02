@@ -261,7 +261,7 @@ export component Scene() {
         row(gap: 12dp, align_y: .start) {
             col(w: 1fr, gap: 10dp) {
                 CastBar(spell: "Solar Flare", progress: 0.55, remaining_seconds: 1.6)
-                PerfOverlay(fps: 144.0, frame_ms: 6.9, draw_calls: 312, memory_mib: 448.0)
+                PerfOverlay(fps: 144.0, frame_time: 6.9ms, draw_calls: 312, memory_mib: 448.0)
                 InventoryGrid(slots: [{ id: 1u64, label: "Medkit", quantity: 3 }])
             }
             MinimapFrame(
@@ -606,7 +606,7 @@ import { GameTokens, PerfOverlay, desktop } from "@fret_ui/game"
 extern live_draws: Int
 export component Scene() {
     row(w: 460dp, gap: 8dp, align_y: .center, bg: $GameTokens.curtain) @theme(apply: desktop) {
-        PerfOverlay(w: 340dp, fps: 60.0, frame_ms: 16.6, draw_calls: live_draws, memory_mib: 256.0)
+        PerfOverlay(w: 340dp, fps: 60.0, frame_time: 16.6ms, draw_calls: live_draws, memory_mib: 256.0)
         text("NEXT", key: "tabular_neighbor", color: $GameTokens.ink)
     }
 }

@@ -1,0 +1,49 @@
+@fret(1)
+import { SafeInsets, bottom_clearance } from "./mobile_layout.fret"
+
+import { ModalScrim, frosted_surface, modal_scrim } from "./overlay_motion.fret"
+
+/// Resolves logical safe-area insets with virtual-keyboard bottom clearance folded in.
+/// Returns zero insets when `respect_safe_area` is `false`.
+export(package) fn overlay_safe_insets(
+    respect_safe_area: Bool,
+    safe_top: Length,
+    safe_bottom: Length,
+    safe_start: Length,
+    safe_end: Length,
+    keyboard_inset: Length = 0dp,
+) -> SafeInsets = {
+    top: respect_safe_area ? safe_top : 0dp,
+    bottom: respect_safe_area ? bottom_clearance(safe_bottom, keyboard_inset) : 0dp,
+    start: respect_safe_area ? safe_start : 0dp,
+    end: respect_safe_area ? safe_end : 0dp,
+}
+
+export(package) fn overlay_horizontal_inset(insets: SafeInsets) -> Length = insets.start + insets.end
+
+export(package) fn overlay_vertical_inset(insets: SafeInsets) -> Length = insets.top + insets.bottom
+
+export(package) fn overlay_center_offset(insets: SafeInsets) -> Length = (
+    insets.top - insets.bottom
+) * 0.5
+
+export(package) fn overlay_max_width(insets: SafeInsets, margin: Length = 16dp) -> Length = max(
+    0dp,
+    100vw - margin - insets.start - insets.end,
+)
+
+export(package) fn overlay_max_height(insets: SafeInsets, margin: Length = 24dp) -> Length = max(
+    0dp,
+    100vh - margin - insets.top - insets.bottom,
+)
+
+export(package) fn overlay_modal_scrim(high_contrast: Bool, reduced_transparency: Bool) -> ModalScrim = modal_scrim(
+    high_contrast,
+    reduced_transparency,
+)
+
+export(package) fn overlay_frosted(
+    translucent: Bool,
+    reduced_transparency: Bool,
+    high_contrast: Bool,
+) -> Bool = frosted_surface(translucent, reduced_transparency, high_contrast)

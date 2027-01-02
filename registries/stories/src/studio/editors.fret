@@ -34,7 +34,8 @@ export component Story() {
     state picker_hex: String = ""
     state tint_hex: String = "#789E42"
     state tint_color: Color = $EditorSwatches.fern
-    state query: String = ""
+    state asset_query: String = ""
+    state outliner_query: String = ""
     state scale_linked: Bool = true
     state scale: studio::Vec3 = { x: 1.0, y: 1.0, z: 1.0 }
     state asset_ref: String = "Hero.mesh"
@@ -51,23 +52,23 @@ export component Story() {
     state editor_status: String = "Ready"
     scroll_view(
         w: 100%,
-        h: 100vh,
+        h: clamp(0dp, 100vh, 100%),
         axis: .y,
         overscroll: .contain,
         bg: $studio::StudioTokens.surface.frame,
-    ) {
-        col(w: 1fr, h: .fit, pad: 16dp, gap: 10dp, bg: $studio::StudioTokens.surface.frame) {
+    ) @theme(apply: $env.prefers_high_contrast ? studio::studio_high_contrast : null) {
+        col(w: 100%, h: .fit, pad: 16dp, gap: 10dp, bg: $studio::StudioTokens.surface.frame) {
             text(
                 f"Editor status: {editor_status}",
                 role: .status,
                 font_size: $studio::StudioTokens.font.size_sm,
                 color: $studio::StudioTokens.text.secondary,
             )
-            flow(w: 1fr, wrap: true, gap: 10dp, align_y: .center) {
+            flow(w: 100%, wrap: true, gap: 10dp, align_y: .center) {
                 studio::AssetPickerPopover(
                     w: clamp(0dp, 280dp, 100%),
                     open <=> picker_open,
-                    query <=> query,
+                    query <=> asset_query,
                     placeholder: "Find an asset",
                     empty: true,
                 ) {
@@ -173,7 +174,7 @@ export component Story() {
                 }
             }
             studio::PropertyGroup(label: "Material")
-            flow(w: 1fr, wrap: true, gap: 8dp) {
+            flow(w: 100%, wrap: true, gap: 8dp) {
                 studio::AssetReferenceField(
                     w: clamp(220dp, 1fr, .unbounded),
                     status: asset_status,
@@ -258,9 +259,9 @@ export component Story() {
             studio::PropertyInspector(h: 156dp)
             studio::WorkbenchInspector(
                 h: 156dp,
+                pinned: inspector_pinned,
                 model: {
                     targets: [2u64],
-                    pinned: inspector_pinned,
                     groups: [
                         {
                             id: 8u64,
@@ -286,7 +287,7 @@ export component Story() {
             studio::WorkbenchOutliner(
                 mode: .Inline,
                 items: scene_expanded ? scene : scene_collapsed,
-                query <=> query,
+                query <=> outliner_query,
                 selection <=> outliner_selection,
             ) {
                 on select(keys) => {

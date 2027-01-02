@@ -40,7 +40,7 @@ export component Story() {
             col(w: 100%, h: .fit, pad: 24dp, gap: 12dp) {
                 app::AlertDialog(open <=> alert_open, title: "Remove draft?")
                 app::CommandPalette(
-                    open: true,
+                    default_open: true,
                     presentation: .Embedded,
                     show_trigger: false,
                     groups: [{ id: 1u64, heading: "Workspace", items: commands }],

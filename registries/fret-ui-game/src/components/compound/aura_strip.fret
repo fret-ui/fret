@@ -156,7 +156,11 @@ export(package) component AuraBadgeSurface(
     let announced = max(0.0, accessible_seconds ?? remaining)
     let time_hint = effect.remaining_seconds == null ? "" : f", {announced:.1} {seconds_label}"
     let status_hint = status == "" ? "" : f", {status}"
-    let snap = hud_reduced_motion()
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     // Clear the timer lane before the returning badge reaches full opacity.
     frame(w: compact ? .fill : .fit, h: .fit, hit: .none, ...root)
         @flip(
@@ -267,7 +271,7 @@ component CountdownDigit() {
 export component AuraStripTimer(
     caption: String? = null,
     warning: Bool = false,
-    duration: Number? = null,
+    duration: Duration? = null,
     retained: Bool = false,
     ...root: Props<Layout, Paint, Typography>,
 ) {
@@ -277,7 +281,7 @@ export component AuraStripTimer(
     let remaining = max(0.0, seconds ?? 0.0)
     let fraction = retained || duration == null ? 1.0 : clamp(
         0.0,
-        max(0.0, seconds ?? 0.0) / max(0.001, duration ?? 1.0),
+        max(0.0, seconds ?? 0.0) / max(0.001, (duration ?? 1s) / 1s),
         1.0,
     )
     col(

@@ -10,6 +10,8 @@ pub mod atomic_save;
 pub mod clipboard;
 #[cfg(target_os = "macos")]
 pub mod environment;
+#[cfg(any(target_os = "macos", test))]
+mod ffi_guard;
 #[cfg(target_os = "macos")]
 pub mod file_dialog;
 #[cfg(target_os = "macos")]

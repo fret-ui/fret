@@ -47,7 +47,7 @@ export component Scene() {
         "Damage",
         "0%",
         "123.45%",
-        "▲ +123.5%",
+        "▲ +123.45%",
     ]
     .map(|label| {
         let node = ui

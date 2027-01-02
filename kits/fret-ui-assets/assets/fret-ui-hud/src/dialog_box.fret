@@ -10,6 +10,7 @@ export import { HudCueProfile, HudCueTokens, HudFeedback, accessible } from "./c
 export component DialogBox(
     speaker: String = "",
     line: String = "",
+    rich_line: RichText? = null,
     reveal_progress: Number = 1.0,
     choices: List<DialogChoice> = [],
     label: String = t("fret-ui-hud-dialogue"),
@@ -28,6 +29,7 @@ export component DialogBox(
     DialogueStaticRoot(
         speaker: speaker,
         line: line,
+        rich_line: rich_line,
         reveal_progress: reveal_progress,
         choices: choices,
         label: label,

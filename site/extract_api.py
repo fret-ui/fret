@@ -429,12 +429,12 @@ def _parse_parts(body: str) -> list[dict[str, str]]:
             seen.add(name)
             parts.append({"name": name, "skin": _collapse_ws(skin)})
 
-    # 1. `as export part name [= target]: Skin<...>`
+    # 1. `as export part name [= target][: Skin<...>]`
     for m in re.finditer(
-        r"(?<![A-Za-z0-9_])as\s+export\s+part\s+([A-Za-z_]\w*)(?:\s*=\s*[A-Za-z_]\w*)?\s*:\s*(Skin\s*<[^>]*>|[A-Za-z_][\w:]*)",
+        r"(?<![A-Za-z0-9_])as\s+export\s+part\s+([A-Za-z_]\w*)(?:\s*=\s*[A-Za-z_]\w*)?(?:\s*:\s*(Skin\s*<[^>]*>|[A-Za-z_][\w:]*))?",
         clean,
     ):
-        add(m.group(1), m.group(2))
+        add(m.group(1), m.group(2) or "forwarded")
 
     # 2. `export part { a, b = target_b, ... }`
     for m in re.finditer(r"(?<![A-Za-z0-9_])export\s+part\s*\{([^}]*)\}", clean):

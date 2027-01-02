@@ -1,8 +1,15 @@
 @fret(1)
-
 import "@fret_ui/app" as app
 
-import { dark, light, pine_light, high_contrast, compact, regular, comfortable } from "@fret_ui/app/themes"
+import {
+    dark,
+    light,
+    pine_light,
+    high_contrast,
+    compact,
+    regular,
+    comfortable,
+} from "@fret_ui/app/themes"
 
 import { Icons } from "@fret_ui/icons"
 
@@ -26,13 +33,8 @@ export component Demo() {
     )
         @theme(
             apply: [
-                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
-                    : theme_name == "pine" ? pine_light
-                    : theme_name == "light" || $env.color_scheme == "light" ? light
-                    : dark,
-                density_name == "compact" ? compact
-                    : density_name == "comfortable" ? comfortable
-                    : regular,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast : theme_name == "pine" ? pine_light : theme_name == "light" || $env.color_scheme == "light" ? light : dark,
+                density_name == "compact" ? compact : density_name == "comfortable" ? comfortable : regular,
             ],
         ) {
         col(w: 100%, h: .fit, pad: $app::AppTokens.space.xl, gap: $app::AppTokens.space.lg) {
@@ -77,10 +79,18 @@ export component Demo() {
                         app::DropdownMenuTrigger(label: "Actions")
                         app::DropdownMenuContent() {
                             app::DropdownMenuLabel(label: "Module Actions")
-                            app::DropdownMenuItem(label: "Edit Source", icon: $Icons.edit, shortcut: "Enter") {
+                            app::DropdownMenuItem(
+                                label: "Edit Source",
+                                icon: $Icons.edit,
+                                shortcut: "Enter",
+                            ) {
                                 on select => set last_cmd = "Dropdown -> Edit Source"
                             }
-                            app::DropdownMenuItem(label: "Duplicate", icon: $Icons.copy, shortcut: "Ctrl+D") {
+                            app::DropdownMenuItem(
+                                label: "Duplicate",
+                                icon: $Icons.copy,
+                                shortcut: "Ctrl+D",
+                            ) {
                                 on select => set last_cmd = "Dropdown -> Duplicate"
                             }
                             app::DropdownMenuSeparator()
@@ -107,7 +117,11 @@ export component Demo() {
                                 align_y: .center,
                                 radius: $app::AppTokens.radius.md,
                                 bg: $app::AppTokens.surface.muted_subtle,
-                                border: { width: 1px, color: $app::AppTokens.border.default, style: .dashed },
+                                border: {
+                                    width: 1px,
+                                    color: $app::AppTokens.border.default,
+                                    style: .dashed,
+                                },
                             ) {
                                 text("Right-click here", color: $app::AppTokens.text.muted)
                             }
@@ -120,12 +134,19 @@ export component Demo() {
                                 on select => set last_cmd = "Context -> Copy Token Path"
                             }
                             app::ContextMenuSeparator()
-                            app::ContextMenuCheckboxItem(label: "Snap to Edges", checked <=> snap_edges)
+                            app::ContextMenuCheckboxItem(
+                                label: "Snap to Edges",
+                                checked <=> snap_edges,
+                            )
                         }
                     }
                 }
             }
-            text(last_cmd, font_size: $app::AppTokens.font.size_sm, color: $app::AppTokens.text.muted)
+            text(
+                last_cmd,
+                font_size: $app::AppTokens.font.size_sm,
+                color: $app::AppTokens.text.muted,
+            )
         }
     }
 }

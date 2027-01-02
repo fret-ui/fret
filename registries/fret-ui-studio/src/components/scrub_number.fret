@@ -88,6 +88,7 @@ skin ScrubInputSkin(
         pad_end: $StudioTokens.space.sm
         border_color: .transparent
         radius: 0px
+        when .hover || .focused { border_color: .transparent }
         when .invalid {
             border_color: external_invalid ? .transparent : $StudioTokens.status.danger
         }
@@ -195,24 +196,32 @@ export(package) struct ScrubSettings {
 
 skin ScrubStepperSkin(coarse: Bool) {
     w: coarse ? 44dp : 20dp
-    h: coarse ? 22dp : clamp(11dp, ($StudioDensityTokens.density.input - 2px) / 2, 22dp)
+    h: coarse ? 44dp : clamp(11dp, ($StudioDensityTokens.density.input - 2px) / 2, 22dp)
     radius: 0dp
     align_x: .center
     align_y: .center
     color: $StudioTokens.text.secondary
     cursor: .default
     hit: .opaque
-    when .first_item {
+    when !coarse && .first_item {
         radius: .concentric
         radius_start: 0dp
         radius_bottom: 0dp
         border_bottom_width: $StudioTokens.border.hairline_width
         border_bottom_color: $StudioTokens.border.subtle
     }
-    when .last_item {
+    when !coarse && .last_item {
         radius: .concentric
         radius_start: 0dp
         radius_top: 0dp
+    }
+    when coarse && .first_item {
+        border_end_width: $StudioTokens.border.hairline_width
+        border_end_color: $StudioTokens.border.subtle
+    }
+    when coarse && .last_item {
+        radius: .concentric
+        radius_start: 0dp
     }
     when .pressed {
         bg: $StudioTokens.surface.pressed
@@ -377,52 +386,112 @@ export(package) component ScrubField<Value>(
                     }
                 }
                 if settings.show_steppers {
-                    col(
-                        border_start_width: $StudioTokens.border.hairline_width,
-                        border_start_color: $StudioTokens.border.subtle,
-                    ) @item_group {
-                        row &increase_step(
-                            skin: ScrubStepperSkin(coarse: $env.pointer_coarse),
-                            a11y_label: settings.increase_label == null ? t(
-                                "fret-ui-studio-increase-label",
-                                args: { label: accessible_name },
-                            ) : f"{settings.increase_label ?? ""} {accessible_name}",
-                            disabled: settings.disabled || settings.read_only,
-                        )
-                            @wire(headless::DragNumber::Increase)
-                            as export part increase: Skin<Paint> {
-                            icon(
-                                $Icons.plus,
-                                size: 12dp,
-                                color: $StudioTokens.text.secondary,
-                                a11y: .decorative,
-                            ) {
-                                when &increase_step.hover || &increase_step.pressed {
-                                    color: $StudioTokens.text.primary
+                    if $env.pointer_coarse {
+                        row(
+                            border_start_width: $StudioTokens.border.hairline_width,
+                            border_start_color: $StudioTokens.border.subtle,
+                        ) @item_group {
+                            row &coarse_decrease_step(
+                                skin: ScrubStepperSkin(coarse: true),
+                                a11y_label: settings.decrease_label == null ? t(
+                                    "fret-ui-studio-decrease-label",
+                                    args: { label: accessible_name },
+                                ) : f"{settings.decrease_label ?? ""} {accessible_name}",
+                                disabled: settings.disabled || settings.read_only,
+                            )
+                                @wire(headless::DragNumber::Decrease)
+                                as export part decrease: Skin<Paint> {
+                                icon(
+                                    $Icons.minus,
+                                    size: 14dp,
+                                    color: $StudioTokens.text.secondary,
+                                    a11y: .decorative,
+                                ) {
+                                    when &coarse_decrease_step.hover || &coarse_decrease_step.pressed {
+                                        color: $StudioTokens.text.primary
+                                    }
+                                    when &coarse_decrease_step.disabled {
+                                        color: $StudioTokens.text.disabled
+                                    }
                                 }
-                                when &increase_step.disabled { color: $StudioTokens.text.disabled }
+                            }
+                            row &coarse_increase_step(
+                                skin: ScrubStepperSkin(coarse: true),
+                                a11y_label: settings.increase_label == null ? t(
+                                    "fret-ui-studio-increase-label",
+                                    args: { label: accessible_name },
+                                ) : f"{settings.increase_label ?? ""} {accessible_name}",
+                                disabled: settings.disabled || settings.read_only,
+                            )
+                                @wire(headless::DragNumber::Increase)
+                                as export part increase: Skin<Paint> {
+                                icon(
+                                    $Icons.plus,
+                                    size: 14dp,
+                                    color: $StudioTokens.text.secondary,
+                                    a11y: .decorative,
+                                ) {
+                                    when &coarse_increase_step.hover || &coarse_increase_step.pressed {
+                                        color: $StudioTokens.text.primary
+                                    }
+                                    when &coarse_increase_step.disabled {
+                                        color: $StudioTokens.text.disabled
+                                    }
+                                }
                             }
                         }
-                        row &decrease_step(
-                            skin: ScrubStepperSkin(coarse: $env.pointer_coarse),
-                            a11y_label: settings.decrease_label == null ? t(
-                                "fret-ui-studio-decrease-label",
-                                args: { label: accessible_name },
-                            ) : f"{settings.decrease_label ?? ""} {accessible_name}",
-                            disabled: settings.disabled || settings.read_only,
-                        )
-                            @wire(headless::DragNumber::Decrease)
-                            as export part decrease: Skin<Paint> {
-                            icon(
-                                $Icons.minus,
-                                size: 12dp,
-                                color: $StudioTokens.text.secondary,
-                                a11y: .decorative,
-                            ) {
-                                when &decrease_step.hover || &decrease_step.pressed {
-                                    color: $StudioTokens.text.primary
+                    } else {
+                        col(
+                            border_start_width: $StudioTokens.border.hairline_width,
+                            border_start_color: $StudioTokens.border.subtle,
+                        ) @item_group {
+                            row &increase_step(
+                                skin: ScrubStepperSkin(coarse: false),
+                                a11y_label: settings.increase_label == null ? t(
+                                    "fret-ui-studio-increase-label",
+                                    args: { label: accessible_name },
+                                ) : f"{settings.increase_label ?? ""} {accessible_name}",
+                                disabled: settings.disabled || settings.read_only,
+                            )
+                                @wire(headless::DragNumber::Increase)
+                                as export part increase: Skin<Paint> {
+                                icon(
+                                    $Icons.plus,
+                                    size: 12dp,
+                                    color: $StudioTokens.text.secondary,
+                                    a11y: .decorative,
+                                ) {
+                                    when &increase_step.hover || &increase_step.pressed {
+                                        color: $StudioTokens.text.primary
+                                    }
+                                    when &increase_step.disabled {
+                                        color: $StudioTokens.text.disabled
+                                    }
                                 }
-                                when &decrease_step.disabled { color: $StudioTokens.text.disabled }
+                            }
+                            row &decrease_step(
+                                skin: ScrubStepperSkin(coarse: false),
+                                a11y_label: settings.decrease_label == null ? t(
+                                    "fret-ui-studio-decrease-label",
+                                    args: { label: accessible_name },
+                                ) : f"{settings.decrease_label ?? ""} {accessible_name}",
+                                disabled: settings.disabled || settings.read_only,
+                            )
+                                @wire(headless::DragNumber::Decrease)
+                                as export part decrease: Skin<Paint> {
+                                icon(
+                                    $Icons.minus,
+                                    size: 12dp,
+                                    color: $StudioTokens.text.secondary,
+                                    a11y: .decorative,
+                                ) {
+                                    when &decrease_step.hover || &decrease_step.pressed {
+                                        color: $StudioTokens.text.primary
+                                    }
+                                    when &decrease_step.disabled {
+                                        color: $StudioTokens.text.disabled
+                                    }
+                                }
                             }
                         }
                     }

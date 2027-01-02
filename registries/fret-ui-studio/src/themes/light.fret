@@ -43,9 +43,9 @@ export theme studio_light for StudioTokens {
         hairline = #DFE2E8
         subtle = #D8DBE2
         separator = #CFD3DC
-        default = #C8CBD2
-        control = #C8CBD2
-        field_edge = #C2C6CE
+        default = #B4B9C4
+        control = #B4B9C4
+        field_edge = #AEB3BF
         quiet_edge = #00000000
         strong = #75757E
         focus = #2563EB

@@ -17,11 +17,7 @@ import { DialogPresentation } from "./dialog.fret"
 
 import { KbdSequence, ShortcutPlatform } from "./kbd.fret"
 
-import {
-    ElevatedSurfaceSkin,
-    InstantPressMotionSkin,
-    ModalMotionSkin,
-} from "./overlay_motion.fret"
+import { ElevatedSurfaceSkin, InstantPressMotionSkin, ModalMotionSkin } from "./overlay_motion.fret"
 
 import {
     overlay_center_offset,

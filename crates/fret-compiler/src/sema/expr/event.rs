@@ -189,7 +189,11 @@ impl<'a> ExprChecker<'a> {
                 )
                 | (Tabs, "close")
                 | (TreeView, "activate" | "rename" | "drop")
-                | (SlotTransfer, "pickup" | "cancel" | "transfer")
+                | (
+                    SlotTransfer,
+                    "pickup" | "cancel" | "transfer" | "preview" | "quick_transfer"
+                        | "split_transfer",
+                )
                 | (Sortable, "drag_over" | "reorder")
         )
     }

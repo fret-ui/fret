@@ -894,7 +894,17 @@ export component ColorPickerPopover(
                             radius: .parent_radius,
                             bg: linear_gradient(
                                 0deg,
-                                [($StudioTokens.picker.marker_light, 0.0), (view.plane_color, 1.0)],
+                                [
+                                    (
+                                        view.plane_mode == 1.0 ? mix_color(
+                                            $StudioTokens.picker.marker_light,
+                                            $StudioTokens.picker.marker_dark,
+                                            0.5,
+                                        ) : $StudioTokens.picker.marker_light,
+                                        0.0,
+                                    ),
+                                    (view.plane_color, 1.0),
+                                ],
                             ),
                             hit: .none,
                             a11y: .decorative,
@@ -903,7 +913,15 @@ export component ColorPickerPopover(
                             w: 1fr,
                             h: 1fr,
                             radius: .parent_radius,
-                            bg: linear_gradient(
+                            bg: view.plane_mode == 1.0 ? linear_gradient(
+                                90deg,
+                                [
+                                    ($StudioTokens.picker.marker_light, 0.0),
+                                    (with_alpha($StudioTokens.picker.marker_light, 0.0), 0.5),
+                                    (with_alpha($StudioTokens.picker.marker_dark, 0.0), 0.5),
+                                    ($StudioTokens.picker.marker_dark, 1.0),
+                                ],
+                            ) : linear_gradient(
                                 90deg,
                                 [
                                     (with_alpha($StudioTokens.picker.marker_dark, 0.0), 0.0),

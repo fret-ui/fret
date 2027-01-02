@@ -7,6 +7,7 @@ import {
     AppDensityTokens,
     ControlSize,
     app_target,
+    control_action_size,
     control_height,
 } from "../themes/comfortable.fret"
 
@@ -46,11 +47,7 @@ import {
 
 import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
-import {
-    overlay_max_height,
-    overlay_max_width,
-    overlay_safe_insets,
-} from "./overlay_shell.fret"
+import { overlay_max_height, overlay_max_width, overlay_safe_insets } from "./overlay_shell.fret"
 
 import { PopupPanelSkin } from "./popup_chrome.fret"
 
@@ -141,8 +138,8 @@ export skin ChipCloseSkin {
     when .disabled { color: $AppTokens.text.disabled }
 }
 
-export skin ComboboxInlineAffordanceSkin(coarse: Bool) {
-    size: app_target(coarse, max(24dp, 1.25rem))
+export skin ComboboxInlineAffordanceSkin(coarse: Bool, size: ControlSize = .Md) {
+    size: max(control_action_size(size, coarse), size == .Sm ? 1.125rem : 1.25rem)
     align_x: .center
     align_y: .center
     radius: radii::radius_xs()
@@ -254,12 +251,13 @@ export component ComboboxTrigger(
 
 export component ComboboxClear(
     label: String = t("fret-ui-app-search-clear"),
+    size: ControlSize = .Md,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Combobox::Clear {
     frame &clear(
         key: "combobox_clear",
-        skin: ComboboxInlineAffordanceSkin(coarse: $env.pointer_coarse),
+        skin: ComboboxInlineAffordanceSkin(coarse: $env.pointer_coarse, size: size),
         hit: .opaque,
         ...root,
         disabled: disabled,
@@ -291,7 +289,7 @@ export component ComboboxInput(
         w: 100%,
         align_y: .center,
         gap: $AppTokens.space.xs,
-        skin: FieldSkin(invalid: invalid, size: size),
+        skin: FieldSkin(invalid: invalid, size: size, coarse: $env.pointer_coarse),
         pad_y: show_clear || show_trigger ? 0.1875rem : 0.25rem,
         pad_end: $AppTokens.space.xs,
         focus_mode: .click,
@@ -312,13 +310,13 @@ export component ComboboxInput(
             aria_invalid: invalid,
         ) @wire(headless::Combobox::Input) as export part input: Skin<Paint, Typography>
         if show_clear {
-            ComboboxClear(label: clear_label, disabled: disabled || read_only)
+            ComboboxClear(label: clear_label, size: size, disabled: disabled || read_only)
                 as export part clear = clear
         }
         if show_trigger {
             frame &chevron(
                 key: "combobox_trigger",
-                skin: ComboboxInlineAffordanceSkin(coarse: $env.pointer_coarse),
+                skin: ComboboxInlineAffordanceSkin(coarse: $env.pointer_coarse, size: size),
                 hit: .opaque,
                 disabled: disabled,
                 a11y_label: trigger_label,
@@ -388,15 +386,13 @@ export component ComboboxList(
     scroll_view(
         w: 100%,
         pad: list_pad,
-        h: clamp(0dp, .fit, 480dp),
+        h: virtualized ? results_limit : clamp(0dp, .fit, results_limit),
         radius: .parent_radius,
         axis: .y,
         overscroll: .contain,
         focusable: false,
         ...root,
     ) {
-        when !virtualized && results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
-        when virtualized { h: results_limit }
         slot
     }
 }
@@ -749,7 +745,7 @@ export component Combobox(
                                         h: clamp($AppDensityTokens.control.height, .fit, .unbounded),
                                         disabled: disabled,
                                     ) as export part retry: Skin<Paint> {
-                                        on press => emit self::retry()
+                                        on click => emit self::retry()
                                         text(retry_label)
                                     }
                                 }
@@ -872,7 +868,7 @@ export component TagInput(
                     h: clamp($AppDensityTokens.control.height, .fit, .unbounded),
                     disabled: disabled,
                 ) as export part retry: Skin<Paint> {
-                    on press => emit self::retry()
+                    on click => emit self::retry()
                     text(retry_label)
                 }
             }
@@ -978,7 +974,7 @@ component TagEditor(
             forward_focus: &input,
             w: 100%,
             gap: $AppTokens.space.xs,
-            skin: FieldSkin(invalid: has_error),
+            skin: FieldSkin(invalid: has_error, coarse: $env.pointer_coarse),
             h: clamp(
                 app_target($env.pointer_coarse, $AppDensityTokens.control.height),
                 .fit,
@@ -1143,7 +1139,7 @@ component TagEditor(
                         h: clamp($AppDensityTokens.control.height, .fit, .unbounded),
                         disabled: disabled,
                     ) as export part error_retry: Skin<Paint> {
-                        on press => emit self::retry()
+                        on click => emit self::retry()
                         text(retry_label, overflow_wrap: .anywhere)
                     }
                 }
@@ -1187,7 +1183,7 @@ component AutocompleteInput(label: String, placeholder: String?) {
     event edited()
     text_input(
         w: 100%,
-        skin: FieldSkin,
+        skin: FieldSkin(coarse: $env.pointer_coarse),
         placeholder: placeholder ?? t("fret-ui-app-start-typing"),
         a11y_label: label,
     ) as export part input: Skin<Paint, Typography> {
@@ -1259,11 +1255,7 @@ export component Autocomplete<T>(
             @portal(to: &host)
             @anchor_to(&input, placement: .bottom_start, collision: .flip_shift) {
             on dismiss => emit self::dismiss()
-            ComboboxList(
-                max_height: results_height,
-                grouped: grouped,
-                virtualized: virtualized,
-            ) {
+            ComboboxList(max_height: results_height, grouped: grouped, virtualized: virtualized) {
                 ChoiceRows(
                     items: items,
                     groups: groups,

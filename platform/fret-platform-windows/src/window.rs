@@ -28,8 +28,15 @@ pub fn drop_target<T>(
 ) -> Option<(T, [i32; 2])> {
     let cursor = winsafe::GetCursorPos().ok()?;
     let native = HWND::WindowFromPoint(cursor)?;
-    let (_, target) = candidates.find(|(handle, _)| handle.get() == native.ptr() as isize)?;
-    let point = native.ScreenToClient(cursor).ok()?;
+    // Embedded child HWNDs (IME/accessibility/control subwindows) sit inside a top-level
+    // winit HWND. Walk up to the GA_ROOT ancestor before matching candidates and converting
+    // cursor coordinates into that window's client space.
+    let top = native
+        .GetAncestor(winsafe::co::GA::ROOT)
+        .unwrap_or(native);
+    let top_raw = top.ptr() as isize;
+    let (_, target) = candidates.find(|(handle, _)| handle.get() == top_raw)?;
+    let point = top.ScreenToClient(cursor).ok()?;
     Some((target, [point.x, point.y]))
 }
 

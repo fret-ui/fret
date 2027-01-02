@@ -12,11 +12,14 @@ import {
     HudSymbols,
     HudTypography,
     hud_fade_out,
+    hud_reduced_motion,
 } from "../primitives.fret"
 
 import { InventoryRarity, rarity_ink, rarity_symbol } from "./item_slot.fret"
 
-keyframes loot_banner_enter { from { x: 20dp; opacity: 0.0 } to { x: 0dp; opacity: 1.0 } }
+keyframes loot_banner_enter_ltr { from { x: 20dp; opacity: 0.0 } to { x: 0dp; opacity: 1.0 } }
+
+keyframes loot_banner_enter_rtl { from { x: -20dp; opacity: 0.0 } to { x: 0dp; opacity: 1.0 } }
 
 fn loot_rarity_name(rarity: InventoryRarity) -> String {
     match rarity {
@@ -33,8 +36,10 @@ export skin LootBannerPlateSkin(rarity: InventoryRarity = .Rare) {
     ...HudPanelSkin
     pad: $GameTokens.space_sm * $GameViewportTokens.scale
     gap: $GameTokens.space_sm * $GameViewportTokens.scale
-    bg: $env.prefers_reduced_transparency || $GameTokens.high_contrast ? $GameTokens.curtain : hud_backing(
-        $GameTokens.panel,
+    bg: $env.prefers_reduced_transparency || $GameTokens.high_contrast ? $GameTokens.curtain : mix_color(
+        hud_backing($GameTokens.panel),
+        ink,
+        $GameTokens.light_surface ? 0.04 : 0.08,
     )
     border: {
         width: $GameTokens.outline_width,
@@ -59,7 +64,10 @@ skin LootBadgeChipSkin(ink: Color = $GameTokens.accent) {
     radius: .concentric
     corner_smoothing: $GameTokens.radius_smoothing
     line_height: $GameTokens.leading_none
-    when .high_contrast { bg_clip: .border_box }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: ink
+    }
 }
 
 export component LootBannerIcon(
@@ -71,16 +79,12 @@ export component LootBannerIcon(
     let scale = $GameViewportTokens.scale
     let ink = rarity_ink(rarity)
     let glyph = icon_glyph != "" ? icon_glyph : rarity_symbol(rarity)
-    let suppress_glow = $GameTokens.high_contrast || $env.prefers_high_contrast || $GameTokens.light_surface
     stack &icon_tile(
         w: 44dp * scale,
         h: 44dp * scale,
         bg: hud_backing($GameTokens.band),
         bg_clip: .padding_box,
-        border: {
-            width: $GameTokens.outline_width,
-            color: $GameTokens.high_contrast ? ink : mix_color(ink, $GameTokens.outline, 0.25),
-        },
+        border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
         radius: .concentric,
         corner_smoothing: $GameTokens.radius_smoothing,
         overflow: .clip,
@@ -91,22 +95,6 @@ export component LootBannerIcon(
         ...root,
     ) as export part game_loot_banner_icon: Skin<Paint> {
         when .high_contrast { bg_clip: .border_box }
-        if !suppress_glow {
-            frame(
-                w: .fill,
-                h: .fill,
-                bg: radial_gradient(
-                    [
-                        (with_alpha(ink, 0.30), 0%),
-                        (with_alpha(ink, 0.08), 62%),
-                        (.transparent, 100%),
-                    ],
-                    (50%, 50%),
-                ),
-                hit: .none,
-                a11y: .decorative,
-            )
-        }
         if let pic = icon {
             image(pic, w: .fill, h: .fill, fit: .contain, a11y: .decorative)
         } else {
@@ -144,8 +132,11 @@ export component LootBannerRoot(
     let scale = $GameViewportTokens.scale
     let ink = rarity_ink(rarity)
     let tier_name = rarity_label ?? loot_rarity_name(rarity)
-    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
-    let suppress_glow = $GameTokens.high_contrast || $env.prefers_high_contrast || $GameTokens.light_surface
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     let power_note = power != null ? f", {t("fret-ui-game-loot-power", args: { power: power ?? 0 })}" : ""
 
     col &loot_host(
@@ -171,13 +162,6 @@ export component LootBannerRoot(
                 a11y_label: f"{eyebrow}: {title}, {tier_name}{power_note}",
             )
                 @animation(
-                    frames: loot_banner_enter,
-                    track: "loot-enter",
-                    duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.popup_enter,
-                    curve: .ease_out,
-                    phase: .enter,
-                )
-                @animation(
                     frames: hud_fade_out,
                     track: "loot-exit",
                     duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.toast_exit,
@@ -185,20 +169,22 @@ export component LootBannerRoot(
                     phase: .exit,
                 )
                 as export part game_loot_banner_root: Skin<Paint, Typography, Motion> {
-                if !suppress_glow {
-                    frame(
-                        w: .fill,
-                        h: .fill,
-                        bg: radial_gradient(
-                            [
-                                (with_alpha(ink, 0.16), 0%),
-                                (with_alpha(ink, 0.04), 56%),
-                                (.transparent, 100%),
-                            ],
-                            (12%, 50%),
-                        ),
-                        hit: .none,
-                        a11y: .decorative,
+                when !snap && !.rtl {
+                    @animation(
+                        frames: loot_banner_enter_ltr,
+                        track: "loot-enter-ltr",
+                        duration: $GameTokens.motion.popup_enter,
+                        curve: .ease_out,
+                        phase: .enter,
+                    )
+                }
+                when !snap && .rtl {
+                    @animation(
+                        frames: loot_banner_enter_rtl,
+                        track: "loot-enter-rtl",
+                        duration: $GameTokens.motion.popup_enter,
+                        curve: .ease_out,
+                        phase: .enter,
                     )
                 }
                 row(w: .fill, align_y: .center, gap: $GameTokens.space_sm * scale, hit: .none) {
@@ -281,12 +267,12 @@ export component LootBannerRoot(
                                 if let pwr = power {
                                     text(
                                         t("fret-ui-game-loot-power", args: { power: pwr }),
-                                        skin: LootBadgeChipSkin(ink: ink),
+                                        skin: LootBadgeChipSkin(ink: $GameTokens.outline),
                                         direction: .ltr,
                                         font_numeric: .tabular,
                                         font_size: $GameTokens.font_size.radial_label * scale,
                                         font_weight: 700,
-                                        color: ink,
+                                        color: $GameTokens.ink,
                                         a11y: .decorative,
                                     ) as export part game_loot_banner_power: Skin<Paint, Typography>
                                 }

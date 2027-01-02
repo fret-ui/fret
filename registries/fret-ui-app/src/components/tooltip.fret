@@ -157,10 +157,7 @@ export skin TooltipContentSkin(horizontal_inset: Length = 0dp, vertical_inset: L
     when .high_contrast { border: { width: 1px, color: $AppTokens.border.default } }
 }
 
-export(package) component TooltipTextContent(
-    message: String,
-    respect_safe_area: Bool = true,
-) wraps headless::Tooltip::Content {
+export(package) component TooltipTextContent(message: String, respect_safe_area: Bool = true) wraps headless::Tooltip::Content {
     event dismiss()
     let safe = overlay_safe_insets(
         respect_safe_area,

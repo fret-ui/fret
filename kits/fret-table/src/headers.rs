@@ -197,6 +197,7 @@ impl Table {
             Err(error) => panic!("invalid local header schema: {error}"),
         }
         self.header_labels = labels;
+        self.columns_changed();
         self.geometry_changed(true);
         Ok(())
     }

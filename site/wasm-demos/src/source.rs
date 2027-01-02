@@ -210,6 +210,8 @@ pub(crate) fn grant_assets(policy: &mut SandboxPolicy) {
         "@fret_ui/app/locales",
         "@fret_ui/studio/fonts",
         "@fret_ui/studio/locales",
+        "@fret_ui/game/locales",
+        "@fret_ui/hud_recipes/locales",
         "@fret_ui/icons/assets",
         "@fret_ui/stories/assets",
     ] {
