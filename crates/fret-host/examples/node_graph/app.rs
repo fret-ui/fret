@@ -7,15 +7,22 @@ use fret_core::{
 };
 use fret_data::{BlueprintError, DataStore, frame::SurfaceFrameInput, runtime::MountedBundle};
 use fret_graph::{
-    CardSlot, GRAPH_GRID_MATERIAL, GRAPH_GRID_SHADER_WGSL, GRAPH_WIRE_MATERIAL,
-    GRAPH_WIRE_SHADER_WGSL, GraphPaint, RetainedCards,
+    CardSlot, GraphPaint, RetainedCards,
     jellyflow_adapter::{EdgeInk, JellyflowFretBridge},
 };
+#[cfg(feature = "backend-wgpu")]
+use fret_graph::{
+    GRAPH_GRID_MATERIAL, GRAPH_GRID_SHADER_WGSL, GRAPH_WIRE_MATERIAL, GRAPH_WIRE_SHADER_WGSL,
+};
+#[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
+use fret_host::session::FrameRequests;
+#[cfg(feature = "backend-cpu")]
+use fret_host::session::SharedCpuContext;
+#[cfg(feature = "backend-wgpu")]
+use fret_host::session::SharedGpuContext;
 use fret_host::{
     SurfaceId,
-    session::{
-        ClipboardService, FrameRequests, HostApp, HostCommand, HostedSurface, SharedGpuContext,
-    },
+    session::{ClipboardService, HostApp, HostCommand, HostedSurface},
 };
 use fret_render::Color;
 use jellyflow::{
@@ -486,6 +493,7 @@ pub(super) struct Workbench {
     pointer: [f32; 2],
     cards: CardViews,
     pub(super) material: Material,
+    #[cfg(feature = "backend-wgpu")]
     preview: Option<Sphere>,
 }
 
@@ -497,15 +505,18 @@ impl Workbench {
         let bridge = mount_graph(tree, &mount, pane, document(), true)
             .ok_or("Cannot mount Shader Studio")?;
         let cards = CardViews::bind(tree, mount.root(), bridge.store().graph())?;
-        let sphere = tree
-            .find_by_key(mount.root(), "sphere")
-            .ok_or("missing preview")?;
-        tree.set_texture_resource(
-            sphere,
-            fret_core::TextureResource::default().with(|resource| {
-                resource.resolution = Some(fret_core::TextureResolution::Ready(SPHERE))
-            }),
-        )?;
+        #[cfg(feature = "backend-wgpu")]
+        {
+            let sphere = tree
+                .find_by_key(mount.root(), "sphere")
+                .ok_or("missing preview")?;
+            tree.set_texture_resource(
+                sphere,
+                fret_core::TextureResource::default().with(|resource| {
+                    resource.resolution = Some(fret_core::TextureResolution::Ready(SPHERE))
+                }),
+            )?;
+        }
         let wake = tree.acquire_wake_lease(
             mount.root(),
             tree.occupant_id(pane),
@@ -525,6 +536,7 @@ impl Workbench {
             pointer: [0.; 2],
             cards,
             material: Material::default(),
+            #[cfg(feature = "backend-wgpu")]
             preview: None,
         })
     }
@@ -753,6 +765,7 @@ impl Workbench {
         }
     }
 
+    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     pub(super) fn prepare_frame(&mut self, input: SurfaceFrameInput) {
         self.input = Some(input);
         self.paint.scale_factor = input.scale_factor();
@@ -789,12 +802,14 @@ impl HostApp for Workbench {
         std::iter::once(&mut self.mount)
     }
 
+    #[cfg(feature = "backend-wgpu")]
     fn on_gpu_recovered(&mut self, _: &mut SharedGpuContext) {
         self.preview = None;
         self.paint.grid_material = None;
         self.paint.wire_material = None;
     }
 
+    #[cfg(feature = "backend-wgpu")]
     fn before_frame(
         &mut self,
         _: SurfaceId,
@@ -823,6 +838,21 @@ impl HostApp for Workbench {
         self.preview
             .get_or_insert_with(|| Sphere::new(&gpu.device, &mut gpu.renderer))
             .draw(&gpu.queue, encoder, self.material);
+        self.prepare_frame(input);
+        FrameRequests::default()
+    }
+
+    #[cfg(feature = "backend-cpu")]
+    fn before_cpu_frame(
+        &mut self,
+        _: SurfaceId,
+        _: &mut HostedSurface,
+        _: &mut SharedCpuContext,
+        input: SurfaceFrameInput,
+        _: &mut TextLayoutCache,
+    ) -> FrameRequests {
+        self.paint.grid_material = None;
+        self.paint.wire_material = None;
         self.prepare_frame(input);
         FrameRequests::default()
     }
@@ -908,6 +938,7 @@ fn fade(mut color: Color, alpha: f32) -> Color {
     color.a *= alpha;
     color
 }
+#[cfg(feature = "backend-wgpu")]
 const SPHERE: fret_render::TextureId = fret_render::TextureId(1);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -935,6 +966,7 @@ impl Material {
 }
 
 // The interactive window and offscreen captures share this one texture producer.
+#[cfg(feature = "backend-wgpu")]
 pub(super) struct Sphere {
     target: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
@@ -943,6 +975,7 @@ pub(super) struct Sphere {
     last: Option<Material>,
 }
 
+#[cfg(feature = "backend-wgpu")]
 impl Sphere {
     pub(super) fn new(device: &wgpu::Device, renderer: &mut fret_wgpu::WgpuUiRenderer) -> Self {
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -1054,6 +1087,7 @@ impl Sphere {
     }
 }
 
+#[cfg(feature = "backend-wgpu")]
 const PREVIEW: &str = r#"
 @group(0) @binding(0) var<uniform> material: vec4f;
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
