@@ -789,7 +789,7 @@ export component RegistryApp(contrast: Bool = false) {
                 NavigationRail::<RowKey>(selected <=> selected, h: 240dp) {
                     NavigationRailItem(value: 1, label: "Home", icon: $Icons.home, badge_count: 3)
                 }
-                AdaptiveLayout(body_ratio: 0.45, h: 180dp) {
+                AdaptiveLayout(body_ratio: 0.45, h: 12rem) {
                     fill secondary_body { text("Detail pane", selectable: false) }
                     text("Primary pane", selectable: false)
                 }
