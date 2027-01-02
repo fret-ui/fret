@@ -10,10 +10,11 @@ use fret_core::{
 };
 use fret_data::{DataStore, SurfaceEnvironment, runtime::FretBundle};
 
+#[cfg(feature = "backend-wgpu")]
+use super::{SIZE, capture::render, gpu::Gpu};
 use super::{
-    SIZE, SOURCE,
-    capture::{STEP, Scene, render},
-    gpu::Gpu,
+    SOURCE,
+    capture::{STEP, Scene},
 };
 
 const ARTICLE: &str = "https://openai.com/index/how-we-built-intelligent-ui/";
@@ -273,41 +274,45 @@ fn streamed_controls_keep_draft_capture_focus_and_semantics_until_completion() {
     assert!(scene.ui.tree.is_painted(scene.node("source_link").unwrap()));
     check_glyphs(&scene);
 
-    let instance = wgpu::Instance::default();
-    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        ..Default::default()
-    })) {
-        Ok(adapter) => adapter,
-        Err(error) if std::env::var_os("FRET_REQUIRE_GPU").is_none() => {
-            eprintln!("Skipping streaming_ui readback. No native adapter: {error}");
-            return;
-        }
-        Err(error) => panic!("streaming_ui GPU adapter: {error}"),
-    };
-    let mut gpu = Gpu::new(&adapter).unwrap();
-    let (pixels, stats) = render(&mut gpu, &scene).unwrap();
-    assert_eq!(pixels.len(), (SIZE[0] * SIZE[1] * 4) as usize);
-    let first = pixels[..4].to_owned();
-    assert!(
-        pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|pixel| pixel[3] == 255)
-    );
-    assert!(
-        pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|pixel| pixel[..3] != first[..3]),
-        "streaming_ui render must produce non-uniform pixels"
-    );
-    assert!(
-        stats.draw_calls >= 2 && stats.quad_instances >= 20 && stats.glyph_instances >= 500,
-        "unexpected streaming_ui GPU stats: {stats:#?}"
-    );
+    #[cfg(feature = "backend-wgpu")]
+    {
+        let instance = wgpu::Instance::default();
+        let adapter =
+            match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                ..Default::default()
+            })) {
+                Ok(adapter) => adapter,
+                Err(error) if std::env::var_os("FRET_REQUIRE_GPU").is_none() => {
+                    eprintln!("Skipping streaming_ui readback. No native adapter: {error}");
+                    return;
+                }
+                Err(error) => panic!("streaming_ui GPU adapter: {error}"),
+            };
+        let mut gpu = Gpu::new(&adapter).unwrap();
+        let (pixels, stats) = render(&mut gpu, &scene).unwrap();
+        assert_eq!(pixels.len(), (SIZE[0] * SIZE[1] * 4) as usize);
+        let first = pixels[..4].to_owned();
+        assert!(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 255)
+        );
+        assert!(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[..3] != first[..3]),
+            "streaming_ui render must produce non-uniform pixels"
+        );
+        assert!(
+            stats.draw_calls >= 2 && stats.quad_instances >= 20 && stats.glyph_instances >= 500,
+            "unexpected streaming_ui GPU stats: {stats:#?}"
+        );
+    }
 }
 
 fn metric<'a>(scene: &'a Scene, name: &str) -> &'a str {

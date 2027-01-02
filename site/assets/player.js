@@ -349,7 +349,7 @@ export class PlayerView {
     if (this.switching || (this.active?.kind === kind && !note)) return;
     this.switching = true;
     this.toggle.disabled = true;
-    this.status.textContent = kind === 'wgpu' ? 'Requesting WebGPU…' : 'Starting Canvas2D…';
+    this.status.textContent = kind === 'wgpu' ? 'Requesting WebGPU (GPU)…' : 'Starting Canvas2D (CPU)…';
     try {
       if (kind === 'wgpu') {
         try {
@@ -358,7 +358,7 @@ export class PlayerView {
         } catch (error) {
           note = error?.message || 'WebGPU could not start';
           if (this.active?.kind === 'cpu') {
-            this.status.textContent = `${note}. Canvas2D remains active.`;
+            this.status.textContent = `${note}. Canvas2D (CPU) remains active.`;
             return;
           }
         }
@@ -413,10 +413,10 @@ export class PlayerView {
           this.placeholder.hidden = true;
           this.pending = null;
           this.finishSwitch();
-          const name = pending.kind === 'wgpu' ? 'WebGPU' : 'Canvas2D';
+          const name = pending.kind === 'wgpu' ? 'WebGPU (GPU)' : 'Canvas2D (CPU)';
           this.surface.dataset.backend = pending.kind;
           this.backendName.textContent = name;
-          this.toggle.setAttribute('aria-label', `WebGPU ⇄ Canvas2D. Active renderer ${name}`);
+          this.toggle.setAttribute('aria-label', `GPU (WebGPU) ⇄ CPU (Canvas2D). Active renderer ${name}`);
           this.status.textContent = pending.note ? `${pending.note}. Rendering with ${name}.` : `Rendering with ${name}.`;
           this.lastSampleAt = -Infinity;
           try { this.onBackendChange?.(this.active); }

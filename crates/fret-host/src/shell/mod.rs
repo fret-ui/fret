@@ -2544,6 +2544,10 @@ impl SessionDriver {
     }
 }
 
+#[cfg_attr(
+    not(any(feature = "backend-wgpu", feature = "backend-cpu")),
+    allow(dead_code)
+)]
 #[derive(Debug)]
 struct StartupTrace {
     start: Instant,
@@ -2560,6 +2564,10 @@ struct StartupSpan {
     children: std::time::Duration,
 }
 
+#[cfg_attr(
+    not(any(feature = "backend-wgpu", feature = "backend-cpu")),
+    allow(dead_code)
+)]
 #[derive(Debug, Default)]
 struct StartupPhases {
     instance: std::time::Duration,

@@ -1,10 +1,12 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    fs,
-    path::{Path, PathBuf},
+    ffi::OsString,
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
+#[cfg(feature = "backend-wgpu")]
+use std::{fs, path::Path};
 
 use fret_base::{BaseRuntime, CONTROL_TAGS, PoolChange, UiSurfaceRuntime};
 use fret_core::{
@@ -21,12 +23,11 @@ use fret_data::{
     patch::{CustomTagSpec, MountDelta, MountOptions},
     runtime::MountedBundle,
 };
+#[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
+use fret_host::session::{FrameRequests, RedrawPolicy};
 use fret_host::{
-    AppHost, HostWindowId, LiveMount, SurfaceId,
-    session::{
-        ClipboardService, FrameRequests, HostApp, HostCommand, HostConfig, HostEnvironment,
-        HostedSurface, RedrawPolicy,
-    },
+    AppHost, HostBackend, HostWindowId, LiveMount, SurfaceId,
+    session::{ClipboardService, HostApp, HostCommand, HostConfig, HostEnvironment, HostedSurface},
 };
 use fret_render::{Color, UiSurface};
 use fret_table::{
@@ -51,6 +52,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const WINDOW_SIZE: [u32; 2] = [1180, 780];
 const SHOWCASE_SOURCE: &str = include_str!("showcase.fret");
+#[cfg(feature = "backend-wgpu")]
 const HEADLESS_TARGET: fret_wgpu::PassTargetKey =
     fret_wgpu::PassTargetKey::new(wgpu::TextureFormat::Rgba8UnormSrgb);
 const DEFAULT_ROW_HEIGHT: f32 = 32.0;
@@ -1311,6 +1313,23 @@ impl TableShowcaseApp {
             Action::CopyCsv => self.export_visible_or_selected(true, clipboard),
         }
     }
+
+    #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
+    fn prepare_host_frame(
+        &mut self,
+        ui: &mut HostedSurface,
+        input: SurfaceFrameInput,
+    ) -> FrameRequests {
+        self.frame_input = Some(input);
+        self.sync_store_controls(&mut ui.store);
+        let mut requests = FrameRequests::default();
+        requests.redraw = if self.table_dirty {
+            RedrawPolicy::Continuous
+        } else {
+            RedrawPolicy::OnDemand
+        };
+        requests
+    }
 }
 
 impl HostApp for TableShowcaseApp {
@@ -1337,6 +1356,7 @@ impl HostApp for TableShowcaseApp {
         preferences.locale = Some(if self.rtl { "ar" } else { "en-US" }.to_owned());
     }
 
+    #[cfg(feature = "backend-wgpu")]
     fn before_frame(
         &mut self,
         _id: SurfaceId,
@@ -1346,15 +1366,19 @@ impl HostApp for TableShowcaseApp {
         input: SurfaceFrameInput,
         _text: &mut TextLayoutCache,
     ) -> FrameRequests {
-        self.frame_input = Some(input);
-        self.sync_store_controls(&mut ui.store);
-        let mut requests = FrameRequests::default();
-        requests.redraw = if self.table_dirty {
-            RedrawPolicy::Continuous
-        } else {
-            RedrawPolicy::OnDemand
-        };
-        requests
+        self.prepare_host_frame(ui, input)
+    }
+
+    #[cfg(feature = "backend-cpu")]
+    fn before_cpu_frame(
+        &mut self,
+        _id: SurfaceId,
+        ui: &mut HostedSurface,
+        _cpu: &mut fret_host::session::SharedCpuContext,
+        input: SurfaceFrameInput,
+        _text: &mut TextLayoutCache,
+    ) -> FrameRequests {
+        self.prepare_host_frame(ui, input)
     }
 
     fn intercept_input(
@@ -1855,6 +1879,7 @@ fn step_headless(
     Ok(())
 }
 
+#[cfg(feature = "backend-wgpu")]
 fn render_png(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -2004,6 +2029,10 @@ fn assert_clean_frame(ui: &HostedSurface, label: &str) -> Result<()> {
 }
 
 fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
+    #[cfg(not(feature = "backend-wgpu"))]
+    if dump_dir.is_some() {
+        return Err("--dump-dir requires the backend-wgpu feature".into());
+    }
     let (mut app, mut ui) = build_showcase()?;
     let mut text_cache = showcase_fonts(true);
     let screen = UiSurface::Offscreen {
@@ -2011,10 +2040,16 @@ fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
         height: WINDOW_SIZE[1] as f32,
         scale_factor: 1.0,
     };
-    let instance = wgpu::Instance::default();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
-    let mut renderer = fret_wgpu::WgpuUiRenderer::new(&device, &adapter)?;
+    #[cfg(feature = "backend-wgpu")]
+    let mut gpu = if dump_dir.is_some() {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        let renderer = fret_wgpu::WgpuUiRenderer::new(&device, &adapter)?;
+        Some((device, queue, renderer))
+    } else {
+        None
+    };
 
     // Scenario 1: Default Dark TreeGrid + Multi-level headers + Pinned Left/Right columns
     step_headless(&mut app, &mut ui, &mut text_cache, screen)?;
@@ -2029,11 +2064,12 @@ fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
             PinDemotionPolicy::Never
         );
     }
-    if let Some(dir) = &dump_dir {
+    #[cfg(feature = "backend-wgpu")]
+    if let (Some(dir), Some((device, queue, renderer))) = (&dump_dir, &mut gpu) {
         render_png(
-            &device,
-            &queue,
-            &mut renderer,
+            device,
+            queue,
+            renderer,
             &ui,
             &text_cache,
             screen,
@@ -2058,11 +2094,12 @@ fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
             "horizontal scroll should advance center pane"
         );
     }
-    if let Some(dir) = &dump_dir {
+    #[cfg(feature = "backend-wgpu")]
+    if let (Some(dir), Some((device, queue, renderer))) = (&dump_dir, &mut gpu) {
         render_png(
-            &device,
-            &queue,
-            &mut renderer,
+            device,
+            queue,
+            renderer,
             &ui,
             &text_cache,
             screen,
@@ -2087,11 +2124,12 @@ fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
             "variable row height override should be reflected in window"
         );
     }
-    if let Some(dir) = &dump_dir {
+    #[cfg(feature = "backend-wgpu")]
+    if let (Some(dir), Some((device, queue, renderer))) = (&dump_dir, &mut gpu) {
         render_png(
-            &device,
-            &queue,
-            &mut renderer,
+            device,
+            queue,
+            renderer,
             &ui,
             &text_cache,
             screen,
@@ -2121,11 +2159,12 @@ fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
         app.last_export_preview.lines().count() == 12,
         "CSV export should produce 12 lines"
     );
-    if let Some(dir) = &dump_dir {
+    #[cfg(feature = "backend-wgpu")]
+    if let (Some(dir), Some((device, queue, renderer))) = (&dump_dir, &mut gpu) {
         render_png(
-            &device,
-            &queue,
-            &mut renderer,
+            device,
+            queue,
+            renderer,
             &ui,
             &text_cache,
             screen,
@@ -2155,46 +2194,48 @@ fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn build_app_host(headless: bool) -> Result<(AppHost, TableShowcaseApp)> {
+fn build_app_host(headless: bool, backend: HostBackend) -> Result<(AppHost, TableShowcaseApp)> {
     let (app, ui) = build_showcase()?;
     let mut config = HostConfig::new(
         "Fret DataTable Workbench (gridloom-core 0.3)",
         WINDOW_SIZE[0],
         WINDOW_SIZE[1],
     );
-    if headless {
-        config.backend = fret_host::HostBackend::Cpu;
-    }
+    config.backend = backend;
     let host = AppHost::new(config, ui).with_text_cache(Box::new(showcase_fonts(headless)));
     Ok((host, app))
 }
 
-fn run_native() -> Result<()> {
-    let (host, app) = build_app_host(false)?;
+fn run_native(backend: HostBackend) -> Result<()> {
+    let (host, app) = build_app_host(false, backend)?;
     host.run(app)?;
     Ok(())
 }
 
-pub(super) fn run() -> Result<()> {
+pub(super) fn run(backend: HostBackend, args: &[OsString]) -> Result<()> {
     let mut headless = false;
     let mut dump_dir = None;
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--headless" => headless = true,
-            "--dump-dir" => {
-                dump_dir = Some(PathBuf::from(
-                    args.next().ok_or("--dump-dir requires a path")?,
-                ));
-                headless = true;
-            }
-            _ => {}
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--headless" {
+            headless = true;
+        } else if arg == "--dump-dir" {
+            dump_dir = Some(PathBuf::from(
+                iter.next().ok_or("--dump-dir requires a path")?,
+            ));
+            headless = true;
+        } else {
+            return Err(format!(
+                "unknown argument `{}`\nusage: table_showcase [--backend auto|gpu|cpu] [--headless] [--dump-dir <dir>]",
+                arg.to_string_lossy()
+            )
+            .into());
         }
     }
     if headless {
         run_headless(dump_dir)
     } else {
-        run_native()
+        run_native(backend)
     }
 }
 
@@ -2344,7 +2385,8 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(1024 * 1024)
             .spawn(|| {
-                let (host, _app) = build_app_host(true).map_err(|error| error.to_string())?;
+                let (host, _app) =
+                    build_app_host(true, HostBackend::Cpu).map_err(|error| error.to_string())?;
                 let mut session = host.into_session().map_err(|error| error.to_string())?;
                 assert!(session.surface_mut(SurfaceId::ROOT).is_some());
                 assert!(session.surface_mut(SurfaceId(2)).is_none());

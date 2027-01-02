@@ -17,11 +17,16 @@ use fret_data::{
     frame::SurfaceFrameInput,
     runtime::{BundleMountOptions, FretBundle, MountedBundle},
 };
+#[cfg(feature = "backend-cpu")]
+use fret_host::SharedCpuContext;
+#[cfg(feature = "backend-wgpu")]
+use fret_host::SharedGpuContext;
 use fret_host::{
-    AppHost, ClipboardService, FrameRequests, HostApp, HostCommand, HostConfig, SharedGpuContext,
-    SurfaceId, TextSurfaceHostBridge,
-    session::{HostedSurface, RedrawPolicy},
+    AppHost, ClipboardService, HostApp, HostBackend, HostCommand, HostConfig, SurfaceId,
+    TextSurfaceHostBridge, session::HostedSurface,
 };
+#[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
+use fret_host::{FrameRequests, session::RedrawPolicy};
 use fret_render::{DrawList, Rect};
 use fret_rich_doc::{ParentId, RichBlockId};
 use fret_rich_editor::{CompanionSemanticItem, RichEditorConfig, RichEditorTheme, RichEditorView};
@@ -354,6 +359,34 @@ impl Workbench {
         }
         false
     }
+    #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
+    fn prepare_host_frame(
+        &mut self,
+        ui: &mut HostedSurface,
+        input: SurfaceFrameInput,
+        text: &mut TextLayoutCache,
+    ) -> FrameRequests {
+        let paint_rev = self.view.paint_rev();
+        self.view.set_scale_factor(input.scale_factor());
+        self.cards.set_scale_factor(text, input.scale_factor());
+        let sending = matches!(self.stream, Some(StreamState::Sending(_)));
+        if let Err(e) = self.advance() {
+            eprintln!("Stream stopped: {e}");
+            self.stream = None;
+            self.view.cancel_markdown_stream();
+        }
+        if self.poll_stream()
+            || sending
+            || self.view.paint_rev() != paint_rev
+            || self.pending_backfill
+            || self.view.has_pending_syntax_work()
+        {
+            self.refresh(ui);
+            FrameRequests::new(RedrawPolicy::Continuous, Vec::new())
+        } else {
+            FrameRequests::default()
+        }
+    }
 }
 impl PaintOverlay for Workbench {
     fn bounds(&self, node: NodeId, bounds: Rect) -> Option<Rect> {
@@ -413,6 +446,7 @@ impl HostApp for Workbench {
     fn paint_overlay(&mut self, _: SurfaceId) -> Option<&mut dyn PaintOverlay> {
         Some(self)
     }
+    #[cfg(feature = "backend-wgpu")]
     fn before_frame(
         &mut self,
         _: SurfaceId,
@@ -422,26 +456,18 @@ impl HostApp for Workbench {
         input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
     ) -> FrameRequests {
-        let paint_rev = self.view.paint_rev();
-        self.view.set_scale_factor(input.scale_factor());
-        self.cards.set_scale_factor(text, input.scale_factor());
-        let sending = matches!(self.stream, Some(StreamState::Sending(_)));
-        if let Err(e) = self.advance() {
-            eprintln!("Stream stopped: {e}");
-            self.stream = None;
-            self.view.cancel_markdown_stream();
-        }
-        if self.poll_stream()
-            || sending
-            || self.view.paint_rev() != paint_rev
-            || self.pending_backfill
-            || self.view.has_pending_syntax_work()
-        {
-            self.refresh(ui);
-            FrameRequests::new(RedrawPolicy::Continuous, Vec::new())
-        } else {
-            FrameRequests::default()
-        }
+        self.prepare_host_frame(ui, input, text)
+    }
+    #[cfg(feature = "backend-cpu")]
+    fn before_cpu_frame(
+        &mut self,
+        _: SurfaceId,
+        ui: &mut HostedSurface,
+        _: &mut SharedCpuContext,
+        input: SurfaceFrameInput,
+        text: &mut TextLayoutCache,
+    ) -> FrameRequests {
+        self.prepare_host_frame(ui, input, text)
     }
     fn intercept_input_for_device(
         &mut self,
@@ -554,10 +580,11 @@ impl HostApp for Workbench {
         true
     }
 }
-pub fn run() -> Result<()> {
+pub fn run(backend: HostBackend) -> Result<()> {
     let (app, ui, text) = Workbench::new()?;
     let mut config = HostConfig::new("Rich Document Workbench", SIZE[0], SIZE[1]);
     config.min_size = Some([720, 540]);
+    config.backend = backend;
     AppHost::new(config, ui).with_text_cache(text).run(app)?;
     Ok(())
 }

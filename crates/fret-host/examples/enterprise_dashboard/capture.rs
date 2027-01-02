@@ -1,28 +1,39 @@
-use super::{Dashboard, Result, SIZE};
+use super::Result;
+#[cfg(any(test, feature = "backend-wgpu"))]
+use super::{Dashboard, SIZE};
+#[cfg(any(test, feature = "backend-wgpu"))]
 use fret_core::{
     InputEvent, NodeId, PointerButton, PointerId, input::PointerPhase, layout::ViewportMetrics,
     text::TextLayoutCache,
 };
+#[cfg(any(test, feature = "backend-wgpu"))]
 use fret_data::frame::SurfaceFrameInput;
+#[cfg(any(test, feature = "backend-wgpu"))]
 use fret_host::{ClipboardService, HostWindowId, SurfaceId, session::HostedSurface};
-use fret_render::{ColorTransfer, UiSurface};
+#[cfg(feature = "backend-wgpu")]
+use fret_render::ColorTransfer;
+#[cfg(any(test, feature = "backend-wgpu"))]
+use fret_render::UiSurface;
+#[cfg(feature = "backend-wgpu")]
 use fret_wgpu::{
     BackdropSource, PassTargetKey, Rgba8Readback, UiPassState, UiRenderPass, WgpuUiRenderer,
 };
-use std::{
-    fs,
-    io::BufWriter,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::path::Path;
+#[cfg(any(test, feature = "backend-wgpu"))]
+use std::time::{Duration, Instant};
+#[cfg(feature = "backend-wgpu")]
+use std::{fs, io::BufWriter};
 
+#[cfg(any(test, feature = "backend-wgpu"))]
 const SURFACE: UiSurface = UiSurface::Offscreen {
     width: SIZE[0] as f32,
     height: SIZE[1] as f32,
     scale_factor: 1.,
 };
+#[cfg(feature = "backend-wgpu")]
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
+#[cfg(any(test, feature = "backend-wgpu"))]
 pub(super) struct Scene {
     pub app: Dashboard,
     pub ui: HostedSurface,
@@ -32,6 +43,7 @@ pub(super) struct Scene {
     origin: Instant,
 }
 
+#[cfg(any(test, feature = "backend-wgpu"))]
 impl Scene {
     pub fn new() -> Result<Self> {
         let (app, ui, text) = Dashboard::new()?;
@@ -117,6 +129,7 @@ impl Scene {
         self.settle()
     }
 
+    #[cfg(feature = "backend-wgpu")]
     fn render(
         &self,
         device: &wgpu::Device,
@@ -190,6 +203,7 @@ impl Scene {
     }
 }
 
+#[cfg(feature = "backend-wgpu")]
 pub fn capture(directory: &Path) -> Result<()> {
     let adapter = pollster::block_on(wgpu::Instance::default().request_adapter(
         &wgpu::RequestAdapterOptions {
@@ -264,4 +278,9 @@ pub fn capture(directory: &Path) -> Result<()> {
         return Err("expected the unsaved changes prompt".into());
     }
     save(&scene, "enterprise-settings-guard.png")
+}
+
+#[cfg(not(feature = "backend-wgpu"))]
+pub fn capture(_directory: &Path) -> Result<()> {
+    Err("--capture requires the backend-wgpu feature".into())
 }

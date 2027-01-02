@@ -560,6 +560,7 @@ fn procedural_dot_grid_wgsl_validates_without_a_gpu() {
     }
 }
 
+#[cfg(feature = "backend-wgpu")]
 #[test]
 fn gpu_batched_grid_and_wire_materials_match_cpu_gap_and_dpr2_rounding() {
     use fret_render::{Color, DrawList, Rect, UiSurface};
@@ -797,6 +798,7 @@ export component Main() {
     );
 }
 
+#[cfg(feature = "backend-wgpu")]
 #[test]
 fn gpu_wire_miter_premul_gradient_near_gap_bend_and_non_integer_zoom_grid_parity() {
     use fret_render::{Color, DrawList, Rect, UiSurface};

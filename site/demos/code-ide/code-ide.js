@@ -112,9 +112,10 @@ async function switchTo(name, reason, recovering = false) {
       if (previous) previous.replaceWith(next.element);
       else surface.prepend(next.element);
     }
-    toggle.textContent = name === 'WebGPU' ? 'Use Canvas2D' : 'Use WebGPU';
+    const label = name === 'WebGPU' ? 'WebGPU (GPU)' : 'Canvas2D (CPU)';
+    toggle.textContent = name === 'WebGPU' ? 'Use CPU (Canvas2D)' : 'Use GPU (WebGPU)';
     toggle.disabled = !navigator.gpu;
-    capability(name, reason ? `WebGPU unavailable. ${message(reason)}` : '', true);
+    capability(label, reason ? `WebGPU unavailable. ${message(reason)}` : '', true);
     wake();
   } catch (error) {
     if (signal.aborted || request !== generation) return;

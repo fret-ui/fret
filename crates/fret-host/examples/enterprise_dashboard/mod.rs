@@ -19,7 +19,8 @@ use fret_data::{
     runtime::MountedBundle,
 };
 use fret_host::{
-    AppHost, ClipboardService, HostApp, HostCommand, HostConfig, SurfaceId, session::HostedSurface,
+    AppHost, ClipboardService, HostApp, HostBackend, HostCommand, HostConfig, SurfaceId,
+    session::HostedSurface,
 };
 use state::{ADAPTER, NAVIGATION_TARGETS, Settings, Tasks, get, publish_command_pages, put};
 pub type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
@@ -463,10 +464,11 @@ impl HostApp for Dashboard {
     }
 }
 
-pub fn run() -> Result<()> {
+pub fn run(backend: HostBackend) -> Result<()> {
     let (app, ui, text) = Dashboard::new()?;
     let mut config = HostConfig::new("Orbit Labs · Workspace", SIZE[0], SIZE[1]);
     config.min_size = Some([1160, 660]);
+    config.backend = backend;
     AppHost::new(config, ui).with_text_cache(text).run(app)?;
     Ok(())
 }

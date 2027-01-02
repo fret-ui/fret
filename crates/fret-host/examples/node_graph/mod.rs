@@ -6,7 +6,7 @@ use fret_core::{
 use fret_data::{DataStore, patch::MountOptions};
 use fret_graph::{GRAPH_CANVAS_TAG, jellyflow};
 use fret_host::{
-    AppHost,
+    AppHost, HostBackend,
     session::{HostConfig, HostedSurface},
 };
 use std::sync::Arc;
@@ -71,13 +71,12 @@ fn build() -> Result<(Workbench, Box<HostedSurface>)> {
     ))
 }
 
-pub(super) fn run() -> Result<()> {
+pub(super) fn run(backend: HostBackend) -> Result<()> {
     let (app, ui) = build()?;
-    AppHost::new(
-        HostConfig::new("Studio / Shader Compositor", WIDTH, HEIGHT),
-        ui,
-    )
-    .with_text_cache(Box::new(fonts()))
-    .run(app)?;
+    let mut config = HostConfig::new("Studio / Shader Compositor", WIDTH, HEIGHT);
+    config.backend = backend;
+    AppHost::new(config, ui)
+        .with_text_cache(Box::new(fonts()))
+        .run(app)?;
     Ok(())
 }

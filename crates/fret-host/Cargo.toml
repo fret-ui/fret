@@ -36,7 +36,6 @@ vello = ["backend-wgpu", "fret-wgpu/vello", "fret-driver/vello"]
 
 [[example]]
 name = "dopesheet_editor"
-required-features = ["backend-wgpu"]
 test = true
 
 [[example]]
@@ -46,7 +45,6 @@ test = true
 
 [[example]]
 name = "enterprise_dashboard"
-required-features = ["backend-wgpu"]
 test = true
 
 [[example]]
@@ -61,7 +59,6 @@ test = true
 
 [[example]]
 name = "node_graph"
-required-features = ["backend-wgpu"]
 test = true
 
 [[example]]
@@ -79,12 +76,10 @@ test = true
 
 [[example]]
 name = "rich_document"
-required-features = ["backend-wgpu"]
 test = true
 
 [[example]]
 name = "streaming_ui"
-required-features = ["backend-wgpu"]
 test = true
 
 [[example]]
@@ -94,12 +89,10 @@ test = true
 
 [[example]]
 name = "table_showcase"
-required-features = ["backend-wgpu"]
 test = true
 
 [[example]]
 name = "water_tracker"
-required-features = ["backend-wgpu"]
 test = true
 
 [[test]]

@@ -1,21 +1,33 @@
-use super::{HEIGHT, Result, WIDTH, Workbench, build, fonts};
+use super::Result;
+#[cfg(any(test, feature = "backend-wgpu"))]
+use super::{HEIGHT, WIDTH, Workbench};
+#[cfg(feature = "backend-wgpu")]
+use super::{build, fonts};
+#[cfg(any(test, feature = "backend-wgpu"))]
 use fret_core::{layout::ViewportMetrics, text::TextLayoutCache};
+#[cfg(any(test, feature = "backend-wgpu"))]
 use fret_data::frame::SurfaceFrameInput;
+#[cfg(any(test, feature = "backend-wgpu"))]
 use fret_host::{SurfaceId, session::HostedSurface};
+#[cfg(any(test, feature = "backend-wgpu"))]
 use fret_render::UiSurface;
-use std::{
-    fs,
-    path::Path,
-    time::{Duration, Instant},
-};
+#[cfg(feature = "backend-wgpu")]
+use std::fs;
+use std::path::Path;
+#[cfg(any(test, feature = "backend-wgpu"))]
+use std::time::{Duration, Instant};
+
+#[cfg(feature = "backend-wgpu")]
 const TARGET: fret_wgpu::PassTargetKey =
     fret_wgpu::PassTargetKey::new(wgpu::TextureFormat::Rgba8UnormSrgb);
+#[cfg(any(test, feature = "backend-wgpu"))]
 const SCREEN: UiSurface = UiSurface::Offscreen {
     width: WIDTH as f32,
     height: HEIGHT as f32,
     scale_factor: 1.0,
 };
 
+#[cfg(any(test, feature = "backend-wgpu"))]
 pub(super) fn step(
     app: &mut Workbench,
     ui: &mut HostedSurface,
@@ -35,6 +47,7 @@ pub(super) fn step(
     Ok(())
 }
 
+#[cfg(feature = "backend-wgpu")]
 pub(crate) fn capture(dir: &Path) -> Result<()> {
     let (mut app, mut ui) = build()?;
     let mut text = fonts();
@@ -90,6 +103,7 @@ pub(crate) fn capture(dir: &Path) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(feature = "backend-wgpu")]
 fn render_png(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -197,4 +211,9 @@ fn render_png(
         stats.deferred_glyph_rasters
     );
     Ok(())
+}
+
+#[cfg(not(feature = "backend-wgpu"))]
+pub(crate) fn capture(_dir: &Path) -> Result<()> {
+    Err("--capture requires the backend-wgpu feature".into())
 }

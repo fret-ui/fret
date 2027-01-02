@@ -1,8 +1,12 @@
 use super::{
     DOSES_AT_GOAL, Pond, SILHOUETTE, Tracker,
-    capture::{OUTPUT, STEP, SURFACE, render},
-    gpu::{CAPTURE_FORMAT, Gpu},
+    capture::{STEP, SURFACE},
     pond::SIDE,
+};
+#[cfg(feature = "backend-wgpu")]
+use super::{
+    capture::{OUTPUT, render},
+    gpu::{CAPTURE_FORMAT, Gpu},
 };
 use fret_render::{BlendMode, DrawCmd};
 use std::time::{Duration, Instant};
@@ -202,62 +206,67 @@ fn gpu_frame_has_nearest_water_and_balanced_ink_masks() {
         2
     );
 
-    let instance = wgpu::Instance::default();
-    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        ..Default::default()
-    })) {
-        Ok(adapter) => adapter,
-        Err(error) if std::env::var_os("FRET_REQUIRE_GPU").is_none() => {
-            eprintln!("Skipping water tracker readback. No native adapter: {error}");
-            return;
-        }
-        Err(error) => panic!("water tracker GPU adapter: {error}"),
-    };
-    let info = adapter.get_info();
-    eprintln!(
-        "Water tracker GPU frame on {} ({:?})",
-        info.name, info.backend
-    );
-    let mut gpu = Gpu::new(&adapter, CAPTURE_FORMAT).unwrap();
-    let (pixels, stats) = render(&mut gpu, &tracker).unwrap();
-    assert_eq!(pixels.len(), (OUTPUT[0] * OUTPUT[1] * 4) as usize);
-    assert!(stats.glyph_instances > 0 && stats.draw_calls > 3);
-    assert!(stats.layer_pass_count >= 4 && stats.external_textures >= 3);
+    #[cfg(feature = "backend-wgpu")]
+    {
+        let instance = wgpu::Instance::default();
+        let adapter =
+            match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                ..Default::default()
+            })) {
+                Ok(adapter) => adapter,
+                Err(error) if std::env::var_os("FRET_REQUIRE_GPU").is_none() => {
+                    eprintln!("Skipping water tracker readback. No native adapter: {error}");
+                    return;
+                }
+                Err(error) => panic!("water tracker GPU adapter: {error}"),
+            };
+        let info = adapter.get_info();
+        eprintln!(
+            "Water tracker GPU frame on {} ({:?})",
+            info.name, info.backend
+        );
+        let mut gpu = Gpu::new(&adapter, CAPTURE_FORMAT).unwrap();
+        let (pixels, stats) = render(&mut gpu, &tracker).unwrap();
+        assert_eq!(pixels.len(), (OUTPUT[0] * OUTPUT[1] * 4) as usize);
+        assert!(stats.glyph_instances > 0 && stats.draw_calls > 3);
+        assert!(stats.layer_pass_count >= 4 && stats.external_textures >= 3);
 
-    let initial = assert_waterline(&tracker, &pixels);
-    tracker.click("add").unwrap();
-    for _ in 0..35 {
-        tracker.frame(SURFACE, STEP).unwrap();
-    }
-    let (pixels, _) = render(&mut gpu, &tracker).unwrap();
-    assert!(assert_waterline(&tracker, &pixels) < initial);
-
-    for _ in 0..2 {
+        let initial = assert_waterline(&tracker, &pixels);
         tracker.click("add").unwrap();
-    }
-    for _ in 0..84 {
-        tracker.frame(SURFACE, STEP).unwrap();
-    }
-    let pill = tracker
-        .tree
-        .bounds(tracker.mount.named_node("add").unwrap())
-        .unwrap();
-    let (pixels, _) = render(&mut gpu, &tracker).unwrap();
-    let scale = SURFACE.scale_factor();
-    let width = OUTPUT[0] as usize;
-    let mut orange = 0;
-    for y in (pill.y * scale) as usize..((pill.y + pill.height) * scale) as usize {
-        for x in (pill.x * scale) as usize..((pill.x + pill.width) * scale) as usize {
-            let i = (y * width + x) * 4;
-            if pixels[i..i + 4] == [255, 95, 43, 255] {
-                orange += 1;
+        for _ in 0..35 {
+            tracker.frame(SURFACE, STEP).unwrap();
+        }
+        let (pixels, _) = render(&mut gpu, &tracker).unwrap();
+        assert!(assert_waterline(&tracker, &pixels) < initial);
+
+        for _ in 0..2 {
+            tracker.click("add").unwrap();
+        }
+        for _ in 0..84 {
+            tracker.frame(SURFACE, STEP).unwrap();
+        }
+        let pill = tracker
+            .tree
+            .bounds(tracker.mount.named_node("add").unwrap())
+            .unwrap();
+        let (pixels, _) = render(&mut gpu, &tracker).unwrap();
+        let scale = SURFACE.scale_factor();
+        let width = OUTPUT[0] as usize;
+        let mut orange = 0;
+        for y in (pill.y * scale) as usize..((pill.y + pill.height) * scale) as usize {
+            for x in (pill.x * scale) as usize..((pill.x + pill.width) * scale) as usize {
+                let i = (y * width + x) * 4;
+                if pixels[i..i + 4] == [255, 95, 43, 255] {
+                    orange += 1;
+                }
             }
         }
+        assert!(orange > 500, "the koi must paint over the pill");
     }
-    assert!(orange > 500, "the koi must paint over the pill");
 }
 
+#[cfg(feature = "backend-wgpu")]
 fn assert_waterline(tracker: &Tracker, pixels: &[u8]) -> usize {
     let art = tracker.mount.named_node("water").unwrap();
     let bounds = tracker.tree.bounds(art).unwrap();

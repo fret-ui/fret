@@ -12,6 +12,7 @@ const cleanup = new AbortController();
 const {signal} = cleanup;
 const backends = new Map();
 let wasm, graph, backend, observer, frame, deadline, lastAnnouncement;
+let lastHud = '';
 
 function fallback(error) {
   if (signal.aborted) return;
@@ -19,6 +20,7 @@ function fallback(error) {
   cancelAnimationFrame(frame);
   clearTimeout(deadline);
   observer?.disconnect();
+  byId('telemetry').textContent = '';
   byId('workbench').hidden = true;
   byId('fallback').hidden = false;
   capability('Preview', message(error));
@@ -34,13 +36,14 @@ function wake() {
 function draw(now) {
   frame = undefined;
   try {
+    const start = performance.now();
     const delay = graph.tick(now);
     const retry = backend.renderer.present(graph);
+    const frameMs = performance.now() - start;
     const state = graph.poll_hud_telemetry();
     if (state) {
       if (theme.value !== state.theme) theme.value = state.theme;
-      const summary = `${state.zoom_pct}% · ${state.lod} · ${state.nodes} nodes · ${state.edges} edges · ${state.selected} selected`;
-      if (byId('telemetry').textContent !== summary) byId('telemetry').textContent = summary;
+      lastHud = `${state.zoom_pct}% · ${state.lod} · ${state.nodes} nodes · ${state.edges} edges · ${state.selected} selected`;
       if (state.active_node_announcement !== undefined && state.active_node_announcement !== null) {
         if (lastAnnouncement === undefined) lastAnnouncement = state.active_node_announcement;
         else if (lastAnnouncement !== state.active_node_announcement) {
@@ -48,6 +51,10 @@ function draw(now) {
           if (announce) announce.textContent = lastAnnouncement;
         }
       }
+    }
+    if (lastHud) {
+      const summary = `${lastHud} · ${frameMs.toFixed(1)} ms/frame`;
+      if (byId('telemetry').textContent !== summary) byId('telemetry').textContent = summary;
     }
     if (retry || delay === 0) wake();
     else if (delay !== undefined) deadline = setTimeout(wake, delay);
@@ -77,9 +84,10 @@ async function switchTo(name, reason) {
     backend = next;
     surface.replaceChildren(backend.element);
     surface.dataset.backend = name === 'WebGPU' ? 'gpu' : 'cpu';
-    toggle.textContent = name === 'WebGPU' ? 'Use Canvas2D' : 'Use WebGPU';
+    const label = name === 'WebGPU' ? 'WebGPU (GPU)' : 'Canvas2D (CPU)';
+    toggle.textContent = name === 'WebGPU' ? 'Use CPU (Canvas2D)' : 'Use GPU (WebGPU)';
     toggle.disabled = !navigator.gpu;
-    capability(name, reason ? `WebGPU unavailable. ${message(reason)}` : 'Shader Studio', true);
+    capability(label, reason ? `WebGPU unavailable. ${message(reason)}` : 'Shader Studio', true);
     wake();
   } catch (error) {
     if (name === 'WebGPU') {

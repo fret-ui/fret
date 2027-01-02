@@ -1,4 +1,4 @@
-import {canvas, capability, hasWasm, message, wasmModule} from '../../assets/flagship.js';
+import {canvas, capability, createFrameMeter, hasWasm, message, wasmModule} from '../../assets/flagship.js';
 
 const select = (selector) => document.querySelector(selector);
 const fallback = select('#fallback');
@@ -11,6 +11,7 @@ const outliner = select('#outliner');
 const rows = select('#outliner-rows');
 const fields = select('#fields');
 const status = select('#workbench-status');
+const telemetry = select('#telemetry');
 const paneNames = {1: 'Scene', 2: 'Console', 3: 'Preview'};
 
 function element(tag, text = '', className = '') {
@@ -346,22 +347,31 @@ async function liveViewport(wasm, app) {
   window.addEventListener('pageshow', resume);
   let stopCamera;
   let retrySince;
+  const meter = createFrameMeter();
   const frame = (now) => {
     try {
       if (!document.hidden && viewport.clientWidth && viewport.clientHeight) {
-        if (gpu.present(app)) {
+        const frameStart = performance.now();
+        const presented = gpu.present(app);
+        const frameMs = performance.now() - frameStart;
+        if (presented) {
           retrySince = undefined;
           if (!stopCamera) {
             fallback.hidden = true;
             viewport.append(element);
             stopCamera = bindCamera(app);
-            capability('WebGPU live', 'Scene viewport and Studio workspace are interactive.', true);
+            capability('WebGPU (GPU)', 'Scene viewport and Studio workspace are interactive.', true);
           }
+          const timing = meter.sample(now, frameMs);
+          if (timing.updated && telemetry) telemetry.textContent = timing.text;
         } else {
           retrySince ??= now;
           if (now - retrySince > 3000) throw new Error('The 3D viewport did not return a frame');
         }
-      } else retrySince = undefined;
+      } else {
+        retrySince = undefined;
+        meter.reset();
+      }
       requestAnimationFrame(frame);
     } catch (error) {
       stopCamera?.();
@@ -377,6 +387,7 @@ async function liveViewport(wasm, app) {
 
 function showViewportFallback(error) {
   fallback.hidden = false;
+  if (telemetry) telemetry.textContent = '';
   capability('Recorded viewport', `${message(error)}. Docking, the outliner, and inspector remain interactive.`);
 }
 
@@ -394,7 +405,7 @@ async function start() {
   bindDock(app);
   bindObjects(app);
   if (!navigator.gpu) return showViewportFallback('WebGPU unavailable');
-  capability('Starting WebGPU', 'Preparing the scene viewport.');
+  capability('Starting WebGPU (GPU)', 'Preparing the scene viewport.');
   await liveViewport(wasm, app).catch(showViewportFallback);
 }
 
@@ -402,5 +413,6 @@ start().catch((error) => {
   workbench.hidden = true;
   workbench.before(fallback);
   fallback.hidden = false;
+  if (telemetry) telemetry.textContent = '';
   capability('Recorded fallback', message(error));
 });

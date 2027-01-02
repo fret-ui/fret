@@ -1,55 +1,72 @@
-use std::time::{Duration, Instant};
+#[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
+use std::time::Duration;
+use std::time::Instant;
 
-use fret_core::{InputEvent, InputResponse, NodeId, Transform2d, UiAction, text::TextLayoutCache};
-use fret_data::{DataStore, PathId, frame::SurfaceFrameInput, runtime::MountedBundle};
+use fret_core::{InputEvent, InputResponse, UiAction, text::TextLayoutCache};
+#[cfg(feature = "backend-cpu")]
+use fret_cpu::{CpuSampler, CpuTexture, CpuTextureFilter};
+#[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
+use fret_data::frame::SurfaceFrameInput;
+use fret_data::runtime::{BundleMountOptions, FretBundle};
+#[cfg(feature = "backend-cpu")]
+use fret_host::SharedCpuContext;
+#[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
+use fret_host::session::FrameRequests;
+#[cfg(feature = "backend-wgpu")]
+use fret_host::session::SharedGpuContext;
 use fret_host::{
-    AppHost, HostCommand, HostConfig, HostWindowId, SurfaceId,
-    session::{
-        ClipboardService, FrameRequests, HostApp, HostEnvironment, HostedSurface, RedrawPolicy,
-        SharedGpuContext,
-    },
+    AppHost, HostBackend, HostCommand, HostConfig, HostWindowId, LiveMount, SurfaceId,
+    session::{ClipboardService, HostApp, HostEnvironment, HostedSurface, RedrawPolicy},
 };
 
+#[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
+use super::apply_odometer_motion;
+#[cfg(feature = "backend-wgpu")]
+use super::gpu::PondTextures;
 use super::{
-    Pond, Result, SIZE, Tracker,
-    gpu::PondTextures,
-    pond::{DOSES_AT_GOAL, WindowInertia},
+    ACTIONS, Pond, Result, SIZE, SceneNodes, VolumePaths, bind_scene_nodes, pond::WindowInertia,
 };
+#[cfg(feature = "backend-cpu")]
+use super::{ART, FOREGROUND, SILHOUETTE, pond::SIDE};
 
-pub fn run() -> Result<()> {
-    let Tracker {
-        tree,
-        text,
-        store,
-        base,
-        mount,
-        pond,
-        inertia,
-        amount,
-        progress,
-        full,
-        empty,
-        odometers,
-        ..
-    } = Tracker::new()?;
-    let root = mount.root();
-    let surface = HostedSurface::new(tree, store, base, root);
+pub fn run(backend: HostBackend) -> Result<()> {
+    let compiled = FretBundle::compile_single_module(include_str!("scene.fret"))?;
+    let pond = Pond::new();
+    let mut paths = None;
+    let mut nodes = None;
     let mut config = HostConfig::new("Pixel Art Water Tracker", SIZE[0], SIZE[1]);
     config.min_size = Some(SIZE);
-    AppHost::new(config, surface)
-        .with_text_cache(text)
-        .run(WaterTrackerApp {
-            mount,
-            pond,
-            inertia,
-            amount,
-            progress,
-            full,
-            empty,
-            odometers,
-            textures: None,
-            env_reduced_motion: env_reduced_motion(),
-        })?;
+    config.backend = backend;
+    let mut text = TextLayoutCache::new();
+    text.register_font_bytes(ttf_noto_sans::REGULAR);
+    text.register_font_bytes(ttf_noto_sans::BOLD);
+
+    AppHost::with_mount(config, |(tree, store, controls)| -> Result<LiveMount> {
+        let volume_paths = VolumePaths::new(store);
+        volume_paths.publish(store, pond.doses);
+        let extern_paths = volume_paths.extern_paths();
+        let mount = LiveMount::mount_bundle(
+            (tree, store, controls),
+            &compiled,
+            "WaterTracker",
+            BundleMountOptions::default()
+                .with_extern_paths(&extern_paths)
+                .with_actions(ACTIONS),
+        )?;
+        nodes = Some(bind_scene_nodes(tree, &mount)?);
+        paths = Some(volume_paths);
+        Ok(mount)
+    })?
+    .with_text_cache(text)
+    .run(WaterTrackerApp {
+        pond,
+        inertia: WindowInertia::default(),
+        paths: paths.ok_or("missing volume paths")?,
+        nodes: nodes.ok_or("missing water scene nodes")?,
+        #[cfg(feature = "backend-wgpu")]
+        textures: None,
+        env_reduced_motion: env_reduced_motion(),
+    })?;
     Ok(())
 }
 
@@ -59,6 +76,7 @@ fn env_reduced_motion() -> Option<bool> {
         .map(|value| matches!(value.as_str(), "1" | "true"))
 }
 
+#[allow(dead_code)]
 pub(super) fn redraw_policy(reduced_motion: bool) -> RedrawPolicy {
     if reduced_motion {
         RedrawPolicy::OnDemand
@@ -68,37 +86,31 @@ pub(super) fn redraw_policy(reduced_motion: bool) -> RedrawPolicy {
 }
 
 struct WaterTrackerApp {
-    mount: MountedBundle,
     pond: Pond,
     inertia: WindowInertia,
-    amount: PathId,
-    progress: PathId,
-    full: PathId,
-    empty: PathId,
-    odometers: [NodeId; 2],
+    paths: VolumePaths,
+    nodes: SceneNodes,
+    #[cfg(feature = "backend-wgpu")]
     textures: Option<PondTextures>,
     env_reduced_motion: Option<bool>,
 }
 
 impl WaterTrackerApp {
-    fn publish_volume(&mut self, store: &mut DataStore) {
-        let count = self.pond.doses;
-        let centiliters = count * 25;
-        let remaining = DOSES_AT_GOAL - count;
-        let _ = store.set(
-            self.amount,
-            format!("{}.{:02}", centiliters / 100, centiliters % 100).into(),
-        );
-        let _ = store.set(
-            self.progress,
-            match remaining {
-                0 => "Goal reached".into(),
-                1 => "1 glass to go".into(),
-                n => format!("{n} glasses to go").into(),
-            },
-        );
-        let _ = store.set(self.full, (count == DOSES_AT_GOAL).into());
-        let _ = store.set(self.empty, (count == 0).into());
+    #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
+    fn advance_host_frame(
+        &mut self,
+        ui: &mut HostedSurface,
+        input: SurfaceFrameInput,
+    ) -> FrameRequests {
+        let reduced = ui.tree.reduced_motion();
+        if reduced {
+            self.pond.settle();
+        } else {
+            self.pond
+                .advance(Duration::from_secs_f32(input.delta_seconds.max(0.0)));
+        }
+        let _ = apply_odometer_motion(&mut ui.tree, self.nodes.odometers, &self.pond);
+        FrameRequests::new(redraw_policy(reduced), Vec::new())
     }
 }
 
@@ -115,10 +127,6 @@ impl HostApp for WaterTrackerApp {
         }
     }
 
-    fn frame_mounts(&mut self, _id: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
-        std::iter::once(&mut self.mount)
-    }
-
     fn intercept_input(
         &mut self,
         _id: SurfaceId,
@@ -126,10 +134,7 @@ impl HostApp for WaterTrackerApp {
         event: &InputEvent,
     ) -> bool {
         if let InputEvent::PointerMove { point, delta, .. } = event
-            && let Some(bounds) = self
-                .mount
-                .named_node("water")
-                .and_then(|id| ui.tree.bounds(id))
+            && let Some(bounds) = ui.tree.bounds(self.nodes.water)
             && bounds.width > 0.0
             && bounds.height > 0.0
         {
@@ -163,20 +168,23 @@ impl HostApp for WaterTrackerApp {
             }
         }
         if changed {
-            self.publish_volume(&mut ui.store);
+            self.paths.publish(&mut ui.store, self.pond.doses);
             return vec![HostCommand::Redraw(id)];
         }
         Vec::new()
     }
 
+    #[cfg(feature = "backend-wgpu")]
     fn purge_gpu_resources(&mut self) {
         self.textures = None;
     }
 
+    #[cfg(feature = "backend-wgpu")]
     fn on_gpu_recovered(&mut self, gpu: &mut SharedGpuContext) {
         self.textures = PondTextures::register(&gpu.device, &mut gpu.renderer).ok();
     }
 
+    #[cfg(feature = "backend-wgpu")]
     fn before_frame(
         &mut self,
         _id: SurfaceId,
@@ -186,29 +194,38 @@ impl HostApp for WaterTrackerApp {
         input: SurfaceFrameInput,
         _text: &mut TextLayoutCache,
     ) -> FrameRequests {
-        let reduced = ui.tree.reduced_motion();
-        if reduced {
-            self.pond.settle();
-        } else {
-            self.pond
-                .advance(Duration::from_secs_f32(input.delta_seconds.max(0.0)));
-        }
-        let (line, tilt) = self.pond.odometer_motion();
-        for node in self.odometers {
-            if let Ok(mut entry) = ui.tree.node_mut(node) {
-                let _ = entry.set_transform(Transform2d {
-                    translate: [27.0, line * 420.0 - 54.0],
-                    rotation: tilt,
-                    ..Default::default()
-                });
-            }
-        }
+        let requests = self.advance_host_frame(ui, input);
         if self.textures.is_none() {
             self.textures = PondTextures::register(&gpu.device, &mut gpu.renderer).ok();
         }
         if let Some(textures) = &self.textures {
             textures.upload(&gpu.queue, &mut gpu.renderer, &self.pond);
         }
-        FrameRequests::new(redraw_policy(reduced), Vec::new())
+        requests
+    }
+
+    #[cfg(feature = "backend-cpu")]
+    fn before_cpu_frame(
+        &mut self,
+        _id: SurfaceId,
+        ui: &mut HostedSurface,
+        cpu: &mut SharedCpuContext,
+        input: SurfaceFrameInput,
+        _text: &mut TextLayoutCache,
+    ) -> FrameRequests {
+        let requests = self.advance_host_frame(ui, input);
+        let side = SIDE as u32;
+        let nearest = CpuSampler::default().with_filter(CpuTextureFilter::Nearest);
+        for (id, pixels) in [
+            (ART, self.pond.pixels.as_ref()),
+            (FOREGROUND, self.pond.foreground.as_ref()),
+            (SILHOUETTE, self.pond.silhouette.as_ref()),
+        ] {
+            if let Ok(texture) = CpuTexture::from_rgba8(side, side, pixels) {
+                cpu.renderer_mut()
+                    .register_texture(id, texture.with_sampler(nearest));
+            }
+        }
+        requests
     }
 }

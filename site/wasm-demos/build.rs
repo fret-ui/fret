@@ -238,7 +238,7 @@ fn streaming_ui(out: &Path) {
     planner.take_before("    InputEvent,", "NodeId, PathId");
     planner.replace("UiAction, ", "");
     planner.take_before("    frame::SurfaceFrameInput,", "    runtime::");
-    planner.take_before("use fret_host::", "use fret_syntax::");
+    planner.take_before("#[cfg(feature = \"backend-cpu\")]\nuse fret_host::", "use fret_syntax::");
     planner.replace("pub use capture::capture;", "");
     planner.replace("include_str!(\"relocation.fret\")", "RELOCATION");
     planner.truncate_before("    fn fail(");
@@ -422,13 +422,11 @@ fn node_graph(out: &Path) {
     let mut app = Example::read("node_graph/app.rs");
     app.take_before("use super::{Result, jellyflow};", "use fret_base::");
     app.replace("paint::PaintOverlay, ", "");
-    app.replace(
-        "GRAPH_GRID_MATERIAL, GRAPH_GRID_SHADER_WGSL, GRAPH_WIRE_MATERIAL,\n    GRAPH_WIRE_SHADER_WGSL, ",
-        "",
-    );
-    app.take_before("use fret_host::{", "use fret_render::Color;");
-    app.replace("    preview: Option<Sphere>,\n", "");
-    app.replace("            preview: None,\n", "");
+    app.take_before("#[cfg(feature = \"backend-wgpu\")]\nuse fret_graph::{", "use fret_render::Color;");
+    app.replace("    #[cfg(feature = \"backend-wgpu\")]\n    preview: Option<Sphere>,\n", "");
+    app.replace("    #[cfg(feature = \"backend-cpu\")]\n    cpu_preview: Option<Material>,\n", "");
+    app.replace("            #[cfg(feature = \"backend-wgpu\")]\n            preview: None,\n", "");
+    app.replace("            #[cfg(feature = \"backend-cpu\")]\n            cpu_preview: None,\n", "");
     app.take_before(
         "impl HostApp for Workbench {",
         "    fn flush_surface_mounts(",
@@ -438,6 +436,7 @@ fn node_graph(out: &Path) {
         "impl Workbench {\n    fn flush_surface_mounts(&mut self,",
     );
     app.take_before("    fn on_actions(", "}\n\nfn fade(");
+    app.take_before("#[cfg(feature = \"backend-cpu\")]\nfn render_cpu_sphere(", "#[derive(Clone, Copy, PartialEq)]\npub(super) struct Material");
     app.truncate_before("// The interactive window and offscreen captures");
     fs::write(out.join("workbench.rs"), app.source).unwrap();
 }
@@ -462,13 +461,17 @@ fn dopesheet(out: &Path) {
     // actions. The browser owns a single resizable pane, without the dock or OS host.
     let mut editor = Example::read("dopesheet_editor/editor.rs");
     editor.take_before("use dockspace::", "use fret_base::");
-    editor.take_before("use fret_canvas::", "use fret_core::");
+    editor.take_before("#[cfg(any(test, feature = \"backend-wgpu\", feature = \"backend-cpu\"))]\nuse fret_canvas::", "use fret_core::");
     editor.replace("    behaviors::KeepLifecycle,\n", "");
     editor.replace("PlaybackIntervals,\n        ", "");
     editor.replace("text::{Blob, TextLayoutCache}", "text::TextLayoutCache");
     editor.replace("patch::MountOptions,", "");
+    editor.replace(
+        "#[cfg(any(test, feature = \"backend-wgpu\", feature = \"backend-cpu\"))]\nuse fret_data::frame::SurfaceFrameInput;\n",
+        "use fret_data::frame::SurfaceFrameInput;\n",
+    );
     editor.replace("BlueprintError, DataStore", "DataStore");
-    editor.take_before("use fret_host::", "use fret_render::");
+    editor.take_before("#[cfg(feature = \"backend-wgpu\")]\nuse fret_host::", "use fret_render::");
     editor.take_before("use std::sync::Arc;", "const GRAPH:");
     editor.take_before("const WIDTH:", "fn document()");
     editor.take_before("struct Editor {", "fn publish_tools(");

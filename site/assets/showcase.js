@@ -1,4 +1,4 @@
-import {asset, bindGameInput, canvas, capability, hasWasm, message, reducedMotion, wasmModule} from './flagship.js';
+import {asset, bindGameInput, canvas, capability, createFrameMeter, hasWasm, message, reducedMotion, wasmModule} from './flagship.js';
 
 const surface = document.querySelector('#surface');
 const controls = document.querySelector('#controls');
@@ -9,6 +9,8 @@ const keys = document.querySelector('#keys');
 export function fallbackToImage(error) {
   surface.hidden = controls.hidden = keys.hidden = true;
   fallback.hidden = false;
+  const telemetry = document.querySelector('#telemetry');
+  if (telemetry) telemetry.textContent = '';
   capability('Preview', message(error) + '. Showing the native capture.');
 }
 
@@ -26,6 +28,7 @@ export async function start(url, size, setup) {
   let previous;
   let requested;
   let unbind;
+  const meter = createFrameMeter();
   const abort = new AbortController();
   const stop = (error) => {
     if (failed) return;
@@ -64,7 +67,10 @@ export async function start(url, size, setup) {
         return consumed;
       },
       focus(focused) {
-        if (!focused) previous = undefined;
+        if (!focused) {
+          previous = undefined;
+          meter.reset();
+        }
         app.focus(focused);
         wake();
       },
@@ -75,6 +81,7 @@ export async function start(url, size, setup) {
   }
   listen(document, 'visibilitychange', () => {
     previous = undefined;
+    meter.reset();
     if (!document.hidden) wake();
   });
   for (const button of controls.querySelectorAll('[data-command]')) {
@@ -123,8 +130,9 @@ export async function start(url, size, setup) {
       active = {gpu, element, renderer, scale, retries: 0, cleanup: abortRenderer};
       pending = false;
       previous = undefined;
-      const name = gpu ? 'WebGPU' : 'Canvas2D';
-      toggle.textContent = gpu ? 'Use Canvas2D' : 'Try WebGPU';
+      meter.reset();
+      const name = gpu ? 'WebGPU (GPU)' : 'Canvas2D (CPU)';
+      toggle.textContent = gpu ? 'Use CPU (Canvas2D)' : 'Use GPU (WebGPU)';
       toggle.disabled = !gpu && !navigator.gpu;
       capability(name, note || hooks.status, true);
       wake();
@@ -140,6 +148,7 @@ export async function start(url, size, setup) {
     requested = undefined;
     if (pending || failed || document.hidden) return;
     try {
+      const frameStart = performance.now();
       const more = app.tick((now - (previous ?? now)) / 1000, active.scale);
       previous = more ? now : undefined;
       let ready;
@@ -150,6 +159,7 @@ export async function start(url, size, setup) {
         if (active.gpu) return switchTo(false, 'WebGPU interrupted. ' + hooks.status);
         throw error;
       }
+      const frameMs = performance.now() - frameStart;
       if (ready) {
         active.retries = 0;
         if (surface.firstChild !== active.element) {
@@ -159,7 +169,14 @@ export async function start(url, size, setup) {
           surface.hidden = controls.hidden = keys.hidden = false;
         }
       }
-      hooks.update();
+      let timing = ready ? meter.sample(now, frameMs) : null;
+      if (!more) {
+        meter.reset();
+        if (ready && timing && !timing.updated) {
+          timing = {fps: 0, ms: frameMs, updated: true};
+        }
+      }
+      hooks.update(timing);
       if (more || !ready) wake();
     } catch (error) { stop(error); }
   }

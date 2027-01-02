@@ -1,22 +1,24 @@
 mod capture;
+#[cfg(feature = "backend-wgpu")]
 mod gpu;
 mod pond;
 mod window;
 
 use std::time::{Duration, Instant};
 
-use fret_base::{BaseRuntime, CONTROL_TAGS};
+use fret_base::{BaseRuntime, CONTROL_TAGS, UiSurfaceRuntime};
 use fret_core::{
     InputEvent, InputResponse, NodeId, NodeKind, PointerButton, PointerId, Transform2d, UiAction,
     UiTree,
     input::{DispatchOptions, PointerPhase},
     layout::ViewportMetrics,
-    paint::{PaintCache, extract_draw_list},
+    paint::PaintCache,
     text::TextLayoutCache,
 };
 use fret_data::{
-    DataStore, PathId, blueprint::parse_blueprint_with_tags, frame::SurfaceFrameInput,
-    runtime::MountedBundle,
+    DataStore, HostBindableMount, PathId,
+    frame::{SurfaceFrame, SurfaceFrameInput},
+    runtime::{BundleMountOptions, FretBundle, MountedBundle},
 };
 use fret_render::{DrawList, TextureId, UiSurface, UvRect};
 
@@ -31,7 +33,101 @@ const SIZE: [u32; 2] = [528, 528];
 const ART: TextureId = TextureId(1);
 const SILHOUETTE: TextureId = TextureId(2);
 const FOREGROUND: TextureId = TextureId(3);
+const ACTIONS: &[&str] = &["water.add", "water.undo"];
 
+struct VolumePaths {
+    amount: PathId,
+    progress: PathId,
+    full: PathId,
+    empty: PathId,
+    caption: PathId,
+}
+
+impl VolumePaths {
+    fn new(store: &mut DataStore) -> Self {
+        Self {
+            amount: store.path("water.amount"),
+            progress: store.path("water.goal_progress"),
+            full: store.path("water.full"),
+            empty: store.path("water.empty"),
+            caption: store.path("water.caption"),
+        }
+    }
+
+    fn extern_paths(&self) -> [PathId; 5] {
+        [
+            self.amount,
+            self.progress,
+            self.full,
+            self.empty,
+            self.caption,
+        ]
+    }
+
+    fn publish(&self, store: &mut DataStore, count: usize) {
+        let centiliters = count * 25;
+        let remaining = DOSES_AT_GOAL - count;
+        let _ = store.set(
+            self.amount,
+            format!("{}.{:02}", centiliters / 100, centiliters % 100).into(),
+        );
+        let _ = store.set(
+            self.progress,
+            match remaining {
+                0 => "Goal reached".into(),
+                1 => "1 glass to go".into(),
+                n => format!("{n} glasses to go").into(),
+            },
+        );
+        let _ = store.set(self.full, (count == DOSES_AT_GOAL).into());
+        let _ = store.set(self.empty, (count == 0).into());
+    }
+}
+
+#[allow(dead_code)]
+struct SceneNodes {
+    water: NodeId,
+    odometers: [NodeId; 2],
+}
+
+fn bind_scene_nodes(tree: &mut UiTree, mount: &impl HostBindableMount) -> Result<SceneNodes> {
+    for (name, texture) in [
+        ("water", ART),
+        ("foreground", FOREGROUND),
+        ("dry_mask", SILHOUETTE),
+        ("wet_mask", SILHOUETTE),
+    ] {
+        let id = mount.named_node(name).ok_or("missing water viewport")?;
+        tree.node_mut(id)?
+            .set_kind(NodeKind::viewport(Some(texture), UvRect::FULL, false))?;
+    }
+    Ok(SceneNodes {
+        water: mount.named_node("water").ok_or("missing water viewport")?,
+        odometers: [
+            mount
+                .named_node("dry_odometer")
+                .ok_or("missing dry odometer")?,
+            mount
+                .named_node("wet_odometer")
+                .ok_or("missing wet odometer")?,
+        ],
+    })
+}
+
+#[allow(dead_code)]
+fn apply_odometer_motion(tree: &mut UiTree, odometers: [NodeId; 2], pond: &Pond) -> Result<()> {
+    let (line, tilt) = pond.odometer_motion();
+    for node in odometers {
+        tree.node_mut(node)?.set_transform(Transform2d {
+            translate: [27.0, line * 420.0 - 54.0],
+            rotation: tilt,
+            ..Default::default()
+        })?;
+    }
+    Ok(())
+}
+
+#[allow(dead_code)]
 struct Tracker {
     tree: UiTree,
     text: TextLayoutCache,
@@ -42,53 +138,34 @@ struct Tracker {
     mount: MountedBundle,
     pond: Pond,
     inertia: pond::WindowInertia,
-    amount: PathId,
-    progress: PathId,
-    full: PathId,
-    empty: PathId,
-    odometers: [NodeId; 2],
-    surface: Option<UiSurface>,
+    paths: VolumePaths,
+    nodes: SceneNodes,
 }
 
+#[allow(dead_code)]
 impl Tracker {
     fn new() -> Result<Self> {
         Self::with_pond(Pond::new())
     }
 
     fn with_pond(pond: Pond) -> Result<Self> {
-        let source = parse_blueprint_with_tags(include_str!("scene.fret"), CONTROL_TAGS)?;
+        let source = FretBundle::compile_single_module(include_str!("scene.fret"))?;
         let mut tree = UiTree::new();
         let mut store = DataStore::new();
         let mut base = BaseRuntime::default();
-        let amount = store.path("water.amount");
-        let progress = store.path("water.goal_progress");
-        let full = store.path("water.full");
-        let empty = store.path("water.empty");
-        let mount = base.mount(
+        let paths = VolumePaths::new(&mut store);
+        let extern_paths = paths.extern_paths();
+        let mount = source.mount(
+            "WaterTracker",
             &mut tree,
             &mut store,
-            source,
-            "WaterTracker",
-            Default::default(),
+            BundleMountOptions::default()
+                .with_extern_paths(&extern_paths)
+                .with_actions(ACTIONS)
+                .with_tags(CONTROL_TAGS),
         )?;
-        for (name, texture) in [
-            ("water", ART),
-            ("foreground", FOREGROUND),
-            ("dry_mask", SILHOUETTE),
-            ("wet_mask", SILHOUETTE),
-        ] {
-            let id = mount.named_node(name).ok_or("missing water viewport")?;
-            tree.node_mut(id)?
-                .set_kind(NodeKind::viewport(Some(texture), UvRect::FULL, false))?;
-        }
-        let odometers = [
-            mount
-                .named_node("dry_odometer")
-                .ok_or("missing dry odometer")?,
-            mount
-                .named_node("wet_odometer")
-                .ok_or("missing wet odometer")?,
-        ];
+        base.attach_bundle(&mut tree, &mut store, &mount)?;
+        let nodes = bind_scene_nodes(&mut tree, &mount)?;
         let mut text = TextLayoutCache::new();
         text.register_font_bytes(ttf_noto_sans::REGULAR);
         text.register_font_bytes(ttf_noto_sans::BOLD);
@@ -102,12 +179,8 @@ impl Tracker {
             mount,
             pond,
             inertia: Default::default(),
-            amount,
-            progress,
-            full,
-            empty,
-            odometers,
-            surface: None,
+            paths,
+            nodes,
         };
         tracker.publish_volume()?;
         Ok(tracker)
@@ -118,23 +191,7 @@ impl Tracker {
     }
 
     fn publish_volume(&mut self) -> Result<()> {
-        let count = self.pond.doses;
-        let centiliters = count * 25;
-        let remaining = DOSES_AT_GOAL - count;
-        let _ = self.store.set(
-            self.amount,
-            format!("{}.{:02}", centiliters / 100, centiliters % 100).into(),
-        );
-        let _ = self.store.set(
-            self.progress,
-            match remaining {
-                0 => "Goal reached".into(),
-                1 => "1 glass to go".into(),
-                n => format!("{n} glasses to go").into(),
-            },
-        );
-        let _ = self.store.set(self.full, (count == DOSES_AT_GOAL).into());
-        let _ = self.store.set(self.empty, (count == 0).into());
+        self.paths.publish(&mut self.store, self.pond.doses);
         self.mount.flush(&mut self.tree, &mut self.store)?;
         Ok(())
     }
@@ -148,10 +205,7 @@ impl Tracker {
     fn dispatch(&mut self, event: InputEvent) -> Result<InputResponse> {
         let root = self.root();
         if let InputEvent::PointerMove { point, delta, .. } = &event
-            && let Some(bounds) = self
-                .mount
-                .named_node("water")
-                .and_then(|id| self.tree.bounds(id))
+            && let Some(bounds) = self.tree.bounds(self.nodes.water)
         {
             self.pond.stir(
                 (point[0] - bounds.x) / bounds.width,
@@ -206,44 +260,30 @@ impl Tracker {
     }
 
     fn frame(&mut self, surface: UiSurface, dt: Duration) -> Result<()> {
-        let root = self.root();
-        let input = SurfaceFrameInput::new(
-            root,
-            ViewportMetrics::new(surface.logical_size().into()),
-            surface.scale_factor(),
-            dt.as_secs_f32(),
-        )
-        .for_surface(surface);
-        if self.surface != Some(surface) {
-            input.publish_metrics(&self.tree, &mut self.store);
-            self.mount.flush(&mut self.tree, &mut self.store)?;
-            self.surface = Some(surface);
-        }
-
         if self.tree.reduced_motion() {
             self.pond.settle();
         } else {
             self.pond.advance(dt);
         }
-        let (line, tilt) = self.pond.odometer_motion();
-        for node in self.odometers {
-            self.tree.node_mut(node)?.set_transform(Transform2d {
-                translate: [27.0, line * 420.0 - 54.0],
-                rotation: tilt,
-                ..Default::default()
-            })?;
-        }
-        input.layout(&mut self.tree, &mut self.text);
-        extract_draw_list(
-            &self.tree,
-            root,
-            &mut self.text,
-            &mut self.paint,
+        apply_odometer_motion(&mut self.tree, self.nodes.odometers, &self.pond)?;
+        let input = SurfaceFrameInput::new(
+            self.root(),
+            ViewportMetrics::new(surface.logical_size().into()),
             surface.scale_factor(),
-            &mut self.list,
-        );
-        self.tree.clear_surface_visuals(root);
-        self.tree.clear_dirty();
+            dt.as_secs_f32(),
+        )
+        .for_surface(surface);
+        UiSurfaceRuntime::new(
+            SurfaceFrame::new(
+                &mut self.tree,
+                &mut self.store,
+                &mut self.text,
+                &mut self.paint,
+                &mut self.list,
+            ),
+            &mut self.base,
+        )
+        .step_with_bundles(input, [&mut self.mount], SurfaceFrameInput::layout)?;
         Ok(())
     }
 }
