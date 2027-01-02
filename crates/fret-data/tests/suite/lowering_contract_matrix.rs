@@ -2209,14 +2209,15 @@ fn precise_line_height_environment() {
 fn logical_offsets_share_direction_and_placement() {
     use fret_core::Direction;
     let (mut tree, mut store, mut mount) = mount(
-        r#"export component Main() {
+        r#"skin Shift { offset_inline:5px; offset_block:2px }
+        export component Main() {
         stack(w:100px,h:50px) {
             frame &logical(size:20px, anchor:.start, offset_inline:5px, offset_block:2px)
-            frame &legacy(size:20px, anchor:.start, offset_x:5px, offset_y:2px)
+            frame &styled(size:20px, anchor:.start, skin:Shift)
         }
     }"#,
     );
-    let ids = ["logical", "legacy"].map(|name| mount.named_node(name).unwrap());
+    let ids = ["logical", "styled"].map(|name| mount.named_node(name).unwrap());
     for (direction, expected) in [(Direction::Ltr, 5.), (Direction::Rtl, 75.)] {
         tree.set_root_language(direction, None);
         mount.flush(&mut tree, &mut store).unwrap();
@@ -2224,6 +2225,7 @@ fn logical_offsets_share_direction_and_placement() {
         let [a, b] = ids.map(|id| tree.local_bounds(id).unwrap());
         assert_eq!(a, b);
         assert_eq!(a.x, expected);
+        assert_eq!(a.y, 17.);
     }
 }
 

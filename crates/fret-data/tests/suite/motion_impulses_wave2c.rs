@@ -762,7 +762,7 @@ fn command_context_focus_request_slot_remains_a_command_value() {
 extern readonly sequence: Int = "sequence"
 export component Main() {
     row &other(w: 40px, h: 20px)
-    row &target(w: 40px, h: 20px) { command_context { request: sequence; offset_inline: sequence; offset_block: sequence } }
+    row &target(w: 40px, h: 20px) { command_context { request: sequence; offset_inline: sequence; offset_block: sequence; offset_x: sequence; offset_y: sequence } }
 }
 "#;
     let mut tree = UiTree::new();
@@ -781,7 +781,7 @@ export component Main() {
         let context = tree
             .capture_command_context(root, SeatId::PRIMARY, Some(target))
             .unwrap();
-        for key in ["offset_inline", "offset_block"] {
+        for key in ["offset_inline", "offset_block", "offset_x", "offset_y"] {
             assert_eq!(
                 context.slot_typed(key, UiValue::as_i64),
                 ContextLookup::Found(value)

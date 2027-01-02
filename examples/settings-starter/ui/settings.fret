@@ -181,11 +181,11 @@ component DetailsToggle() wraps headless::Switch {
                     radius: $st.radius.thumb,
                     bg: $st.surface.thumb,
                     anchor: .start,
-                    offset_x: 2dp,
+                    offset_inline: 2dp,
                     hit: .none,
                     a11y: .decorative,
                 ) @wire(headless::Switch::Thumb) @visual_from(&details_toggle, .checked) {
-                    when .checked { offset_x: 16dp }
+                    when .checked { offset_inline: 16dp }
                 }
             }
             spacer(8dp)

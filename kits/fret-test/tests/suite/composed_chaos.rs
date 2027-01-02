@@ -582,7 +582,7 @@ export component Main() {
                 button(key: "review", a11y_label: "Review", w: 82px, h: 28px)
             }
         }
-        toast_viewport(key: "deck", w: 145px, h: 38px, offset_x: 12px, offset_y: 16px, anchor: .bottom_start) {
+        toast_viewport(key: "deck", w: 145px, h: 38px, offset_inline: 12px, offset_block: 16px, anchor: .bottom_start) {
             frame(key: "toast", w: 145px, h: 38px) @wire(headless::ToastViewport::Item) as part item {
                 button(key: "toast-dismiss", w: 60px, h: 30px, a11y_label: "Dismiss notification") @wire(headless::ToastViewport::ToastDismiss) as part dismiss
             }

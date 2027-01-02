@@ -187,8 +187,8 @@ component RelayBackdrop() {
             w: 36%,
             h: 56%,
             anchor: .bottom_start,
-            offset_x: -8vw,
-            offset_y: 13vh,
+            offset_inline: -8vw,
+            offset_block: 13vh,
             transform: { rotate: 24deg },
             bg: $RelayScene.left_ridge,
         )
@@ -196,17 +196,17 @@ component RelayBackdrop() {
             w: 44%,
             h: 60%,
             anchor: .bottom_end,
-            offset_x: 12vw,
-            offset_y: 17vh,
+            offset_inline: 12vw,
+            offset_block: 17vh,
             transform: { rotate: -28deg },
             bg: $RelayScene.right_ridge,
         )
         // The relay and its beam stay at the world position when the HUD mirrors.
-        frame(w: 3dp, h: 38%, anchor: .top, offset_y: 15vh, bg: $RelayScene.beam)
-        frame(w: 12%, h: 33%, anchor: .center, offset_y: 8vh, bg: $RelayScene.relay_base)
-        frame(w: 7%, h: 25%, anchor: .center, offset_y: 5vh, bg: $RelayScene.relay_tower)
-        frame(w: 2%, h: 22%, anchor: .center, offset_y: 5vh, bg: $RelayScene.relay_signal)
-        frame(w: 30%, h: 5%, anchor: .center, offset_y: 22vh, bg: $RelayScene.relay_platform)
+        frame(w: 3dp, h: 38%, anchor: .top, offset_block: 15vh, bg: $RelayScene.beam)
+        frame(w: 12%, h: 33%, anchor: .center, offset_block: 8vh, bg: $RelayScene.relay_base)
+        frame(w: 7%, h: 25%, anchor: .center, offset_block: 5vh, bg: $RelayScene.relay_tower)
+        frame(w: 2%, h: 22%, anchor: .center, offset_block: 5vh, bg: $RelayScene.relay_signal)
+        frame(w: 30%, h: 5%, anchor: .center, offset_block: 22vh, bg: $RelayScene.relay_platform)
         frame(
             w: .fill,
             h: 30%,

@@ -5,7 +5,7 @@ export { ScrollBarPlacement, ScrollBounce } from "@fret_ui/app"
 
 import { ScrollBarPlacement, ScrollBounce } from "@fret_ui/app"
 
-component StudioScrollEdgeFade(vertical: Bool = true, ...root: Props<Layout>) {
+component StudioScrollEdgeFade(vertical: Bool = true, ...root: Props<Placement>) {
     let ink = with_alpha($StudioTokens.text.primary, 1.0)
     frame(
         size: 100%,
@@ -117,7 +117,12 @@ export component StudioScrollArea(
         // Hosts can supply the native viewport itself to keep virtual adapters
         // and collection parts on their original scroll owner. Fill the stack
         // on both axes and forward bounce to the native scroll_view.
-        slot viewport(bounce: scroll_bounce, handle: &viewport, part: viewport) {
+        slot viewport(
+            bounce: scroll_bounce,
+            handle: &viewport,
+            part: viewport,
+            wire: headless::ScrollArea::Viewport,
+        ) {
             scroll_view(
                 key: "studio_scroll_area_viewport",
                 skin: StudioScrollViewportSkin,
@@ -128,7 +133,7 @@ export component StudioScrollArea(
                 scroll_bounce: scroll_bounce,
                 align_x: .stretch,
                 a11y_label: label,
-            ) @wire(headless::ScrollArea::Viewport) as export part viewport: Skin<Paint> {
+            ) as export part viewport: Skin<Paint> {
                 flow(
                     w: orientation == .Vertical ? 100% : .fit,
                     h: orientation == .Horizontal ? 100% : .fit,

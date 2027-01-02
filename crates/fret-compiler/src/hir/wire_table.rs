@@ -35,10 +35,13 @@ impl WireRole {
         let c = CONTROLLERS.iter().find(|c| c.name == controller)?;
         Some(c.roles.iter().find(|r| r.nominal == role)?.wire)
     }
+    pub(crate) fn controller_spec(self) -> Option<&'static ControllerSpec> {
+        CONTROLLERS.get(usize::from(self.controller.0.checked_sub(1)?))
+    }
     /// Validate an endpoint and look up its constraints.
     pub fn spec(self) -> Option<&'static WireRoleSpec> {
-        let c = CONTROLLERS.get(usize::from(self.controller.0.checked_sub(1)?))?;
-        c.roles
+        self.controller_spec()?
+            .roles
             .get(usize::from(self.role.0.checked_sub(1)?))
             .filter(|r| r.wire == self)
     }

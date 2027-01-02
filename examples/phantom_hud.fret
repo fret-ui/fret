@@ -222,8 +222,8 @@ component SkillOption(
     row(
         item_key: label,
         skin: SkillSector,
-        offset_x: left,
-        offset_y: top,
+        offset_inline: left,
+        offset_block: top,
         a11y_label: label,
         ...root,
     ) as export part surface: Skin<Paint> {
@@ -275,15 +275,15 @@ export component PhantomHud() {
                     [($rift.header_grad_start, 0%), ($rift.header_grad_end, 100%)],
                 ),
             )
-            frame(w: .fill, h: 46px, bg: $rift.header_stripe, offset_y: 124px)
-            frame(w: .fill, h: 42px, bg: $rift.header_base, offset_y: 128px)
+            frame(w: .fill, h: 46px, bg: $rift.header_stripe, offset_block: 124px)
+            frame(w: .fill, h: 42px, bg: $rift.header_base, offset_block: 128px)
         }
         stack(w: 100%, h: 176px, bg: $rift.footer_base, hit: .none, anchor: .bottom_start) {
             frame(w: 100%, h: 170px, bg: $rift.footer_band, anchor: .bottom_start)
             frame(w: 100%, h: 146px, bg: $rift.footer_inner, anchor: .bottom_start)
         }
-        render_slot(key: "arena", id: 8, hit: .none, w: .fill, h: 100% - 266px, offset_y: 138px)
-        col(w: 535px, h: 105px, hit: .none, offset_x: 39px, offset_y: 23px) {
+        render_slot(key: "arena", id: 8, hit: .none, w: .fill, h: 100% - 266px, offset_block: 138px)
+        col(w: 535px, h: 105px, hit: .none, offset_inline: 39px, offset_block: 23px) {
             row(h: 18px, align_y: .center) {
                 text(
                     "BREACH DIVISION       /       THE CINDER VAULT",
@@ -303,8 +303,8 @@ export component PhantomHud() {
             gap: 4px,
             hit: .none,
             anchor: .top_end,
-            offset_x: -40px,
-            offset_y: 34px,
+            offset_inline: -40px,
+            offset_block: 34px,
             skin: RiftPlate,
             color_matrix: hud_filter,
             rotate: -3deg,
@@ -334,7 +334,7 @@ export component PhantomHud() {
                 text("064", w: 56px, color: $rift.paper, letter_spacing: 0px, skin: RiftMicro)
             }
         }
-        col(w: 206px, h: 101px, hit: .none, offset_x: 36px, offset_y: 158px) {
+        col(w: 206px, h: 101px, hit: .none, offset_inline: 36px, offset_block: 158px) {
             row(h: 18px, align_y: .center) {
                 text("ENGAGEMENT / 04", color: $rift.amber, skin: RiftMicro)
             }
@@ -361,8 +361,8 @@ export component PhantomHud() {
             a11y_label: "Open Vesper's relay",
             role: .button,
             focus_mode: .none,
-            offset_x: 47px,
-            offset_y: 224px,
+            offset_inline: 47px,
+            offset_block: 224px,
         ) {
             on click => emit phantom_relay()
         }
@@ -372,8 +372,8 @@ export component PhantomHud() {
             gap: 5px,
             hit: .passthrough,
             anchor: .bottom_start,
-            offset_x: 39px,
-            offset_y: -34px,
+            offset_inline: 39px,
+            offset_block: -34px,
             color_matrix: hud_filter,
         ) {
             row(h: 18px, align_y: .center, hit: .none) {
@@ -416,8 +416,8 @@ export component PhantomHud() {
             gap: 4px,
             hit: .passthrough,
             anchor: .bottom_end,
-            offset_x: -35px,
-            offset_y: -29px,
+            offset_inline: -35px,
+            offset_block: -29px,
         ) {
             row(w: 232px, h: 60px, gap: 8px, align_y: .center, hit: .none) {
                 stack(w: 50px, h: 50px) {
@@ -449,8 +449,8 @@ export component PhantomHud() {
             align_y: .center,
             hit: .none,
             anchor: .bottom_start,
-            offset_x: 40px,
-            offset_y: -10px,
+            offset_inline: 40px,
+            offset_block: -10px,
         ) {
             text &input_prompt(input_prompt_text, key: "input-prompt", skin: RiftMicro)
         }
@@ -459,8 +459,8 @@ export component PhantomHud() {
             align_y: .center,
             hit: .none,
             anchor: .bottom_end,
-            offset_x: -51px,
-            offset_y: -10px,
+            offset_inline: -51px,
+            offset_block: -10px,
         ) {
             text(
                 $env.prefers_reduced_motion ? "MOTION OFF  /  M TO TOGGLE" : "MOTION ON  /  M TO TOGGLE",
@@ -475,7 +475,7 @@ export component PhantomHud() {
                 bg: $rift.transmission_bg,
                 hit: .none,
                 anchor: .bottom_center,
-                offset_y: -192px,
+                offset_block: -192px,
             ) {
                 nine_slice &dialogue_frame(
                     key: "dialogue-frame",
@@ -487,10 +487,16 @@ export component PhantomHud() {
                     nine_slice_y: .tile,
                     omit_center: true,
                 )
-                frame(w: 108px, h: 103px, bg: $rift.portrait_bg, offset_x: 13px, offset_y: 11px) {
+                frame(
+                    w: 108px,
+                    h: 103px,
+                    bg: $rift.portrait_bg,
+                    offset_inline: 13px,
+                    offset_block: 11px,
+                ) {
                     image(portrait_texture, w: 100%, h: 100%, hit: .none)
                 }
-                col(w: 328px, h: 93px, gap: 5px, offset_x: 135px, offset_y: 15px) {
+                col(w: 328px, h: 93px, gap: 5px, offset_inline: 135px, offset_block: 15px) {
                     row(h: 18px, align_y: .center) {
                         text("VESPER  /  OPEN CHANNEL", color: $rift.amber, skin: RiftMicro)
                     }
@@ -517,7 +523,7 @@ export component PhantomHud() {
                 isolation: .isolate,
                 backdrop_blur: 13px,
                 backdrop_saturation: 0.4,
-                offset_y: 195px,
+                offset_block: 195px,
             )
                 @animation(
                     frames: cutin_in,
@@ -545,20 +551,26 @@ export component PhantomHud() {
                         bg: (
                             $env.hdr_headroom > 1 ? linear_rgba($env.hdr_headroom, 0.59, 0.1, 1) : $rift.amber
                         ),
-                        offset_y: 76px,
+                        offset_block: 76px,
                     )
-                    frame(w: .fill, h: 3px, bg: $rift.paper, offset_y: 151px)
-                    frame(w: .fill, h: 8px, bg: $rift.cutin_accent, offset_y: 177px)
+                    frame(w: .fill, h: 3px, bg: $rift.paper, offset_block: 151px)
+                    frame(w: .fill, h: 8px, bg: $rift.cutin_accent, offset_block: 177px)
                     image(
                         portrait_texture,
                         w: 274px,
                         h: 224px,
                         anchor: .top_end,
-                        offset_x: -132px,
-                        offset_y: 6px,
+                        offset_inline: -132px,
+                        offset_block: 6px,
                         hit: .none,
                     )
-                    row(h: 82px, align_y: .start, w: 580px, offset_x: 133px, offset_y: 86px) {
+                    row(
+                        h: 82px,
+                        align_y: .start,
+                        w: 580px,
+                        offset_inline: 133px,
+                        offset_block: 86px,
+                    ) {
                         text &cutin_title(
                             "RIFT // SEVERED",
                             key: "cutin-title",
@@ -577,8 +589,8 @@ export component PhantomHud() {
                 w: 335px,
                 h: 61px,
                 hit: .none,
-                offset_x: 34%,
-                offset_y: 152px,
+                offset_inline: 34%,
+                offset_block: 152px,
                 skin: RiftPlate,
             ) {
                 text(

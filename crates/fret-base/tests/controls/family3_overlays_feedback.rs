@@ -848,7 +848,7 @@ export component Main() {
                 button(key: "inside", value: "Inside", autofocus: true)
             }
         }
-        button(key: "outside", value: "Outside", w: 100px, h: 30px, anchor: .bottom_start, offset_y: -10px)
+        button(key: "outside", value: "Outside", w: 100px, h: 30px, anchor: .bottom_start, offset_block: -10px)
     }
 }
 "#;
@@ -1420,7 +1420,7 @@ export component Main() {
         ControlledHoverCard &hover {
             on open_change(open) => emit request_hover(open)
         }
-        row &outside(key: "outside", w: 120px, h: 30px, anchor: .bottom_start, offset_y: -0px)
+        row &outside(key: "outside", w: 120px, h: 30px, anchor: .bottom_start, offset_block: -0px)
     }
 }
 "#;

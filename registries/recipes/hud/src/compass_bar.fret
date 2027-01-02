@@ -73,7 +73,7 @@ component CompassTape(labels: List<String>, marks: List<CompassMark>, bearing: A
                     h: clamp(24dp * $GameViewportTokens.scale, .fit, .unbounded),
                     align_y: .center,
                     anchor: .center,
-                    offset_x: active ? travel * (2 * distance) : 0dp,
+                    offset_inline: active ? travel * (2 * distance) : 0dp,
                     opacity: active ? 1.0 : 0.0,
                     aria_hidden: !active,
                     color: $GameTokens.faction.friendly,

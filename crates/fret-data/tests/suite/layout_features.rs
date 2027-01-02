@@ -100,7 +100,7 @@ export component Main() {
             frame &basis(w: clamp(30px, 25% + 1rem, 75px), h: 10px)
             frame &ratio(w: 64px, aspect_ratio: 16.0 / 9.0)
         }
-        frame &insets(w: 100% - 4vw - 2vmin, h: 100% - 4vh, offset_x: 2vw + 1vmin, offset_y: 2vh)
+        frame &insets(w: 100% - 4vw - 2vmin, h: 100% - 4vh, offset_inline: 2vw + 1vmin, offset_block: 2vh)
     }
 }
 "#,

@@ -227,7 +227,7 @@ export component Main() {
                                     w: .fill,
                                     h: asset.height,
                                     anchor: .top_start,
-                                    offset_y: asset.offset,
+                                    offset_block: asset.offset,
                                     hit: .opaque,
                                 ) as part item {
                                     text(asset.label, w: .fill, selectable: false)

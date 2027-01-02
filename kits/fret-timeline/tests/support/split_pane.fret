@@ -80,7 +80,7 @@ component TimelinePanesSkin(inout value: Number = state(0.4)) wraps headless::Sp
                         w: .fill,
                         h: track.height,
                         anchor: .top_start,
-                        offset_y: track.top,
+                        offset_block: track.top,
                         pad_start: track.child ? 20px : 10px,
                         align_y: .center,
                         skin: MutedSkin,
@@ -148,7 +148,7 @@ export component TimelineSplit() {
                     }
                     stack &ruler(w: 1fr, h: .fill, direction: .ltr, overflow: .clip) {
                         for tick in timeline_ruler key tick.id {
-                            stack(w: 1px, h: .fill, anchor: .top_start, offset_x: tick.x) {
+                            stack(w: 1px, h: .fill, anchor: .top_start, offset_inline: tick.x) {
                                 frame(
                                     w: 1px,
                                     h: tick.major ? 6px : 3px,
@@ -162,7 +162,7 @@ export component TimelineSplit() {
                                         w: 76px,
                                         h: 20px,
                                         anchor: .top_start,
-                                        offset_x: 4px,
+                                        offset_inline: 4px,
                                         skin: MutedSkin,
                                         truncate: true,
                                         selectable: false,

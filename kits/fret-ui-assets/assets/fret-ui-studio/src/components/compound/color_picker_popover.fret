@@ -364,7 +364,7 @@ component GamutSlice(slice: ColorPlaneSlice) {
             h: 1fr,
             bg: $StudioTokens.picker.marker_light,
             anchor: .top_start,
-            offset_x: slice.srgb,
+            offset_inline: slice.srgb,
             hit: .none,
         ) {}
         frame(
@@ -372,7 +372,7 @@ component GamutSlice(slice: ColorPlaneSlice) {
             h: 1fr,
             bg: $StudioTokens.picker.marker_dark,
             anchor: .top_start,
-            offset_x: slice.p3,
+            offset_inline: slice.p3,
             hit: .none,
         ) {}
     }
@@ -437,8 +437,8 @@ export component ColorPickerPopoverPlane(
                         radius: ($StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill),
                         corner_smoothing: 0.0,
                         bg: $StudioTokens.picker.marker_light,
-                        offset_x: wide.srgb_x - 3dp,
-                        offset_y: wide.srgb_y - 3dp,
+                        offset_inline: wide.srgb_x - 3dp,
+                        offset_block: wide.srgb_y - 3dp,
                         anchor: .top_start,
                         hit: .none,
                     ) {}
@@ -447,8 +447,8 @@ export component ColorPickerPopoverPlane(
                         radius: ($StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill),
                         corner_smoothing: 0.0,
                         bg: $StudioTokens.picker.marker_dark,
-                        offset_x: wide.p3_x - 3dp,
-                        offset_y: wide.p3_y - 3dp,
+                        offset_inline: wide.p3_x - 3dp,
+                        offset_block: wide.p3_y - 3dp,
                         anchor: .top_start,
                         hit: .none,
                     ) {}
@@ -483,8 +483,16 @@ export component ColorPickerPopoverPlane(
                 frame(
                     size: 12dp,
                     anchor: .top_start,
-                    offset_x: clamp(0dp, (wide.active ? wide.x : view.plane_x) - 6dp, 100% - 12dp),
-                    offset_y: clamp(0dp, (wide.active ? wide.y : view.plane_y) - 6dp, 100% - 12dp),
+                    offset_inline: clamp(
+                        0dp,
+                        (wide.active ? wide.x : view.plane_x) - 6dp,
+                        100% - 12dp,
+                    ),
+                    offset_block: clamp(
+                        0dp,
+                        (wide.active ? wide.y : view.plane_y) - 6dp,
+                        100% - 12dp,
+                    ),
                     skin: StudioColorMarkerSkin,
                     hit: .none,
                 ) {}
@@ -586,7 +594,7 @@ export component ColorPickerPopoverChannels(
             frame(
                 w: 12dp,
                 h: 12dp,
-                offset_x: clamp(0dp, view.hue_x - 6dp, 100% - 12dp),
+                offset_inline: clamp(0dp, view.hue_x - 6dp, 100% - 12dp),
                 anchor: .top_start,
                 skin: StudioColorMarkerSkin,
                 hit: .none,
@@ -604,7 +612,7 @@ export component ColorPickerPopoverChannels(
             frame(
                 w: 12dp,
                 h: 12dp,
-                offset_x: clamp(0dp, view.alpha_x - 6dp, 100% - 12dp),
+                offset_inline: clamp(0dp, view.alpha_x - 6dp, 100% - 12dp),
                 anchor: .top_start,
                 skin: StudioColorMarkerSkin,
                 hit: .none,
@@ -631,7 +639,7 @@ export component ColorPickerPopoverChannels(
                 frame(
                     w: 12dp,
                     h: 12dp,
-                    offset_x: clamp(0dp, view.ev_x - 6dp, 100% - 12dp),
+                    offset_inline: clamp(0dp, view.ev_x - 6dp, 100% - 12dp),
                     anchor: .top_start,
                     skin: StudioColorMarkerSkin,
                     hit: .none,

@@ -192,7 +192,13 @@ impl Walk<'_> {
                             .iter()
                             .any(|s| matches!(s, HirStmt::Part(_) | HirStmt::Attach(_)));
                         let positioned = [
-                            "anchor", "position", "x", "y", "inset", "offset_x", "offset_y",
+                            "anchor",
+                            "position",
+                            "x",
+                            "y",
+                            "inset",
+                            "offset_inline",
+                            "offset_block",
                             "display",
                         ]
                         .iter()

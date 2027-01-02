@@ -807,8 +807,37 @@ export component Scene() {
     assert_eq!(samples.len(), 47);
     assert_eq!(parts(&ui, "threshold").count(), 2);
     assert_eq!(parts(&ui, "span").count(), 5);
-    ui.hover(&Finder::Id(samples[17]), true).unwrap();
-    settle(&mut ui);
+    // Hidden tooltips are absent from the visible finder snapshot.
+    let tooltips = ui
+        .tree
+        .node_ids()
+        .filter(|&node| ui.tree.key(node) == Some("frame_sample_tooltip"))
+        .collect::<Vec<_>>();
+    assert_eq!(tooltips.len(), samples.len());
+    for &tooltip in &tooltips {
+        assert_eq!(ui.tree.style(tooltip).unwrap().opacity, 0.0);
+    }
+    for sample in [samples[16], samples[17]] {
+        ui.hover(&Finder::Id(sample), true).unwrap();
+        settle(&mut ui);
+        let caption = ui
+            .tree
+            .authored_semantics(sample)
+            .unwrap()
+            .label
+            .as_deref()
+            .unwrap();
+        let mut visible = 0;
+        for &tooltip in &tooltips {
+            let matches_sample = matches!(ui.tree.text_content(tooltip), Some(fret_core::text::TextContent::Plain(text)) if text == caption);
+            assert_eq!(
+                ui.tree.style(tooltip).unwrap().opacity,
+                if matches_sample { 1.0 } else { 0.0 }
+            );
+            visible += usize::from(matches_sample);
+        }
+        assert_eq!(visible, 1, "{caption}");
+    }
     workspace_capture(&ui, "profiler");
     assert!(graph.zoom_by(2.));
     assert_eq!(graph.window().end - graph.window().start, ms(12));
@@ -1015,9 +1044,11 @@ fn workspace_profiler_pressed_contrast_and_maximum_frame() {
             &ui,
             Finder::Label(caption).and(Finder::Role(SemanticsRole::Button)),
         );
+        let tooltip = keyed(&ui, "frame_sample_tooltip");
+        assert_eq!(ui.tree.style(tooltip).unwrap().opacity, 0.0, "{theme}");
         ui.hover(&Finder::Id(sample), true).unwrap();
         settle(&mut ui);
-        let tooltip = keyed(&ui, "frame_sample_tooltip");
+        assert_eq!(ui.tree.style(tooltip).unwrap().opacity, 1.0, "{theme}");
         assert!(
             matches!(ui.tree.text_content(tooltip), Some(fret_core::text::TextContent::Plain(text)) if text == caption)
         );
@@ -1028,6 +1059,11 @@ fn workspace_profiler_pressed_contrast_and_maximum_frame() {
                 && bounds.x + bounds.width <= plot.x + plot.width + 0.5
                 && bounds.y + bounds.height <= plot.y + plot.height
         );
+        ui.dispatch(InputEvent::PointerLeave {
+            id: PointerId::Mouse,
+        });
+        settle(&mut ui);
+        assert_eq!(ui.tree.style(tooltip).unwrap().opacity, 0.0, "{theme}");
         let span = part(&ui, "span");
         let ink = required_text(&ui, "Disposition  12.00 ms");
         let rect = visual(&ui, span);

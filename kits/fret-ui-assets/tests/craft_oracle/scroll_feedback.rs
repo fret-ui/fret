@@ -275,7 +275,7 @@ export component Scene() {
     col(size: 100%, pad: 12px) @theme(apply: PALETTE) {
         StudioScrollArea(w: 192px, h: 96px, visibility: .always) {
             fill viewport {
-                scroll_view(key: "custom_viewport", size: 100%, axis: .y) @wire(headless::ScrollArea::Viewport) {
+                scroll_view(key: "custom_viewport", size: 100%, axis: .y) WIRE {
                     frame(w: 100%, h: 240px, bg: #e6c76a)
                 }
             }
@@ -283,8 +283,12 @@ export component Scene() {
     }
 }
 "#;
-    for theme in ["studio_dark", "studio_high_contrast"] {
-        let mut ui = SceneBuilder::new(&SOURCE.replace("PALETTE", theme), [220, 124]).mount();
+    for (theme, wire) in ["studio_dark", "studio_high_contrast"]
+        .into_iter()
+        .flat_map(|theme| ["", "@wire(headless::ScrollArea::Viewport)"].map(|wire| (theme, wire)))
+    {
+        let source = SOURCE.replace("PALETTE", theme).replace("WIRE", wire);
+        let mut ui = SceneBuilder::new(&source, [220, 124]).mount();
         let viewport = keyed(&ui, "custom_viewport");
         assert_eq!(part(&ui, "viewport"), viewport);
         assert_eq!(masks(&ui), usize::from(theme == "studio_dark"));

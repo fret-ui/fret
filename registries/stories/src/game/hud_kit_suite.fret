@@ -73,16 +73,16 @@ export component Story() {
                     heading: "NE 042°",
                     labels: ["Relay", "Gate"],
                     anchor: .top,
-                    offset_y: 12dp,
+                    offset_block: 12dp,
                 )
-                hud::ThreatRing(show_guide: true, anchor: .top, offset_y: 102dp)
+                hud::ThreatRing(show_guide: true, anchor: .top, offset_block: 102dp)
                 // World coordinates stay physical. Each plate restores the viewport text direction.
                 stack(
                     key: "world-nameplates",
                     w: 100%,
                     h: 7rem + 40dp,
                     anchor: .top,
-                    offset_y: 60dp + 2rem,
+                    offset_block: 60dp + 2rem,
                     direction: .ltr,
                     hit: .none,
                 ) {
@@ -139,8 +139,8 @@ export component Story() {
                             stack(size: .fill, bg: $GameTokens.local_row) {
                                 frame(
                                     anchor: .top_start,
-                                    offset_x: 18%,
-                                    offset_y: 20%,
+                                    offset_inline: 18%,
+                                    offset_block: 20%,
                                     w: 64%,
                                     h: 62%,
                                     border: { width: 1px, color: $GameTokens.outline },
@@ -148,8 +148,8 @@ export component Story() {
                                 )
                                 frame(
                                     anchor: .top_start,
-                                    offset_x: 44%,
-                                    offset_y: 40%,
+                                    offset_inline: 44%,
+                                    offset_block: 40%,
                                     size: $MinimapStoryTokens.marker_size * zoom,
                                     radius: $MinimapStoryTokens.marker_size * zoom / 2,
                                     bg: $GameTokens.accent,

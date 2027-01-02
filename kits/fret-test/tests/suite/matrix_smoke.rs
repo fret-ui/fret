@@ -2077,8 +2077,8 @@ official::RadialWheel(items: [{ id: "east", label: "East" }, { id: "west", label
         r#"
 radial_menu(w: 190px, h: 190px, a11y_label: "Action wheel", deadzone: 20, hit: .opaque, value: null) {
     on change(id) => { if (id != null) { emit radial_selected(id ?? "") } }
-    text("East", item_key: "east", hit: .none, offset_x: 8px, offset_y: 80px, anchor: .top_end) @wire(headless::RadialMenu::Item) as part item
-    text("West", item_key: "west", hit: .none, offset_x: 8px, offset_y: 80px, anchor: .top_start) @wire(headless::RadialMenu::Item) as part item
+    text("East", item_key: "east", hit: .none, offset_inline: 8px, offset_block: 80px, anchor: .top_end) @wire(headless::RadialMenu::Item) as part item
+    text("West", item_key: "west", hit: .none, offset_inline: 8px, offset_block: 80px, anchor: .top_start) @wire(headless::RadialMenu::Item) as part item
 }
 "#,
         &[

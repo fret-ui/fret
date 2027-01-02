@@ -32,15 +32,15 @@ export struct Quest {
 skin QuestChevronSkin(collapsed: Bool = false) {
     size: 0.4rem * $GameViewportTokens.scale
     anchor: .center
-    offset_x: collapsed ? -0.1rem * $GameViewportTokens.scale : 0dp
-    offset_y: collapsed ? 0dp : -0.1rem * $GameViewportTokens.scale
+    offset_inline: collapsed ? -0.1rem * $GameViewportTokens.scale : 0dp
+    offset_block: collapsed ? 0dp : -0.1rem * $GameViewportTokens.scale
     border_top_width: 1.5dp
     border_end_width: 1.5dp
     border_color: $GameTokens.accent
     transform: { rotate: collapsed ? 45deg : 135deg }
     @transition(prop: .transform, duration: $GameTokens.motion.fast, curve: .ease_out)
     when .rtl {
-        offset_x: collapsed ? 0.1rem * $GameViewportTokens.scale : 0dp
+        offset_inline: collapsed ? 0.1rem * $GameViewportTokens.scale : 0dp
         transform: { rotate: collapsed ? -45deg : -135deg }
     }
     when .reduced_motion || .high_contrast {
@@ -72,7 +72,7 @@ component ObjectiveGlyph(completed: Bool) {
                     w: 0.24rem * scale,
                     h: 0.42rem * scale,
                     anchor: .center,
-                    offset_y: -0.05rem * scale,
+                    offset_block: -0.05rem * scale,
                     direction: .ltr,
                     border_bottom_width: 1.5dp,
                     border_end_width: 1.5dp,

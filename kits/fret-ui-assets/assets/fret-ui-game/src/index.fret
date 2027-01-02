@@ -7,9 +7,9 @@ export import "./components/cast_bar.fret"
 
 export import "./components/combat_vitals.fret"
 
-export import "./components/compound/g1.fret"
+export import "./components/compound/combat_and_inventory.fret"
 
-export import "./components/compound/g2.fret"
+export import "./components/compound/match_overlays.fret"
 
 export import "./components/death_recap.fret"
 

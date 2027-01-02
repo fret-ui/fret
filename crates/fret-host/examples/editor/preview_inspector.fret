@@ -209,7 +209,7 @@ export component PreviewInspector() {
                                         w: .fill,
                                         h: mesh.height,
                                         anchor: .top_start,
-                                        offset_y: mesh.offset,
+                                        offset_block: mesh.offset,
                                         hit: .opaque,
                                     ) as part item {
                                         when .hover { bg: $StudioTokens.surface.hover }

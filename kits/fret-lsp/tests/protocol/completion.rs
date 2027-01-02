@@ -4,9 +4,15 @@ async fn actual_property_completion_uses_canonical_authoring_properties() {
     let file = uri(&root.join("actual.fret"));
     let mut lsp = Session::new(&root).await;
     lsp.open(&file, 1, "").await;
-    for (version, (prefix, expected)) in [("wi", None), ("pad", Some("pad")), ("w", Some("w"))]
-        .into_iter()
-        .enumerate()
+    for (version, (prefix, expected)) in [
+        ("wi", None),
+        ("pad", Some("pad")),
+        ("w", Some("w")),
+        ("offset_", Some("offset_inline")),
+        ("offset_b", Some("offset_block")),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let source = format!("@fret(1)\nexport component Main() {{ row({prefix}) }}\n");
         let cursor = source.find("row(").unwrap() + "row(".len() + prefix.len();
@@ -27,6 +33,8 @@ async fn actual_property_completion_uses_canonical_authoring_properties() {
             "padding",
             "padding-left",
             "padding_left",
+            "offset_x",
+            "offset_y",
             "flex_grow",
             "container.width",
         ] {
@@ -37,6 +45,54 @@ async fn actual_property_completion_uses_canonical_authoring_properties() {
                 labels.iter().filter(|&&label| label == expected).count(),
                 1,
                 "{prefix}: {labels:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn offset_completions_follow_the_record_or_component_contract() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("offsets.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, "").await;
+    let declarations = r#"@fret(1)
+component Field(...root: Props<Placement>) { row(...root) }
+component Point(offset_x: Length = 0dp, offset_y: Length = 0dp) { row }
+"#;
+    let physical = &["offset_x", "offset_y"];
+    let logical = &["offset_block", "offset_inline"];
+    for (version, (call, expected)) in [
+        ("Field(offset_|)", logical),
+        ("Point(offset_|)", physical),
+        ("row(box_shadow: { offset_| })", physical),
+        ("row(box_shadow: [{ color: #fff }, { offset_| }])", physical),
+        (
+            r#"text("a", text_shadow: { color: #fff, offset_| })"#,
+            physical,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let marked = format!("{declarations}export component Main() {{ {call} }}\n");
+        let cursor = marked.find('|').unwrap();
+        let source = marked.replace('|', "");
+        lsp.replace_text(&file, version as i32 + 2, &source).await;
+        let result = lsp
+            .request_at("textDocument/completion", &file, &source, cursor)
+            .await;
+        let items = result.as_array().unwrap();
+        let labels: Vec<_> = items
+            .iter()
+            .map(|item| item["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(labels, expected, "{call}");
+        for item in items {
+            assert_eq!(
+                item["textEdit"]["newText"],
+                format!("{}: ", item["label"].as_str().unwrap()),
+                "{call}"
             );
         }
     }
