@@ -459,13 +459,13 @@ impl UiTree {
             point: sample.point,
             sampled: false,
         });
-        if let Some(receiver) =
-            self.chain_scroll::<false>(owner, origin, sample.delta, Some(sample.point), false)
-            && let Some(pan) = self
-                .scroll_motion
-                .sessions
-                .get_mut(&owner)
-                .and_then(|session| session.pan.as_mut())
+        if let Some(receiver) = self.without_tracing(|tree| {
+            tree.chain_scroll(owner, origin, sample.delta, Some(sample.point), false)
+        }) && let Some(pan) = self
+            .scroll_motion
+            .sessions
+            .get_mut(&owner)
+            .and_then(|session| session.pan.as_mut())
         {
             pan.receiver = receiver;
         }
@@ -504,13 +504,13 @@ impl UiTree {
         pan.point = sample.point;
         pan.sampled = true;
         let origin = pan.origin.node;
-        if let Some(receiver) =
-            self.chain_scroll::<false>(owner, origin, delta, Some(sample.point), true)
-            && let Some(pan) = self
-                .scroll_motion
-                .sessions
-                .get_mut(&owner)
-                .and_then(|session| session.pan.as_mut())
+        if let Some(receiver) = self.without_tracing(|tree| {
+            tree.chain_scroll(owner, origin, delta, Some(sample.point), true)
+        }) && let Some(pan) = self
+            .scroll_motion
+            .sessions
+            .get_mut(&owner)
+            .and_then(|session| session.pan.as_mut())
         {
             pan.receiver = receiver;
         }

@@ -419,7 +419,7 @@ impl UiTree {
 
     // Step just this viewport. The caller walks the bounded path and offers
     // any residual to the next controller before normal chaining resumes.
-    pub(crate) fn step_smooth_before_controller<const TRACE: bool>(
+    pub(crate) fn step_smooth_before_controller(
         &mut self,
         root: NodeId,
         pointer: PointerId,
@@ -441,12 +441,12 @@ impl UiTree {
         let delta = crate::input::restrict_to_locked_axis(delta, session.axis_lock);
         let steps = self.scroll_steps(id, delta, Some(owner));
         let contained = steps.map(|s| s.contains && s.residual != 0.);
-        let moved = self.apply_session_steps::<TRACE>(owner, id, delta, steps, contained, false);
+        let moved = self.apply_session_steps(owner, id, delta, steps, contained, false);
         let remaining = steps.map(|s| if s.contains { 0. } else { s.residual });
         (moved, remaining, contained.contains(&true))
     }
 
-    pub(crate) fn route_smooth_wheel<const TRACE: bool>(
+    pub(crate) fn route_smooth_wheel(
         &mut self,
         root: NodeId,
         pointer: PointerId,
@@ -498,20 +498,20 @@ impl UiTree {
                     }
                     if steps[axis].contains || steps[axis].offset != offset[axis] {
                         targets[axis] = Some((index, id));
-                        if TRACE {
+                        if self.is_tracing() {
                             decisions[axis] = Some(ScrollDecision::Eligible);
                         }
                     } else if !self.reduced_motion() && limit[axis] != 0.0 {
                         fallback[axis].get_or_insert(id);
-                        if TRACE {
+                        if self.is_tracing() {
                             decisions[axis] = Some(ScrollDecision::EdgeFallback);
                         }
-                    } else if TRACE {
+                    } else if self.is_tracing() {
                         decisions[axis] = Some(ScrollDecision::Chained);
                     }
                 }
             }
-            if TRACE && self.styles.flags[id].scrolls() {
+            if self.is_tracing() && self.styles.flags[id].scrolls() {
                 self.trace_scroll_candidate(hit, id, decisions);
             }
             if targets[dominant].is_some()
@@ -554,7 +554,7 @@ impl UiTree {
         let target = targets[axis];
         for &hit in &path[..target.map_or(path.len(), |(index, _)| index)] {
             if self.trigger(hit, &EventKind::Wheel, pointer.source()) {
-                if TRACE {
+                if self.is_tracing() {
                     self.trace_decision(RoutingReason::WheelHandler, None, Some(hit));
                 }
                 return true;
@@ -584,11 +584,11 @@ impl UiTree {
         session.lock = WheelLock::Target(target, axis);
         session.axis_lock = effective_lock;
         let applied_delta = crate::input::restrict_to_locked_axis(delta, effective_lock);
-        self.chain_smooth_wheel::<TRACE>(root, pointer, id, applied_delta, false);
+        self.chain_smooth_wheel(root, pointer, id, applied_delta, false);
         true
     }
 
-    pub(crate) fn chain_smooth_wheel<const TRACE: bool>(
+    pub(crate) fn chain_smooth_wheel(
         &mut self,
         root: NodeId,
         pointer: PointerId,
@@ -609,10 +609,10 @@ impl UiTree {
         } else {
             delta
         };
-        self.chain_scroll::<TRACE>(owner, id, delta, None, latched);
+        self.chain_scroll(owner, id, delta, None, latched);
     }
 
-    pub(super) fn chain_scroll<const TRACE: bool>(
+    pub(super) fn chain_scroll(
         &mut self,
         owner: ScrollOwner,
         mut id: NodeId,
@@ -651,7 +651,7 @@ impl UiTree {
                         bounce[axis] = true;
                     }
                 }
-                if self.apply_session_steps::<TRACE>(owner, id, local, steps, bounce, latched)
+                if self.apply_session_steps(owner, id, local, steps, bounce, latched)
                     || steps.iter().any(|step| step.contains)
                 {
                     receiver = Some(id);
@@ -745,7 +745,7 @@ impl UiTree {
         clean_delta([c - x, d - y])
     }
 
-    fn apply_session_steps<const TRACE: bool>(
+    fn apply_session_steps(
         &mut self,
         owner: ScrollOwner,
         id: NodeId,
@@ -819,7 +819,7 @@ impl UiTree {
         let contained = steps
             .into_iter()
             .any(|step| step.contains && step.residual != 0.0);
-        if TRACE && axes.into_iter().any(|axis| axis) {
+        if self.is_tracing() && axes.into_iter().any(|axis| axis) {
             if latched {
                 self.trace_scroll_candidate(id, id, decisions);
             } else {

@@ -560,6 +560,19 @@ impl UiTree {
         response
     }
 
+    #[inline]
+    pub(crate) fn is_tracing(&self) -> bool {
+        self.input.trace_dispatch.active.is_some()
+    }
+
+    #[inline]
+    pub(crate) fn without_tracing<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = self.input.trace_dispatch.active.take();
+        let out = f(self);
+        self.input.trace_dispatch.active = saved;
+        out
+    }
+
     fn active_routing_entry(&mut self) -> Option<&mut RoutingTraceEntry> {
         let dispatch = &mut self.input.trace_dispatch;
         dispatch.entry(dispatch.active?)

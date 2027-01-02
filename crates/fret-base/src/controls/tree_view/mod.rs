@@ -610,7 +610,7 @@ impl TreeView {
         }
     }
 
-    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+    pub(crate) fn configure(&mut self, prop: TypedProps<'_>) {
         self.multiple = prop.smol_str("selection-mode").as_deref() == Some("multiple");
         let mode = if self.multiple {
             SelectionMode::Multiple

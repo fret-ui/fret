@@ -1,6 +1,7 @@
 use crate::controls::props::OPEN;
 use crate::controls::props::{TypedProps, value_props};
 use crate::controls::reveal::{DisclosurePanel, REVEAL, motion_suppressed};
+use crate::controls::subtree;
 
 use std::{collections::hash_map::Entry, time::Duration};
 
@@ -9,7 +10,6 @@ use fret_core::{
     OccupantId, PseudoState as P, SeatId, SelectionCore, SelectionDelta, UiTree,
     behaviors::SelectionMode,
     input::ControlKeys,
-    layout::Display,
     semantics::{Orientation, SemanticsActions as A, SemanticsFlags, SemanticsRole as R},
 };
 use fret_data::{
@@ -176,7 +176,7 @@ impl Disclosure {
     }
 
     pub(super) fn is_display_contents(tree: &UiTree, node: NodeId) -> bool {
-        matches!(tree.effective_layout_display(node), Some(Display::Contents))
+        subtree::is_display_contents(tree, node)
     }
 
     pub(super) fn wrapped_trigger_for(&self, wrapper: NodeId) -> Option<OccupantId> {
@@ -290,7 +290,7 @@ impl Disclosure {
         })
     }
 
-    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+    pub(crate) fn configure(&mut self, prop: TypedProps<'_>) {
         self.orientation = prop.orientation("orientation", Orientation::Vertical);
         let multiple = prop.bool("multiple", false);
         if self.multiple != multiple {
@@ -583,11 +583,7 @@ impl Disclosure {
                     tree.set_control_focus_mode(node, None);
                     tree.set_control_activation(node, false);
                     tree.set_control_keys(node, ControlKeys::empty());
-                    let spec = ControlSpec {
-                        projections: TRIGGER_WRAPPER,
-                        ..*control.spec
-                    };
-                    projector.project(tree, &spec, node, Some(TRIGGER), projection);
+                    projector.project_rules(tree, node, TRIGGER_WRAPPER, Some(TRIGGER), projection);
                     continue;
                 }
                 activation(
@@ -814,112 +810,73 @@ impl BaseRuntime {
         tree: &UiTree,
         wrapper: NodeId,
     ) -> Option<OccupantId> {
-        if !Disclosure::is_display_contents(tree, wrapper) {
-            return None;
-        }
-        let mut current = *tree.children(wrapper).first()?;
-        loop {
-            let descend = if tree.layers().is_layer_root(current) || !tree.is_available(current) {
-                false
-            } else if (self.is_wrappable_button_trigger(current)
-                || (self.control(current).is_none()
-                    && self.part_owner(current).is_none()
-                    && tree
-                        .style(current)
-                        .is_some_and(|style| style.focus_mode != FocusMode::None)
-                    && tree.eligibility(current).is_focus_eligible()))
-                && let Some(occupant) = tree.occupant_id(current)
-            {
-                return Some(occupant);
-            } else {
-                true
-            };
-            current = next_subtree_node(tree, wrapper, current, descend)?;
-        }
+        subtree::find_wrapped_focusable(self, tree, wrapper)
     }
 
     fn sync_wrapped_disclosure_triggers(&mut self, tree: &mut UiTree, id: ControlId) {
-        let same = {
-            let control = &self.controls[id];
-            let root = control.root;
-            let Behavior::Disclosure(disclosure) = &control.behavior else {
-                return;
-            };
-            let mut iter = control.parts.iter().filter_map(|part| {
-                (part.owner.part == TRIGGER
-                    && disclosure.is_owned_part(&control.keys, tree, root, part, &control.parts))
-                .then(|| {
-                    self.find_wrapped_disclosure_trigger(tree, part.node)
-                        .map(|occupant| (part.node, occupant))
-                })
-                .flatten()
-            });
-            disclosure
-                .wrapped_triggers
-                .iter()
-                .all(|expected| iter.next().as_ref() == Some(expected))
-                && iter.next().is_none()
-        };
-        if !same {
-            let mut next: SmallVec<[(NodeId, OccupantId); 4]> = SmallVec::new();
-            {
-                let control = &self.controls[id];
+        subtree::sync_wrapped_pairs(
+            self,
+            tree,
+            id,
+            |runtime, tree| {
+                let control = &runtime.controls[id];
                 let root = control.root;
                 let Behavior::Disclosure(disclosure) = &control.behavior else {
-                    return;
+                    return true;
+                };
+                subtree::pairs_match_iter(
+                    &disclosure.wrapped_triggers,
+                    control.parts.iter().filter_map(|part| {
+                        (part.owner.part == TRIGGER
+                            && disclosure.is_owned_part(
+                                &control.keys,
+                                tree,
+                                root,
+                                part,
+                                &control.parts,
+                            ))
+                        .then(|| {
+                            runtime
+                                .find_wrapped_disclosure_trigger(tree, part.node)
+                                .map(|occupant| (part.node, occupant))
+                        })
+                        .flatten()
+                    }),
+                )
+            },
+            |runtime, tree| {
+                let mut next = SmallVec::new();
+                let control = &runtime.controls[id];
+                let root = control.root;
+                let Behavior::Disclosure(disclosure) = &control.behavior else {
+                    return next;
                 };
                 for part in &control.parts {
                     if part.owner.part == TRIGGER
                         && disclosure.is_owned_part(&control.keys, tree, root, part, &control.parts)
                         && let Some(occupant) =
-                            self.find_wrapped_disclosure_trigger(tree, part.node)
+                            runtime.find_wrapped_disclosure_trigger(tree, part.node)
                     {
                         next.push((part.node, occupant));
                     }
                 }
-            }
-            let previous = {
-                let Behavior::Disclosure(disclosure) = &mut self.controls[id].behavior else {
-                    return;
-                };
-                std::mem::replace(&mut disclosure.wrapped_triggers, next)
-            };
-            for &(old_wrapper, old) in &previous {
-                let still_wrapped = match &self.controls[id].behavior {
-                    Behavior::Disclosure(disclosure) => disclosure
-                        .wrapped_triggers
-                        .iter()
-                        .any(|&(_, current)| current == old),
-                    _ => false,
-                };
-                if !still_wrapped {
-                    self.cancel_delegated_gestures_for_target(
-                        tree,
-                        id,
-                        old_wrapper,
-                        Some(old.node()),
-                    );
-                    self.reproject_wrapped_disclosure_target(tree, old, id, None);
-                }
-            }
-        }
-        let len = match &self.controls[id].behavior {
-            Behavior::Disclosure(disclosure) => disclosure.wrapped_triggers.len(),
-            _ => return,
-        };
-        for index in 0..len {
-            let (wrapper, occupant) = match &self.controls[id].behavior {
-                Behavior::Disclosure(disclosure) => disclosure.wrapped_triggers[index],
-                _ => return,
-            };
-            let expected = self.controls.get(id).and_then(|control| {
-                let Behavior::Disclosure(disclosure) = &control.behavior else {
-                    return None;
-                };
-                disclosure.wrapped_state_for(tree, control, wrapper)
-            });
-            self.reproject_wrapped_disclosure_target(tree, occupant, id, expected);
-        }
+                next
+            },
+            |runtime| match &mut runtime.controls[id].behavior {
+                Behavior::Disclosure(disclosure) => Some(&mut disclosure.wrapped_triggers),
+                _ => None,
+            },
+            |runtime, tree, old| runtime.reproject_wrapped_disclosure_target(tree, old, id, None),
+            |runtime, tree, wrapper, occupant| {
+                let expected = runtime.controls.get(id).and_then(|control| {
+                    let Behavior::Disclosure(disclosure) = &control.behavior else {
+                        return None;
+                    };
+                    disclosure.wrapped_state_for(tree, control, wrapper)
+                });
+                runtime.reproject_wrapped_disclosure_target(tree, occupant, id, expected);
+            },
+        );
     }
 
     pub(in crate::runtime) fn reproject_wrapped_disclosure_target(
@@ -1323,36 +1280,12 @@ impl BaseRuntime {
     }
 }
 
-fn next_subtree_node(
-    tree: &UiTree,
-    root: NodeId,
-    mut current: NodeId,
-    descend: bool,
-) -> Option<NodeId> {
-    if descend && let Some(&first_child) = tree.children(current).first() {
-        return Some(first_child);
-    }
-    loop {
-        let parent = tree.parent(current)?;
-        let siblings = tree.children(parent);
-        if let Some(pos) = siblings.iter().position(|&node| node == current)
-            && let Some(&next) = siblings.get(pos + 1)
-        {
-            return Some(next);
-        }
-        if parent == root {
-            return None;
-        }
-        current = parent;
-    }
-}
-
 fn is_inside_content(tree: &UiTree, root: NodeId, node: NodeId, parts: &[PartBinding]) -> bool {
-    std::iter::successors(tree.parent(node), |&ancestor| tree.parent(ancestor))
-        .take_while(|&ancestor| ancestor != root)
-        .any(|ancestor| {
+    tree.parent(node).is_some_and(|parent| {
+        subtree::any_ancestor_until(tree, parent, root, |ancestor| {
             parts
                 .iter()
                 .any(|part| part.owner.part == CONTENT && part.node == ancestor)
         })
+    })
 }

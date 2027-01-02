@@ -130,7 +130,7 @@ impl Menus {
                 panel.semantics.labelled_by = self.trigger.map(|target| target.node());
             }
             if self.open.presented && self.opening.as_ref().is_some_and(|opening| opening.instant) {
-                panel.attr("data-instant", "group");
+                panel.attr_static("data-instant", "group");
             }
             projector.project(tree, control.spec, content, Some(CONTENT), panel);
         }

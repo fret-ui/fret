@@ -843,7 +843,7 @@ impl Collection {
         }
     }
 
-    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+    pub(crate) fn configure(&mut self, prop: TypedProps<'_>) {
         let filter_locally = prop.bool("local-filter", true);
         if self.filter_locally != filter_locally {
             self.filter_locally = filter_locally;
@@ -1060,7 +1060,7 @@ impl Collection {
     }
 
     pub(in crate::runtime) fn is_display_contents(tree: &UiTree, node: NodeId) -> bool {
-        crate::runtime::layers::Layers::is_display_contents(tree, node)
+        crate::controls::subtree::is_display_contents(tree, node)
     }
 
     pub(in crate::runtime) fn is_palette(&self) -> bool {

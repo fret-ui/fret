@@ -110,7 +110,7 @@ pub(crate) fn project(projector: &ControlProjector, tree: &mut UiTree, control: 
             tree.set_strict_pointer_tap(node, true);
             projection.semantics.actions = activatable(control.writable());
             projection.semantics.pressed = Some(pressed);
-            projection.attr("data-pressed", if pressed { "true" } else { "false" });
+            projection.attr_bool("data-pressed", pressed);
         }
         projector.project(tree, control.spec, node, part, projection);
     }

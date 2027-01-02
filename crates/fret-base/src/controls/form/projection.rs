@@ -52,7 +52,7 @@ impl FormBehavior {
         }
     }
 
-    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+    pub(crate) fn configure(&mut self, prop: TypedProps<'_>) {
         if let Self::Field(field) = self {
             field.required = prop.bool("required", false);
             field.required_message = prop.nonempty("required-message");
@@ -260,11 +260,11 @@ impl FieldStatus {
             ("data-validating", self.validating),
         ] {
             if enabled {
-                projection.attr(key, "true");
+                projection.attr_static(key, "true");
             }
         }
         if let Some(valid) = self.valid {
-            projection.attr("data-valid", if valid { "true" } else { "false" });
+            projection.attr_bool("data-valid", valid);
             projection.pseudo.set(P::INVALID, !valid);
         }
         projection

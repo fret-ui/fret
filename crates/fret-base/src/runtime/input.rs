@@ -174,6 +174,42 @@ pub(super) struct RoutedInput<'a> {
 }
 
 impl<'a> RoutedInput<'a> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn from_snapshot(
+        tree: &'a mut UiTree,
+        store: &'a mut DataStore,
+        context: InputContext<'a>,
+        event: &'a InputEvent,
+        snapshot: ControlInputSnapshot,
+        target: Option<NodeId>,
+        confirmed_field_edit: bool,
+        defer_dismissals: bool,
+        cleanup_only: bool,
+    ) -> Self {
+        Self {
+            tree,
+            store,
+            surface: context.surface(),
+            event,
+            seat: context.seat(),
+            before: snapshot.focus,
+            target,
+            editor_at_start: snapshot.editor_at_start,
+            composing: snapshot.composing,
+            ime_commit: snapshot.ime_commit,
+            confirmed_field_edit,
+            capture_before: snapshot.capture,
+            press_modifiers: snapshot.press_modifiers,
+            capture_token_before: snapshot.capture_token,
+            gesture_before: snapshot.gesture,
+            hit_filter: context.hit_filter(),
+            defer_dismissals,
+            physical_pointer: snapshot.physical_pointer,
+            pointer_device: context.device(),
+            cleanup_only,
+        }
+    }
+
     pub fn context(&self) -> InputContext<'a> {
         InputContext::new(self.surface, self.seat, self.pointer_device)
             .with_hit_filter(self.hit_filter)
@@ -1305,8 +1341,6 @@ impl BaseRuntime {
         }
         let surface = context.surface();
         let seat = context.seat();
-        let device = context.device();
-        let hit_filter = context.hit_filter();
         self.route_radial_trigger_sample(tree, store, surface, event, response);
         if matches!(event, InputEvent::WindowFocus(false)) && !tree.window_has_focus(surface) {
             self.cleanup_number_surface(tree, store, surface);
@@ -1374,145 +1408,45 @@ impl BaseRuntime {
             return;
         }
         self.hover_switch_menu(tree, store, context, event);
-        let ControlInputSnapshot {
-            seat: _,
-            focus: before,
-            pin_paste,
-            editor_at_start,
-            composing,
-            ime_commit,
-            capture: capture_before,
-            press_modifiers,
-            capture_token: capture_token_before,
-            gesture: gesture_before,
-            action_start,
-            physical_pointer,
-            pointer_device: _,
-            pointer_sequence: _,
-        } = snapshot;
         if matches!(event, InputEvent::PointerUp { .. }) {
-            self.emit_tree_drop(tree, surface, seat, action_start);
+            self.emit_tree_drop(tree, surface, seat, snapshot.action_start);
         }
-        let editor = before.and_then(|node| self.number_input(node));
         let source = input_source(tree, seat, event);
         let confirm = matches!(event, InputEvent::KeyDown { stroke, repeat: false } if matches!(stroke.key, KeyCode::Enter | KeyCode::NumpadEnter) && !stroke.modifiers.shortcut());
         let escape = matches!(event, InputEvent::Cancel { .. })
             || matches!(event, InputEvent::KeyDown { stroke, repeat: false } if stroke.key == KeyCode::Escape && !stroke.modifiers.shortcut());
-        let mut confirmed_field_edit = false;
-        if let Some((id, node)) = editor {
-            let origin = EditOrigin {
-                target: node,
-                surface,
-                seat,
-                source: ChangeSource::Keyboard,
-            };
-            let blurred = tree.focused_for_seat(seat) != Some(node)
-                || !tree.window_has_focus(tree.interaction_root(node));
-            if blurred && self.number_text_pending(id, seat) {
-                match self.update_number_text(tree, store, origin, true, ChangeReason::Blur) {
-                    Some(NumberTextOutcome::Rejected) => {
-                        self.end_blurred_number_edit(tree, id, seat)
-                    }
-                    None | Some(NumberTextOutcome::Cancelled) => {
-                        self.cancel_edit(tree, id, false, ChangeReason::Blur);
-                        self.project(tree, id);
-                    }
-                    Some(
-                        NumberTextOutcome::Edited
-                        | NumberTextOutcome::Committed
-                        | NumberTextOutcome::AwaitingReceipt,
-                    ) => {}
-                }
-            } else if !composing
-                && escape
-                && self.controls[id]
-                    .edit_key()
-                    .is_some_and(|key| key.seat() == seat)
-            {
-                self.cancel_edit(tree, id, false, ChangeReason::Escape);
-                self.project(tree, id);
-                response.consumed = true;
-            } else if !composing && confirm && seat == SeatId::PRIMARY {
-                confirmed_field_edit = self
-                    .update_number_text(tree, store, origin, true, ChangeReason::Typing)
-                    .is_some();
-                response.consumed |= confirmed_field_edit;
-            } else if seat == SeatId::PRIMARY
-                && tree.marked_range_utf16(node).is_none()
-                && response.target == Some(node)
-                && (matches!(event, InputEvent::TextCommit(_))
-                    || (!composing
-                        && matches!(event, InputEvent::KeyDown { .. })
-                        && tree.is_text_editing(node)))
-            {
-                let reason = if ime_commit {
-                    ChangeReason::ImeCommit
-                } else {
-                    ChangeReason::Typing
-                };
-                let _ = self.update_number_text(tree, store, origin, false, reason);
-            }
-        }
-        let mut input = RoutedInput {
+        let confirmed_field_edit = self.route_number_editor_input(
+            tree, store, surface, seat, event, snapshot, confirm, escape, response,
+        );
+        let target = response
+            .target
+            .or_else(|| gamepad_axis_for_ui.then_some(snapshot.focus).flatten());
+        let mut input = RoutedInput::from_snapshot(
             tree,
             store,
-            surface,
+            context,
             event,
-            seat,
-            before,
-            target: response
-                .target
-                .or_else(|| gamepad_axis_for_ui.then_some(before).flatten()),
-            editor_at_start,
-            composing,
-            ime_commit,
+            snapshot,
+            target,
             confirmed_field_edit,
-            capture_before,
-            press_modifiers,
-            capture_token_before,
-            gesture_before,
-            hit_filter,
             defer_dismissals,
-            physical_pointer,
-            pointer_device: device,
-            cleanup_only: false,
-        };
+            false,
+        );
         if let InputEvent::PointerDown {
             button: PointerButton::Secondary,
             point,
             ..
         } = event
-            && physical_pointer
-            && capture_before.is_none()
+            && snapshot.physical_pointer
+            && snapshot.capture.is_none()
         {
             self.stage_popup_context(&mut input, *point);
         }
-        if !defer_dismissals
-            && matches!(
-                event,
-                InputEvent::PointerDown {
-                    button: PointerButton::Secondary | PointerButton::Middle,
-                    ..
-                }
-            )
-        {
-            let attempts = input.tree.take_matching_dismiss_attempts(|attempt| {
-                attempt.surface == surface
-                    && attempt.seat == seat
-                    && attempt.reason == DismissReason::PointerDownOutside
-                    && self.part_owner(attempt.root).is_some_and(|owner| {
-                        matches!(
-                            self.controls[owner.control].behavior,
-                            Behavior::Layers(_) | Behavior::Collection(_)
-                        )
-                    })
-            });
-            for attempt in attempts {
-                response.consumed |= self.dismiss_attempt(input.tree, input.store, attempt);
-            }
+        if !defer_dismissals {
+            response.consumed |= self.dismiss_secondary_pointer_down(&mut input);
         }
         response.consumed |= self.route_number_pointer(&mut input);
-        let text_edit = self.route_text_field(&mut input, pin_paste);
+        let text_edit = self.route_text_field(&mut input, snapshot.pin_paste);
         input.confirmed_field_edit |= text_edit;
         let enter = self.collection_enter(&input);
         let allow_form = enter.is_none_or(|enter| enter.allows_form());
@@ -1525,7 +1459,8 @@ impl BaseRuntime {
             | self.route_tabs_input(&mut input)
             | self.route_number_key(&mut input)
             | (!sortable_priority && self.route_choices(&mut input));
-        let form_submit = !rating_key && self.route_form(&mut input, action_start, allow_form);
+        let form_submit =
+            !rating_key && self.route_form(&mut input, snapshot.action_start, allow_form);
         routed |= form_submit
             | self.route_range(&mut input)
             | (!form_submit
@@ -1547,47 +1482,11 @@ impl BaseRuntime {
         if gamepad_axis_for_ui && routed && response.verdict == InputRoutingVerdict::PassToEngine {
             response.verdict = InputRoutingVerdict::ControlDefault;
         }
-        if !routed && let Some(target) = tree.input_control_key() {
-            let key = match event {
-                InputEvent::KeyDown { stroke, .. } => Some(stroke.key.clone()),
-                InputEvent::Navigate { direction, .. } => Some(KeyCode::Arrow(*direction)),
-                _ => None,
-            };
-            if let Some(key) = key
-                && let Some((id, header)) = self.target(tree, target)
-                && let Behavior::Tabs(tabs) = &self.controls[id].behavior
-                && let Some(next) = tabs.navigate(tree, surface, seat, header, &key)
-            {
-                let step = tabs::step(
-                    tabs,
-                    tabs::Event::Navigate(next),
-                    self.controls[id].read_view(),
-                );
-                let focused = matches!(step.effects.as_slice(), [EffectOp::Focus(node)] if tree.set_focus_for_seat(surface, seat, *node));
-                if focused {
-                    if let Behavior::Tabs(tabs) = &mut self.controls[id].behavior {
-                        tabs.roving = step.changes;
-                    }
-                    self.project(tree, id);
-                    if let Some(proposal) = step.proposal {
-                        self.handle_with_reason(
-                            tree,
-                            store,
-                            surface,
-                            ControlInput {
-                                target: next,
-                                source,
-                                seat,
-                                event: ControlEvent::Commit(proposal.value),
-                            },
-                            proposal.reason,
-                        );
-                    }
-                }
-                response.consumed = true;
-            }
+        if !routed {
+            response.consumed |=
+                self.route_tabs_fallback_key(tree, store, surface, seat, source, event);
         }
-        if !composing
+        if !snapshot.composing
             && enter.is_none()
             && !confirmed_field_edit
             && !routed
@@ -1626,6 +1525,168 @@ impl BaseRuntime {
         if let Some(lock) = tree.take_pointer_lock_request() {
             response.pointer_lock = Some(lock);
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn route_number_editor_input(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        surface: NodeId,
+        seat: SeatId,
+        event: &InputEvent,
+        snapshot: ControlInputSnapshot,
+        confirm: bool,
+        escape: bool,
+        response: &mut InputResponse,
+    ) -> bool {
+        let Some((id, node)) = snapshot.focus.and_then(|node| self.number_input(node)) else {
+            return false;
+        };
+        let origin = EditOrigin {
+            target: node,
+            surface,
+            seat,
+            source: ChangeSource::Keyboard,
+        };
+        let blurred = tree.focused_for_seat(seat) != Some(node)
+            || !tree.window_has_focus(tree.interaction_root(node));
+        if blurred && self.number_text_pending(id, seat) {
+            match self.update_number_text(tree, store, origin, true, ChangeReason::Blur) {
+                Some(NumberTextOutcome::Rejected) => self.end_blurred_number_edit(tree, id, seat),
+                None | Some(NumberTextOutcome::Cancelled) => {
+                    self.cancel_edit(tree, id, false, ChangeReason::Blur);
+                    self.project(tree, id);
+                }
+                Some(
+                    NumberTextOutcome::Edited
+                    | NumberTextOutcome::Committed
+                    | NumberTextOutcome::AwaitingReceipt,
+                ) => {}
+            }
+            false
+        } else if !snapshot.composing
+            && escape
+            && self.controls[id]
+                .edit_key()
+                .is_some_and(|key| key.seat() == seat)
+        {
+            self.cancel_edit(tree, id, false, ChangeReason::Escape);
+            self.project(tree, id);
+            response.consumed = true;
+            false
+        } else if !snapshot.composing && confirm && seat == SeatId::PRIMARY {
+            let confirmed = self
+                .update_number_text(tree, store, origin, true, ChangeReason::Typing)
+                .is_some();
+            response.consumed |= confirmed;
+            confirmed
+        } else {
+            if seat == SeatId::PRIMARY
+                && tree.marked_range_utf16(node).is_none()
+                && response.target == Some(node)
+                && (matches!(event, InputEvent::TextCommit(_))
+                    || (!snapshot.composing
+                        && matches!(event, InputEvent::KeyDown { .. })
+                        && tree.is_text_editing(node)))
+            {
+                let reason = if snapshot.ime_commit {
+                    ChangeReason::ImeCommit
+                } else {
+                    ChangeReason::Typing
+                };
+                let _ = self.update_number_text(tree, store, origin, false, reason);
+            }
+            false
+        }
+    }
+
+    fn dismiss_secondary_pointer_down(&mut self, input: &mut RoutedInput<'_>) -> bool {
+        if !matches!(
+            input.event,
+            InputEvent::PointerDown {
+                button: PointerButton::Secondary | PointerButton::Middle,
+                ..
+            }
+        ) {
+            return false;
+        }
+        let surface = input.surface;
+        let seat = input.seat;
+        let attempts = input.tree.take_matching_dismiss_attempts(|attempt| {
+            attempt.surface == surface
+                && attempt.seat == seat
+                && attempt.reason == DismissReason::PointerDownOutside
+                && self.part_owner(attempt.root).is_some_and(|owner| {
+                    matches!(
+                        self.controls[owner.control].behavior,
+                        Behavior::Layers(_) | Behavior::Collection(_)
+                    )
+                })
+        });
+        let mut consumed = false;
+        for attempt in attempts {
+            consumed |= self.dismiss_attempt(input.tree, input.store, attempt);
+        }
+        consumed
+    }
+
+    fn route_tabs_fallback_key(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        surface: NodeId,
+        seat: SeatId,
+        source: ChangeSource,
+        event: &InputEvent,
+    ) -> bool {
+        let Some(target) = tree.input_control_key() else {
+            return false;
+        };
+        let key = match event {
+            InputEvent::KeyDown { stroke, .. } => Some(stroke.key.clone()),
+            InputEvent::Navigate { direction, .. } => Some(KeyCode::Arrow(*direction)),
+            _ => None,
+        };
+        let Some(key) = key else {
+            return false;
+        };
+        let Some((id, header)) = self.target(tree, target) else {
+            return false;
+        };
+        let Behavior::Tabs(tabs) = &self.controls[id].behavior else {
+            return false;
+        };
+        let Some(next) = tabs.navigate(tree, surface, seat, header, &key) else {
+            return false;
+        };
+        let step = tabs::step(
+            tabs,
+            tabs::Event::Navigate(next),
+            self.controls[id].read_view(),
+        );
+        let focused = matches!(step.effects.as_slice(), [EffectOp::Focus(node)] if tree.set_focus_for_seat(surface, seat, *node));
+        if focused {
+            if let Behavior::Tabs(tabs) = &mut self.controls[id].behavior {
+                tabs.roving = step.changes;
+            }
+            self.project(tree, id);
+            if let Some(proposal) = step.proposal {
+                self.handle_with_reason(
+                    tree,
+                    store,
+                    surface,
+                    ControlInput {
+                        target: next,
+                        source,
+                        seat,
+                        event: ControlEvent::Commit(proposal.value),
+                    },
+                    proposal.reason,
+                );
+            }
+        }
+        true
     }
 
     pub(super) fn clear_rating_hover(&mut self, id: ControlId) -> bool {
@@ -1814,35 +1875,21 @@ impl BaseRuntime {
         defer_dismissals: bool,
     ) -> bool {
         let surface = context.surface();
-        let seat = context.seat();
-        let device = context.device();
-        let hit_filter = context.hit_filter();
         self.cancel_lost_scrubs(tree, store, event);
         self.retire_stale_edits(tree);
         let window_blurred =
             matches!(event, InputEvent::WindowFocus(false)) && !tree.window_has_focus(surface);
-        let mut input = RoutedInput {
+        let mut input = RoutedInput::from_snapshot(
             tree,
             store,
-            surface,
+            context,
             event,
-            seat,
-            before: snapshot.focus,
-            target: None,
-            editor_at_start: snapshot.editor_at_start,
-            composing: snapshot.composing,
-            ime_commit: snapshot.ime_commit,
-            confirmed_field_edit: false,
-            capture_before: snapshot.capture,
-            press_modifiers: snapshot.press_modifiers,
-            capture_token_before: snapshot.capture_token,
-            gesture_before: snapshot.gesture,
-            hit_filter,
-            defer_dismissals: defer_dismissals || !window_blurred,
-            physical_pointer: snapshot.physical_pointer,
-            pointer_device: device,
-            cleanup_only: true,
-        };
+            snapshot,
+            None,
+            false,
+            defer_dismissals || !window_blurred,
+            true,
+        );
         self.cleanup_range_drags(&mut input);
         let mut consumed =
             self.cleanup_choices(&mut input) | self.route_number_step_hold(&mut input);

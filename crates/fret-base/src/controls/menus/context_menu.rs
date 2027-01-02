@@ -1,10 +1,13 @@
 use crate::controls::ControlAdmission;
 use fret_core::{
     OccupantId, PointerId, SeatStamp, WakeReason,
-    input::{ArenaCandidateId, CandidateState, GestureCollector, OwnerStamp},
+    input::{ArenaCandidateId, GestureCollector, OwnerStamp},
 };
 
-use crate::{DismissAttempt, DismissReason, controls::pointer_lease::PointerLease};
+use crate::{
+    DismissAttempt, DismissReason,
+    controls::pointer_lease::{PointerLease, PointerLeaseExt},
+};
 use fret_core::behaviors::OpeningId;
 
 use super::*;
@@ -688,10 +691,7 @@ impl ContextHold {
     pub(super) fn is_live(self, tree: &UiTree) -> bool {
         self.lease.is_pointer_live(tree)
             && self.lease.has_capture(tree)
-            && matches!(
-                self.lease.candidate_state(tree, self.candidate),
-                Some(CandidateState::Pending | CandidateState::Claimed)
-            )
+            && self.lease.has_active_candidate(tree, self.candidate)
     }
 
     pub(super) fn cancel(self, tree: &mut UiTree) {

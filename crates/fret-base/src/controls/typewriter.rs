@@ -98,7 +98,7 @@ impl Default for Typewriter {
 }
 
 impl Typewriter {
-    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>, now: Duration) {
+    pub(crate) fn configure(&mut self, prop: TypedProps<'_>, now: Duration) {
         let prev_speed = self.chars_per_sec;
         let next_speed = prop
             .finite_f64("speed")

@@ -316,7 +316,7 @@ impl BaseRuntime {
             let declarative = collection.remote.versioned && !collection.external
                 || mount.has_authored_prop(store, control.root, "results-revision");
             collection.remote.configure(
-                TypedProps::new(|name: &str| {
+                TypedProps::new(&|name: &str| {
                     mount
                         .active_prop(store, control.root, name)
                         .unwrap_or_default()
