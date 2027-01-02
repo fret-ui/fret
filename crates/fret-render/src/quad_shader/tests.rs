@@ -983,12 +983,12 @@ fn shade_glass(input: FretVertex) -> vec4<f32> {
     let item = fret_instances[input.instance];
     let params = fret_material_payload_vec4(item, 0u);
     let clip = fret_clip_coverage(input, item.clip);
-    let raw = fret_sample_backdrop_raw(input.position.xy + fret_globals.layer_origin_px);
+    let raw = fret_sample_backdrop_raw(input.position.xy);
     let blurred = fret_sample_backdrop_blurred(input.position.xy);
     let vibrant = fret_backdrop_vibrancy(mix(raw.rgb, blurred.rgb, params.x), fret_backdrop.saturation);
     let headroom = fret_hdr_headroom();
     let color = vec4<f32>(vibrant * glass_tint.rgb * headroom, 1.0) * (clip * fret_material_opacity(item));
-    return fret_dither_sdr(fret_target_color(color), input.position.xy);
+    return fret_dither_sdr(fret_target_color(color), input.position.xy + fret_globals.layer_origin_px);
 }
 
 @vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FretVertex {

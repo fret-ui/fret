@@ -691,9 +691,11 @@ export component TabBar(
                                                 close_label: close_label,
                                             ) {
                                                 on select => {
-                                                    emit write_intent(active, tab.id)
+                                                    if tab.id != active {
+                                                        emit write_intent(active, tab.id)
+                                                        emit self::change(tab.id)
+                                                    }
                                                     emit write_intent(overflow_open, false)
-                                                    emit self::change(tab.id)
                                                 }
                                                 on close => {
                                                     emit self::close(tab.id)
@@ -777,8 +779,13 @@ export component TabPanel(
                 slot toolbar
             }
         }
-        col(key: "ws_tab_panel_body", w: 100%, h: flex_fit(1), bg: $AppTokens.surface.base)
-            as export part body: Skin<Paint, Typography> {
+        col(
+            key: "ws_tab_panel_body",
+            w: 100%,
+            h: flex_fit(1),
+            bg: $AppTokens.surface.base,
+            role: .tabpanel,
+        ) as export part body: Skin<Paint, Typography> {
             if len(tabs) == 0 {
                 slot empty {
                     EmptyState(title: t("fret-ui-app-no-items"), icon: $Icons.file, compact: true)

@@ -499,6 +499,12 @@ pub const QUAD_SHADER_PRELUDE: &str = quad_prelude!();
 /// and [`FretBackdropParams`](QUAD_BACKDROP_SHADER_PRELUDE) uniform, plus sampling and vibrancy
 /// helpers. Fret owns groups 0 and 1; the material may use groups 2 through 3 on the portable
 /// tier or 2 through 7 on the native tier, subject to host limits.
+///
+/// `frag_pos_px` passed to `fret_sample_backdrop_raw` and `fret_sample_backdrop_blurred` is in
+/// **current attachment pixel coordinates** (`input.position.xy`, matching
+/// `fret_backdrop.origin_px` on both root passes and cropped isolated layers). Add
+/// `fret_globals.layer_origin_px` only when converting `input.position.xy` to surface-space
+/// pixel coordinates for surface-anchored effects such as `fret_dither_sdr`.
 pub const QUAD_BACKDROP_SHADER_PRELUDE: &str = concat!(
     quad_prelude!(),
     r"

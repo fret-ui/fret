@@ -168,9 +168,9 @@ component AdaptiveNavHint(label: String, collapsed: Bool) wraps headless::Toolti
         w: 100%,
         h: .fit,
         trigger_wrapper: true,
-        only_when_truncated: !collapsed,
+        only_when_truncated: !collapsed && $view.w >= $AppBreakpoints.expanded,
         delay: $AppTokens.motion.slow,
-        placement: .right,
+        placement: .end,
     ) {
         row(w: 100%, h: .fit, hit: .passthrough) @wire(headless::Tooltip::Trigger) {
             slot
@@ -382,7 +382,7 @@ export component AppShell(
                 when !has_header && title == "" && !has_aside && container.w >= $AppBreakpoints.medium {
                     display: .none
                 }
-                when !has_header && title == "" && compact_nav == .BottomBar && container.w >= $AppBreakpoints.large {
+                when !has_header && title == "" && container.w >= $AppBreakpoints.large {
                     display: .none
                 }
                 if compact_nav == .Drawer {
@@ -632,31 +632,28 @@ export component AppShell(
                 }
             }
         }
-        if compact_nav == .Drawer {
-            frame(w: 0dp, h: 0dp) {
-                when container.w >= $AppBreakpoints.medium { display: .none }
-                SheetRoot(side: .Start, open <=>? drawer_open, modal: true, swipe: true) {
-                    SheetContent(
-                        close_label: t("fret-ui-app-close"),
-                        respect_safe_area: respect_safe_area,
+        if compact_nav == .Drawer && $view.w < $AppBreakpoints.medium {
+            SheetRoot(side: .Start, open <=>? drawer_open, modal: true, swipe: true) {
+                SheetContent(
+                    close_label: t("fret-ui-app-close"),
+                    respect_safe_area: respect_safe_area,
+                ) {
+                    SheetHeader() {
+                        SheetTitle(title: nav_label)
+                    }
+                    col(
+                        w: 100%,
+                        h: .fit,
+                        gap: $AppTokens.space.xs,
+                        role: .navigation,
+                        a11y_label: nav_label,
                     ) {
-                        SheetHeader() {
-                            SheetTitle(title: nav_label)
-                        }
-                        col(
-                            w: 100%,
-                            h: .fit,
-                            gap: $AppTokens.space.xs,
-                            role: .navigation,
-                            a11y_label: nav_label,
-                        ) {
-                            for item in items key item.id {
-                                AdaptiveNavButton(item: item, current: item.id == active) {
-                                    on activate => {
-                                        emit write_intent(active, item.id)
-                                        emit self::navigate(item.id)
-                                        emit write_intent(drawer_open, false)
-                                    }
+                        for item in items key item.id {
+                            AdaptiveNavButton(item: item, current: item.id == active) {
+                                on activate => {
+                                    emit write_intent(active, item.id)
+                                    emit self::navigate(item.id)
+                                    emit write_intent(drawer_open, false)
                                 }
                             }
                         }
@@ -879,7 +876,7 @@ export component SettingsShell(
                 }
             }
         }
-        if dirty || has_slot(footer_actions) {
+        if dirty && (has_slot(footer_actions) || has_slot(footer_status)) {
             ActionBar(transient: true, pad_x: $AppTokens.space.lg) as export part footer = root {
                 fill leading => slot footer_status
                 fill primary => slot footer_actions

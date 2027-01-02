@@ -221,6 +221,22 @@ fn append_tab(xs: List<DocTab>, item: DocTab) -> List<DocTab> = match len(xs) {
     _ => xs,
 }
 
+fn alloc_tab_key(n: Int) -> RowKey = match n {
+    5 => 5u64,
+    6 => 6u64,
+    7 => 7u64,
+    8 => 8u64,
+    9 => 9u64,
+    10 => 10u64,
+    11 => 11u64,
+    12 => 12u64,
+    13 => 13u64,
+    14 => 14u64,
+    15 => 15u64,
+    16 => 16u64,
+    _ => 17u64,
+}
+
 skin CardSkin {
     radius: radius_card
     corner_smoothing: 0.6
@@ -296,7 +312,9 @@ component NavTrigger(item: NavItem, selected: Bool) wraps headless::Button {
             max_lines: 1,
             font_size: label_size,
             font_weight: selected ? 600 : 500,
-        )
+        ) {
+            when container.w >= 600dp && container.w < 840dp { display: .none }
+        }
         if item.badge != "" {
             text(
                 item.badge,
@@ -305,7 +323,9 @@ component NavTrigger(item: NavItem, selected: Bool) wraps headless::Button {
                 font_size: kicker_size,
                 font_numeric: .tabular,
                 color: $ui.muted,
-            )
+            ) {
+                when container.w >= 600dp && container.w < 840dp { display: .none }
+            }
         }
     }
 }
@@ -555,20 +575,31 @@ export component Demo() {
                     ) {
                         text("A", font_size: meta_size, font_weight: 700)
                     }
-                    text("Acme Inc.", w: 1fr, max_lines: 1, font_size: title_size, font_weight: 650)
+                    text(
+                        "Acme Inc.",
+                        w: 1fr,
+                        max_lines: 1,
+                        font_size: title_size,
+                        font_weight: 650,
+                    ) {
+                        when container.w < 840dp { display: .none }
+                    }
                 }
-                PrimaryAction(label: "+ Quick Create") {
-                    on activate => {
-                        if len(tabs) < 5 {
-                            let id = match next_id { 5 => 5u64, 6 => 6u64, 7 => 7u64, _ => 8u64 }
-                            let created: DocTab = {
-                                id: id,
-                                label: f"Report {next_id - 4}",
-                                dirty: true,
+                frame(w: 100%, h: .fit) {
+                    when container.w < 840dp { display: .none }
+                    PrimaryAction(label: "+ Quick Create") {
+                        on activate => {
+                            if len(tabs) < 5 {
+                                let id = alloc_tab_key(next_id)
+                                let created: DocTab = {
+                                    id: id,
+                                    label: f"Report {next_id - 4}",
+                                    dirty: true,
+                                }
+                                set tabs = append_tab(tabs, created)
+                                set active_tab = id
+                                set next_id = next_id + 1
                             }
-                            set tabs = append_tab(tabs, created)
-                            set active_tab = id
-                            set next_id = next_id + 1
                         }
                     }
                 }
@@ -601,6 +632,7 @@ export component Demo() {
                         text("AR", font_size: kicker_size, font_weight: 650)
                     }
                     col(w: 1fr, h: .fit, gap: 1dp) {
+                        when container.w < 840dp { display: .none }
                         text("Alex Rivera", max_lines: 1, font_size: label_size, font_weight: 600)
                         text(
                             "alex@acme.dev",
@@ -693,12 +725,7 @@ export component Demo() {
                                     }
                                     on add => {
                                         if len(tabs) < 5 {
-                                            let id = match next_id {
-                                                5 => 5u64,
-                                                6 => 6u64,
-                                                7 => 7u64,
-                                                _ => 8u64,
-                                            }
+                                            let id = alloc_tab_key(next_id)
                                             let created: DocTab = {
                                                 id: id,
                                                 label: f"View {next_id - 4}",
