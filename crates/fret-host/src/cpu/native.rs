@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Instant;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", test))]
 use fret_cpu::CpuPixelFormat;
 use fret_cpu::{CpuFrameStats, CpuTarget, CpuUiRenderer};
 use fret_render::{DamageHistory, DamageRegion, DrawList, FontResolver};
@@ -17,7 +17,9 @@ use super::{CpuPresentError, PresentFrame, pixel_rects};
 const WAYLAND_SHM_MAX_BYTES: u64 = (i32::MAX as u64) & !4095;
 
 /// Presents software frames directly into native desktop buffers.
-/// Win32 and X11 retain one XRGB frame to repaint exposed windows.
+/// macOS uses IOSurface, Win32 uses a persistent DIB section, X11 uses a
+/// persistent MIT-SHM / PutImage surface, and Wayland (plus fallback) uses
+/// `softbuffer`.
 #[derive(Debug)]
 pub struct CpuPresenter {
     backend: Backend,
@@ -29,6 +31,10 @@ pub struct CpuPresenter {
 enum Backend {
     #[cfg(target_os = "macos")]
     Iosurface(Iosurface),
+    #[cfg(target_os = "windows")]
+    Dib(PersistentBackend<fret_platform_windows::DibPresenter>),
+    #[cfg(target_os = "linux")]
+    X11Shm(PersistentBackend<fret_platform_linux::X11ShmPresenter>),
     Softbuffer(Softbuffer),
 }
 
@@ -41,6 +47,98 @@ struct Iosurface {
     fallback_display: Arc<softbuffer::Context<OwnedDisplayHandle>>,
     backing_configured: ([u32; 2], f64),
     pending: DamageRegion,
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[derive(Debug)]
+struct PersistentBackend<S> {
+    surface: S,
+    // Keep the native window alive until the presenter drops its OS handles.
+    window: Arc<dyn Window>,
+    fallback_display: Arc<softbuffer::Context<OwnedDisplayHandle>>,
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+trait PersistentSurface {
+    fn resize(&mut self, width: u32, height: u32);
+    fn has_valid_frame(&self) -> bool;
+    fn reblit(&mut self) -> Result<bool, String>;
+    fn present_bgrx(
+        &mut self,
+        damage_rects: &[[u32; 4]],
+        paint: impl FnOnce(&mut [u8], u32, u32, usize, usize) -> bool,
+    ) -> Result<bool, String>;
+}
+
+#[cfg(target_os = "windows")]
+impl PersistentSurface for fret_platform_windows::DibPresenter {
+    fn resize(&mut self, width: u32, height: u32) {
+        fret_platform_windows::DibPresenter::resize(self, width, height);
+    }
+
+    fn has_valid_frame(&self) -> bool {
+        fret_platform_windows::DibPresenter::has_valid_frame(self)
+    }
+
+    fn reblit(&mut self) -> Result<bool, String> {
+        fret_platform_windows::DibPresenter::reblit(self)
+    }
+
+    fn present_bgrx(
+        &mut self,
+        damage_rects: &[[u32; 4]],
+        paint: impl FnOnce(&mut [u8], u32, u32, usize, usize) -> bool,
+    ) -> Result<bool, String> {
+        fret_platform_windows::DibPresenter::present(self, damage_rects, |pixels, meta| {
+            paint(
+                pixels,
+                meta.width,
+                meta.height,
+                meta.bytes_per_row,
+                meta.buffer_age,
+            )
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl PersistentSurface for fret_platform_linux::X11ShmPresenter {
+    fn resize(&mut self, width: u32, height: u32) {
+        fret_platform_linux::X11ShmPresenter::resize(self, width, height);
+    }
+
+    fn has_valid_frame(&self) -> bool {
+        fret_platform_linux::X11ShmPresenter::has_valid_frame(self)
+    }
+
+    fn reblit(&mut self) -> Result<bool, String> {
+        fret_platform_linux::X11ShmPresenter::reblit(self)
+    }
+
+    fn present_bgrx(
+        &mut self,
+        damage_rects: &[[u32; 4]],
+        paint: impl FnOnce(&mut [u8], u32, u32, usize, usize) -> bool,
+    ) -> Result<bool, String> {
+        fret_platform_linux::X11ShmPresenter::present(self, damage_rects, |pixels, meta| {
+            paint(
+                pixels,
+                meta.width,
+                meta.height,
+                meta.bytes_per_row,
+                meta.buffer_age,
+            )
+        })
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn x11_window_xid(raw: RawWindowHandle) -> Option<u32> {
+    match raw {
+        RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).ok().filter(|&id| id != 0),
+        RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
+        _ => None,
+    }
 }
 
 #[derive(Debug)]
@@ -111,6 +209,36 @@ impl CpuPresenter {
                 })));
             }
         }
+        #[cfg(target_os = "windows")]
+        if let Some(RawWindowHandle::Win32(handle)) = raw {
+            let size = window.surface_size();
+            if let Ok(surface) = fret_platform_windows::DibPresenter::new(
+                handle.hwnd,
+                size.width.max(1),
+                size.height.max(1),
+            ) {
+                return Ok(Self::from_backend(Backend::Dib(PersistentBackend {
+                    surface,
+                    window,
+                    fallback_display: Arc::clone(display),
+                })));
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(xid) = raw.and_then(x11_window_xid) {
+            let size = window.surface_size();
+            if let Ok(surface) = fret_platform_linux::X11ShmPresenter::new(
+                xid,
+                size.width.max(1),
+                size.height.max(1),
+            ) {
+                return Ok(Self::from_backend(Backend::X11Shm(PersistentBackend {
+                    surface,
+                    window,
+                    fallback_display: Arc::clone(display),
+                })));
+            }
+        }
         Ok(Self::from_backend(Backend::Softbuffer(
             Self::new_softbuffer(display, window, raw)?,
         )))
@@ -151,6 +279,14 @@ impl CpuPresenter {
         if let Backend::Iosurface(iosurface) = &mut self.backend {
             iosurface.surface.invalidate();
             iosurface.pending = DamageRegion::EMPTY;
+        }
+        #[cfg(target_os = "windows")]
+        if let Backend::Dib(dib) = &mut self.backend {
+            dib.surface.invalidate();
+        }
+        #[cfg(target_os = "linux")]
+        if let Backend::X11Shm(x11) = &mut self.backend {
+            x11.surface.invalidate();
         }
     }
 
@@ -246,7 +382,15 @@ impl CpuPresenter {
             self.invalidate();
             return Ok(None);
         };
-        let reblit = matches!(&self.backend, Backend::Softbuffer(soft) if soft.retained.is_some());
+        let reblit = match &self.backend {
+            Backend::Softbuffer(soft) => soft.retained.is_some(),
+            #[cfg(target_os = "macos")]
+            Backend::Iosurface(_) => false,
+            #[cfg(target_os = "windows")]
+            Backend::Dib(_) => true,
+            #[cfg(target_os = "linux")]
+            Backend::X11Shm(_) => true,
+        };
         if !reblit
             && pixel_rects(&frame.damage, frame.size, frame.scale_factor)
                 .next()
@@ -291,7 +435,14 @@ impl CpuPresenter {
             }
         }
 
-        // Softbuffer path (native Windows/Linux or macOS fallback).
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        if let Some(outcome) =
+            self.present_native_persistent(renderer, &mut frame, geometry, &mut can_present)
+        {
+            return outcome;
+        }
+
+        // Softbuffer path (Wayland or native-presenter fallback).
         // Guard invalidates presented/history/configured on error, cancellation, or unwind panic.
         struct SoftGuard<'a> {
             presenter: &'a mut CpuPresenter,
@@ -321,6 +472,10 @@ impl CpuPresenter {
             ),
             #[cfg(target_os = "macos")]
             Backend::Iosurface(_) => unreachable!("handled above"),
+            #[cfg(target_os = "windows")]
+            Backend::Dib(_) => unreachable!("handled above"),
+            #[cfg(target_os = "linux")]
+            Backend::X11Shm(_) => unreachable!("handled above"),
         };
         if matches!(result, Ok(Some(_))) {
             guard.presenter.history.record(frame.damage);
@@ -329,6 +484,187 @@ impl CpuPresenter {
         }
         result
     }
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    fn present_native_persistent<F: FnOnce() -> bool>(
+        &mut self,
+        renderer: &mut CpuUiRenderer,
+        frame: &mut PresentFrame<'_>,
+        geometry: ([u32; 2], f32),
+        can_present: &mut Option<F>,
+    ) -> Option<Result<Option<CpuFrameStats>, CpuPresentError>> {
+        struct InvalidateGuard<'a> {
+            presenter: &'a mut CpuPresenter,
+            disarmed: bool,
+        }
+        impl Drop for InvalidateGuard<'_> {
+            fn drop(&mut self) {
+                if !self.disarmed {
+                    self.presenter.invalidate();
+                }
+            }
+        }
+
+        let is_persistent = match &self.backend {
+            #[cfg(target_os = "windows")]
+            Backend::Dib(_) => true,
+            #[cfg(target_os = "linux")]
+            Backend::X11Shm(_) => true,
+            _ => false,
+        };
+        if !is_persistent {
+            return None;
+        }
+
+        let mut guard = InvalidateGuard {
+            presenter: self,
+            disarmed: false,
+        };
+        let (result, has_valid_frame, fallback_handles) = match &mut guard.presenter.backend {
+            #[cfg(target_os = "windows")]
+            Backend::Dib(dib) => {
+                let window = Arc::clone(&dib.window);
+                let result = present_persistent(
+                    &mut dib.surface,
+                    renderer,
+                    frame,
+                    &guard.presenter.history,
+                    || can_present.take().is_some_and(|gate| gate()),
+                    || window.pre_present_notify(),
+                );
+                let valid = dib.surface.has_valid_frame();
+                let handles = (window, Arc::clone(&dib.fallback_display));
+                (result, valid, handles)
+            }
+            #[cfg(target_os = "linux")]
+            Backend::X11Shm(x11) => {
+                let window = Arc::clone(&x11.window);
+                let result = present_persistent(
+                    &mut x11.surface,
+                    renderer,
+                    frame,
+                    &guard.presenter.history,
+                    || can_present.take().is_some_and(|gate| gate()),
+                    || window.pre_present_notify(),
+                );
+                let valid = x11.surface.has_valid_frame();
+                let handles = (window, Arc::clone(&x11.fallback_display));
+                (result, valid, handles)
+            }
+            _ => unreachable!("checked above"),
+        };
+
+        match result {
+            Ok(Some(stats)) => {
+                guard.presenter.history.record(frame.damage);
+                guard.presenter.presented = Some(geometry);
+                guard.disarmed = true;
+                Some(Ok(Some(stats)))
+            }
+            Ok(None) => {
+                if has_valid_frame {
+                    // Exposure reblit was skipped before mutating the surface.
+                    guard.disarmed = true;
+                }
+                Some(Ok(None))
+            }
+            Err(CpuPresentError::Platform(platform_err)) if can_present.is_some() => {
+                // Recoverable lazy backing failure before committing: switch once
+                // to softbuffer and retry a full frame.
+                let (window, display) = fallback_handles;
+                let raw = window.window_handle().ok().map(|handle| handle.as_raw());
+                match Self::new_softbuffer(&display, window, raw) {
+                    Ok(fallback) => {
+                        guard.presenter.backend = Backend::Softbuffer(fallback);
+                        guard.presenter.invalidate();
+                        frame.damage = DamageRegion::FULL;
+                        guard.disarmed = true;
+                        None
+                    }
+                    Err(_) => Some(Err(CpuPresentError::Platform(platform_err))),
+                }
+            }
+            Err(err) => Some(Err(err)),
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+fn collect_damage_rects(
+    damage: &DamageRegion,
+    size: [u32; 2],
+    scale_factor: f32,
+) -> ([[u32; 4]; DamageRegion::MAX_RECTS], usize) {
+    let mut rects = [[0u32; 4]; DamageRegion::MAX_RECTS];
+    let mut count = 0;
+    for rect in pixel_rects(damage, size, scale_factor) {
+        if rect[2] == 0 || rect[3] == 0 {
+            continue;
+        }
+        rects[count] = rect;
+        count += 1;
+    }
+    (rects, count)
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+fn present_persistent<S: PersistentSurface>(
+    surface: &mut S,
+    renderer: &mut CpuUiRenderer,
+    frame: &PresentFrame<'_>,
+    history: &DamageHistory<3>,
+    mut can_present: impl FnMut() -> bool,
+    mut pre_present_notify: impl FnMut(),
+) -> Result<Option<CpuFrameStats>, CpuPresentError> {
+    surface.resize(frame.size[0], frame.size[1]);
+    let effective_damage = if surface.has_valid_frame() {
+        frame.damage
+    } else {
+        DamageRegion::FULL
+    };
+    let (rects, count) = collect_damage_rects(&effective_damage, frame.size, frame.scale_factor);
+    if count == 0 {
+        if !can_present() {
+            return Ok(None);
+        }
+        pre_present_notify();
+        return match surface.reblit().map_err(CpuPresentError::Platform)? {
+            true => Ok(Some(CpuFrameStats::default())),
+            false => Ok(None),
+        };
+    }
+
+    let effective_frame = PresentFrame {
+        damage: effective_damage,
+        ..*frame
+    };
+    let mut painted = None;
+    let committed = surface
+        .present_bgrx(
+            &rects[..count],
+            |pixels, width, height, bytes_per_row, buffer_age| {
+                let result = paint_bgrx8_frame(
+                    renderer,
+                    &effective_frame,
+                    history,
+                    pixels,
+                    width,
+                    height,
+                    bytes_per_row,
+                    buffer_age,
+                    &mut can_present,
+                );
+                let commit = matches!(result, Ok(Some(_)));
+                painted = Some(result);
+                if commit {
+                    pre_present_notify();
+                }
+                commit
+            },
+        )
+        .map_err(CpuPresentError::Platform)?;
+    let painted = painted.transpose()?;
+    Ok(committed.then(|| painted.flatten()).flatten())
 }
 
 #[cfg(target_os = "macos")]
@@ -368,6 +704,32 @@ impl Iosurface {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", test))]
+#[allow(clippy::too_many_arguments)]
+fn paint_bgrx8_frame(
+    renderer: &mut CpuUiRenderer,
+    frame: &PresentFrame<'_>,
+    history: &DamageHistory<3>,
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    bytes_per_row: usize,
+    buffer_age: usize,
+    can_present: impl FnOnce() -> bool,
+) -> Result<Option<CpuFrameStats>, CpuPresentError> {
+    let needed = history.damage_for_age(frame.damage, buffer_age);
+    let target = CpuTarget::new(
+        pixels,
+        width,
+        height,
+        bytes_per_row,
+        CpuPixelFormat::Bgrx8Srgb,
+        frame.scale_factor,
+    );
+    let stats = renderer.render(frame.list, target, needed, frame.fonts)?;
+    Ok(can_present().then_some(stats))
+}
+
 #[cfg(target_os = "macos")]
 fn paint_iosurface(
     renderer: &mut CpuUiRenderer,
@@ -377,17 +739,17 @@ fn paint_iosurface(
     meta: fret_platform_macos::IosurfaceFrameMeta,
     can_present: impl FnOnce() -> bool,
 ) -> Result<Option<CpuFrameStats>, CpuPresentError> {
-    let needed = history.damage_for_age(frame.damage, meta.buffer_age);
-    let target = CpuTarget::new(
+    paint_bgrx8_frame(
+        renderer,
+        frame,
+        history,
         pixels,
         meta.width,
         meta.height,
         meta.bytes_per_row,
-        CpuPixelFormat::Bgrx8Srgb,
-        frame.scale_factor,
-    );
-    let stats = renderer.render(frame.list, target, needed, frame.fonts)?;
-    Ok(can_present().then_some(stats))
+        meta.buffer_age,
+        can_present,
+    )
 }
 
 impl Softbuffer {
@@ -623,5 +985,258 @@ mod tests {
         );
         copy_xrgb_rows(&pixels, &mut buffer, [4, 3], 2.0, DamageRegion::FULL);
         assert_eq!(buffer, pixels);
+    }
+
+    #[derive(Default)]
+    struct FakePersistentSurface {
+        size: (u32, u32),
+        valid: bool,
+        pixels: Vec<u8>,
+        reblits: usize,
+        last_damage: Vec<[u32; 4]>,
+        fail_before_paint: Option<&'static str>,
+        fail_on_reblit: Option<&'static str>,
+        reblit_result: Option<bool>,
+    }
+
+    impl FakePersistentSurface {
+        fn new(width: u32, height: u32) -> Self {
+            Self {
+                size: (width, height),
+                valid: false,
+                pixels: vec![0xaa; (width * height * 4) as usize],
+                reblits: 0,
+                last_damage: Vec::new(),
+                fail_before_paint: None,
+                fail_on_reblit: None,
+                reblit_result: None,
+            }
+        }
+    }
+
+    impl PersistentSurface for FakePersistentSurface {
+        fn resize(&mut self, width: u32, height: u32) {
+            if self.size != (width, height) {
+                self.size = (width, height);
+                self.valid = false;
+                self.pixels.resize((width * height * 4) as usize, 0xaa);
+            }
+        }
+
+        fn has_valid_frame(&self) -> bool {
+            self.valid
+        }
+
+        fn reblit(&mut self) -> Result<bool, String> {
+            if let Some(err) = self.fail_on_reblit.take() {
+                return Err(err.into());
+            }
+            if !self.valid {
+                return Ok(false);
+            }
+            if let Some(res) = self.reblit_result.take() {
+                return Ok(res);
+            }
+            self.reblits += 1;
+            Ok(true)
+        }
+
+        fn present_bgrx(
+            &mut self,
+            damage_rects: &[[u32; 4]],
+            paint: impl FnOnce(&mut [u8], u32, u32, usize, usize) -> bool,
+        ) -> Result<bool, String> {
+            if let Some(err) = self.fail_before_paint.take() {
+                return Err(err.into());
+            }
+            let age = usize::from(std::mem::take(&mut self.valid));
+            let stride = self.size.0 as usize * 4;
+            if !paint(&mut self.pixels, self.size.0, self.size.1, stride, age) {
+                return Ok(false);
+            }
+            self.last_damage = if age == 0 {
+                vec![[0, 0, self.size.0, self.size.1]]
+            } else {
+                damage_rects.to_vec()
+            };
+            self.valid = true;
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn persistent_surface_handles_full_partial_exposure_cancel_and_resize() {
+        let mut surface = FakePersistentSurface::new(4, 2);
+        let mut history = DamageHistory::<3>::new();
+        let mut renderer = CpuUiRenderer::new();
+        renderer.set_clear_color(Color::TRANSPARENT);
+        let mut list = DrawList::new();
+        list.push_quad(
+            Rect::new(0.0, 0.0, 4.0, 2.0),
+            Color::from_srgb8(255, 0, 0, 255),
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        let fonts = font_resolver(|_| None);
+
+        // First frame (age 0) repaints full surface even if caller passes empty/partial damage.
+        let mut notifies = 0;
+        let frame_full = PresentFrame {
+            list: &list,
+            size: [4, 2],
+            scale_factor: 1.0,
+            damage: DamageRegion::EMPTY,
+            fonts: &fonts,
+        };
+        let stats = present_persistent(
+            &mut surface,
+            &mut renderer,
+            &frame_full,
+            &history,
+            || true,
+            || notifies += 1,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(stats.pixels_touched, 8);
+        assert_eq!(surface.last_damage, vec![[0, 0, 4, 2]]);
+        assert_eq!(notifies, 1);
+        assert!(surface.has_valid_frame());
+        history.record(DamageRegion::FULL);
+
+        // Empty-damage exposure redraw uses zero-raster reblit.
+        let stats = present_persistent(
+            &mut surface,
+            &mut renderer,
+            &frame_full,
+            &history,
+            || true,
+            || notifies += 1,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(stats.pixels_touched, 0);
+        assert_eq!(surface.reblits, 1);
+        assert_eq!(notifies, 2);
+
+        // Exposure cancelled by gate keeps surface valid and skips notify/reblit.
+        let skipped = present_persistent(
+            &mut surface,
+            &mut renderer,
+            &frame_full,
+            &history,
+            || false,
+            || notifies += 1,
+        )
+        .unwrap();
+        assert!(skipped.is_none());
+        assert!(surface.has_valid_frame());
+        assert_eq!(surface.reblits, 1);
+        assert_eq!(notifies, 2);
+
+        // Partial damage at age 1 paints and blits only the damaged pixel rect.
+        let mut list2 = DrawList::new();
+        list2.push_quad(
+            Rect::new(0.0, 0.0, 4.0, 2.0),
+            Color::from_srgb8(0, 0, 255, 255),
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        let partial = PresentFrame {
+            list: &list2,
+            size: [4, 2],
+            scale_factor: 1.0,
+            damage: Rect::new(2.0, 1.0, 2.0, 1.0).into(),
+            fonts: &fonts,
+        };
+        let stats = present_persistent(
+            &mut surface,
+            &mut renderer,
+            &partial,
+            &history,
+            || true,
+            || notifies += 1,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(stats.pixels_touched, 2);
+        assert_eq!(surface.last_damage, vec![[2, 1, 2, 1]]);
+        assert_eq!(notifies, 3);
+        // Untouched pixel (0, 0) stays red BGRX; damaged pixel (2, 1) becomes blue BGRX.
+        assert_eq!(&surface.pixels[0..4], &[0, 0, 255, 255]);
+        assert_eq!(&surface.pixels[(4 + 2) * 4..(4 + 3) * 4], &[255, 0, 0, 255]);
+
+        // Cancellation during paint invalidates surface so the next frame repaints fully.
+        let cancelled = present_persistent(
+            &mut surface,
+            &mut renderer,
+            &partial,
+            &history,
+            || false,
+            || notifies += 1,
+        )
+        .unwrap();
+        assert!(cancelled.is_none());
+        assert!(!surface.has_valid_frame());
+        assert_eq!(notifies, 3);
+
+        // Resize forces full repaint on the new dimensions.
+        let resized = PresentFrame {
+            list: &list2,
+            size: [3, 2],
+            scale_factor: 1.0,
+            damage: Rect::new(0.0, 0.0, 1.0, 1.0).into(),
+            fonts: &fonts,
+        };
+        let stats = present_persistent(
+            &mut surface,
+            &mut renderer,
+            &resized,
+            &history,
+            || true,
+            || notifies += 1,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(stats.pixels_touched, 6);
+        assert_eq!(surface.last_damage, vec![[0, 0, 3, 2]]);
+        assert_eq!(notifies, 4);
+
+        // Lazy backing failure surfaces before invoking can_present gate.
+        surface.fail_before_paint = Some("backing alloc failed");
+        let mut gate_called = false;
+        let err = present_persistent(
+            &mut surface,
+            &mut renderer,
+            &resized,
+            &history,
+            || {
+                gate_called = true;
+                true
+            },
+            || notifies += 1,
+        );
+        assert!(matches!(err, Err(CpuPresentError::Platform(_))));
+        assert!(!gate_called);
+    }
+
+    #[test]
+    fn x11_window_xid_accepts_xlib_and_xcb_only() {
+        use winit::raw_window_handle::{WaylandWindowHandle, XcbWindowHandle, XlibWindowHandle};
+
+        let xlib = RawWindowHandle::Xlib(XlibWindowHandle::new(42));
+        assert_eq!(x11_window_xid(xlib), Some(42));
+
+        let xlib_zero = RawWindowHandle::Xlib(XlibWindowHandle::new(0));
+        assert_eq!(x11_window_xid(xlib_zero), None);
+
+        let xcb = RawWindowHandle::Xcb(XcbWindowHandle::new(NonZeroU32::new(77).unwrap()));
+        assert_eq!(x11_window_xid(xcb), Some(77));
+
+        let wayland =
+            RawWindowHandle::Wayland(WaylandWindowHandle::new(std::ptr::NonNull::dangling()));
+        assert_eq!(x11_window_xid(wayland), None);
     }
 }
