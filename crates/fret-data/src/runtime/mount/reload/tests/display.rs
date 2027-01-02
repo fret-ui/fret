@@ -463,7 +463,9 @@ fn inline_hover_with_data_colors_uses_live_pseudo_state() {
 extern readonly hover_ink: Color
 export component Main() {
     state idle_ink: Color = #222
-    frame &card(w: 100px, h: 40px, bg: .hover ? hover_ink : idle_ink)
+    frame &card(w: 100px, h: 40px, bg: idle_ink) {
+        when .hover { bg: hover_ink }
+    }
 }"#,
     )
     .unwrap();

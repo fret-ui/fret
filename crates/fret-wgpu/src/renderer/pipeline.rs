@@ -1530,8 +1530,10 @@ fn builtin_pipelines_compile_with_dx12_fxc() {
             (target, renderer.isolated_layer_target()),
             None,
             super::backdrop::BackdropUsage {
+                builtin_composite: true,
                 captures_in_layer: true,
                 coverage: true,
+                material_coverage: true,
                 scene_layers: [true; 2],
                 scene_masks: [true; 6],
                 filtered_scene_coverage: true,
