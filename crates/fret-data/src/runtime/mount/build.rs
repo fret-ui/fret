@@ -147,6 +147,10 @@ pub(super) struct AdmittedNode {
 }
 
 impl AdmittedNode {
+    pub(super) fn from_batch(id: NodeId, published: u16) -> Self {
+        Self { id, published }
+    }
+
     pub(super) fn install(self, node: &mut Retained) {
         node.node = self.id;
         node.features.set_admitted(self.published);

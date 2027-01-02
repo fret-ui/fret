@@ -442,6 +442,10 @@ impl InitialPlan {
         ))
     }
 
+    pub(in crate::runtime::mount) fn is_prepared(&self) -> bool {
+        self.resting.get().is_some()
+    }
+
     pub(in crate::runtime::mount) fn prepare(
         &self,
         mount: &MountedBundle,
