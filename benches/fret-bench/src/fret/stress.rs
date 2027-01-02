@@ -150,12 +150,12 @@ export component Main() {
         }
         frame(key: "divider", w: 6px, h: 100%, hit: .opaque, bg: #477aa0) @wire(headless::SplitPane::Handle) as part handle
         stack(key: "viewport", w: 1fr, h: 100%) @wire(headless::SplitPane::Second) as part second {
-            col(key: "canvas", anchor: .top_start, offset_x: 40px, offset_y: 70px, w: 84%, h: 540px, skin: Panel, gap: 28px, pad: 24px) {
+            col(key: "canvas", anchor: .top_start, offset_inline: 40px, offset_block: 70px, w: 84%, h: 540px, skin: Panel, gap: 28px, pad: 24px) {
                 text("Perspective   /   Shaded", font_size: 20px)
                 frame(key: "preview", w: preview * 2px, h: 260px, bg: #598bc9, radius: 20px)
                 text(f"Preview width   {preview * 2} px")
             }
-            col(key: "inspector", skin: Panel, anchor: .top_end, offset_x: -30px, offset_y: 210px, w: 290px, h: 300px, pad: 20px, gap: 18px) {
+            col(key: "inspector", skin: Panel, anchor: .top_end, offset_inline: -30px, offset_block: 210px, w: 290px, h: 300px, pad: 20px, gap: 18px) {
                 text("Transform", font_size: 20px)
                 drag_number(key: "number", value <=> angle, min: 10.0, max: 260.0, step: 1.0) {
                     row(w: 246px, h: 36px) {

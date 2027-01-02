@@ -447,7 +447,7 @@ fn frame_control_lint_respects_explicit_layout_and_positioning() {
     const RULE: &str = "stacked_frame_control_children";
     for node in [
         r#"listbox { row { button { text("Prev") }; text("Val"); button { text("Next") } } }"#,
-        r#"slider { text("Start", offset_x: 4dp) @wire(headless::Slider::Track); text("End", inset_end: 2dp) @wire(headless::Slider::Thumb) }"#,
+        r#"slider { text("Start", offset_inline: 4dp) @wire(headless::Slider::Track); text("End", inset_end: 2dp) @wire(headless::Slider::Thumb) }"#,
         r#"slider { row @wire(headless::Slider::Track) as part track; row @wire(headless::Slider::Fill) as part fill; row @wire(headless::Slider::Thumb) as part thumb }"#,
         r#"switch { text("Resting") @wire(headless::Switch::Trigger); text("Hidden", display: .none) }"#,
         r#"switch { if show { text("First") @wire(headless::Switch::Trigger) } else { text("Second") @wire(headless::Switch::Trigger) } }"#,
@@ -550,7 +550,7 @@ fn frame_control_lint_composes_branches_loops_and_contents() {
         ),
         (r#"listbox { for i in [1] key i { text(f"{i}") } }"#, false),
         (
-            r#"listbox { for i in [1, 2] key i { text(f"{i}", offset_x: 4dp) } }"#,
+            r#"listbox { for i in [1, 2] key i { text(f"{i}", offset_inline: 4dp) } }"#,
             false,
         ),
         (
@@ -636,8 +636,10 @@ fn assert_frame_control_lint(node: &str, warns: bool) {
 }
 
 #[test]
-fn min_max_dimensions_suggest_the_single_axis_sizing_slot() {
+fn removed_layout_names_suggest_canonical_properties() {
     for (property, suggestion) in [
+        ("offset_x", "use `offset_inline` for layout placement"),
+        ("offset_y", "use `offset_block` for layout placement"),
         ("min_w", "use `w: clamp(min, preferred, max)` instead"),
         ("max_w", "use `w: clamp(min, preferred, max)` instead"),
         ("min_h", "use `h: clamp(min, preferred, max)` instead"),

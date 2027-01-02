@@ -718,8 +718,8 @@ export component ColorPickerPopover(
                             w: 12dp,
                             h: 12dp,
                             anchor: .top_start,
-                            offset_x: clamp(0dp, view.plane_x - 6dp, 100% - 12dp),
-                            offset_y: clamp(0dp, view.plane_y - 6dp, 100% - 12dp),
+                            offset_inline: clamp(0dp, view.plane_x - 6dp, 100% - 12dp),
+                            offset_block: clamp(0dp, view.plane_y - 6dp, 100% - 12dp),
                             skin: StudioColorMarkerSkin,
                             hit: .none,
                             a11y: .decorative,
@@ -751,7 +751,7 @@ export component ColorPickerPopover(
                             frame(
                                 w: 12dp,
                                 h: 12dp,
-                                offset_x: clamp(0dp, view.hue_x - 6dp, 100% - 12dp),
+                                offset_inline: clamp(0dp, view.hue_x - 6dp, 100% - 12dp),
                                 anchor: .top_start,
                                 skin: StudioColorMarkerSkin,
                                 hit: .none,
@@ -780,7 +780,7 @@ export component ColorPickerPopover(
                             frame(
                                 w: 12dp,
                                 h: 12dp,
-                                offset_x: clamp(0dp, view.alpha_x - 6dp, 100% - 12dp),
+                                offset_inline: clamp(0dp, view.alpha_x - 6dp, 100% - 12dp),
                                 anchor: .top_start,
                                 skin: StudioColorMarkerSkin,
                                 hit: .none,
@@ -811,7 +811,7 @@ export component ColorPickerPopover(
                             frame(
                                 w: 12dp,
                                 h: 12dp,
-                                offset_x: clamp(0dp, view.ev_x - 6dp, 100% - 12dp),
+                                offset_inline: clamp(0dp, view.ev_x - 6dp, 100% - 12dp),
                                 anchor: .top_start,
                                 skin: StudioColorMarkerSkin,
                                 hit: .none,

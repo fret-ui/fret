@@ -1,6 +1,6 @@
 use crate::{NodeId, UiTree, behaviors::Interaction, text::SessionInputStamp};
 
-use super::{ChangeSource, InputResponse, KeyStroke};
+use super::{ChangeSource, InputResponse, KeyCode, KeyStroke, SeatId};
 
 /// Clipboard operation requested by a focused editor's keyboard shortcut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,5 +153,36 @@ impl UiTree {
             && self.with_input_origin(root, request.input.seat.seat, |tree| {
                 tree.paste_focused_text(root, text, ChangeSource::Keyboard)
             })
+    }
+
+    /// Captures a revision-bound clipboard request from a platform clipboard event or menu.
+    pub fn request_clipboard(
+        &mut self,
+        root: NodeId,
+        intent: ClipboardIntent,
+    ) -> Option<ClipboardRequest> {
+        self.request_clipboard_for_seat(root, SeatId::PRIMARY, intent)
+    }
+
+    /// Captures a revision-bound clipboard request for the focused editor owned by `seat`.
+    pub fn request_clipboard_for_seat(
+        &mut self,
+        root: NodeId,
+        seat: SeatId,
+        intent: ClipboardIntent,
+    ) -> Option<ClipboardRequest> {
+        let target = self.focused_for_seat(seat)?;
+        let key = match intent {
+            ClipboardIntent::Copy => "c",
+            ClipboardIntent::Cut => "x",
+            ClipboardIntent::Paste => "v",
+        };
+        let stroke = KeyStroke::logical(
+            KeyCode::Character(key.into()),
+            self.shortcut_platform().primary_modifiers(),
+        );
+        self.with_input_origin(root, seat, |tree| {
+            tree.clipboard_key(root, target, &stroke, false)?.clipboard
+        })
     }
 }

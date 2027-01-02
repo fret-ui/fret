@@ -492,7 +492,7 @@ fn logical_portal_placements_project_all_sides_and_alignments() {
     let source = format!(
         "@fret(1)\nexport component Main() {{
             stack &panel(w: 200px, h: 150px) @portal_host(space: .local, clip: .surface, modal: .local) {{
-                frame &target(w: 40px, h: 30px, anchor: .top_start, offset_x: 80px, offset_y: 60px)
+                frame &target(w: 40px, h: 30px, anchor: .top_start, offset_inline: 80px, offset_block: 60px)
                 {}
             }}
         }}",
@@ -528,8 +528,8 @@ fn open_portal_updates_placement_collision_and_anchor_in_place() {
     let source = r#"@fret(1)
 export component Main() {
     stack &panel(w: 200px, h: 150px) @portal_host(space: .local, clip: .surface, modal: .local) {
-        frame &first(w: 20px, h: 10px, anchor: .top_start, offset_x: 24px, offset_y: 40px)
-        frame &second(w: 20px, h: 10px, anchor: .top_start, offset_x: 80px, offset_y: 4px)
+        frame &first(w: 20px, h: 10px, anchor: .top_start, offset_inline: 24px, offset_block: 40px)
+        frame &second(w: 20px, h: 10px, anchor: .top_start, offset_inline: 80px, offset_block: 4px)
         frame &overlay(w: 10px, h: 10px) @portal(to: &panel)
             @anchor_to(&first, placement: .bottom_start, collision: .none)
     }
@@ -620,7 +620,7 @@ fn authored_portal_leaves_replaced_openings_and_foreign_seats_in_control() {
     let source = r#"@fret(1)
 export component Main() {
     stack &panel(w: 200px, h: 150px) @portal_host(space: .local, clip: .surface, modal: .local) {
-        frame &anchor(w: 20px, h: 10px, anchor: .top_start, offset_x: 24px, offset_y: 40px)
+        frame &anchor(w: 20px, h: 10px, anchor: .top_start, offset_inline: 24px, offset_block: 40px)
         frame &overlay(w: 10px, h: 10px) @portal(to: &panel)
             @anchor_to(&anchor, placement: .bottom_start)
     }
@@ -691,7 +691,7 @@ fn first_layout_hides_an_offscreen_anchor_and_clamp_tracks_it_on_layout_alone() 
     let source = r#"@fret(1)
 export component Main() {
     stack &panel(w: 200px, h: 150px) @portal_host(space: .local, clip: .surface, modal: .local) {
-        frame &anchor(w: 20px, h: 10px, anchor: .top_start, offset_x: 250px, offset_y: 55px)
+        frame &anchor(w: 20px, h: 10px, anchor: .top_start, offset_inline: 250px, offset_block: 55px)
         frame &hidden(w: 10px, h: 10px) @portal(to: &panel) @anchor_to(&anchor, offscreen: .hide)
         frame &clamped(w: 10px, h: 10px) @portal(to: &panel) @anchor_to(&anchor, offscreen: .clamp_rect)
     }
@@ -747,7 +747,7 @@ fn portal_projection_distinguishes_offscreen_and_behind_policies() {
     let source = r#"@fret(1)
 export component Main() {
     stack &panel(w: 200px, h: 150px) @portal_host(space: .local, clip: .surface, modal: .local) {
-        frame &anchor(w: 20px, h: 10px, anchor: .top_start, offset_x: 24px, offset_y: 40px)
+        frame &anchor(w: 20px, h: 10px, anchor: .top_start, offset_inline: 24px, offset_block: 40px)
         frame &visible(w: 10px, h: 10px) @portal(to: &panel) @anchor_to(&anchor, offscreen: .visible)
         frame &hidden(w: 10px, h: 10px) @portal(to: &panel) @anchor_to(&anchor, offscreen: .hide)
         frame &rect(w: 10px, h: 10px) @portal(to: &panel) @anchor_to(&anchor, offscreen: .clamp_rect)
@@ -1660,7 +1660,7 @@ fn anchored_portal_flips_alignment_and_projects_its_measured_arrow() {
             r#"@fret(1)
 export component Main() {{
     stack &panel(w: 200px, h: 150px) @portal_host(space: .local, clip: .surface, modal: .local) {{
-        frame &trigger(w: 8px, h: 10px, anchor: .top_start, offset_x: 170px, offset_y: 40px)
+        frame &trigger(w: 8px, h: 10px, anchor: .top_start, offset_inline: 170px, offset_block: 40px)
         stack &overlay(w: 80px, h: 40px, radius: 6px) @portal(to: &panel)
             @anchor_to(&trigger, placement: .bottom_start, {options}) {{
             frame &tip(w: 8px, h: 8px) as part arrow
@@ -1699,7 +1699,7 @@ fn portal_arrow_in_a_translated_wrapper_tracks_its_anchor() {
     let source = r#"@fret(1)
 export component Main() {
     stack &panel(w: 200px, h: 150px) @portal_host(space: .local, clip: .surface, modal: .local) {
-        frame &trigger(w: 24px, h: 10px, anchor: .top_start, offset_x: 30px, offset_y: 40px)
+        frame &trigger(w: 24px, h: 10px, anchor: .top_start, offset_inline: 30px, offset_block: 40px)
         stack &overlay(w: 80px, h: 40px) @portal(to: &panel)
             @anchor_to(&trigger, placement: .bottom_start) {
             stack &wrapper(w: 80px, h: 40px) {

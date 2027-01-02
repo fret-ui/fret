@@ -420,12 +420,9 @@ impl Swipe {
         };
         self.is_live(tree)
             && self.lease.has_capture_at(tree, owner)
-            && self.drawer.is_none_or(|drawer| {
-                matches!(
-                    self.lease.candidate_state(tree, drawer.id),
-                    Some(CandidateState::Pending | CandidateState::Claimed)
-                )
-            })
+            && self
+                .drawer
+                .is_none_or(|drawer| self.lease.has_active_candidate(tree, drawer.id))
     }
 
     pub(super) fn scroll_capture(self, tree: &UiTree) -> bool {

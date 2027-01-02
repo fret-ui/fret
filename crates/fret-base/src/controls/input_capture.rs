@@ -311,7 +311,7 @@ impl Default for InputCapture {
 }
 
 impl InputCapture {
-    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+    pub(crate) fn configure(&mut self, prop: TypedProps<'_>) {
         self.allow_modifiers = prop.bool("allow-modifiers", true);
         let max_strokes = prop.f64("max-strokes", 1.0);
         self.max_strokes = if max_strokes.is_finite() {
@@ -373,7 +373,7 @@ impl InputCapture {
             ..Projection::default()
         };
         if capturing {
-            proj.attr("data-capturing", "true");
+            proj.attr_static("data-capturing", "true");
         }
         projector.project(tree, &SPEC, control.root, None, proj);
         if let Some(trigger) = control.part(TRIGGER) {
@@ -383,7 +383,7 @@ impl InputCapture {
                 ..Projection::default()
             };
             if capturing {
-                trig_proj.attr("data-capturing", "true");
+                trig_proj.attr_static("data-capturing", "true");
             }
             let surface = tree.interaction_root(trigger);
             let writable = control.writable()

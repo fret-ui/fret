@@ -164,8 +164,8 @@ export component Main() {
                     key: "east",
                     item_key: "east",
                     a11y_label: "East",
-                    offset_x: 151px,
-                    offset_y: 62px,
+                    offset_inline: 151px,
+                    offset_block: 62px,
                     w: 36px,
                     h: 26px,
                 ) @wire(headless::RadialMenu::Item) as export part item
@@ -173,8 +173,8 @@ export component Main() {
                     key: "south",
                     item_key: "south",
                     a11y_label: "South",
-                    offset_x: 82px,
-                    offset_y: 111px,
+                    offset_inline: 82px,
+                    offset_block: 111px,
                     w: 36px,
                     h: 26px,
                 ) @wire(headless::RadialMenu::Item) as export part item
@@ -182,8 +182,8 @@ export component Main() {
                     key: "west",
                     item_key: "west",
                     a11y_label: "West",
-                    offset_x: 13px,
-                    offset_y: 62px,
+                    offset_inline: 13px,
+                    offset_block: 62px,
                     w: 36px,
                     h: 26px,
                 ) @wire(headless::RadialMenu::Item) as export part item
@@ -191,8 +191,8 @@ export component Main() {
                     key: "north",
                     item_key: "north",
                     a11y_label: "North",
-                    offset_x: 82px,
-                    offset_y: 13px,
+                    offset_inline: 82px,
+                    offset_block: 13px,
                     w: 36px,
                     h: 26px,
                 ) @wire(headless::RadialMenu::Item) as export part item

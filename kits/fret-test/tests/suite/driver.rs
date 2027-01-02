@@ -18,7 +18,7 @@ export component Test() {
             on click => set count = count + 100
         }
         stack(key: "panel", w: 100px, h: 60px, bg: #14181c) {
-            button(key: "later", a11y_label: "Save", w: 80px, h: 20px, offset_y: 20px) {
+            button(key: "later", a11y_label: "Save", w: 80px, h: 20px, offset_block: 20px) {
                 on click => set count = count + 2
                 on context_menu => set count = count + 20
             }
@@ -26,13 +26,13 @@ export component Test() {
                 on click => set count = count + 1
                 on context_menu => set count = count + 10
             }
-            drag_number &rough(key: "rough", value <=> roughness, min: 0.0, max: 1.0, offset_y: 40px) {
+            drag_number &rough(key: "rough", value <=> roughness, min: 0.0, max: 1.0, offset_block: 40px) {
                 frame(w: 20px, h: 20px) @wire(headless::DragNumber::Handle) as part handle
                 text_input(a11y_label: "Roughness", w: 60px, h: 20px) @wire(headless::DragNumber::Input) as part input
             }
         }
         stack(key: "clip", w: 100px, h: 10px, overflow: .clip) {
-            button(key: "clipped", a11y_label: "Clipped", offset_y: 12px, w: 80px, h: 6px)
+            button(key: "clipped", a11y_label: "Clipped", offset_block: 12px, w: 80px, h: 6px)
         }
         button(key: "zero", a11y_label: "Save", w: 0px, h: 0px)
         button(key: "offscreen", a11y_label: "Offscreen", w: 80px, h: 20px, y: 120px)

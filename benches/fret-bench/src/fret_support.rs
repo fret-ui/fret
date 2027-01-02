@@ -235,7 +235,7 @@ export component Main() {{
                 text(
                     row.label,
                     anchor: .top_start,
-                    offset_y: row.index * {ROW_HEIGHT}px,
+                    offset_block: row.index * {ROW_HEIGHT}px,
                     w: 100%,
                     h: {ROW_HEIGHT}px,
                     font_size: 12px,

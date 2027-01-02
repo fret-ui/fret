@@ -669,7 +669,7 @@ export component CombatVitalsTrack(
                     w: 2dp,
                     h: .fill,
                     anchor: .top_start,
-                    offset_x: (100% - 2dp) * divider / 4,
+                    offset_inline: (100% - 2dp) * divider / 4,
                     bg: $GameTokens.curtain,
                     a11y: .decorative,
                     hit: .none,

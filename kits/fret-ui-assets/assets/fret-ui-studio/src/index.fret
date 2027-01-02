@@ -15,9 +15,9 @@ export import "./components/command_palette.fret"
 
 export import "./components/compound/code_editor.fret"
 
-export import "./components/compound/s1.fret"
+export import "./components/compound/workbench_navigation.fret"
 
-export import "./components/compound/s2.fret"
+export import "./components/compound/assets_and_workspace.fret"
 
 export import "./components/context_menu.fret"
 

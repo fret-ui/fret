@@ -88,7 +88,7 @@ fn radial_angle_is_in_radians_and_distance_is_in_pixels() {
         UiValue::I64(-270),
         UiValue::U64(450),
     ] {
-        menu.configure(TypedProps::new(|name: &str| match name {
+        menu.configure(TypedProps::new(&|name: &str| match name {
             "start-angle" => angle.clone(),
             "deadzone" => UiValue::Length(fret_core::layout::Length::Px(16.0)),
             "drag-through" => UiValue::Bool(true),
@@ -109,7 +109,7 @@ fn radial_angle_is_in_radians_and_distance_is_in_pixels() {
         (UiValue::F64(f64::NAN), None),
         (UiValue::Null, None),
     ] {
-        menu.configure(TypedProps::new(|name: &str| match name {
+        menu.configure(TypedProps::new(&|name: &str| match name {
             "deadzone" => UiValue::I64(22),
             "stick-deadzone" => raw.clone(),
             _ => UiValue::Null,

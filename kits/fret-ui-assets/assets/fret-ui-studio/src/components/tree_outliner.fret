@@ -570,7 +570,7 @@ export component TreeOutliner(
                         overscroll: .contain,
                         key: "rows",
                         focusable: false,
-                    ) @wire(headless::ScrollArea::Viewport) as export part viewport: Skin<Paint> {
+                    ) as export part viewport: Skin<Paint> {
                         slot inline_list {
                             OutlinerInlineRows(
                                 show_guides: show_guides,

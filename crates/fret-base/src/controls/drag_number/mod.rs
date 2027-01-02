@@ -25,7 +25,7 @@ use fret_data::{
 };
 use smol_str::{SmolStr, format_smolstr};
 
-use crate::controls::pointer_lease::PointerLease;
+use crate::controls::pointer_lease::{PointerLease, PointerLeaseExt};
 use crate::{
     ControlKind, ControlPartSpec, ControlPortSpec, ControlProjector, ControlReadView, ControlSpec,
     ControlState, DraftPhase, EditProposal, EffectOp, PartCardinality as Count, PartId, PortKind,
@@ -154,17 +154,11 @@ pub(crate) struct Pressed {
 
 impl Pressed {
     pub fn cancel(self, tree: &mut UiTree) {
-        if !self.lease.release(tree) {
-            self.lease.cancel_candidate(tree, self.candidate);
-        }
+        self.lease.retire_candidate(tree, self.candidate);
     }
 
     pub fn capture_owner(self) -> OccupantId {
-        if self.lease.capture_token().is_some() {
-            self.lease.owner()
-        } else {
-            self.hit
-        }
+        self.lease.effective_capture_owner(self.hit)
     }
 }
 
@@ -411,7 +405,7 @@ impl Default for DragNumber {
 }
 
 impl DragNumber {
-    pub fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+    pub fn configure(&mut self, prop: TypedProps<'_>) {
         let (format, ime_syntax, text_edit) = (self.format, self.ime_syntax, self.text_edit);
         let pressed = self.pressed;
         *self = Self::from_props(prop);
@@ -421,7 +415,7 @@ impl DragNumber {
         self.text_edit = text_edit;
     }
 
-    pub fn from_props(prop: TypedProps<impl Fn(&str) -> UiValue>) -> Self {
+    pub fn from_props(prop: TypedProps<'_>) -> Self {
         let wrap_around = prop.bool("wrap-around", false);
         let [min, max] = if wrap_around {
             prop.numeric_bounds(0.0, 360.0)
@@ -1320,7 +1314,7 @@ fn fill_uses_each_configured_soft_endpoint_or_its_hard_fallback() {
         ([None, None, Some(0.), Some(1.)], 2., 1.),
         ([None, None, None, Some(10.)], 5., 0.),
     ] {
-        let number = DragNumber::from_props(TypedProps::new(|name: &str| {
+        let number = DragNumber::from_props(TypedProps::new(&|name: &str| {
             ["minimum", "maximum", "soft-min", "soft-max"]
                 .iter()
                 .position(|&key| key == name)

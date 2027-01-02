@@ -1763,7 +1763,7 @@ fn intrinsic_lengths_reject_policy_values_before_emission() {
         "margin_start",
         "inset_top",
         "radius",
-        "offset_x",
+        "offset_inline",
         "min",
         "font_size",
         "stroke_width",

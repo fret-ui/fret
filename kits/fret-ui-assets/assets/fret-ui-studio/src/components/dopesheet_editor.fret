@@ -439,7 +439,7 @@ export component DopesheetEditor(
                                 key: f"ds_row_{track.id}",
                                 w: 1fr,
                                 anchor: .top_start,
-                                offset_y: top - scroll_y,
+                                offset_block: top - scroll_y,
                                 h: extent,
                                 overflow: .clip,
                                 align_y: .center,

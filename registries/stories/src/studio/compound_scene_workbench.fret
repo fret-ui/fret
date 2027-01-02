@@ -160,7 +160,7 @@ component Orbit(radius: Length, angle: Angle, diameter: Length, tint: Color) {
         frame(
             size: diameter,
             anchor: .end,
-            offset_x: diameter * 0.5,
+            offset_inline: diameter * 0.5,
             radius: $studio::StudioTokens.radius.pill,
             bg: tint,
             border: { width: 2px, color: $studio::StudioTokens.surface.viewport },

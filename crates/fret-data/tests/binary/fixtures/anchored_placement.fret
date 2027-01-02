@@ -3,8 +3,8 @@ extern popup_open: Bool
 
 export component Main() {
     stack &panel(w: 200dp, h: 150dp) @portal_host(space: .local, clip: .surface, modal: .local) {
-        frame &middle(w: 40dp, h: 30dp, anchor: .top_start, offset_x: 80dp, offset_y: 60dp)
-        frame &edge(w: 10dp, h: 10dp, anchor: .top_start, offset_x: 185dp, offset_y: 125dp)
+        frame &middle(w: 40dp, h: 30dp, anchor: .top_start, offset_inline: 80dp, offset_block: 60dp)
+        frame &edge(w: 10dp, h: 10dp, anchor: .top_start, offset_inline: 185dp, offset_block: 125dp)
         frame &offset(w: 20dp, h: 10dp)
             @portal(to: &panel)
             @anchor_to(&middle, placement: .bottom_start, gap: 5dp, cross_offset: 3dp)
@@ -40,8 +40,8 @@ export component Main() {
             w: 25dp,
             h: 20dp,
             anchor: .top_start,
-            offset_x: 30dp,
-            offset_y: 40dp,
+            offset_inline: 30dp,
+            offset_block: 40dp,
             overflow: .clip,
         ) {
             frame &reference(w: 10dp, h: 10dp, anchor: .top_start)

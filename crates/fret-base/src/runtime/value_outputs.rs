@@ -437,7 +437,7 @@ impl BaseRuntime {
                     control.port.writer_authority(store) != WriterAuthority::ReadOnly;
                 let (pages, can_prev, can_next) = carousel.scalar_outputs_for_props(
                     control,
-                    crate::controls::props::TypedProps::new(|key| {
+                    crate::controls::props::TypedProps::new(&|key| {
                         mount
                             .projected_property(tree, store, control.root, key)
                             .unwrap_or_default()
@@ -760,7 +760,7 @@ impl BaseRuntime {
                         };
                         carousel.measured_can_loop_if_matching(
                             slides,
-                            crate::controls::props::TypedProps::new(|key| {
+                            crate::controls::props::TypedProps::new(&|key| {
                                 properties
                                     .iter()
                                     .rfind(|(name, _)| *name == key)
@@ -773,7 +773,7 @@ impl BaseRuntime {
                 .flatten();
             let (pages, can_prev, can_next) = Carousel::candidate_outputs(
                 slides,
-                crate::controls::props::TypedProps::new(|key| {
+                crate::controls::props::TypedProps::new(&|key| {
                     properties
                         .iter()
                         .rfind(|(name, _)| *name == key)

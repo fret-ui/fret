@@ -216,11 +216,7 @@ impl UiTree {
         false
     }
 
-    pub(super) fn scroll_key<const TRACE: bool>(
-        &mut self,
-        path: &InputPath,
-        stroke: &KeyStroke,
-    ) -> bool {
+    pub(super) fn scroll_key(&mut self, path: &InputPath, stroke: &KeyStroke) -> bool {
         use KeyCode::{Arrow, End, Home, PageDown, PageUp, Space};
         use NavDirection::{Down, Left, Right, Up};
         if !matches!(
@@ -247,7 +243,7 @@ impl UiTree {
             let trace_axis =
                 |decision| std::array::from_fn(|index| (index == axis).then_some(decision));
             if limit[axis] == 0.0 {
-                if TRACE {
+                if self.is_tracing() {
                     self.trace_scroll_candidate(id, id, trace_axis(ScrollDecision::Chained));
                 }
                 continue;
@@ -282,7 +278,7 @@ impl UiTree {
             };
             offset[axis] = next;
             let moved = self.set_scroll_offset(id, offset);
-            if TRACE {
+            if self.is_tracing() {
                 let decision = if moved {
                     self.trace_decision(RoutingReason::Scrolled, None, Some(id));
                     ScrollDecision::Scrolled

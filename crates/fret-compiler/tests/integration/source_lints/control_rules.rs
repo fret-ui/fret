@@ -257,6 +257,55 @@ export component App(form: Form, draft: String, value: String, if_empty: String?
 }
 
 #[test]
+fn slot_wire_projects_only_the_declared_controller_role() {
+    let template = r#"
+component Area() wraps headless::ScrollArea {
+    col {
+        slot viewport(wire: headless::ScrollArea::Viewport) {
+            scroll_view WIRE { when .STATE { opacity: 0.8 } }
+        }
+    }
+}
+component Relay() {
+    Area() { fill viewport => slot outer }
+}
+export component App() {
+    PARENT {
+        AREA() { fill SLOT { scroll_view WIRE { when .STATE { opacity: 0.8 } } } }
+    }
+}
+"#;
+    for (area, slot, parent) in [
+        ("Area", "viewport", "col"),
+        ("Relay", "outer", "col"),
+        ("Relay", "outer", "button"),
+    ] {
+        let source = template
+            .replace("AREA", area)
+            .replace("SLOT", slot)
+            .replace("PARENT", parent);
+        for (state, count) in [("focus_visible", 0), ("active", 0), ("checked", 2)] {
+            let rule = "unprojected_control_pseudo";
+            let diagnostics = |wire: &str| {
+                let source = source.replace("STATE", state).replace("WIRE", wire);
+                let output = check(&source, "");
+                assert_output_lint_count(&source, &output, rule, count);
+                output
+                    .diagnostics
+                    .into_iter()
+                    .filter(|d| d.code == rule)
+                    .map(|d| d.message)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                diagnostics(""),
+                diagnostics("@wire(headless::ScrollArea::Viewport)")
+            );
+        }
+    }
+}
+
+#[test]
 fn control_pseudo_lint_uses_the_projection_of_the_actual_part() {
     let rule = "unprojected_control_pseudo";
     for state in [

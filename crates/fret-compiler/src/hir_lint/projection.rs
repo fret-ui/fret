@@ -88,6 +88,7 @@ fn supports(
     node: &HirNode,
     tag: &str,
     controller: Option<Controller>,
+    wire: Option<&str>,
     state: &str,
 ) -> bool {
     let prop = |k: &str| sema::component::node_prop_expr(b, node, k);
@@ -103,7 +104,6 @@ fn supports(
         })
     };
     let native = Controller::for_node_tag(tag);
-    let wire = wire_role(b, node);
     let bound = wire.is_some();
     let attached = controller.or(native);
     if directive(D::AttachTo)
@@ -228,22 +228,24 @@ impl Walk<'_> {
                 continue;
             };
             let actual = sema::nominal_name(b, n.tag).unwrap_or_default();
-            let controller = if is_root(b, target) {
-                wrapped
-            } else if wire_role(b, n).is_some() {
-                parent.controller.or(wrapped)
-            } else {
-                None
-            };
+            // A fill's lexical parent can belong to a different controller.
+            let endpoint = sema::component::structure::node_wire(b, n).or_else(|| {
+                let typed = self.inputs.typed.get(&self.owner)?;
+                sema::component::builtin_wire(typed.slot_wires.get(&target)?)
+            });
+            let local_wire = endpoint.and_then(|wire| wire.spec()).map(|spec| spec.name);
+            let root = is_root(b, target);
+            let controller = endpoint
+                .and_then(|wire| Controller::for_tag(wire.controller_spec()?.tag))
+                .or(wrapped.filter(|_| root));
             let custom = self
                 .inputs
                 .scopes
                 .get(&self.owner.file)
                 .is_some_and(|scope| scope.resolve(&actual).is_some());
             let forwarded = forwards_props(b, n);
-            let root = is_root(b, target);
             let projected = root && wrapped.is_some_and(|c| states(c, None).contains(&state));
-            let wire = wire_role(b, n).or_else(|| {
+            let wire = local_wire.or_else(|| {
                 let sym = self.inputs.scopes.get(&self.owner.file)?.resolve(&actual)?;
                 Some(
                     self.inputs
@@ -268,7 +270,7 @@ impl Walk<'_> {
                 || projected
                 || keyboard
                 || forwarded && root && wrapped.is_none()
-                || supports(b, n, &actual, controller, state))
+                || supports(b, n, &actual, controller, local_wire, state))
             {
                 unavailable |= axis;
             }
@@ -401,5 +403,5 @@ fn keyboard_press(
             Some("trigger")
         ) | (Some(CheckboxGroup | ToggleGroup | RadioGroup), Some("item"))
             | (Some(Typewriter), Some("advance"))
-    ) || layout::action_role(role) && supports(b, n, tag, controller, "focus_visible")
+    ) || layout::action_role(role) && supports(b, n, tag, controller, wire, "focus_visible")
 }

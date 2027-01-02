@@ -1072,6 +1072,65 @@ impl Assist<'_> {
                 return Some((replace, self.choices(byte, |kind| kind == SymbolKind::Skin)));
             }
         }
+        if let Some(record) = ctx(K::RecordExpr)
+            && !record
+                .children()
+                .filter(|node| node.kind() == K::RecordField && contains(node, byte))
+                .any(|field| {
+                    tokens(&field)
+                        .any(|token| token.kind() == K::Colon && token.range().end as usize <= byte)
+                })
+        {
+            let exists = |label: &str| {
+                ast::children::<ast::RecordField>(record).any(|item| {
+                    !contains(item.syntax(), byte)
+                        && item
+                            .key()
+                            .and_then(|key| key.identifier())
+                            .is_some_and(|token| token.text() == label)
+                })
+            };
+            let suffix =
+                if ctx(K::RecordField).is_some_and(|field| ast::token(field, K::Colon).is_some()) {
+                    ""
+                } else {
+                    ": "
+                };
+            if let Some((key, fields)) = self.property_record_fields(record, byte) {
+                let choices = fields
+                    .into_iter()
+                    .filter(|field| !exists(field))
+                    .map(|field| {
+                        let mut choice = Candidate::new(field, Item::FIELD, key.clone());
+                        choice.suffix = suffix;
+                        choice
+                    })
+                    .collect();
+                return Some((replace, choices));
+            }
+            if let Some(declaration) = self.record_type(record, byte) {
+                let choices = declaration
+                    .node
+                    .children()
+                    .filter(|node| node.kind() == K::Field)
+                    .filter_map(|field| {
+                        let (label, _) = declaration_name(&field)?;
+                        if exists(&label) {
+                            return None;
+                        }
+                        let mut choice = Candidate::new(
+                            label,
+                            Item::FIELD,
+                            self.detail(declaration.document, &field),
+                        )
+                        .with_metadata(&field);
+                        choice.suffix = suffix;
+                        Some(choice)
+                    })
+                    .collect();
+                return Some((replace, choices));
+            }
+        }
         if let Some(actuals) = ctx(K::Actuals).and_then(|node| ast::Actuals::cast(node.clone()))
             && let Some(has_binding) = actual_key_position(&actuals, replace, byte)
             && let Some(owner) = self.owner(actuals.syntax())
@@ -1139,80 +1198,6 @@ impl Assist<'_> {
                 })
                 .collect::<Vec<_>>();
             return Some((replace, candidates));
-        }
-        if let Some(record) = ctx(K::RecordExpr)
-            && !record
-                .children()
-                .filter(|node| node.kind() == K::RecordField && contains(node, byte))
-                .any(|field| {
-                    tokens(&field)
-                        .any(|token| token.kind() == K::Colon && token.range().end as usize <= byte)
-                })
-        {
-            let exists = |label: &str| {
-                ast::children::<ast::RecordField>(record).any(|item| {
-                    !contains(item.syntax(), byte)
-                        && item
-                            .key()
-                            .and_then(|key| key.identifier())
-                            .is_some_and(|token| token.text() == label)
-                })
-            };
-            let suffix =
-                if ctx(K::RecordField).is_some_and(|field| ast::token(field, K::Colon).is_some()) {
-                    ""
-                } else {
-                    ": "
-                };
-            if let Some(actual) = ctx(K::Actual).and_then(|node| ast::Actual::cast(node.clone()))
-                && let Some(key) = actual.key().and_then(|key| key.identifier())
-                && let Some(owner) = self.owner(actual.syntax())
-                && let Some(declaration) = self.find(byte, &[K::Component], &owner)
-                && !component_members(declaration.node.clone(), K::Param)
-                    .iter()
-                    .any(|param| param.label == key.text())
-            {
-                let mut fields = BTreeSet::new();
-                for (tag, root) in self.forwarded_roots(&declaration) {
-                    if !inapplicable(tag, key.text()) {
-                        fields.extend(root.target.allowed_record_fields(key.text()));
-                    }
-                }
-                if !fields.is_empty() {
-                    let choices = fields
-                        .into_iter()
-                        .filter(|field| !exists(field))
-                        .map(|field| {
-                            let mut choice = Candidate::new(field, Item::FIELD, key.text());
-                            choice.suffix = suffix;
-                            choice
-                        })
-                        .collect();
-                    return Some((replace, choices));
-                }
-            }
-            if let Some(declaration) = self.record_type(record, byte) {
-                let choices = declaration
-                    .node
-                    .children()
-                    .filter(|node| node.kind() == K::Field)
-                    .filter_map(|field| {
-                        let (label, _) = declaration_name(&field)?;
-                        if exists(&label) {
-                            return None;
-                        }
-                        let mut choice = Candidate::new(
-                            label,
-                            Item::FIELD,
-                            self.detail(declaration.document, &field),
-                        )
-                        .with_metadata(&field);
-                        choice.suffix = suffix;
-                        Some(choice)
-                    })
-                    .collect();
-                return Some((replace, choices));
-            }
         }
         let qualifier = text[replace.start..byte]
             .rsplit_once("::")
@@ -1579,6 +1564,57 @@ impl Assist<'_> {
                 )
             }
         }
+    }
+
+    fn property_record_fields(
+        &self,
+        record: &SyntaxNode,
+        byte: usize,
+    ) -> Option<(String, BTreeSet<&'static str>)> {
+        let parent = record.parent()?;
+        let layer = parent.kind() == K::ListExpr;
+        let value = if layer { parent.parent()? } else { parent };
+        let site = match value.kind() {
+            K::Binding => value.parent()?,
+            K::Property => value,
+            _ => return None,
+        };
+        let key = ast::child::<ast::SurfaceKey>(site)?.identifier()?;
+        let key = key.text();
+        if layer && key != "box_shadow" {
+            return None;
+        }
+        let mut fields = BTreeSet::new();
+        let native = if site.kind() == K::Actual {
+            let owner = self.owner(site)?;
+            if let Some(declaration) = self.find(byte, &[K::Component], &owner) {
+                if component_members(declaration.node.clone(), K::Param)
+                    .iter()
+                    .any(|param| param.label == key)
+                {
+                    return None;
+                }
+                let mut forwarded = false;
+                for (tag, root) in self.forwarded_roots(&declaration) {
+                    if !inapplicable(tag, key) {
+                        fields.extend(root.target.allowed_record_fields(key));
+                        forwarded |= root.target.allows_property(key);
+                    }
+                }
+                forwarded
+            } else {
+                !inapplicable(self.tag(&owner)?, key)
+            }
+        } else {
+            true
+        };
+        if native && matches!(key, "box_shadow" | "text_shadow") {
+            fields.extend(["blur", "color", "offset_x", "offset_y"]);
+            if key == "box_shadow" {
+                fields.extend(["inset", "spread"]);
+            }
+        }
+        (!fields.is_empty()).then(|| (key.to_owned(), fields))
     }
 
     fn record_type(&self, record: &SyntaxNode, byte: usize) -> Option<Declaration<'_>> {
@@ -2404,7 +2440,17 @@ fn actual_key_position(actuals: &ast::Actuals, replace: ByteSpan, byte: usize) -
         if let Some(Expr::Name(name)) = actual.expression() {
             return (spelling(name.syntax()).1 == replace).then_some(false);
         }
-        return None;
+        // A partial identifier such as offset_ can be a recovered positional
+        // argument. Only replace a complete error node, never a value fragment.
+        return actual
+            .syntax()
+            .children()
+            .any(|node| {
+                node.kind() == K::ErrorNode
+                    && bytes(node.range()) == replace
+                    && replace.start < byte
+            })
+            .then_some(false);
     }
     argument_gap(actuals.syntax(), replace, byte).then_some(false)
 }

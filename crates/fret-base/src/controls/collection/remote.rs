@@ -198,7 +198,7 @@ struct SettledResults {
 impl RemoteResults {
     pub(super) fn configure(
         &mut self,
-        props: TypedProps<impl Fn(&str) -> UiValue>,
+        props: TypedProps<'_>,
         query: u64,
         declarative: bool,
         page_keys: impl FnOnce() -> Vec<RowKey>,

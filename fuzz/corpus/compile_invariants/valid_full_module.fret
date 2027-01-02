@@ -89,7 +89,12 @@ export component Main(tone: Tone = .Neutral) {
         color: $Palette.ink,
         skin: CardSkin(tone: tone),
     ) @theme(patch: { $Palette.ink: #ffffff }) as export part card: Skin<Paint> {
-        col(gap: $Palette.gap) {
+        col(
+            gap: $Palette.gap,
+            offset_inline: 2dp,
+            offset_block: 3dp,
+            box_shadow: { offset_x: -1dp, offset_y: 2dp, color: $Palette.ink },
+        ) {
             Helper(label: "named", b: 3, a: total)
             button(key: "ping", w: 96dp) {
                 on click => emit AppBus::ping()

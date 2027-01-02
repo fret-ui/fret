@@ -163,7 +163,7 @@ impl Collection {
                             }
                         }
                         if !self.removable(tree, key) {
-                            projection.attr("data-disabled", "true");
+                            projection.attr_static("data-disabled", "true");
                             projection.semantics.aria_disabled = true;
                         }
                         if let Some(reason) = metadata.and_then(|item| item.reason.as_ref()) {
@@ -232,7 +232,7 @@ impl Collection {
             set_text(tree, label, fallback.as_deref().unwrap_or(&resolved));
             let mut projection = Projection::default();
             if placeholder {
-                projection.attr("data-placeholder", "true");
+                projection.attr_static("data-placeholder", "true");
             }
             projector.project(tree, control.spec, label, Some(VALUE_LABEL), projection);
         }
@@ -271,7 +271,7 @@ impl Collection {
             let mut projection = Projection::default();
             projection.pseudo.set(P::DISABLED, !enabled);
             if !enabled {
-                projection.attr("data-disabled", "true");
+                projection.attr_static("data-disabled", "true");
             }
             projection.semantics.actions = activatable(enabled);
             projection.semantics.aria_disabled = !enabled;
@@ -467,17 +467,17 @@ impl Collection {
             },
         );
         if self.results_error() {
-            projection.attr("data-error", "true");
+            projection.attr_static("data-error", "true");
             projection.semantics.description = self.remote.failure.clone();
         }
         if self.loading() {
-            projection.attr("data-loading", "true");
+            projection.attr_static("data-loading", "true");
             let mut properties = fret_core::semantics::SemanticsProperties::default();
             properties.busy = Some(true);
             projection.semantics.properties = Some(Arc::new(properties));
         }
         if self.composing(tree) {
-            projection.attr("data-composing", "true");
+            projection.attr_static("data-composing", "true");
         }
         let count = if self.remote.stale_delivery {
             0
@@ -854,7 +854,7 @@ impl Collection {
             ..Default::default()
         };
         projection.pseudo.set(P::SELECTED, selected);
-        projection.attr("data-selected", if selected { "true" } else { "false" });
+        projection.attr_bool("data-selected", selected);
         if let Some(position) = position {
             let edge = match (position == 0, position + 1 == self.len()) {
                 (true, true) => "only",
@@ -862,7 +862,7 @@ impl Collection {
                 (false, true) => "last",
                 _ => "middle",
             };
-            projection.attr("data-member-edge", edge);
+            projection.attr_static("data-member-edge", edge);
         }
         projection.semantics.actions = activatable(
             visible
@@ -875,7 +875,7 @@ impl Collection {
         projection.semantics.inert = self.blocked();
         projection.semantics.aria_disabled = visible && !enabled;
         if visible && !enabled {
-            projection.attr("data-disabled", "true");
+            projection.attr_static("data-disabled", "true");
         }
         if let Some(item) = option {
             projection.semantics.label = Some(item.label.clone());
@@ -898,7 +898,7 @@ impl Collection {
                 let Some(node) = node else { continue };
                 let mut ink = Projection::default();
                 if visible && !enabled {
-                    ink.attr("data-disabled", "true");
+                    ink.attr_static("data-disabled", "true");
                 }
                 projector.project(tree, control.spec, node, Some(part), ink);
             }
@@ -914,7 +914,7 @@ impl Collection {
     ) {
         projection.semantics.label = Some(result.label.clone());
         projection.attr("data-label", result.label.clone());
-        projection.attr("data-key", result.action.0.to_string());
+        projection.attr("data-key", smol_str::format_smolstr!("{}", result.action.0));
         if let Some(shortcut) = &result.shortcut {
             projection.attr("data-shortcut", shortcut.clone());
             let properties = projection

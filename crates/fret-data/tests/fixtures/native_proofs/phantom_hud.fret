@@ -80,8 +80,8 @@ component SkillWheel() wraps headless::RadialMenu {
             row &sector(
                 skin: SkillSector,
                 anchor: .center,
-                offset_x: [128dp, 90dp, 0dp, -90dp, -128dp, -90dp, 0dp, 90dp][index],
-                offset_y: [0dp, 80dp, 110dp, 80dp, 0dp, -80dp, -110dp, -80dp][index],
+                offset_inline: [128dp, 90dp, 0dp, -90dp, -128dp, -90dp, 0dp, 90dp][index],
+                offset_block: [0dp, 80dp, 110dp, 80dp, 0dp, -80dp, -110dp, -80dp][index],
                 a11y_label: skill,
             ) @wire(headless::RadialMenu::Item) {
                 text &skill_label_text(skill, color: $hud.paper, font_weight: 700)
@@ -96,11 +96,11 @@ export component PhantomHud() {
         frame(w: .fill, h: 176dp, anchor: .bottom, bg: #130d18, hit: .none)
         render_slot &arena(id: 8, w: .fill, h: .fill, margin_top: 138dp, margin_bottom: 128dp, hit: .passthrough)
 
-        col(anchor: .top_start, offset_x: 39dp, offset_y: 23dp, gap: 4dp, hit: .none) {
+        col(anchor: .top_start, offset_inline: 39dp, offset_block: 23dp, gap: 4dp, hit: .none) {
             text("BREACH DIVISION       /       THE CINDER VAULT", color: $hud.amber, font_size: 11dp, font_weight: 700)
             text &title("PHANTOM // RIFT", font_size: 57dp, font_weight: 900, truncate: true)
         }
-        col &status(w: 259dp, anchor: .top_end, offset_x: -40dp, offset_y: 34dp, pad: 11dp, gap: 4dp, bg: $hud.plate, hit: .none) {
+        col &status(w: 259dp, anchor: .top_end, offset_inline: -40dp, offset_block: 34dp, pad: 11dp, gap: 4dp, bg: $hud.plate, hit: .none) {
             text("VESPER  /  RIFT OPERATIVE", color: $hud.amber)
             row(h: 19dp, gap: 8dp, align_y: .center) {
                 text("HP", w: 26dp)
@@ -110,7 +110,7 @@ export component PhantomHud() {
                 text &health_label(hp_label, w: 56dp)
             }
         }
-        col &sentinel(anchor: .top_start, offset_x: 36dp, offset_y: 178dp, gap: 4dp) {
+        col &sentinel(anchor: .top_start, offset_inline: 36dp, offset_block: 178dp, gap: 4dp) {
             text("ENGAGEMENT / 04", color: $hud.amber, font_size: 11dp)
             text("CORE SENTINEL", font_size: 23dp, font_weight: 800)
             stack(w: 150dp, h: 3dp, bg: $hud.edge) {
@@ -118,7 +118,7 @@ export component PhantomHud() {
             }
         }
 
-        col(anchor: .bottom_start, offset_x: 39dp, offset_y: -34dp, gap: 5dp) {
+        col(anchor: .bottom_start, offset_inline: 39dp, offset_block: -34dp, gap: 5dp) {
             text("FIELD COMMANDS", color: $hud.dim)
             row(gap: 6dp) {
                 row &strike(skin: CommandKey, hit: .opaque, a11y_label: "Strike") {
@@ -141,17 +141,17 @@ export component PhantomHud() {
                 }
             }
         }
-        col(anchor: .bottom_end, offset_x: -35dp, offset_y: -29dp, gap: 4dp) {
+        col(anchor: .bottom_end, offset_inline: -35dp, offset_block: -29dp, gap: 4dp) {
             text &cooldown_skill(skill_label, color: $hud.amber)
             text &cooldown(cooldown_label, font_size: 13dp)
             RiftCharge &ultimate()
             text &charge_prompt(gamepad ? "HOLD  A  /  ULTIMATE" : "HOLD  SPACE  /  ULTIMATE", color: $hud.dim)
         }
         text &input_prompt(gamepad ? "LS MOVE   /   RS AIM   /   A SELECT" : "ARROWS MOVE   /   ENTER SELECT   /   R RELAY",
-            anchor: .bottom_start, offset_x: 40dp, offset_y: -10dp, font_size: 11dp, color: $hud.dim)
+            anchor: .bottom_start, offset_inline: 40dp, offset_block: -10dp, font_size: 11dp, color: $hud.dim)
 
         if dialogue {
-            col &transmission(w: 488dp, h: 126dp, anchor: .bottom_center, offset_y: -62dp, pad: 16dp, gap: 5dp, bg: $hud.plate, hit: .none) {
+            col &transmission(w: 488dp, h: 126dp, anchor: .bottom_center, offset_block: -62dp, pad: 16dp, gap: 5dp, bg: $hud.plate, hit: .none) {
                 text("VESPER  /  OPEN CHANNEL", color: $hud.amber, font_size: 11dp)
                 text &dialogue_copy(line, font_size: 20dp)
             }
@@ -164,7 +164,7 @@ export component PhantomHud() {
             }
         }
         if paused {
-            frame &pause_banner(w: 335dp, h: 61dp, anchor: .top, offset_y: 176dp, bg: $hud.plate, hit: .none) {
+            frame &pause_banner(w: 335dp, h: 61dp, anchor: .top, offset_block: 176dp, bg: $hud.plate, hit: .none) {
                 text &pause_copy("ARENA PAUSED", anchor: .center, font_size: 27dp, font_weight: 800, color: $hud.amber)
             }
         }

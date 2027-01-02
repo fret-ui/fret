@@ -140,7 +140,7 @@ impl PinInput {
         projection.pseudo.set(P::INVALID, invalid && !private);
         projection.pseudo.set(P::SELECTED, selected && !private);
         // Native accessibility edits need the PIN policy before Core limits the draft.
-        projection.attr("data-pin-pattern", self.pattern.as_str());
+        projection.attr_static("data-pin-pattern", self.pattern.as_str());
         projection.attr(
             "data-pin-length",
             smol_str::format_smolstr!("{}", self.length),
@@ -229,12 +229,9 @@ impl PinInput {
                     .as_ref()
                     .is_some_and(|(byte, _)| selection.contains(byte));
                 projection.pseudo.set(P::SELECTED, focus && selected);
-                projection.attr("data-filled", bool_attr(ch.is_some()));
-                projection.attr(
-                    "data-active",
-                    bool_attr(active_caret_slot || focus && selected),
-                );
-                projection.attr("data-caret", bool_attr(show_caret));
+                projection.attr_bool("data-filled", ch.is_some());
+                projection.attr_bool("data-active", active_caret_slot || focus && selected);
+                projection.attr_bool("data-caret", show_caret);
             }
             projector.project(tree, control.spec, node, Some(SLOT), projection);
             if let Some(target) = pin_slot_text(tree, node, input) {
@@ -268,7 +265,7 @@ impl PinInput {
                     .take_while(|&id| id != control.root)
                     .any(|id| id == slot)
             });
-            projection.attr("data-active", bool_attr(visible));
+            projection.attr_bool("data-active", visible);
             projector.project(tree, control.spec, caret.node, Some(CARET), projection);
         }
     }
@@ -442,10 +439,6 @@ fn pin_slot_text(tree: &UiTree, slot: NodeId, input: Option<NodeId>) -> Option<N
         pending.extend(tree.children(node).iter().rev().copied());
     }
     None
-}
-
-fn bool_attr(value: bool) -> &'static str {
-    if value { "true" } else { "false" }
 }
 
 fn set_pin_secret(tree: &mut UiTree, input: NodeId, secret: bool) {

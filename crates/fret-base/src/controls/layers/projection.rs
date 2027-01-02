@@ -8,68 +8,9 @@ use crate::{
 
 use super::*;
 
-pub(in crate::runtime) enum SubtreeVisit<T> {
-    Found(T),
-    Descend,
-    SkipChildren,
-}
-
-fn next_subtree_node(
-    tree: &UiTree,
-    root: NodeId,
-    mut current: NodeId,
-    descend: bool,
-) -> Option<NodeId> {
-    if descend && let Some(&first_child) = tree.children(current).first() {
-        return Some(first_child);
-    }
-    loop {
-        let parent = tree.parent(current)?;
-        let siblings = tree.children(parent);
-        if let Some(pos) = siblings.iter().position(|&node| node == current)
-            && let Some(&next) = siblings.get(pos + 1)
-        {
-            return Some(next);
-        }
-        if parent == root {
-            return None;
-        }
-        current = parent;
-    }
-}
-
-pub(in crate::runtime) fn find_in_subtree<T>(
-    tree: &UiTree,
-    root: NodeId,
-    mut visit: impl FnMut(NodeId) -> SubtreeVisit<T>,
-) -> Option<T> {
-    let mut current = *tree.children(root).first()?;
-    loop {
-        let descend = match visit(current) {
-            SubtreeVisit::Found(value) => return Some(value),
-            SubtreeVisit::Descend => true,
-            SubtreeVisit::SkipChildren => false,
-        };
-        current = next_subtree_node(tree, root, current, descend)?;
-    }
-}
-
-pub(in crate::runtime) fn visit_subtree_mut(
-    tree: &mut UiTree,
-    root: NodeId,
-    mut visit: impl FnMut(&mut UiTree, NodeId) -> bool,
-) {
-    let Some(mut current) = tree.children(root).first().copied() else {
-        return;
-    };
-    loop {
-        let descend = visit(tree, current);
-        let Some(next) = next_subtree_node(tree, root, current, descend) else {
-            return;
-        };
-        current = next;
-    }
-}
+pub(in crate::runtime) use crate::controls::subtree::{
+    SubtreeVisit, find_in_subtree, visit_subtree_mut,
+};
 
 impl Layers {
     pub(in crate::runtime) fn find_wrapped_trigger(
@@ -379,7 +320,7 @@ impl Layers {
             }
             if part == CONTENT {
                 if (self.requested_open && self.hover.warm_open) || self.hover.instant_close {
-                    next.attr("data-instant", "group");
+                    next.attr_static("data-instant", "group");
                 }
                 let (title, description) = self.relation_targets(tree, control);
                 next.semantics.labelled_by = title;
@@ -404,30 +345,28 @@ impl Layers {
             }
             let is_transparent_wrapper = (part == TRIGGER && trigger_wrapper) || close_wrapper;
             tree.set_control_suppress_default_click(binding.node, is_transparent_wrapper);
-            let spec = if part == TRIGGER && trigger_wrapper {
-                &ControlSpec {
-                    projections: TRIGGER_WRAPPER,
-                    ..*control.spec
-                }
+            let rules = if part == TRIGGER && trigger_wrapper {
+                TRIGGER_WRAPPER
             } else if close_wrapper {
-                &ControlSpec {
-                    projections: CLOSE_WRAPPER,
-                    ..*control.spec
-                }
+                CLOSE_WRAPPER
             } else if part == CONTENT
                 && self.kind == ControlKind::Dialog
                 && tree
                     .authored_semantics(binding.node)
                     .is_some_and(|node| node.role == Role::AlertDialog)
             {
-                &ControlSpec {
-                    projections: ALERT_DIALOG.projections,
-                    ..*control.spec
-                }
+                ALERT_DIALOG.projections
             } else {
-                control.spec
+                control.spec.projections
             };
-            projector.project_with_attrs(tree, spec, binding.node, Some(part), next, &shared_attrs);
+            projector.project_rules_with_attrs(
+                tree,
+                binding.node,
+                rules,
+                Some(part),
+                next,
+                &shared_attrs,
+            );
         }
     }
 }

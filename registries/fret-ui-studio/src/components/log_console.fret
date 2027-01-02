@@ -324,9 +324,7 @@ export component LogConsole(
                             overscroll: .contain,
                             bg: $StudioTokens.surface.input,
                             a11y_label: label,
-                        )
-                            @wire(headless::ScrollArea::Viewport)
-                            as export part viewport: Skin<Layout, Paint> {
+                        ) as export part viewport: Skin<Layout, Paint> {
                             when .high_contrast { pad_end: $StudioTokens.scrollbar.track_width }
                             if let window = virtual_rows {
                                 if !show_empty {

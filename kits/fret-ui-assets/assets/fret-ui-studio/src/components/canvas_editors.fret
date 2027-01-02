@@ -742,9 +742,9 @@ export component BezierCurve(
                         },
                         w: 12dp,
                         h: 100% + 10dp,
-                        offset_y: -5dp,
+                        offset_block: -5dp,
                         anchor: .top_start,
-                        offset_x: pct(handle.x * 100.0) - 6dp,
+                        offset_inline: pct(handle.x * 100.0) - 6dp,
                         active: handle.active,
                         value: handle.y,
                         disabled: disabled,
@@ -914,7 +914,7 @@ export component GradientRamp(
                     StopHandleSlider(
                         w: 100% + 16dp,
                         anchor: .top_start,
-                        offset_x: -8dp,
+                        offset_inline: -8dp,
                         h: 100%,
                         label: t("fret-ui-studio-active-stop"),
                         value: active.position,
@@ -928,8 +928,8 @@ export component GradientRamp(
                     if stop.id != view.active?.id {
                         StudioButtonSurface(
                             anchor: .top_start,
-                            offset_x: pct(stop.position * 100.0) - 8dp,
-                            offset_y: 4dp,
+                            offset_inline: pct(stop.position * 100.0) - 8dp,
+                            offset_block: 4dp,
                             hit_slop: 4dp,
                             disabled: disabled,
                             a11y_label: t(

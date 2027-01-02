@@ -1727,7 +1727,7 @@ impl UiTree {
         })
     }
 
-    pub(super) fn dispatch_pending_keymap<const TRACE: bool>(
+    pub(super) fn dispatch_pending_keymap(
         &mut self,
         surface: NodeId,
         focus: Option<NodeId>,
@@ -1791,20 +1791,15 @@ impl UiTree {
             let _ = self.remove_pending_chord(index);
             self.request_anim_frame(surface);
             self.input.shortcut_availability = Some(CommandAvailability::Disabled { reason: None });
-            return Some(self.trace_keymap_route::<TRACE>(
-                surface,
-                target,
-                RoutingVerdict::Command,
-            ));
+            return Some(self.trace_keymap_route(surface, target, RoutingVerdict::Command));
         }
         if repeat {
             let matched = pending
                 .strokes
                 .last()
                 .is_some_and(|last| last.matches(stroke));
-            return matched.then(|| {
-                self.trace_keymap_route::<TRACE>(surface, target, RoutingVerdict::ChordPrefix)
-            });
+            return matched
+                .then(|| self.trace_keymap_route(surface, target, RoutingVerdict::ChordPrefix));
         }
         let scratch = self.input.keymap.take_candidates();
         let probe = {
@@ -1852,11 +1847,7 @@ impl UiTree {
             self.input.keymap.recycle_candidates(old_candidates);
             self.input.keymap.bump_chord_revision();
             self.request_anim_frame(surface);
-            return Some(self.trace_keymap_route::<TRACE>(
-                surface,
-                target,
-                RoutingVerdict::ChordPrefix,
-            ));
+            return Some(self.trace_keymap_route(surface, target, RoutingVerdict::ChordPrefix));
         }
         let ShortcutProbe {
             longer,
@@ -1874,7 +1865,7 @@ impl UiTree {
                 &pending.context,
                 stroke_change_source(stroke),
             );
-            return Some(self.trace_keymap_route::<TRACE>(surface, target, verdict));
+            return Some(self.trace_keymap_route(surface, target, verdict));
         }
         let stamp = self.seat_stamp(seat);
         match self.input.keymap.policy.miss_policy {
@@ -1889,7 +1880,7 @@ impl UiTree {
                 );
                 self.input.shortcut_availability =
                     Some(CommandAvailability::Disabled { reason: None });
-                Some(self.trace_keymap_route::<TRACE>(surface, target, RoutingVerdict::Command))
+                Some(self.trace_keymap_route(surface, target, RoutingVerdict::Command))
             }
             ChordMissPolicy::FlushFallbackThenConsume => {
                 if let Some(fallback) = pending.fallback.as_ref().filter(|fallback| {
@@ -1914,7 +1905,7 @@ impl UiTree {
                     self.input.shortcut_availability =
                         Some(CommandAvailability::Disabled { reason: None });
                 }
-                Some(self.trace_keymap_route::<TRACE>(surface, target, RoutingVerdict::Command))
+                Some(self.trace_keymap_route(surface, target, RoutingVerdict::Command))
             }
             ChordMissPolicy::Replay => {
                 self.input.keymap.clear_seat_feedback(surface, seat);
@@ -1923,7 +1914,7 @@ impl UiTree {
         }
     }
 
-    pub(super) fn dispatch_fresh_keymap<const TRACE: bool>(
+    pub(super) fn dispatch_fresh_keymap(
         &mut self,
         surface: NodeId,
         focus: Option<NodeId>,
@@ -1960,7 +1951,7 @@ impl UiTree {
             let scratch = self.input.keymap.take_candidates();
             let probe = self.probe_keymap_into(&context, None, stroke, repeat, editing, scratch);
             if probe.matched() {
-                return Some(self.claim_shortcut::<TRACE>(probe, context, stroke));
+                return Some(self.claim_shortcut(probe, context, stroke));
             }
             self.input.keymap.recycle_candidates(probe.longer);
         }
@@ -1969,20 +1960,20 @@ impl UiTree {
         let scratch = self.input.keymap.take_candidates();
         let probe = self.probe_keymap_into(&context, None, stroke, repeat, editing, scratch);
         if probe.matched() {
-            Some(self.claim_shortcut::<TRACE>(probe, context, stroke))
+            Some(self.claim_shortcut(probe, context, stroke))
         } else {
             self.input.keymap.recycle_candidates(probe.longer);
             None
         }
     }
 
-    fn trace_keymap_route<const TRACE: bool>(
+    fn trace_keymap_route(
         &mut self,
         surface: NodeId,
         (target, route): (NodeId, CommandRoute),
         verdict: RoutingVerdict,
     ) -> RoutingVerdict {
-        if TRACE {
+        if self.is_tracing() {
             if route == CommandRoute::Hover {
                 self.trace_hit_path(surface, Some(target));
             }
@@ -2000,7 +1991,7 @@ impl UiTree {
         verdict
     }
 
-    fn claim_shortcut<const TRACE: bool>(
+    fn claim_shortcut(
         &mut self,
         probe: ShortcutProbe,
         context: CommandContext,
@@ -2019,13 +2010,13 @@ impl UiTree {
             self.input.keymap.recycle_candidates(longer);
             self.input.keymap.clear_seat_feedback(surface, seat);
             let verdict = self.finish_shortcut(complete, blocked_prefix, &context, source);
-            return self.trace_keymap_route::<TRACE>(surface, target, verdict);
+            return self.trace_keymap_route(surface, target, verdict);
         }
         let Ok(timer) = self.reserve_mount_timer(context.target) else {
             self.input.keymap.recycle_candidates(longer);
             self.input.keymap.clear_seat_feedback(surface, seat);
             let verdict = self.finish_shortcut(complete, blocked_prefix, &context, source);
-            return self.trace_keymap_route::<TRACE>(surface, target, verdict);
+            return self.trace_keymap_route(surface, target, verdict);
         };
         self.discard_key_chords(|_, pending| {
             pending.context.seat == context.seat && pending.context.domain() == context.domain()
@@ -2044,7 +2035,7 @@ impl UiTree {
         });
         self.input.keymap.bump_chord_revision();
         self.request_anim_frame(surface);
-        self.trace_keymap_route::<TRACE>(surface, target, RoutingVerdict::ChordPrefix)
+        self.trace_keymap_route(surface, target, RoutingVerdict::ChordPrefix)
     }
 
     fn finish_shortcut(

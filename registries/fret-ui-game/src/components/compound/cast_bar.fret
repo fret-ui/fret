@@ -256,7 +256,7 @@ export component CastBarTick(fraction: Number, ...root: Props<Layout, Paint>) {
         w: 4dp,
         h: .fill,
         anchor: .top_start,
-        offset_x: (100% - 4dp) * fraction,
+        offset_inline: (100% - 4dp) * fraction,
         display: casting && fraction > 0.0 && fraction < 1.0 ? .auto : .none,
         bg: $GameTokens.ink,
         border: { width: 1dp, color: $GameTokens.curtain },

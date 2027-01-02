@@ -20,6 +20,20 @@ fn compiler_suggestions_reach_tooling_through_packages_and_blueprints() {
     );
     for (body, code, severity, message, suggestion) in [
         (
+            "frame(offset_x: 2dp)",
+            "E205",
+            Severity::Error,
+            "unknown built-in property `offset_x`",
+            "use `offset_inline` for layout placement",
+        ),
+        (
+            "frame(offset_y: 2dp)",
+            "E205",
+            Severity::Error,
+            "unknown built-in property `offset_y`",
+            "use `offset_block` for layout placement",
+        ),
+        (
             "row(min_w: 24dp, w: .fill)",
             "E205",
             Severity::Error,
