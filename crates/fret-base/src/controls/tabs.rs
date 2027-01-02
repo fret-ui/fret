@@ -399,7 +399,7 @@ impl Tabs {
         &mut self,
         tree: &mut UiTree,
         strip: NodeId,
-        close: NodeId,
+        closed_header: NodeId,
         pointer: PointerId,
         point: [f32; 2],
     ) {
@@ -429,7 +429,7 @@ impl Tabs {
         }
         for tab in &self.tabs {
             let node = tab.header;
-            if tab.close == Some(close) || !tree.is_painted(node) {
+            if node == closed_header || !tree.is_painted(node) {
                 continue;
             }
             let Some((owner, rect)) = tree.occupant_id(node).zip(tree.local_bounds(node)) else {

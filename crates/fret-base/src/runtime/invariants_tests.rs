@@ -1127,3 +1127,65 @@ export component Main() { col { base_button &fixed(disabled: shown); if shown { 
         .unwrap();
     }
 }
+
+#[test]
+fn middle_tab_press_state_clears_on_pointer_cancel_and_window_blur() {
+    let (mut base, mut tree, mut store, mounted) = mount(
+        r#"@fret(1)
+action close(String) = "close"
+export component Main() {
+    tabs(key: "tabs", default_value: "a") {
+        on close(key) => emit close(key)
+        row(key: "a", item_key: "a", closable: true, w: 80px, h: 30px) @wire(headless::Tabs::Tab) as part tab
+    }
+}
+"#,
+    );
+    let root = mounted.root();
+    tree.layout(fret_core::layout::LayoutPass::new(
+        fret_core::layout::ViewportMetrics::new([200.0, 80.0]),
+    ));
+    let tab = tree.find_by_key(root, "a").unwrap();
+    let rect = tree.visual_bounds(tab).unwrap();
+    let pt = [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0];
+    let pointer = fret_core::PointerId::Mouse;
+    let down = fret_core::InputEvent::PointerDown {
+        id: pointer,
+        point: pt,
+        button: fret_core::PointerButton::Middle,
+    };
+
+    base.dispatch(
+        &mut tree,
+        &mut store,
+        root,
+        down.clone(),
+        Default::default(),
+    );
+    assert_eq!(base.tabs.tab_close_presses.len(), 1);
+    base.dispatch(
+        &mut tree,
+        &mut store,
+        root,
+        fret_core::InputEvent::PointerCancel { id: pointer },
+        Default::default(),
+    );
+    assert!(
+        base.tabs.tab_close_presses.is_empty(),
+        "PointerCancel must clear pending middle-click press"
+    );
+
+    base.dispatch(&mut tree, &mut store, root, down, Default::default());
+    assert_eq!(base.tabs.tab_close_presses.len(), 1);
+    base.dispatch(
+        &mut tree,
+        &mut store,
+        root,
+        fret_core::InputEvent::WindowFocus(false),
+        Default::default(),
+    );
+    assert!(
+        base.tabs.tab_close_presses.is_empty(),
+        "WindowFocus(false) must clear pending middle-click press"
+    );
+}

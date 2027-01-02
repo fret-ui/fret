@@ -262,3 +262,325 @@ fn tabs_middle_close_requires_accepted_hits_and_stays_within_slop() {
         [UiAction::Trigger { payload: Some(value), .. }] if value.as_str() == Some("first")
     ));
 }
+
+const MIDDLE_CLICK_TABS: &str = r#"
+@fret(1)
+extern show_first: Bool = "show_first"
+extern group_disabled: Bool = "group_disabled"
+action close(String) = "close"
+component MiddleClickTabs() wraps headless::Tabs {
+    event close(key: String)
+    tabs &tabs(key: "tabs", default_value: "first", disabled: group_disabled) {
+        col {
+            row @wire(headless::Tabs::Strip) as export part strip {
+                if show_first {
+                    row &first(key: "first", item_key: "first", closable: true, w: 80px, h: 30px) @wire(headless::Tabs::Tab) as export part tab {
+                        text("First", key: "first-label", hit: .opaque, w: 60px, h: 24px)
+                    }
+                }
+                row &second(key: "second", item_key: "second", closable: true, w: 80px, h: 30px) @wire(headless::Tabs::Tab) as export part tab {
+                    text("Second", key: "second-label", w: 60px, h: 24px)
+                }
+                row &pinned(key: "pinned", item_key: "pinned", closable: false, w: 80px, h: 30px) @wire(headless::Tabs::Tab) as export part tab {
+                    text("Pinned", key: "pinned-label", w: 60px, h: 24px)
+                }
+                row &disabled_tab(key: "disabled", item_key: "disabled", closable: true, disabled: true, w: 80px, h: 30px) @wire(headless::Tabs::Tab) as export part tab {
+                    text("Disabled", key: "disabled-label", w: 60px, h: 24px)
+                }
+            }
+            row &panel_first(key: "panel-first", item_key: "first", w: 320px, h: 60px) @wire(headless::Tabs::Panel) as export part panel {
+                text("Panel body", key: "panel-body", hit: .opaque, w: 200px, h: 40px)
+            }
+            row &panel_second(key: "panel-second", item_key: "second", w: 320px, h: 60px) @wire(headless::Tabs::Panel) as export part panel {
+                text("Second body", key: "panel-second-body", w: 200px, h: 40px)
+            }
+        }
+    }
+}
+export component Main() {
+    col {
+        MiddleClickTabs {
+            on close(key: closed) => emit close(closed)
+        }
+        row(key: "outside", w: 100px, h: 30px)
+    }
+}
+"#;
+
+fn mount_middle_click_tabs() -> (
+    BaseRuntime,
+    UiTree,
+    DataStore,
+    fret_data::runtime::MountedBundle,
+) {
+    let mut base = BaseRuntime::default();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let show_first = store.path("show_first");
+    let group_disabled = store.path("group_disabled");
+    assert!(store.set(show_first, true.into()));
+    assert!(store.set(group_disabled, false.into()));
+    let mount = base
+        .mount(
+            &mut tree,
+            &mut store,
+            parse_blueprint(MIDDLE_CLICK_TABS).unwrap(),
+            "Main",
+            Default::default(),
+        )
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([400.0, 200.0])));
+    (base, tree, store, mount)
+}
+
+fn node_center(
+    tree: &UiTree,
+    store: &DataStore,
+    mount: &fret_data::runtime::MountedBundle,
+    key: &str,
+) -> [f32; 2] {
+    let node = find_by_key(tree, store, mount, mount.root(), key).unwrap();
+    let rect = tree.visual_bounds(node).unwrap();
+    [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0]
+}
+
+fn closed_keys(store: &mut DataStore, tree: &mut UiTree) -> Vec<String> {
+    store
+        .publish_frame(tree, [])
+        .unwrap()
+        .into_actions()
+        .filter_map(|action| match action {
+            UiAction::Trigger {
+                payload: Some(value),
+                ..
+            } => value.as_str().map(str::to_owned),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn tabs_middle_click_closes_via_child_node_preserves_fallback_and_ignores_panel() {
+    let (mut base, mut tree, mut store, mut mount) = mount_middle_click_tabs();
+    let surface = mount.root();
+    let pointer = PointerId::Mouse;
+
+    // Clicking inside the active panel must not match any tab header.
+    let panel_pt = node_center(&tree, &store, &mount, "panel-body");
+    assert_eq!(
+        tree.hit_test(surface, panel_pt),
+        find_by_key(&tree, &store, &mount, surface, "panel-body")
+    );
+    base.dispatch(
+        &mut tree,
+        &mut store,
+        surface,
+        PointerPhase::Down(PointerButton::Middle).at(pointer, panel_pt),
+        Default::default(),
+    );
+    base.dispatch(
+        &mut tree,
+        &mut store,
+        surface,
+        PointerPhase::Up(PointerButton::Middle).at(pointer, panel_pt),
+        Default::default(),
+    );
+    assert!(closed_keys(&mut store, &mut tree).is_empty());
+
+    // Middle-clicking an opaque child label inside a closable header (with no CLOSE button)
+    // resolves to the owning tab, emits close("first"), and falls back cleanly on removal.
+    let label_pt = node_center(&tree, &store, &mount, "first-label");
+    assert_eq!(
+        tree.hit_test(surface, label_pt),
+        find_by_key(&tree, &store, &mount, surface, "first-label")
+    );
+    base.dispatch(
+        &mut tree,
+        &mut store,
+        surface,
+        PointerPhase::Down(PointerButton::Middle).at(pointer, label_pt),
+        Default::default(),
+    );
+    let release = base.dispatch(
+        &mut tree,
+        &mut store,
+        surface,
+        PointerPhase::Up(PointerButton::Middle).at(pointer, label_pt),
+        Default::default(),
+    );
+    assert!(release.consumed);
+    assert_eq!(closed_keys(&mut store, &mut tree), ["first"]);
+
+    let show_first = store.path("show_first");
+    assert!(store.set(show_first, false.into()));
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    let tabs = base
+        .control(find_by_key(&tree, &store, &mount, surface, "tabs").unwrap())
+        .unwrap();
+    assert_eq!(
+        base.state(tabs).unwrap().accepted_value().as_str(),
+        Some("second")
+    );
+}
+
+#[test]
+fn tabs_middle_click_release_on_different_tab_or_outside_cancels() {
+    let (mut base, mut tree, mut store, mount) = mount_middle_click_tabs();
+    let surface = mount.root();
+    let pointer = PointerId::Mouse;
+    let first_pt = node_center(&tree, &store, &mount, "first");
+    let second_pt = node_center(&tree, &store, &mount, "second");
+    let outside_pt = node_center(&tree, &store, &mount, "outside");
+
+    for release_pt in [second_pt, outside_pt] {
+        base.dispatch(
+            &mut tree,
+            &mut store,
+            surface,
+            PointerPhase::Down(PointerButton::Middle).at(pointer, first_pt),
+            Default::default(),
+        );
+        let release = base.dispatch(
+            &mut tree,
+            &mut store,
+            surface,
+            PointerPhase::Up(PointerButton::Middle).at(pointer, release_pt),
+            Default::default(),
+        );
+        assert!(!release.consumed);
+        assert!(closed_keys(&mut store, &mut tree).is_empty());
+    }
+}
+
+#[test]
+fn tabs_middle_click_ignores_non_closable_disabled_tab_and_disabled_group() {
+    let (mut base, mut tree, mut store, mut mount) = mount_middle_click_tabs();
+    let surface = mount.root();
+    let pointer = PointerId::Mouse;
+
+    for target in ["pinned-label", "disabled-label"] {
+        let pt = node_center(&tree, &store, &mount, target);
+        base.dispatch(
+            &mut tree,
+            &mut store,
+            surface,
+            PointerPhase::Down(PointerButton::Middle).at(pointer, pt),
+            Default::default(),
+        );
+        let release = base.dispatch(
+            &mut tree,
+            &mut store,
+            surface,
+            PointerPhase::Up(PointerButton::Middle).at(pointer, pt),
+            Default::default(),
+        );
+        assert!(!release.consumed, "{target} should not close");
+        assert!(closed_keys(&mut store, &mut tree).is_empty());
+    }
+
+    let group_disabled = store.path("group_disabled");
+    assert!(store.set(group_disabled, true.into()));
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    let pt = node_center(&tree, &store, &mount, "second");
+    base.dispatch(
+        &mut tree,
+        &mut store,
+        surface,
+        PointerPhase::Down(PointerButton::Middle).at(pointer, pt),
+        Default::default(),
+    );
+    let release = base.dispatch(
+        &mut tree,
+        &mut store,
+        surface,
+        PointerPhase::Up(PointerButton::Middle).at(pointer, pt),
+        Default::default(),
+    );
+    assert!(!release.consumed);
+    assert!(closed_keys(&mut store, &mut tree).is_empty());
+}
+
+#[test]
+fn tabs_middle_click_cancels_on_pointer_cancel_window_blur_and_touch_emulation() {
+    let (mut base, mut tree, mut store, mount) = mount_middle_click_tabs();
+    let surface = mount.root();
+    let pointer = PointerId::Mouse;
+    let pt = node_center(&tree, &store, &mount, "second");
+    let down = PointerPhase::Down(PointerButton::Middle).at(pointer, pt);
+    let up = PointerPhase::Up(PointerButton::Middle).at(pointer, pt);
+
+    // PointerCancel between down and up cancels cleanly.
+    base.dispatch(
+        &mut tree,
+        &mut store,
+        surface,
+        down.clone(),
+        Default::default(),
+    );
+    base.dispatch(
+        &mut tree,
+        &mut store,
+        surface,
+        InputEvent::PointerCancel { id: pointer },
+        Default::default(),
+    );
+    let release = base.dispatch(
+        &mut tree,
+        &mut store,
+        surface,
+        up.clone(),
+        Default::default(),
+    );
+    assert!(!release.consumed);
+    assert!(closed_keys(&mut store, &mut tree).is_empty());
+
+    // WindowFocus(false) between down and up cancels cleanly.
+    base.dispatch(
+        &mut tree,
+        &mut store,
+        surface,
+        down.clone(),
+        Default::default(),
+    );
+    base.dispatch(
+        &mut tree,
+        &mut store,
+        surface,
+        InputEvent::WindowFocus(false),
+        Default::default(),
+    );
+    base.dispatch(
+        &mut tree,
+        &mut store,
+        surface,
+        InputEvent::WindowFocus(true),
+        Default::default(),
+    );
+    let release = base.dispatch(
+        &mut tree,
+        &mut store,
+        surface,
+        up.clone(),
+        Default::default(),
+    );
+    assert!(!release.consumed);
+    assert!(closed_keys(&mut store, &mut tree).is_empty());
+
+    // Touch-emulated middle-click does not trigger tab close.
+    for event in [down.clone(), up.clone()] {
+        base.dispatch(
+            &mut tree,
+            &mut store,
+            surface,
+            event.with_origin(InputOrigin::TouchEmulated),
+            Default::default(),
+        );
+    }
+    assert!(closed_keys(&mut store, &mut tree).is_empty());
+
+    // A fresh physical middle-click succeeds afterwards.
+    base.dispatch(&mut tree, &mut store, surface, down, Default::default());
+    let release = base.dispatch(&mut tree, &mut store, surface, up, Default::default());
+    assert!(release.consumed);
+    assert_eq!(closed_keys(&mut store, &mut tree), ["second"]);
+}
