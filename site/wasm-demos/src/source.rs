@@ -3,8 +3,9 @@ use std::sync::Arc;
 use fret_data::{
     BlueprintError, SandboxPolicy, UiBlueprint, ValidationIssue,
     asset::{
-        AssetBytes, AssetProvider, AssetUri, CompositeAssetProvider, LoadOutcome,
-        MemoryAssetProvider, load_blueprint_with_policy,
+        AssetBytes, AssetDirectory, AssetDiscovery, AssetProvider, AssetStatus, AssetUri,
+        CompositeAssetProvider, LoadOutcome, MemoryAssetProvider, PackageRoots,
+        load_blueprint_with_policy,
     },
 };
 use fret_syntax::ParseLimits;
@@ -13,10 +14,46 @@ use serde::Serialize;
 
 const ENTRY: &str = "demo.fret";
 
+const PACKAGES: [(&str, &str); 6] = [
+    ("@fret_ui/app", "fret-ui-app"),
+    ("@fret_ui/studio", "fret-ui-studio"),
+    ("@fret_ui/icons", "fret-ui-icons"),
+    ("@fret_ui/game", "fret-ui-game"),
+    ("@fret_ui/hud_recipes", "recipes/hud"),
+    ("@fret_ui/stories", "@fret_ui/stories"),
+];
+
+fn synthetic_manifest(code: &str) -> Option<String> {
+    let mut deps = String::new();
+    for (pkg, dir) in PACKAGES {
+        let imported = code.lines().any(|line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with("import ")
+                && (trimmed.contains(&format!("\"{pkg}\""))
+                    || trimmed.contains(&format!("\"{pkg}/")))
+        });
+        if imported {
+            deps.push_str(&format!("\"{pkg}\" = {{ path = \"{dir}\" }}\n"));
+        }
+    }
+    let references_png = code.contains(".png\"");
+    if deps.is_empty() && !references_png {
+        return None;
+    }
+    let mut manifest = format!(
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nrole = \"app\"\nentry = \"{ENTRY}\"\n"
+    );
+    if !deps.is_empty() {
+        manifest.push_str("\n[dependencies]\n");
+        manifest.push_str(&deps);
+    }
+    Some(manifest)
+}
+
 pub(crate) const PARSE_LIMITS: ParseLimits =
     ParseLimits::new(crate::editor::MAX_SOURCE_BYTES as u32, 64, 32);
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub(crate) struct Diagnostic {
     start: usize,
     end: usize,
@@ -50,6 +87,49 @@ impl From<ValidationIssue> for Diagnostic {
     }
 }
 
+struct WebBuiltinProvider {
+    inner: BuiltinAssetProvider,
+    roots: PackageRoots,
+}
+
+impl WebBuiltinProvider {
+    fn new() -> Result<Self, fret_data::asset::PackageRootError> {
+        let inner = BuiltinAssetProvider::new();
+        let mut roots = PackageRoots::new();
+        for id in inner.package_roots().iter() {
+            if inner.package_roots().is_library(id) {
+                roots.insert_library(id)?;
+            } else {
+                roots.insert(id)?;
+            }
+            if id != "@fret_ui/stories"
+                && let Some(dir) = inner.package_roots().package_directory(id)
+            {
+                roots.set_package_directory(id, dir)?;
+            }
+        }
+        Ok(Self { inner, roots })
+    }
+}
+
+impl AssetProvider for WebBuiltinProvider {
+    fn package_roots(&self) -> &PackageRoots {
+        &self.roots
+    }
+
+    fn discover(&mut self, directory: &AssetDirectory) -> AssetDiscovery {
+        self.inner.discover(directory)
+    }
+
+    fn fetch(&mut self, uri: &str) -> AssetStatus {
+        self.inner.fetch(uri)
+    }
+
+    fn revision(&self, uri: &str) -> Option<u64> {
+        self.inner.revision(uri)
+    }
+}
+
 pub(crate) fn read(
     code: &str,
     policy: &SandboxPolicy,
@@ -74,8 +154,16 @@ pub(crate) fn read(
         let invalid_asset = |error: &dyn std::error::Error| {
             BlueprintError::new(Default::default(), error.to_string())
         };
-        let builtins = BuiltinAssetProvider::new();
+        let builtins = WebBuiltinProvider::new().map_err(|error| invalid_asset(&error))?;
         let mut memory = MemoryAssetProvider::new(builtins.package_roots().clone());
+        if let Some(manifest) = synthetic_manifest(code) {
+            memory
+                .insert(
+                    "fret.toml",
+                    AssetBytes::Shared(Arc::from(manifest.into_bytes())),
+                )
+                .map_err(|error| invalid_asset(&error))?;
+        }
         memory
             .insert(ENTRY, AssetBytes::Shared(Arc::from(code.as_bytes())))
             .map_err(|error| invalid_asset(&error))?;
@@ -103,7 +191,7 @@ pub(crate) fn read(
 }
 
 pub(crate) fn grant_assets(policy: &mut SandboxPolicy) {
-    policy.allow_asset(ENTRY);
+    policy.allow_asset(ENTRY).allow_asset("fret.toml");
     for package in [
         "@fret_ui/app",
         "@fret_ui/studio",

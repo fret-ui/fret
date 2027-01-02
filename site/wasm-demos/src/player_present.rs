@@ -22,21 +22,43 @@ impl WebPlayer {
     }
 }
 
-macro_rules! bind_player {
-    ($presenter:ident) => {
-        #[wasm_bindgen]
-        impl $presenter {
-            pub fn present(&mut self, player: &WebPlayer) -> Result<Option<DrawStats>, JsError> {
-                self.present_frame(player.frame_for_present())
-            }
+#[wasm_bindgen]
+impl CpuPresenter {
+    pub fn present(&mut self, player: &WebPlayer) -> Result<Option<DrawStats>, JsError> {
+        self.sync_textures(
+            player
+                .session
+                .decoded_textures()
+                .map(|tex| (tex.id, tex.size, tex.rgba.as_ref())),
+        )?;
+        self.present_frame(player.frame_for_present())
+    }
 
-            pub fn present_editor(&mut self, editor: &PlaygroundEditor) -> Result<u32, JsError> {
-                Ok(self
-                    .present_frame(editor.frame_for_present())?
-                    .map_or(0, |stats| stats.draw_calls))
-            }
-        }
-    };
+    pub fn present_editor(&mut self, editor: &PlaygroundEditor) -> Result<u32, JsError> {
+        Ok(self
+            .present_frame(editor.frame_for_present())?
+            .map_or(0, |stats| stats.draw_calls))
+    }
 }
-bind_player!(CpuPresenter);
-bind_player!(GpuPresenter);
+
+#[wasm_bindgen]
+impl GpuPresenter {
+    pub fn present(&mut self, player: &WebPlayer) -> Result<Option<DrawStats>, JsError> {
+        if player.session.uses_liquid_glass() {
+            self.ensure_liquid_glass_material()?;
+        }
+        self.sync_textures(
+            player
+                .session
+                .decoded_textures()
+                .map(|tex| (tex.id, tex.size, tex.rgba.as_ref())),
+        )?;
+        self.present_frame(player.frame_for_present())
+    }
+
+    pub fn present_editor(&mut self, editor: &PlaygroundEditor) -> Result<u32, JsError> {
+        Ok(self
+            .present_frame(editor.frame_for_present())?
+            .map_or(0, |stats| stats.draw_calls))
+    }
+}

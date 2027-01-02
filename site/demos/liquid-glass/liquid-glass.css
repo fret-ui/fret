@@ -1,0 +1,71 @@
+.flagship-liquid-glass {
+  --demo-ratio: 1160 / 700;
+  --demo-accent: #0a84ff;
+}
+
+html[data-theme="dark"] .flagship-liquid-glass {
+  --demo-accent: #64b5ff;
+}
+
+.flagship-liquid-glass .flagship-frame {
+  max-width: 1160px;
+}
+
+.flagship-liquid-glass .lg-toolbar {
+  border-top: 0;
+  border-bottom: 1px solid var(--border);
+  gap: 10px 14px;
+}
+
+.flagship-liquid-glass .lg-pill {
+  border-radius: 999px;
+  padding-inline: 14px;
+}
+
+.flagship-liquid-glass .lg-telemetry {
+  margin-inline-start: auto;
+  font: .78rem/1.5 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--site-text-muted);
+}
+
+.flagship-liquid-glass .lg-state {
+  margin-inline-start: auto;
+  font: .77rem/1.5 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--site-text-muted);
+}
+
+.flagship-liquid-glass .lg-canvas {
+  min-height: 440px;
+  background: #0d121e;
+}
+
+.flagship-liquid-glass .lg-fallback figcaption {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px clamp(12px, 2vw, 18px);
+  font-family: var(--font-sans, inherit);
+  font-size: .88rem;
+  line-height: 1.55;
+}
+
+.flagship-liquid-glass .lg-fallback figcaption p {
+  margin: 0;
+}
+
+.flagship-liquid-glass .lg-fallback-cmd {
+  color: var(--text);
+}
+
+.flagship-liquid-glass .lg-footer {
+  margin-top: 16px;
+}
+
+@media (max-width: 720px) {
+  .flagship-liquid-glass .lg-state,
+  .flagship-liquid-glass .lg-telemetry {
+    margin-inline-start: 0;
+  }
+}

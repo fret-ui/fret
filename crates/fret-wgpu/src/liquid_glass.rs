@@ -12,10 +12,20 @@ use crate::{BackdropSampling, MaterialDesc, PassTargetKey, WgpuUiRenderer};
 use fret_render::{MaterialAdmissionPolicy, MaterialId, custom_backdrop_material_wgsl_source};
 
 pub use fret_render::liquid_glass::{
-    LIQUID_GLASS_FLAG_CAUSTIC_SHADOW, LIQUID_GLASS_MATERIAL, LIQUID_GLASS_MORPH_MATERIAL,
-    LIQUID_GLASS_MORPH_MAX_SHAPES, LIQUID_GLASS_SHADOW_PADDING, LiquidGlassCapsule,
-    LiquidGlassMorphGroup, LiquidGlassParams,
+    LIQUID_GLASS_COMPACT_PAYLOAD_BYTES, LIQUID_GLASS_FLAG_CAUSTIC_SHADOW,
+    LIQUID_GLASS_FULL_PAYLOAD_BYTES, LIQUID_GLASS_HOST_PATH, LIQUID_GLASS_MATERIAL,
+    LIQUID_GLASS_MORPH_MATERIAL, LIQUID_GLASS_MORPH_MAX_SHAPES, LIQUID_GLASS_SHADOW_PADDING,
+    LiquidGlassCapsule, LiquidGlassMorphGroup, LiquidGlassParams,
 };
+
+/// Recommended logical Gaussian blur radius (in dp) for Tahoe Liquid Glass backdrops.
+pub const LIQUID_GLASS_DEFAULT_BLUR_RADIUS: f32 = 6.0;
+
+/// Recommended backdrop saturation multiplier for Tahoe Liquid Glass prepasses.
+pub const LIQUID_GLASS_DEFAULT_SATURATION: f32 = 1.0;
+
+/// Recommended logical backdrop capture padding (in dp) so curved rims refract off-edge detail.
+pub const LIQUID_GLASS_DEFAULT_BACKDROP_PADDING: f32 = 64.0;
 
 const LIQUID_GLASS_MORPH_UNIFORM_BYTES: u64 = 272;
 
@@ -145,18 +155,29 @@ fn lg_eval_caustic_shadow(
     let p = input.point - center;
     let pixel_to_local = mat2x2<f32>(dpdx(p), dpdy(p));
 
-    // Decode 64-byte LiquidGlassParams payload (fall back to defaults if short).
-    var p0 = vec4<f32>(24.0, 4.5, 18.0, 10.0);
-    var p1 = vec4<f32>(1.48, 1.0, 0.18, 0.32);
-    var p2 = vec4<f32>(1.0, 1.0, 1.0, 42.0 / 255.0);
-    var p3 = vec4<f32>(1.28, 0.85, LG_DEFAULT_LIGHT_ANGLE, 0.0);
-    var flags = 0u;
-    if fret_material_payload_len(item) >= 64u {
+    // Decode LiquidGlassParams payload:
+    // - 0 bytes (parameterless @fret/liquid-glass): clear_apple() defaults.
+    // - 32 bytes (compact { bezel_width, ior, dispersion, frost, tint }): overrides clear_apple().
+    // - 64 bytes (full LiquidGlassParams): overrides all optical parameters and flags.
+    var p0 = vec4<f32>(38.0, 4.5, 24.0, 14.0);
+    var p1 = vec4<f32>(1.50, 1.75, 0.30, 0.04);
+    var p2 = vec4<f32>(1.0, 1.0, 1.0, 16.0 / 255.0);
+    var p3 = vec4<f32>(1.50, 1.0, LG_DEFAULT_LIGHT_ANGLE, 0.0);
+    var flags = LG_FLAG_CAUSTIC_SHADOW | LG_FLAG_DEPTH_EFFECT | LG_FLAG_INNER_SHADOW;
+    let payload_len = fret_material_payload_len(item);
+    if payload_len >= 64u {
         p0 = fret_material_payload_vec4(item, 0u);
         p1 = fret_material_payload_vec4(item, 1u);
         p2 = fret_material_payload_vec4(item, 2u);
         p3 = fret_material_payload_vec4(item, 3u);
         flags = item.payload[3].w;
+    } else if payload_len >= 32u {
+        let c0 = fret_material_payload_vec4(item, 0u);
+        p0.z = c0.x;
+        p1.x = c0.y;
+        p1.z = c0.z;
+        p1.w = c0.w;
+        p2 = fret_material_payload_vec4(item, 1u);
     }
 
     let min_half = max(min(half_size.x, half_size.y), 1e-4);
@@ -532,18 +553,29 @@ fn lg_morph_caustic_shadow(
     let center = item.bounds.xy + half_size;
     let p_bounds = input.point - center;
 
-    // Decode 64-byte LiquidGlassParams payload (fall back to defaults if short).
-    var p0 = vec4<f32>(24.0, 4.5, 18.0, 10.0);
-    var p1 = vec4<f32>(1.48, 1.0, 0.18, 0.32);
-    var p2 = vec4<f32>(1.0, 1.0, 1.0, 42.0 / 255.0);
-    var p3 = vec4<f32>(1.28, 0.85, LG_DEFAULT_LIGHT_ANGLE, 0.0);
-    var flags = 0u;
-    if fret_material_payload_len(item) >= 64u {
+    // Decode LiquidGlassParams payload:
+    // - 0 bytes (parameterless @fret/liquid-glass): clear_apple() defaults.
+    // - 32 bytes (compact { bezel_width, ior, dispersion, frost, tint }): overrides clear_apple().
+    // - 64 bytes (full LiquidGlassParams): overrides all optical parameters and flags.
+    var p0 = vec4<f32>(38.0, 4.5, 24.0, 14.0);
+    var p1 = vec4<f32>(1.50, 1.75, 0.30, 0.04);
+    var p2 = vec4<f32>(1.0, 1.0, 1.0, 16.0 / 255.0);
+    var p3 = vec4<f32>(1.50, 1.0, LG_DEFAULT_LIGHT_ANGLE, 0.0);
+    var flags = LG_FLAG_CAUSTIC_SHADOW | LG_FLAG_DEPTH_EFFECT | LG_FLAG_INNER_SHADOW;
+    let payload_len = fret_material_payload_len(item);
+    if payload_len >= 64u {
         p0 = fret_material_payload_vec4(item, 0u);
         p1 = fret_material_payload_vec4(item, 1u);
         p2 = fret_material_payload_vec4(item, 2u);
         p3 = fret_material_payload_vec4(item, 3u);
         flags = item.payload[3].w;
+    } else if payload_len >= 32u {
+        let c0 = fret_material_payload_vec4(item, 0u);
+        p0.z = c0.x;
+        p1.x = c0.y;
+        p1.z = c0.z;
+        p1.w = c0.w;
+        p2 = fret_material_payload_vec4(item, 1u);
     }
 
     let bezel_width = max(p0.z, 0.0);
@@ -768,6 +800,25 @@ impl LiquidGlassMorphBinding {
     pub const fn buffer(&self) -> &wgpu::Buffer {
         &self.buffer
     }
+}
+
+/// Registers Fret's [`LIQUID_GLASS_MATERIAL`] with the standard Tahoe optical prepass
+/// defaults ([`LIQUID_GLASS_DEFAULT_BLUR_RADIUS`], [`LIQUID_GLASS_DEFAULT_SATURATION`],
+/// [`LIQUID_GLASS_DEFAULT_BACKDROP_PADDING`]) for declarative `.fret` `@material("@fret/liquid-glass")`
+/// and direct `DrawList` usage.
+pub fn register_default_liquid_glass_material(
+    device: &wgpu::Device,
+    renderer: &mut WgpuUiRenderer,
+    target: PassTargetKey,
+) -> MaterialId {
+    register_liquid_glass_material_for_frame(
+        device,
+        renderer,
+        target,
+        LIQUID_GLASS_DEFAULT_BLUR_RADIUS,
+        LIQUID_GLASS_DEFAULT_SATURATION,
+        LIQUID_GLASS_DEFAULT_BACKDROP_PADDING,
+    )
 }
 
 /// Registers Fret's [`LIQUID_GLASS_MATERIAL`] across all pass targets needed to render

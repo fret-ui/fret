@@ -61,6 +61,10 @@ path = "src/table/main.rs"
 name = "code_ide_web"
 path = "src/code_ide/main.rs"
 
+[[bin]]
+name = "liquid_glass_web"
+path = "src/liquid_glass/main.rs"
+
 [build-dependencies]
 fret-loader = { path = "../../crates/fret-loader" }
 fret-base = { path = "../../crates/fret-base" }

@@ -1,14 +1,19 @@
 #![forbid(unsafe_code)]
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering::Relaxed},
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashSet, VecDeque},
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
 };
-use std::{cell::RefCell, rc::Rc};
 
-use fret_render::{ColorTransfer, DamageRegion};
+use fret_cpu::CpuTexture;
+use fret_render::{ColorTransfer, DamageRegion, TextureId};
 use fret_wgpu::{
-    BackdropSource, BatchBreakReason, PassTargetKey, SdrPresentationAlpha, UiPassState,
-    UiRenderPass, WgpuUiRenderer,
+    BackdropSource, BatchBreakReason, ExternalTextureDesc, PassTargetKey, SdrPresentationAlpha,
+    TextureSamplerDesc, UiPassState, UiRenderPass, WgpuUiRenderer,
 };
 use wasm_bindgen::{Clamped, JsCast, prelude::*};
 #[path = "canvas_device.rs"]
@@ -32,6 +37,7 @@ pub struct CpuPresenter {
     context: CanvasRenderingContext2d,
     pub(crate) frame: CpuFrame,
     rect_pixels: Vec<u8>,
+    registered_textures: HashSet<TextureId>,
 }
 
 #[wasm_bindgen]
@@ -48,6 +54,7 @@ impl CpuPresenter {
             context,
             frame: CpuFrame::default(),
             rect_pixels: Vec::new(),
+            registered_textures: HashSet::new(),
         })
     }
 
@@ -57,6 +64,22 @@ impl CpuPresenter {
 }
 
 impl CpuPresenter {
+    #[allow(dead_code)]
+    pub(crate) fn sync_textures<'a>(
+        &mut self,
+        textures: impl Iterator<Item = (TextureId, [u32; 2], &'a [u8])>,
+    ) -> Result<(), JsError> {
+        for (id, size, rgba) in textures {
+            if self.registered_textures.contains(&id) {
+                continue;
+            }
+            let cpu_tex = CpuTexture::from_rgba8(size[0], size[1], rgba).map_err(error)?;
+            self.frame.register_texture(id, cpu_tex);
+            self.registered_textures.insert(id);
+        }
+        Ok(())
+    }
+
     pub(crate) fn present_frame(
         &mut self,
         mut frame: PresentableFrame<'_>,
@@ -139,6 +162,10 @@ struct SharedGpuState {
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: RefCell<WgpuUiRenderer>,
+    queued_textures: RefCell<HashSet<TextureId>>,
+    upload_queue: RefCell<VecDeque<(TextureId, ExternalTextureDesc)>>,
+    upload_task_active: Cell<bool>,
+    textures_generation: Cell<u64>,
     lost: Arc<AtomicBool>,
     device_error: Arc<AtomicBool>,
 }
@@ -162,7 +189,7 @@ pub struct GpuPresenter {
     config: wgpu::SurfaceConfiguration,
     target: PassTargetKey,
     pass: UiPassState,
-    last: Option<(u64, Size, u64)>,
+    last: Option<(u64, Size, u64, u64)>,
     configured: bool,
 }
 
@@ -188,7 +215,7 @@ impl GpuPresenter {
     }
 
     pub fn needs_retry(&self) -> bool {
-        !self.configured || self.pass.has_deferred_glyphs()
+        !self.configured || self.pass.has_deferred_glyphs() || self.shared.upload_task_active.get()
     }
 }
 
@@ -232,6 +259,10 @@ impl GpuPresenter {
             device,
             queue,
             renderer: RefCell::new(renderer),
+            queued_textures: RefCell::new(HashSet::new()),
+            upload_queue: RefCell::new(VecDeque::new()),
+            upload_task_active: Cell::new(false),
+            textures_generation: Cell::new(0),
             lost,
             device_error,
         });
@@ -332,19 +363,76 @@ impl GpuPresenter {
         })
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn ensure_liquid_glass_material(&mut self) -> Result<(), JsError> {
+        self.shared.check()?;
+        let Ok(mut renderer) = self.shared.renderer.try_borrow_mut() else {
+            return Ok(());
+        };
+        if renderer.capabilities().backdrop
+            && !renderer.has_material_for_target(fret_wgpu::LIQUID_GLASS_MATERIAL, self.target)
+        {
+            let _ = fret_wgpu::liquid_glass::register_default_liquid_glass_material(
+                &self.shared.device,
+                &mut renderer,
+                self.target,
+            );
+        }
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn sync_textures<'a>(
+        &self,
+        textures: impl Iterator<Item = (TextureId, [u32; 2], &'a [u8])>,
+    ) -> Result<(), JsError> {
+        self.shared.check()?;
+        let mut queued = self.shared.queued_textures.borrow_mut();
+        let mut pending = self.shared.upload_queue.borrow_mut();
+        for (id, size, rgba) in textures {
+            if queued.contains(&id) {
+                continue;
+            }
+            let desc = fret_wgpu::upload_srgb_sprite(
+                &self.shared.device,
+                &self.shared.queue,
+                None,
+                size,
+                &[rgba],
+                TextureSamplerDesc::LINEAR,
+            )
+            .map_err(error)?;
+            queued.insert(id);
+            pending.push_back((id, desc));
+        }
+        let should_spawn = !self.shared.upload_task_active.get() && !pending.is_empty();
+        drop(pending);
+        drop(queued);
+        if should_spawn {
+            self.shared.upload_task_active.set(true);
+            let shared = Rc::clone(&self.shared);
+            wasm_bindgen_futures::spawn_local(drain_texture_uploads(shared));
+        }
+        Ok(())
+    }
+
     pub(crate) fn present_frame(
         &mut self,
         ui: PresentableFrame<'_>,
     ) -> Result<Option<DrawStats>, JsError> {
         use wgpu::CurrentSurfaceTexture::*;
         self.shared.check()?;
-        let current = (ui.source, ui.size, ui.painted);
+        let textures_gen = self.shared.textures_generation.get();
+        let current = (ui.source, ui.size, ui.painted, textures_gen);
         // The player polls on requestAnimationFrame even when layout and paint are idle.
         if !gpu_needs_frame(
             ui.painted,
             self.last == Some(current),
             self.pass.has_deferred_glyphs(),
         ) {
+            return Ok(None);
+        }
+        if self.shared.renderer.try_borrow_mut().is_err() {
             return Ok(None);
         }
         let [width, height] = ui.size.pixels;
@@ -365,7 +453,9 @@ impl GpuPresenter {
                 return Ok(None);
             }
         };
-        let mut renderer = self.shared.renderer.borrow_mut();
+        let Ok(mut renderer) = self.shared.renderer.try_borrow_mut() else {
+            return Ok(None);
+        };
         let stats = renderer
             .prepare_with_resolver(
                 &mut self.pass,
@@ -434,6 +524,35 @@ impl GpuPresenter {
             draw_calls: stats.draw_calls,
             pso_switches: Some(stats.batch_breaks.count(BatchBreakReason::PipelineKind)),
         }))
+    }
+}
+
+// Single-flight browser task: `present_frame` and `ensure_liquid_glass_material`
+// use non-panicking `try_borrow_mut()` while async WebGPU error-scope validation
+// completes on this `WgpuUiRenderer`.
+#[allow(dead_code, clippy::await_holding_refcell_ref)]
+async fn drain_texture_uploads(shared: Rc<SharedGpuState>) {
+    loop {
+        let next = shared.upload_queue.borrow_mut().pop_front();
+        let Some((id, desc)) = next else {
+            shared.upload_task_active.set(false);
+            break;
+        };
+        let registered = {
+            let Ok(mut renderer) = shared.renderer.try_borrow_mut() else {
+                shared.upload_queue.borrow_mut().push_front((id, desc));
+                shared.upload_task_active.set(false);
+                break;
+            };
+            renderer.register_external_texture_async(id, desc).await
+        };
+        if registered.is_ok() {
+            shared
+                .textures_generation
+                .set(shared.textures_generation.get().wrapping_add(1));
+        } else {
+            shared.queued_textures.borrow_mut().remove(&id);
+        }
     }
 }
 

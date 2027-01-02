@@ -9,6 +9,17 @@ use crate::{Color, Rect};
 /// Canonical registered material name for Fret's Liquid Glass surface.
 pub const LIQUID_GLASS_MATERIAL: &str = "@fret/liquid-glass";
 
+/// Canonical host [`DataStore`](https://docs.rs/fret-data) path used to publish the live
+/// renderer handle for declarative `@material("@fret/liquid-glass")` bindings.
+pub const LIQUID_GLASS_HOST_PATH: &str = "fret.material.liquid_glass";
+
+/// Byte size of the compact declarative `@material("@fret/liquid-glass", params: { ... })`
+/// uniform payload (`bezel_width`, `ior`, `dispersion`, `frost`, `tint`).
+pub const LIQUID_GLASS_COMPACT_PAYLOAD_BYTES: usize = 32;
+
+/// Byte size of the full [`LiquidGlassParams`] uniform payload.
+pub const LIQUID_GLASS_FULL_PAYLOAD_BYTES: usize = 64;
+
 /// Canonical registered material name for Fret's multi-capsule morphing Liquid Glass surface.
 pub const LIQUID_GLASS_MORPH_MATERIAL: &str = "@fret/liquid-glass-morph";
 
@@ -440,6 +451,61 @@ impl LiquidGlassParams {
         };
         Some(raw.sanitized())
     }
+
+    /// Encodes the 5-field compact declarative `.fret` payload (`32` bytes):
+    /// - `payload[0]`: `[bezel_width, ior, dispersion, frost]`
+    /// - `payload[1]`: `[tint.r, tint.g, tint.b, tint.a]` (linear RGBA)
+    #[must_use]
+    pub fn to_compact_payload_bytes(self) -> [u8; LIQUID_GLASS_COMPACT_PAYLOAD_BYTES] {
+        let p = self.sanitized();
+        let tint = p.tint.to_array();
+        let floats: [f32; 8] = [
+            p.bezel_width,
+            p.ior,
+            p.dispersion,
+            p.frost,
+            tint[0],
+            tint[1],
+            tint[2],
+            tint[3],
+        ];
+        let mut out = [0u8; LIQUID_GLASS_COMPACT_PAYLOAD_BYTES];
+        for (i, value) in floats.into_iter().enumerate() {
+            out[i * 4..(i + 1) * 4].copy_from_slice(&value.to_le_bytes());
+        }
+        out
+    }
+
+    /// Decodes a declarative `@material("@fret/liquid-glass")` payload of `0`, `32`, or `64` bytes:
+    /// - `< 32` bytes (parameterless): [`Self::clear_apple`] defaults.
+    /// - `32..64` bytes (compact 5-field record): [`Self::clear_apple`] with `bezel_width`, `ior`,
+    ///   `dispersion`, `frost`, and `tint` overridden.
+    /// - `>= 64` bytes (full record): [`Self::from_payload_bytes`].
+    #[must_use]
+    pub fn from_declarative_payload(bytes: &[u8]) -> Self {
+        if bytes.len() >= LIQUID_GLASS_FULL_PAYLOAD_BYTES {
+            return Self::from_payload_bytes(bytes).unwrap_or_else(Self::clear_apple);
+        }
+        if bytes.len() >= LIQUID_GLASS_COMPACT_PAYLOAD_BYTES {
+            let read_f32 = |slot: usize| -> f32 {
+                let start = slot * 4;
+                f32::from_le_bytes([
+                    bytes[start],
+                    bytes[start + 1],
+                    bytes[start + 2],
+                    bytes[start + 3],
+                ])
+            };
+            let mut params = Self::clear_apple();
+            params.bezel_width = read_f32(0);
+            params.ior = read_f32(1);
+            params.dispersion = read_f32(2);
+            params.frost = read_f32(3);
+            params.tint = Color::from_linear(read_f32(4), read_f32(5), read_f32(6), read_f32(7));
+            return params.sanitized();
+        }
+        Self::clear_apple()
+    }
 }
 
 /// A single superellipse capsule participating in a [`LiquidGlassMorphGroup`].
@@ -815,6 +881,42 @@ mod tests {
             assert_eq!(decoded, preset.sanitized());
         }
         assert!(LiquidGlassParams::from_payload_bytes(&[0u8; 63]).is_none());
+    }
+
+    #[test]
+    fn declarative_payload_decodes_parameterless_compact_and_full_layouts() {
+        assert_eq!(
+            LiquidGlassParams::from_declarative_payload(&[]),
+            LiquidGlassParams::clear_apple()
+        );
+
+        let custom = LiquidGlassParams::clear_apple()
+            .with_bezel(28.0, 14.0)
+            .with_dispersion(0.42)
+            .with_frost(0.22)
+            .with_tint(Color::from_srgb8(160, 210, 255, 72));
+        let compact = custom.to_compact_payload_bytes();
+        let decoded_compact = LiquidGlassParams::from_declarative_payload(&compact);
+        assert_eq!(decoded_compact.bezel_width, 28.0);
+        assert_eq!(decoded_compact.ior, custom.ior);
+        assert_eq!(decoded_compact.dispersion, 0.42);
+        assert_eq!(decoded_compact.frost, 0.22);
+        assert_eq!(decoded_compact.tint, custom.tint);
+        // Unspecified fields retain clear_apple() defaults.
+        assert_eq!(
+            decoded_compact.corner_radius,
+            LiquidGlassParams::clear_apple().corner_radius
+        );
+        assert_eq!(
+            decoded_compact.flags,
+            LiquidGlassParams::clear_apple().flags
+        );
+
+        let full = LiquidGlassParams::dark_glass().to_payload_bytes();
+        assert_eq!(
+            LiquidGlassParams::from_declarative_payload(&full),
+            LiquidGlassParams::dark_glass().sanitized()
+        );
     }
 
     #[test]

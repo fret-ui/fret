@@ -1278,3 +1278,212 @@ fn liquid_glass_morph_showcase_renders_on_metal_gpu() {
         write_rgba_png(file, phys_size, &pixels, true).expect("encode GPU morph PNG");
     }
 }
+
+#[test]
+fn declarative_fret_liquid_glass_material_renders_refracting_pixels() {
+    use fret_core::{
+        UiTree,
+        layout::{LayoutPass, ViewportMetrics},
+        paint::{PaintCache, extract_draw_list},
+        text::TextLayoutCache,
+    };
+    use fret_data::{
+        DataStore,
+        patch::MountOptions,
+        runtime::BundleMaterialBinding,
+        schema::{UniformDescriptor, UniformSemantic, UniformType},
+    };
+    use fret_render::liquid_glass::LIQUID_GLASS_HOST_PATH;
+    use fret_wgpu::liquid_glass::register_default_liquid_glass_material;
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    if !renderer.capabilities().backdrop {
+        return;
+    }
+
+    let logical_w = 320.0_f32;
+    let logical_h = 200.0_f32;
+    let scale = 2.0_f32;
+    let phys_size = [(logical_w * scale) as u32, (logical_h * scale) as u32];
+    let surface = UiSurface::Offscreen {
+        width: logical_w,
+        height: logical_h,
+        scale_factor: scale,
+    };
+
+    let material_id = register_default_liquid_glass_material(&device, &mut renderer, SRGB_TARGET);
+    assert_ne!(material_id, fret_render::MaterialId(0));
+
+    let render_fret_source = |renderer: &mut WgpuUiRenderer,
+                              source: &str,
+                              uniforms: &[UniformDescriptor]|
+     -> (DrawList, Vec<[u8; 4]>) {
+        let program = fret_data::parse_blueprint(source)
+            .expect("valid @fret(1) liquid glass module")
+            .compile(&[])
+            .expect("compile liquid glass module");
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let path = store.path(LIQUID_GLASS_HOST_PATH);
+        assert!(store.set(path, 0.into()));
+        let binding = BundleMaterialBinding::new(LIQUID_GLASS_MATERIAL, path, uniforms)
+            .expect("valid material binding");
+        let generation = store
+            .material_registry_mut()
+            .register(material_id, binding.layout().clone())
+            .expect("register material");
+        assert!(
+            store
+                .set_registered_material(path, material_id, generation)
+                .expect("publish registered material")
+        );
+        let mount = program
+            .mount_with_admission(
+                &mut tree,
+                &mut store,
+                "Demo",
+                MountOptions::default().with_materials(vec![binding]),
+            )
+            .expect("mount declarative liquid glass module");
+
+        tree.layout(LayoutPass::new(ViewportMetrics::new([
+            logical_w, logical_h,
+        ])));
+        let mut text = TextLayoutCache::new();
+        let mut paint = PaintCache::new();
+        let mut list = DrawList::new();
+        extract_draw_list(&tree, mount.root(), &mut text, &mut paint, scale, &mut list);
+
+        let mut state = renderer.create_pass_state();
+        let stats = renderer
+            .prepare(&mut state, &queue, &list, SRGB_TARGET, surface)
+            .unwrap();
+        assert_eq!(stats.custom_materials, 1);
+        assert_eq!(state.backdrop_count(), 1);
+        let pixels = render_scene(
+            &device,
+            &queue,
+            renderer,
+            &mut state,
+            phys_size,
+            SRGB_TARGET,
+            wgpu::Color::BLACK,
+        );
+        (list, pixels)
+    };
+
+    // 1. Parameterless `@material("@fret/liquid-glass")` -> 0-byte payload, `clear_apple()` defaults.
+    // Place the black/white edge at x = 54dp (14dp inside the 24dp clear_apple() curved left bezel).
+    let parameterless_src = r#"@fret(1)
+export component Demo() {
+    stack(w: 320dp, h: 200dp) {
+        row(w: 320dp, h: 200dp) {
+            frame(w: 54dp, h: 200dp, bg: #000000)
+            frame(w: 266dp, h: 200dp, bg: #ffffff)
+        }
+        frame(
+            anchor: .top_start,
+            margin_start: 40dp,
+            margin_top: 30dp,
+            w: 240dp,
+            h: 140dp,
+        ) @material("@fret/liquid-glass")
+    }
+}
+"#;
+    let (list0, pixels0) = render_fret_source(&mut renderer, parameterless_src, &[]);
+    let (bounds0, payload0) = list0
+        .commands()
+        .iter()
+        .find_map(|cmd| match cmd {
+            DrawCmd::CustomMaterial {
+                bounds,
+                material,
+                payload,
+                ..
+            } if *material == material_id => {
+                Some((*bounds, list0.material_payload(*payload).unwrap_or(&[])))
+            }
+            _ => None,
+        })
+        .expect("parameterless @material(\"@fret/liquid-glass\") must emit CustomMaterial");
+    assert_eq!(bounds0, Rect::new(40.0, 30.0, 240.0, 140.0));
+    assert!(
+        payload0.is_empty(),
+        "parameterless @material must emit 0-byte payload"
+    );
+
+    let mut refracted_bright = false;
+    let mut max_rb_split: u8 = 0;
+    for phys_x in 82..106 {
+        let p = pixel(&pixels0, phys_size[0], phys_x, 200);
+        if p[0] > 64 || p[1] > 64 || p[2] > 64 {
+            refracted_bright = true;
+        }
+        max_rb_split = max_rb_split.max(p[0].abs_diff(p[2]));
+    }
+    assert!(
+        refracted_bright,
+        "parameterless declarative @material(\"@fret/liquid-glass\") must refract white backdrop into black left rim"
+    );
+    assert!(
+        max_rb_split >= 12,
+        "parameterless clear_apple() default must exhibit measurable chromatic dispersion, got max |R-B|={max_rb_split}"
+    );
+
+    // 2. Compact 32-byte parameterized `@material("@fret/liquid-glass", params: { ... })`.
+    let compact_src = r#"@fret(1)
+export component Demo() {
+    stack(w: 320dp, h: 200dp) {
+        row(w: 320dp, h: 200dp) {
+            frame(w: 54dp, h: 200dp, bg: #000000)
+            frame(w: 266dp, h: 200dp, bg: #ffffff)
+        }
+        frame(
+            anchor: .top_start,
+            margin_start: 40dp,
+            margin_top: 30dp,
+            w: 240dp,
+            h: 140dp,
+        ) @material("@fret/liquid-glass", params: {
+            bezel_width: 28.0,
+            ior: 1.56,
+            dispersion: 0.45,
+            frost: 0.05,
+            tint: #1060ff99,
+        })
+    }
+}
+"#;
+    let compact_uniforms = [
+        UniformDescriptor::new("bezel_width".into(), UniformType::Float, 0).with_required(true),
+        UniformDescriptor::new("ior".into(), UniformType::Float, 4).with_required(true),
+        UniformDescriptor::new("dispersion".into(), UniformType::Float, 8).with_required(true),
+        UniformDescriptor::new("frost".into(), UniformType::Float, 12).with_required(true),
+        UniformDescriptor::new("tint".into(), UniformType::Vec4, 16)
+            .with_semantic(Some(UniformSemantic::LinearRgba))
+            .with_required(true),
+    ];
+    let (list32, pixels32) = render_fret_source(&mut renderer, compact_src, &compact_uniforms);
+    let payload32 = list32
+        .commands()
+        .iter()
+        .find_map(|cmd| match cmd {
+            DrawCmd::CustomMaterial {
+                material, payload, ..
+            } if *material == material_id => list32.material_payload(*payload),
+            _ => None,
+        })
+        .expect("compact parameterized @material must emit CustomMaterial");
+    assert_eq!(payload32.len(), 32);
+
+    // Center of glass over white backdrop (x = 180 -> phys 360, y = 100 -> phys 200) must carry
+    // the blue tint from `params.tint`, strongly shifting B > R compared to clear_apple() default.
+    let center_clear = pixel(&pixels0, phys_size[0], 360, 200);
+    let center_tinted = pixel(&pixels32, phys_size[0], 360, 200);
+    assert!(
+        center_tinted[2] > center_tinted[0].saturating_add(40),
+        "compact blue tint must shift glass center toward blue: tinted={center_tinted:?}, clear={center_clear:?}"
+    );
+}

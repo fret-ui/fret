@@ -1,6 +1,7 @@
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
 use std::{
+    collections::BTreeMap,
     num::NonZeroU32,
     sync::{Arc, LazyLock},
 };
@@ -15,20 +16,172 @@ use fret_core::{
 };
 use fret_data::{
     BlueprintDraft, BlueprintError, ColorScheme, DataStore, GpuAdmissionLimits, GpuSurfaceBounds,
-    MountId, SandboxPolicy, SandboxTags, SurfaceEnvironment, UiBlueprint, UiValue, ValueKey,
+    MountId, SandboxPolicy, SandboxTags, SurfaceEnvironment, TextureResolution, UiBlueprint,
+    UiValue, ValueKey,
+    asset::{AssetProvider, AssetStatus, AssetUri},
     frame::{SurfaceFrame, SurfaceFrameInput, SurfaceFrameResult},
     patch::{
         CustomTagSpec, EnvironmentScope, MountOptions, ReloadDecision, VirtualAdapterError,
         VirtualAdapters, VirtualAxis, VirtualAxisSize, VirtualAxisWindow, VirtualKeyOracle,
         VirtualRevision, VirtualWindowItem, VirtualWindowSnapshot,
     },
-    runtime::MountedBundle,
-    schema::{AdapterDescriptor, AdapterTopology, TagDescriptor},
+    runtime::{BundleMaterialBinding, MountedBundle},
+    schema::{
+        AdapterDescriptor, AdapterTopology, TagDescriptor, UniformDescriptor, UniformSemantic,
+        UniformType,
+    },
 };
-use fret_render::DrawList;
+use fret_render::{
+    DrawList, MaterialId, TextureId,
+    liquid_glass::{LIQUID_GLASS_HOST_PATH, LIQUID_GLASS_MATERIAL},
+};
+use fret_ui_assets::BuiltinAssetProvider;
 use serde::Serialize;
 
 use crate::source::{Diagnostic, PARSE_LIMITS, grant_assets};
+
+/// Deterministic `MaterialId` reserved for declarative `@material("@fret/liquid-glass")`
+/// in `WebPlayer`, matching the first material registered on `GpuPresenter`'s `WgpuUiRenderer`.
+pub(crate) const LIQUID_GLASS_MATERIAL_ID: MaterialId = MaterialId(1);
+
+const FIRST_EMBEDDED_TEXTURE_ID: u32 = 10_000;
+
+#[derive(Clone)]
+pub(crate) struct DecodedTexture {
+    pub(crate) id: TextureId,
+    pub(crate) size: [u32; 2],
+    pub(crate) rgba: Arc<[u8]>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LiquidGlassLayout {
+    Parameterless,
+    Compact,
+    Full,
+}
+
+const COMPACT_LG_FIELDS: [&str; 5] = ["bezel_width", "dispersion", "frost", "ior", "tint"];
+const FULL_LG_FIELDS: [&str; 13] = [
+    "bezel_height",
+    "bezel_width",
+    "corner_exponent",
+    "corner_radius",
+    "dispersion",
+    "flags",
+    "frost",
+    "ior",
+    "light_angle_rad",
+    "refract_strength",
+    "specular",
+    "tint",
+    "vibrancy",
+];
+
+fn detect_liquid_glass_layout(blueprint: &UiBlueprint) -> Option<LiquidGlassLayout> {
+    let shader = blueprint
+        .material_shaders()
+        .iter()
+        .find(|shader| shader.name() == LIQUID_GLASS_MATERIAL)?;
+    let params = shader.params();
+    if params.is_empty() {
+        return Some(LiquidGlassLayout::Parameterless);
+    }
+    if params.len() == COMPACT_LG_FIELDS.len()
+        && params
+            .iter()
+            .zip(COMPACT_LG_FIELDS)
+            .all(|(param, expected)| param.name == expected)
+    {
+        return Some(LiquidGlassLayout::Compact);
+    }
+    if params.len() == FULL_LG_FIELDS.len()
+        && params
+            .iter()
+            .zip(FULL_LG_FIELDS)
+            .all(|(param, expected)| param.name == expected)
+    {
+        return Some(LiquidGlassLayout::Full);
+    }
+    None
+}
+
+fn liquid_glass_uniforms(layout: LiquidGlassLayout) -> Vec<UniformDescriptor> {
+    match layout {
+        LiquidGlassLayout::Parameterless => Vec::new(),
+        LiquidGlassLayout::Compact => vec![
+            UniformDescriptor::new("bezel_width".into(), UniformType::Float, 0).with_required(true),
+            UniformDescriptor::new("ior".into(), UniformType::Float, 4).with_required(true),
+            UniformDescriptor::new("dispersion".into(), UniformType::Float, 8).with_required(true),
+            UniformDescriptor::new("frost".into(), UniformType::Float, 12).with_required(true),
+            UniformDescriptor::new("tint".into(), UniformType::Vec4, 16)
+                .with_semantic(Some(UniformSemantic::LinearRgba))
+                .with_required(true),
+        ],
+        LiquidGlassLayout::Full => vec![
+            UniformDescriptor::new("corner_radius".into(), UniformType::Float, 0)
+                .with_required(true),
+            UniformDescriptor::new("corner_exponent".into(), UniformType::Float, 4)
+                .with_required(true),
+            UniformDescriptor::new("bezel_width".into(), UniformType::Float, 8).with_required(true),
+            UniformDescriptor::new("bezel_height".into(), UniformType::Float, 12)
+                .with_required(true),
+            UniformDescriptor::new("ior".into(), UniformType::Float, 16).with_required(true),
+            UniformDescriptor::new("refract_strength".into(), UniformType::Float, 20)
+                .with_required(true),
+            UniformDescriptor::new("dispersion".into(), UniformType::Float, 24).with_required(true),
+            UniformDescriptor::new("frost".into(), UniformType::Float, 28).with_required(true),
+            UniformDescriptor::new("tint".into(), UniformType::Vec4, 32)
+                .with_semantic(Some(UniformSemantic::LinearRgba))
+                .with_required(true),
+            UniformDescriptor::new("vibrancy".into(), UniformType::Float, 48).with_required(true),
+            UniformDescriptor::new("specular".into(), UniformType::Float, 52).with_required(true),
+            UniformDescriptor::new("light_angle_rad".into(), UniformType::Float, 56)
+                .with_required(true),
+            UniformDescriptor::new("flags".into(), UniformType::U32, 60).with_required(true),
+        ],
+    }
+}
+
+fn decode_png_rgba8(bytes: &[u8]) -> Option<([u32; 2], Vec<u8>)> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(
+        png::Transformations::EXPAND | png::Transformations::ALPHA | png::Transformations::STRIP_16,
+    );
+    let mut reader = decoder.read_info().ok()?;
+    let buf_size = reader.output_buffer_size()?;
+    let mut buf = vec![0u8; buf_size];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let pixels = &buf[..info.buffer_size()];
+    let expected = (info.width as usize)
+        .checked_mul(info.height as usize)?
+        .checked_mul(4)?;
+    let rgba = match info.color_type {
+        png::ColorType::Rgba if pixels.len() == expected => pixels.to_vec(),
+        png::ColorType::GrayscaleAlpha => {
+            let mut out = Vec::with_capacity(expected);
+            for &[g, a] in pixels.as_chunks::<2>().0 {
+                out.extend_from_slice(&[g, g, g, a]);
+            }
+            out
+        }
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity(expected);
+            for &[r, g, b] in pixels.as_chunks::<3>().0 {
+                out.extend_from_slice(&[r, g, b, 255]);
+            }
+            out
+        }
+        png::ColorType::Grayscale => {
+            let mut out = Vec::with_capacity(expected);
+            for &g in pixels {
+                out.extend_from_slice(&[g, g, g, 255]);
+            }
+            out
+        }
+        _ => return None,
+    };
+    (rgba.len() == expected).then_some(([info.width, info.height], rgba))
+}
 
 const MAX_PHYSICAL_EDGE: u32 = 2048;
 const MAX_SCALE: f32 = 2.0;
@@ -180,6 +333,10 @@ pub(crate) struct Session {
     mount: Option<MountedBundle>,
     input_roles: Vec<(String, fret_core::SeatId)>,
     pub(crate) policy: SandboxPolicy,
+    trusted: bool,
+    liquid_glass_layout: Option<LiquidGlassLayout>,
+    decoded_textures: BTreeMap<String, DecodedTexture>,
+    next_texture_id: u32,
     pub(crate) size: Size,
     theme: ColorScheme,
     theme_name: &'static str,
@@ -229,7 +386,8 @@ impl Session {
                 .allow_read(TRACE_ADAPTER)
                 .allow_read(TRACE_TOP_PATH)
                 .allow_read(THEME_PATH)
-                .allow_read(DENSITY_PATH);
+                .allow_read(DENSITY_PATH)
+                .allow_read(LIQUID_GLASS_HOST_PATH);
             grant_assets(&mut policy);
             policy
         };
@@ -240,6 +398,10 @@ impl Session {
             mount: None,
             input_roles: Vec::new(),
             policy,
+            trusted,
+            liquid_glass_layout: None,
+            decoded_textures: BTreeMap::new(),
+            next_texture_id: FIRST_EMBEDDED_TEXTURE_ID,
             size: Size::new(640.0, 480.0, 1.0),
             theme: ColorScheme::Dark,
             theme_name: "dark",
@@ -386,6 +548,70 @@ impl Session {
         Ok(())
     }
 
+    pub(crate) fn decoded_textures(&self) -> impl Iterator<Item = &DecodedTexture> {
+        self.decoded_textures.values()
+    }
+
+    pub(crate) fn uses_liquid_glass(&self) -> bool {
+        self.liquid_glass_layout.is_some()
+    }
+
+    fn resolve_embedded_png_textures(&mut self) {
+        let Some(mount) = self.mount.as_mut() else {
+            return;
+        };
+        let bundle = mount.bundle();
+        let mut image_uris = Vec::new();
+        for id in 0..bundle.asset_count() {
+            let Some(asset) = bundle.asset(id).filter(|asset| asset.kind() == 2) else {
+                continue;
+            };
+            let Some(path) = bundle.string(asset.path_id()) else {
+                continue;
+            };
+            if path.to_ascii_lowercase().ends_with(".png") {
+                image_uris.push(path.to_owned());
+            }
+        }
+        if image_uris.is_empty() {
+            return;
+        }
+        let mut builtins = BuiltinAssetProvider::new();
+        let mut resolved_any = false;
+        for uri_str in image_uris {
+            let tex_id = if let Some(cached) = self.decoded_textures.get(&uri_str) {
+                Some(cached.id)
+            } else if let AssetStatus::Ready { bytes, .. } = builtins.fetch(&uri_str) {
+                decode_png_rgba8(bytes.as_ref()).map(|(size, rgba)| {
+                    let id = TextureId(self.next_texture_id);
+                    self.next_texture_id += 1;
+                    self.decoded_textures.insert(
+                        uri_str.clone(),
+                        DecodedTexture {
+                            id,
+                            size,
+                            rgba: Arc::from(rgba),
+                        },
+                    );
+                    id
+                })
+            } else {
+                None
+            };
+            if let Some(tex_id) = tex_id
+                && let Ok(asset_uri) = AssetUri::new(&uri_str)
+            {
+                let _ = self
+                    .store
+                    .set_texture_resolution(&asset_uri, TextureResolution::Ready(tex_id));
+                resolved_any = true;
+            }
+        }
+        if resolved_any {
+            let _ = mount.flush(&mut self.tree, &mut self.store);
+        }
+    }
+
     pub(crate) fn reload(
         &mut self,
         blueprint: UiBlueprint,
@@ -400,6 +626,14 @@ impl Session {
                 (offset != [0.0, 0.0]).then_some((node, offset))
             })
             .collect();
+        let requested_lg_layout = detect_liquid_glass_layout(&blueprint);
+        if self.mount.is_some() && requested_lg_layout != self.liquid_glass_layout {
+            if let Some(mut old_mount) = self.mount.take() {
+                old_mount.unmount(&mut self.tree, &mut self.store);
+            }
+            self.base = BaseRuntime::default();
+            self.liquid_glass_layout = None;
+        }
         if let Some(mount) = self.mount.as_mut() {
             self.base
                 .reload(&mut self.tree, &mut self.store, mount, blueprint)?;
@@ -418,25 +652,62 @@ impl Session {
                 options.environment = EnvironmentScope::Initial(self.environment());
                 options.virtual_adapters = Some(virtual_adapters);
             });
-            let mut mount = BlueprintDraft::new(blueprint)
-                .mount_with_tags(
+            let mut mount = if let Some(layout) = requested_lg_layout {
+                let path = self.store.path(LIQUID_GLASS_HOST_PATH);
+                let _ = self.store.set(path, 0.into());
+                let uniforms = liquid_glass_uniforms(layout);
+                let binding = BundleMaterialBinding::new(LIQUID_GLASS_MATERIAL, path, &uniforms)
+                    .map_err(|error| BlueprintError::new(Default::default(), error.to_string()))?;
+                let generation = self
+                    .store
+                    .material_registry_mut()
+                    .register(LIQUID_GLASS_MATERIAL_ID, binding.layout().clone())
+                    .map_err(|error| BlueprintError::new(Default::default(), error.to_string()))?;
+                let _ = self
+                    .store
+                    .set_registered_material(path, LIQUID_GLASS_MATERIAL_ID, generation)
+                    .map_err(|error| BlueprintError::new(Default::default(), error.to_string()))?;
+                let module = blueprint.compile(&PLAYGROUND_TAGS)?;
+                let mut mount = module.mount_with_admission(
                     &mut self.tree,
                     &mut self.store,
                     "Demo",
-                    options,
-                    &self.policy,
-                    &PLAYGROUND_TAGS,
-                )
-                .map_err(|issues| {
-                    Diagnostic::from(issues.into_iter().next().expect("mount error"))
-                })?;
+                    options.with_materials(vec![binding]),
+                )?;
+                if !self.trusted
+                    && let Some(draft) = BlueprintDraft::from_mounted(&mount)
+                    && let Err(issues) =
+                        draft.apply(&mut self.tree, &mut self.store, &mut mount, &self.policy)
+                {
+                    mount.unmount(&mut self.tree, &mut self.store);
+                    return Err(Diagnostic::from(
+                        issues.into_iter().next().expect("sandbox error"),
+                    ));
+                }
+                mount
+            } else {
+                BlueprintDraft::new(blueprint)
+                    .mount_with_tags(
+                        &mut self.tree,
+                        &mut self.store,
+                        "Demo",
+                        options,
+                        &self.policy,
+                        &PLAYGROUND_TAGS,
+                    )
+                    .map_err(|issues| {
+                        Diagnostic::from(issues.into_iter().next().expect("mount error"))
+                    })?
+            };
             if let Err(error) = self.base.attach(&mut self.tree, &mut self.store, &mount) {
                 mount.unmount(&mut self.tree, &mut self.store);
                 return Err(error.into());
             }
             let _ = mount.take_delta(&mut self.store);
             self.mount = Some(mount);
+            self.liquid_glass_layout = requested_lg_layout;
         }
+        self.resolve_embedded_png_textures();
         self.force_extract = true;
         self.seed_virtual_rows();
         let report = self.mount.as_ref().and_then(|mount| mount.reload_impact());
@@ -738,4 +1009,124 @@ fn playground_presets_mount_and_paint_untrusted() {
         );
         assert!(session.list.is_balanced(), "{name}");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn embedded_png_icon_resolves_and_emits_sprite_command() {
+    use fret_render::DrawCmd;
+
+    let ui: Arc<[u8]> = Arc::from(
+        include_bytes!("../../../registries/fret-ui-app/fonts/InterVariable.ttf").as_slice(),
+    );
+    let mono: Arc<[u8]> = Arc::from(
+        include_bytes!("../../../registries/fret-ui-app/fonts/JetBrainsMonoVariable.ttf")
+            .as_slice(),
+    );
+    let mut text = TextLayoutCache::new();
+    assert_ne!(text.register_font_bytes(&ui), 0);
+    assert_ne!(text.register_font_bytes(&mono), 0);
+
+    let source = r#"@fret(1)
+import "@fret_ui/game" as game
+
+const sword_slots: List<game::SkillSlotItem> = [
+    {
+        id: 1u64,
+        label: "Iron Blade",
+        binding: "1",
+        icon: "@fret_ui/stories/assets/kenney/iron_sword.png",
+    },
+]
+
+export component Demo() {
+    frame(w: .fill, h: .fill, align_x: .center, align_y: .center, pad: 16dp) {
+        game::SkillBar(slots: sword_slots, current: 1u64)
+    }
+}
+"#;
+    let mut session = Session::new(text, false, true);
+    let blueprint = crate::source::read(source, &session.policy, &ui, &mono)
+        .unwrap_or_else(|issues| panic!("SkillBar PNG snippet diagnostics: {issues:?}"));
+    session
+        .reload(blueprint)
+        .unwrap_or_else(|_| panic!("SkillBar PNG snippet failed to mount"));
+
+    let decoded: Vec<_> = session.decoded_textures().collect();
+    assert_eq!(
+        decoded.len(),
+        1,
+        "expected iron_sword.png to be decoded once"
+    );
+    let sword_id = decoded[0].id;
+    assert_eq!(sword_id, TextureId(FIRST_EMBEDDED_TEXTURE_ID));
+    assert!(decoded[0].size[0] > 0 && decoded[0].size[1] > 0);
+    assert_eq!(
+        decoded[0].rgba.len(),
+        (decoded[0].size[0] * decoded[0].size[1] * 4) as usize
+    );
+
+    let frame = session.tick(16.0).expect("tick SkillBar PNG snippet");
+    assert!(frame.repainted());
+    let has_sprite = session.list.commands().iter().any(|cmd| match cmd {
+        DrawCmd::Sprite { texture, .. } => *texture == sword_id,
+        _ => false,
+    });
+    assert!(
+        has_sprite,
+        "resolved iron_sword.png must emit a DrawCmd::Sprite with TextureId({sword_id:?})",
+    );
+
+    // Reloading the same snippet must reuse the cached decoded texture ID without re-decoding.
+    let blueprint2 = crate::source::read(source, &session.policy, &ui, &mono)
+        .unwrap_or_else(|issues| panic!("second compile produced {} diagnostics", issues.len()));
+    session
+        .reload(blueprint2)
+        .unwrap_or_else(|_| panic!("second reload failed"));
+    assert_eq!(session.decoded_textures().count(), 1);
+    assert_eq!(
+        session.decoded_textures().next().unwrap().id,
+        TextureId(FIRST_EMBEDDED_TEXTURE_ID)
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn declarative_liquid_glass_material_emits_custom_material_command() {
+    use fret_render::DrawCmd;
+
+    let ui: Arc<[u8]> = Arc::from(
+        include_bytes!("../../../registries/fret-ui-app/fonts/InterVariable.ttf").as_slice(),
+    );
+    let mono: Arc<[u8]> = Arc::from(
+        include_bytes!("../../../registries/fret-ui-app/fonts/JetBrainsMonoVariable.ttf")
+            .as_slice(),
+    );
+    let mut text = TextLayoutCache::new();
+    assert_ne!(text.register_font_bytes(&ui), 0);
+    assert_ne!(text.register_font_bytes(&mono), 0);
+
+    let source = r#"@fret(1)
+export component Demo() {
+    frame(w: 240dp, h: 100dp) @material("@fret/liquid-glass")
+}
+"#;
+    let mut session = Session::new(text, false, false);
+    let blueprint =
+        crate::source::read(source, &session.policy, &ui, &mono).unwrap_or_else(|issues| {
+            panic!("Liquid Glass snippet produced {} diagnostics", issues.len())
+        });
+    session
+        .reload(blueprint)
+        .unwrap_or_else(|_| panic!("Liquid Glass snippet failed to mount"));
+    let frame = session.tick(16.0).expect("tick Liquid Glass snippet");
+    assert!(frame.repainted());
+    let emitted = session.list.commands().iter().any(|cmd| match cmd {
+        DrawCmd::CustomMaterial { material, .. } => *material == LIQUID_GLASS_MATERIAL_ID,
+        _ => false,
+    });
+    assert!(
+        emitted,
+        "declarative @material(\"@fret/liquid-glass\") must emit DrawCmd::CustomMaterial"
+    );
 }
