@@ -1,6 +1,5 @@
 use fret_host::session::DockChromeTheme;
 use fret_render::Color;
-use winit::window::Theme;
 
 fn relative_luminance(color: Color) -> f32 {
     0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
@@ -21,12 +20,12 @@ fn presets_expose_distinct_tab_inks_splitter_and_indicator_with_wcag_contrast() 
         ("light", DockChromeTheme::light(), 4.5_f32),
         (
             "high_contrast_dark",
-            DockChromeTheme::from_environment(Some(Theme::Dark), true),
+            DockChromeTheme::from_appearance(false, true),
             7.0_f32,
         ),
         (
             "high_contrast_light",
-            DockChromeTheme::from_environment(Some(Theme::Light), true),
+            DockChromeTheme::from_appearance(true, true),
             7.0_f32,
         ),
     ];

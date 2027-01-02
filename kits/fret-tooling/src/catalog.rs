@@ -28,6 +28,7 @@ const STANDARD_PACKAGES: &[&str] = &[
     "fret-data",
     "fret-datetime",
     "fret-devtools",
+    "fret-dockspace",
     "fret-dopesheet",
     "fret-game",
     "fret-graph",

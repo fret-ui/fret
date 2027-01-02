@@ -2510,9 +2510,9 @@ dependencies = [
 
 [[package]]
 name = "dockspace"
-version = "0.11.1"
+version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08bd4fe2ba384b6a3330944726b9ca438e550f74341e11c4b0209a08cc737a94"
+checksum = "c0a1c91be3273d30e4bcb4fcdc1a896f34c5e21b8e52f7b00cedbdc45099bf8b"
 dependencies = [
  "serde",
  "serde_json",
@@ -2521,18 +2521,18 @@ dependencies = [
 
 [[package]]
 name = "dockspace_chrome"
-version = "0.11.1"
+version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2f55e24cdf1e93f24fbd9b5059a65454b5b19b6be7f8caad9f7f6b3503f9d73"
+checksum = "8dae06212db86dfdb85e4f7264631dedbc2af9bb040f035fe923b1ea7d74190b"
 dependencies = [
  "dockspace",
 ]
 
 [[package]]
 name = "dockspace_host"
-version = "0.11.1"
+version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36494ef9bfd7027f0c4cc91239fcdcf5e3fa3581f1b6e4c6c6f6436041738534"
+checksum = "359efb2a333bf0ddac8f5e1e46bb0be036ee0c66ae27aa2f3764d5f53b860abd"
 dependencies = [
  "dockspace",
  "dockspace_chrome",
@@ -6737,12 +6737,12 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
 name = "prettyplease"
-version = "0.3.0"
+version = "0.2.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bfe0f4c752e450fc2faf62654f1c134747922825d5b04ca717b8874f41a40c0"
+checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
 dependencies = [
  "proc-macro2",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -10320,9 +10320,9 @@ checksum = "acf4d1bc32aa46eec18caa634ec3cf4c05bfa151f12b93b510b15190f69a1ca8"
 
 [[package]]
 name = "xattr"
-version = "1.7.0"
+version = "1.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "963d6fab92d5504b971dc8bd90ca743c2575e590bc8071ea5bc571598667ae08"
+checksum = "32e45ad4206f6d2479085147f02bc2ef834ac85886624a23575ae137c8aa8156"
 dependencies = [
  "libc",
  "rustix 1.1.6",

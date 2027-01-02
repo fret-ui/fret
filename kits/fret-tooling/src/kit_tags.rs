@@ -25,6 +25,22 @@ pub(super) const TAGS: &[CustomTagSpec] = &[
             )],
         )
         .with_projected_contract("fret-graph", 1),
+    CustomTagSpec::new("dockspace_viewport", &[])
+        .with_parts(&[])
+        .with_control_metadata(
+            &[],
+            &[ProjectionSpec::new(
+                None,
+                SemanticsRole::Group,
+                PseudoState::empty(),
+                &[
+                    "data-dockspace-dragging",
+                    "data-dockspace-popup",
+                    "data-dockspace-zoomed",
+                ],
+            )],
+        )
+        .with_projected_contract("fret-dockspace", 1),
     CustomTagSpec::new("dopesheet", &[])
         .with_parts(&[])
         .with_control_metadata(

@@ -78,18 +78,17 @@ impl HostSession {
         let result = compose_surface(&mut list, mapping, |list| {
             paint_dock_window(
                 &solved,
-                &mut Painter {
+                &mut Painter::new(
                     list,
-                    text: &mut self.text,
-                    titles: &mut titles,
-                    strips: solved.strips(),
-                    layout: Some(solved.layout()),
-                    scale: mapping.scale(),
+                    &mut self.text,
+                    &mut titles,
+                    solved.strips(),
+                    Some(solved.layout()),
+                    mapping.scale(),
                     palette,
-                    chrome: None,
-                    pane: |pane: fret_dockspace::PanePlacement,
-                           list: &mut DrawList,
-                           text: &mut TextLayoutCache| {
+                    |pane: fret_dockspace::PanePlacement,
+                     list: &mut DrawList,
+                     text: &mut TextLayoutCache| {
                         let id = solved.surface_id(&dock, pane.item());
                         let (ui, _) = self
                             .surfaces
@@ -144,7 +143,7 @@ impl HostSession {
                             compose_pane(list, &ui.list, pane, |slot| slot)
                         })
                     },
-                },
+                ),
             )
         });
         titles.clear(&mut self.text);
@@ -519,21 +518,18 @@ fn compose_dock_panes<A: HostApp>(
         std::mem::take(dock.cpu_damage.chrome())
     });
     let result = compose_surface(&mut list, mapping, |list| {
-        paint_dock_window(
-            surface,
-            &mut Painter {
+        paint_dock_window(surface, &mut {
+            let painter = Painter::new(
                 list,
                 text,
-                titles: &mut titles,
-                strips: surface.strips(),
-                layout: Some(surface.layout()),
-                scale: mapping.scale(),
-                palette: frame.palette,
-                #[cfg(feature = "backend-cpu")]
-                chrome: chrome.as_mut(),
-                pane: |pane: fret_dockspace::PanePlacement,
-                       list: &mut DrawList,
-                       text: &mut TextLayoutCache| {
+                &mut titles,
+                surface.strips(),
+                Some(surface.layout()),
+                mapping.scale(),
+                frame.palette,
+                |pane: fret_dockspace::PanePlacement,
+                 list: &mut DrawList,
+                 text: &mut TextLayoutCache| {
                     let surface = surface.surface_id(dock, pane.item());
                     let was_hidden = dock.placement(surface).is_none();
                     let (ui, _) = surfaces
@@ -590,8 +586,11 @@ fn compose_dock_panes<A: HostApp>(
                     })?;
                     Ok(())
                 },
-            },
-        )
+            );
+            #[cfg(feature = "backend-cpu")]
+            let painter = painter.with_chrome_damage(chrome.as_mut());
+            painter
+        })
     });
     list.set_font_scope(text.font_scope());
     #[cfg(feature = "backend-cpu")]

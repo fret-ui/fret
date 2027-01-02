@@ -80,6 +80,19 @@ impl HostEnvironment {
         self
     }
 
+    /// Resolves a default [`DockChromeTheme`](super::DockChromeTheme) matching this environment's
+    /// window appearance and high-contrast preference.
+    #[must_use]
+    pub fn dock_chrome_theme(&self) -> super::DockChromeTheme {
+        super::docking::dock_chrome_theme_from_environment(self.theme, self.high_contrast)
+    }
+
+    /// Combines this environment's system text scaling with a dock layout direction.
+    #[must_use]
+    pub fn dock_metrics(&self, direction: dockspace::LayoutDirection) -> super::DockMetrics {
+        super::DockMetrics::with_text_scale(self.text_scale_factor, direction)
+    }
+
     pub(super) fn native(window: &dyn Window, theme: Option<Theme>, cached: Option<&Self>) -> Self {
         let insets = window.safe_area();
         let dpi = window.scale_factor() as f32;

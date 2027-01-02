@@ -1,4 +1,5 @@
-//! Ordered back-to-front composition of application panes and dock chrome.
+//! Ordered back-to-front composition of application panes, hostless `DrawList` chrome painting,
+//! incremental chrome damage tracking, and `PaintOverlay` integration.
 
 use dockspace::{
     SolvedEdgeDock, SolvedFloating, SolvedJunction, SolvedOverlay, SolvedSplitter, SolvedTabs,
@@ -7,6 +8,17 @@ use dockspace::{
 use dockspace_chrome::SolvedTabStrip;
 
 use crate::{PanePlacement, SolvedOpenPopup, SolvedSurface};
+
+pub mod damage;
+pub mod draw_list;
+pub mod overlay;
+
+pub use damage::{ChromeFrame, ChromePaint};
+pub use draw_list::{
+    DragPillOverlay, DrawListComposeError, DrawListDockPainter, compose_pane, compose_surface,
+    default_action_icon,
+};
+pub use overlay::{DOCKSPACE_TAG, DOCKSPACE_TAGS, DockspaceOverlay};
 
 /// Composes a [`SolvedSurface`] in canonical back-to-front Z-order.
 /// The caller supplies pane rendering, chrome styling, and destination draw list.

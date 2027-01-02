@@ -187,7 +187,7 @@ impl DockContainer {
             } else {
                 0.
             };
-            let dot = if tab.is_some_and(|v| v.dirty) {
+            let dot = if tab.is_some_and(DockTabDecoration::is_dirty) {
                 f64::from(finite_extent(palette.dirty_indicator_size).min(24.)).min(height)
             } else {
                 0.
@@ -290,7 +290,7 @@ impl DockContainer {
         {
             return theme;
         }
-        DockChromeTheme::from_environment(environment.theme, environment.high_contrast)
+        dock_chrome_theme_from_environment(environment.theme, environment.high_contrast)
     }
 
     #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]

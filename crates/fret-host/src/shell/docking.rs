@@ -19,8 +19,10 @@ use fret_dockspace::dockspace_host::prelude::CloseCoordinator;
 use fret_dockspace::{
     DockChromeState, DockInputController, PaneCapture, PanePlacement, SolvedSurface, StaticMetrics,
 };
+#[cfg(test)]
 use fret_render::Color;
 use fret_render::{DrawList, SurfaceMapping};
+#[cfg(test)]
 use winit::window::Theme;
 
 use super::{
@@ -50,33 +52,20 @@ pub(super) use accessibility::{
     DockA11yChrome, DockAccessibility, DockChromeAction, DockModalScope,
 };
 pub(super) use chrome::DockTitles;
+#[cfg(test)]
+use chrome::DockVisuals;
 pub use chrome::{DockHeaderActionVisual, DockTabDecoration};
 use chrome::{HeaderVisuals, strip_config};
 pub(super) use interaction::DockPaneCapture;
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use theme::finite_extent;
-pub use theme::{DockChromeTheme, DockMetrics, DockTabIndicatorPlacement};
+pub use theme::{
+    DockChromeTheme, DockMetrics, DockTabIndicatorPlacement, dock_chrome_theme_from_environment,
+};
 pub use workspace::UnknownPanePolicy;
 
 pub(super) const DOCK_SURFACE: DockSurfaceId = DockSurfaceId::const_new::<1>();
 pub(super) type DockContact = (InputDeviceId, PointerId);
-
-pub(super) fn sanitize_color(color: Color) -> Color {
-    let channel = |value: f32| if value.is_finite() { value } else { 0.0 };
-    let alpha = if color.a.is_finite() {
-        color.a.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    Color::from_linear(channel(color.r), channel(color.g), channel(color.b), alpha)
-}
-
-#[derive(Clone, Default)]
-pub(super) struct DockVisuals {
-    pub(super) tabs: HashMap<ItemId, DockTabDecoration>,
-    actions: Arc<HeaderVisuals>,
-    changed_tabs: HashSet<ItemId>,
-}
 
 pub(super) struct PaneAccessibility {
     pub(super) bridge: crate::a11y::Accessibility,

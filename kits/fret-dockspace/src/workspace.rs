@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, fmt};
 
 use dockspace::{
-    DockError, DockLayout, DockSide, Dockspace, EdgeDockMode, ItemId, LayoutConfig, NodeId,
-    SurfaceId, TabCapabilities, TabKey, ZoomTarget,
+    DockError, DockLayout, DockSide, Dockspace, EdgeDockMode, ItemId, LayoutConfig, LayoutHistory,
+    NodeId, SurfaceId, TabCapabilities, TabKey, ZoomTarget,
 };
 
 /// Errors produced when saving/applying workspace presets or toggling pane zoom.
@@ -46,16 +46,65 @@ impl From<DockError> for WorkspaceError {
     }
 }
 
-/// Hostless manager for native `dockspace` zoom/maximize toggling and named workspace presets.
+/// Hostless manager for native `dockspace` zoom/maximize toggling, named workspace presets,
+/// and bounded durable [`LayoutHistory`] undo/redo.
 #[derive(Debug, Default, Clone)]
 pub struct WorkspaceManager {
     presets: BTreeMap<String, DockLayout>,
+    history: LayoutHistory,
 }
 
 impl WorkspaceManager {
-    /// Creates a workspace manager with no presets.
+    /// Creates a workspace manager with no presets and default layout history capacity.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a workspace manager retaining at most `capacity` durable layout snapshots.
+    #[must_use]
+    pub fn with_history_capacity(capacity: usize) -> Self {
+        Self {
+            presets: BTreeMap::new(),
+            history: LayoutHistory::new(capacity),
+        }
+    }
+
+    /// Records `dock`'s current durable layout into the undo stack (`O(1)` when unchanged).
+    pub fn record_history(&mut self, dock: &Dockspace) -> bool {
+        self.history.record(dock)
+    }
+
+    /// Steps backward to the previous durable layout snapshot, returning `Ok(true)` if applied.
+    pub fn undo(&mut self, dock: &mut Dockspace) -> Result<bool, WorkspaceError> {
+        Ok(self.history.apply_undo(dock)?)
+    }
+
+    /// Steps forward to the next durable layout snapshot, returning `Ok(true)` if applied.
+    pub fn redo(&mut self, dock: &mut Dockspace) -> Result<bool, WorkspaceError> {
+        Ok(self.history.apply_redo(dock)?)
+    }
+
+    /// Whether at least one undo step is available.
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    /// Whether at least one redo step is available.
+    #[must_use]
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    /// Clears all recorded layout history snapshots.
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+    }
+
+    /// Borrows the underlying [`LayoutHistory`].
+    #[must_use]
+    pub const fn history(&self) -> &LayoutHistory {
+        &self.history
     }
 
     /// Replaces geometry between gestures without resetting the tree or pane identities.

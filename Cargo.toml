@@ -45,7 +45,7 @@ accesskit_consumer = "0.39.3"
 allocation-counter = "0.8"
 bitflags = "2"
 bytemuck = { version = "1", features = ["derive"] }
-dockspace = { version = "0.11.1", default-features = false }
+dockspace = { version = "0.11.2", default-features = false }
 etagere = "0.3"
 font-test-data = "0.10"
 gilrs = "0.11"

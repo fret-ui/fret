@@ -1,11 +1,11 @@
-use std::{collections::HashMap, ops::Range};
+use std::collections::HashMap;
 
 use dockspace::ItemId;
+pub(super) use fret_dockspace::ChromeFrame;
+#[cfg(test)]
+pub(super) use fret_dockspace::ChromePaint;
 use fret_dockspace::PanePlacement;
-use fret_render::{
-    BorderWidths, BoxShadow, Color, DamageRegion, DrawCmd, DrawList, FontScope, IconId,
-    PositionedGlyph, QuadPaint, Rect, SurfaceMapping,
-};
+use fret_render::{DamageRegion, DrawCmd, DrawList, FontScope, Rect, SurfaceMapping};
 
 use super::super::SurfacePaintIdentity;
 
@@ -172,118 +172,12 @@ fn has_focus_ring(list: &DrawList) -> bool {
     })
 }
 
-#[derive(Default)]
-pub(super) struct ChromeFrame {
-    draws: Vec<ChromeDraw>,
-    glyphs: Vec<PositionedGlyph>,
-    pane_count: usize,
-    pub(super) clip: Option<Rect>,
-}
-
-#[derive(PartialEq)]
-struct ChromeDraw {
-    bounds: Rect,
-    clip: Option<Rect>,
-    pane_count: usize,
-    paint: ChromePaint,
-}
-
-#[derive(PartialEq)]
-pub(super) enum ChromePaint {
-    Quad(Rect, Color, BorderWidths, QuadPaint, Option<BoxShadow>),
-    Label([f32; 2], Color, Range<usize>),
-    Icon(IconId, Color, Rect),
-}
-
-impl ChromeFrame {
-    fn clear(&mut self) {
-        self.draws.clear();
-        self.glyphs.clear();
-        self.pane_count = 0;
-        self.clip = None;
-    }
-
-    pub(super) fn advance_pane(&mut self) {
-        self.pane_count += 1;
-    }
-
-    pub(super) fn draw(&mut self, bounds: Rect, paint: ChromePaint) {
-        self.draws.push(ChromeDraw {
-            bounds,
-            clip: self.clip,
-            pane_count: self.pane_count,
-            paint,
-        });
-    }
-
-    pub(super) fn icon(&mut self, icon: &fret_render::Icon, bounds: Rect, ink: Color, clip: Rect) {
-        if let Some(visible) = icon.paint_bounds(bounds, None).intersection(clip) {
-            self.draw(visible, ChromePaint::Icon(icon.id(), ink, bounds));
-        }
-    }
-
-    pub(super) fn label(
-        &mut self,
-        bounds: Rect,
-        origin: [f32; 2],
-        color: Color,
-        glyphs: &[PositionedGlyph],
-    ) {
-        let start = self.glyphs.len();
-        self.glyphs.extend_from_slice(glyphs);
-        self.draw(
-            bounds,
-            ChromePaint::Label(origin, color, start..self.glyphs.len()),
-        );
-    }
-
-    fn accumulate(&self, next: &Self, damage: &mut DamageRegion) {
-        let same = |old: &ChromeDraw, new: &ChromeDraw| {
-            old.bounds == new.bounds
-                && old.clip == new.clip
-                && old.pane_count == new.pane_count
-                && match (&old.paint, &new.paint) {
-                    (ChromePaint::Label(a, ac, ar), ChromePaint::Label(b, bc, br)) => {
-                        a == b && ac == bc && self.glyphs[ar.clone()] == next.glyphs[br.clone()]
-                    }
-                    (a, b) => a == b,
-                }
-        };
-        // Inserting a dot or removing an icon shifts later draw indices. Keep the
-        // unchanged suffix (including other cards) out of the damage region.
-        let suffix = if self.draws.len() != next.draws.len() {
-            self.draws
-                .iter()
-                .rev()
-                .zip(next.draws.iter().rev())
-                .take_while(|(a, b)| same(a, b))
-                .count()
-        } else {
-            0
-        };
-        let old_draws = &self.draws[..self.draws.len() - suffix];
-        let new_draws = &next.draws[..next.draws.len() - suffix];
-        for index in 0..old_draws.len().max(new_draws.len()) {
-            let old = old_draws.get(index);
-            let new = new_draws.get(index);
-            if old.zip(new).is_some_and(|(a, b)| same(a, b)) {
-                continue;
-            }
-            for draw in old.into_iter().chain(new) {
-                if let Some(bounds) = draw.bounds.intersection(draw.clip.unwrap_or(draw.bounds)) {
-                    damage.add(bounds);
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 #[test]
 fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
     use fret_core::{NodeKind, NodeStyle, UiScalePolicy, UiScaleSnap, UiTree};
     use fret_cpu::{CpuTarget, CpuUiRenderer};
-    use fret_render::{QuadDecoration, font_resolver};
+    use fret_render::{BorderWidths, Color, QuadDecoration, QuadPaint, font_resolver};
 
     use super::dock_paint::{compose_pane, compose_surface};
     use crate::SurfaceId;

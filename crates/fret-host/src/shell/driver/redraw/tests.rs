@@ -84,19 +84,19 @@ fn dock_card_damage_matches_cold_capture_after_each_visual_change() {
         compose_surface(&mut list, mapping, |list| {
             paint_dock_window(
                 &solved,
-                &mut Painter {
+                &mut Painter::new(
                     list,
-                    text: &mut host.text,
-                    titles: &mut dock.titles,
-                    strips: solved.strips(),
-                    layout: Some(solved.layout()),
-                    scale: 1.,
+                    &mut host.text,
+                    &mut dock.titles,
+                    solved.strips(),
+                    Some(solved.layout()),
+                    1.,
                     palette,
-                    chrome: Some(damage.chrome()),
-                    pane: |placement, list: &mut DrawList, _: &mut TextLayoutCache| {
+                    |placement, list: &mut DrawList, _: &mut TextLayoutCache| {
                         compose_pane(list, &host.surfaces[&pane].0.list, placement, |slot| slot)
                     },
-                },
+                )
+                .with_chrome_damage(Some(damage.chrome())),
             )
         })
         .unwrap();

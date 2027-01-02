@@ -15,10 +15,11 @@ use dockspace_chrome::{
     TabStripHit, reveal_scroll_offset, solve_content_slots,
 };
 use dockspace_host::session::{CoreBinding, SessionState};
+use dockspace_host::timing::FrameDemand;
 use fret_core::CursorIcon;
 use fret_render::Rect;
 
-use crate::{PaneMetrics, PanePlacement, measure::TabLabelMeasurer, pane::rect};
+use crate::{PaneMetrics, PanePlacement, measure::TabStripMeasurer, pane::rect};
 
 /// Visible tab header geometry for one solved tab entry.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -287,6 +288,24 @@ pub struct DockChromeState {
 // A presented frame can still be live while its successor is being solved.
 // Recycle only uniquely owned snapshots. Scratch is local to the solver and
 // deliberately excluded from retained chrome comparisons and copies.
+#[derive(PartialEq)]
+struct SplitterRangeKey {
+    binding: CoreBinding,
+    geometry_version: u64,
+    surface: SurfaceId,
+    bounds: LogicalRect,
+    direction: LayoutDirection,
+    allow_resizing: bool,
+    config: dockspace::LayoutConfig,
+    pane_metrics: PaneMetrics,
+}
+
+#[derive(Default)]
+struct SplitterRangeCache {
+    key: Option<SplitterRangeKey>,
+    ranges: BTreeMap<SplitterId, Option<dockspace::SplitterRange>>,
+}
+
 #[derive(Default)]
 struct FrameScratch {
     session: Option<SessionState>,
@@ -297,6 +316,10 @@ struct FrameScratch {
     panes: Vec<PanePlacement>,
     tabs: Vec<PresentedTab>,
     strips: BTreeMap<NodeId, SolvedTabStrip>,
+    splitters: BTreeMap<SplitterId, SplitterSnapshot>,
+    headers: BTreeMap<FloatingId, FloatingHeader>,
+    background_contained: BTreeMap<ItemId, FloatingId>,
+    splitter_ranges: SplitterRangeCache,
 }
 
 // Widths come from Fret's shaping cache. Keep the upstream measurement across
@@ -389,6 +412,9 @@ impl FrameScratch {
                 self.tabs = snapshot.tabs;
                 self.panes = snapshot.panes;
                 self.strips = snapshot.strips;
+                self.splitters = snapshot.splitters;
+                self.headers = snapshot.headers;
+                self.background_contained = snapshot.background_contained;
                 break;
             }
         }
@@ -406,6 +432,22 @@ impl DockChromeState {
     pub fn with_strip_config(mut self, strip_config: TabStripConfig) -> Self {
         self.strip_config = strip_config.normalized();
         self
+    }
+
+    /// Sets a tab group's horizontal scroll offset directly (e.g. from drag auto-scroll).
+    /// Returns `true` if the stored offset changed.
+    pub fn set_strip_scroll_offset(&mut self, tabs_node: NodeId, offset: f64) -> bool {
+        let clamped = if offset.is_finite() {
+            offset.max(0.0)
+        } else {
+            0.0
+        };
+        let state = self.tab_strips.entry(tabs_node).or_default();
+        if state.scroll_offset.to_bits() == clamped.to_bits() {
+            return false;
+        }
+        state.scroll_offset = clamped;
+        true
     }
 
     /// Whether a slot is still registered, independently of the last presented frame.
@@ -593,7 +635,7 @@ impl DockChromeState {
         bounds: LogicalRect,
         direction: LayoutDirection,
         metrics: &dyn LayoutMetrics,
-        measurer: &mut TabLabelMeasurer<'_>,
+        measurer: &mut impl TabStripMeasurer,
     ) -> Result<SolvedSurface, DockError> {
         dock.solve_into(surface, bounds, direction, metrics, self.prepare(dock))?;
         Ok(self.finish_frame(dock, metrics, measurer, false))
@@ -607,7 +649,7 @@ impl DockChromeState {
         bounds: LogicalRect,
         direction: LayoutDirection,
         metrics: PaneMetrics,
-        measurer: &mut TabLabelMeasurer<'_>,
+        measurer: &mut impl TabStripMeasurer,
     ) -> Result<SolvedSurface, DockError> {
         dock.solve_into(surface, bounds, direction, &metrics, self.prepare(dock))?;
         let layout = self
@@ -626,7 +668,7 @@ impl DockChromeState {
         bounds: LogicalRect,
         direction: LayoutDirection,
         metrics: &dyn LayoutMetrics,
-        measurer: &mut TabLabelMeasurer<'_>,
+        measurer: &mut impl TabStripMeasurer,
     ) -> Result<SolvedSurface, DockError> {
         dock.solve_frame_into(surface, bounds, direction, metrics, self.prepare(dock))?;
         Ok(self.finish_frame(dock, metrics, measurer, false))
@@ -643,7 +685,7 @@ impl DockChromeState {
         direction: LayoutDirection,
         metrics: &dyn LayoutMetrics,
         motion: dockspace::MotionFrame,
-        measurer: &mut TabLabelMeasurer<'_>,
+        measurer: &mut impl TabStripMeasurer,
     ) -> Result<SolvedSurface, DockError> {
         dock.solve_frame_animated_into(
             surface,
@@ -661,7 +703,7 @@ impl DockChromeState {
         &mut self,
         dock: &Dockspace,
         metrics: &dyn LayoutMetrics,
-        measurer: &mut TabLabelMeasurer<'_>,
+        measurer: &mut impl TabStripMeasurer,
         motion_enabled: bool,
     ) -> SolvedSurface {
         let layout = self
@@ -674,13 +716,14 @@ impl DockChromeState {
         self.solve_chrome(dock, layout, measurer, captured, motion_enabled)
     }
 
-    fn floating_headers(
+    fn fill_floating_headers(
         &self,
         layout: &SurfaceLayout,
-        measurer: &TabLabelMeasurer<'_>,
-    ) -> BTreeMap<FloatingId, FloatingHeader> {
+        measurer: &impl TabStripMeasurer,
+        headers: &mut BTreeMap<FloatingId, FloatingHeader>,
+    ) {
+        headers.clear();
         let direction = layout.direction;
-        let mut headers = BTreeMap::new();
         for frame in &layout.contained {
             let Some(clip) = frame.visible_title_bounds() else {
                 continue;
@@ -743,14 +786,13 @@ impl DockChromeState {
                 },
             );
         }
-        headers
     }
 
     fn solve_chrome(
         &mut self,
         dock: &Dockspace,
         mut layout: SurfaceLayout,
-        measurer: &mut TabLabelMeasurer<'_>,
+        measurer: &mut impl TabStripMeasurer,
         pane_metrics: PaneMetrics,
         motion_enabled: bool,
     ) -> SolvedSurface {
@@ -833,7 +875,8 @@ impl DockChromeState {
             .measurements
             .retain(|node, _| strips.contains_key(node));
 
-        let headers = self.floating_headers(&layout, measurer);
+        let mut headers = std::mem::take(&mut self.scratch.headers);
+        self.fill_floating_headers(&layout, measurer, &mut headers);
         let mut popup = None;
         if let Some(open) = &mut self.open_popup {
             if let Some(solved_tabs) = layout
@@ -902,16 +945,48 @@ impl DockChromeState {
                 .map(|pane| PanePlacement::from_solved(surface, pane))
                 .filter(|pane| pane.visible_bounds().is_some()),
         );
-        let background_contained = layout
-            .contained
-            .iter()
-            .filter(|frame| !frame.is_frontmost)
-            .flat_map(|frame| frame.tree.panes.iter().map(|pane| (pane.item, frame.id)))
-            .collect();
+        let mut background_contained = std::mem::take(&mut self.scratch.background_contained);
+        background_contained.clear();
+        for frame in layout.contained.iter().filter(|frame| !frame.is_frontmost) {
+            for pane in &frame.tree.panes {
+                background_contained.insert(pane.item, frame.id);
+            }
+        }
 
         // Resolve the range against the very same weights and constraints as the
         // rectangles. All consumers, including paint and hit testing, use this flag.
-        let mut splitters = BTreeMap::new();
+        let binding = CoreBinding::capture(dock);
+        let allow_resizing = dock.policy().allow_resizing;
+        let range_cache_valid = !dock.has_active_gesture()
+            && self.scratch.splitter_ranges.key.as_ref().is_some_and(|k| {
+                k.binding == binding
+                    && k.geometry_version == dock.geometry_version()
+                    && k.surface == surface
+                    && k.bounds == bounds
+                    && k.direction == direction
+                    && k.allow_resizing == allow_resizing
+                    && &k.config == dock.config()
+                    && k.pane_metrics == pane_metrics
+            });
+        if !range_cache_valid {
+            self.scratch.splitter_ranges.ranges.clear();
+            self.scratch.splitter_ranges.key = if dock.has_active_gesture() {
+                None
+            } else {
+                Some(SplitterRangeKey {
+                    binding,
+                    geometry_version: dock.geometry_version(),
+                    surface,
+                    bounds,
+                    direction,
+                    allow_resizing,
+                    config: dock.config().clone(),
+                    pane_metrics: pane_metrics.clone(),
+                })
+            };
+        }
+        let mut splitters = std::mem::take(&mut self.scratch.splitters);
+        splitters.retain(|id, _| layout.all_splitters().any(|s| s.id == *id));
         for tree in layout
             .edge_docks
             .iter_mut()
@@ -920,40 +995,72 @@ impl DockChromeState {
             .chain(layout.contained.iter_mut().map(|float| &mut float.tree))
         {
             for split in &mut tree.splitters {
-                let range = dock
-                    .splitter_range(surface, split.id, bounds, direction, &pane_metrics)
-                    .ok();
-                split.operable &=
-                    dock.policy().allow_resizing && range.is_some_and(|r| r.min < r.max);
+                let range = if range_cache_valid {
+                    self.scratch
+                        .splitter_ranges
+                        .ranges
+                        .get(&split.id)
+                        .copied()
+                        .flatten()
+                } else {
+                    let computed = dock
+                        .splitter_range(surface, split.id, bounds, direction, &pane_metrics)
+                        .ok();
+                    if self.scratch.splitter_ranges.key.is_some() {
+                        self.scratch
+                            .splitter_ranges
+                            .ranges
+                            .insert(split.id, computed);
+                    }
+                    computed
+                };
+                split.operable &= allow_resizing && range.is_some_and(|r| r.min < r.max);
                 // Track logical neighbors, never coordinates, across resize and reordering.
-                let neighbors = [split.before_bounds, split.after_bounds].map(|track| {
-                    tree.node_bounds
-                        .iter()
-                        .filter_map(|(&id, bounds)| {
-                            let adjacent = match split.id {
-                                SplitterId::Split { .. } => *bounds == track,
-                                SplitterId::GridTrack {
-                                    axis: Axis::Horizontal,
-                                    ..
-                                } => bounds.x() == track.x() && bounds.width() == track.width(),
-                                SplitterId::GridTrack {
-                                    axis: Axis::Vertical,
-                                    ..
-                                } => bounds.y() == track.y() && bounds.height() == track.height(),
-                            };
-                            adjacent.then_some(id)
-                        })
-                        .collect()
-                });
-                splitters.insert(split.id, SplitterSnapshot { range, neighbors });
+                let entry = splitters
+                    .entry(split.id)
+                    .or_insert_with(|| SplitterSnapshot {
+                        range: None,
+                        neighbors: [Vec::new(), Vec::new()],
+                    });
+                entry.range = range;
+                for (slot, track) in entry
+                    .neighbors
+                    .iter_mut()
+                    .zip([split.before_bounds, split.after_bounds])
+                {
+                    slot.clear();
+                    for (&id, node_bounds) in &tree.node_bounds {
+                        let adjacent = match split.id {
+                            SplitterId::Split { .. } => *node_bounds == track,
+                            SplitterId::GridTrack {
+                                axis: Axis::Horizontal,
+                                ..
+                            } => {
+                                node_bounds.x() == track.x() && node_bounds.width() == track.width()
+                            }
+                            SplitterId::GridTrack {
+                                axis: Axis::Vertical,
+                                ..
+                            } => {
+                                node_bounds.y() == track.y()
+                                    && node_bounds.height() == track.height()
+                            }
+                        };
+                        if adjacent {
+                            slot.push(id);
+                        }
+                    }
+                }
             }
         }
+        let frame_demand = FrameDemand::from_frame(dock, &layout);
         let frame = SolvedSurface(std::sync::Arc::new(SurfaceSnapshot {
             splitters,
             pane_metrics,
             config: dock.config().clone(),
             surface,
             motion_enabled,
+            frame_demand,
             binding: CoreBinding::capture(dock),
             revision: dock.revision(),
             active_drag_source: dock.active_drag_source(),
@@ -1018,6 +1125,7 @@ struct SurfaceSnapshot {
     pane_metrics: PaneMetrics,
     surface: SurfaceId,
     motion_enabled: bool,
+    frame_demand: FrameDemand,
     binding: CoreBinding,
     revision: WorkspaceRevision,
     active_drag_source: Option<DragSource>,
@@ -1081,6 +1189,16 @@ impl SolvedSurface {
     /// Timer deadlines remain valid even when this returns false.
     pub fn motion_enabled(&self) -> bool {
         self.0.motion_enabled
+    }
+
+    /// Whether the layout currently has active spring/transition motion requiring another frame.
+    pub fn has_active_motion(&self) -> bool {
+        self.0.frame_demand.animate
+    }
+
+    /// Combined frame animation and dwell-timer scheduling demand for this solved frame.
+    pub fn frame_demand(&self) -> FrameDemand {
+        self.0.frame_demand
     }
 
     pub(crate) fn belongs_to(&self, dock: &Dockspace) -> bool {

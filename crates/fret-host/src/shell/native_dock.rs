@@ -24,11 +24,9 @@ pub(super) fn header_button(
     mapping: fret_render::SurfaceMapping,
 ) -> (accesskit::NodeId, accesskit::Node) {
     use fret_dockspace::dockspace_chrome::HeaderActionId as Id;
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hash = DefaultHasher::new();
-    (group, action.id).hash(&mut hash);
-    // Keep action identity stable across scrolling, mirroring and priority changes.
-    let id = accesskit::NodeId((1 << 62) | (6 << 56) | (hash.finish() & ((1 << 54) - 1)));
+    // Deterministic FNV-1a identity stable across processes, scrolling, mirroring, and priority changes.
+    let stable = fret_dockspace::a11y::stable_header_action_id(group, action.id);
+    let id = accesskit::NodeId((1 << 62) | (6 << 56) | (stable & ((1 << 54) - 1)));
     let mut button = accesskit::Node::new(accesskit::Role::Button);
     button.add_action(accesskit::Action::Click);
     if let Some(tooltip) = visual.and_then(super::DockHeaderActionVisual::tooltip) {

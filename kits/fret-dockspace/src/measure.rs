@@ -317,6 +317,34 @@ impl TabTextNodes {
 }
 
 /// Measures tab labels in logical pixels and reuses the exact same retained shaping entries
+/// Hostless measurement seam supplying tab label widths and decoration slot extents to
+/// [`crate::DockChromeState`].
+///
+/// [`TabLabelMeasurer`] implements this trait using Fret's `TextLayoutCache`, while lightweight
+/// embedders (such as DOM-chrome WASM shells) can supply a custom measurer without linking full
+/// text shaping tables.
+pub trait TabStripMeasurer {
+    /// Returns the measured max-content label width for `member`, excluding tab padding/controls.
+    fn tab_width(&mut self, member: &TabMemberInfo) -> f64;
+
+    /// Returns `(leading_icon_extent, status_dot_extent)` in logical pixels for `key`.
+    fn slots(&self, key: TabKey) -> (f64, f64) {
+        let _ = key;
+        (0.0, 0.0)
+    }
+}
+
+impl TabStripMeasurer for TabLabelMeasurer<'_> {
+    fn tab_width(&mut self, member: &TabMemberInfo) -> f64 {
+        TabLabelMeasurer::tab_width(self, member)
+    }
+
+    fn slots(&self, key: TabKey) -> (f64, f64) {
+        TabLabelMeasurer::slots(self, key)
+    }
+}
+
+/// Measures tab titles through a shared [`TextLayoutCache`] and reuses the same nodes
 /// when extracting positioned glyphs during paint.
 #[derive(Debug)]
 pub struct TabLabelMeasurer<'a> {

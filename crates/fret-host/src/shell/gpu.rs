@@ -570,7 +570,7 @@ impl HostSession {
         let collect_surfaces = |instance: &wgpu::Instance,
                                 windows: &std::collections::HashMap<
             crate::HostWindowId,
-            crate::shell::window::NativeWindow,
+            crate::session::window::NativeWindow,
         >|
          -> Result<
             (
@@ -578,7 +578,7 @@ impl HostSession {
                     crate::HostWindowId,
                     winit::dpi::PhysicalSize<u32>,
                     wgpu::Surface<'static>,
-                    crate::shell::window::SwapchainPolicy,
+                    fret_driver::surface::SwapchainPolicy,
                 )>,
                 Vec<(crate::HostWindowId, HostError)>,
             ),

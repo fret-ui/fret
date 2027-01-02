@@ -5,16 +5,22 @@ use fret_core::{
     layout::Direction,
     text::{TextLayoutCache, TextStyle},
 };
+use fret_data::DataStore;
 use fret_dockspace::{
-    DockChromeState, DockInputController, DockPainter, PanePlacement, PointerClearance,
-    SolvedSurface, TabLabelMeasurer, TabSpringLoad, TabTextNodes, WorkspaceManager, activate_tab,
+    DefaultMenuHostPolicy, DockA11yProjection, DockChromeState, DockChromeTheme,
+    DockInputController, DockPainter, DockTabBarMount, DockTabBarSchema, DockTabBarTab, DockTitles,
+    DrawListDockPainter, MenuOptions, MenuSection, MenuTarget, PanePlacement, PanelArchive,
+    PanelArchiveLimits, PointerClearance, RowKey, SolvedSurface, TabLabelMeasurer, TabSpringLoad,
+    TabTextNodes, WorkspaceManager, activate_tab, build_context_menu,
     dockspace::{
         Axis, DefaultMetrics, DockLayout, DockNode, DockPolicy, DockRoot, DockSurface, Dockspace,
-        DragModifiers, ItemId, LayoutDirection, LogicalPoint, LogicalRect, RootId, SolvedEdgeDock,
-        SolvedFloating, SolvedJunction, SolvedOverlay, SolvedSplitter, SolvedTabs, SurfaceId,
+        DragModifiers, DragSource, ItemId, LayoutDirection, LogicalPoint, LogicalRect, RootId,
+        SolvedEdgeDock, SolvedFloating, SolvedJunction, SolvedOverlay, SolvedSplitter, SolvedTabs,
+        SurfaceId, TabKey,
     },
-    paint_surface,
+    execute_dock_action, paint_surface,
 };
+use fret_render::{DrawCmd, DrawList};
 
 const SURFACE: SurfaceId = SurfaceId::const_new::<1>();
 const INSPECTOR: ItemId = ItemId::const_new::<1>();
@@ -150,7 +156,11 @@ fn make_dock() -> Dockspace {
         ),
     )])
     .unwrap();
-    Dockspace::from_layout(layout, DockPolicy::default()).unwrap()
+    let policy = DockPolicy {
+        allow_contained_floating: true,
+        ..DockPolicy::default()
+    };
+    Dockspace::from_layout(layout, policy).unwrap()
 }
 
 fn solve(
@@ -180,24 +190,62 @@ fn solve(
         .unwrap()
 }
 
-/// Fuzzes `fret-dockspace` across multi-pane split resizes, tab drags, spring-load dwells,
-/// native zoom/maximize + preset restoration, LTR/RTL toggling, narrow/degenerate bounds,
-/// and `paint_surface` Z-order invariants.
+fn assert_draw_list_balanced(list: &DrawList) {
+    let mut clip_depth = 0usize;
+    let mut transform_depth = 0usize;
+    for cmd in list.commands() {
+        match cmd {
+            DrawCmd::PushClip(_) => clip_depth += 1,
+            DrawCmd::PopClip => {
+                assert!(clip_depth > 0, "unbalanced PopClip in DrawListDockPainter");
+                clip_depth -= 1;
+            }
+            DrawCmd::PushTransform(_) => transform_depth += 1,
+            DrawCmd::PopTransform => {
+                assert!(
+                    transform_depth > 0,
+                    "unbalanced PopTransform in DrawListDockPainter"
+                );
+                transform_depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(clip_depth, 0, "unclosed PushClip in DrawListDockPainter");
+    assert_eq!(
+        transform_depth, 0,
+        "unclosed PushTransform in DrawListDockPainter"
+    );
+}
+
+/// Fuzzes `fret-dockspace` across multi-pane split resizes, tab drags, pinned tabs, floating frames,
+/// overflow popups, context menus, `LayoutHistory` undo/redo, `DockTabBarMount` (Studio & App),
+/// `DockA11yProjection`, `DrawListDockPainter` stack balance, and untrusted `PanelArchive` decode.
 pub(super) fn fuzz_dockspace(stream: &[u8]) {
+    // Untrusted archive decode must never panic.
+    let mut de = serde_json::Deserializer::from_slice(stream);
+    let _ = PanelArchive::decode(&mut de, PanelArchiveLimits::default());
+
     let mut dock = make_dock();
     let mut chrome = DockChromeState::new();
     let mut input = DockInputController::new();
-    let mut workspace = WorkspaceManager::new();
+    let mut workspace = WorkspaceManager::with_history_capacity(16);
     let mut spring = TabSpringLoad::new(Duration::from_millis(300));
+    let mut a11y = DockA11yProjection::new();
+    let mut store = DataStore::new();
+    let mut titles = DockTitles::default();
+    let mut text = TextLayoutCache::new();
+    let mut draw_list = DrawList::new();
 
     workspace.save_preset("default", &dock);
+    workspace.record_history(&dock);
     let mut size = (900.0, 600.0);
     let mut dir = LayoutDirection::Ltr;
     let mut now = Duration::ZERO;
     let all_items = [INSPECTOR, OUTLINER, VIEWPORT, TIMELINE, CONSOLE, ASSETS];
 
-    for chunk in stream.chunks(4).take(24) {
-        let op = chunk[0] % 9;
+    for chunk in stream.chunks(4).take(28) {
+        let op = chunk[0] % 13;
         let a = chunk.get(1).copied().unwrap_or(0);
         let b = chunk.get(2).copied().unwrap_or(0);
         let c = chunk.get(3).copied().unwrap_or(0);
@@ -206,7 +254,6 @@ pub(super) fn fuzz_dockspace(stream: &[u8]) {
         let surface = solve(&dock, &mut chrome, size, dir);
         match op {
             0 => {
-                // Resize surface across narrow mobile-like, normal, and ultra-wide bounds.
                 size = match a % 5 {
                     0 => (40.0, 40.0),
                     1 => (180.0, 120.0),
@@ -216,7 +263,6 @@ pub(super) fn fuzz_dockspace(stream: &[u8]) {
                 };
             }
             1 => {
-                // Toggle LTR/RTL direction.
                 dir = if a & 1 == 0 {
                     LayoutDirection::Ltr
                 } else {
@@ -224,12 +270,10 @@ pub(super) fn fuzz_dockspace(stream: &[u8]) {
                 };
             }
             2 => {
-                // Activate a tab item directly.
                 let item = all_items[usize::from(a) % all_items.len()];
                 let _ = activate_tab(&mut dock, item);
             }
             3 => {
-                // Toggle native zoom/maximize and occasionally restore.
                 let item = all_items[usize::from(a) % all_items.len()];
                 let _ = workspace.toggle_maximize(&mut dock, SURFACE, item);
                 if b & 1 == 1 {
@@ -238,7 +282,6 @@ pub(super) fn fuzz_dockspace(stream: &[u8]) {
                 }
             }
             4 => {
-                // Drag a solved splitter (if present) and verify pointer_up or cancel releases gesture.
                 if let Some(splitter) = surface.layout().all_splitters().next() {
                     let start_x = splitter.hit_bounds.x() + splitter.hit_bounds.width() * 0.5;
                     let start_y = splitter.hit_bounds.y() + splitter.hit_bounds.height() * 0.5;
@@ -291,7 +334,6 @@ pub(super) fn fuzz_dockspace(stream: &[u8]) {
                 }
             }
             5 => {
-                // Drag a tab past DRAG_THRESHOLD_PX across the surface, then commit or cancel.
                 if let Some(tab) = surface
                     .tabs()
                     .get(usize::from(a) % surface.tabs().len().max(1))
@@ -343,7 +385,6 @@ pub(super) fn fuzz_dockspace(stream: &[u8]) {
                 }
             }
             6 => {
-                // Drive tab spring-load hover dwell and activate on trigger.
                 if let Some(tab) = surface.tabs().iter().find(|t| !t.selected()) {
                     let bounds = tab.bounds();
                     let pt = [
@@ -359,7 +400,6 @@ pub(super) fn fuzz_dockspace(stream: &[u8]) {
                 }
             }
             7 => {
-                // Save or restore named workspace preset (must cleanly cancel any active gesture first).
                 let _ = input.cancel(&mut dock, &mut chrome);
                 if a & 1 == 0 {
                     workspace.save_preset("alt", &dock);
@@ -368,8 +408,118 @@ pub(super) fn fuzz_dockspace(stream: &[u8]) {
                     let _ = workspace.apply_preset(target, &mut dock);
                 }
             }
+            8 => {
+                // Toggle pin / float / context-menu action + record LayoutHistory.
+                let item = all_items[usize::from(a) % all_items.len()];
+                if let Some(loc) = dock.item_location(item) {
+                    if b & 1 == 0 {
+                        let pinned = dock.is_tab_pinned(loc.node, TabKey::Item(item));
+                        let _ = dock.set_tab_pinned(loc.node, TabKey::Item(item), !pinned);
+                    } else if let Ok(float_rect) = LogicalRect::new(24.0, 24.0, 240.0, 180.0) {
+                        let _ = dock.float_source(
+                            DragSource::Tab {
+                                tabs: loc.node,
+                                key: TabKey::Item(item),
+                            },
+                            SURFACE,
+                            float_rect,
+                            Some("Float".into()),
+                        );
+                    }
+                    workspace.record_history(&dock);
+                }
+            }
+            9 => {
+                // Exercise build_context_menu & execute_dock_action + LayoutHistory undo/redo.
+                if let Some(tabs) = surface.layout().all_tabs().next()
+                    && let Some(member) = tabs.members.first()
+                {
+                    let sections = build_context_menu(
+                        &dock,
+                        &surface,
+                        MenuTarget::TabContext {
+                            tabs: tabs.node,
+                            key: member.key,
+                        },
+                        MenuOptions::default(),
+                        &DefaultMenuHostPolicy,
+                    );
+                    if let Some(action) = sections.iter().find_map(|s| match s {
+                        MenuSection::Layout(items) | MenuSection::Window(items) => items
+                            .iter()
+                            .find(|item| item.enabled)
+                            .map(|item| item.action),
+                        _ => None,
+                    }) {
+                        let _ = execute_dock_action(&mut dock, &mut chrome, &surface, action);
+                        workspace.record_history(&dock);
+                    }
+                }
+                if c & 1 == 0 {
+                    let _ = workspace.undo(&mut dock);
+                } else {
+                    let _ = workspace.redo(&mut dock);
+                }
+            }
+            10 => {
+                // Exercise overflow popup open + key navigation + dismiss.
+                if let Some((&tabs_node, strip)) = surface.strips().iter().next() {
+                    chrome.open_popup(tabs_node, strip.header_bounds);
+                    let pop_surface = solve(&dock, &mut chrome, size, dir);
+                    let _ = input.handle_key(
+                        &mut dock,
+                        &mut chrome,
+                        &pop_surface,
+                        fret_core::SeatId::PRIMARY,
+                        &fret_core::KeyCode::Arrow(fret_core::NavDirection::Down),
+                    );
+                    let _ = input.handle_key(
+                        &mut dock,
+                        &mut chrome,
+                        &pop_surface,
+                        fret_core::SeatId::PRIMARY,
+                        &fret_core::KeyCode::Escape,
+                    );
+                    assert!(!chrome.has_open_popup());
+                }
+            }
+            11 => {
+                // Exercise DockTabBarMount (Studio & App) + DockA11yProjection + DrawListDockPainter balance.
+                if let Some(tabs) = surface.layout().all_tabs().next() {
+                    let schema = if a & 1 == 0 {
+                        DockTabBarSchema::StudioDockTabBar
+                    } else {
+                        DockTabBarSchema::AppWorkspaceTabBar
+                    };
+                    let mut mount = DockTabBarMount::new(&mut store, "fuzz", tabs.node, schema);
+                    let _ = mount.sync(&dock, &mut store, true, |m| {
+                        let key = match m.key {
+                            TabKey::Item(id) => RowKey::from(id.get()),
+                            TabKey::Layout(id) => RowKey::from(format!("layout-{}", id.get())),
+                        };
+                        DockTabBarTab::new(key, "Tab").with_badge("1")
+                    });
+                }
+                a11y.update(&dock, &surface, None);
+                assert!(a11y.root().is_some());
+                draw_list.clear();
+                titles.metrics.direction = dir;
+                let mut painter = DrawListDockPainter::new(
+                    &mut draw_list,
+                    &mut text,
+                    &mut titles,
+                    surface.strips(),
+                    Some(surface.layout()),
+                    1.0,
+                    DockChromeTheme::studio_dark(),
+                    |_: PanePlacement, _: &mut DrawList, _: &mut TextLayoutCache| {
+                        Ok::<(), std::convert::Infallible>(())
+                    },
+                );
+                painter.paint_dock_surface(&surface).unwrap();
+                assert_draw_list_balanced(&draw_list);
+            }
             _ => {
-                // Exercise pointer_down under occluded clearance (must route Blocked) & paint invariants.
                 if let Ok(pt) = LogicalPoint::new(size.0 * 0.5, size.1 * 0.5) {
                     let (route, _) = input
                         .pointer_down(
@@ -395,7 +545,6 @@ pub(super) fn fuzz_dockspace(stream: &[u8]) {
         }
     }
 
-    // Final reset to default preset + full solve & paint invariant audit.
     let _ = input.cancel(&mut dock, &mut chrome);
     assert!(workspace.apply_preset("default", &mut dock).unwrap());
     let final_surface = solve(&dock, &mut chrome, (900.0, 600.0), LayoutDirection::Ltr);

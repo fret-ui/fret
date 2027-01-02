@@ -71,10 +71,8 @@ fn header_slots_survive_metric_changes_and_invalidate_cached_headers() {
             .x(),
         800.
     );
-    let metrics = crate::session::DockMetrics {
-        direction: dockspace::LayoutDirection::Rtl,
-        ..Default::default()
-    };
+    let metrics =
+        crate::session::DockMetrics::with_text_scale(1.0, dockspace::LayoutDirection::Rtl);
     host.set_dock_chrome(None, metrics).unwrap();
     let rtl = prepare(&mut host);
     assert_eq!(
@@ -172,20 +170,16 @@ fn single_tab_floating_pane_paints_its_title_and_offers_close() {
     let mut list = DrawList::new();
     fret_dockspace::paint_surface(
         &frame,
-        &mut Painter {
-            list: &mut list,
-            text: &mut host.text,
-            titles: &mut dock.titles,
-            strips: frame.strips(),
-            layout: Some(frame.layout()),
-            scale: mapping.scale(),
-            palette: DockPalette::from_environment(None, false),
-            #[cfg(feature = "backend-cpu")]
-            chrome: None,
-            pane: |_: fret_dockspace::PanePlacement, _: &mut DrawList, _: &mut TextLayoutCache| {
-                Ok(())
-            },
-        },
+        &mut Painter::new(
+            &mut list,
+            &mut host.text,
+            &mut dock.titles,
+            frame.strips(),
+            Some(frame.layout()),
+            mapping.scale(),
+            DockPalette::dark(),
+            |_: fret_dockspace::PanePlacement, _: &mut DrawList, _: &mut TextLayoutCache| Ok(()),
+        ),
     )
     .unwrap();
     assert!(list.glyphs().iter().any(|glyph| glyph.key.glyph_id != 0));
@@ -1211,10 +1205,7 @@ fn dock_08_accesskit_click_switches_only_the_presented_edge_mode() {
             let host = &mut driver.session;
             host.set_dockspace(DockLayout::new([surface]).unwrap())
                 .unwrap();
-            let metrics = DockMetrics {
-                direction,
-                ..Default::default()
-            };
+            let metrics = DockMetrics::with_text_scale(1.0, direction);
             host.set_dock_chrome(None, metrics).unwrap();
             let mapping = SurfaceCoordinates::new([800, 600], 2., 1.).mapping();
             for mode in [EdgeDockMode::Island, EdgeDockMode::Docked] {

@@ -5,6 +5,10 @@ const fallback = select('#fallback');
 const workbench = select('#workbench');
 const dock = select('#dockspace');
 const chrome = select('#dock-chrome');
+const overlayLayer = select('#dock-overlay');
+const contextMenuEl = select('#dock-menu');
+const layoutUndoBtn = select('#layout-undo');
+const layoutRedoBtn = select('#layout-redo');
 const viewport = select('#scene-viewport');
 const cameraKeys = select('#camera-keys');
 const outliner = select('#outliner');
@@ -37,58 +41,153 @@ function bindDock(app) {
   const panes = new Map([...dock.querySelectorAll('[data-pane]')].map((pane) => [Number(pane.dataset.pane), pane]));
   const target = select('#dock-target');
   let gesture;
-  let previousChrome;
+
+  function closeMenu() {
+    if (contextMenuEl) {
+      contextMenuEl.hidden = true;
+      contextMenuEl.replaceChildren();
+    }
+  }
+
+  function showMenu(menu) {
+    if (!contextMenuEl || !menu || !menu.items.length) {
+      closeMenu();
+      return;
+    }
+    contextMenuEl.replaceChildren();
+    for (const row of menu.items) {
+      if (row.separator) {
+        const sep = element('div', '', 'studio-menu-sep');
+        sep.setAttribute('role', 'separator');
+        contextMenuEl.append(sep);
+        continue;
+      }
+      const btn = element('button', row.label, row.danger ? 'studio-menu-item danger' : 'studio-menu-item');
+      btn.setAttribute('role', 'menuitem');
+      btn.disabled = !row.enabled;
+      btn.dataset.menuIndex = String(row.index);
+      contextMenuEl.append(btn);
+    }
+    contextMenuEl.hidden = false;
+    const maxX = Math.max(4, dock.clientWidth - contextMenuEl.offsetWidth - 4);
+    const maxY = Math.max(4, dock.clientHeight - contextMenuEl.offsetHeight - 4);
+    contextMenuEl.style.left = `${Math.min(Math.max(4, menu.x), maxX)}px`;
+    contextMenuEl.style.top = `${Math.min(Math.max(4, menu.y), maxY)}px`;
+  }
+
+  function renderOverlay(overlay, popup) {
+    overlayLayer.replaceChildren();
+    if (overlay) {
+      if (overlay.preview) {
+        const box = element('div', '', 'studio-drop-preview');
+        position(box, overlay.preview, 40);
+        overlayLayer.append(box);
+      }
+      if (overlay.floating_preview) {
+        const box = element('div', '', 'studio-drop-preview studio-float-preview');
+        position(box, overlay.floating_preview, 41);
+        overlayLayer.append(box);
+      }
+      if (overlay.tab_gap) {
+        const bar = element('div', '', 'studio-tab-gap');
+        position(bar, overlay.tab_gap, 42);
+        overlayLayer.append(bar);
+      }
+      for (const guide of overlay.guides) {
+        const btn = element('div', '', 'studio-guide');
+        btn.dataset.zone = guide.zone;
+        btn.toggleAttribute('data-active', guide.active);
+        btn.toggleAttribute('data-disabled', !guide.enabled);
+        const cue = element('span', '', 'studio-guide-cue');
+        btn.append(cue);
+        position(btn, guide.bounds, 43);
+        overlayLayer.append(btn);
+      }
+      if (overlay.pill) {
+        const pill = element('div', overlay.pill.hint ? `${overlay.pill.label} · ${overlay.pill.hint}` : overlay.pill.label, 'studio-drag-pill');
+        pill.toggleAttribute('data-rejected', overlay.pill.rejected);
+        pill.style.left = `${Math.min(Math.max(8, overlay.pill.x + 14), Math.max(8, dock.clientWidth - 180))}px`;
+        pill.style.top = `${Math.min(Math.max(8, overlay.pill.y + 16), Math.max(8, dock.clientHeight - 36))}px`;
+        overlayLayer.append(pill);
+      }
+    }
+    if (popup) {
+      const box = element('div', '', 'studio-overflow-popup');
+      position(box, popup.bounds, 45);
+      for (const row of popup.rows) {
+        const item = element('div', '', 'studio-overflow-row');
+        item.toggleAttribute('data-selected', row.selected);
+        const label = element('span', row.pinned ? `📌 ${row.title}` : row.title);
+        item.append(label);
+        if (row.dirty) item.append(element('span', '', 'studio-dirty-dot'));
+        box.append(item);
+      }
+      overlayLayer.append(box);
+    }
+  }
 
   function layout() {
     if (!dock.clientWidth || !dock.clientHeight) return;
-    const {panes: visible, bars, floats, splitters} = app.dock_layout(dock.clientWidth, dock.clientHeight);
+    const state = app.dock_layout(dock.clientWidth, dock.clientHeight);
+    const {panes: visible, bars, floats, splitters, overlay, popup, can_undo_layout, can_redo_layout} = state;
+    if (layoutUndoBtn) layoutUndoBtn.disabled = !can_undo_layout;
+    if (layoutRedoBtn) layoutRedoBtn.disabled = !can_redo_layout;
     for (const [id, pane] of panes) {
       const placement = visible.find((entry) => entry.id === id);
       pane.hidden = !placement;
       if (placement) position(pane, placement.bounds, placement.layer);
     }
-    // Keep the same buttons through pointer and keyboard resizing.
-    const shape = JSON.stringify([bars.map((bar) => bar.items), floats.length, splitters.map((split) => split.vertical)]);
-    if (shape !== previousChrome) {
-      previousChrome = shape;
-      chrome.replaceChildren();
-      for (const floating of floats) {
-        const frame = element('div', '', 'studio-float');
-        const grip = element('button', 'Move floating panel', 'float-handle');
-        grip.dataset.handle = 'float';
-        grip.dataset.index = floating.id;
-        frame.append(grip);
-        chrome.append(frame);
-      }
-      for (const bar of bars) {
-        const tabs = element('div', '', 'studio-tabbar');
-        tabs.setAttribute('role', 'group');
-        tabs.setAttribute('aria-label', 'Dock tabs');
-        for (const id of bar.items) {
-          const button = element('button', paneNames[id]);
-          button.dataset.selectPane = id;
-          tabs.append(button);
-        }
-        chrome.append(tabs);
-      }
-      for (const [index, splitter] of splitters.entries()) {
-        const handle = element('button', '', 'studio-divider');
-        handle.setAttribute('aria-label', 'Resize dock split');
-        handle.dataset.handle = 'splitter';
-        handle.dataset.index = index;
-        handle.toggleAttribute('data-vertical', splitter.vertical);
-        chrome.append(handle);
-      }
+    chrome.replaceChildren();
+    for (const floating of floats) {
+      const frame = element('div', '', 'studio-float');
+      frame.toggleAttribute('data-frontmost', floating.frontmost);
+      position(frame, floating.bounds, floating.layer);
+      const titlebar = element('div', floating.title, 'float-handle');
+      titlebar.style.height = `${Math.max(24, floating.title_bounds[3])}px`;
+      frame.append(titlebar);
+      chrome.append(frame);
     }
-    for (const [index, floating] of floats.entries()) position(chrome.children[index], floating.bounds, floating.layer);
-    for (const [index, bar] of bars.entries()) {
-      const tabs = chrome.children[floats.length + index];
-      position(tabs, bar.bounds, bar.layer);
-      for (const button of tabs.children) button.setAttribute('aria-pressed', String(Number(button.dataset.selectPane) === bar.selected));
+    for (const bar of bars) {
+      const strip = element('div', '', 'studio-tabbar');
+      strip.setAttribute('role', 'tablist');
+      strip.setAttribute('aria-label', 'Dock tabs');
+      position(strip, bar.bounds, bar.layer);
+      for (const tab of bar.tabs) {
+        const btn = element('button', '', 'studio-tab');
+        btn.setAttribute('role', 'tab');
+        btn.setAttribute('aria-selected', String(tab.selected));
+        btn.toggleAttribute('data-pinned', tab.pinned);
+        btn.style.left = `${tab.bounds[0] - bar.bounds[0]}px`;
+        btn.style.top = `${tab.bounds[1] - bar.bounds[1]}px`;
+        btn.style.width = `${tab.bounds[2]}px`;
+        btn.style.height = `${tab.bounds[3]}px`;
+        if (tab.pinned) btn.append(element('span', '📌', 'studio-tab-pin'));
+        btn.append(element('span', tab.title, 'studio-tab-label'));
+        if (tab.dirty) btn.append(element('span', '', 'studio-dirty-dot'));
+        if (tab.closable) btn.append(element('span', '×', 'studio-tab-close'));
+        strip.append(btn);
+      }
+      if (bar.overflow) {
+        const ovBtn = element('button', '▾', 'studio-tab-overflow');
+        ovBtn.setAttribute('aria-label', 'More tabs');
+        ovBtn.style.left = `${bar.overflow[0] - bar.bounds[0]}px`;
+        ovBtn.style.top = `${bar.overflow[1] - bar.bounds[1]}px`;
+        ovBtn.style.width = `${bar.overflow[2]}px`;
+        ovBtn.style.height = `${bar.overflow[3]}px`;
+        strip.append(ovBtn);
+      }
+      chrome.append(strip);
     }
     for (const [index, splitter] of splitters.entries()) {
-      position(chrome.children[floats.length + bars.length + index], splitter.bounds, 2);
+      const handle = element('button', '', 'studio-divider');
+      handle.setAttribute('aria-label', 'Resize dock split');
+      handle.dataset.handle = 'splitter';
+      handle.dataset.index = index;
+      handle.toggleAttribute('data-vertical', splitter.vertical);
+      position(handle, splitter.bounds, 20);
+      chrome.append(handle);
     }
+    renderOverlay(overlay, popup);
   }
 
   const safe = (action) => (event) => {
@@ -99,12 +198,84 @@ function bindDock(app) {
     const rect = dock.getBoundingClientRect();
     return [event.clientX - rect.left, event.clientY - rect.top];
   };
-  chrome.addEventListener('click', safe((event) => {
-    const id = event.target.closest('[data-select-pane]')?.dataset.selectPane;
-    if (!id) return;
-    app.dock_command('select', Number(id));
-    layout();
+
+  if (contextMenuEl) {
+    contextMenuEl.addEventListener('click', safe((event) => {
+      const item = event.target.closest('[data-menu-index]');
+      if (!item || item.disabled) return;
+      const changed = app.dock_menu_action(Number(item.dataset.menuIndex));
+      closeMenu();
+      if (changed) {
+        layout();
+        report('Applied dock menu action.');
+      }
+    }));
+  }
+  window.addEventListener('pointerdown', (event) => {
+    if (contextMenuEl && !contextMenuEl.hidden && !contextMenuEl.contains(event.target)) {
+      closeMenu();
+    }
+  });
+
+  dock.addEventListener('contextmenu', safe((event) => {
+    if (event.target.closest('[data-pane]') && !event.target.closest('#dock-chrome')) return;
+    event.preventDefault();
+    if (contextMenuEl && contextMenuEl.hidden) {
+      const [x, y] = point(event);
+      const res = app.dock_pointer_down(x, y, 2, event.timeStamp);
+      if (res.context_menu) showMenu(res.context_menu);
+    }
   }));
+
+  dock.addEventListener('pointerdown', safe((event) => {
+    if (contextMenuEl && contextMenuEl.contains(event.target)) return;
+    closeMenu();
+    const [x, y] = point(event);
+    const res = app.dock_pointer_down(x, y, event.button, event.timeStamp);
+    dock.style.cursor = res.cursor || 'default';
+    if (res.context_menu) {
+      showMenu(res.context_menu);
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (res.route === 'dock') {
+      if (event.button === 0 || event.button === 1) {
+        gesture = {id: event.pointerId, button: event.button};
+        dock.setPointerCapture(event.pointerId);
+      }
+      event.preventDefault();
+      if (res.repaint) layout();
+    } else if (res.repaint) {
+      layout();
+    }
+  }));
+
+  dock.addEventListener('pointermove', safe((event) => {
+    const [x, y] = point(event);
+    const res = app.dock_pointer_move(x, y, event.shiftKey, event.altKey, event.timeStamp);
+    dock.style.cursor = res.cursor || 'default';
+    if (res.repaint) layout();
+  }));
+
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    dock.addEventListener(type, safe((event) => {
+      if (!gesture || gesture.id !== event.pointerId) return;
+      const btn = gesture.button;
+      gesture = undefined;
+      if (type === 'pointerup') {
+        const [x, y] = point(event);
+        const res = app.dock_pointer_up(x, y, btn, event.timeStamp);
+        dock.style.cursor = res.cursor || 'default';
+        layout();
+      } else {
+        app.dock_pointer_cancel();
+        dock.style.cursor = 'default';
+        layout();
+      }
+    }));
+  }
+
   for (const button of document.querySelectorAll('[data-dock]')) {
     button.addEventListener('click', safe(() => {
       const action = button.dataset.dock;
@@ -114,25 +285,20 @@ function bindDock(app) {
       report(`${paneNames[id]} layout updated.`);
     }));
   }
-  dock.addEventListener('pointerdown', safe((event) => {
-    const handle = event.target.closest('[data-handle]');
-    if (!handle || gesture !== undefined || event.button !== 0) return;
-    app.dock_begin(handle.dataset.handle, Number(handle.dataset.index), ...point(event));
-    gesture = event.pointerId;
-    dock.setPointerCapture(gesture);
-    event.preventDefault();
-  }));
-  dock.addEventListener('pointermove', safe((event) => {
-    if (gesture !== event.pointerId) return;
-    app.dock_move(...point(event));
-    layout();
-  }));
-  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-    dock.addEventListener(type, safe((event) => {
-      if (gesture !== event.pointerId) return;
-      gesture = undefined;
-      app.dock_end(type === 'pointerup');
-      layout();
+  if (layoutUndoBtn) {
+    layoutUndoBtn.addEventListener('click', safe(() => {
+      if (app.dock_layout_history(false)) {
+        layout();
+        report('Undid dock layout change.');
+      }
+    }));
+  }
+  if (layoutRedoBtn) {
+    layoutRedoBtn.addEventListener('click', safe(() => {
+      if (app.dock_layout_history(true)) {
+        layout();
+        report('Redid dock layout change.');
+      }
     }));
   }
   chrome.addEventListener('keydown', safe((event) => {
@@ -144,10 +310,24 @@ function bindDock(app) {
     layout();
     event.preventDefault();
   }));
+  window.addEventListener('keydown', safe((event) => {
+    if (event.key === 'Escape' && contextMenuEl && !contextMenuEl.hidden) {
+      closeMenu();
+      event.preventDefault();
+      return;
+    }
+    if ((event.ctrlKey && event.key === 'Tab') || event.key === 'Escape') {
+      if (app.dock_key_down(event.key, event.ctrlKey, event.shiftKey)) {
+        layout();
+        event.preventDefault();
+      }
+    }
+  }));
   layout();
+  return layout;
 }
 
-function bindObjects(app) {
+function bindObjects(app, onDirtyChange) {
   function renderRows() {
     const view = app.outliner(outliner.scrollTop, outliner.clientHeight);
     select('#object-count').textContent = `${view.count.toLocaleString()} rows`;
@@ -278,6 +458,7 @@ function bindObjects(app) {
       const value = kind === 'flag' ? String(target.checked) : target.value;
       app.edit(path, channel == null ? undefined : Number(channel), kind, value);
       report(`Updated ${target.getAttribute('aria-label')} on ${app.active_name()}.`);
+      onDirtyChange?.();
     } catch (error) { report(message(error)); }
     refresh();
   });
@@ -287,6 +468,7 @@ function bindObjects(app) {
       try { report(app.history(redo) ? (redo ? 'Edit restored.' : 'Edit undone.') : 'No edit in that direction.'); }
       catch (error) { report(message(error)); }
       refresh();
+      onDirtyChange?.();
     });
   }
   refresh();
@@ -402,8 +584,8 @@ async function start() {
   const app = new wasm.StudioWorkbench();
   viewport.append(fallback);
   workbench.hidden = false;
-  bindDock(app);
-  bindObjects(app);
+  const relayoutDock = bindDock(app);
+  bindObjects(app, relayoutDock);
   if (!navigator.gpu) return showViewportFallback('WebGPU unavailable');
   capability('Starting WebGPU (GPU)', 'Preparing the scene viewport.');
   await liveViewport(wasm, app).catch(showViewportFallback);

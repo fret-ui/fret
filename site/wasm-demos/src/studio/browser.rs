@@ -349,6 +349,7 @@ impl StudioWorkbench {
         width: f64,
         height: f64,
     ) -> std::result::Result<JsValue, JsError> {
+        self.dock.set_dirty(self.document.history.is_dirty());
         serialize(&self.dock.solve(width, height)?)
     }
 
@@ -356,22 +357,56 @@ impl StudioWorkbench {
         self.dock.command(action, item)
     }
 
-    pub fn dock_begin(
+    pub fn dock_pointer_down(
         &mut self,
-        handle: &str,
-        index: usize,
         x: f64,
         y: f64,
-    ) -> std::result::Result<(), JsError> {
-        self.dock.begin(handle, index, x, y)
+        button: u8,
+        time_ms: f64,
+    ) -> std::result::Result<JsValue, JsError> {
+        serialize(&self.dock.pointer_down(x, y, button, time_ms)?)
     }
 
-    pub fn dock_move(&mut self, x: f64, y: f64) -> std::result::Result<(), JsError> {
-        self.dock.move_to(x, y)
+    pub fn dock_pointer_move(
+        &mut self,
+        x: f64,
+        y: f64,
+        shift: bool,
+        alt: bool,
+        time_ms: f64,
+    ) -> std::result::Result<JsValue, JsError> {
+        serialize(&self.dock.pointer_move(x, y, shift, alt, time_ms)?)
     }
 
-    pub fn dock_end(&mut self, commit: bool) -> std::result::Result<(), JsError> {
-        self.dock.end(commit)
+    pub fn dock_pointer_up(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: u8,
+        time_ms: f64,
+    ) -> std::result::Result<JsValue, JsError> {
+        serialize(&self.dock.pointer_up(x, y, button, time_ms)?)
+    }
+
+    pub fn dock_pointer_cancel(&mut self) -> bool {
+        self.dock.pointer_cancel()
+    }
+
+    pub fn dock_menu_action(&mut self, index: usize) -> std::result::Result<bool, JsError> {
+        self.dock.menu_action(index)
+    }
+
+    pub fn dock_key_down(
+        &mut self,
+        key: &str,
+        ctrl: bool,
+        shift: bool,
+    ) -> std::result::Result<bool, JsError> {
+        self.dock.key_down(key, ctrl, shift)
+    }
+
+    pub fn dock_layout_history(&mut self, redo: bool) -> std::result::Result<bool, JsError> {
+        self.dock.layout_history(redo)
     }
 
     pub fn dock_adjust(&mut self, index: usize, delta: f64) -> std::result::Result<(), JsError> {

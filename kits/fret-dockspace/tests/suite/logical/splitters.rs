@@ -859,14 +859,22 @@ fn non_primary_pointer_down_commits_keyboard_splitter_and_escape_dismisses_popup
         assert_eq!(input.focused_splitter(), None);
         assert!(!dock.is_resizing());
 
-        let (&tabs_node, strip) = frame.strips().iter().next().unwrap();
+        let mut tab_dock = Dockspace::from_layout(
+            DockLayout::single(DockNode::tabs([MAIN, FLOAT, FRONT])),
+            DockPolicy::default(),
+        )
+        .unwrap();
+        let mut titles = TabTextNodes::new();
+        let mut text = TextLayoutCache::new();
+        let tab_frame = solve(&tab_dock, &mut chrome, &mut titles, &mut text, 640.0);
+        let (&tabs_node, strip) = tab_frame.strips().iter().next().unwrap();
         chrome.open_popup(tabs_node, strip.header_bounds);
         assert!(chrome.has_open_popup());
         let dismissed = input
             .handle_stroke(
-                &mut dock,
+                &mut tab_dock,
                 &mut chrome,
-                &frame,
+                &tab_frame,
                 SeatId::PRIMARY,
                 &fret_core::KeyStroke::logical(KeyCode::Escape, Default::default()),
             )

@@ -138,12 +138,12 @@ fn high_contrast_precedes_dock_overrides_and_normal_theme_follows_environment() 
             &App(Some(DockChromeTheme::studio_slate_dark())),
             &environment
         ),
-        DockChromeTheme::from_environment(Some(Theme::Light), true)
+        dock_chrome_theme_from_environment(Some(winit::window::Theme::Light), true)
     );
     environment.theme = Some(Theme::Dark);
     assert_eq!(
         dock.chrome_theme(&App(Some(DockChromeTheme::light())), &environment),
-        DockChromeTheme::from_environment(Some(Theme::Dark), true)
+        dock_chrome_theme_from_environment(Some(winit::window::Theme::Dark), true)
     );
 }
 
@@ -757,11 +757,7 @@ fn chrome_scales_mirrors_and_retains_full_cjk_titles() {
     let mut text = TextLayoutCache::new();
     for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
         for font_scale in [1., 1.5, 2.] {
-            let mut app = App(DockMetrics {
-                direction,
-                font_scale,
-                ..Default::default()
-            });
+            let mut app = App(DockMetrics::with_text_scale(font_scale, direction));
             let frame = dock.prepare(&app, &mut text, [1000., 500.], 1.).unwrap();
             let tabs = frame.layout().all_tabs().next().unwrap();
             let strip = frame.strip(tabs.node).unwrap();

@@ -63,11 +63,13 @@
             <button type="button" class="btn btn-sm" data-dock="float">Float</button>
             <button type="button" class="btn btn-sm" data-dock="split">Split</button>
             <button type="button" class="btn btn-sm" data-dock="tabs">Dock as tabs</button>
+            <button type="button" class="btn btn-sm" id="layout-undo" disabled>Undo layout</button>
+            <button type="button" class="btn btn-sm" id="layout-redo" disabled>Redo layout</button>
           </div>
           <div class="control-group" role="group" aria-label="Editor controls">
             <button type="button" class="btn btn-sm" id="reset-camera" disabled>Reset camera</button>
-            <button type="button" class="btn btn-sm" data-history="undo">Undo</button>
-            <button type="button" class="btn btn-sm" data-history="redo">Redo</button>
+            <button type="button" class="btn btn-sm" data-history="undo">Undo edit</button>
+            <button type="button" class="btn btn-sm" data-history="redo">Redo edit</button>
           </div>
         </div>
         <div class="studio-grid">
@@ -79,6 +81,8 @@
           </section>
           <div id="dockspace" class="studio-dock" aria-label="Docked panels">
             <div id="dock-chrome"></div>
+            <div id="dock-overlay" aria-hidden="true"></div>
+            <div id="dock-menu" class="studio-context-menu" role="menu" hidden></div>
             <section data-pane="1" class="studio-pane scene-pane" aria-label="Scene">
               <div id="scene-viewport" aria-label="3D scene viewport" aria-describedby="camera-keys"></div>
               <p id="camera-keys" class="studio-pane-footer" hidden>Drag to orbit · Scroll to zoom · Arrow keys and + / −</p>

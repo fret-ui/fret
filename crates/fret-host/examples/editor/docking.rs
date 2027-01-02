@@ -432,7 +432,10 @@ impl DockWorkspace {
         }
         Ok((
             host.with_dockspace_document(self.dock.to_layout(), self.keys.clone(), bindings)
-                .with_dock_chrome(None, Default::default()),
+                .with_dock_chrome(
+                    Some(fret_host::session::DockChromeTheme::studio_dark()),
+                    Default::default(),
+                ),
             items,
         ))
     }

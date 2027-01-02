@@ -45,10 +45,7 @@ fn driver_with_panes(axis: Axis, direction: LayoutDirection, count: u64) -> Driv
     session
         .set_dock_chrome(
             None,
-            crate::session::docking::DockMetrics {
-                direction,
-                ..Default::default()
-            },
+            crate::session::docking::DockMetrics::with_text_scale(1.0, direction),
         )
         .unwrap();
     session.dock.as_mut().unwrap().a11y.set_active(true);

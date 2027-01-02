@@ -737,6 +737,10 @@ fn dock([left, right]: [Box<HostedSurface>; 2], backend: HostBackend) -> Result<
     config.backend = backend;
     Ok(AppHost::new(config, left)
         .with_dockspace_document(layout, keys, [(sheet, SurfaceId::ROOT), (graph, CURVES)])
+        .with_dock_chrome(
+            Some(fret_host::session::DockChromeTheme::studio_dark()),
+            Default::default(),
+        )
         .with_tab(CURVES, right, KeepLifecycle::Keep)
         .with_text_cache(Box::new(fonts())))
 }

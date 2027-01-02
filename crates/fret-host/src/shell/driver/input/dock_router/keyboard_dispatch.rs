@@ -226,22 +226,9 @@ impl<A: HostApp> Driver<A> {
         let InputEvent::KeyDown { stroke, .. } = event else {
             return false;
         };
-        let mods = stroke.modifiers;
-        if !mods.ctrl || mods.alt || mods.meta || self.ime_blocks_dock_key(event) {
+        if self.ime_blocks_dock_key(event) {
             return false;
         }
-        let step: isize = match stroke.key {
-            fret_core::KeyCode::Tab => {
-                if mods.shift {
-                    -1
-                } else {
-                    1
-                }
-            }
-            fret_core::KeyCode::PageDown if !mods.shift => 1,
-            fret_core::KeyCode::PageUp if !mods.shift => -1,
-            _ => return false,
-        };
         let active_surface = self
             .session
             .windows
@@ -253,43 +240,30 @@ impl<A: HostApp> Driver<A> {
         let Some(frame) = dock.presented.as_ref() else {
             return false;
         };
-        let active_item = active_surface.and_then(|surface| dock.bound_item(surface));
-        let tabs = active_item
-            .and_then(|item| {
-                let target_key = dockspace::TabKey::Item(item);
-                frame
-                    .surface
-                    .layout()
-                    .all_tabs()
-                    .find(|group| group.members.iter().any(|member| member.key == target_key))
-            })
-            .or_else(|| frame.surface.layout().all_tabs().next());
-        let Some(group) = tabs else {
+        let focused_node = active_surface
+            .and_then(|surface| dock.bound_item(surface))
+            .and_then(|item| dock.dock.item_location(item).map(|loc| loc.node));
+        let Ok(Some(outcome)) = dock.input.handle_tab_cycle_stroke(
+            &mut dock.dock,
+            &mut dock.chrome,
+            &frame.surface,
+            focused_node,
+            stroke,
+        ) else {
             return false;
         };
-        if group.members.len() < 2 {
-            return false;
+        if let Some(item) = outcome.focus_item
+            && let Some(loc) = dock.dock.item_location(item)
+        {
+            let next_key = dockspace::TabKey::Item(item);
+            dock.titles.focus = Some((
+                loc.node,
+                fret_dockspace::dockspace_chrome::TabStripHit::TabBody(next_key),
+            ));
+            self.finish_dock_tab_activation(event_loop, next_key);
+        } else if outcome.repaint {
+            self.request_dock_redraw();
         }
-        let tabs_node = group.node;
-        let current = group
-            .members
-            .iter()
-            .position(|member| member.selected)
-            .unwrap_or(0);
-        let len = group.members.len() as isize;
-        let next = (current as isize + step).rem_euclid(len) as usize;
-        let next_key = group.members[next].key;
-        if dock.dock.select_tab(tabs_node, next_key).is_err() {
-            return false;
-        }
-        if let Some(strip) = frame.surface.strip(tabs_node) {
-            dock.chrome.ensure_tab_visible(tabs_node, next_key, strip);
-        }
-        dock.titles.focus = Some((
-            tabs_node,
-            fret_dockspace::dockspace_chrome::TabStripHit::TabBody(next_key),
-        ));
-        self.finish_dock_tab_activation(event_loop, next_key);
         true
     }
 }

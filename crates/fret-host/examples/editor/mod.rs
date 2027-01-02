@@ -1745,10 +1745,19 @@ impl HostApp for Editor {
             } else {
                 dockspace::LayoutDirection::Ltr
             };
-        self.dock_metrics = fret_host::session::DockMetrics::from_system(preferences, direction);
+        self.dock_metrics = preferences.dock_metrics(direction);
     }
     fn dock_metrics(&self) -> Option<fret_host::session::DockMetrics> {
         Some(self.dock_metrics)
+    }
+
+    fn dock_chrome_theme(&self) -> Option<fret_host::session::DockChromeTheme> {
+        use fret_host::session::DockChromeTheme;
+        Some(match self.theme {
+            "light" => DockChromeTheme::studio_light(),
+            "high_contrast" => DockChromeTheme::studio_high_contrast(),
+            _ => DockChromeTheme::studio_dark(),
+        })
     }
 
     fn wants_workspace_snapshot(&mut self, durable_version: u64) -> bool {

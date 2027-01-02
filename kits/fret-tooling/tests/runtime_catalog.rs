@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use fret_data::{patch::CustomTagSpec, schema::TagDescriptor};
+use fret_dockspace::DOCKSPACE_TAGS;
 use fret_dopesheet::DOPESHEET_TAGS;
 use fret_game::GAME_TAGS;
 use fret_graph::GRAPH_CANVAS_TAG;
@@ -15,6 +16,7 @@ fn standard_catalog_matches_runtime_registrations_bidirectionally() {
         ("fret-base", fret_base::CONTROL_TAGS),
         ("fret-datetime", fret_datetime::mount::DATETIME_TAGS),
         ("fret-devtools", fret_devtools::DevToolsParts::TAGS),
+        ("fret-dockspace", DOCKSPACE_TAGS),
         ("fret-dopesheet", DOPESHEET_TAGS),
         ("fret-game", GAME_TAGS),
         ("fret-graph", &[GRAPH_CANVAS_TAG]),
