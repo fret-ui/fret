@@ -4,10 +4,19 @@
 //! directly by the GPU backdrop shader (`crates/fret-wgpu/src/liquid_glass.rs`) and
 //! the software fallback (`crates/fret-cpu/src/liquid_glass.rs`).
 
-use crate::Color;
+use crate::{Color, Rect};
 
 /// Canonical registered material name for Fret's Liquid Glass surface.
 pub const LIQUID_GLASS_MATERIAL: &str = "@fret/liquid-glass";
+
+/// Canonical registered material name for Fret's multi-capsule morphing Liquid Glass surface.
+pub const LIQUID_GLASS_MORPH_MATERIAL: &str = "@fret/liquid-glass-morph";
+
+/// Maximum number of capsules encoded in a [`LiquidGlassMorphGroup`] uniform block.
+pub const LIQUID_GLASS_MORPH_MAX_SHAPES: usize = 8;
+
+/// Logical outward shadow apron (in dp) reserved around Liquid Glass draws for caustic contact shadows.
+pub const LIQUID_GLASS_SHADOW_PADDING: f32 = 22.0;
 
 /// Accessibility flag: render an elevated solid squircle without backdrop distortion.
 pub const LIQUID_GLASS_FLAG_REDUCE_TRANSPARENCY: u32 = 1 << 0;
@@ -17,6 +26,9 @@ pub const LIQUID_GLASS_FLAG_INCREASE_CONTRAST: u32 = 1 << 1;
 
 /// Accessibility flag: lock specular light direction to the static canonical top-left angle.
 pub const LIQUID_GLASS_FLAG_REDUCE_MOTION: u32 = 1 << 2;
+
+/// Material flag: render a soft backdrop-tinted caustic contact shadow inside the 22dp shadow apron.
+pub const LIQUID_GLASS_FLAG_CAUSTIC_SHADOW: u32 = 1 << 3;
 
 /// Canonical top-left 135-degree directional light angle in screen coordinates (`+x` right, `+y` down).
 pub const LIQUID_GLASS_DEFAULT_LIGHT_ANGLE_RAD: f32 = -2.356;
@@ -103,7 +115,7 @@ impl LiquidGlassParams {
             vibrancy: 1.32,
             specular: 0.92,
             light_angle_rad: LIQUID_GLASS_DEFAULT_LIGHT_ANGLE_RAD,
-            flags: 0,
+            flags: LIQUID_GLASS_FLAG_CAUSTIC_SHADOW,
         }
     }
 
@@ -124,7 +136,7 @@ impl LiquidGlassParams {
             vibrancy: 1.35,
             specular: 0.82,
             light_angle_rad: LIQUID_GLASS_DEFAULT_LIGHT_ANGLE_RAD,
-            flags: 0,
+            flags: LIQUID_GLASS_FLAG_CAUSTIC_SHADOW,
         }
     }
 
@@ -145,7 +157,7 @@ impl LiquidGlassParams {
             vibrancy: 1.24,
             specular: 1.0,
             light_angle_rad: LIQUID_GLASS_DEFAULT_LIGHT_ANGLE_RAD,
-            flags: 0,
+            flags: LIQUID_GLASS_FLAG_CAUSTIC_SHADOW,
         }
     }
 
@@ -165,7 +177,7 @@ impl LiquidGlassParams {
             vibrancy: 1.26,
             specular: 0.95,
             light_angle_rad: LIQUID_GLASS_DEFAULT_LIGHT_ANGLE_RAD,
-            flags: 0,
+            flags: LIQUID_GLASS_FLAG_CAUSTIC_SHADOW,
         }
     }
 
@@ -200,6 +212,23 @@ impl LiquidGlassParams {
             self.flags &= !LIQUID_GLASS_FLAG_REDUCE_MOTION;
         }
         self
+    }
+
+    /// Sets or clears [`LIQUID_GLASS_FLAG_CAUSTIC_SHADOW`].
+    #[must_use]
+    pub const fn with_caustic_shadow(mut self, enabled: bool) -> Self {
+        if enabled {
+            self.flags |= LIQUID_GLASS_FLAG_CAUSTIC_SHADOW;
+        } else {
+            self.flags &= !LIQUID_GLASS_FLAG_CAUSTIC_SHADOW;
+        }
+        self
+    }
+
+    /// Returns whether [`LIQUID_GLASS_FLAG_CAUSTIC_SHADOW`] is enabled.
+    #[must_use]
+    pub const fn caustic_shadow(self) -> bool {
+        (self.flags & LIQUID_GLASS_FLAG_CAUSTIC_SHADOW) != 0
     }
 
     /// Sets the outer corner radius in logical pixels.
@@ -373,6 +402,347 @@ impl LiquidGlassParams {
     }
 }
 
+/// A single superellipse capsule participating in a [`LiquidGlassMorphGroup`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct LiquidGlassCapsule {
+    /// Logical bounds of the capsule in surface coordinates.
+    pub bounds: Rect,
+    /// Outer corner radius in logical pixels.
+    pub corner_radius: f32,
+    /// Superellipse corner exponent in `[2.0, 6.0]` (default `4.5` for G2 squircles).
+    pub corner_exponent: f32,
+}
+
+impl Default for LiquidGlassCapsule {
+    fn default() -> Self {
+        Self {
+            bounds: Rect::new(0.0, 0.0, 0.0, 0.0),
+            corner_radius: 0.0,
+            corner_exponent: 4.5,
+        }
+    }
+}
+
+impl LiquidGlassCapsule {
+    /// Creates a new morph capsule from logical `bounds`, `corner_radius`, and `corner_exponent`.
+    #[must_use]
+    pub const fn new(bounds: Rect, corner_radius: f32, corner_exponent: f32) -> Self {
+        Self {
+            bounds,
+            corner_radius,
+            corner_exponent,
+        }
+    }
+}
+
+/// Multi-capsule group blended by exact polynomial smooth-minimum (`smin`) into a single
+/// continuous Liquid Glass body.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub struct LiquidGlassMorphGroup {
+    /// Capsules participating in the morph group (up to [`LIQUID_GLASS_MORPH_MAX_SHAPES`] encoded).
+    pub shapes: Vec<LiquidGlassCapsule>,
+    /// Polynomial smooth-minimum blend radius `k` in logical pixels (`>= 0.0`).
+    pub smooth_k: f32,
+}
+
+impl LiquidGlassMorphGroup {
+    /// Creates an empty morph group with polynomial smooth-minimum radius `smooth_k` (in logical dp).
+    #[must_use]
+    pub fn new(smooth_k: f32) -> Self {
+        let smooth_k = if smooth_k.is_finite() {
+            smooth_k.max(0.0)
+        } else {
+            0.0
+        };
+        Self {
+            shapes: Vec::new(),
+            smooth_k,
+        }
+    }
+
+    /// Appends a [`LiquidGlassCapsule`] to the morph group.
+    #[must_use]
+    pub fn with_capsule(mut self, capsule: LiquidGlassCapsule) -> Self {
+        self.shapes.push(capsule);
+        self
+    }
+
+    /// Computes the bounding rectangle covering all active capsules (up to
+    /// [`LIQUID_GLASS_MORPH_MAX_SHAPES`]), expanded by `smooth_k * 0.5` on every side so the
+    /// draw quad covers any molten liquid bridge cleanly.
+    ///
+    /// Returns `None` if `self.shapes` is empty.
+    #[must_use]
+    pub fn bounding_rect(&self) -> Option<Rect> {
+        let active = self.shapes.iter().take(LIQUID_GLASS_MORPH_MAX_SHAPES);
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let mut any = false;
+        for shape in active {
+            let x = if shape.bounds.x.is_finite() {
+                shape.bounds.x
+            } else {
+                0.0
+            };
+            let y = if shape.bounds.y.is_finite() {
+                shape.bounds.y
+            } else {
+                0.0
+            };
+            let w = if shape.bounds.width.is_finite() {
+                shape.bounds.width.max(0.0)
+            } else {
+                0.0
+            };
+            let h = if shape.bounds.height.is_finite() {
+                shape.bounds.height.max(0.0)
+            } else {
+                0.0
+            };
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x + w);
+            max_y = max_y.max(y + h);
+            any = true;
+        }
+        if !any {
+            return None;
+        }
+        let expand = if self.smooth_k.is_finite() {
+            self.smooth_k.max(0.0) * 0.5
+        } else {
+            0.0
+        };
+        Some(Rect::new(
+            min_x - expand,
+            min_y - expand,
+            (max_x - min_x) + 2.0 * expand,
+            (max_y - min_y) + 2.0 * expand,
+        ))
+    }
+
+    /// Encodes this morph group into the 272-byte little-endian Group 2 uniform layout.
+    ///
+    /// Layout:
+    /// - Bytes `0..16`: `[count_u32 (<= 8), smooth_k.to_bits(), 0u32, 0u32]`
+    /// - For `i in 0..8` (bytes `16 + i * 32 .. 16 + (i + 1) * 32`):
+    ///   - `vec4<f32>` #0: `[center_x, center_y, half_w, half_h]`
+    ///   - `vec4<f32>` #1: `[clamped_radius, clamped_exponent, 0.0, 0.0]`
+    #[must_use]
+    pub fn to_uniform_bytes(&self) -> [u8; 272] {
+        let mut out = [0u8; 272];
+        let count = self.shapes.len().min(LIQUID_GLASS_MORPH_MAX_SHAPES) as u32;
+        let smooth_k = if self.smooth_k.is_finite() {
+            self.smooth_k.max(0.0)
+        } else {
+            0.0
+        };
+        out[0..4].copy_from_slice(&count.to_le_bytes());
+        out[4..8].copy_from_slice(&smooth_k.to_bits().to_le_bytes());
+        // Bytes 8..16 stay 0u32.
+
+        for (i, shape) in self
+            .shapes
+            .iter()
+            .take(LIQUID_GLASS_MORPH_MAX_SHAPES)
+            .enumerate()
+        {
+            let half_w = if shape.bounds.width.is_finite() {
+                (shape.bounds.width * 0.5).max(1e-4)
+            } else {
+                1e-4
+            };
+            let half_h = if shape.bounds.height.is_finite() {
+                (shape.bounds.height * 0.5).max(1e-4)
+            } else {
+                1e-4
+            };
+            let x = if shape.bounds.x.is_finite() {
+                shape.bounds.x
+            } else {
+                0.0
+            };
+            let y = if shape.bounds.y.is_finite() {
+                shape.bounds.y
+            } else {
+                0.0
+            };
+            let center_x = x + half_w;
+            let center_y = y + half_h;
+            let min_half = half_w.min(half_h);
+            let clamped_radius = if shape.corner_radius.is_finite() {
+                shape.corner_radius.clamp(0.0, min_half)
+            } else {
+                0.0
+            };
+            let clamped_exponent = if shape.corner_exponent.is_finite() {
+                shape
+                    .corner_exponent
+                    .clamp(CORNER_EXPONENT_MIN, CORNER_EXPONENT_MAX)
+            } else {
+                4.5
+            };
+            let base = 16 + i * 32;
+            let vals = [
+                center_x,
+                center_y,
+                half_w,
+                half_h,
+                clamped_radius,
+                clamped_exponent,
+                0.0,
+                0.0,
+            ];
+            for (slot, val) in vals.into_iter().enumerate() {
+                let off = base + slot * 4;
+                out[off..off + 4].copy_from_slice(&val.to_le_bytes());
+            }
+        }
+        out
+    }
+}
+
+/// Evaluates the exact continuous superellipse signed distance and outward unit gradient
+/// for a rounded rectangle at `point`.
+#[must_use]
+pub fn eval_superellipse_sdf(
+    point: [f32; 2],
+    bounds: Rect,
+    radius: f32,
+    exponent: f32,
+) -> (f32, [f32; 2]) {
+    let half_w = if bounds.width.is_finite() {
+        (bounds.width * 0.5).max(1e-4)
+    } else {
+        1e-4
+    };
+    let half_h = if bounds.height.is_finite() {
+        (bounds.height * 0.5).max(1e-4)
+    } else {
+        1e-4
+    };
+    let center_x = if bounds.x.is_finite() {
+        bounds.x + half_w
+    } else {
+        half_w
+    };
+    let center_y = if bounds.y.is_finite() {
+        bounds.y + half_h
+    } else {
+        half_h
+    };
+    let p = [point[0] - center_x, point[1] - center_y];
+    let min_half = half_w.min(half_h);
+    let r = if radius.is_finite() {
+        radius.clamp(0.0, min_half)
+    } else {
+        0.0
+    };
+    let exp = if exponent.is_finite() {
+        exponent.clamp(CORNER_EXPONENT_MIN, CORNER_EXPONENT_MAX)
+    } else {
+        4.5
+    };
+
+    let q = [p[0].abs() - half_w + r, p[1].abs() - half_h + r];
+    let signs = [
+        if p[0] >= 0.0 { 1.0 } else { -1.0 },
+        if p[1] >= 0.0 { 1.0 } else { -1.0 },
+    ];
+    if exp > 2.0 && r > 0.0 && q[0] > 0.0 && q[1] > 0.0 {
+        let span = q[0].max(q[1]);
+        let unit = [q[0] / span, q[1] / span];
+        let norm = (unit[0].powf(exp) + unit[1].powf(exp)).powf(1.0 / exp);
+        let grad = [
+            (unit[0] / norm).powf(exp - 1.0),
+            (unit[1] / norm).powf(exp - 1.0),
+        ];
+        let mag = (grad[0] * grad[0] + grad[1] * grad[1]).sqrt().max(1e-20);
+        let dist = (span * norm - r) / mag;
+        let normal = [(grad[0] / mag) * signs[0], (grad[1] / mag) * signs[1]];
+        (dist, normal)
+    } else {
+        let outside = [q[0].max(0.0), q[1].max(0.0)];
+        let outer_dist = (outside[0] * outside[0] + outside[1] * outside[1]).sqrt();
+        let dist = outer_dist + q[0].max(q[1]).min(0.0) - r;
+        let n = if outer_dist > 0.0 {
+            [outside[0] / outer_dist, outside[1] / outer_dist]
+        } else if q[0] > q[1] {
+            [1.0, 0.0]
+        } else {
+            [0.0, 1.0]
+        };
+        (dist, [n[0] * signs[0], n[1] * signs[1]])
+    }
+}
+
+/// Evaluates the exact polynomial smooth-minimum (`smin`) signed distance and unnormalized
+/// analytic gradient across all capsules in `group` (up to [`LIQUID_GLASS_MORPH_MAX_SHAPES`]).
+///
+/// The raw gradient magnitude naturally approaches `0` at interior molten-bridge saddle points,
+/// enabling C1-smooth bevel slope attenuation without creases. Returns `(f32::INFINITY, [0.0, -1.0])`
+/// when `group.shapes` is empty.
+#[must_use]
+pub fn eval_morph_sdf_raw(point: [f32; 2], group: &LiquidGlassMorphGroup) -> (f32, [f32; 2]) {
+    let mut iter = group.shapes.iter().take(LIQUID_GLASS_MORPH_MAX_SHAPES);
+    let Some(first) = iter.next() else {
+        return (f32::INFINITY, [0.0, -1.0]);
+    };
+    let k = if group.smooth_k.is_finite() {
+        group.smooth_k.max(0.0)
+    } else {
+        0.0
+    };
+    let (mut d_acc, mut g_acc) = eval_superellipse_sdf(
+        point,
+        first.bounds,
+        first.corner_radius,
+        first.corner_exponent,
+    );
+
+    for shape in iter {
+        let (d2, g2) = eval_superellipse_sdf(
+            point,
+            shape.bounds,
+            shape.corner_radius,
+            shape.corner_exponent,
+        );
+        if k > 1e-5 {
+            let h = (k - (d_acc - d2).abs()).max(0.0) / k;
+            let w = if d_acc < d2 { 1.0 - 0.5 * h } else { 0.5 * h };
+            d_acc = d_acc.min(d2) - 0.25 * k * h * h;
+            g_acc = [
+                g_acc[0] * w + g2[0] * (1.0 - w),
+                g_acc[1] * w + g2[1] * (1.0 - w),
+            ];
+        } else if d2 < d_acc {
+            d_acc = d2;
+            g_acc = g2;
+        }
+    }
+    (d_acc, g_acc)
+}
+
+/// Evaluates the exact polynomial smooth-minimum (`smin`) signed distance and analytic unit
+/// outward gradient across all capsules in `group` (up to [`LIQUID_GLASS_MORPH_MAX_SHAPES`]).
+///
+/// Returns `(f32::INFINITY, [0.0, -1.0])` when `group.shapes` is empty.
+#[must_use]
+pub fn eval_morph_sdf(point: [f32; 2], group: &LiquidGlassMorphGroup) -> (f32, [f32; 2]) {
+    let (d_acc, g_acc) = eval_morph_sdf_raw(point, group);
+    let len = (g_acc[0] * g_acc[0] + g_acc[1] * g_acc[1]).sqrt();
+    let normal = if len > 1e-6 {
+        [g_acc[0] / len, g_acc[1] / len]
+    } else {
+        [0.0, -1.0]
+    };
+    (d_acc, normal)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,5 +830,137 @@ mod tests {
             .with_reduced_transparency(false)
             .with_reduced_motion(false);
         assert_eq!(p2.flags, LIQUID_GLASS_FLAG_INCREASE_CONTRAST);
+        assert!(!p2.caustic_shadow());
+
+        let p3 = p2.with_caustic_shadow(true);
+        assert!(p3.caustic_shadow());
+        assert_eq!(
+            p3.flags,
+            LIQUID_GLASS_FLAG_INCREASE_CONTRAST | LIQUID_GLASS_FLAG_CAUSTIC_SHADOW
+        );
+        assert!(!LiquidGlassParams::default().caustic_shadow());
+        assert!(LiquidGlassParams::clear_apple().caustic_shadow());
+        assert!(LiquidGlassParams::frosted_panel().caustic_shadow());
+        assert!(LiquidGlassParams::crystal_lens().caustic_shadow());
+        assert!(LiquidGlassParams::dark_glass().caustic_shadow());
+    }
+
+    #[test]
+    fn morph_group_uniform_encoding_and_bounding_rect() {
+        let empty = LiquidGlassMorphGroup::new(24.0);
+        assert_eq!(empty.bounding_rect(), None);
+        let empty_bytes = empty.to_uniform_bytes();
+        assert_eq!(u32::from_le_bytes(empty_bytes[0..4].try_into().unwrap()), 0);
+        assert_eq!(
+            f32::from_le_bytes(empty_bytes[4..8].try_into().unwrap()),
+            24.0
+        );
+
+        let mut group = LiquidGlassMorphGroup::new(20.0);
+        for i in 0..10 {
+            group = group.with_capsule(LiquidGlassCapsule::new(
+                Rect::new(i as f32 * 50.0, 10.0, 40.0, 30.0),
+                99.0, // clamped to min_half = 15.0
+                9.0,  // clamped to 6.0
+            ));
+        }
+        let bytes = group.to_uniform_bytes();
+        // Count clamped to LIQUID_GLASS_MORPH_MAX_SHAPES (8).
+        assert_eq!(
+            u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
+            LIQUID_GLASS_MORPH_MAX_SHAPES as u32
+        );
+        assert_eq!(f32::from_le_bytes(bytes[4..8].try_into().unwrap()), 20.0);
+        // Check capsule 0 encoding: bounds (0, 10, 40, 30) -> center (20, 25), half (20, 15).
+        let read_f32 = |off: usize| f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
+        assert_eq!(read_f32(16), 20.0);
+        assert_eq!(read_f32(20), 25.0);
+        assert_eq!(read_f32(24), 20.0);
+        assert_eq!(read_f32(28), 15.0);
+        assert_eq!(read_f32(32), 15.0);
+        assert_eq!(read_f32(36), 6.0);
+        assert_eq!(read_f32(40), 0.0);
+        assert_eq!(read_f32(44), 0.0);
+
+        // Bounding rect spans capsules 0..8 ([0..390, 10..40]) expanded by smooth_k * 0.5 = 10.0.
+        let bounds = group.bounding_rect().expect("non-empty group");
+        assert_eq!(bounds, Rect::new(-10.0, 0.0, 410.0, 50.0));
+    }
+
+    #[test]
+    fn morph_sdf_fuses_adjacent_capsules_and_matches_finite_difference_gradient() {
+        let left = LiquidGlassCapsule::new(Rect::new(0.0, 0.0, 80.0, 60.0), 24.0, 4.5);
+        let right_near = LiquidGlassCapsule::new(Rect::new(92.0, 0.0, 80.0, 60.0), 24.0, 4.5);
+        // Gap is 12dp; smooth_k = 36dp -> d1 = d2 = 6dp at midpoint (86, 30),
+        // so smin = 6 - 0.25 * 36 * 1^2 = -3.0 < 0 (continuous liquid bridge!).
+        let fused = LiquidGlassMorphGroup::new(36.0)
+            .with_capsule(left)
+            .with_capsule(right_near);
+        let (d_mid, g_mid) = eval_morph_sdf([86.0, 30.0], &fused);
+        assert!(
+            (d_mid - (-3.0)).abs() < 1e-4,
+            "expected exact fused midpoint d = -3.0, got {d_mid}"
+        );
+        assert!(
+            g_mid[0].is_finite() && g_mid[1].is_finite(),
+            "saddle gradient must stay finite, got {g_mid:?}"
+        );
+
+        // Separated beyond smooth_k: right starts at x = 140 -> gap = 60dp, midpoint x = 110 -> d1 = d2 = 30.
+        // smin = 30 - 9 = 21 > 0 (cleanly split!).
+        let right_far = LiquidGlassCapsule::new(Rect::new(140.0, 0.0, 80.0, 60.0), 24.0, 4.5);
+        let split = LiquidGlassMorphGroup::new(36.0)
+            .with_capsule(left)
+            .with_capsule(right_far);
+        let (d_split, _) = eval_morph_sdf([110.0, 30.0], &split);
+        assert!(
+            d_split > 15.0,
+            "separated capsules must leave positive distance at midpoint, got {d_split}"
+        );
+
+        // Verify exact Euclidean capsule (exponent = 2.0) analytic gradient matches central
+        // finite differences across the molten bridge to > 0.9999.
+        let left_euc = LiquidGlassCapsule::new(Rect::new(0.0, 0.0, 80.0, 60.0), 24.0, 2.0);
+        let right_euc = LiquidGlassCapsule::new(Rect::new(92.0, 0.0, 80.0, 60.0), 24.0, 2.0);
+        let fused_euc = LiquidGlassMorphGroup::new(36.0)
+            .with_capsule(left_euc)
+            .with_capsule(right_euc);
+        let eps = 1e-3_f32;
+        let sample_pts = [[86.0, 10.0], [82.0, 8.0], [72.0, 3.0], [168.0, 56.0]];
+        for pt in sample_pts {
+            let (_, g_ana) = eval_morph_sdf(pt, &fused_euc);
+            let dx = (eval_morph_sdf([pt[0] + eps, pt[1]], &fused_euc).0
+                - eval_morph_sdf([pt[0] - eps, pt[1]], &fused_euc).0)
+                / (2.0 * eps);
+            let dy = (eval_morph_sdf([pt[0], pt[1] + eps], &fused_euc).0
+                - eval_morph_sdf([pt[0], pt[1] - eps], &fused_euc).0)
+                / (2.0 * eps);
+            let len = (dx * dx + dy * dy).sqrt();
+            let g_fd = [dx / len, dy / len];
+            let dot = g_ana[0] * g_fd[0] + g_ana[1] * g_fd[1];
+            assert!(
+                dot > 0.9999,
+                "Euclidean morph analytic gradient {g_ana:?} must match finite-diff {g_fd:?} at {pt:?} (dot={dot})"
+            );
+        }
+
+        // Verify G2 superellipse (exponent = 4.5) analytic gradient closely tracks finite diff
+        // on the fused contour as well.
+        for pt in [[86.0, 10.0], [72.0, 3.0], [168.0, 56.0]] {
+            let (_, g_ana) = eval_morph_sdf(pt, &fused);
+            let dx = (eval_morph_sdf([pt[0] + eps, pt[1]], &fused).0
+                - eval_morph_sdf([pt[0] - eps, pt[1]], &fused).0)
+                / (2.0 * eps);
+            let dy = (eval_morph_sdf([pt[0], pt[1] + eps], &fused).0
+                - eval_morph_sdf([pt[0], pt[1] - eps], &fused).0)
+                / (2.0 * eps);
+            let len = (dx * dx + dy * dy).sqrt();
+            let g_fd = [dx / len, dy / len];
+            let dot = g_ana[0] * g_fd[0] + g_ana[1] * g_fd[1];
+            assert!(
+                dot > 0.985,
+                "superellipse morph analytic gradient {g_ana:?} must track finite-diff {g_fd:?} at {pt:?} (dot={dot})"
+            );
+        }
     }
 }

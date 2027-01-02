@@ -35,7 +35,11 @@ pub use atlas::{
 pub use batch::BatchBreak;
 pub use fret_render::{AlphaMode, BatchBreakCounts, BatchBreakReason, ColorTransfer};
 pub use liquid_glass::{
-    LIQUID_GLASS_MATERIAL, LiquidGlassParams, register_liquid_glass_material_for_frame,
+    LIQUID_GLASS_FLAG_CAUSTIC_SHADOW, LIQUID_GLASS_MATERIAL, LIQUID_GLASS_MORPH_MATERIAL,
+    LIQUID_GLASS_MORPH_MAX_SHAPES, LIQUID_GLASS_MORPH_WGSL, LIQUID_GLASS_SHADOW_PADDING,
+    LIQUID_GLASS_WGSL, LiquidGlassCapsule, LiquidGlassMorphBinding, LiquidGlassMorphGroup,
+    LiquidGlassParams, register_liquid_glass_material_for_frame,
+    register_liquid_glass_morph_material_for_frame,
 };
 pub use readback::{AsyncReadbackQueue, ReadbackError, ReadbackTicket, Rgba8Readback};
 #[cfg(feature = "vello")]
