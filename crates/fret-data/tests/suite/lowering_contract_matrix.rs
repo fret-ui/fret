@@ -908,8 +908,8 @@ fn nested_skin_spread_and_plain_query_guards_report_vm_faults() {
         (
             "skin",
             r#"skin Base(active: Bool = false) { opacity: active ? 0.5 : 1.0 }
-            skin Derived(flag: Bool = false) { ...Base(active: 1.0 / (flag ? 0.0 : 1.0) > 0.0) }
-            export component Main() { row &meter(skin: Derived(flag: changed)) }"#,
+            skin Derived(flag: Bool = false) { ...Base(active: flag) }
+            export component Main() { row &meter(skin: Derived(flag: 1.0 / (changed ? 0.0 : 1.0) > 0.0)) }"#,
         ),
         (
             "when",

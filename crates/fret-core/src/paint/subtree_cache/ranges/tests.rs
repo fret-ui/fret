@@ -1540,6 +1540,118 @@ fn card(s: &mut NodeStyle) {
 }
 
 #[test]
+fn message_dashboard_resize_reuses_ink() {
+    let (mut tree, root, cards) = UiTree::message_dashboard(3000);
+    let mut frame = CheckedFrame::default();
+    frame.text.register_font_bytes(ttf_noto_sans::REGULAR);
+    let mut prev = vec![0.; cards.len()];
+    let mut resize = |w: f32, verify: bool| {
+        let mut changed = 0;
+        let shapes = frame.text.shape_count();
+        frame.cache.set_verify_cache(verify);
+        tree.layout(
+            LayoutPass::new(ViewportMetrics::new([
+                w,
+                if w == 1280. { 800. } else { 720. },
+            ]))
+            .with_text(&mut frame.text, 1.),
+        );
+        paint::extract_draw_list(
+            &tree,
+            root,
+            &mut frame.text,
+            &mut frame.cache,
+            1.,
+            &mut frame.out,
+        );
+
+        for (card, last) in cards.iter().zip(&mut prev) {
+            let h = tree.local_bounds(card[7]).unwrap().height;
+            changed += usize::from(h != *last);
+            *last = h;
+        }
+        let indexed = frame.cache.last_stats().indexed_nodes();
+        if shapes == 0 {
+            assert_eq!(indexed, tree.len());
+        } else {
+            assert_eq!(tree.take_resized_rows(), cards.len());
+            assert_eq!(frame.text.shape_count(), shapes, "{w}");
+            // Only the changed rows need the avatar, column, header and body.
+            assert_eq!(indexed, 2 + cards.len() + 4 * changed, "{w} {changed}");
+        }
+        if verify {
+            let points = [[53., 50.], [100., 72.], [w - 48., 150.]];
+            let hits = points.map(|point| tree.hit_test(root, point));
+            tree.dirty_hit_bands();
+            assert_eq!(hits, points.map(|point| tree.hit_test(root, point)));
+            tree.refresh_hit_bands();
+        }
+        changed
+    };
+    resize(1280., true);
+    assert_eq!(resize(1200., true), 0);
+    resize(900., true);
+    resize(1280., true);
+    let partial = resize(720., true);
+    assert!((1..cards.len()).contains(&partial));
+    resize(640., true);
+    let mut cycle = || {
+        for w in [1280., 1200., 900., 720.] {
+            resize(w, false);
+        }
+    };
+    cycle();
+    cycle();
+    let allocations = allocation_counter::measure(cycle);
+    assert_eq!((allocations.count_total, allocations.bytes_total), (0, 0));
+
+    // Each change must invalidate the edited card even at a previously
+    // measured width, while its siblings retain their independent proofs.
+    let row = cards[0][0];
+    for (step, width) in [721., 720., 721., 720.].into_iter().enumerate() {
+        match step {
+            0 => tree
+                .node_mut(row)
+                .unwrap()
+                .edit_style(|s| s.decoration = Some(outer_shadow(-80., 12., 0.)))
+                .unwrap(),
+            1 => tree
+                .node_mut(row)
+                .unwrap()
+                .edit_style(|s| s.clip_children = true)
+                .unwrap(),
+            2 => tree
+                .node_mut(row)
+                .unwrap()
+                .edit_style(|s| s.clip_children = false)
+                .unwrap(),
+            _ => {
+                tree.set_paint_transform(row, Some(Affine2d::translation([0., -30.])));
+            }
+        }
+        tree.layout(
+            LayoutPass::new(ViewportMetrics::new([width, 720.])).with_text(&mut frame.text, 1.),
+        );
+        frame.draw(&tree, root);
+        let order = &frame.cache.orders[&(tree.id(), root)];
+        let list = tree.children(root)[0];
+        let mut cold = ClipChildBands::default();
+        cold.refresh(&tree, root, &order.nodes, 1., frame.text.font_scope());
+        assert_eq!(
+            order.bands.groups[&list].intervals,
+            cold.groups[&list].intervals
+        );
+        let hits = [[50., 40.], [120., 65.]].map(|p| tree.hit_test(root, p));
+        tree.dirty_hit_bands();
+        assert_eq!(
+            hits,
+            [[50., 40.], [120., 65.]].map(|p| tree.hit_test(root, p))
+        );
+        tree.refresh_hit_bands();
+    }
+}
+
+#[test]
 fn dashboard_sibling_edits_and_sort_reuse_order_bands() {
     let mut tree = UiTree::new();
     let column = |height| {

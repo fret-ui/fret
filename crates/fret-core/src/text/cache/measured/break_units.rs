@@ -28,6 +28,8 @@ pub(in crate::text::cache) struct BreakUnits {
     line_height: f32,
     baseline: f32,
     preserve: bool,
+    // A hint only. Eviction can recycle the slot while this Arc is pinned.
+    shared_slot: u16,
     // Either cache can evict first. Keep the shared charge until the last
     // handle disappears, even if a node outlives its exact-key slot.
     shared_charge: Option<Arc<AtomicUsize>>,
@@ -62,7 +64,8 @@ impl BreakUnits {
         2 * size_of::<usize>() + size_of::<Self>() + size_of_val(&*self.advances) + self.codes.len()
     }
 
-    pub(in crate::text::cache) fn charge_shared(&mut self, bytes: &Arc<AtomicUsize>) {
+    pub(in crate::text::cache) fn charge_shared(&mut self, bytes: &Arc<AtomicUsize>, slot: u16) {
+        self.shared_slot = slot;
         debug_assert!(self.shared_charge.is_none());
         bytes.fetch_add(self.bytes(), Relaxed);
         self.shared_charge = Some(Arc::clone(bytes));
@@ -204,6 +207,7 @@ impl BreakUnits {
             baseline,
             preserve,
             shared_charge: None,
+            shared_slot: u16::MAX,
         })
     }
 
@@ -330,9 +334,7 @@ impl super::MeasuredEntry {
     ) -> Option<MeasuredText> {
         // Never admit a key here. Cycling more unique paragraphs than slots
         // must not cause allocations or evict other paragraphs on resize.
-        let line = shared
-            .metrics_slot(input.text, input.style, input.scale)
-            .and_then(|home| shared.find(home, input.text, input.style, input.scale));
+        let line = shared.paragraph(input, self.units.as_ref().map(|u| (u.shared_slot, u)));
         if let Some(line) = line.as_deref() {
             if self.units.is_none() {
                 self.units.clone_from(&line.units);

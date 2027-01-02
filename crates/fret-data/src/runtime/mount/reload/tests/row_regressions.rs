@@ -114,7 +114,11 @@ export component Main() {
                             .collect::<Vec<_>>(),
                         row.nodes
                             .clone()
-                            .map(|i| mount.bundle.nodes[i].identity)
+                            .map(|i| {
+                                let node = &mount.bundle.nodes[i];
+                                assert!(!node.is_display_site());
+                                node.identity(&mount.bundle)
+                            })
                             .collect::<Vec<_>>(),
                     )
                 })
@@ -133,6 +137,22 @@ export component Main() {
             assert_eq!(mount.live_nodes().collect::<FxHashSet<_>>(), nodes);
             assert!(mount.take_control_delta().spawned.is_empty());
             if start == 496 {
+                let mut fresh = VirtualAdapters::default();
+                fresh
+                    .insert(
+                        "rows",
+                        window_snapshot(step as u64 + 2, 500, start..start + 4),
+                    )
+                    .unwrap();
+                let cold = image
+                    .mount(
+                        "Main",
+                        &mut UiTree::new(),
+                        &mut DataStore::new(),
+                        BundleMountOptions::default().with_virtual_adapters(&fresh),
+                    )
+                    .unwrap();
+                assert_eq!(identities(&mount), identities(&cold));
                 for ((frames, nodes), (old_frames, old_nodes)) in
                     identities(&mount).iter().zip(&initial)
                 {

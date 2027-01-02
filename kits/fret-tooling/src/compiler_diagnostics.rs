@@ -610,7 +610,7 @@ fn size_bound_edit(source: &str, span: ByteSpan) -> Option<TextEdit> {
         } else {
             ast::Property::cast(item.syntax().clone())
                 .and_then(|p| p.key())
-                .is_some_and(&conflicts)
+                .is_some_and(conflicts)
         }
     }) {
         return None;

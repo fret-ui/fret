@@ -219,9 +219,49 @@ impl Pool<LayoutCache> {
         None
     }
 
+    // Only the two retained leaf finals can prove a transition, including a
+    // cache hit on a resize reversal. Reject missing or evicted measurements.
+    pub(super) fn same_text_baseline(&self, mut head: u32, widths: [f32; 2], height: f32) -> bool {
+        let mut lines = [None; 2];
+        while let Some(entry) = self.get(head) {
+            let size = entry.output.size;
+            if entry.is_final() && size.height == height {
+                for (index, width) in widths.iter().enumerate() {
+                    if size.width == *width {
+                        lines[index] = entry.output.baselines.first.map(f32::to_bits);
+                    }
+                }
+            }
+            head = entry.next;
+        }
+        lines[0].is_some() && lines[0] == lines[1]
+    }
+
     #[cfg(test)]
     pub(super) fn final_baseline(&self, head: u32) -> Option<u32> {
         self.first_baseline(head).map(f32::to_bits)
+    }
+
+    #[cfg(test)]
+    pub(super) fn shift_final_baseline(
+        &mut self,
+        mut head: u32,
+        width: f32,
+        height: f32,
+        delta: f32,
+    ) -> bool {
+        while head != NO_SLOT {
+            let entry = self.get_mut(head);
+            if entry.is_final()
+                && entry.output.size.height == height
+                && entry.output.size.width == width
+            {
+                entry.output.baselines.first = entry.output.baselines.first.map(|b| b + delta);
+                return true;
+            }
+            head = entry.next;
+        }
+        false
     }
 
     // A row plan belongs to the sole published container final. Size probes

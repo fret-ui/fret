@@ -965,7 +965,7 @@ pub(super) fn link_native(
         }
         let name = SmolStr::new(name);
         let prior_sample = prior.and_then(|prior| {
-            let previous_site = prior.native_site(retained)?;
+            let previous_site = prior.native_site(&mount.bundle, retained)?;
             prior
                 .mount()
                 .bundle
@@ -982,7 +982,7 @@ pub(super) fn link_native(
                     })
                 })
                 .or_else(|| {
-                    let previous = prior.node(retained)?;
+                    let previous = prior.node_in(&mount.bundle, retained)?;
                     let value = prior.retained_output?(previous, &name)?;
                     let observed = prior
                         .mount()
@@ -995,7 +995,7 @@ pub(super) fn link_native(
             .and_then(|prior| {
                 prior
                     .controller_outputs?
-                    .get(&(retained.identity.reload, name.clone()))
+                    .get(&(retained.reload_identity(&mount.bundle), name.clone()))
             })
             .cloned()
             .or(prior_sample);
@@ -1403,7 +1403,7 @@ impl Schedule {
                     .native
                     .insert(
                         (
-                            mount.bundle.nodes[output.node].identity.reload,
+                            mount.bundle.nodes[output.node].reload_identity(&mount.bundle),
                             output.name.clone(),
                         ),
                         slot,
@@ -1525,7 +1525,7 @@ impl MountedBundle {
             .bundle
             .port_schedule
             .native
-            .get(&(retained.identity.reload, name.into()))?;
+            .get(&(retained.reload_identity(&self.bundle), name.into()))?;
         let read = self.bundle.port_schedule.reads.get(slot)?;
         Some((read.output.native()?, read.ty))
     }
@@ -1555,7 +1555,7 @@ impl MountedBundle {
         {
             let observed = self.active_property(store, node, &name).cloned();
             outputs.insert(
-                (self.bundle.nodes[index].identity.reload, name),
+                (self.bundle.nodes[index].reload_identity(&self.bundle), name),
                 NativeSample { value, observed },
             );
         }

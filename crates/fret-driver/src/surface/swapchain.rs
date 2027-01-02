@@ -302,376 +302,6 @@ fn presentation_alpha(config: &wgpu::SurfaceConfiguration) -> SdrPresentationAlp
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use wgpu::{
-        CompositeAlphaMode as Alpha, PresentMode, SurfaceColorSpace as Space,
-        SurfaceColorSpaces as Spaces, TextureFormat as Format,
-    };
-
-    fn capabilities() -> wgpu::SurfaceCapabilities {
-        wgpu::SurfaceCapabilities {
-            formats: vec![Format::Bgra8Unorm, Format::Bgra8UnormSrgb],
-            format_capabilities: vec![
-                wgpu::SurfaceFormatCapabilities {
-                    format: Format::Bgra8UnormSrgb,
-                    color_spaces: Spaces::SRGB,
-                },
-                wgpu::SurfaceFormatCapabilities {
-                    format: Format::Rgba16Float,
-                    color_spaces: Spaces::EXTENDED_SRGB | Spaces::EXTENDED_SRGB_LINEAR,
-                },
-            ],
-            present_modes: vec![PresentMode::Fifo],
-            alpha_modes: vec![Alpha::PreMultiplied],
-            usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        }
-    }
-
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn extent_only_resize_skips_coalesced_extents_and_refreshes_on_invalidation() {
-        let policy = SwapchainPolicy::default();
-        let (config, _) = calibrated_configuration(
-            &capabilities(),
-            [4096, 600],
-            4096,
-            policy,
-            &Default::default(),
-        )
-        .unwrap();
-        let calibration = SurfaceCalibration {
-            white: 1.5,
-            headroom: Some(3.),
-        };
-        let cached = ResizeCache::Current(policy, calibration);
-        let resize = |size| {
-            resize_configuration(&config, size, 4096, policy, cached, || {
-                panic!("extent-only capability query")
-            })
-            .unwrap()
-        };
-        for size in [[4096, 600], [8192, 600]] {
-            assert!(resize(size).is_none());
-        }
-        let (grown, retained) = resize([4096, 640]).unwrap();
-        assert_eq!(retained, calibration);
-        assert_eq!(
-            grown,
-            wgpu::SurfaceConfiguration {
-                height: 640,
-                ..config.clone()
-            }
-        );
-        let mut hdr = policy;
-        hdr.options.color = DisplayColor::Hdr {
-            paper_white_nits: None,
-        };
-        let mut transparent = policy;
-        transparent.options.transparent = true;
-        let mut immediate = policy;
-        immediate.options.present_mode = PresentMode::Immediate;
-        for (next, cache) in [
-            (policy, ResizeCache::Unconfigured),
-            (hdr, cached),
-            (transparent, cached),
-            (immediate, cached),
-            (SwapchainPolicy::transient(policy.options), cached),
-        ] {
-            let refreshed = resize_configuration(&config, [4096, 600], 4096, next, cache, || {
-                Ok((config.clone(), SurfaceCalibration::SDR))
-            })
-            .unwrap()
-            .unwrap();
-            assert_eq!(refreshed.1, SurfaceCalibration::SDR);
-        }
-    }
-
-    #[test]
-    fn unorm_swapchain_requests_a_compatible_view_only_with_backend_support() {
-        let mut caps = capabilities();
-        for format in [
-            Format::Bgra8Unorm,
-            Format::Rgba8Unorm,
-            Format::Bgra8UnormSrgb,
-        ] {
-            caps.formats = vec![format];
-            let (mut config, _) = config_from_capabilities(
-                &caps,
-                [800, 600],
-                4096,
-                GpuOptions::default(),
-                &wgpu::DisplayHdrInfo::default(),
-            )
-            .unwrap();
-            assert_eq!(config.format, format);
-            select_srgb_view(&mut config, |_| false);
-            assert!(config.view_formats.is_empty());
-            select_srgb_view(&mut config, |view| view.is_srgb());
-            assert_eq!(
-                config.view_formats.as_slice(),
-                if format.is_srgb() {
-                    None
-                } else {
-                    Some(format.add_srgb_suffix())
-                }
-                .as_slice()
-            );
-        }
-    }
-
-    #[test]
-    fn unorm_clear_matches_the_composition_attachment_and_alpha_mode() {
-        let mut caps = capabilities();
-        caps.formats = vec![Format::Bgra8Unorm];
-        let (mut config, _) = config_from_capabilities(
-            &caps,
-            [800, 600],
-            4096,
-            GpuOptions::default(),
-            &wgpu::DisplayHdrInfo::default(),
-        )
-        .unwrap();
-        let color = Color::from_linear(0.25, 0.5, 1.0, 0.5);
-        let expected = wgpu::Color {
-            r: 0.125,
-            g: 0.25,
-            b: 0.5,
-            a: 0.5,
-        };
-        for (mode, alpha, format) in [
-            (
-                Alpha::Opaque,
-                SdrPresentationAlpha::Opaque,
-                Format::Bgra8UnormSrgb,
-            ),
-            (
-                Alpha::PreMultiplied,
-                SdrPresentationAlpha::Premultiplied,
-                Format::Rgba16Float,
-            ),
-            (
-                Alpha::Inherit,
-                SdrPresentationAlpha::Premultiplied,
-                Format::Rgba16Float,
-            ),
-        ] {
-            config.alpha_mode = mode;
-            config.view_formats.clear();
-            select_srgb_view(&mut config, |_| true);
-            assert_eq!(presentation_alpha(&config), alpha);
-            assert_eq!(
-                config.view_formats.as_slice(),
-                format.is_srgb().then_some(format).as_slice()
-            );
-            assert_eq!(
-                presentation_clear(color, &config, Some(format), 1.0),
-                expected
-            );
-        }
-    }
-
-    #[test]
-    fn wide_sdr_keeps_linear_srgb_colors_and_falls_back_without_extended_linear_support() {
-        let mut caps = capabilities();
-        let options = GpuOptions {
-            color: DisplayColor::WideSdr,
-            ..Default::default()
-        };
-        let display = wgpu::DisplayHdrInfo::default();
-        let (wide, white) =
-            config_from_capabilities(&caps, [800, 600], 4096, options, &display).unwrap();
-        assert_eq!(
-            (wide.format, wide.color_space, white),
-            (Format::Rgba16Float, Space::ExtendedSrgbLinear, 1.0)
-        );
-        let clear = window_clear(
-            Color::from_linear(0.75, 0.25, 0.0, 0.5),
-            wide.format,
-            wide.color_space == Space::ExtendedSrgbLinear,
-            white,
-        );
-        assert_eq!(
-            [clear.r, clear.g, clear.b, clear.a],
-            [0.375, 0.125, 0.0, 0.5]
-        );
-        caps.format_capabilities[1].color_spaces = Spaces::EXTENDED_SRGB | Spaces::DISPLAY_P3;
-        let (fallback, white) =
-            config_from_capabilities(&caps, [800, 600], 4096, options, &display).unwrap();
-        assert_eq!(
-            (fallback.format, fallback.color_space, white),
-            (Format::Bgra8UnormSrgb, Space::Auto, 1.0)
-        );
-    }
-
-    #[test]
-    fn swapchain_policy_clamps_latency_extent_and_unsupported_present_modes() {
-        let caps = capabilities();
-        let display = wgpu::DisplayHdrInfo::default();
-        let options = GpuOptions {
-            transparent: true,
-            present_mode: PresentMode::Immediate,
-            ..Default::default()
-        };
-        assert_eq!(SwapchainPolicy::default().max_frame_latency, 2);
-        assert_eq!(SwapchainPolicy::transient(options).max_frame_latency, 1);
-        for (requested, expected) in [(0, 1), (1, 1), (2, 2), (3, 3), (u32::MAX, 3)] {
-            let policy = SwapchainPolicy {
-                max_frame_latency: requested,
-                options,
-            };
-            let (config, _) =
-                config_from_capabilities_with_policy(&caps, [0, 5000], 1024, policy, &display)
-                    .unwrap();
-            assert_eq!(config.desired_maximum_frame_latency, expected);
-            assert_eq!((config.width, config.height), (1, 1024));
-            assert_eq!(config.present_mode, PresentMode::AutoVsync);
-            assert_eq!(config.alpha_mode, Alpha::PreMultiplied);
-        }
-        assert!(
-            config_from_capabilities(
-                &wgpu::SurfaceCapabilities::default(),
-                [800, 600],
-                4096,
-                options,
-                &display
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn transparent_swapchain_selects_a_premultiplied_compatible_alpha_mode() {
-        let mut caps = capabilities();
-        let options = GpuOptions {
-            transparent: true,
-            ..Default::default()
-        };
-        let config = |caps: &wgpu::SurfaceCapabilities| {
-            config_from_capabilities(
-                caps,
-                [800, 600],
-                4096,
-                options,
-                &wgpu::DisplayHdrInfo::default(),
-            )
-        };
-        caps.alpha_modes = vec![Alpha::PostMultiplied, Alpha::Inherit, Alpha::PreMultiplied];
-        assert_eq!(config(&caps).unwrap().0.alpha_mode, Alpha::PreMultiplied);
-        caps.alpha_modes.pop();
-        assert_eq!(config(&caps).unwrap().0.alpha_mode, Alpha::Inherit);
-        caps.alpha_modes.pop();
-        assert!(config(&caps).is_none());
-    }
-
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn hdr_resize_and_moves_refresh_white_without_reconfiguring_compatible_surfaces() {
-        let caps = capabilities();
-        let policy = SwapchainPolicy::new(GpuOptions {
-            color: DisplayColor::Hdr {
-                paper_white_nits: None,
-            },
-            clear_color: Color::WHITE,
-            ..Default::default()
-        });
-        let select = |size, nits| {
-            let display = wgpu::DisplayHdrInfo {
-                luminance: Some(wgpu::DisplayLuminance {
-                    max_nits: Some(800.),
-                    sdr_white_nits: Some(nits),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            };
-            calibrated_configuration(&caps, size, 4096, policy, &display).unwrap()
-        };
-        let (mut current, initial) = select([800, 600], 160.);
-        let mut cache = ResizeCache::Current(policy, initial);
-        let mut configures = 0;
-        for (moved, nits) in [(false, 200.), (true, 200.), (true, 160.)] {
-            if moved {
-                cache.recheck_display();
-            }
-            let size = [900, 600];
-            let (next, calibration) =
-                resize_configuration(&current, size, 4096, policy, cache, || {
-                    Ok(select(size, nits))
-                })
-                .unwrap()
-                .unwrap();
-            cache
-                .configure_if_needed(&current, &next, || {
-                    configures += 1;
-                    Ok(true)
-                })
-                .unwrap();
-            assert_eq!(configures, 1, "only the extent change needs a configure");
-            assert_eq!(calibration.white, nits / 80.);
-            assert_eq!(calibration.headroom, Some(800. / nits));
-            let clear =
-                presentation_clear(policy.options.clear_color, &next, None, calibration.white);
-            assert_eq!(clear.r, f64::from(nits / 80.));
-            current = next;
-            cache = ResizeCache::Current(policy, calibration);
-        }
-        cache = ResizeCache::Unconfigured;
-        cache.recheck_display();
-        cache
-            .configure_if_needed(&current, &current, || {
-                configures += 1;
-                Ok(true)
-            })
-            .unwrap();
-        assert_eq!(configures, 2);
-    }
-
-    #[test]
-    fn hdr_peak_is_relative_to_the_selected_white_and_wide_sdr_stays_uncalibrated() {
-        let caps = capabilities();
-        let mut display = wgpu::DisplayHdrInfo {
-            luminance: Some(wgpu::DisplayLuminance {
-                max_nits: Some(800.0),
-                sdr_white_nits: Some(160.0),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let hdr = |paper_white_nits| DisplayColor::Hdr { paper_white_nits };
-        let color = |policy, display: &wgpu::DisplayHdrInfo| {
-            presentation_color(&caps, policy, display).unwrap()
-        };
-        let extended = |white, headroom| {
-            (
-                Format::Rgba16Float,
-                Space::ExtendedSrgbLinear,
-                SurfaceCalibration { white, headroom },
-            )
-        };
-        assert_eq!(color(hdr(None), &display), extended(2.0, Some(5.0)));
-        assert_eq!(color(hdr(Some(200.0)), &display), extended(2.5, Some(4.0)));
-        assert_eq!(
-            color(hdr(Some(f32::NAN)), &display),
-            extended(2.0, Some(5.0))
-        );
-        assert_eq!(color(DisplayColor::WideSdr, &display), extended(1.0, None));
-        display.luminance.as_mut().unwrap().max_nits = None;
-        assert_eq!(color(hdr(None), &display), extended(2.0, None));
-        display.luminance = None;
-        display.headroom = Some(wgpu::DisplayHeadroom {
-            current: Some(3.0),
-            ..Default::default()
-        });
-        assert_eq!(color(hdr(Some(200.0)), &display), extended(1.0, Some(3.0)));
-        display.headroom.as_mut().unwrap().current = Some(1.0);
-        assert_eq!(
-            color(hdr(None), &display),
-            (Format::Bgra8UnormSrgb, Space::Auto, SurfaceCalibration::SDR)
-        );
-    }
-}
-
 /// Encodes and premultiplies the clear color, scaling extended-linear RGB by paper white.
 pub fn window_clear(
     color: Color,
@@ -1154,4 +784,374 @@ pub(super) fn record_window_frame(
             .with_slots(&mut slots),
     )?;
     renderer.render_screen_to_texture_with_slots(state, encoder, texture, clear_color, slots)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::{
+        CompositeAlphaMode as Alpha, PresentMode, SurfaceColorSpace as Space,
+        SurfaceColorSpaces as Spaces, TextureFormat as Format,
+    };
+
+    fn capabilities() -> wgpu::SurfaceCapabilities {
+        wgpu::SurfaceCapabilities {
+            formats: vec![Format::Bgra8Unorm, Format::Bgra8UnormSrgb],
+            format_capabilities: vec![
+                wgpu::SurfaceFormatCapabilities {
+                    format: Format::Bgra8UnormSrgb,
+                    color_spaces: Spaces::SRGB,
+                },
+                wgpu::SurfaceFormatCapabilities {
+                    format: Format::Rgba16Float,
+                    color_spaces: Spaces::EXTENDED_SRGB | Spaces::EXTENDED_SRGB_LINEAR,
+                },
+            ],
+            present_modes: vec![PresentMode::Fifo],
+            alpha_modes: vec![Alpha::PreMultiplied],
+            usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        }
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn extent_only_resize_skips_coalesced_extents_and_refreshes_on_invalidation() {
+        let policy = SwapchainPolicy::default();
+        let (config, _) = calibrated_configuration(
+            &capabilities(),
+            [4096, 600],
+            4096,
+            policy,
+            &Default::default(),
+        )
+        .unwrap();
+        let calibration = SurfaceCalibration {
+            white: 1.5,
+            headroom: Some(3.),
+        };
+        let cached = ResizeCache::Current(policy, calibration);
+        let resize = |size| {
+            resize_configuration(&config, size, 4096, policy, cached, || {
+                panic!("extent-only capability query")
+            })
+            .unwrap()
+        };
+        for size in [[4096, 600], [8192, 600]] {
+            assert!(resize(size).is_none());
+        }
+        let (grown, retained) = resize([4096, 640]).unwrap();
+        assert_eq!(retained, calibration);
+        assert_eq!(
+            grown,
+            wgpu::SurfaceConfiguration {
+                height: 640,
+                ..config.clone()
+            }
+        );
+        let mut hdr = policy;
+        hdr.options.color = DisplayColor::Hdr {
+            paper_white_nits: None,
+        };
+        let mut transparent = policy;
+        transparent.options.transparent = true;
+        let mut immediate = policy;
+        immediate.options.present_mode = PresentMode::Immediate;
+        for (next, cache) in [
+            (policy, ResizeCache::Unconfigured),
+            (hdr, cached),
+            (transparent, cached),
+            (immediate, cached),
+            (SwapchainPolicy::transient(policy.options), cached),
+        ] {
+            let refreshed = resize_configuration(&config, [4096, 600], 4096, next, cache, || {
+                Ok((config.clone(), SurfaceCalibration::SDR))
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(refreshed.1, SurfaceCalibration::SDR);
+        }
+    }
+
+    #[test]
+    fn unorm_swapchain_requests_a_compatible_view_only_with_backend_support() {
+        let mut caps = capabilities();
+        for format in [
+            Format::Bgra8Unorm,
+            Format::Rgba8Unorm,
+            Format::Bgra8UnormSrgb,
+        ] {
+            caps.formats = vec![format];
+            let (mut config, _) = config_from_capabilities(
+                &caps,
+                [800, 600],
+                4096,
+                GpuOptions::default(),
+                &wgpu::DisplayHdrInfo::default(),
+            )
+            .unwrap();
+            assert_eq!(config.format, format);
+            select_srgb_view(&mut config, |_| false);
+            assert!(config.view_formats.is_empty());
+            select_srgb_view(&mut config, |view| view.is_srgb());
+            assert_eq!(
+                config.view_formats.as_slice(),
+                if format.is_srgb() {
+                    None
+                } else {
+                    Some(format.add_srgb_suffix())
+                }
+                .as_slice()
+            );
+        }
+    }
+
+    #[test]
+    fn unorm_clear_matches_the_composition_attachment_and_alpha_mode() {
+        let mut caps = capabilities();
+        caps.formats = vec![Format::Bgra8Unorm];
+        let (mut config, _) = config_from_capabilities(
+            &caps,
+            [800, 600],
+            4096,
+            GpuOptions::default(),
+            &wgpu::DisplayHdrInfo::default(),
+        )
+        .unwrap();
+        let color = Color::from_linear(0.25, 0.5, 1.0, 0.5);
+        let expected = wgpu::Color {
+            r: 0.125,
+            g: 0.25,
+            b: 0.5,
+            a: 0.5,
+        };
+        for (mode, alpha, format) in [
+            (
+                Alpha::Opaque,
+                SdrPresentationAlpha::Opaque,
+                Format::Bgra8UnormSrgb,
+            ),
+            (
+                Alpha::PreMultiplied,
+                SdrPresentationAlpha::Premultiplied,
+                Format::Rgba16Float,
+            ),
+            (
+                Alpha::Inherit,
+                SdrPresentationAlpha::Premultiplied,
+                Format::Rgba16Float,
+            ),
+        ] {
+            config.alpha_mode = mode;
+            config.view_formats.clear();
+            select_srgb_view(&mut config, |_| true);
+            assert_eq!(presentation_alpha(&config), alpha);
+            assert_eq!(
+                config.view_formats.as_slice(),
+                format.is_srgb().then_some(format).as_slice()
+            );
+            assert_eq!(
+                presentation_clear(color, &config, Some(format), 1.0),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn wide_sdr_keeps_linear_srgb_colors_and_falls_back_without_extended_linear_support() {
+        let mut caps = capabilities();
+        let options = GpuOptions {
+            color: DisplayColor::WideSdr,
+            ..Default::default()
+        };
+        let display = wgpu::DisplayHdrInfo::default();
+        let (wide, white) =
+            config_from_capabilities(&caps, [800, 600], 4096, options, &display).unwrap();
+        assert_eq!(
+            (wide.format, wide.color_space, white),
+            (Format::Rgba16Float, Space::ExtendedSrgbLinear, 1.0)
+        );
+        let clear = window_clear(
+            Color::from_linear(0.75, 0.25, 0.0, 0.5),
+            wide.format,
+            wide.color_space == Space::ExtendedSrgbLinear,
+            white,
+        );
+        assert_eq!(
+            [clear.r, clear.g, clear.b, clear.a],
+            [0.375, 0.125, 0.0, 0.5]
+        );
+        caps.format_capabilities[1].color_spaces = Spaces::EXTENDED_SRGB | Spaces::DISPLAY_P3;
+        let (fallback, white) =
+            config_from_capabilities(&caps, [800, 600], 4096, options, &display).unwrap();
+        assert_eq!(
+            (fallback.format, fallback.color_space, white),
+            (Format::Bgra8UnormSrgb, Space::Auto, 1.0)
+        );
+    }
+
+    #[test]
+    fn swapchain_policy_clamps_latency_extent_and_unsupported_present_modes() {
+        let caps = capabilities();
+        let display = wgpu::DisplayHdrInfo::default();
+        let options = GpuOptions {
+            transparent: true,
+            present_mode: PresentMode::Immediate,
+            ..Default::default()
+        };
+        assert_eq!(SwapchainPolicy::default().max_frame_latency, 2);
+        assert_eq!(SwapchainPolicy::transient(options).max_frame_latency, 1);
+        for (requested, expected) in [(0, 1), (1, 1), (2, 2), (3, 3), (u32::MAX, 3)] {
+            let policy = SwapchainPolicy {
+                max_frame_latency: requested,
+                options,
+            };
+            let (config, _) =
+                config_from_capabilities_with_policy(&caps, [0, 5000], 1024, policy, &display)
+                    .unwrap();
+            assert_eq!(config.desired_maximum_frame_latency, expected);
+            assert_eq!((config.width, config.height), (1, 1024));
+            assert_eq!(config.present_mode, PresentMode::AutoVsync);
+            assert_eq!(config.alpha_mode, Alpha::PreMultiplied);
+        }
+        assert!(
+            config_from_capabilities(
+                &wgpu::SurfaceCapabilities::default(),
+                [800, 600],
+                4096,
+                options,
+                &display
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn transparent_swapchain_selects_a_premultiplied_compatible_alpha_mode() {
+        let mut caps = capabilities();
+        let options = GpuOptions {
+            transparent: true,
+            ..Default::default()
+        };
+        let config = |caps: &wgpu::SurfaceCapabilities| {
+            config_from_capabilities(
+                caps,
+                [800, 600],
+                4096,
+                options,
+                &wgpu::DisplayHdrInfo::default(),
+            )
+        };
+        caps.alpha_modes = vec![Alpha::PostMultiplied, Alpha::Inherit, Alpha::PreMultiplied];
+        assert_eq!(config(&caps).unwrap().0.alpha_mode, Alpha::PreMultiplied);
+        caps.alpha_modes.pop();
+        assert_eq!(config(&caps).unwrap().0.alpha_mode, Alpha::Inherit);
+        caps.alpha_modes.pop();
+        assert!(config(&caps).is_none());
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn hdr_resize_and_moves_refresh_white_without_reconfiguring_compatible_surfaces() {
+        let caps = capabilities();
+        let policy = SwapchainPolicy::new(GpuOptions {
+            color: DisplayColor::Hdr {
+                paper_white_nits: None,
+            },
+            clear_color: Color::WHITE,
+            ..Default::default()
+        });
+        let select = |size, nits| {
+            let display = wgpu::DisplayHdrInfo {
+                luminance: Some(wgpu::DisplayLuminance {
+                    max_nits: Some(800.),
+                    sdr_white_nits: Some(nits),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            calibrated_configuration(&caps, size, 4096, policy, &display).unwrap()
+        };
+        let (mut current, initial) = select([800, 600], 160.);
+        let mut cache = ResizeCache::Current(policy, initial);
+        let mut configures = 0;
+        for (moved, nits) in [(false, 200.), (true, 200.), (true, 160.)] {
+            if moved {
+                cache.recheck_display();
+            }
+            let size = [900, 600];
+            let (next, calibration) =
+                resize_configuration(&current, size, 4096, policy, cache, || {
+                    Ok(select(size, nits))
+                })
+                .unwrap()
+                .unwrap();
+            cache
+                .configure_if_needed(&current, &next, || {
+                    configures += 1;
+                    Ok(true)
+                })
+                .unwrap();
+            assert_eq!(configures, 1, "only the extent change needs a configure");
+            assert_eq!(calibration.white, nits / 80.);
+            assert_eq!(calibration.headroom, Some(800. / nits));
+            let clear =
+                presentation_clear(policy.options.clear_color, &next, None, calibration.white);
+            assert_eq!(clear.r, f64::from(nits / 80.));
+            current = next;
+            cache = ResizeCache::Current(policy, calibration);
+        }
+        cache = ResizeCache::Unconfigured;
+        cache.recheck_display();
+        cache
+            .configure_if_needed(&current, &current, || {
+                configures += 1;
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(configures, 2);
+    }
+
+    #[test]
+    fn hdr_peak_is_relative_to_the_selected_white_and_wide_sdr_stays_uncalibrated() {
+        let caps = capabilities();
+        let mut display = wgpu::DisplayHdrInfo {
+            luminance: Some(wgpu::DisplayLuminance {
+                max_nits: Some(800.0),
+                sdr_white_nits: Some(160.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let hdr = |paper_white_nits| DisplayColor::Hdr { paper_white_nits };
+        let color = |policy, display: &wgpu::DisplayHdrInfo| {
+            presentation_color(&caps, policy, display).unwrap()
+        };
+        let extended = |white, headroom| {
+            (
+                Format::Rgba16Float,
+                Space::ExtendedSrgbLinear,
+                SurfaceCalibration { white, headroom },
+            )
+        };
+        assert_eq!(color(hdr(None), &display), extended(2.0, Some(5.0)));
+        assert_eq!(color(hdr(Some(200.0)), &display), extended(2.5, Some(4.0)));
+        assert_eq!(
+            color(hdr(Some(f32::NAN)), &display),
+            extended(2.0, Some(5.0))
+        );
+        assert_eq!(color(DisplayColor::WideSdr, &display), extended(1.0, None));
+        display.luminance.as_mut().unwrap().max_nits = None;
+        assert_eq!(color(hdr(None), &display), extended(2.0, None));
+        display.luminance = None;
+        display.headroom = Some(wgpu::DisplayHeadroom {
+            current: Some(3.0),
+            ..Default::default()
+        });
+        assert_eq!(color(hdr(Some(200.0)), &display), extended(1.0, Some(3.0)));
+        display.headroom.as_mut().unwrap().current = Some(1.0);
+        assert_eq!(
+            color(hdr(None), &display),
+            (Format::Bgra8UnormSrgb, Space::Auto, SurfaceCalibration::SDR)
+        );
+    }
 }

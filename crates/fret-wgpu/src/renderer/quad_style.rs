@@ -22,7 +22,7 @@ pub(super) fn requires_full_quad(flags: u32, scroll_or_ring: u32) -> bool {
     (flags >> PATTERN_SHIFT) & 3 != 0 || (scroll_or_ring != 0 && flags & RING_FLAG == 0)
 }
 
-pub(super) fn decoration_kind(flags: u32, header: Word) -> u16 {
+pub(super) fn decoration_kind(flags: u32, header: Word, ring_clip_is_rect: bool) -> u32 {
     use super::UsedPipelines as P;
     const SINGLE_OUTER: u32 = 1 << 2;
     const LINEAR: u32 = 1 << 6;
@@ -36,7 +36,11 @@ pub(super) fn decoration_kind(flags: u32, header: Word) -> u16 {
         // Only a standalone inner outline shares its outer edge with the box.
         let width = f32::from_bits(header[0]);
         return if packed == 0 && width > 0.0 && f32::from_bits(header[1]) == -width {
-            P::DECORATED_QUAD
+            if ring_clip_is_rect {
+                P::DECORATED_FLAT
+            } else {
+                P::DECORATED_QUAD
+            }
         } else {
             P::QUAD
         };
@@ -45,8 +49,10 @@ pub(super) fn decoration_kind(flags: u32, header: Word) -> u16 {
         P::QUAD
     } else if packed == SINGLE_OUTER {
         P::SHADOW_QUAD
-    } else {
+    } else if packed & SINGLE_OUTER != 0 {
         P::DECORATED_QUAD
+    } else {
+        P::DECORATED_FLAT
     }
 }
 
@@ -537,17 +543,25 @@ mod tests {
     #[test]
     fn decoration_tiers_reject_complex_paint_and_non_outer_shadows() {
         use super::super::UsedPipelines as P;
-        let kind = |packed| decoration_kind(0, [0, 0, packed, 0]);
+        let kind = |packed| decoration_kind(0, [0, 0, packed, 0], true);
         assert_eq!(kind(4), P::SHADOW_QUAD);
-        let outline = |offset: f32, packed| {
-            decoration_kind(RING_FLAG, [2f32.to_bits(), offset.to_bits(), packed, 0])
+        let outline = |offset: f32, packed, rect_clip| {
+            decoration_kind(
+                RING_FLAG,
+                [2f32.to_bits(), offset.to_bits(), packed, 0],
+                rect_clip,
+            )
         };
-        assert_eq!(outline(-2., 0), P::DECORATED_QUAD);
-        assert_eq!(outline(-1., 0), P::QUAD);
-        assert_eq!(outline(-2., 4), P::QUAD);
+        assert_eq!(outline(-2., 0, true), P::DECORATED_FLAT);
+        assert_eq!(outline(-2., 0, false), P::DECORATED_QUAD);
+        assert_eq!(outline(-1., 0, true), P::QUAD);
+        assert_eq!(outline(-2., 4, true), P::QUAD);
         assert!(!requires_full_quad(RING_FLAG, 6));
         assert!(requires_full_quad(0, 6));
-        for packed in [2, 6, 0x240, 0x1240, 0x2240, 0x2246] {
+        for packed in [2, 0x240, 0x1240, 0x2240, 0x2242] {
+            assert_eq!(kind(packed), P::DECORATED_FLAT);
+        }
+        for packed in [6, 0x244, 0x1244, 0x2246] {
             assert_eq!(kind(packed), P::DECORATED_QUAD);
         }
         for feature in [

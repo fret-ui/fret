@@ -40,7 +40,7 @@ impl Domain {
                 let ticks = ((value * scale - min) / step).round();
                 let point = ticks.mul_add(step, min);
                 (ticks <= EXACT_F64_INTEGER && point.abs() <= EXACT_F64_INTEGER)
-                    .then(|| point / scale)
+                    .then_some(point / scale)
             })
             .unwrap_or_else(|| self.min + ((value - self.min) / self.step).round() * self.step);
         if snapped.is_finite() {

@@ -749,3 +749,85 @@ fn clean_layout_measures_anchor_width_before_the_live_layout_catches_up() {
     tree.layout(LayoutPass::new(metrics));
     assert_eq!(tree.local_bounds(popup), Some(expected));
 }
+
+#[test]
+fn same_vertical_text_metrics_rejects_trim_baseline_and_margin_changes_at_equal_height() {
+    use crate::text::{TextBoxTrim, TextStyle};
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Percent(100.);
+            s.height = Length::Percent(100.);
+        }),
+    );
+    let label = tree
+        .spawn_child(
+            root,
+            NodeKind::Text("Hello world".into()),
+            NodeStyle::default().with(|s| {
+                s.width = Length::Percent(100.);
+            }),
+        )
+        .unwrap();
+    tree.set_text_style(
+        label,
+        Some(TextStyle::default().with(|s| {
+            s.font_size = Length::Px(16.);
+            s.text_box_trim = TextBoxTrim::None;
+        })),
+    )
+    .unwrap();
+    let mut text = TextLayoutCache::new();
+    text.register_font_bytes(ttf_noto_sans::REGULAR);
+
+    // Lay out at two distinct widths that keep identical vertical metrics.
+    tree.layout(LayoutPass::new(ViewportMetrics::new([240., 120.])).with_text(&mut text, 1.));
+    let old = tree.local_bounds(label).unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([200., 120.])).with_text(&mut text, 1.));
+    let new = tree.local_bounds(label).unwrap();
+    assert_ne!(old.width, new.width);
+    assert_eq!(old.height, new.height);
+    assert!(tree.same_vertical_text_metrics(label, old, new));
+
+    // 1. Changing top_trim (text_box_trim) at equal box height must be rejected.
+    let saved = tree.layout.measured_text_envelopes[&label].0;
+    tree.layout
+        .measured_text_envelopes
+        .get_mut(&label)
+        .unwrap()
+        .0[1]
+        .block
+        .top_trim += 2.0;
+    assert!(!tree.same_vertical_text_metrics(label, old, new));
+    tree.layout
+        .measured_text_envelopes
+        .get_mut(&label)
+        .unwrap()
+        .0 = saved;
+    assert!(tree.same_vertical_text_metrics(label, old, new));
+
+    // 2. Changing margin (shadow/stroke ink margin) at equal box height must be rejected.
+    tree.layout
+        .measured_text_envelopes
+        .get_mut(&label)
+        .unwrap()
+        .0[1]
+        .margin += 4.0;
+    assert!(!tree.same_vertical_text_metrics(label, old, new));
+    tree.layout
+        .measured_text_envelopes
+        .get_mut(&label)
+        .unwrap()
+        .0 = saved;
+    assert!(tree.same_vertical_text_metrics(label, old, new));
+
+    // 3. Changing first_baseline at equal box height must be rejected.
+    assert!(tree.layout.caches.entries.shift_final_baseline(
+        tree.layout.nodes[label].cache_id,
+        new.width,
+        new.height,
+        1.5,
+    ));
+    assert!(!tree.same_vertical_text_metrics(label, old, new));
+}

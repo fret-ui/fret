@@ -37,6 +37,17 @@ fn attachment(index: usize) -> String {
 type Body = fn(usize) -> String;
 
 fn messages(count: usize, body_text: Body) -> (UiTree, Vec<Card>) {
+    let (tree, _, cards) = build_messages(count, body_text, false);
+    (tree, cards)
+}
+
+impl UiTree {
+    pub(crate) fn message_dashboard(count: usize) -> (Self, NodeId, Vec<Card>) {
+        build_messages(count, message, true)
+    }
+}
+
+fn build_messages(count: usize, body_text: Body, dashboard: bool) -> (UiTree, NodeId, Vec<Card>) {
     let mut tree = UiTree::new();
     let root = tree.spawn(
         NodeKind::Box,
@@ -47,16 +58,42 @@ fn messages(count: usize, body_text: Body) -> (UiTree, Vec<Card>) {
             s.overflow_y = Overflow::Scroll;
         }),
     );
+    let list = if dashboard {
+        tree.spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.topology = Some(ContainerTopology::Col);
+                s.w = Some(AxisSizing::Length(Length::Percent(100.)));
+                s.padding = EdgeInsets::all(Length::Px(24.));
+                s.gap = Length::Px(12.);
+            }),
+        )
+        .unwrap()
+    } else {
+        root
+    };
+    let label = || NodeStyle::default().with(|s| s.topology = Some(ContainerTopology::Frame));
     let cards = (0..count)
         .map(|n| {
             let row = tree
                 .spawn_child(
-                    root,
+                    list,
                     NodeKind::Box,
                     NodeStyle::default().with(|s| {
                         s.w = Some(AxisSizing::Length(Length::Percent(100.)));
                         s.topology = Some(ContainerTopology::Row);
-                        s.flex_shrink = 0.;
+                        s.background = fret_render::Color::WHITE;
+                        s.corners = fret_render::Corners::all(12.);
+                        s.decoration = Some(fret_render::QuadDecoration::default().with(|d| {
+                            d.shadows.push(fret_render::BoxShadow::new(
+                                [0., 4.],
+                                12.,
+                                0.,
+                                fret_render::Color::BLACK,
+                                false,
+                            ));
+                        }));
                         s.padding = EdgeInsets::all(Length::Px(16.));
                         s.padding.start = Length::Px(20.);
                         s.padding.end = Length::Px(20.);
@@ -79,7 +116,7 @@ fn messages(count: usize, body_text: Body) -> (UiTree, Vec<Card>) {
                 )
                 .unwrap();
             let initials = tree
-                .spawn_child(avatar, NodeKind::Text("AL".into()), NodeStyle::default())
+                .spawn_child(avatar, NodeKind::Text("AL".into()), label())
                 .unwrap();
             let column = tree
                 .spawn_child(
@@ -106,19 +143,23 @@ fn messages(count: usize, body_text: Body) -> (UiTree, Vec<Card>) {
             let author = tree
                 .spawn_child(
                     header,
-                    NodeKind::Text("Avery Lee".into()),
-                    NodeStyle::default(),
+                    NodeKind::Text(["Avery Lee", "Morgan Diaz", "Kai Patel"][n % 3].into()),
+                    label(),
                 )
                 .unwrap();
             let time = tree
-                .spawn_child(header, NodeKind::Text("12:45".into()), NodeStyle::default())
+                .spawn_child(
+                    header,
+                    NodeKind::Text(if n % 2 == 0 { "09:32" } else { "12:45" }.into()),
+                    label(),
+                )
                 .unwrap();
             let text = body_text(n % DISTINCT);
             let body = tree
                 .spawn_child(
                     column,
                     NodeKind::Text(text.trim_end().into()),
-                    NodeStyle::default().with(|s| {
+                    label().with(|s| {
                         s.w = Some(AxisSizing::Length(Length::Percent(100.)));
                     }),
                 )
@@ -127,6 +168,7 @@ fn messages(count: usize, body_text: Body) -> (UiTree, Vec<Card>) {
                 body,
                 Some(TextStyle::default().with(|s| {
                     s.font_size = Length::Px(14.);
+                    s.line_height = crate::text::LineHeight::FontSizeRelative(1.43);
                     s.wrap = true;
                 })),
             )
@@ -134,7 +176,7 @@ fn messages(count: usize, body_text: Body) -> (UiTree, Vec<Card>) {
             [row, avatar, initials, column, header, author, time, body]
         })
         .collect();
-    (tree, cards)
+    (tree, root, cards)
 }
 
 fn cache(bytes: usize) -> TextLayoutCache {
@@ -245,6 +287,97 @@ impl Reference {
             tree.scroll_limit(root).map(f32::to_bits),
             limit.map(f32::to_bits)
         );
+    }
+}
+
+#[test]
+fn dashboard_paint_matches_cold_breaks_at_each_width() {
+    use crate::paint::{PaintCache, extract_draw_list};
+    let (mut tree, root, _) = UiTree::message_dashboard(DISTINCT);
+    let (mut oracle, other, _) = UiTree::message_dashboard(DISTINCT);
+    oracle.layout.caches.reference_flex = true;
+    let (mut warm, mut cold) = (cache(8 << 20), cache(0));
+    let mut paint = PaintCache::new();
+    let mut actual = fret_render::DrawList::new();
+    let mut expected = fret_render::DrawList::new();
+    for width in (640..=1200).chain([1280, 1200, 900, 1280, 720, 640]) {
+        layout(&mut tree, &mut warm, width, Direction::Ltr);
+        layout(&mut oracle, &mut cold, width, Direction::Ltr);
+        extract_draw_list(&tree, root, &mut warm, &mut paint, 1., &mut actual);
+        extract_draw_list(
+            &oracle,
+            other,
+            &mut cold,
+            &mut PaintCache::new(),
+            1.,
+            &mut expected,
+        );
+        assert_eq!(actual.glyphs().len(), expected.glyphs().len(), "{width}");
+        for (a, b) in actual.glyphs().iter().zip(expected.glyphs()) {
+            assert_eq!(a, b, "{width}");
+        }
+    }
+}
+
+#[test]
+fn dashboard_probes_and_geometry_match_cold_flex() {
+    use super::super::horizontal::Column;
+    assert_eq!(size_of::<Column>(), 48);
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let (mut tree, root, cards) = UiTree::message_dashboard(DISTINCT);
+        let mut text = cache(8 << 20);
+        for (step, width) in [1280, 1200, 900, 1280, 640, 204, 100, 1200, 1024, 900]
+            .into_iter()
+            .enumerate()
+        {
+            let (mut oracle, _, expected) = UiTree::message_dashboard(DISTINCT);
+            oracle.layout.caches.reference_flex = true;
+            if step >= 8 {
+                for (target, ids) in [(&mut tree, &cards), (&mut oracle, &expected)] {
+                    target.set_text(ids[0][5], "Longer author name").unwrap();
+                    target
+                        .node_mut(ids[1][4])
+                        .unwrap()
+                        .edit_style(|s| s.gap = Length::Percent(5.))
+                        .unwrap();
+                    target
+                        .node_mut(ids[2][3])
+                        .unwrap()
+                        .edit_style(|s| s.gap = Length::Px(6e11))
+                        .unwrap();
+                }
+            }
+            layout(&mut tree, &mut text, width, direction);
+            layout(&mut oracle, &mut cache(0), width, direction);
+            for id in tree.node_ids() {
+                let (actual, baseline) = geometry(&tree, id);
+                let (cold, expected) = geometry(&oracle, id);
+                assert_eq!(
+                    layout_bits(actual),
+                    layout_bits(cold),
+                    "{direction:?} {width} {id:?}"
+                );
+                assert_eq!(actual, cold);
+                assert_eq!(baseline, expected, "{direction:?} {width} {id:?}");
+                assert_eq!(
+                    tree.scroll_limit(id).map(f32::to_bits),
+                    oracle.scroll_limit(id).map(f32::to_bits)
+                );
+            }
+            assert!(tree.scroll_limit(root)[1] > 0.);
+            if direction == Direction::Ltr && step == 0 {
+                for card in &cards {
+                    tree.watch_layout_probes(card[4]);
+                    tree.watch_layout_probes(card[0]);
+                }
+            } else if direction == Direction::Ltr && step <= 4 {
+                for card in &cards {
+                    let probes = &tree.layout.caches.watched_probes;
+                    assert_eq!(probes[&card[4]], 0, "header at {width}");
+                    assert_eq!(probes[&card[0]], step, "only final placement at {width}");
+                }
+            }
+        }
     }
 }
 

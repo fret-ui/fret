@@ -5,9 +5,7 @@ use super::{
     PassTargetKey, RenderError, WgpuUiRenderer,
     indexed_paint::{IndexedPaint, PaintLayout},
     presentation::SrgbBlit,
-    primitive_shader::{
-        BASIC_STOPS, GRADIENT, IMAGE, LINEAR_GRADIENT, PRIMITIVE_SHADER_PRELUDE, RASTER_TILE,
-    },
+    primitive_shader::{GRADIENT, IMAGE, LINEAR_GRADIENT, PRIMITIVE_SHADER_PRELUDE, RASTER_TILE},
 };
 use crate::debug_labels;
 
@@ -17,32 +15,36 @@ use fret_render::glyph::{GLYPH_MATH_WGSL, glyph_mask_wgsl};
 use fret_render::{BlendMode, FRAME_SHADER_PRELUDE};
 use std::sync::OnceLock;
 
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct UsedPipelines(u16);
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct UsedPipelines(u32);
 
 impl UsedPipelines {
-    pub(super) const SIMPLE_QUAD: u16 = 1 << 0;
-    pub(super) const QUAD: u16 = 1 << 1;
-    pub(super) const INDEXED_GRADIENT: u16 = 1 << 2;
-    pub(super) const SPRITE: u16 = 1 << 3;
-    pub(super) const BG_IMAGE: u16 = 1 << 4;
-    pub(super) const GLYPH: u16 = 1 << 5;
-    pub(super) const DISTANCE_GLYPH: u16 = 1 << 6;
-    pub(super) const EXTERNAL: u16 = 1 << 7;
-    pub(super) const ROUNDED_QUAD: u16 = 1 << 8;
-    pub(super) const SIMPLE_GLYPH: u16 = 1 << 9;
-    pub(super) const SHADOW_QUAD: u16 = 1 << 10;
-    pub(super) const DECORATED_QUAD: u16 = 1 << 11;
-    pub(super) const SIMPLE_EXTERNAL: u16 = 1 << 12;
-    #[cfg(target_os = "windows")]
+    pub(super) const SIMPLE_QUAD: u32 = 1 << 0;
+    pub(super) const QUAD: u32 = 1 << 1;
+    pub(super) const INDEXED_GRADIENT: u32 = 1 << 2;
+    pub(super) const SPRITE: u32 = 1 << 3;
+    pub(super) const BG_IMAGE: u32 = 1 << 4;
+    pub(super) const GLYPH: u32 = 1 << 5;
+    pub(super) const DISTANCE_GLYPH: u32 = 1 << 6;
+    pub(super) const EXTERNAL: u32 = 1 << 7;
+    pub(super) const ROUNDED_QUAD: u32 = 1 << 8;
+    pub(super) const SIMPLE_GLYPH: u32 = 1 << 9;
+    pub(super) const SHADOW_QUAD: u32 = 1 << 10;
+    pub(super) const DECORATED_QUAD: u32 = 1 << 11;
+    pub(super) const SIMPLE_EXTERNAL: u32 = 1 << 12;
+    pub(super) const DECORATED_FLAT: u32 = 1 << 13;
+    pub(super) const SIMPLE_QUAD_CLIPPED: u32 = 1 << 14;
+    pub(super) const SIMPLE_GLYPH_CLIPPED: u32 = 1 << 15;
+    /// Internal lattice marker: a quad batch uses a non-simple clip or elliptical border.
+    pub(super) const COMPLEX_QUAD_SHAPE: u32 = 1 << 16;
     #[cfg(test)]
-    const ALL: Self = Self(u16::MAX);
+    const ALL: Self = Self(Self::COMPLEX_QUAD_SHAPE - 1);
 
-    pub(super) fn mark(&mut self, bit: u16) {
+    pub(super) fn mark(&mut self, bit: u32) {
         self.0 |= bit;
     }
 
-    pub(super) fn has(self, bit: u16) -> bool {
+    pub(super) fn has(self, bit: u32) -> bool {
         self.0 & bit != 0
     }
 
@@ -51,17 +53,35 @@ impl UsedPipelines {
     }
 
     pub(super) fn selected(mut self) -> Self {
+        let complex_quad_shape = self.has(Self::COMPLEX_QUAD_SHAPE);
+        self.0 &= !Self::COMPLEX_QUAD_SHAPE;
         // The indexed entry has the extra paint binding and can also read solid fills.
         if self.has(Self::INDEXED_GRADIENT) {
-            self.0 &= !(Self::QUAD | Self::DECORATED_QUAD | Self::SHADOW_QUAD | Self::ROUNDED_QUAD);
+            self.0 &= !(Self::QUAD
+                | Self::DECORATED_QUAD
+                | Self::DECORATED_FLAT
+                | Self::SHADOW_QUAD
+                | Self::ROUNDED_QUAD);
         } else if self.has(Self::QUAD) {
-            self.0 &= !(Self::DECORATED_QUAD | Self::SHADOW_QUAD | Self::ROUNDED_QUAD);
-        } else if self.has(Self::DECORATED_QUAD) {
-            self.0 &= !(Self::SHADOW_QUAD | Self::ROUNDED_QUAD);
-        } else if self.has(Self::SHADOW_QUAD) {
+            self.0 &= !(Self::DECORATED_QUAD
+                | Self::DECORATED_FLAT
+                | Self::SHADOW_QUAD
+                | Self::ROUNDED_QUAD);
+        } else if self.has(Self::DECORATED_QUAD)
+            || (self.has(Self::DECORATED_FLAT)
+                && (self.has(Self::SHADOW_QUAD) || complex_quad_shape))
+        {
+            self.0 |= Self::DECORATED_QUAD;
+            self.0 &= !(Self::DECORATED_FLAT | Self::SHADOW_QUAD | Self::ROUNDED_QUAD);
+        } else if self.has(Self::SHADOW_QUAD) || self.has(Self::DECORATED_FLAT) {
             self.0 &= !Self::ROUNDED_QUAD;
         }
+        if self.has(Self::SIMPLE_QUAD_CLIPPED) {
+            self.0 &= !Self::SIMPLE_QUAD;
+        }
         if self.has(Self::GLYPH) {
+            self.0 &= !(Self::SIMPLE_GLYPH | Self::SIMPLE_GLYPH_CLIPPED);
+        } else if self.has(Self::SIMPLE_GLYPH_CLIPPED) {
             self.0 &= !Self::SIMPLE_GLYPH;
         }
         self
@@ -71,10 +91,13 @@ impl UsedPipelines {
 #[derive(Debug, Default)]
 pub(super) struct PipelineSet {
     pub(super) decorated_quad: OnceLock<wgpu::RenderPipeline>,
+    pub(super) decorated_flat: OnceLock<wgpu::RenderPipeline>,
     pub(super) shadow_quad: OnceLock<wgpu::RenderPipeline>,
     pub(super) rounded_quad: OnceLock<wgpu::RenderPipeline>,
     pub(super) simple_glyph: OnceLock<wgpu::RenderPipeline>,
+    pub(super) simple_glyph_clipped: OnceLock<wgpu::RenderPipeline>,
     pub(super) simple_quad: OnceLock<wgpu::RenderPipeline>,
+    pub(super) simple_quad_clipped: OnceLock<wgpu::RenderPipeline>,
     pub(super) quad: OnceLock<wgpu::RenderPipeline>,
     pub(super) sprite: OnceLock<wgpu::RenderPipeline>,
     pub(super) glyph: OnceLock<wgpu::RenderPipeline>,
@@ -84,47 +107,158 @@ pub(super) struct PipelineSet {
     pub(super) paint: [OnceLock<wgpu::RenderPipeline>; 2],
 }
 
+struct PipelineSlot<'a> {
+    bit: u32,
+    slot: &'a mut OnceLock<wgpu::RenderPipeline>,
+    shader_index: usize,
+    vertex_entry: &'static str,
+    fragment_entry: &'static str,
+    label: &'static str,
+}
+
 impl PipelineSet {
-    fn slots(
-        &mut self,
-    ) -> [(
-        u16,
-        &mut OnceLock<wgpu::RenderPipeline>,
-        usize,
-        &'static str,
-    ); 13] {
+    fn slots(&mut self) -> [PipelineSlot<'_>; 16] {
+        use BuiltinShaders as S;
         use UsedPipelines as P;
         let [gradient, image] = &mut self.paint;
+        let slot = |bit, slot, shader_index, vertex_entry, fragment_entry, label| PipelineSlot {
+            bit,
+            slot,
+            shader_index,
+            vertex_entry,
+            fragment_entry,
+            label,
+        };
         [
             // Cold jobs retain this order, with the costliest build on the caller.
-            (P::QUAD, &mut self.quad, 4, "fs_main"),
-            (P::INDEXED_GRADIENT, gradient, 4, "fs_gradient"),
-            (P::EXTERNAL, &mut self.external, 3, "fs_main"),
-            (
+            slot(
+                P::QUAD,
+                &mut self.quad,
+                S::QUAD,
+                "vs_scroll",
+                "fs_main",
+                debug_labels::PIPELINE_QUAD,
+            ),
+            slot(
+                P::INDEXED_GRADIENT,
+                gradient,
+                S::QUAD,
+                "vs_scroll",
+                "fs_gradient",
+                debug_labels::PIPELINE_INDEXED_GRADIENT,
+            ),
+            slot(
+                P::EXTERNAL,
+                &mut self.external,
+                S::EXTERNAL,
+                "vs_main",
+                "fs_main",
+                debug_labels::PIPELINE_EXTERNAL,
+            ),
+            slot(
                 P::DECORATED_QUAD,
                 &mut self.decorated_quad,
-                9,
+                S::QUAD,
+                "vs_main",
                 "fs_decorated_basic",
+                debug_labels::PIPELINE_DECORATED_QUAD,
             ),
-            (P::SHADOW_QUAD, &mut self.shadow_quad, 8, "fs_shadow"),
-            (P::ROUNDED_QUAD, &mut self.rounded_quad, 6, "fs_rounded"),
-            (P::GLYPH, &mut self.glyph, 2, "fs_main"),
-            (
+            slot(
+                P::SHADOW_QUAD,
+                &mut self.shadow_quad,
+                S::QUAD,
+                "vs_main",
+                "fs_shadow",
+                debug_labels::PIPELINE_SHADOW_QUAD,
+            ),
+            slot(
+                P::DECORATED_FLAT,
+                &mut self.decorated_flat,
+                S::QUAD,
+                "vs_main",
+                "fs_decorated_flat",
+                debug_labels::PIPELINE_DECORATED_FLAT,
+            ),
+            slot(
+                P::ROUNDED_QUAD,
+                &mut self.rounded_quad,
+                S::QUAD,
+                "vs_main",
+                "fs_rounded",
+                debug_labels::PIPELINE_ROUNDED_QUAD,
+            ),
+            slot(
+                P::GLYPH,
+                &mut self.glyph,
+                S::GLYPH,
+                "vs_main",
+                "fs_main",
+                debug_labels::PIPELINE_GLYPH,
+            ),
+            slot(
                 P::DISTANCE_GLYPH,
                 &mut self.distance_glyph,
-                5,
+                S::DISTANCE_GLYPH,
+                "vs_main",
                 "fs_distance",
+                debug_labels::PIPELINE_DISTANCE_GLYPH,
             ),
-            (P::SPRITE, &mut self.sprite, 1, "fs_main"),
-            (P::BG_IMAGE, image, 1, "fs_bg_image"),
-            (
+            slot(
+                P::SPRITE,
+                &mut self.sprite,
+                S::SPRITE,
+                "vs_main",
+                "fs_main",
+                debug_labels::PIPELINE_SPRITE,
+            ),
+            slot(
+                P::BG_IMAGE,
+                image,
+                S::SPRITE,
+                "vs_main",
+                "fs_bg_image",
+                debug_labels::PIPELINE_INDEXED_IMAGE,
+            ),
+            slot(
                 P::SIMPLE_EXTERNAL,
                 &mut self.simple_external,
-                3,
+                S::EXTERNAL,
+                "vs_main",
                 "fs_external_simple",
+                debug_labels::PIPELINE_SIMPLE_EXTERNAL,
             ),
-            (P::SIMPLE_QUAD, &mut self.simple_quad, 0, "fs_simple"),
-            (P::SIMPLE_GLYPH, &mut self.simple_glyph, 7, "fs_simple"),
+            slot(
+                P::SIMPLE_QUAD_CLIPPED,
+                &mut self.simple_quad_clipped,
+                S::QUAD,
+                "vs_main",
+                "fs_simple_clipped",
+                debug_labels::PIPELINE_SIMPLE_QUAD_CLIPPED,
+            ),
+            slot(
+                P::SIMPLE_GLYPH_CLIPPED,
+                &mut self.simple_glyph_clipped,
+                S::SIMPLE_GLYPH,
+                "vs_main",
+                "fs_simple_clipped",
+                debug_labels::PIPELINE_SIMPLE_GLYPH_CLIPPED,
+            ),
+            slot(
+                P::SIMPLE_QUAD,
+                &mut self.simple_quad,
+                S::QUAD,
+                "vs_main",
+                "fs_simple",
+                debug_labels::PIPELINE_SIMPLE_QUAD,
+            ),
+            slot(
+                P::SIMPLE_GLYPH,
+                &mut self.simple_glyph,
+                S::SIMPLE_GLYPH,
+                "vs_main",
+                "fs_simple",
+                debug_labels::PIPELINE_SIMPLE_GLYPH,
+            ),
         ]
     }
 
@@ -136,8 +270,14 @@ impl PipelineSet {
     ) -> Result<(), super::RenderError> {
         let observer = startup.map(StartupObserver::get);
         let set = renderer.pipelines.entry(target).or_default();
-        let missing = set.slots().map(|(bit, slot, index, entry)| {
-            (used.has(bit) && slot.get().is_none()).then_some((bit, index, entry))
+        let missing = set.slots().map(|entry| {
+            (used.has(entry.bit) && entry.slot.get().is_none()).then_some((
+                entry.bit,
+                entry.shader_index,
+                entry.vertex_entry,
+                entry.fragment_entry,
+                entry.label,
+            ))
         });
         if missing.iter().all(Option::is_none) {
             return Ok(());
@@ -145,29 +285,27 @@ impl PipelineSet {
         // Resolve all shared modules and layouts on the caller before borrowing the slots.
         let shaders = &renderer.shaders;
         let specs = missing.map(|job| {
-            let (bit, index, fragment_entry) = job?;
+            let (bit, index, vertex_entry, fragment_entry, label) = job?;
             let (module, layout) = shaders.shader(renderer, index, observer);
-            let (layout, label) = match bit {
-                UsedPipelines::SIMPLE_EXTERNAL => (layout, debug_labels::PIPELINE_SIMPLE_EXTERNAL),
-                UsedPipelines::INDEXED_GRADIENT => (
+            let layout = match bit {
+                UsedPipelines::INDEXED_GRADIENT => {
                     &shaders
                         .paint_layout(renderer, IndexedPaint::Gradient)
-                        .pipeline,
-                    debug_labels::PIPELINE_INDEXED_GRADIENT,
-                ),
-                UsedPipelines::BG_IMAGE => (
+                        .pipeline
+                }
+                UsedPipelines::BG_IMAGE => {
                     &shaders
                         .paint_layout(renderer, IndexedPaint::BgImage)
-                        .pipeline,
-                    debug_labels::PIPELINE_INDEXED_IMAGE,
-                ),
-                _ => (layout, BuiltinShaders::SOURCES[index].2),
+                        .pipeline
+                }
+                _ => layout,
             };
             Some(BuiltinPipeline {
                 label,
                 layout: layout.clone(),
                 module: module.clone(),
                 target,
+                vertex_entry,
                 fragment_entry,
             })
         });
@@ -178,9 +316,9 @@ impl PipelineSet {
             .map(super::RendererPipelineCache::as_wgpu);
         let slots = renderer.pipelines.get_mut(&target).unwrap().slots();
         let mut jobs = Vec::with_capacity(missing.iter().flatten().count());
-        for ((_, slot, ..), spec) in slots.into_iter().zip(specs) {
+        for (entry, spec) in slots.into_iter().zip(specs) {
             if let Some(spec) = spec {
-                jobs.push((&*slot, spec));
+                jobs.push((&*entry.slot, spec));
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -192,7 +330,13 @@ impl PipelineSet {
         Ok(())
     }
 
-    pub(super) fn simple_quad(&self) -> &wgpu::RenderPipeline {
+    pub(super) fn simple_quad(&self, used: UsedPipelines) -> &wgpu::RenderPipeline {
+        if used.has(UsedPipelines::SIMPLE_QUAD_CLIPPED) {
+            return self
+                .simple_quad_clipped
+                .get()
+                .expect("clipped simple quad pipeline prepared");
+        }
         self.simple_quad
             .get()
             .expect("simple quad pipeline prepared")
@@ -204,6 +348,12 @@ impl PipelineSet {
                 .rounded_quad
                 .get()
                 .expect("rounded quad pipeline prepared");
+        }
+        if used.has(UsedPipelines::DECORATED_FLAT) {
+            return self
+                .decorated_flat
+                .get()
+                .expect("flat decorated quad pipeline prepared");
         }
         if used.has(UsedPipelines::SHADOW_QUAD) {
             return self
@@ -226,6 +376,12 @@ impl PipelineSet {
                 .simple_glyph
                 .get()
                 .expect("simple glyph pipeline prepared");
+        }
+        if used.has(UsedPipelines::SIMPLE_GLYPH_CLIPPED) {
+            return self
+                .simple_glyph_clipped
+                .get()
+                .expect("clipped simple glyph pipeline prepared");
         }
         self.glyph.get().expect("glyph pipeline prepared")
     }
@@ -252,9 +408,9 @@ impl PipelineSet {
         // A live sampler swap or calibration change can require the full shader
         // after prepare. Populate the same slot as the normal cold pipeline jobs.
         let (slot, index) = if sprite {
-            (&self.sprite, 1)
+            (&self.sprite, BuiltinShaders::SPRITE)
         } else {
-            (&self.external, 3)
+            (&self.external, BuiltinShaders::EXTERNAL)
         };
         if let Some(pipeline) = slot.get() {
             return Ok(pipeline);
@@ -265,10 +421,16 @@ impl PipelineSet {
             layout: layout.clone(),
             module: module.clone(),
             target,
+            vertex_entry: "vs_main",
             fragment_entry: "fs_main",
         };
+        #[cfg(not(target_arch = "wasm32"))]
         let valid =
             pipeline.checked_build(&renderer.device, renderer.raw_pipeline_cache(), None)?;
+        #[cfg(target_arch = "wasm32")]
+        let valid = pipeline
+            .spec()
+            .build(&renderer.device, renderer.raw_pipeline_cache(), None);
         Ok(slot.get_or_init(|| valid))
     }
 
@@ -306,17 +468,24 @@ pub(super) struct LayerBlendPipelines {
 
 #[derive(Debug, Default)]
 pub(super) struct BuiltinShaders {
-    pub(super) shaders: [OnceLock<(wgpu::ShaderModule, wgpu::PipelineLayout)>; 10],
+    pub(super) shaders: [OnceLock<(wgpu::ShaderModule, wgpu::PipelineLayout)>; 6],
     paint_layouts: [OnceLock<PaintLayout>; 2],
     pub(super) srgb_blits: [OnceLock<SrgbBlit>; 4],
 }
 
 impl BuiltinShaders {
-    const SOURCES: [(&str, &str, &str, &str); 10] = [
+    pub(super) const QUAD: usize = 0;
+    pub(super) const SPRITE: usize = 1;
+    pub(super) const GLYPH: usize = 2;
+    pub(super) const EXTERNAL: usize = 3;
+    pub(super) const DISTANCE_GLYPH: usize = 4;
+    pub(super) const SIMPLE_GLYPH: usize = 5;
+
+    const SOURCES: [(&str, &str, &str, &str); 6] = [
         (
-            debug_labels::SHADER_SIMPLE_QUAD,
+            debug_labels::SHADER_QUAD,
             debug_labels::PIPELINE_LAYOUT_QUAD,
-            debug_labels::PIPELINE_SIMPLE_QUAD,
+            debug_labels::PIPELINE_QUAD,
             include_str!("../shaders/sdf_quad.wgsl"),
         ),
         (
@@ -338,40 +507,16 @@ impl BuiltinShaders {
             include_str!("../shaders/external_texture.wgsl"),
         ),
         (
-            debug_labels::SHADER_QUAD,
-            debug_labels::PIPELINE_LAYOUT_QUAD,
-            debug_labels::PIPELINE_QUAD,
-            include_str!("../shaders/sdf_quad.wgsl"),
-        ),
-        (
             debug_labels::SHADER_DISTANCE_GLYPH,
             debug_labels::PIPELINE_LAYOUT_DISTANCE_GLYPH,
             debug_labels::PIPELINE_DISTANCE_GLYPH,
             include_str!("../shaders/glyph.wgsl"),
         ),
         (
-            debug_labels::SHADER_ROUNDED_QUAD,
-            debug_labels::PIPELINE_LAYOUT_QUAD,
-            debug_labels::PIPELINE_ROUNDED_QUAD,
-            include_str!("../shaders/sdf_quad.wgsl"),
-        ),
-        (
             debug_labels::SHADER_SIMPLE_GLYPH,
             debug_labels::PIPELINE_LAYOUT_GLYPH,
             debug_labels::PIPELINE_SIMPLE_GLYPH,
             include_str!("../shaders/glyph.wgsl"),
-        ),
-        (
-            debug_labels::SHADER_SHADOW_QUAD,
-            debug_labels::PIPELINE_LAYOUT_QUAD,
-            debug_labels::PIPELINE_SHADOW_QUAD,
-            include_str!("../shaders/sdf_quad.wgsl"),
-        ),
-        (
-            debug_labels::SHADER_DECORATED_QUAD,
-            debug_labels::PIPELINE_LAYOUT_QUAD,
-            debug_labels::PIPELINE_DECORATED_QUAD,
-            include_str!("../shaders/sdf_quad.wgsl"),
         ),
     ];
 
@@ -380,82 +525,8 @@ impl BuiltinShaders {
         let mut source = String::from(FRAME_SHADER_PRELUDE);
         source.push_str(PRIMITIVE_SHADER_PRELUDE);
         match index {
-            0 | 4 | 6 | 8 | 9 => {
-                let (vertex, fragments) = wgsl
-                    .split_once("// --- simple quad ---")
-                    .expect("quad vertex");
-                let (simple, rest) = fragments
-                    .split_once("// --- quad contour ---")
-                    .expect("simple quad");
-                let (contour, rest) = rest
-                    .split_once("// --- rounded quad ---")
-                    .expect("quad contour");
-                let (rounded, rest) = rest
-                    .split_once("// --- shadow helpers ---")
-                    .expect("rounded quad");
-                let (outer, rest) = rest
-                    .split_once("// --- stacked shadows ---")
-                    .expect("outer shadow");
-                let (stacked, rest) = rest
-                    .split_once("// --- single outer shadow ---")
-                    .expect("stacked shadows");
-                let (single, rest) = rest
-                    .split_once("// --- shadow quad ---")
-                    .expect("shadow helpers");
-                let (shadow, rest) = rest
-                    .split_once("// --- gradient output ---")
-                    .expect("shadow fragment");
-                let (output, rest) = rest
-                    .split_once("// --- basic decoration ---")
-                    .expect("gradient output");
-                let (basic, decorated) = rest
-                    .split_once("// --- decorated quad ---")
-                    .expect("quad fragments");
-                if index == 4 {
-                    source.extend([
-                        vertex,
-                        LINEAR_GRADIENT,
-                        GRADIENT,
-                        contour,
-                        outer,
-                        stacked,
-                        output,
-                        decorated,
-                    ]);
-                } else {
-                    let (start, rest) = vertex
-                        .split_once("// --- scroll branch ---")
-                        .expect("vertex start");
-                    let (_, rest) = rest
-                        .split_once("// --- vertex padding ---")
-                        .expect("vertex padding");
-                    let (padding, rest) = rest
-                        .split_once("// --- scroll helpers ---")
-                        .expect("scroll helpers");
-                    let (_, projected) = rest
-                        .split_once("// --- projected padding ---")
-                        .expect("projected padding");
-                    source.extend([start, padding, projected]);
-                    if index == 0 {
-                        source.push_str(simple);
-                    } else if index == 8 {
-                        source.extend([contour, outer, single, shadow]);
-                    } else if index == 9 {
-                        source.extend([
-                            contour,
-                            outer,
-                            single,
-                            LINEAR_GRADIENT,
-                            BASIC_STOPS,
-                            output,
-                            basic,
-                        ]);
-                    } else {
-                        source.extend([contour, rounded]);
-                    }
-                }
-            }
-            2 | 5 | 7 => {
+            Self::QUAD => source.extend([LINEAR_GRADIENT, GRADIENT, wgsl]),
+            Self::GLYPH | Self::DISTANCE_GLYPH | Self::SIMPLE_GLYPH => {
                 let (common, rest) = wgsl
                     .split_once("// --- simple glyph ---")
                     .expect("glyph common");
@@ -464,7 +535,7 @@ impl BuiltinShaders {
                     .expect("simple glyph");
                 source.extend([common, GLYPH_MATH_WGSL]);
                 source.push_str(&glyph_mask_wgsl());
-                if index == 7 {
+                if index == Self::SIMPLE_GLYPH {
                     source.push_str(simple);
                 } else {
                     let (paint, fragments) = rest
@@ -474,7 +545,7 @@ impl BuiltinShaders {
                         .split_once("// --- distance glyph ---")
                         .expect("glyph fragments");
                     source.extend([LINEAR_GRADIENT, GRADIENT, paint]);
-                    if index == 2 {
+                    if index == Self::GLYPH {
                         source.extend([RASTER_TILE, raster]);
                     } else {
                         source.push_str(distance);
@@ -506,8 +577,8 @@ impl BuiltinShaders {
             let layouts = [
                 Some(&renderer.frame_layout),
                 Some(match index {
-                    2 | 7 => &renderer.textures_layout,
-                    5 => &renderer.sdf_layout,
+                    Self::GLYPH | Self::SIMPLE_GLYPH => &renderer.textures_layout,
+                    Self::DISTANCE_GLYPH => &renderer.sdf_layout,
                     _ => &renderer.images_layout,
                 }),
             ];
@@ -515,11 +586,7 @@ impl BuiltinShaders {
                 .device
                 .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some(layout_label),
-                    bind_group_layouts: &layouts[..if matches!(index, 0 | 4 | 6 | 8 | 9) {
-                        1
-                    } else {
-                        2
-                    }],
+                    bind_group_layouts: &layouts[..if index == Self::QUAD { 1 } else { 2 }],
                     immediate_size: 0,
                 });
             (module, layout)
@@ -539,7 +606,7 @@ impl BuiltinShaders {
         renderer: &WgpuUiRenderer,
         observer: super::Observer<'_>,
     ) -> &wgpu::ShaderModule {
-        &self.shader(renderer, 3, observer).0
+        &self.shader(renderer, Self::EXTERNAL, observer).0
     }
 
     pub(super) fn scene_layer(
@@ -603,7 +670,7 @@ impl BuiltinShaders {
             dst_factor,
             operation: BlendOperation::Add,
         };
-        let (module, layout) = self.shader(renderer, 3, observer);
+        let (module, layout) = self.shader(renderer, Self::EXTERNAL, observer);
         let create = |key, label, entry, color, alpha| {
             RenderPipelineSpec {
                 label,
@@ -819,10 +886,23 @@ fn rejected_lazy_image_pipeline_leaves_the_slot_retryable() {
     let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
     let set = PipelineSet::default();
     // A valid module with no fs_main exercises real pipeline validation on the same target.
-    let wrong_shader = renderer.shaders.shader(&renderer, 0, None).clone();
+    let wrong_shader = renderer
+        .shaders
+        .shader(&renderer, BuiltinShaders::SIMPLE_GLYPH, None)
+        .clone();
     for (index, sprite, slot, label) in [
-        (3, false, &set.external, debug_labels::PIPELINE_EXTERNAL),
-        (1, true, &set.sprite, debug_labels::PIPELINE_SPRITE),
+        (
+            BuiltinShaders::EXTERNAL,
+            false,
+            &set.external,
+            debug_labels::PIPELINE_EXTERNAL,
+        ),
+        (
+            BuiltinShaders::SPRITE,
+            true,
+            &set.sprite,
+            debug_labels::PIPELINE_SPRITE,
+        ),
     ] {
         renderer.shaders.shaders[index]
             .set(wrong_shader.clone())
@@ -878,76 +958,304 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
 "
         ),
     );
+    let reachable = |module: &wgpu::naga::Module,
+                     info: &wgpu::naga::valid::ModuleInfo,
+                     stage: ShaderStage,
+                     entry: &str| {
+        let (module, _) =
+            process_overrides(module, info, Some((stage, entry)), &Default::default())
+                .unwrap_or_else(|err| panic!("process_overrides({stage:?}, {entry}): {err}"));
+        assert!(
+            matches!(module.entry_points.as_slice(), [point]
+                if point.stage == stage && point.name == entry),
+            "expected exactly one {stage:?} entry named {entry}"
+        );
+        module
+            .functions
+            .iter()
+            .filter_map(|(_, f)| f.name.clone())
+            .collect::<Vec<_>>()
+    };
     for (index, (name, ..)) in BuiltinShaders::SOURCES.into_iter().enumerate() {
         let source = BuiltinShaders::source(index);
         let (module, info) = validate(name, &source);
-        if matches!(index, 0 | 2 | 5 | 6 | 7 | 8 | 9) {
+        if matches!(
+            index,
+            BuiltinShaders::QUAD
+                | BuiltinShaders::GLYPH
+                | BuiltinShaders::DISTANCE_GLYPH
+                | BuiltinShaders::SIMPLE_GLYPH
+        ) {
             assert!(!source.contains("fn fret_sample_image"));
             assert!(!source.contains("fn fret_image_vertex"));
         }
         match index {
-            0 => {
-                assert!(!source.contains("fn fret_gradient_fill"));
-                assert!(!source.contains("fn fret_mix_oklch_lab"));
-                assert!(!source.contains("fn quad_color"));
-                assert!(source.len() * 2 < BuiltinShaders::source(4).len());
+            BuiltinShaders::QUAD => {
+                let vs_main = reachable(&module, &info, ShaderStage::Vertex, "vs_main");
+                let vs_scroll = reachable(&module, &info, ShaderStage::Vertex, "vs_scroll");
+                assert!(
+                    vs_main.len() < vs_scroll.len(),
+                    "{vs_main:?} vs {vs_scroll:?}"
+                );
+                for forbidden in ["scroll_vertex", "scroll_bounds"] {
+                    assert!(
+                        !vs_main.iter().any(|h| h == forbidden),
+                        "vs_main unexpectedly reaches {forbidden}"
+                    );
+                    assert!(
+                        vs_scroll.iter().any(|h| h == forbidden),
+                        "vs_scroll missing {forbidden}"
+                    );
+                }
+
+                let simple = reachable(&module, &info, ShaderStage::Fragment, "fs_simple");
+                let simple_clipped =
+                    reachable(&module, &info, ShaderStage::Fragment, "fs_simple_clipped");
+                let rounded = reachable(&module, &info, ShaderStage::Fragment, "fs_rounded");
+                let shadow = reachable(&module, &info, ShaderStage::Fragment, "fs_shadow");
+                let flat = reachable(&module, &info, ShaderStage::Fragment, "fs_decorated_flat");
+                let basic = reachable(&module, &info, ShaderStage::Fragment, "fs_decorated_basic");
+                let full = reachable(&module, &info, ShaderStage::Fragment, "fs_main");
+
+                assert!(
+                    simple.len() < simple_clipped.len(),
+                    "{simple:?} vs {simple_clipped:?}"
+                );
+                assert!(flat.len() < basic.len(), "{flat:?} vs {basic:?}");
+                assert!(basic.len() < full.len(), "{basic:?} vs {full:?}");
+
+                for required in ["fret_simple_clip_coverage", "fret_round_contour"] {
+                    assert!(
+                        simple.iter().any(|h| h == required),
+                        "quad fs_simple missing {required}"
+                    );
+                }
+                for forbidden in [
+                    "fret_clip_coverage",
+                    "fret_polygon_coverage",
+                    "fret_padding_contour",
+                    "fret_affine_box_clip_coverage",
+                    "fret_box_clip_distance",
+                    "quad_contour",
+                    "quad_contour_simple",
+                    "single_outer_shadow",
+                    "erf7",
+                    "dash_coverage",
+                    "fret_inline_color_basic",
+                    "fret_inline_color",
+                    "fret_mix_oklch_lab",
+                ] {
+                    assert!(
+                        !simple.iter().any(|h| h == forbidden),
+                        "quad fs_simple unexpectedly reaches {forbidden}"
+                    );
+                }
+
+                assert!(
+                    simple_clipped.iter().any(|h| h == "fret_clip_coverage"),
+                    "quad fs_simple_clipped missing fret_clip_coverage"
+                );
+                for forbidden in [
+                    "fret_simple_clip_coverage",
+                    "quad_contour",
+                    "single_outer_shadow",
+                    "erf7",
+                    "fret_mix_oklch_lab",
+                ] {
+                    assert!(
+                        !simple_clipped.iter().any(|h| h == forbidden),
+                        "quad fs_simple_clipped unexpectedly reaches {forbidden}"
+                    );
+                }
+
+                for required in [
+                    "fret_simple_clip_coverage",
+                    "fret_rect_clip_coverage",
+                    "quad_contour_simple",
+                    "fret_inline_color_basic",
+                    "quad_output",
+                ] {
+                    assert!(
+                        flat.iter().any(|h| h == required),
+                        "fs_decorated_flat missing {required}"
+                    );
+                }
+                for forbidden in [
+                    "fret_clip_coverage",
+                    "fret_polygon_coverage",
+                    "fret_polygon_coefficient",
+                    "fret_affine_box_clip_coverage",
+                    "fret_box_clip_distance",
+                    "fret_padding_contour",
+                    "fret_encode_inset",
+                    "fret_decode_inset",
+                    "quad_contour",
+                    "inner_contour_coverage",
+                    "single_outer_shadow",
+                    "outer_shadow_mask",
+                    "blurred_rounded_rect",
+                    "erf7",
+                    "quad_shadows",
+                    "inset_hole_mask",
+                    "dash_coverage",
+                    "underline_pattern_coverage",
+                    "border_side",
+                    "ring_coverage",
+                    "fret_gradient_fill",
+                    "fret_gradient_position",
+                    "fret_inline_color",
+                    "fret_mix_oklch_lab",
+                    "indexed_gradient_fill",
+                    "premultiplied_oklab",
+                    "premultiplied_srgb",
+                ] {
+                    assert!(
+                        !flat.iter().any(|h| h == forbidden),
+                        "fs_decorated_flat unexpectedly reaches {forbidden}"
+                    );
+                }
+
+                const FORBIDDEN_COMPLEX_DECORATION: &[&str] = &[
+                    "quad_shadows",
+                    "inset_hole_mask",
+                    "dash_coverage",
+                    "underline_pattern_coverage",
+                    "border_side",
+                    "ring_coverage",
+                    "fret_gradient_fill",
+                    "fret_gradient_position",
+                    "fret_inline_color",
+                    "fret_mix_oklch_lab",
+                    "indexed_gradient_fill",
+                    "premultiplied_oklab",
+                    "premultiplied_srgb",
+                ];
+
+                for required in [
+                    "fret_clip_coverage",
+                    "quad_contour",
+                    "single_outer_shadow",
+                    "erf7",
+                    "fret_inline_color_basic",
+                    "quad_output",
+                ] {
+                    assert!(
+                        basic.iter().any(|h| h == required),
+                        "fs_decorated_basic missing {required}"
+                    );
+                }
+                for &forbidden in FORBIDDEN_COMPLEX_DECORATION {
+                    assert!(
+                        !basic.iter().any(|h| h == forbidden),
+                        "fs_decorated_basic unexpectedly reaches {forbidden}"
+                    );
+                }
+
+                for required in ["fret_clip_coverage", "quad_contour"] {
+                    assert!(
+                        rounded.iter().any(|h| h == required),
+                        "fs_rounded missing {required}"
+                    );
+                }
+                for &forbidden in FORBIDDEN_COMPLEX_DECORATION.iter().chain(&[
+                    "erf7",
+                    "single_outer_shadow",
+                    "outer_shadow_mask",
+                    "blurred_rounded_rect",
+                    "fret_inline_color_basic",
+                    "fret_linear_position",
+                    "quad_output",
+                ]) {
+                    assert!(
+                        !rounded.iter().any(|h| h == forbidden),
+                        "fs_rounded unexpectedly reaches {forbidden}"
+                    );
+                }
+
+                for required in [
+                    "fret_clip_coverage",
+                    "quad_contour",
+                    "single_outer_shadow",
+                    "erf7",
+                ] {
+                    assert!(
+                        shadow.iter().any(|h| h == required),
+                        "fs_shadow missing {required}"
+                    );
+                }
+                for &forbidden in FORBIDDEN_COMPLEX_DECORATION.iter().chain(&[
+                    "fret_inline_color_basic",
+                    "fret_linear_position",
+                    "quad_output",
+                ]) {
+                    assert!(
+                        !shadow.iter().any(|h| h == forbidden),
+                        "fs_shadow unexpectedly reaches {forbidden}"
+                    );
+                }
             }
-            2 => assert!(!source.contains("fn fs_distance")),
-            5 => {
+            BuiltinShaders::GLYPH => assert!(!source.contains("fn fs_distance")),
+            BuiltinShaders::DISTANCE_GLYPH => {
                 assert!(source.contains("fn fs_distance"));
                 assert!(!source.contains("fn fret_sample_raster_tile"));
             }
+            BuiltinShaders::SIMPLE_GLYPH => {
+                let simple = reachable(&module, &info, ShaderStage::Fragment, "fs_simple");
+                let simple_clipped =
+                    reachable(&module, &info, ShaderStage::Fragment, "fs_simple_clipped");
+                assert!(
+                    simple.len() < simple_clipped.len(),
+                    "{simple:?} vs {simple_clipped:?}"
+                );
+                for required in ["fret_simple_clip_coverage", "fret_simple_glyph"] {
+                    assert!(
+                        simple.iter().any(|h| h == required),
+                        "glyph fs_simple missing {required}"
+                    );
+                }
+                for forbidden in [
+                    "fret_clip_coverage",
+                    "fret_polygon_coverage",
+                    "fret_padding_contour",
+                    "fret_affine_box_clip_coverage",
+                    "fret_box_clip_distance",
+                    "fret_gradient_fill",
+                    "fret_mix_oklch_lab",
+                    "fret_sample_raster_tile",
+                    "fret_shade_glyph",
+                ] {
+                    assert!(
+                        !simple.iter().any(|h| h == forbidden),
+                        "glyph fs_simple unexpectedly reaches {forbidden}"
+                    );
+                }
+                assert!(
+                    simple_clipped.iter().any(|h| h == "fret_clip_coverage"),
+                    "glyph fs_simple_clipped missing fret_clip_coverage"
+                );
+                for forbidden in [
+                    "fret_simple_clip_coverage",
+                    "fret_gradient_fill",
+                    "fret_sample_raster_tile",
+                    "fret_shade_glyph",
+                ] {
+                    assert!(
+                        !simple_clipped.iter().any(|h| h == forbidden),
+                        "glyph fs_simple_clipped unexpectedly reaches {forbidden}"
+                    );
+                }
+            }
             _ => {}
         }
-        if matches!(index, 0 | 6 | 7 | 8 | 9) {
-            let entry = match index {
-                6 => "fs_rounded",
-                8 => "fs_shadow",
-                9 => "fs_decorated_basic",
-                _ => "fs_simple",
-            };
-            assert_eq!(source.contains("fn erf7"), matches!(index, 8 | 9));
-            assert_eq!(source.contains("fn fret_inline_color"), index == 9);
-            assert_eq!(source.contains("PADDING_BOX_CLIP_FLAG"), index == 9);
-            let fragments = module
-                .entry_points
-                .iter()
-                .filter(|point| point.stage == ShaderStage::Fragment);
-            assert!(fragments.map(|point| point.name.as_str()).eq([entry]));
-            for excluded in [
-                "border_side",
-                "premultiplied_oklab",
-                "shadow_count",
-                "quad_shadows",
-                "inset_hole_mask",
-                "anisotropic_mask",
-                "inset_mask",
-                "fret_gradient_position",
-                "indexed_gradient_fill",
-                "atan2(",
-                "delta / params.zw",
-                "ring_coverage",
-                "fret_gradient_fill",
-                "fret_mix_oklch_lab",
-                "dash_coverage",
-                "RING_FLAG",
-                "underline_pattern",
-                "fret_shade_glyph",
-                "fret_sample_raster_tile",
-                "let world =",
-            ] {
-                assert!(!source.contains(excluded), "{name} includes {excluded}");
-            }
-        }
         let paint = match index {
-            4 => Some((
+            BuiltinShaders::QUAD => Some((
                 "gradients",
                 "fs_gradient",
                 1,
                 size_of::<fret_render::GpuGradientPayload>(),
                 [0, 4, 8, 16, 144],
             )),
-            1 => Some((
+            BuiltinShaders::SPRITE => Some((
                 "bg_images",
                 "fs_bg_image",
                 2,
@@ -986,29 +1294,9 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
                 .map(|(_, point)| (point.stage, point.name.as_str()));
             assert!(used_by.eq([(ShaderStage::Fragment, entry)]));
         }
-        if index == 3 {
-            // Inspect Naga's actual per-entry call graph, including transitive callees.
-            let reachable = |entry| {
-                let (module, _) = process_overrides(
-                    &module,
-                    &info,
-                    Some((ShaderStage::Fragment, entry)),
-                    &Default::default(),
-                )
-                .unwrap();
-                assert!(
-                    matches!(module.entry_points.as_slice(), [point]
-                    if point.stage == ShaderStage::Fragment && point.name == entry),
-                    "expected exactly one fragment entry named {entry}"
-                );
-                module
-                    .functions
-                    .iter()
-                    .filter_map(|(_, f)| f.name.clone())
-                    .collect::<Vec<_>>()
-            };
-            let simple = reachable("fs_external_simple");
-            let full = reachable("fs_main");
+        if index == BuiltinShaders::EXTERNAL {
+            let simple = reachable(&module, &info, ShaderStage::Fragment, "fs_external_simple");
+            let full = reachable(&module, &info, ShaderStage::Fragment, "fs_main");
             assert!(simple.len() * 2 < full.len(), "{simple:?} vs {full:?}");
             for name in [
                 "sample_simple_image",
@@ -1150,7 +1438,7 @@ fn cold_pipeline_workers_share_caller_modules_and_skip_warm_slots() {
         renderer.pipelines.clear();
         for _ in 0..2 {
             PipelineSet::ensure_used(&mut renderer, target, used, observer).unwrap();
-            assert_eq!(*events.modules.lock().unwrap(), [current().id(); 5]);
+            assert_eq!(*events.modules.lock().unwrap(), [current().id(); 4]);
             let pipelines = events.pipelines.lock().unwrap();
             assert_eq!(pipelines.len(), round * 6);
             let threads: std::collections::HashSet<_> =
@@ -1252,16 +1540,78 @@ fn builtin_pipelines_compile_with_dx12_fxc() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn used_pipelines_selected_resolves_quad_and_clip_lattice() {
+    use UsedPipelines as P;
+    let select = |bits| UsedPipelines(bits).selected();
+    assert_eq!(
+        select(P::ROUNDED_QUAD | P::COMPLEX_QUAD_SHAPE),
+        UsedPipelines(P::ROUNDED_QUAD)
+    );
+    assert_eq!(
+        select(P::SHADOW_QUAD | P::COMPLEX_QUAD_SHAPE),
+        UsedPipelines(P::SHADOW_QUAD)
+    );
+    assert_eq!(
+        select(P::ROUNDED_QUAD | P::DECORATED_FLAT),
+        UsedPipelines(P::DECORATED_FLAT)
+    );
+    assert_eq!(
+        select(P::ROUNDED_QUAD | P::DECORATED_FLAT | P::COMPLEX_QUAD_SHAPE),
+        UsedPipelines(P::DECORATED_QUAD)
+    );
+    assert_eq!(
+        select(P::SHADOW_QUAD | P::DECORATED_FLAT),
+        UsedPipelines(P::DECORATED_QUAD)
+    );
+    assert_eq!(
+        select(P::QUAD | P::DECORATED_FLAT | P::COMPLEX_QUAD_SHAPE),
+        UsedPipelines(P::QUAD)
+    );
+    assert_eq!(
+        select(P::INDEXED_GRADIENT | P::DECORATED_FLAT | P::SHADOW_QUAD),
+        UsedPipelines(P::INDEXED_GRADIENT)
+    );
+    assert_eq!(
+        select(P::SIMPLE_QUAD | P::SIMPLE_QUAD_CLIPPED),
+        UsedPipelines(P::SIMPLE_QUAD_CLIPPED)
+    );
+    assert_eq!(
+        select(P::SIMPLE_GLYPH | P::SIMPLE_GLYPH_CLIPPED),
+        UsedPipelines(P::SIMPLE_GLYPH_CLIPPED)
+    );
+    assert_eq!(
+        select(P::GLYPH | P::SIMPLE_GLYPH | P::SIMPLE_GLYPH_CLIPPED),
+        UsedPipelines(P::GLYPH)
+    );
+    let mut set = PipelineSet::default();
+    let slots = set.slots();
+    let mut slot_bits = 0u32;
+    for slot in &slots {
+        assert_eq!(
+            slot_bits & slot.bit,
+            0,
+            "duplicate slot bit {:#x}",
+            slot.bit
+        );
+        slot_bits |= slot.bit;
+    }
+    assert_eq!(slot_bits, P::ALL.0);
+}
+
 #[derive(Clone)]
 struct BuiltinPipeline {
     label: &'static str,
     layout: wgpu::PipelineLayout,
     module: wgpu::ShaderModule,
     target: PassTargetKey,
+    vertex_entry: &'static str,
     fragment_entry: &'static str,
 }
 
 impl BuiltinPipeline {
+    #[cfg(not(target_arch = "wasm32"))]
     fn checked_build(
         &self,
         device: &wgpu::Device,
@@ -1292,7 +1642,7 @@ impl BuiltinPipeline {
             layout: &self.layout,
             module: &self.module,
             target: self.target,
-            vertex_entry: "vs_main",
+            vertex_entry: self.vertex_entry,
             fragment_entry: self.fragment_entry,
             blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             constants: coverage_constants(self.target),

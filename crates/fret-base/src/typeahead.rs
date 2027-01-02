@@ -202,10 +202,9 @@ pub(crate) fn fold_case(text: &str) -> Cow<'_, str> {
     // Unicode canonical caseless matching: NFD(toCasefold(NFD(text))).
     let decomposed = decompose(text.chars());
     let folded = decompose(decomposed.into_iter().flat_map(|character| {
-        lookup(CASE_FOLDS, character).map_or_else(
-            || Fold::Unchanged(Some(character)),
-            |mapped| Fold::Mapped(mapped.chars()),
-        )
+        lookup(CASE_FOLDS, character).map_or(Fold::Unchanged(Some(character)), |mapped| {
+            Fold::Mapped(mapped.chars())
+        })
     }));
     Cow::Owned(folded.into_iter().collect())
 }

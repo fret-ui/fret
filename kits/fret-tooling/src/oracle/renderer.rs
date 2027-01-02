@@ -17,7 +17,7 @@ pub struct RestingQuads {
 impl RestingQuads {
     /// Returns the eligible fraction, or `None` when no quads were emitted.
     pub fn ratio(self) -> Option<f64> {
-        (self.total != 0).then(|| self.eligible as f64 / self.total as f64)
+        (self.total != 0).then_some(self.eligible as f64 / self.total as f64)
     }
 
     /// Reports eligibility against the 98% target when quads were sampled.

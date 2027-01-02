@@ -122,7 +122,10 @@ impl Scene {
         for (i, node) in self.mount.bundle.nodes.indexed() {
             let peer = &other.mount.bundle.nodes[i];
             let (a, b) = (node.node, peer.node);
-            assert_eq!(node.identity, peer.identity);
+            assert_eq!(
+                node.identity(&self.mount.bundle),
+                peer.identity(&other.mount.bundle)
+            );
             assert_eq!(node.parent, peer.parent);
             assert_eq!(self.tree.style(a), other.tree.style(b));
             assert_eq!(self.tree.bounds(a), other.tree.bounds(b));
@@ -759,6 +762,16 @@ fn failed_display_commit_preserves_live_rows_and_allows_retry() {
         let parent = scene.table();
         let row = scene.tree.children(parent)[0];
         let stamp = scene.tree.occupant_id(row).unwrap();
+        let live_ids = |scene: &Scene| {
+            scene
+                .mount
+                .bundle
+                .nodes
+                .iter()
+                .map(|node| (node.node, node.identity(&scene.mount.bundle)))
+                .collect::<Vec<_>>()
+        };
+        let before = live_ids(&scene);
         let generation = scene.mount.structure_generation();
         let counts = (
             scene.mount.bundle.nodes.live_len(),
@@ -792,6 +805,7 @@ fn failed_display_commit_preserves_live_rows_and_allows_retry() {
                 .publish_reconciliation(*plan, &mut scene.tree, &mut scene.store)
                 .is_err()
         );
+        assert_eq!(live_ids(&scene), before);
         if let Some((scope, sites)) = missing_routes {
             let events = &mut scene.mount.bundle.lifecycle.events;
             events.event_scope = scope;
@@ -1025,7 +1039,7 @@ fn component_display_growth_recycle_and_argument_edges_match_cold() {
         assert_eq!(keyed.recycled_nodes().count(), recycled);
         if recycled == 0 {
             let (ids, frames, nodes) = keyed.display_slots_mut();
-            assert_eq!((ids.len(), frames.len(), nodes.len()), (7, 3, 4));
+            assert_eq!((ids.len(), frames.len(), nodes.len()), (3, 3, 4));
         }
         scene.publish(*plan);
         assert_eq!(first, scene.tree.children(parent)[0]);
@@ -1225,7 +1239,10 @@ export component Main() { col &table(w: 800px) { for order in orders key order.i
                 visited += 1;
                 let left = &scene.mount.bundle.nodes[scene.mount.node_index(a).unwrap()];
                 let right = &cold.mount.bundle.nodes[cold.mount.node_index(b).unwrap()];
-                assert_eq!(left.identity, right.identity);
+                assert_eq!(
+                    left.identity(&scene.mount.bundle),
+                    right.identity(&cold.mount.bundle)
+                );
                 assert_eq!(
                     scene.mount.bundle.instances[left.instance].identity,
                     cold.mount.bundle.instances[right.instance].identity

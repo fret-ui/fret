@@ -615,10 +615,10 @@ impl<T: Copy + Eq + std::hash::Hash> EdgeSet<T> {
     }
     pub(super) fn push(&mut self, value: T) {
         if let Some(positions) = &mut self.positions {
-            if positions.contains_key(&value) {
+            let std::collections::hash_map::Entry::Vacant(slot) = positions.entry(value) else {
                 return;
-            }
-            positions.insert(value, self.values.len());
+            };
+            slot.insert(self.values.len());
         } else if self.values.contains(&value) {
             return;
         }
@@ -649,6 +649,16 @@ impl<T: Copy + Eq + std::hash::Hash> EdgeSet<T> {
         }
     }
     fn patch(&mut self, delta: &Self, add: bool) {
+        if add && delta.len() >= 16 {
+            if self.values.is_empty() {
+                self.values.reserve_exact(delta.len());
+            } else {
+                self.values.reserve(delta.len());
+            }
+            if let Some(positions) = &mut self.positions {
+                positions.reserve(delta.len());
+            }
+        }
         for &v in delta {
             if add { self.push(v) } else { self.remove(v) }
         }
@@ -720,10 +730,18 @@ impl Readers {
             add: bool,
         ) {
             for (key, edges) in delta.drain() {
-                let entries = live.entry(key).or_default();
-                entries.patch(&edges, add);
-                if entries.is_empty() {
-                    live.remove(&key);
+                use std::collections::hash_map::Entry;
+                match live.entry(key) {
+                    Entry::Vacant(slot) if add && !edges.is_empty() => {
+                        slot.insert(edges);
+                    }
+                    Entry::Occupied(mut slot) => {
+                        slot.get_mut().patch(&edges, add);
+                        if slot.get().is_empty() {
+                            slot.remove();
+                        }
+                    }
+                    Entry::Vacant(_) => {}
                 }
             }
         }
@@ -947,7 +965,13 @@ macro_rules! registrations {
                 if matches!(target.kind(), TargetKind::Node | TargetKind::Query) {
                     self.registrations.probes += 1;
                 }
-                let mut cursor = self.registrations.edges.heads.remove(&target);
+                let mut cursor = if target.kind() == TargetKind::Node {
+                    let head = std::mem::replace(&mut self.registrations.node_heads[target.index()], NO_EDGE);
+                    debug_assert_ne!(head, NO_EDGE);
+                    Some(head)
+                } else {
+                    self.registrations.edges.heads.remove(&target)
+                };
                 while let Some(source) = self.registrations.edges.pop(&mut cursor) {
                     #[cfg(test)]
                     { self.registrations.released += 1; }
@@ -1012,6 +1036,9 @@ fn remove_edge<K: Copy + Eq + std::hash::Hash, T: Copy + Eq + std::hash::Hash>(
 #[derive(Default)]
 struct Registrations {
     nodes: Vec<NodeLinks>,
+    // Ordinary node targets dominate structural images. Index their intrusive
+    // lists by the same ordinal as work bits, leaving sparse targets hashed.
+    node_heads: Vec<u32>,
     unindexed_controls: bool,
     #[cfg(test)]
     probes: usize,
@@ -1021,6 +1048,8 @@ struct Registrations {
     #[cfg(test)]
     released: usize,
 }
+
+const NO_EDGE: u32 = u32::MAX;
 
 struct OwnedSlots<K, V> {
     heads: FxHashMap<K, u32>,
@@ -1039,18 +1068,22 @@ impl<K, V> Default for OwnedSlots<K, V> {
 }
 
 impl<K: Eq + std::hash::Hash, V> OwnedSlots<K, V> {
-    fn push(&mut self, key: K, value: V) {
-        let index = if let Some(i) = self.vacant {
+    fn allocate(&mut self) -> u32 {
+        if let Some(i) = self.vacant {
             self.vacant = self.slots[i as usize].1;
             i
         } else {
             assert!(
-                u32::try_from(self.slots.len()).is_ok(),
+                self.slots.len() < NO_EDGE as usize,
                 "registration slot overflow"
             );
             self.slots.push((None, None));
             (self.slots.len() - 1) as u32
-        };
+        }
+    }
+
+    fn push(&mut self, key: K, value: V) {
+        let index = self.allocate();
         self.slots[index as usize] = (Some(value), self.heads.insert(key, index));
     }
 
@@ -1096,7 +1129,29 @@ impl Registrations {
 
     fn register(&mut self, target: Target, source: Source) {
         self.mark(target, NodeLinks::EDGE);
-        self.edges.push(target, source);
+        if target.kind() != TargetKind::Node {
+            self.edges.push(target, source);
+            return;
+        }
+        let i = target.index();
+        if self.node_heads.len() <= i {
+            self.node_heads.resize(i + 1, NO_EDGE);
+        }
+        let index = self.edges.allocate();
+        let previous = std::mem::replace(&mut self.node_heads[i], index);
+        self.edges.slots[index as usize] =
+            (Some(source), (previous != NO_EDGE).then_some(previous));
+    }
+
+    #[cfg(all(test, feature = "source"))]
+    fn edge_heads(&self) -> FxHashMap<Target, u32> {
+        let mut heads = self.edges.heads.clone();
+        for (i, &head) in self.node_heads.iter().enumerate() {
+            if head != NO_EDGE {
+                assert!(heads.insert(Target::node(i), head).is_none());
+            }
+        }
+        heads
     }
 
     fn value(&mut self, index: usize, step: ports::ValueStep) {
@@ -1126,7 +1181,16 @@ impl Registrations {
 
 #[cfg(test)]
 thread_local! {
+    static LINKED_INPUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LINKED_PROPERTIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Image-local operations contain no frame paths, mount IDs or live ordinals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DisplayDependency {
+    Property(u16),
+    Input(u8, u16),
+    Units(u8),
 }
 
 struct Link<'a> {
@@ -1211,11 +1275,24 @@ impl Link<'_> {
             }
             let props = node.props();
             let dependencies = node.initial.as_ref().map(|plan| &*plan.dependencies);
-            let count = dependencies.map_or(props.len(), <[u16]>::len);
-            #[cfg(test)]
-            LINKED_PROPERTIES.set(LINKED_PROPERTIES.get() + count);
+            let count = dependencies.map_or(props.len(), <[_]>::len);
             for i in 0..count {
-                let prop = &props[dependencies.map_or(i, |indices| usize::from(indices[i]))];
+                let prop = match dependencies.map(|ops| ops[i]) {
+                    Some(DisplayDependency::Input(op, slot)) => {
+                        #[cfg(test)]
+                        LINKED_INPUTS.set(LINKED_INPUTS.get() + 1);
+                        self.link_input(Some(node.instance), op, slot, target);
+                        continue;
+                    }
+                    Some(DisplayDependency::Units(mask)) => {
+                        self.readers.add_units(mask, target);
+                        continue;
+                    }
+                    Some(DisplayDependency::Property(index)) => &props[usize::from(index)],
+                    None => &props[i],
+                };
+                #[cfg(test)]
+                LINKED_PROPERTIES.set(LINKED_PROPERTIES.get() + 1);
                 let subject = match prop.capture {
                     super::style::Capture::SkinPart { host, .. } => host,
                     _ => index,
@@ -1944,6 +2021,38 @@ impl Link<'_> {
         );
     }
 
+    fn link_input(&mut self, frame: Option<usize>, opcode: u8, slot: u16, target: Target) {
+        self.path(
+            self.mount
+                .diagnostic_input_path(frame, opcode, slot)
+                .or_else(|| {
+                    matches!(opcode, OP_LOAD_PARAM | OP_LOAD_CONTEXT)
+                        .then(|| self.mount.channel_path(frame?, slot))
+                        .flatten()
+                }),
+            target,
+        );
+        match opcode {
+            OP_LOAD_STATE | OP_LOAD_CONTEXT => {
+                self.slot(self.mount.value_slot(frame, opcode, slot), target);
+            }
+            OP_LOAD_PARAM => {
+                let key = self.mount.value_slot(frame, opcode, slot);
+                self.slot(key, target);
+                if let Some(owner) = key.0
+                    && self.mount.bundle.instances[owner]
+                        .loop_inputs
+                        .as_ref()
+                        .is_some_and(|inputs| [inputs.item, inputs.index].contains(&Some(slot)))
+                {
+                    let key = (owner, slot);
+                    push(self.readers.parameters.entry(key).or_default(), target);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn link_dag(
         &mut self,
         bundle: &FretBundle,
@@ -2017,16 +2126,7 @@ impl Link<'_> {
                     && (source.a, source.b) == crate::runtime::VIEW_HUD_SCALE;
                 match source.opcode {
                     OP_LOAD_EXTERN | OP_LOAD_PARAM | OP_LOAD_STATE | OP_LOAD_CONTEXT => {
-                        self.path(
-                            self.mount
-                                .diagnostic_input_path(frame, source.opcode, source.a)
-                                .or_else(|| {
-                                    matches!(source.opcode, OP_LOAD_PARAM | OP_LOAD_CONTEXT)
-                                        .then(|| self.mount.channel_path(frame?, source.a))
-                                        .flatten()
-                                }),
-                            target,
-                        );
+                        self.link_input(frame, source.opcode, source.a, target);
                     }
                     OP_LOAD_TOKEN if source.a == 0 && matches!(source.b, 4 | 5 | 8) => {
                         self.direction(scope, target);
@@ -2079,30 +2179,6 @@ impl Link<'_> {
                         push(&mut self.readers.locale, target);
                         if source.a == u16::MAX {
                             push(&mut self.readers.prompts, target);
-                        }
-                    }
-                    _ => {}
-                }
-                match source.opcode {
-                    OP_LOAD_STATE | OP_LOAD_CONTEXT => {
-                        self.slot(
-                            self.mount.value_slot(frame, source.opcode, source.a),
-                            target,
-                        );
-                    }
-                    OP_LOAD_PARAM => {
-                        let key = self.mount.value_slot(frame, source.opcode, source.a);
-                        self.slot(key, target);
-                        if let Some(owner) = key.0
-                            && self.mount.bundle.instances[owner]
-                                .loop_inputs
-                                .as_ref()
-                                .is_some_and(|inputs| {
-                                    [inputs.item, inputs.index].contains(&Some(source.a))
-                                })
-                        {
-                            let key = (owner, source.a);
-                            push(self.readers.parameters.entry(key).or_default(), target);
                         }
                     }
                     _ => {}
@@ -3576,30 +3652,6 @@ impl Invalidation {
             }
         }
         self.link_readers(tree, store, delta);
-        for &i in indices {
-            let node = &mount.bundle.nodes[i];
-            if node.features.has(Features::FOCUS_REQUEST) {
-                self.effects.focus_queue.grow(mount.bundle.nodes.len());
-                self.effects.focus_queue.insert(i);
-                let seat = mount.site_seat(i);
-                let (_, _, readers) = self.effects.seat_inputs.entry(seat).or_insert_with(|| {
-                    (
-                        tree.input_seat_generation(seat),
-                        EdgeSet::new(),
-                        EdgeSet::new(),
-                    )
-                });
-                push(readers, i as u32);
-            }
-            if node.tag == "spacer" {
-                let parent = tree.layout_box_parent(node.node);
-                self.spacers.nodes.insert(node.node, (i as u32, parent));
-                if let Some(parent) = parent {
-                    self.spacers.watch(tree, parent, i as u32);
-                }
-            }
-            self.mark_node(i);
-        }
     }
 
     pub(super) fn unlink_nodes(
@@ -3608,8 +3660,25 @@ impl Invalidation {
         tree: &UiTree,
         store: &mut DataStore,
         indices: &[usize],
+        sites: &mut super::presentation_reload::Sites,
     ) {
+        let track_missing = !self
+            .removals
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .missing
+            .is_empty();
         for &i in indices {
+            sites.remove_node(mount, i);
+            self.work.nodes.remove(i);
+            self.work.queries.remove(i);
+            if track_missing {
+                self.removals
+                    .get_mut()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .missing
+                    .remove(&i);
+            }
             let links = self
                 .registrations
                 .nodes
@@ -3617,6 +3686,14 @@ impl Invalidation {
                 .map(std::mem::take)
                 .unwrap_or_default();
             let node = &mount.bundle.nodes[i];
+            if links.0 == 0
+                && !self.registrations.unindexed_controls
+                && node.parts.is_empty()
+                && !node.features.has(Features::FOCUS_REQUEST)
+                && node.tag != "spacer"
+            {
+                continue;
+            }
             if links.0 != 0 {
                 for target in [Target::node(i), Target::query(i)] {
                     if links.0 & NodeLinks::mask(target, NodeLinks::EDGE) != 0 {
@@ -3656,23 +3733,14 @@ impl Invalidation {
                     }
                 }
             }
-            let missing = &mut self
-                .removals
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner)
-                .missing;
-            if !missing.is_empty() {
-                missing.remove(&i);
-            }
-            self.work.nodes.remove(i);
-            self.work.queries.remove(i);
             if node.features.has(Features::FOCUS_REQUEST) {
                 self.effects.focus_queue.remove(i);
                 if let Some((_, _, edges)) = self.effects.seat_inputs.get_mut(&mount.site_seat(i)) {
                     edges.remove(i as u32);
                 }
             }
-            if !self.spacers.nodes.is_empty()
+            if node.tag == "spacer"
+                && !self.spacers.nodes.is_empty()
                 && let Some((index, Some(parent))) = self.spacers.nodes.remove(&node.node)
             {
                 self.spacers.unwatch(parent, index);
@@ -3691,13 +3759,41 @@ impl Invalidation {
             virtual_rows: Default::default(),
         };
         let mut parts = FxHashMap::default();
-        link.link_nodes(indices.iter().copied(), &mut parts, |_| {});
+        let mut control_inputs = !mount.bundle.lifecycle.tables.control_properties.is_empty();
+        link.link_nodes(indices.iter().copied(), &mut parts, |i| {
+            let node = &mount.bundle.nodes[i];
+            if node.features.has(Features::FOCUS_REQUEST) {
+                self.effects.focus_queue.grow(mount.bundle.nodes.len());
+                self.effects.focus_queue.insert(i);
+                let seat = mount.site_seat(i);
+                let (_, _, readers) = self.effects.seat_inputs.entry(seat).or_insert_with(|| {
+                    (
+                        tree.input_seat_generation(seat),
+                        EdgeSet::new(),
+                        EdgeSet::new(),
+                    )
+                });
+                push(readers, i as u32);
+            }
+            if node.tag == "spacer" {
+                let parent = tree.layout_box_parent(node.node);
+                self.spacers.nodes.insert(node.node, (i as u32, parent));
+                if let Some(parent) = parent {
+                    self.spacers.watch(tree, parent, i as u32);
+                }
+            }
+            control_inputs |= node.needs_control_readers();
+            self.work.nodes.insert(i);
+        });
         if !parts.is_empty() {
             link.mod_parts(&parts);
             for (key, delta) in parts {
                 let sites = self.part_nodes.entry(key).or_default();
                 sites.patch(&delta, true);
             }
+        }
+        if !control_inputs {
+            return link.readers;
         }
         let controls =
             mount.control_binding_readers(indices.iter().map(|&i| &mount.bundle.nodes[i]));
@@ -3922,7 +4018,14 @@ impl Invalidation {
         });
         // Some targets allocate their OS lock on first use.
         drop(removals.lock().unwrap_or_else(PoisonError::into_inner));
-        let control_readers = mount.control_binding_readers(mount.bundle.nodes.iter());
+        let captured = !mount.bundle.lifecycle.tables.control_properties.is_empty();
+        let control_readers = mount.control_binding_readers(
+            mount
+                .bundle
+                .nodes
+                .iter()
+                .filter(|node| captured || node.needs_control_readers()),
+        );
         if !mount.bundle.scopes.is_empty() {
             registrations.controls(mount, &control_readers);
         }
@@ -5295,6 +5398,126 @@ export component Main() { col { if shown { text &a(first) } else { text &b(secon
     }
 
     #[test]
+    fn repeated_admission_matches_seeded_style_and_reclaims_unclaimed_rows() {
+        use crate::UiValue;
+        let (mut tree, _, mount) = scene(
+            r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() { col { for n in items key n {
+    row(w: 50px) { text("hello", color: #224466) }
+} } }"#,
+            &[(
+                "items",
+                UiValue::from(vec![UiValue::I64(1), UiValue::I64(2)]),
+            )],
+        );
+        let parent = mount.bundle.nodes[0].node;
+        let before = tree.children(parent).to_vec();
+        let len = tree.len();
+        let seeds = || {
+            (1..3).map(|i| {
+                let node = &mount.bundle.nodes[i];
+                (
+                    (i == 2).then_some(0),
+                    node.defaults.as_ref(),
+                    node.initial.as_deref(),
+                    false,
+                )
+            })
+        };
+        let mut batch = mount
+            .spawn_display_batch(&mut tree, parent, 7, seeds())
+            .unwrap();
+        let (aborted, _) = batch.claim().unwrap();
+        assert!(batch.finish().is_err());
+        assert_eq!(tree.len(), len);
+        assert_eq!(tree.children(parent), before);
+        assert!(tree.kind(aborted).is_none());
+        let mut batch = mount
+            .spawn_display_batch(&mut tree, parent, 7, seeds())
+            .unwrap();
+        let mut roots = Vec::new();
+        for _ in 0..7 {
+            let (row, _) = batch.claim().unwrap();
+            let (text, mask) = batch.claim().unwrap();
+            assert_eq!(batch.tree().parent(text), Some(row));
+            assert_eq!(
+                batch.tree().kind(text),
+                Some(&fret_core::NodeKind::Text("hello".into()))
+            );
+            assert_ne!(mask & Features::SEEDED_STYLE, 0);
+            assert_ne!(mask & Features::SEEDED_FOREGROUND, 0);
+            roots.push(row);
+        }
+        batch.finish().unwrap();
+        tree.remove_child_subtrees(parent, &roots).unwrap();
+        assert_eq!(tree.len(), len);
+        assert_eq!(tree.children(parent), before);
+    }
+
+    #[test]
+    fn incremental_edge_set_and_template_group_appends_grow_logarithmically() {
+        use crate::UiValue;
+        let mut edges = EdgeSet::<u32>::default();
+        let mut edge_reallocs = 0usize;
+        let mut prev_cap = edges.values.capacity();
+        for round in 0u32..128 {
+            let mut delta = EdgeSet::<u32>::default();
+            for offset in 0u32..16 {
+                delta.push(round * 16 + offset);
+            }
+            edges.patch(&delta, true);
+            let cap = edges.values.capacity();
+            if cap != prev_cap {
+                edge_reallocs += 1;
+                prev_cap = cap;
+            }
+        }
+        assert_eq!(edges.len(), 128 * 16);
+        assert!(
+            edge_reallocs <= 16,
+            "EdgeSet::patch reallocated {edge_reallocs} times over 128 incremental chunks"
+        );
+
+        let (mut tree, mut store, mut mount) = scene(
+            r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() { col { for n in items key n {
+    row(w: 40px) { text(f"Row {n}") }
+} } }"#,
+            &[("items", UiValue::from(vec![UiValue::I64(0)]))],
+        );
+        let path = store.path("items");
+        let mut list = vec![UiValue::I64(0)];
+        let mut group_reallocs = 0usize;
+        let mut prev_group_cap = mount
+            .bundle
+            .lifecycle
+            .presentation_sites
+            .template_group_capacity();
+        for round in 1i64..=64 {
+            for offset in 0..8 {
+                list.push(UiValue::I64(round * 8 + offset));
+            }
+            assert!(store.set(path, UiValue::from(list.clone())));
+            mount.flush(&mut tree, &mut store).unwrap();
+            let cap = mount
+                .bundle
+                .lifecycle
+                .presentation_sites
+                .template_group_capacity();
+            if cap != prev_group_cap {
+                group_reallocs += 1;
+                prev_group_cap = cap;
+            }
+        }
+        assert!(
+            group_reallocs <= 16,
+            "Sites::add_nodes reallocated template group {group_reallocs} times over 64 appends"
+        );
+    }
+
+    #[test]
     fn display_dependency_indices_match_full_linkage_and_release_edges() {
         use crate::UiValue;
         let (mut tree, mut store, mut mount) = scene(
@@ -5339,7 +5562,10 @@ export component Main() {
             );
             let mut registrations = Registrations::default();
             registrations.index(&link.readers);
-            (registrations.edges, LINKED_PROPERTIES.get())
+            (
+                (registrations.edge_heads(), registrations.edges.slots),
+                LINKED_PROPERTIES.get(),
+            )
         };
         let (fast, linked) = link(&mount);
         let readers = &graph(&mount).readers;
@@ -5354,19 +5580,16 @@ export component Main() {
         }
         let (full, total) = link(&mount);
         assert!(linked < total);
-        assert_eq!(fast.heads, full.heads);
-        assert_eq!(fast.slots, full.slots);
+        assert_eq!(fast.0, full.0);
+        assert_eq!(fast.1, full.1);
         let path = store.path("items");
         assert!(store.set(path, UiValue::empty_list()));
         mount.flush(&mut tree, &mut store).unwrap();
         let graph = graph(&mount);
         assert!(graph.readers.units.iter().all(|edges| edges.is_empty()));
         assert!(graph.readers.pseudo.is_empty() && graph.readers.token_readers.is_empty());
-        assert!(
-            fast.heads
-                .keys()
-                .all(|target| !graph.registrations.edges.heads.contains_key(target))
-        );
+        let remaining = graph.registrations.edge_heads();
+        assert!(fast.0.keys().all(|target| !remaining.contains_key(target)));
     }
 
     #[test]
@@ -5389,7 +5612,7 @@ export component Main() { col { text(label); for n in items key n { row { frame(
             mount.flush(&mut tree, &mut store).unwrap();
             let g = graph(&mount);
             assert_eq!(g.registrations.probes, before);
-            assert_eq!(g.registrations.edges.heads.len(), 1);
+            assert_eq!(g.registrations.edge_heads().len(), 1);
             assert!(g.registrations.values.heads.is_empty());
             assert!(g.readers.keyed.targets.is_empty() && g.readers.keyed.rows.is_empty());
             assert!(
@@ -5430,7 +5653,7 @@ export component Main() { col { text &persistent(label); for item in items key i
                 let graph = graph(mount);
                 (
                     graph.registrations.edges.slots.len(),
-                    graph.registrations.edges.heads.len(),
+                    graph.registrations.edge_heads().len(),
                     graph.registrations.values.heads.len(),
                     graph.path_readers.len(),
                 )
@@ -5441,11 +5664,13 @@ export component Main() { col { text &persistent(label); for item in items key i
             for cycle in 0..rounds {
                 let prior = graph(&mount).registrations.released;
                 LINKED_PROPERTIES.set(0);
+                LINKED_INPUTS.set(0);
                 assert!(store.set(path, items(kept)));
                 let next = format!("sample {cycle}");
                 assert!(store.set(label, next.as_str().into()));
                 mount.flush(&mut tree, &mut store).unwrap();
                 assert_eq!(LINKED_PROPERTIES.get(), 0);
+                assert_eq!(LINKED_INPUTS.get(), 0);
                 let released = graph(&mount).registrations.released - prior;
                 assert_eq!(
                     released,
@@ -5458,7 +5683,8 @@ export component Main() { col { text &persistent(label); for item in items key i
                 mount.flush(&mut tree, &mut store).unwrap();
                 assert_eq!(cardinality(&mount), peak);
                 assert!(graph(&mount).registrations.edges.vacant.is_none());
-                assert!(LINKED_PROPERTIES.get() > 0);
+                assert_eq!(LINKED_PROPERTIES.get(), 0);
+                assert_eq!(LINKED_INPUTS.get(), 2 * (count - kept) as usize);
             }
         }
     }
@@ -5501,7 +5727,7 @@ export component Main() { col {
             assert!(!mount.bundle.lifecycle.queries.has_subscribers());
             assert!(g.registrations.controls.heads.is_empty());
             assert!(g.control_readers.is_empty());
-            assert!(g.registrations.edges.heads.is_empty());
+            assert!(g.registrations.edge_heads().is_empty());
             assert!(g.registrations.nodes.iter().all(|links| links.0 == 0));
             assert!(store.set(path, true.into()));
             mount.flush(&mut tree, &mut store).unwrap();

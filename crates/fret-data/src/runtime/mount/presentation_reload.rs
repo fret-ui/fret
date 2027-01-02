@@ -76,29 +76,48 @@ impl InkEdits {
 // A linked, local primitive has one immutable binding list per ROM site.
 // Index the list once and keep its live occupants dense. A presentation edit
 // can detach the plan, so retirement uses the original membership ticket.
+struct TemplateSite {
+    key: (u16, u32),
+    pending: u32,
+    count: usize,
+}
+
 #[derive(Default)]
 struct TemplateReaders {
     sites: FxHashMap<(u16, u32), u32>,
     by_dag: FxHashMap<u32, DagReaders>,
     skins: Vec<u32>,
     groups: Vec<Vec<u32>>,
+    group_sites: Vec<TemplateSite>,
     positions: Vec<(u32, u32)>,
 }
 
 impl TemplateReaders {
-    fn attach(
+    fn group(
         &mut self,
-        mount: &MountedBundle,
+        site: (u16, u32),
         slots: &[u32],
-        index: u32,
+        skin: bool,
         plan: &style::InitialPlan,
-    ) {
-        let node = &mount.bundle.nodes[index as usize];
-        let site = (mount.bundle.instances[node.instance].owner, node.record);
+    ) -> u32 {
+        use std::sync::atomic::Ordering::Relaxed;
+        let hint = plan.reader_group.load(Relaxed);
+        if self
+            .group_sites
+            .get(hint as usize)
+            .is_some_and(|s| s.key == site)
+        {
+            return hint;
+        }
         let group = *self.sites.entry(site).or_insert_with(|| {
             let group = self.groups.len() as u32;
             self.groups.push(Vec::new());
-            if node.features.has(super::dirty::Features::SKIN) {
+            self.group_sites.push(TemplateSite {
+                key: site,
+                pending: UNUSED,
+                count: 0,
+            });
+            if skin {
                 self.skins.push(group);
             }
             // Constant ink, literal text and px can all change across images.
@@ -114,12 +133,8 @@ impl TemplateReaders {
             }
             group
         });
-        let members = &mut self.groups[group as usize];
-        if self.positions.len() <= index as usize {
-            self.positions.resize(index as usize + 1, (UNUSED, 0));
-        }
-        self.positions[index as usize] = (group, members.len() as u32);
-        members.push(index);
+        plan.reader_group.store(group, Relaxed);
+        group
     }
 
     fn detach(&mut self, index: usize) -> bool {
@@ -260,6 +275,9 @@ impl Sites {
             return;
         }
         let bundle = &mount.bundle.program;
+        // Vacant position tickets double as links until each touched group is
+        // sized. No per-row staging buffer or scan of unrelated groups.
+        let mut touched = SmallVec::<[u32; 16]>::new();
         for ordinal in indices {
             let node = &mount.bundle.nodes[ordinal];
             let index = ordinal as u32;
@@ -276,7 +294,25 @@ impl Sites {
                     .contains_key(&ordinal)
             {
                 if !plan.props().is_empty() {
-                    self.templates.attach(mount, &self.slots, index, plan);
+                    let site = (mount.bundle.instances[node.instance].owner, node.record);
+                    let group = self.templates.group(
+                        site,
+                        &self.slots,
+                        node.features.has(Features::SKIN),
+                        plan,
+                    );
+                    let templates = &mut self.templates;
+                    let site = &mut templates.group_sites[group as usize];
+                    if site.count == 0 {
+                        touched.push(group);
+                    }
+                    if templates.positions.len() <= ordinal {
+                        templates.positions.resize(ordinal + 1, (UNUSED, 0));
+                    }
+                    debug_assert_eq!(templates.positions[ordinal].0, UNUSED);
+                    templates.positions[ordinal] = (group, site.pending);
+                    site.pending = index;
+                    site.count += 1;
                 }
                 continue;
             }
@@ -299,6 +335,31 @@ impl Sites {
             }
             Self::caller_bindings(mount, ordinal, |dag| self.add(dag, index));
         }
+        let templates = &mut self.templates;
+        for group in touched {
+            let site = &mut templates.group_sites[group as usize];
+            let members = &mut templates.groups[group as usize];
+            let first = members.len();
+            let count = std::mem::take(&mut site.count);
+            if members.is_empty() {
+                members.reserve_exact(count);
+            } else {
+                members.reserve(count);
+            }
+            members.resize(first + count, UNUSED);
+            for position in (first..members.len()).rev() {
+                let index = site.pending;
+                members[position] = index;
+                site.pending =
+                    std::mem::replace(&mut templates.positions[index as usize].1, position as u32);
+            }
+            debug_assert_eq!(site.pending, UNUSED);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn template_group_capacity(&self) -> usize {
+        self.templates.groups.iter().map(Vec::capacity).sum()
     }
 
     fn caller_bindings(mount: &MountedBundle, ordinal: usize, mut visit: impl FnMut(u32)) {
@@ -320,32 +381,27 @@ impl Sites {
         }
     }
 
-    pub(super) fn remove_nodes(&mut self, mount: &MountedBundle, indices: &[usize]) {
-        if self.slots.is_empty() {
+    pub(super) fn remove_node(&mut self, mount: &MountedBundle, i: usize) {
+        if self.slots.is_empty() || self.templates.detach(i) {
             return;
         }
-        for &i in indices {
-            if self.templates.detach(i) {
-                continue;
+        let index = i as u32;
+        self.skins.remove(&index);
+        self.motion.remove(&index);
+        let mut remove = |dag: u32| {
+            let slot = &mut self.slots[dag as usize];
+            if *slot == index {
+                *slot = UNUSED;
+            } else if *slot == SHARED
+                && let Some(readers) = self.shared.get_mut(&dag)
+            {
+                readers.remove(&index);
             }
-            let index = i as u32;
-            self.skins.remove(&index);
-            self.motion.remove(&index);
-            let mut remove = |dag: u32| {
-                let slot = &mut self.slots[dag as usize];
-                if *slot == index {
-                    *slot = UNUSED;
-                } else if *slot == SHARED
-                    && let Some(readers) = self.shared.get_mut(&dag)
-                {
-                    readers.remove(&index);
-                }
-            };
-            for prop in mount.bundle.nodes[i].props() {
-                remove(prop.binding.dag);
-            }
-            Self::caller_bindings(mount, i, remove);
+        };
+        for prop in mount.bundle.nodes[i].props() {
+            remove(prop.binding.dag);
         }
+        Self::caller_bindings(mount, i, remove);
     }
 
     fn add(&mut self, dag: u32, index: u32) {

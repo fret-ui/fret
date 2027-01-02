@@ -963,7 +963,9 @@ impl WgpuUiRenderer {
                             Ok(binding.simple_sampling)
                         };
                         match pipeline {
-                            DrawPipeline::SimpleQuad => pass.set_pipeline(pipelines.simple_quad()),
+                            DrawPipeline::SimpleQuad => {
+                                pass.set_pipeline(pipelines.simple_quad(used))
+                            }
                             DrawPipeline::Quad => pass.set_pipeline(pipelines.quad(used)),
                             DrawPipeline::GradientQuad => {
                                 indexed = Some(IndexedPaint::Gradient);

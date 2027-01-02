@@ -920,10 +920,22 @@ impl WgpuUiRenderer {
             linked
         };
         let coverage = self
-            .compile_material_pipeline(target, link(2), &reflection, layouts, Some(false))
+            .compile_material_pipeline(
+                target,
+                link(super::pipeline::BuiltinShaders::GLYPH),
+                &reflection,
+                layouts,
+                Some(false),
+            )
             .await?;
         let distance = self
-            .compile_material_pipeline(target, link(5), &reflection, layouts, Some(true))
+            .compile_material_pipeline(
+                target,
+                link(super::pipeline::BuiltinShaders::DISTANCE_GLYPH),
+                &reflection,
+                layouts,
+                Some(true),
+            )
             .await?;
         let desc = MaterialDesc::new(target, coverage)
             .with_bind_group_layouts(layouts)

@@ -31,115 +31,6 @@ pub(super) struct MenuOpening {
     pub(super) hovered: bool,
 }
 
-#[cfg(test)]
-mod tests {
-    use std::fmt::Write;
-
-    use fret_data::{DataStore, parse_blueprint};
-
-    use super::*;
-    use crate::PortDelta;
-
-    #[test]
-    fn retiring_a_deep_menu_chain_settles_each_branch_in_postorder() {
-        std::thread::Builder::new()
-            .stack_size(2 * 1024 * 1024)
-            .spawn(|| {
-                let depth = 30;
-                let mut source = String::from(
-                    "@fret(1)\ncomponent Leaf(key: String) {\n    menu(key: key) { frame @wire(headless::Menu::Trigger) as export part trigger; col @wire(headless::Menu::Content) as export part content }\n}\n",
-                );
-                // Group several levels in each component to stay within syntax and expansion limits.
-                for first in (0..depth).step_by(10) {
-                    if first == 0 {
-                        source.push_str("export component Main() {\n");
-                    } else {
-                        writeln!(source, "component Branch{first}() {{").unwrap();
-                    }
-                    let end = (first + 10).min(depth);
-                    for index in first..end {
-                        writeln!(
-                            source,
-                            "menu(key: \"menu_{index}\") {{ frame @wire(headless::Menu::Trigger) as export part trigger; col @wire(headless::Menu::Content) as export part content"
-                        )
-                        .unwrap();
-                        if index == 0 {
-                            source.push_str("Leaf(key: \"first\")\n");
-                        }
-                    }
-                    if end < depth {
-                        writeln!(source, "Branch{end}").unwrap();
-                    }
-                    let first_branch = usize::from(first == 0);
-                    source.push_str(&"}\n".repeat(end - first - first_branch));
-                    if first == 0 {
-                        source.push_str("Leaf(key: \"last\")\n}\n");
-                    }
-                    source.push_str("}\n");
-                }
-
-                let mut tree = UiTree::new();
-                let mut store = DataStore::new();
-                let mut base = BaseRuntime::default();
-                let mount = base
-                    .mount(
-                        &mut tree,
-                        &mut store,
-                        parse_blueprint(&source).unwrap(),
-                        "Main",
-                        Default::default(),
-                    )
-                    .unwrap();
-                let id = |key: &str| {
-                    let node = mount.live_nodes().find(|&node| {
-                        mount.active_prop(&store, node, "key").as_ref().and_then(UiValue::as_str)
-                            == Some(key)
-                    }).unwrap();
-                    base.control(node).unwrap()
-                };
-                let parent = id("menu_0");
-                let mut expected = vec![id("first")];
-                expected.extend((1..depth).rev().map(|index| id(&format!("menu_{index}"))));
-                expected.push(id("last"));
-
-                for close in [true, false] {
-                    for &id in &expected {
-                        base.publish_value(id, UiValue::Bool(true), 0, ChangeSource::Programmatic);
-                    }
-                    if close {
-                        let Behavior::Menus(menu) = &mut base.controls[parent].behavior else {
-                            unreachable!()
-                        };
-                        menu.open.set_requested_open(true);
-                    }
-                    base.take_delta();
-                    if close {
-                        base.project(&mut tree, parent);
-                    } else {
-                        base.retire_menus(&mut tree, parent, LifecycleRetire::Unmount);
-                    }
-                    let settled: Vec<_> = base
-                        .take_delta()
-                        .ports
-                        .into_iter()
-                        .filter_map(|delta| match delta {
-                            PortDelta::ValueChanged {
-                                control,
-                                current: UiValue::Bool(false),
-                                ..
-                            } => Some(control),
-                            _ => None,
-                        })
-                        .collect();
-                    assert_eq!(settled, expected);
-                }
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-    }
-}
-
 impl BaseRuntime {
     pub(in crate::runtime) fn enclosing_menu_trigger(
         &self,
@@ -1936,4 +1827,119 @@ pub(super) struct MenuLayer {
     pub(super) opening: OpeningId,
     pub(super) writer_generation: u32,
     pub(super) parent: Option<(ControlId, OpeningId)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write;
+
+    use fret_data::{DataStore, parse_blueprint};
+
+    use super::*;
+    use crate::PortDelta;
+
+    #[test]
+    fn retiring_a_deep_menu_chain_settles_each_branch_in_postorder() {
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let depth = 30;
+                let mut source = String::from(
+                    "@fret(1)\ncomponent Leaf(key: String) {\n    menu(key: key) { frame @wire(headless::Menu::Trigger) as export part trigger; col @wire(headless::Menu::Content) as export part content }\n}\n",
+                );
+                // Group several levels in each component to stay within syntax and expansion limits.
+                for first in (0..depth).step_by(10) {
+                    if first == 0 {
+                        source.push_str("export component Main() {\n");
+                    } else {
+                        writeln!(source, "component Branch{first}() {{").unwrap();
+                    }
+                    let end = (first + 10).min(depth);
+                    for index in first..end {
+                        writeln!(
+                            source,
+                            "menu(key: \"menu_{index}\") {{ frame @wire(headless::Menu::Trigger) as export part trigger; col @wire(headless::Menu::Content) as export part content"
+                        )
+                        .unwrap();
+                        if index == 0 {
+                            source.push_str("Leaf(key: \"first\")\n");
+                        }
+                    }
+                    if end < depth {
+                        writeln!(source, "Branch{end}").unwrap();
+                    }
+                    let first_branch = usize::from(first == 0);
+                    source.push_str(&"}\n".repeat(end - first - first_branch));
+                    if first == 0 {
+                        source.push_str("Leaf(key: \"last\")\n}\n");
+                    }
+                    source.push_str("}\n");
+                }
+
+                let mut tree = UiTree::new();
+                let mut store = DataStore::new();
+                let mut base = BaseRuntime::default();
+                let mount = base
+                    .mount(
+                        &mut tree,
+                        &mut store,
+                        parse_blueprint(&source).unwrap(),
+                        "Main",
+                        Default::default(),
+                    )
+                    .unwrap();
+                let id = |key: &str| {
+                    let node = mount
+                        .live_nodes()
+                        .find(|&node| {
+                            mount
+                                .active_prop(&store, node, "key")
+                                .as_ref()
+                                .and_then(UiValue::as_str)
+                                == Some(key)
+                        })
+                        .unwrap();
+                    base.control(node).unwrap()
+                };
+                let parent = id("menu_0");
+                let mut expected = vec![id("first")];
+                expected.extend((1..depth).rev().map(|index| id(&format!("menu_{index}"))));
+                expected.push(id("last"));
+
+                for close in [true, false] {
+                    for &id in &expected {
+                        base.publish_value(id, UiValue::Bool(true), 0, ChangeSource::Programmatic);
+                    }
+                    if close {
+                        let Behavior::Menus(menu) = &mut base.controls[parent].behavior else {
+                            unreachable!()
+                        };
+                        menu.open.set_requested_open(true);
+                    }
+                    base.take_delta();
+                    if close {
+                        base.project(&mut tree, parent);
+                    } else {
+                        base.retire_menus(&mut tree, parent, LifecycleRetire::Unmount);
+                    }
+                    let settled: Vec<_> = base
+                        .take_delta()
+                        .ports
+                        .into_iter()
+                        .filter_map(|delta| match delta {
+                            PortDelta::ValueChanged {
+                                control,
+                                current: UiValue::Bool(false),
+                                ..
+                            } => Some(control),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(settled, expected);
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 }

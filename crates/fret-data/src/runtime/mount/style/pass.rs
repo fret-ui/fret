@@ -740,7 +740,8 @@ impl MountedBundle {
                     let reference = fret_core::runtime::StrRef::from_rom(0, value.len() as u32)
                         .ok_or(rom::INVALID)?;
                     tree.set_node_text_from_str_ref(id, value.as_bytes(), reference);
-                    node.projected_text_hash = Some(fret_loader::blake3_64(value.as_bytes()));
+                    node.projected_text_hash =
+                        (!node.is_display_site()).then(|| paint::text_content_hash(value));
                 }
             }
             if max_lines.is_some() || truncate != fret_core::text::TextOverflow::Clip {
@@ -1952,7 +1953,7 @@ impl MountedBundle {
                 let result = if is_text {
                     paint::set_display_text(
                         tree,
-                        node.node,
+                        node,
                         bundle,
                         value.as_text()?,
                         None,
@@ -2024,7 +2025,7 @@ impl MountedBundle {
         #[cfg(all(test, feature = "source"))]
         super::TRACE_PROJECTIONS.with_borrow_mut(|trace| {
             if let Some(trace) = trace {
-                trace.push((node.identity.reload, linked.is_some()));
+                trace.push((node.reload_identity(&self.bundle), linked.is_some()));
             }
         });
         let base = linked
@@ -2475,10 +2476,11 @@ impl MountedBundle {
                     input.instance = Some(node.prop_instance(prop));
                     skins.pending.clear();
                     skins.args.clear();
-                    let collected =
-                        input.evaluate_style(bundle, prop.binding.dag, tree, |value, tree| {
+                    let collected = input
+                        .evaluate_style(bundle, prop.binding.dag, tree, |value, tree| {
                             collect_skins(value, &input, tree, &mut skins.pending, &mut skins.args)
-                        });
+                        })
+                        .and_then(|result| result);
                     if let Some(result) = projection.faults.vm(node.node, "skin", collected) {
                         result?;
                         for (id, values) in skins.pending.drain(..) {
@@ -3696,7 +3698,7 @@ impl<'a> Projection<'a> {
             let origin = input.store.mounted_text_origin(tree.tree(), node.node);
             return paint::set_text(
                 tree.live().ok_or(rom::INVALID)?,
-                node.node,
+                node,
                 bundle,
                 value,
                 (self.editor.is_some(), origin),
