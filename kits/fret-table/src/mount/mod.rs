@@ -24,10 +24,7 @@ use fret_core::{
     Modifiers, NodeId, NodeKind, NodeStyle, OccupantId, PointerFilter, PseudoState, SeatId,
     SeatStamp, TreeError, UiTree,
     behaviors::Interaction,
-    layout::{
-        CalcLengths, CalcOp, DEFAULT_ROOT_FONT_SIZE, EdgeInsets, Length, OverflowAnchor, Position,
-        ViewportMetrics,
-    },
+    layout::{EdgeInsets, Length, OverflowAnchor, Position, ViewportMetrics},
     runtime::AxisSizing,
     semantics::{SemanticsActions, SemanticsFlags, SemanticsRole},
 };
@@ -159,15 +156,15 @@ impl Tables {
                 state.table.refresh_bindings();
             }
 
-            let viewport = mounted
-                .surface_viewport(tree, store)
-                .or_else(|| tree.layout_view(id));
+            let surface_viewport = mounted.surface_viewport(tree, store);
+            let viewport = surface_viewport.or_else(|| tree.layout_view(id));
             let height = mounted
                 .active_prop(store, id, ROW_HEIGHT_PROP)
                 .as_ref()
                 .and_then(|value| resolve_row_height(viewport, value))
                 .filter(|px| px.is_finite() && *px > 0.0)
                 .unwrap_or(DEFAULT_ROW_HEIGHT);
+            state.surface_viewport = surface_viewport;
             state.last_viewport = viewport;
             if state.authored_row_height != height {
                 state.authored_row_height = height;
@@ -176,6 +173,7 @@ impl Tables {
         }
         let surface_viewport = mounted.surface_viewport(tree, store);
         for table in self.tables.values_mut() {
+            table.surface_viewport = surface_viewport;
             let viewport = surface_viewport.or_else(|| tree.layout_view(table.root));
             if table.last_viewport != viewport {
                 table.last_viewport = viewport;
@@ -292,6 +290,7 @@ pub struct MountedTable {
     pub table: Table,
     root: NodeId,
     authored_row_height: f32,
+    surface_viewport: Option<ViewportMetrics>,
     last_viewport: Option<ViewportMetrics>,
     semantic_root: Option<NodeId>,
     defaulted_role: bool,
@@ -349,6 +348,7 @@ impl MountedTable {
             table,
             root,
             authored_row_height: DEFAULT_ROW_HEIGHT,
+            surface_viewport: None,
             last_viewport: None,
             semantic_root: None,
             defaulted_role: false,
@@ -1317,28 +1317,8 @@ fn resolve_row_height(
     viewport: Option<ViewportMetrics>,
     value: &fret_data::UiValue,
 ) -> Option<f32> {
-    let metrics = viewport.unwrap_or_else(|| {
-        ViewportMetrics::new([0.0, 0.0]).with_root_font_size(DEFAULT_ROOT_FONT_SIZE)
-    });
-    if let Some(decoded) = CalcLengths::decode_program(value) {
-        let ops: Vec<CalcOp> = decoded.collect();
-        return CalcLengths::resolve_program(&ops, metrics, 0.0);
-    }
-    let [width, height] = metrics.size();
-    match value.length()? {
-        Length::Px(px) => Some(px),
-        Length::Rem(rem) => Some(rem * metrics.root_font_size()),
-        Length::Vw(part) => Some(width * part / 100.0),
-        Length::Vh(part) => Some(height * part / 100.0),
-        Length::Vmin(part) => Some(width.min(height) * part / 100.0),
-        Length::Vmax(part) => Some(width.max(height) * part / 100.0),
-        Length::Percent(_)
-        | Length::Auto
-        | Length::Calc(_)
-        | Length::SafeInset(_, _)
-        | Length::MinContent
-        | Length::MaxContent => None,
-    }
+    let metrics = viewport.unwrap_or_else(|| ViewportMetrics::new([0.0, 0.0]));
+    metrics.resolve_length_value(value)
 }
 
 fn within(tree: &UiTree, node: NodeId, root: NodeId) -> bool {

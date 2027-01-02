@@ -2,8 +2,8 @@ use fret_core::text::TextLayoutCache;
 use fret_render::{Color, ColorTransfer, DrawCmd, DrawList, Rect, UiSurface};
 use fret_tooling::oracle::warmed_upload_finding;
 use fret_wgpu::{
-    BackdropSource, FrameStats, PassTargetKey, ReadbackError, Rgba8Readback, UiPassState,
-    UiRenderPass, WgpuUiRenderer,
+    BackdropSource, FrameStats, PassTargetKey, PrepareConfig, ReadbackError, Rgba8Readback,
+    UiPassState, UiRenderPass, WgpuUiRenderer,
 };
 
 use super::super::metrics::{GpuAdapter, WorkCounts, WorkStage};
@@ -56,15 +56,20 @@ pub(super) fn rasterize(
     renderer.set_max_new_glyphs_per_frame(std::num::NonZeroU32::MAX);
     let mut state = renderer.create_pass_state();
     state.set_glyph_display_transfer(ColorTransfer::Srgb);
+    let prepare_config = || {
+        PrepareConfig::new()
+            .with_fonts(text)
+            .with_crisp_edges(report.fixture.crisp_edges)
+    };
     let mut initial =
-        renderer.prepare_with_resolver(&mut state, &queue, list, TARGET, surface, text)?;
+        renderer.prepare_with(&mut state, &queue, list, TARGET, surface, prepare_config())?;
     let mut stalled_passes = 0u8;
     for _ in 0..64 {
         if !state.has_deferred_glyphs() {
             break;
         }
         let next =
-            renderer.prepare_with_resolver(&mut state, &queue, list, TARGET, surface, text)?;
+            renderer.prepare_with(&mut state, &queue, list, TARGET, surface, prepare_config())?;
         initial.atlas_upload_bytes = initial
             .atlas_upload_bytes
             .saturating_add(next.atlas_upload_bytes);
@@ -87,7 +92,7 @@ pub(super) fn rasterize(
     let warmed = if settled && report.metrics.is_some() {
         queue.submit([encoder.finish()]);
         let stats =
-            renderer.prepare_with_resolver(&mut state, &queue, list, TARGET, surface, text)?;
+            renderer.prepare_with(&mut state, &queue, list, TARGET, surface, prepare_config())?;
         encoder = device.create_command_encoder(&Default::default());
         record_frame(&renderer, &mut state, &mut encoder, &view, [width, height])?;
         Some(stats)

@@ -530,3 +530,102 @@ fn resizing_uses_layout_pixels_under_a_transformed_table() {
         .size();
     assert!((size - 50.0).abs() < 1e-4);
 }
+
+#[test]
+fn header_divider_and_clip_height_resolve_rem_and_viewport_units_with_text_scale() {
+    use fret_core::{
+        layout::{LayoutPass, Length, ViewportMetrics},
+        runtime::AxisSizing,
+    };
+
+    const HEADER_SOURCE: &str = r#"@fret(1)
+export component Main() {
+    col(key: "table_root", role: .table, w: 240px, h: 200px) {
+        row(key: "header_row", role: .row, w: 100%) {
+            row(key: "clip_name", overflow: .clip, w: 1fr, h: 2rem) {
+                text("Name", key: "col_name", role: .columnheader, item_key: "name")
+                frame(key: "data_table_resize", w: 0.75rem, h: 100%, hit: .opaque)
+            }
+        }
+        data_table(key: "viewport", role: .box, w: 100%, h: 120px, row_height: 28px)
+    }
+}
+"#;
+    let mut tree = UiTree::new();
+    let mut store = fret_data::DataStore::new();
+    let mounted = fret_data::blueprint::parse_blueprint_with_tags(HEADER_SOURCE, &[DATA_TABLE_TAG])
+        .unwrap()
+        .compile(&[DATA_TABLE_TAG])
+        .unwrap()
+        .mount(
+            &mut tree,
+            &mut store,
+            "Main",
+            fret_data::patch::MountOptions::default().with(|options| options.track_changes = true),
+        )
+        .unwrap();
+    let mut tables = fret_table::Tables::default();
+    let delta = mounted.take_delta(&mut store);
+    tables.apply_delta(&mut tree, &store, Some(&mounted), &delta, |_, _| {});
+
+    let root = mounted.root();
+    let header = tree.find_by_key(root, "header_row").unwrap();
+    let clip = tree.find_by_key(root, "clip_name").unwrap();
+    let divider = tree.find_by_key(root, "data_table_resize").unwrap();
+    let viewport = tree.find_by_key(root, "viewport").unwrap();
+
+    set_columns(tables.get_mut(viewport).unwrap(), [("name", 120.0)]);
+
+    // At 1x text scale (root_font_size = 16): 0.75rem = 12px, 2rem = 32px.
+    let v1 = ViewportMetrics::new([240.0, 200.0]).with_root_font_size(16.0);
+    tree.layout(LayoutPass::new(v1));
+    let table = tables.get_mut(viewport).unwrap();
+    let window = table.window(&tree, WindowRequest::new([240.0, 120.0]));
+    table.reconcile_nodes(&mut tree, &window, |_, _| {}).unwrap();
+    tree.layout(LayoutPass::new(v1));
+    assert!((tree.bounds(divider).unwrap().width - 12.0).abs() < 1e-3);
+    assert_eq!(
+        tree.style(header).unwrap().h,
+        Some(AxisSizing::BoundedFit {
+            min: Length::Px(32.0),
+            max: None,
+        })
+    );
+
+    // At 2x text scale (root_font_size = 32): 0.75rem = 24px, 2rem = 64px.
+    let v2 = ViewportMetrics::new([240.0, 200.0]).with_root_font_size(32.0);
+    tree.layout(LayoutPass::new(v2));
+    let table = tables.get_mut(viewport).unwrap();
+    let window = table.window(&tree, WindowRequest::new([240.0, 120.0]));
+    table.reconcile_nodes(&mut tree, &window, |_, _| {}).unwrap();
+    tree.layout(LayoutPass::new(v2));
+    assert!((tree.bounds(divider).unwrap().width - 24.0).abs() < 1e-3);
+    assert_eq!(
+        tree.style(header).unwrap().h,
+        Some(AxisSizing::BoundedFit {
+            min: Length::Px(64.0),
+            max: None,
+        })
+    );
+
+    // Viewport-relative clip height (10vh of 200px = 20px) also resolves cleanly.
+    tree.node_mut(clip)
+        .unwrap()
+        .edit_style(|style| {
+            style.h = Some(AxisSizing::Length(Length::Vh(10.0)));
+            style.height = Length::Vh(10.0);
+        })
+        .unwrap();
+    let v3 = ViewportMetrics::new([240.0, 200.0]).with_root_font_size(16.0);
+    tree.layout(LayoutPass::new(v3));
+    let table = tables.get_mut(viewport).unwrap();
+    let window = table.window(&tree, WindowRequest::new([240.0, 120.0]));
+    table.reconcile_nodes(&mut tree, &window, |_, _| {}).unwrap();
+    assert_eq!(
+        tree.style(header).unwrap().h,
+        Some(AxisSizing::BoundedFit {
+            min: Length::Px(20.0),
+            max: None,
+        })
+    );
+}

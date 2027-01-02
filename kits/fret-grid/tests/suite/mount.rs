@@ -551,3 +551,100 @@ fn delta_prunes_missing_roots_and_ignores_stale_spawned_nodes() {
     }
     assert_eq!(retired, [slot]);
 }
+
+#[test]
+fn data_grid_resolves_rem_vw_calc_and_live_font_scale_changes() {
+    use fret_core::layout::ViewportMetrics;
+    use fret_data::{SurfaceEnvironment, patch::EnvironmentScope};
+    use fret_grid::GridCategory;
+
+    let source = r#"@fret(1)
+
+component ResponsiveGrid() wraps headless::DataGrid {
+    scroll_view &grid(
+        tile_width: 2rem,
+        tile_height: 10vw,
+        header_height: calc(1rem + 4px),
+        w: 400px,
+        h: 200px,
+        axis: .y,
+    )
+}
+
+export component Main() {
+    ResponsiveGrid()
+}
+"#;
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let viewport = ViewportMetrics::new([400.0, 200.0]);
+    let mut mounted = parse_blueprint_with_tags(source, &[DATA_GRID_TAG])
+        .unwrap()
+        .compile(&[DATA_GRID_TAG])
+        .unwrap()
+        .mount(
+            &mut tree,
+            &mut store,
+            "Main",
+            track_changes().with(|opts| {
+                opts.environment =
+                    EnvironmentScope::Initial(SurfaceEnvironment::new(viewport, 1.0, 1.0));
+            }),
+        )
+        .unwrap();
+    let id = tree.children(mounted.root())[0];
+    let mut grids = GridMounts::default();
+    let delta = mounted.take_delta(&mut store);
+    assert!(
+        grids
+            .apply_delta(&mut tree, &store, Some(&mounted), &delta, |_, _| {})
+            .is_empty()
+    );
+    let grid = grids.get_mut(id).unwrap();
+    grid.set_viewport([400.0, 200.0]).unwrap();
+    grid.set_sections(vec![
+        GridSection::new(vec![GridItem::new("item".into(), UiValue::Null)])
+            .with_category(Some(GridCategory::new("cat".into(), "Cat".into()))),
+    ])
+    .unwrap();
+    let plan = grid.plan(&[]);
+    let header_tile = plan
+        .tiles()
+        .iter()
+        .find(|tile| matches!(tile.slot(), GridSlot::Header(_)))
+        .unwrap();
+    let item_tile = plan
+        .tiles()
+        .iter()
+        .find(|tile| matches!(tile.slot(), GridSlot::Item(_)))
+        .unwrap();
+    assert_eq!(header_tile.rect().height, 20.0);
+    assert_eq!(item_tile.rect().width, 32.0);
+    assert_eq!(item_tile.rect().height, 40.0);
+
+    // Live font_scale + viewport width update without authored prop changes must re-resolve lengths.
+    let updated_viewport = ViewportMetrics::new([500.0, 200.0]);
+    let env = SurfaceEnvironment::new(updated_viewport, 1.0, 1.0).with_font_scale(2.0);
+    store.set_surface_environment(&tree, mounted.presenting_surface(), env);
+    mounted.flush(&mut tree, &mut store).unwrap();
+    let delta = mounted.take_delta(&mut store);
+    assert!(
+        grids
+            .apply_delta(&mut tree, &store, Some(&mounted), &delta, |_, _| {})
+            .is_empty()
+    );
+    let plan = grids.get(id).unwrap().plan(&[]);
+    let header_tile = plan
+        .tiles()
+        .iter()
+        .find(|tile| matches!(tile.slot(), GridSlot::Header(_)))
+        .unwrap();
+    let item_tile = plan
+        .tiles()
+        .iter()
+        .find(|tile| matches!(tile.slot(), GridSlot::Item(_)))
+        .unwrap();
+    assert_eq!(header_tile.rect().height, 36.0);
+    assert_eq!(item_tile.rect().width, 64.0);
+    assert_eq!(item_tile.rect().height, 50.0);
+}

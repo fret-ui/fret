@@ -34,9 +34,14 @@ use std::{
     process::ExitCode,
 };
 
-use fret_bindgen::{Generated, Options, RustEdition, generate, generate_with_provider};
+use fret_bindgen::{
+    Generated, Options, RustEdition, TargetLanguage, generate, generate_with_provider,
+};
 use fret_cli::dtcg;
-use fret_data::asset::{AssetProvider, AssetUri};
+use fret_data::{
+    asset::{AssetProvider, AssetUri},
+    schema::EngineSchemaManifest,
+};
 use fret_tooling::{catalog::ProjectCatalog, project::ProjectCompilation};
 
 use files::Sources;
@@ -45,7 +50,8 @@ type CliResult<T> = Result<T, Box<dyn Error>>;
 
 const BINDGEN_USAGE: &str = "<source.fret> [-o|--output|--out <bindings.rs>] [--check] [--root <dir>] \
 [--package @org/pkg=<dir>]... [--builtin] [--catalog <path>] [--entry <component>] [--module <identifier>] \
-[--edition 2015|2018|2021|2024] [--path-type <path=RustType>] [--path-name <path=identifier>] [--action-name <action=identifier>]";
+[--target rust|c99|cpp20|csharp] [--engine-schema <path>] [--edition 2015|2018|2021|2024] \
+[--path-type <path=RustType>] [--path-name <path=identifier>] [--action-name <action=identifier>]";
 const CHECK_USAGE: &str = "Usage: fret check <source.fret|dir> [-A|--allow <rule|group>] [-W|--warn <rule|group>] \
 [-D|--deny <rule|group>] [-F|--forbid <rule|group>] [--root <dir>] \
 [--package @org/pkg=<dir>]... [--builtin] [--catalog <path>] [--entry <component>] [--format human|compact|json|sarif] [--fix] [--deny-warnings] [--schema-json [out.json]] \
@@ -172,6 +178,8 @@ fn source_command(args: impl Iterator<Item = OsString>, check: bool) -> CliResul
     let mut discovery = None;
     let mut check_options = check::Options::default();
     let mut edition = None;
+    let mut target = None;
+    let mut engine_schema = None;
     let mut verify_bindings = false;
     while let Some(arg) = args.next() {
         let flag = arg.to_str();
@@ -196,6 +204,23 @@ fn source_command(args: impl Iterator<Item = OsString>, check: bool) -> CliResul
                 &mut options.module,
                 utf8(next(&mut args, &arg)?)?,
                 "--module",
+            )?,
+            Some("--target") if !check => {
+                let value = utf8(next(&mut args, &arg)?)?;
+                let selected = match value.as_str() {
+                    "rust" => TargetLanguage::Rust,
+                    "c99" => TargetLanguage::C99,
+                    "cpp20" => TargetLanguage::Cpp20,
+                    "csharp" => TargetLanguage::CSharp,
+                    _ => return Err(format!("unsupported bindgen target {value:?}").into()),
+                };
+                set_once(&mut target, selected, "--target")?;
+                options.target = selected;
+            }
+            Some("--engine-schema") if !check => set_once(
+                &mut engine_schema,
+                PathBuf::from(next(&mut args, &arg)?),
+                "--engine-schema",
             )?,
             Some("--edition") if !check => {
                 let value = utf8(next(&mut args, &arg)?)?;
@@ -299,6 +324,13 @@ fn source_command(args: impl Iterator<Item = OsString>, check: bool) -> CliResul
     } else {
         if verify_bindings && output.is_none() {
             return Err("fret bindgen --check requires -o/--output/--out <bindings.rs>".into());
+        }
+        if let Some(schema_path) = engine_schema {
+            let schema_json = fs::read_to_string(&schema_path)
+                .map_err(|error| format!("{}: {error}", schema_path.display()))?;
+            let manifest = EngineSchemaManifest::from_json(&schema_json)
+                .map_err(|error| format!("{}: {error}", schema_path.display()))?;
+            options.engine_schema = Some(manifest);
         }
         let (files, input) = sources.resolve(&input)?;
         let uri = files.project_uri(&input)?;
@@ -511,7 +543,14 @@ fn is_known_source_flag(value: &str, check: bool) -> bool {
     } else {
         matches!(
             value,
-            "--check" | "--module" | "--edition" | "--path-type" | "--path-name" | "--action-name"
+            "--check"
+                | "--module"
+                | "--target"
+                | "--engine-schema"
+                | "--edition"
+                | "--path-type"
+                | "--path-name"
+                | "--action-name"
         )
     }
 }

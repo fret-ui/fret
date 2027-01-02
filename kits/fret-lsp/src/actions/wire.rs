@@ -244,10 +244,10 @@ fn authored_value(
     Some(match kind.as_str() {
         "Bool" => json!(true),
         "Int" => json!(0),
-        "Number" | "Ratio" => json!(0.0),
+        "Number" | "Ratio" | "RatioScale" | "Angle" | "Duration" => json!(0.0),
         "u64" | "RowKey" => unsigned(),
         "String" => json!("text"),
-        "Length" | "Size" | "TrackSize" => json!("180px"),
+        "Length" | "NonPercentLength" | "LineHeight" | "Size" | "TrackSize" => json!("180px"),
         "List" => {
             let item = ty.arguments()?.types().next()?;
             Value::Array(
@@ -409,7 +409,7 @@ impl WireNotes {
             match path(&name).as_str() {
                 "u64" | "RowKey" => self.unsigned = true,
                 "Int" => self.signed = true,
-                "Length" | "NonPercentLength" => self.length = true,
+                "Length" | "NonPercentLength" | "LineHeight" => self.length = true,
                 "Size" => self.size = true,
                 "List" => {
                     if let Some(item) = ty.arguments().and_then(|args| args.types().next()) {
@@ -468,6 +468,48 @@ impl WireNotes {
         }
         if self.size {
             doc.push_str("\n\nHost action `Size` values are portable lengths or `\"auto\"` (`.auto` in Fret). Layout and local events also support `.fit`, `.fill`, fractions, `flex_fit(...)`, `clamp(...)`, `.split_lead` and `.unbounded`.");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_mode_authored_value_handles_all_v1_scalar_types() {
+        let source = r#"@fret(1)
+action on_ratio_scale(value: RatioScale)
+action on_angle(value: Angle)
+action on_duration(value: Duration)
+action on_non_percent(value: NonPercentLength)
+action on_line_height(value: LineHeight)
+export component Main() { text("ok") }
+"#;
+        let uri = "file:///recovery_scalars.fret";
+        let index = Index::new(Default::default());
+        let document = DocumentIndex::new(uri, source);
+        let actions: Vec<_> = document
+            .parse()
+            .root()
+            .descendants()
+            .filter_map(ast::Action::cast)
+            .collect();
+        assert_eq!(actions.len(), 5);
+        for (action, expected) in actions.into_iter().zip([
+            json!(0.0),
+            json!(0.0),
+            json!(0.0),
+            json!("180px"),
+            json!("180px"),
+        ]) {
+            let signature = Signature::read(&document, action.syntax()).unwrap();
+            let Payload::Fields(fields) = &signature.payload else {
+                panic!("expected fields payload");
+            };
+            let mut budget = 64;
+            let value = authored_value(&index, &document, &fields[0].ty, &mut budget);
+            assert_eq!(value, Some(expected), "action {}", signature.host_id);
         }
     }
 }

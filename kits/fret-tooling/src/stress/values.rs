@@ -364,12 +364,39 @@ fn literal_default(shape: &TypeShape, value: &ast::Expr) -> Option<UiValue> {
                     .ok()?,
             ),
             ValueKind::F64 => UiValue::F64(source.replace('_', "").parse().ok()?),
-            ValueKind::Length => UiValue::Length(Length::Px(
-                source.strip_suffix("px")?.replace('_', "").parse().ok()?,
-            )),
+            ValueKind::Length => UiValue::Length(parse_length_literal(source)?),
             _ => return None,
         }),
         _ => None,
+    }
+}
+
+fn parse_length_literal(source: &str) -> Option<Length> {
+    let parse = |raw: &str| {
+        raw.replace('_', "")
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite())
+    };
+    if let Some(raw) = source.strip_suffix("vmin") {
+        Some(Length::Vmin(parse(raw)?))
+    } else if let Some(raw) = source.strip_suffix("vmax") {
+        Some(Length::Vmax(parse(raw)?))
+    } else if let Some(raw) = source.strip_suffix("rem") {
+        Some(Length::Rem(parse(raw)?))
+    } else if let Some(raw) = source.strip_suffix("vw") {
+        Some(Length::Vw(parse(raw)?))
+    } else if let Some(raw) = source.strip_suffix("vh") {
+        Some(Length::Vh(parse(raw)?))
+    } else if let Some(raw) = source
+        .strip_suffix("dp")
+        .or_else(|| source.strip_suffix("px"))
+    {
+        Some(Length::Px(parse(raw)?))
+    } else if let Some(raw) = source.strip_suffix('%') {
+        Some(Length::Percent(parse(raw)?))
+    } else {
+        None
     }
 }
 
@@ -385,4 +412,24 @@ fn key_name(name: &str) -> bool {
         || ["_id", "_key", "Id", "Key"]
             .iter()
             .any(|suffix| name.ends_with(suffix))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_length_literal_supports_all_authored_units() {
+        assert_eq!(parse_length_literal("12px"), Some(Length::Px(12.0)));
+        assert_eq!(parse_length_literal("1_000dp"), Some(Length::Px(1000.0)));
+        assert_eq!(parse_length_literal("1.5rem"), Some(Length::Rem(1.5)));
+        assert_eq!(parse_length_literal("50vw"), Some(Length::Vw(50.0)));
+        assert_eq!(parse_length_literal("25vh"), Some(Length::Vh(25.0)));
+        assert_eq!(parse_length_literal("10vmin"), Some(Length::Vmin(10.0)));
+        assert_eq!(parse_length_literal("90vmax"), Some(Length::Vmax(90.0)));
+        assert_eq!(parse_length_literal("75%"), Some(Length::Percent(75.0)));
+        assert_eq!(parse_length_literal("12"), None);
+        assert_eq!(parse_length_literal("NaNpx"), None);
+        assert_eq!(parse_length_literal("infdp"), None);
+    }
 }

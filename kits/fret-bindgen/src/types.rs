@@ -920,6 +920,7 @@ fn primitive_name(id: u16) -> &'static str {
         "AssetRef<Cursor>",
         "Size",
         "TrackSize",
+        "LineHeight",
     ]
     .get(usize::from(id))
     .copied()
@@ -936,5 +937,17 @@ pub(super) fn scalar_rust(kind: ValueKind) -> &'static str {
         ValueKind::Color => "::fret_render::Color",
         ValueKind::Length => "::fret_core::layout::Length",
         _ => unreachable!("not a public v1 scalar"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::primitive_name;
+    use fret_data::blueprint::type_table::TY_LINE_HEIGHT_ID;
+
+    #[test]
+    fn primitive_name_includes_line_height() {
+        assert_eq!(TY_LINE_HEIGHT_ID, 22);
+        assert_eq!(primitive_name(TY_LINE_HEIGHT_ID), "LineHeight");
     }
 }

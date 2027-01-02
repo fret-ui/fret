@@ -1359,3 +1359,46 @@ export component Main() wraps headless::Select {
         "{rtl_fail}"
     );
 }
+
+#[test]
+fn preview_accepts_crisp_edges_and_reduced_transparency_flags() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("flags.fret");
+    let png_out = dir.path().join("crisp.png");
+    fs::write(
+        &file,
+        r#"@fret(1)
+export component Main() {
+    frame &panel(
+        w: 120px,
+        h: 60px,
+        radius: 6px,
+        bg: #223344,
+        backdrop_blur: 12px,
+    ) {
+        text("hello")
+    }
+}
+"#,
+    )
+    .unwrap();
+    let report = preview(
+        &[
+            file.to_str().unwrap(),
+            "--size=160x100",
+            "--crisp-edges",
+            "--reduced-transparency",
+            "-o",
+            png_out.to_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(phase(&report, "pixels"), "passed", "{report}");
+    assert_eq!(report["fixture"]["crisp_edges"], json!(true), "{report}");
+    assert_eq!(
+        report["fixture"]["reduced_transparency"],
+        json!(true),
+        "{report}"
+    );
+    assert!(png_out.exists(), "expected crisp-edges PNG output");
+}

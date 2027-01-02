@@ -53,7 +53,7 @@ use self::{
 
 pub(super) const USAGE: &str = "Usage: fret preview <source.fret> [--entry <component>] [--inspect] [--check] \
 [-o|--output|--out <preview.png>] [--format human|json] [--theme light|dark|high-contrast] \
-[--size <width>x<height>] [--scale <dpi-scale>] [--rtl] [--reduced-motion] [--coarse] [--allow-infinite-motion] [--pseudo-l10n] [--data <mock.json>] \
+[--size <width>x<height>] [--scale <dpi-scale>] [--rtl] [--reduced-motion] [--reduced-transparency] [--crisp-edges] [--coarse] [--allow-infinite-motion] [--pseudo-l10n] [--data <mock.json>] \
 [--text-scale <factor>] [--input-role <role=seat>]... [--focus <key>|--focus-first] [--resting-border <key>] \
 [--oracle] [--trace] [--overlay <annotated.png>] \
 [--backend cpu|gpu] [--root <dir>] [--package @org/pkg=<dir>]... [--builtin] [--catalog <path>]";
@@ -89,6 +89,8 @@ pub(super) struct PreviewOptions {
     pub theme: PreviewTheme,
     pub rtl: bool,
     pub reduced_motion: bool,
+    pub reduced_transparency: bool,
+    pub crisp_edges: bool,
     pub coarse: bool,
     pub allow_infinite_motion: bool,
     pub pseudo_l10n: bool,
@@ -128,6 +130,8 @@ impl Default for PreviewOptions {
             theme: PreviewTheme::default(),
             rtl: false,
             reduced_motion: false,
+            reduced_transparency: false,
+            crisp_edges: false,
             coarse: false,
             allow_infinite_motion: false,
             pseudo_l10n: false,
@@ -1836,6 +1840,8 @@ pub(super) fn run_with_defaults(
             Some("--json") => json = true,
             Some("--rtl") => options.rtl = true,
             Some("--reduced-motion") => options.reduced_motion = true,
+            Some("--reduced-transparency") => options.reduced_transparency = true,
+            Some("--crisp-edges") => options.crisp_edges = true,
             Some("--coarse") => options.coarse = true,
             Some("--allow-infinite-motion") => options.allow_infinite_motion = true,
             Some("--focus-first") => options.probe_first_focus = true,

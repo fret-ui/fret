@@ -36,3 +36,15 @@ png.workspace = true
 
 [lints]
 workspace = true
+
+[[test]]
+name = "inline_prompt_host"
+required-features = ["editor-view"]
+
+[[test]]
+name = "render"
+required-features = ["editor-view"]
+
+[[test]]
+name = "views"
+required-features = ["editor-view"]
