@@ -1,0 +1,415 @@
+// fret-story {"schema": 1, "title": "Adaptive application shell", "symbols": ["AppBreakpoints", "AppShell", "MasterDetail", "SettingsShell"], "viewport": [1280, 760]}
+@fret(1)
+@story("app.adaptive-shell")
+
+import {
+    AppBreakpoints,
+    AppCompactNav,
+    AppNavItem,
+    AppShell,
+    AppShellVariant,
+    AppTokens,
+    Badge,
+    Button,
+    Card,
+    ChoiceItem,
+    FieldGroup,
+    Input,
+    ListRow,
+    MasterDetail,
+    SegmentedControl,
+    SettingsRow,
+    SettingsShell,
+    StatusTone,
+    Switch,
+    TextArea,
+} from "@fret_ui/app"
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+export import "./support/themes/index.fret"
+
+struct IncidentRecord {
+    id: RowKey
+    code: String
+    title: String
+    site: String
+    status: String
+    tone: StatusTone
+    owner: String
+    updated: String
+    summary: String
+}
+
+const nav_items: List<AppNavItem> = [
+    { id: 1u64, label: "Incidents", icon: $Icons.warning, badge: "3" },
+    { id: 2u64, label: "Assets", icon: $Icons.folder },
+    { id: 3u64, label: "Settings", icon: $Icons.settings },
+    { id: 4u64, label: "Archive", icon: $Icons.lock, disabled: true },
+]
+
+const settings_categories: List<AppNavItem> = [
+    { id: 1u64, label: "General", icon: $Icons.sliders },
+    { id: 2u64, label: "Alerts", icon: $Icons.warning, badge: "2" },
+    { id: 3u64, label: "Access", icon: $Icons.lock },
+]
+
+const compact_nav_choices: List<ChoiceItem> = [
+    { id: 1u64, label: "Drawer" },
+    { id: 2u64, label: "Bottom bar" },
+]
+
+const incidents: List<IncidentRecord> = [
+    {
+        id: 101u64,
+        code: "INC-418",
+        title: "Substation 4 feeder voltage dip",
+        site: "North Grid · Bay B",
+        status: "Active",
+        tone: .Danger,
+        owner: "Maya Chen",
+        updated: "4 min ago",
+        summary: "Phase B dropped 6.2% following automated capacitor switchover. Backup bus is synced and awaiting operator sign-off.",
+    },
+    {
+        id: 102u64,
+        code: "INC-417",
+        title: "Telemetry gateway packet backlog",
+        site: "Harbor Relay",
+        status: "Monitoring",
+        tone: .Warning,
+        owner: "Luca Rossi",
+        updated: "19 min ago",
+        summary: "Edge collector queue rose above 1,200 frames during link failover. Throughput stabilized after routing traffic to link B.",
+    },
+    {
+        id: 103u64,
+        code: "INC-416",
+        title: "Cooling loop sensor calibration",
+        site: "West Annex",
+        status: "Scheduled",
+        tone: .Info,
+        owner: "Ana Costa",
+        updated: "42 min ago",
+        summary: "Differential probe drift reached 0.4 C during overnight self-check. Maintenance window is booked for 02:00 UTC.",
+    },
+    {
+        id: 104u64,
+        code: "INC-415",
+        title: "Backup generator weekly load test",
+        site: "Central Yard",
+        status: "Resolved",
+        tone: .Success,
+        owner: "Sam Park",
+        updated: "2 hours ago",
+        summary: "Transfer switch completed 30-minute load cycle within nominal frequency and oil pressure tolerances.",
+    },
+]
+
+export component AdaptiveShellDemo(
+    inout active_nav: RowKey? = state(1u64),
+    inout sidebar_collapsed: Bool = state(false),
+    inout drawer_open: Bool = state(false),
+    inout aside_open: Bool = state(false),
+    inout showing_detail: Bool = state(false),
+) {
+    state compact_choice: RowKey? = 1u64
+    state inset_canvas: Bool = false
+    state selected_incident: Int = 0
+    state quick_draft: String = "Confirm substation telemetry before switching to backup feed."
+    state incident_notes: String = "Verified phase sync on bus B. Dispatch crew standing by for confirmation."
+    state acknowledged: Bool = false
+    state settings_tab: RowKey? = 1u64
+    state region_name: String = "North Grid"
+    state saved_region: String = "North Grid"
+    state auto_escalate: Bool = true
+    state saved_auto_escalate: Bool = true
+    state quiet_hours: Bool = false
+    state saved_quiet_hours: Bool = false
+
+    let compact_mode: AppCompactNav = compact_choice == 2u64 ? .BottomBar : .Drawer
+    let shell_variant: AppShellVariant = inset_canvas ? .Inset : .Default
+    let current = incidents[selected_incident]
+    let settings_dirty = region_name != saved_region || auto_escalate != saved_auto_escalate || quiet_hours != saved_quiet_hours
+
+    AppShell(
+        items: nav_items,
+        active <=>? active_nav,
+        sidebar_collapsed <=>? sidebar_collapsed,
+        drawer_open <=>? drawer_open,
+        aside_open <=>? aside_open,
+        title: "Field Operations",
+        nav_label: "Workspace",
+        aside_title: "Incident Inspector",
+        compact_nav: compact_mode,
+        variant: shell_variant,
+        w: 100vw,
+        h: clamp(0dp, 100vh, 100%),
+    ) {
+        fill header {
+            flow(
+                w: 100%,
+                h: .fit,
+                dir: .row,
+                wrap: true,
+                align_y: .center,
+                distribute: .end,
+                gap: $AppTokens.space.sm,
+            ) {
+                SegmentedControl(
+                    label: "Compact navigation",
+                    items: compact_nav_choices,
+                    selected <=> compact_choice,
+                )
+                Button(label: inset_canvas ? "Default" : "Inset", variant: .Outline, size: .Sm) {
+                    on activate => set inset_canvas = !inset_canvas
+                }
+            }
+        }
+        fill nav_header {
+            row(
+                w: 100%,
+                h: .fit,
+                pad_x: $AppTokens.space.sm,
+                pad_y: $AppTokens.space.xs,
+                align_y: .center,
+                gap: $AppTokens.space.xs,
+            ) {
+                Badge(label: "Live", tone: .Success, dot: true, size: .Sm)
+                text(
+                    region_name,
+                    w: 1fr,
+                    font_size: $AppTokens.font.size_xs,
+                    color: $AppTokens.text.secondary,
+                    truncate: true,
+                )
+            }
+        }
+        fill nav_footer {
+            row(
+                w: 100%,
+                h: .fit,
+                pad_x: $AppTokens.space.sm,
+                pad_y: $AppTokens.space.xs,
+                align_y: .center,
+                gap: $AppTokens.space.xs,
+            ) {
+                Icon(
+                    glyph: $Icons.info,
+                    size: 14dp,
+                    color: $AppTokens.text.muted,
+                    a11y: .decorative,
+                )
+                text(
+                    "Shift B · On call",
+                    w: 1fr,
+                    font_size: $AppTokens.font.size_xs,
+                    color: $AppTokens.text.secondary,
+                    truncate: true,
+                )
+            }
+        }
+        fill aside {
+            scroll_view(
+                w: 100%,
+                h: 1fr,
+                axis: .y,
+                pad: $AppTokens.space.md,
+                gap: $AppTokens.space.md,
+            ) {
+                col(w: 100%, h: .fit, gap: $AppTokens.space.sm) {
+                    row(w: 100%, h: .fit, align_y: .center, gap: $AppTokens.space.sm) {
+                        text(
+                            current.code,
+                            font_size: $AppTokens.font.size_sm,
+                            font_weight: 600,
+                            direction: .ltr,
+                            selectable: true,
+                        )
+                        Badge(label: current.status, tone: current.tone, size: .Sm)
+                    }
+                    Card(title: "Telemetry snapshot") {
+                        SettingsRow(label: "Owner", unit: current.owner, divider: true)
+                        SettingsRow(label: "Location", unit: current.site, divider: true)
+                        SettingsRow(label: "Updated", unit: current.updated)
+                    }
+                    Card(title: "Shift handoff") {
+                        text(
+                            quick_draft,
+                            w: 100%,
+                            font_size: $AppTokens.font.size_sm,
+                            color: $AppTokens.text.secondary,
+                            overflow_wrap: .anywhere,
+                            selectable: true,
+                        )
+                    }
+                }
+            }
+        }
+        col(w: 100%, h: 1fr, overflow: .clip) {
+            row(
+                w: 100%,
+                h: .fit,
+                pad_x: $AppTokens.space.md,
+                pad_y: $AppTokens.space.sm,
+                gap: $AppTokens.space.sm,
+                align_y: .center,
+                border_bottom: { width: $AppTokens.space.hairline, color: $AppTokens.border.subtle },
+            ) {
+                when .high_contrast { border_bottom_color: $AppTokens.border.strong }
+                Input(
+                    label: "Shift log note",
+                    placeholder: "Record handoff note…",
+                    value <=> quick_draft,
+                    w: 1fr,
+                )
+            }
+            if active_nav == 3u64 {
+                SettingsShell(
+                    title: "Dispatch preferences",
+                    description: "Configure routing defaults and escalation thresholds for this console.",
+                    categories: settings_categories,
+                    active <=> settings_tab,
+                    dirty: settings_dirty,
+                    max_width: $AppBreakpoints.max_content_width,
+                ) {
+                    fill header_actions {
+                        Badge(
+                            label: settings_dirty ? "Unsaved" : "Synced",
+                            tone: settings_dirty ? .Warning : .Success,
+                            dot: true,
+                        )
+                    }
+                    fill footer_status {
+                        text(
+                            settings_dirty ? "Uncommitted dispatch changes" : "All settings match saved profile",
+                            role: .status,
+                            overflow_wrap: .anywhere,
+                        )
+                    }
+                    fill footer_actions {
+                        Button(
+                            label: "Discard",
+                            variant: .Outline,
+                            size: .Sm,
+                            disabled: !settings_dirty,
+                        ) {
+                            on activate => {
+                                set region_name = saved_region
+                                set auto_escalate = saved_auto_escalate
+                                set quiet_hours = saved_quiet_hours
+                            }
+                        }
+                        Button(
+                            label: "Save changes",
+                            variant: .Solid,
+                            size: .Sm,
+                            disabled: !settings_dirty,
+                        ) {
+                            on activate => {
+                                set saved_region = region_name
+                                set saved_auto_escalate = auto_escalate
+                                set saved_quiet_hours = quiet_hours
+                            }
+                        }
+                    }
+                    FieldGroup(title: "Control room") {
+                        Input(
+                            label: "Primary region",
+                            description: "Displayed in the navigation badge and exported shift logs.",
+                            value <=> region_name,
+                            w: clamp(160dp, 320dp, 100%),
+                        )
+                        SettingsRow(
+                            label: "Automatic escalation",
+                            description: "Page the secondary lead if an active incident stays unacknowledged for 15 minutes.",
+                            divider: true,
+                        ) {
+                            Switch(label: "Automatic escalation", checked <=> auto_escalate)
+                        }
+                        SettingsRow(
+                            label: "Quiet hours filter",
+                            description: "Suppress low-severity scheduled notices overnight.",
+                        ) {
+                            Switch(label: "Quiet hours filter", checked <=> quiet_hours)
+                        }
+                    }
+                }
+            } else {
+                MasterDetail(
+                    showing_detail <=>? showing_detail,
+                    detail_title: f"{current.code} · {current.title}",
+                ) {
+                    fill list {
+                        scroll_view(
+                            w: 100%,
+                            h: 100%,
+                            axis: .y,
+                            overscroll: .contain,
+                            pad: $AppTokens.space.sm,
+                        ) {
+                            col(w: 100%, h: .fit, gap: $AppTokens.space.xs) {
+                                for item, index in incidents key item.id {
+                                    ListRow(
+                                        title: item.title,
+                                        subtitle: f"{item.code} · {item.site}",
+                                        selected: index == selected_incident,
+                                    ) {
+                                        on activate => {
+                                            set selected_incident = index
+                                            set showing_detail = true
+                                        }
+                                        fill trailing {
+                                            Badge(label: item.status, tone: item.tone, size: .Sm)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    fill detail_actions {
+                        Badge(
+                            label: acknowledged ? "Acknowledged" : current.status,
+                            tone: acknowledged ? .Success : current.tone,
+                            size: .Sm,
+                        )
+                        Button(
+                            label: acknowledged ? "Reopen" : "Acknowledge",
+                            variant: acknowledged ? .Outline : .Solid,
+                            size: .Sm,
+                        ) {
+                            on activate => set acknowledged = !acknowledged
+                        }
+                    }
+                    fill detail {
+                        scroll_view(
+                            w: 100%,
+                            h: 100%,
+                            axis: .y,
+                            overscroll: .contain,
+                            pad: $AppTokens.space.lg,
+                        ) {
+                            col(w: 100%, h: .fit, gap: $AppTokens.space.md) {
+                                Card(title: current.site) {
+                                    text(
+                                        current.summary,
+                                        w: 100%,
+                                        color: $AppTokens.text.secondary,
+                                        line_height: $AppTokens.font.leading_relaxed,
+                                        overflow_wrap: .anywhere,
+                                        selectable: true,
+                                    )
+                                }
+                                TextArea(label: "Operator response log", value <=> incident_notes)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Story() {
+    AdaptiveShellDemo()
+}

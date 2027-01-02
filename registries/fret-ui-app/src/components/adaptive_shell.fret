@@ -1,0 +1,889 @@
+@fret(1)
+import "../themes/accent.fret" as brand
+
+import "../themes/radius.fret" as radii
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+import { AppBreakpoints } from "../themes/breakpoints.fret"
+
+import { app_target } from "../themes/comfortable.fret"
+
+import { AppTokens } from "../themes/light.fret"
+
+import { ActionBar } from "./action_bar.fret"
+
+import { Badge } from "./badge.fret"
+
+import { Button, IconButton } from "./button.fret"
+
+import { SolidFocusSkin } from "./chrome.fret"
+
+import { SheetContent, SheetHeader, SheetRoot, SheetTitle } from "./edge_overlays.fret"
+
+import { InteractiveSurfaceMotionSkin, PopupMotionSkin } from "./overlay_motion.fret"
+
+import { PageHeader } from "./page_header.fret"
+
+import { PopupSurfaceSkin } from "./popup_chrome.fret"
+
+export enum AppCompactNav { Drawer, BottomBar }
+
+export enum AppShellVariant { Default, Inset }
+
+export struct AppNavItem {
+    id: RowKey
+    label: String
+    icon: AssetRef<Icon>
+    badge: String = ""
+    disabled: Bool = false
+}
+
+fn rail_button_width(coarse: Bool) -> Length = coarse ? 48dp : 36dp
+
+fn rail_pane_width(coarse: Bool) -> Length = coarse ? 60dp : 48dp
+
+export skin AppShellCanvasSkin(inset: Bool) {
+    when inset {
+        bg: $AppTokens.surface.raised
+        radius: radii::radius_xl()
+        corner_smoothing: radii::radius_smoothing()
+        border: { width: $AppTokens.space.hairline, color: $AppTokens.border.ring }
+        when .high_contrast { border_color: $AppTokens.border.strong }
+    }
+}
+
+export skin AppShellNavItemSkin(current: Bool, coarse: Bool) {
+    h: clamp(app_target(coarse, 32dp), .fit, .unbounded)
+    // Keep the icon centered in the rail and aligned when the sidebar expands.
+    pad_start: max(0dp, rail_button_width(coarse) * 0.5 - 1px - 0.5rem)
+    pad_end: $AppTokens.space.sm
+    pad_y: 0.25rem
+    gap: $AppTokens.space.sm
+    cursor: .default
+    ...InteractiveSurfaceMotionSkin
+    ...SolidFocusSkin(inset: true)
+    radius: radii::radius_md()
+    corner_smoothing: radii::radius_smoothing()
+    border: { width: 1px, color: .transparent }
+    color: $AppTokens.text.primary
+    font_size: $AppTokens.font.size_md
+    line_height: $AppTokens.font.line_height
+    when current {
+        bg: $AppTokens.surface.hover
+        border_color: $AppTokens.border.subtle
+        font_weight: 500
+        when .high_contrast {
+            border_color: brand::solid_selection()
+            when .hover { border_color: brand::solid_selection_hover() }
+            when !.pressed { bg: $AppTokens.accent.selection_subtle }
+        }
+    }
+    when .pressed { bg: $AppTokens.surface.pressed }
+    else when .hover && !current { bg: $AppTokens.surface.hover }
+    when .disabled {
+        color: $AppTokens.text.disabled
+        when .high_contrast {
+            color: $AppTokens.text.primary
+            border_style: .dashed
+            border_color: $AppTokens.text.primary
+        }
+    }
+}
+
+export skin AppShellBottomNavItemSkin(current: Bool, coarse: Bool) {
+    h: clamp(app_target(coarse, 48dp), .fit, .unbounded)
+    pad_x: $AppTokens.space.xs
+    pad_y: $AppTokens.space.xs
+    gap: 2dp
+    cursor: .default
+    ...InteractiveSurfaceMotionSkin
+    ...SolidFocusSkin(inset: true)
+    radius: radii::radius_md()
+    corner_smoothing: radii::radius_smoothing()
+    border: { width: 1px, color: .transparent }
+    color: $AppTokens.text.primary
+    font_size: $AppTokens.font.size_xs
+    line_height: $AppTokens.font.leading_snug
+    when current {
+        bg: $AppTokens.surface.hover
+        border_color: $AppTokens.border.subtle
+        font_weight: 600
+        when .high_contrast {
+            border_color: brand::solid_selection()
+            when .hover { border_color: brand::solid_selection_hover() }
+            when !.pressed { bg: $AppTokens.accent.selection_subtle }
+        }
+    }
+    when .pressed { bg: $AppTokens.surface.pressed }
+    else when .hover && !current { bg: $AppTokens.surface.hover }
+    when .disabled {
+        color: $AppTokens.text.disabled
+        when .high_contrast {
+            color: $AppTokens.text.primary
+            border_style: .dashed
+            border_color: $AppTokens.text.primary
+        }
+    }
+}
+
+export skin AppShellCategoryPillSkin(current: Bool, coarse: Bool) {
+    h: clamp(app_target(coarse, 32dp), .fit, .unbounded)
+    pad_x: $AppTokens.space.md
+    pad_y: $AppTokens.space.xs
+    gap: $AppTokens.space.xs
+    cursor: .default
+    ...InteractiveSurfaceMotionSkin
+    ...SolidFocusSkin(inset: true)
+    radius: radii::radius_md()
+    corner_smoothing: radii::radius_smoothing()
+    border: { width: 1px, color: .transparent }
+    color: $AppTokens.text.primary
+    font_size: $AppTokens.font.size_sm
+    line_height: $AppTokens.font.line_height
+    when current {
+        bg: $AppTokens.surface.hover
+        border_color: $AppTokens.border.subtle
+        font_weight: 500
+        when .high_contrast {
+            border_color: brand::solid_selection()
+            when .hover { border_color: brand::solid_selection_hover() }
+            when !.pressed { bg: $AppTokens.accent.selection_subtle }
+        }
+    }
+    when .pressed { bg: $AppTokens.surface.pressed }
+    else when .hover && !current { bg: $AppTokens.surface.hover }
+    when .disabled {
+        color: $AppTokens.text.disabled
+        when .high_contrast {
+            color: $AppTokens.text.primary
+            border_style: .dashed
+            border_color: $AppTokens.text.primary
+        }
+    }
+}
+
+component AdaptiveNavHint(label: String, collapsed: Bool) wraps headless::Tooltip {
+    col(
+        w: 100%,
+        h: .fit,
+        trigger_wrapper: true,
+        only_when_truncated: !collapsed,
+        delay: $AppTokens.motion.slow,
+        placement: .right,
+    ) {
+        row(w: 100%, h: .fit, hit: .passthrough) @wire(headless::Tooltip::Trigger) {
+            slot
+        }
+        text(
+            label,
+            w: clamp(0dp, .fit, min(240dp, max(0dp, 100vw - 16dp))),
+            h: clamp(0dp, .fit, max(0dp, 100vh - 16dp)),
+            skin: [PopupSurfaceSkin(inverted: true), PopupMotionSkin],
+            pad_x: $AppTokens.space.sm,
+            pad_y: $AppTokens.space.xs,
+            overflow_wrap: .anywhere,
+            hit: .none,
+        ) @wire(headless::Tooltip::Content)
+    }
+}
+
+component AdaptiveNavButton(
+    item: AppNavItem,
+    current: Bool,
+    collapsed: Bool = false,
+    adaptive_rail: Bool = false,
+) wraps headless::Button {
+    event activate()
+    row(
+        w: 100%,
+        skin: AppShellNavItemSkin(current: current, coarse: $env.pointer_coarse),
+        align_x: .start,
+        align_y: .center,
+        a11y_label: item.label,
+        aria_current: current ? .page : null,
+        disabled: item.disabled,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
+        on press => emit self::activate()
+        Icon(glyph: item.icon, size: 1rem, a11y: .decorative)
+        text(
+            item.label,
+            w: 1fr,
+            text_align: .start,
+            max_lines: 1,
+            truncate: true,
+            a11y: .decorative,
+            hit: .none,
+        ) {
+            when collapsed { display: .none }
+            when adaptive_rail && container.w < $AppBreakpoints.expanded { display: .none }
+        }
+        if item.badge != "" {
+            frame(w: .fit, h: .fit, a11y: .decorative, hit: .none) {
+                when collapsed { display: .none }
+                when adaptive_rail && container.w < $AppBreakpoints.expanded { display: .none }
+                Badge(label: item.badge, variant: .Secondary, size: .Sm, pill: true)
+            }
+        }
+    }
+}
+
+component AdaptiveBottomNavButton(item: AppNavItem, current: Bool) wraps headless::Button {
+    event activate()
+    col(
+        w: 1fr,
+        skin: AppShellBottomNavItemSkin(current: current, coarse: $env.pointer_coarse),
+        align_x: .center,
+        align_y: .center,
+        a11y_label: item.label,
+        aria_current: current ? .page : null,
+        disabled: item.disabled,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
+        on press => emit self::activate()
+        row(w: .fit, h: .fit, align_y: .center, gap: $AppTokens.space.xs, hit: .none) {
+            Icon(glyph: item.icon, size: 1rem, a11y: .decorative)
+            if item.badge != "" {
+                Badge(label: item.badge, variant: .Secondary, size: .Sm, pill: true)
+            }
+        }
+        text(
+            item.label,
+            w: 100%,
+            color: current ? $AppTokens.text.primary : $AppTokens.text.secondary,
+            text_align: .center,
+            max_lines: 1,
+            truncate: true,
+            a11y: .decorative,
+            hit: .none,
+        )
+    }
+}
+
+component AdaptiveCategoryPill(item: AppNavItem, current: Bool) wraps headless::Button {
+    event activate()
+    row(
+        w: .fit,
+        skin: AppShellCategoryPillSkin(current: current, coarse: $env.pointer_coarse),
+        align_x: .center,
+        align_y: .center,
+        a11y_label: item.label,
+        aria_current: current ? .page : null,
+        disabled: item.disabled,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
+        on press => emit self::activate()
+        Icon(glyph: item.icon, size: 1rem, a11y: .decorative)
+        text(item.label, max_lines: 1, a11y: .decorative, hit: .none)
+        if item.badge != "" {
+            Badge(label: item.badge, variant: .Secondary, size: .Sm, pill: true)
+        }
+    }
+}
+
+component AdaptiveNavScrollList(
+    items: List<AppNavItem> = [],
+    active: RowKey? = null,
+    collapsed: Bool = false,
+) {
+    event select(RowKey)
+    scroll_view(w: 100%, h: 1fr, axis: .y, overscroll: .contain) {
+        col(w: 100%, h: .fit, gap: $AppTokens.space.xs) {
+            for item in items key item.id {
+                AdaptiveNavHint(label: item.label, collapsed: collapsed) {
+                    AdaptiveNavButton(
+                        item: item,
+                        current: item.id == active,
+                        collapsed: collapsed,
+                        adaptive_rail: true,
+                    ) {
+                        on activate => emit self::select(item.id)
+                    }
+                }
+            }
+        }
+    }
+}
+
+component AdaptiveCollapseToggle(collapsed: Bool) wraps headless::Button {
+    event activate()
+    let coarse = $env.pointer_coarse
+    let side = rail_button_width(coarse)
+    row(
+        w: side,
+        h: side,
+        skin: AppShellNavItemSkin(current: false, coarse: coarse),
+        pad_start: 0dp,
+        pad_end: 0dp,
+        pad_y: 0dp,
+        align_x: .center,
+        align_y: .center,
+        a11y_label: collapsed ? t("fret-ui-app-sidebar-expand") : t("fret-ui-app-sidebar-collapse"),
+        aria_expanded: !collapsed,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
+        on press => emit self::activate()
+        Icon(glyph: $Icons.menu, size: 1rem, a11y: .decorative)
+    }
+}
+
+/// Adaptive application shell that transitions across compact, medium icon rail,
+/// expanded sidebar, and large supporting-pane layouts without recreating its main slot.
+export component AppShell(
+    items: List<AppNavItem>,
+    inout active: RowKey? = state(null),
+    inout sidebar_collapsed: Bool = state(false),
+    inout drawer_open: Bool = state(false),
+    inout aside_open: Bool = state(false),
+    title: String = "",
+    nav_label: String = t("fret-ui-app-sidebar-navigation"),
+    aside_title: String = t("fret-ui-app-shell-inspector"),
+    compact_nav: AppCompactNav = .Drawer,
+    variant: AppShellVariant = .Default,
+    sidebar_width: Length = 240dp,
+    aside_width: Length = 300dp,
+    respect_safe_area: Bool = true,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    event navigate(RowKey)
+    let coarse = $env.pointer_coarse
+    let inset = variant == .Inset
+    let rail_width = rail_pane_width(coarse)
+    let has_header = has_slot(header)
+    let has_aside = has_slot(aside)
+    let has_footer = has_slot(footer)
+    let safe_top = respect_safe_area ? $view.safe_top : 0dp
+    let safe_bottom = respect_safe_area ? max($view.safe_bottom, $env.keyboard_inset_bottom) : 0dp
+    let safe_start = respect_safe_area ? $view.safe_start : 0dp
+    let safe_end = respect_safe_area ? $view.safe_end : 0dp
+    let show_top_bar = has_header || title != "" || has_aside || compact_nav == .Drawer
+    col(
+        key: "app_shell",
+        w: 100%,
+        h: 100%,
+        pad_top: safe_top,
+        pad_start: safe_start,
+        pad_end: safe_end,
+        bg: $AppTokens.surface.base,
+        color: $AppTokens.text.primary,
+        text_style: $AppTokens.font.body,
+        ...root,
+    ) @container(axis: .inline) as export part root: Skin<Layout, Paint, Typography> {
+        if show_top_bar {
+            row(
+                key: "app_shell_header",
+                w: 100%,
+                h: clamp(app_target(coarse, 44dp), .fit, .unbounded),
+                pad_x: $AppTokens.space.md,
+                pad_y: $AppTokens.space.xs,
+                gap: $AppTokens.space.sm,
+                align_y: .center,
+                bg: $AppTokens.surface.base,
+                border_bottom: { width: $AppTokens.space.hairline, color: $AppTokens.border.subtle },
+            ) as export part header: Skin<Layout, Paint, Typography> {
+                when .high_contrast { border_bottom_color: $AppTokens.border.strong }
+                when !has_header && title == "" && !has_aside && container.w >= $AppBreakpoints.medium {
+                    display: .none
+                }
+                when !has_header && title == "" && compact_nav == .BottomBar && container.w >= $AppBreakpoints.large {
+                    display: .none
+                }
+                if compact_nav == .Drawer {
+                    frame(w: .fit, h: .fit) {
+                        when container.w >= $AppBreakpoints.medium { display: .none }
+                        IconButton(
+                            icon: $Icons.menu,
+                            a11y_label: t("fret-ui-app-shell-open-menu"),
+                            variant: .Ghost,
+                            size: .Sm,
+                            aria_expanded: drawer_open,
+                        ) {
+                            on activate => emit write_intent(drawer_open, !drawer_open)
+                        }
+                    }
+                }
+                if title != "" {
+                    text(
+                        title,
+                        w: clamp(0dp, .fit, 1fr),
+                        font_size: $AppTokens.font.size_lg,
+                        font_weight: 600,
+                        line_height: $AppTokens.font.leading_snug,
+                        max_lines: 1,
+                        truncate: true,
+                        role: .heading,
+                        heading_level: 1,
+                    ) as export part title: Skin<Paint, Typography>
+                }
+                row(w: 1fr, h: .fit, align_y: .center, gap: $AppTokens.space.sm) {
+                    if has_header {
+                        slot header
+                    }
+                }
+                if has_aside {
+                    frame(w: .fit, h: .fit) {
+                        when container.w >= $AppBreakpoints.large { display: .none }
+                        IconButton(
+                            icon: $Icons.sliders,
+                            a11y_label: aside_title,
+                            variant: .Ghost,
+                            size: .Sm,
+                            selected: aside_open,
+                            aria_expanded: aside_open,
+                        ) {
+                            on activate => emit write_intent(aside_open, !aside_open)
+                        }
+                    }
+                }
+            }
+        }
+        row(
+            key: "app_shell_body",
+            w: 100%,
+            h: 1fr,
+            align_y: .stretch,
+            overflow: .clip,
+            pad_bottom: has_footer ? 0dp : safe_bottom,
+        ) {
+            when !has_footer && compact_nav == .BottomBar && container.w < $AppBreakpoints.medium {
+                pad_bottom: 0dp
+            }
+            col(
+                key: "app_shell_nav",
+                w: sidebar_collapsed ? rail_width : sidebar_width,
+                h: 100%,
+                pad: 6dp,
+                gap: $AppTokens.space.sm,
+                bg: $AppTokens.surface.base,
+                border_end: {
+                    width: inset ? 0px : $AppTokens.space.hairline,
+                    color: $AppTokens.border.subtle,
+                },
+                overflow: .clip,
+                role: .navigation,
+                a11y_label: nav_label,
+            ) as export part navigation: Skin<Layout, Paint, Typography> {
+                when !inset && .high_contrast { border_end_color: $AppTokens.border.strong }
+                when container.w < $AppBreakpoints.medium { display: .none }
+                when container.w >= $AppBreakpoints.medium && container.w < $AppBreakpoints.expanded {
+                    w: rail_width
+                }
+                row(w: 100%, h: .fit, align_y: .center, gap: $AppTokens.space.xs) {
+                    when container.w < $AppBreakpoints.expanded { display: .none }
+                    AdaptiveCollapseToggle(collapsed: sidebar_collapsed) {
+                        on activate => emit write_intent(sidebar_collapsed, !sidebar_collapsed)
+                    }
+                    text(
+                        nav_label,
+                        w: 1fr,
+                        pad_start: $AppTokens.space.xs,
+                        font_size: $AppTokens.font.size_sm,
+                        font_weight: 600,
+                        text_align: .start,
+                        max_lines: 1,
+                        truncate: true,
+                        a11y: .decorative,
+                        hit: .none,
+                    ) {
+                        when sidebar_collapsed { display: .none }
+                    }
+                }
+                if has_slot(nav_header) {
+                    col(w: 100%, h: .fit, gap: $AppTokens.space.xs) {
+                        when sidebar_collapsed { display: .none }
+                        when container.w < $AppBreakpoints.expanded { display: .none }
+                        slot nav_header
+                    }
+                }
+                AdaptiveNavScrollList(items: items, active: active, collapsed: sidebar_collapsed) {
+                    on select(id) => {
+                        emit write_intent(active, id)
+                        emit self::navigate(id)
+                    }
+                }
+                if has_slot(nav_footer) {
+                    col(w: 100%, h: .fit, gap: $AppTokens.space.xs) {
+                        when sidebar_collapsed { display: .none }
+                        when container.w < $AppBreakpoints.expanded { display: .none }
+                        slot nav_footer
+                    }
+                }
+            }
+            col(
+                key: "app_shell_main_host",
+                w: 1fr,
+                h: 100%,
+                pad: inset ? $AppTokens.space.sm : 0dp,
+                overflow: .clip,
+                role: .main,
+            ) as export part main: Skin<Layout, Paint, Typography> {
+                when has_aside && aside_open && container.w < $AppBreakpoints.medium {
+                    display: .none
+                }
+                col(
+                    key: "app_shell_main_canvas",
+                    w: 100%,
+                    h: 1fr,
+                    skin: AppShellCanvasSkin(inset: inset),
+                    overflow: .clip,
+                ) {
+                    slot
+                }
+            }
+            if has_aside {
+                col(
+                    key: "app_shell_aside",
+                    w: aside_width,
+                    h: 100%,
+                    bg: $AppTokens.surface.base,
+                    border_start: {
+                        width: $AppTokens.space.hairline,
+                        color: $AppTokens.border.subtle,
+                    },
+                    overflow: .clip,
+                    role: .region,
+                    a11y_label: aside_title,
+                ) as export part aside: Skin<Layout, Paint, Typography> {
+                    when .high_contrast { border_start_color: $AppTokens.border.strong }
+                    when !aside_open && container.w < $AppBreakpoints.large { display: .none }
+                    when aside_open && container.w < $AppBreakpoints.medium {
+                        w: 100%
+                        border_start_color: .transparent
+                    }
+                    row(
+                        w: 100%,
+                        h: clamp(app_target(coarse, 40dp), .fit, .unbounded),
+                        pad_x: $AppTokens.space.md,
+                        pad_y: $AppTokens.space.xs,
+                        gap: $AppTokens.space.sm,
+                        align_y: .center,
+                        border_bottom: {
+                            width: $AppTokens.space.hairline,
+                            color: $AppTokens.border.subtle,
+                        },
+                    ) {
+                        when .high_contrast { border_bottom_color: $AppTokens.border.strong }
+                        text(
+                            aside_title,
+                            w: 1fr,
+                            font_size: $AppTokens.font.size_sm,
+                            font_weight: 600,
+                            text_align: .start,
+                            max_lines: 1,
+                            truncate: true,
+                            role: .heading,
+                            heading_level: 2,
+                        )
+                        frame(w: .fit, h: .fit) {
+                            when container.w >= $AppBreakpoints.large { display: .none }
+                            IconButton(
+                                icon: $Icons.close,
+                                a11y_label: t("fret-ui-app-close"),
+                                variant: .Ghost,
+                                size: .Sm,
+                            ) {
+                                on activate => emit write_intent(aside_open, false)
+                            }
+                        }
+                    }
+                    col(w: 100%, h: 1fr, overflow: .clip) {
+                        slot aside
+                    }
+                }
+            }
+        }
+        if has_footer {
+            col(
+                key: "app_shell_footer",
+                w: 100%,
+                h: .fit,
+                pad_bottom: safe_bottom,
+                bg: $AppTokens.surface.base,
+                border_top: { width: $AppTokens.space.hairline, color: $AppTokens.border.subtle },
+            ) as export part footer: Skin<Layout, Paint, Typography> {
+                when .high_contrast { border_top_color: $AppTokens.border.strong }
+                when compact_nav == .BottomBar && container.w < $AppBreakpoints.medium {
+                    pad_bottom: 0dp
+                }
+                slot footer
+            }
+        }
+        if compact_nav == .BottomBar {
+            row(
+                key: "app_shell_bottom_bar",
+                w: 100%,
+                h: .fit,
+                pad_x: $AppTokens.space.xs,
+                pad_top: $AppTokens.space.xs,
+                pad_bottom: safe_bottom + $AppTokens.space.xs,
+                gap: $AppTokens.space.xs,
+                align_y: .center,
+                bg: $AppTokens.surface.base,
+                border_top: { width: $AppTokens.space.hairline, color: $AppTokens.border.subtle },
+                role: .navigation,
+                a11y_label: nav_label,
+            ) as export part bottom_bar: Skin<Layout, Paint, Typography> {
+                when .high_contrast { border_top_color: $AppTokens.border.strong }
+                when container.w >= $AppBreakpoints.medium { display: .none }
+                for item in items key item.id {
+                    AdaptiveBottomNavButton(item: item, current: item.id == active) {
+                        on activate => {
+                            emit write_intent(active, item.id)
+                            emit self::navigate(item.id)
+                        }
+                    }
+                }
+            }
+        }
+        if compact_nav == .Drawer {
+            frame(w: 0dp, h: 0dp) {
+                when container.w >= $AppBreakpoints.medium { display: .none }
+                SheetRoot(side: .Start, open <=>? drawer_open, modal: true, swipe: true) {
+                    SheetContent(
+                        close_label: t("fret-ui-app-close"),
+                        respect_safe_area: respect_safe_area,
+                    ) {
+                        SheetHeader() {
+                            SheetTitle(title: nav_label)
+                        }
+                        col(
+                            w: 100%,
+                            h: .fit,
+                            gap: $AppTokens.space.xs,
+                            role: .navigation,
+                            a11y_label: nav_label,
+                        ) {
+                            for item in items key item.id {
+                                AdaptiveNavButton(item: item, current: item.id == active) {
+                                    on activate => {
+                                        emit write_intent(active, item.id)
+                                        emit self::navigate(item.id)
+                                        emit write_intent(drawer_open, false)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Adaptive two-column master-detail container that collapses into a single-pane
+/// drill-down below `$AppBreakpoints.expanded` while keeping both panes mounted.
+export component MasterDetail(
+    inout showing_detail: Bool = state(false),
+    list_width: Length = 320dp,
+    back_label: String = t("fret-ui-app-back"),
+    detail_title: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    let coarse = $env.pointer_coarse
+    let has_detail_actions = has_slot(detail_actions)
+    row(
+        key: "master_detail",
+        w: 100%,
+        h: 1fr,
+        align_y: .stretch,
+        color: $AppTokens.text.primary,
+        text_style: $AppTokens.font.body,
+        overflow: .clip,
+        ...root,
+    ) @container(axis: .inline) as export part root: Skin<Layout, Paint, Typography> {
+        col(
+            key: "master_detail_list",
+            w: list_width,
+            h: 100%,
+            border_end: { width: $AppTokens.space.hairline, color: $AppTokens.border.subtle },
+            overflow: .clip,
+        ) as export part list_pane: Skin<Layout, Paint, Typography> {
+            when .high_contrast { border_end_color: $AppTokens.border.strong }
+            when container.w < $AppBreakpoints.expanded {
+                w: 1fr
+                border_end_color: .transparent
+            }
+            when showing_detail && container.w < $AppBreakpoints.expanded { display: .none }
+            slot list
+        }
+        col(key: "master_detail_detail", w: 1fr, h: 100%, overflow: .clip)
+            as export part detail_pane: Skin<Layout, Paint, Typography> {
+            when !showing_detail && container.w < $AppBreakpoints.expanded { display: .none }
+            flow(
+                key: "master_detail_header",
+                w: 100%,
+                h: clamp(app_target(coarse, 44dp), .fit, .unbounded),
+                dir: .row,
+                wrap: true,
+                pad_x: $AppTokens.space.md,
+                pad_y: $AppTokens.space.xs,
+                gap: $AppTokens.space.sm,
+                align_y: .center,
+                distribute: .space_between,
+                border_bottom: { width: $AppTokens.space.hairline, color: $AppTokens.border.subtle },
+            ) as export part detail_header: Skin<Layout, Paint, Typography> {
+                when .high_contrast { border_bottom_color: $AppTokens.border.strong }
+                when detail_title == "" && !has_detail_actions && container.w >= $AppBreakpoints.expanded {
+                    display: .none
+                }
+                row(
+                    w: clamp(0dp, .fit, 100%),
+                    h: .fit,
+                    align_y: .center,
+                    gap: $AppTokens.space.sm,
+                ) {
+                    frame(w: .fit, h: .fit) {
+                        when container.w >= $AppBreakpoints.expanded { display: .none }
+                        Button(label: back_label, variant: .Ghost, size: .Sm) {
+                            on activate => emit write_intent(showing_detail, false)
+                            fill prefix {
+                                Icon(
+                                    glyph: $Icons.chevron_left,
+                                    size: 1rem,
+                                    mirror_rtl: true,
+                                    a11y: .decorative,
+                                )
+                            }
+                        }
+                    }
+                    if detail_title != "" {
+                        text(
+                            detail_title,
+                            w: clamp(0dp, .fit, 100%),
+                            font_size: $AppTokens.font.size_md,
+                            font_weight: 600,
+                            line_height: $AppTokens.font.leading_snug,
+                            text_align: .start,
+                            overflow_wrap: .anywhere,
+                            role: .heading,
+                            heading_level: 2,
+                        ) as export part detail_title: Skin<Paint, Typography>
+                    }
+                }
+                if has_detail_actions {
+                    flow(
+                        w: clamp(0dp, .fit, 100%),
+                        h: .fit,
+                        dir: .row,
+                        wrap: true,
+                        align_y: .center,
+                        gap: $AppTokens.space.xs,
+                    ) as export part detail_actions: Skin<Layout, Paint> {
+                        slot detail_actions
+                    }
+                }
+            }
+            col(w: 100%, h: 1fr, overflow: .clip) {
+                slot detail
+            }
+        }
+    }
+}
+
+/// Adaptive settings workspace with responsive category navigation, bounded readable
+/// content column, and a sticky transient action bar for uncommitted changes.
+export component SettingsShell(
+    title: String,
+    description: String = "",
+    categories: List<AppNavItem> = [],
+    inout active: RowKey? = state(null),
+    dirty: Bool = false,
+    max_width: Length = $AppBreakpoints.max_content_width,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    event navigate(RowKey)
+    let has_categories = len(categories) > 0
+    col(
+        key: "settings_shell",
+        w: 100%,
+        h: 1fr,
+        bg: $AppTokens.surface.base,
+        color: $AppTokens.text.primary,
+        text_style: $AppTokens.font.body,
+        overflow: .clip,
+        ...root,
+    ) @container(axis: .inline) as export part root: Skin<Layout, Paint, Typography> {
+        PageHeader(title: title, description: description, pad_x: $AppTokens.space.lg) {
+            fill actions => slot header_actions
+        }
+        if has_categories {
+            scroll_view(
+                key: "settings_shell_category_strip",
+                w: 100%,
+                h: .fit,
+                axis: .x,
+                overscroll: .contain,
+                pad_x: $AppTokens.space.lg,
+                pad_y: $AppTokens.space.sm,
+                border_bottom: { width: $AppTokens.space.hairline, color: $AppTokens.border.subtle },
+                role: .navigation,
+                a11y_label: t("fret-ui-app-sidebar-navigation"),
+            ) as export part category_strip: Skin<Layout, Paint> {
+                when .high_contrast { border_bottom_color: $AppTokens.border.strong }
+                when container.w >= $AppBreakpoints.expanded { display: .none }
+                row(w: .fit, h: .fit, gap: $AppTokens.space.xs, align_y: .center) {
+                    for item in categories key item.id {
+                        AdaptiveCategoryPill(item: item, current: item.id == active) {
+                            on activate => {
+                                emit write_intent(active, item.id)
+                                emit self::navigate(item.id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        row(w: 100%, h: 1fr, align_y: .stretch, overflow: .clip) {
+            if has_categories {
+                scroll_view(
+                    key: "settings_shell_category_nav",
+                    w: 220dp,
+                    h: 100%,
+                    axis: .y,
+                    overscroll: .contain,
+                    pad: $AppTokens.space.sm,
+                    border_end: {
+                        width: $AppTokens.space.hairline,
+                        color: $AppTokens.border.subtle,
+                    },
+                    role: .navigation,
+                    a11y_label: t("fret-ui-app-sidebar-navigation"),
+                ) as export part category_nav: Skin<Layout, Paint> {
+                    when .high_contrast { border_end_color: $AppTokens.border.strong }
+                    when container.w < $AppBreakpoints.expanded { display: .none }
+                    col(w: 100%, h: .fit, gap: $AppTokens.space.xs) {
+                        for item in categories key item.id {
+                            AdaptiveNavButton(item: item, current: item.id == active) {
+                                on activate => {
+                                    emit write_intent(active, item.id)
+                                    emit self::navigate(item.id)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            scroll_view(
+                key: "settings_shell_body",
+                w: 1fr,
+                h: 100%,
+                axis: .y,
+                overscroll: .contain,
+                pad: $AppTokens.space.lg,
+                align_x: .center,
+            ) as export part body: Skin<Layout, Paint> {
+                col(
+                    key: "settings_shell_column",
+                    w: clamp(0dp, 100%, max_width),
+                    h: .fit,
+                    gap: $AppTokens.space.lg,
+                ) {
+                    slot
+                }
+            }
+        }
+        if dirty || has_slot(footer_actions) {
+            ActionBar(transient: true, pad_x: $AppTokens.space.lg) as export part footer = root {
+                fill leading => slot footer_status
+                fill primary => slot footer_actions
+            }
+        }
+    }
+}
