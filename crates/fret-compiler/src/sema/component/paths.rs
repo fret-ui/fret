@@ -208,6 +208,7 @@ impl Counts {
 #[derive(Clone, Default)]
 struct Tree {
     portal: Option<NodeId>,
+    containers: ContainerScope,
     providers: BTreeSet<String>,
     branch: Vec<Block>,
     paths: BTreeSet<WirePath>,
@@ -221,6 +222,10 @@ struct Tree {
 impl Tree {
     fn portal(&mut self, node: NodeId) {
         self.portal = Some(node);
+        self.containers = ContainerScope {
+            ambient: 0,
+            blocked: 3,
+        };
         self.providers.clear();
     }
     fn fill(&mut self, c: &ComponentContract, name: &str, id: NodeId) -> bool {
@@ -234,8 +239,16 @@ impl Tree {
         if let Some(path) = c.slots.get(name).and_then(|s| s.wire.as_ref()) {
             self.projected_role = Some(path.clone());
         }
+        let outer = self.containers;
         if c.state_scopes.portal_slots.contains(name) {
             self.portal(id);
+        }
+        if let Some(slot) = c.state_scopes.container_slots.get(name) {
+            // Only paths escaping the callee continue lookup in the caller.
+            self.containers = ContainerScope {
+                ambient: slot.ambient & outer.ambient,
+                blocked: slot.blocked | (slot.ambient & outer.blocked),
+            };
         }
         if let Some(names) = c.state_scopes.at_slots.get(name) {
             self.providers.extend(names.iter().cloned());
@@ -355,12 +368,34 @@ impl Check<'_, '_> {
             self.scopes.required.insert(name.to_owned());
         }
     }
+    fn need_container<T: crate::hir::BodyRecord + crate::hir::Mapped>(
+        &mut self,
+        site: crate::hir::Handle<T>,
+        axes: u8,
+        t: &Tree,
+    ) {
+        self.scopes.reads_container |= axes & t.containers.ambient;
+        let query = match axes & t.containers.blocked {
+            0 => return,
+            1 => "container.w",
+            2 => "container.h",
+            _ => "container.w and container.h",
+        };
+        self.r.error_at_with_help(
+            self.owner,
+            site,
+            "E306",
+            format!("{query} cannot cross an @portal boundary"),
+            Some("Declare an @container covering the queried axis inside the @portal."),
+        );
+    }
     fn read(&mut self, e: ExprId, t: &Tree) {
         if !self.has_reads {
             return;
         }
         let b = self.b;
-        crate::sema::expr::visit_expr(b, e, |id, _| {
+        crate::sema::expr::visit_expr(b, e, |id, expr| {
+            self.need_container(id, crate::sema::expr::container_query_axes(b, expr), t);
             match b.state_receiver(id) {
                 Some(StateReceiver::Scope(s)) => self.need(b.text(s).unwrap_or_default(), t),
                 Some(r @ StateReceiver::Handle(_)) => {
@@ -391,6 +426,14 @@ impl Check<'_, '_> {
         if t.portal.is_some() {
             self.scopes.portal_slots.insert(k.into());
         }
+        self.scopes
+            .container_slots
+            .entry(k.into())
+            .and_modify(|paths| {
+                paths.ambient |= t.containers.ambient;
+                paths.blocked |= t.containers.blocked;
+            })
+            .or_insert(t.containers);
         if t.controller.is_some() || !t.slot_controllers.is_empty() {
             self.scopes
                 .slot_paths
@@ -888,6 +931,10 @@ impl Check<'_, '_> {
         if node_has_directive(b, node, BuiltinDirective::Portal) {
             t.portal(id);
         }
+        // The portal root itself may introduce a fresh container.
+        let local = crate::sema::expr::container_axes(b, Some(id));
+        t.containers.ambient &= !local;
+        t.containers.blocked &= !local;
         if let Some(HirExpr::HandleRef(s)) = node.handle.and_then(|e| b.exprs().get(e)) {
             self.handles.insert(
                 b.text(*s).unwrap_or_default().into(),
@@ -1114,6 +1161,7 @@ impl Check<'_, '_> {
             }
         }
         if let Some(c) = c {
+            self.need_container(id, c.state_scopes.reads_container, &t);
             for n in &c.state_scopes.required {
                 self.need(n, &t);
             }
@@ -1428,10 +1476,10 @@ pub(super) fn validate<'a>(
         scopes: Default::default(),
         handles: Default::default(),
         reads: Vec::new(),
-        has_reads: b
-            .exprs()
-            .iter()
-            .any(|(id, _)| b.state_receiver(id).is_some()),
+        has_reads: b.exprs().iter().any(|(id, expr)| {
+            b.state_receiver(id).is_some()
+                || matches!(expr, HirExpr::Ident(s) if b.text(*s) == Some("container"))
+        }),
     };
     if let Some(caps) = b.params().values().iter().find_map(|p| p.caps) {
         check.grant = check.caps(caps, false);

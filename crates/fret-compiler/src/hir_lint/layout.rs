@@ -3,6 +3,29 @@ use super::*;
 use crate::{LintLevel, lint_facts::builtin_role};
 use fr_layout::{Axis, CallSiteFr, ContextEnv, EvalEnvs, FrContext, ParamEnv};
 use fret_loader::schema::AuthoringSchema;
+use fret_syntax::BuiltinDirective;
+
+fn portal_only_wrapper(body: &BodyHir, node: &HirNode, styles: &Styles<'_>) -> bool {
+    use sema::component::{node_body_block, node_has_directive};
+
+    let Some(children) = node_body_block(body, node).and_then(|block| body.block(block)) else {
+        return false;
+    };
+    let is_portal = |child: &HirNode| node_has_directive(body, child, BuiltinDirective::Portal);
+    !children.is_empty()
+        && children.iter().all(|stmt| match *stmt {
+            HirStmt::Node(id) => body.nodes().get(id).is_some_and(is_portal),
+            _ => false,
+        })
+        && !is_portal(node)
+        && !node_has_directive(body, node, BuiltinDirective::PortalHost)
+        && !styles.uncertain
+        && styles.props.iter().all(|prop| match prop.key {
+            "display" => prop.val.dot() == Some("auto"),
+            "key" | "gap" | "align_x" | "align_y" | "wrap" | "direction" => true,
+            _ => false,
+        })
+}
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Context {
@@ -98,6 +121,17 @@ impl Walk<'_> {
             tag == "row" && sizes[0].is_none() && !parent.stretch && parent.parent && !spread;
         let implicit = !spread;
         let original = sema::nominal_name(b, node.tag).unwrap_or_default();
+        if implicit
+            && !pointer
+            && matches!(original.as_str(), "row" | "col" | "box" | "frame" | "stack")
+            && portal_only_wrapper(b, node, styles)
+        {
+            self.lint(
+                id,
+                "portal_only_wrapper_needs_display_contents",
+                "set display: .contents so this portal-only wrapper does not add an empty item to the parent layout",
+            );
+        }
         let callee = u
             .resolve(self.owner.file, &original)
             .and_then(|s| u.component_contract(s.owner));

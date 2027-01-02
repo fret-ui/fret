@@ -1168,6 +1168,156 @@ export component App() {
 "#));
 }
 
+fn portal_source(declarations: &str, content: &str) -> String {
+    format!(
+        r#"{declarations}
+export component Main() {{
+    stack &host(w: 800dp, h: 600dp) @container(axis: .size)
+        @portal_host(space: .local, clip: .panel, modal: .local) {{
+        col @portal(to: &host) {{ {content} }}
+    }}
+}}"#
+    )
+}
+
+fn assert_container_crossing(output: &CompileOutput, source: &str, site: &str) {
+    assert!(output.fretb.is_none());
+    let errors: Vec<_> = output
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    let error = errors[0];
+    assert_eq!(error.code, "E306", "{error:#?}");
+    assert!(error.message.contains("@portal") && error.message.contains("container."));
+    let (start, end) = error.span.unwrap();
+    assert_eq!(
+        format!("@fret(1)\n{source}")[start as usize..end as usize].trim(),
+        site
+    );
+}
+
+const RESPONSIVE: &str =
+    "component Responsive() { row { when container.w < 600dp { display: .none } } }";
+
+#[test]
+fn portal_container_query_is_spanned_in_library_and_app() {
+    let source = portal_source("", "row { when container.w < 600dp { display: .none } }");
+    assert_container_crossing(&app(&source), &source, "container.w");
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text("fret.toml", super::library_api::ROOT_EXPORT);
+    module(&mut fs, "src/public.fret", &source);
+    let library = compile_package(&fs, "", None, &CompileOptions::default());
+    assert_container_crossing(&library, &source, "container.w");
+}
+
+#[test]
+fn portal_checks_ambient_queries_at_the_call_site() {
+    let source = portal_source(RESPONSIVE, "Responsive()");
+    assert_container_crossing(&app(&source), &source, "Responsive()");
+    let source = portal_source(
+        &format!("{RESPONSIVE}\ncomponent Wrapper() {{ Responsive() }}"),
+        "Wrapper()",
+    );
+    assert_container_crossing(&app(&source), &source, "Wrapper()");
+}
+
+#[test]
+fn portal_slots_preserve_geometry_through_renamed_relays() {
+    let wrappers = "component Relay() { Sheet() { fill body => slot content } }
+                    component Wrapper() { Relay() { fill content => slot panel } }";
+    for (callee, slot) in [("Sheet", "body"), ("Wrapper", "panel")] {
+        let build = |host: &str, fill: &str| {
+            let sheet = portal_source("", host).replace("export component Main", "component Sheet");
+            format!(
+                "{RESPONSIVE}\n{sheet}\n{wrappers}\nexport component Main() {{ {callee}() {{ fill {slot} {{ {fill} }} }} }}"
+            )
+        };
+        for (fill, site) in [
+            (
+                "row { when container.w < 600dp { display: .none } }",
+                "container.w",
+            ),
+            ("Responsive()", "Responsive()"),
+        ] {
+            let source = build("slot body", fill);
+            assert_container_crossing(&app(&source), &source, site);
+            for local in [
+                build(
+                    "col(w: 400dp) @container(axis: .inline) { slot body }",
+                    fill,
+                ),
+                build(
+                    "slot body",
+                    &format!("col(w: 400dp) @container(axis: .inline) {{ {fill} }}"),
+                ),
+            ] {
+                let output = app(&local);
+                clean(&output);
+                assert!(output.fretb.is_some());
+            }
+        }
+    }
+}
+
+#[test]
+fn portal_local_containers_bind_only_their_own_axes() {
+    let content = "col(w: 400dp) @container(axis: .inline) {
+        when container.w < 600dp { gap: 4dp }
+        Responsive()
+    }";
+    for valid in [
+        portal_source(RESPONSIVE, content),
+        portal_source(RESPONSIVE, "Responsive()").replace(
+            "col @portal",
+            "col(w: 400dp) @container(axis: .inline) @portal",
+        ),
+        portal_source(
+            &format!("{RESPONSIVE}\ncomponent Local() {{ {content} }}"),
+            "Local()",
+        ),
+    ] {
+        let output = app(&valid);
+        clean(&output);
+        assert!(output.fretb.is_some());
+    }
+    let wrong_axis = portal_source(RESPONSIVE, &content.replace("container.w", "container.h"));
+    assert_container_crossing(&app(&wrong_axis), &wrong_axis, "container.h");
+}
+
+#[test]
+fn portal_container_summary_digest_tracks_ambient_axes_and_slot_hosts() {
+    use fret_compiler::query::{FileId, Manifest, PackageId, PackageSpec, QueryDb};
+
+    let file = FileId::new(1);
+    let package = PackageId::new(1);
+    let mut db = QueryDb::new(128);
+    db.set_manifest(file, Manifest::new(package, Default::default()));
+    let mut spec = PackageSpec::default();
+    spec.exports.insert(".".into(), file);
+    spec.files.insert(file, "main.fret".into());
+    db.set_package(package, spec);
+    let mut digest = |body: &str| {
+        db.set_source(
+            file,
+            format!("@fret(1)\nexport component Panel() {{ {body} }}").into(),
+        );
+        let library = db.compiled_library(package).unwrap();
+        assert!(!library.has_errors(), "{:?}", library.diagnostics);
+        let owner = library.entry(".", "Panel").unwrap().owner();
+        db.component_summary(owner).unwrap().digest
+    };
+    assert_ne!(
+        digest("row { when container.w < 400dp { gap: 2dp } }"),
+        digest("row { when container.h < 400dp { gap: 2dp } }"),
+    );
+    assert_ne!(
+        digest("row(w: 400dp, h: 400dp) @container(axis: .inline) { slot body }"),
+        digest("row(w: 400dp, h: 400dp) @container(axis: .block) { slot body }"),
+    );
+}
+
 #[test]
 fn portal_targets_are_checked_even_when_their_branches_are_absent() {
     for body in [
