@@ -447,8 +447,23 @@ pub(crate) fn source_assets(
                                     }
                                     "image" | "texture" | "fallback_texture" | "src" => {
                                         let kind = if tag == "icon" { 1 } else { 2 };
-                                        for branch in sema::expr::branches(body, e) {
-                                            targets.insert(branch, kind);
+                                        let is_dynamic_string = kind == 2
+                                            && typed
+                                                .and_then(|typed| {
+                                                    let ty = typed.expr_type(e)?;
+                                                    let base = typed.types.strip_option(ty);
+                                                    Some(
+                                                        typed.types.as_primitive(base)
+                                                            == Some(
+                                                                sema::types::PrimitiveType::String,
+                                                            ),
+                                                    )
+                                                })
+                                                .unwrap_or(false);
+                                        if !is_dynamic_string {
+                                            for branch in sema::expr::branches(body, e) {
+                                                targets.insert(branch, kind);
+                                            }
                                         }
                                     }
                                     "icon" => {

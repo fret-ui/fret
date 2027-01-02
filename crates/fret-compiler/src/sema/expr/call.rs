@@ -262,7 +262,14 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                             )
                         )
                     })
-                    .unwrap_or_else(|| self.prim(PrimitiveType::AssetImage));
+                    .unwrap_or_else(|| {
+                        let prim = if self.cursor_context {
+                            PrimitiveType::AssetCursor
+                        } else {
+                            PrimitiveType::AssetImage
+                        };
+                        self.prim(prim)
+                    });
                 if let Some(HirArg::Value(e)) = arg_slice.first() {
                     return self.check_expr(*e, env, Some(target)).await;
                 }

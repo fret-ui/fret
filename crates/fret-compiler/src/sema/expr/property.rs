@@ -4,12 +4,16 @@ use super::*;
 
 impl<'a> ExprChecker<'a> {
     pub(super) fn check_property(&mut self, prop: &str, id: ExprId, env: &LocalEnv) -> TypeId {
+        let prev_cursor = self.cursor_context;
+        self.cursor_context = prop == "cursor";
         let hint = self.property_hint(prop);
-        if let Some(expected) = self.assigned_property_type(hint) {
+        let result = if let Some(expected) = self.assigned_property_type(hint) {
             self.check_expr_assigned(id, env, expected)
         } else {
             self.check_expr(id, env, hint)
-        }
+        };
+        self.cursor_context = prev_cursor;
+        result
     }
 
     pub(super) fn assigned_property_type(&self, hint: Option<TypeId>) -> Option<TypeId> {

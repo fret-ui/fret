@@ -399,6 +399,7 @@ struct ExprChecker<'a> {
     boolean_actuals: BTreeMap<String, bool>,
     instantiation_depth: usize,
     deferred_events: Vec<(NodeId, Vec<(HirStmt, LocalEnv)>)>,
+    cursor_context: bool,
 }
 
 // Ordinary operands borrow the root scope. Flow refinements and match arms
@@ -476,6 +477,7 @@ impl<'a> ExprChecker<'a> {
             boolean_actuals: BTreeMap::new(),
             instantiation_depth,
             deferred_events: Vec::new(),
+            cursor_context: false,
         }
     }
 
