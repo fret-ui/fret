@@ -109,11 +109,15 @@ export skin MenuEntrySkin(
     }
 }
 
-export skin MenuPanelSkin(min_width: Length = 8rem) {
-    ...PopupPanelSkin(menu: true)
+export skin MenuPanelSkin(
+    min_width: Length = 8rem,
+    translucent: Bool = false,
+    bottom_inset: Length = 0dp,
+) {
+    ...PopupPanelSkin(menu: true, translucent: translucent)
     let available = max(0dp, 100vw - 16dp)
     w: clamp(min(min_width, available), .fit, available)
-    h: clamp(0dp, .fit, min(30rem, max(0dp, 100vh - 24dp)))
+    h: clamp(0dp, .fit, min(30rem, max(0dp, 100vh - 24dp - bottom_inset)))
     pad: 0dp
 }
 

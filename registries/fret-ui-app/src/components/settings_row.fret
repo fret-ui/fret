@@ -1,12 +1,12 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppDensityTokens } from "../themes/comfortable.fret"
+import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
 import { form_aligned_labels } from "./field.fret"
 
-export skin SettingsRowSkin(divider: Bool = false) {
-    h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded)
+export skin SettingsRowSkin(divider: Bool = false, coarse: Bool = false) {
+    h: clamp(app_target(coarse, $AppDensityTokens.control.row_height), .fit, .unbounded)
     gap: $AppTokens.space.sm
     pad_y: $AppTokens.space.sm
     text_style: $AppTokens.font.body
@@ -30,7 +30,7 @@ export component SettingsRow(
     let aligned = aligned_labels && !stacked
     flow(
         w: 100%,
-        skin: SettingsRowSkin(divider: divider),
+        skin: SettingsRowSkin(divider: divider, coarse: $env.pointer_coarse),
         dir: stacked ? .col : .row,
         wrap: !stacked && !aligned,
         align_x: stacked ? .stretch : .end,

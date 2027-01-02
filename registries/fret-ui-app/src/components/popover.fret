@@ -7,6 +7,8 @@ import { ButtonSize, ButtonVariant, TriggerButtonShell } from "./button.fret"
 
 import { OverlayTitleSkin, OverlayDescriptionSkin, frosted_surface } from "./overlay_motion.fret"
 
+import { bottom_clearance } from "./mobile_layout.fret"
+
 import { PopupArrowGlyph, PopupPanelSkin } from "./popup_chrome.fret"
 
 export enum PopupSide { Top, Right, Bottom, Left }
@@ -117,6 +119,7 @@ export component PopoverContent(
     show_arrow: Bool = false,
     pad: Length = min(0.625rem, 16dp),
     translucent: Bool = false,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) wraps headless::Popover::Content {
     event dismiss()
@@ -125,10 +128,15 @@ export component PopoverContent(
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
     )
+    let safe_x = respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
+    let safe_y = respect_safe_area ? $view.safe_top + bottom_clearance(
+        $view.safe_bottom,
+        $env.keyboard_inset_bottom,
+    ) : 0dp
     col(
         key: "popover_content",
-        w: clamp(0dp, 288dp, max(0dp, 100vw - 16dp)),
-        h: clamp(0dp, .fit, min(480dp, max(0dp, 100vh - 24dp))),
+        w: clamp(0dp, 288dp, max(0dp, 100vw - 16dp - safe_x)),
+        h: clamp(0dp, .fit, min(480dp, max(0dp, 100vh - 24dp - safe_y))),
         skin: PopoverContentSkin(translucent: frosted),
         ...root,
     ) as export part content: Skin<Paint, Typography> {
@@ -243,6 +251,7 @@ export component Popover(
     request_open: Bool = false,
     request_dismiss: Bool = false,
     translucent: Bool = false,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event open()
@@ -267,7 +276,11 @@ export component Popover(
             on open => emit self::open()
             fill => slot trigger
         }
-        PopoverContent(show_arrow: show_arrow, translucent: translucent) {
+        PopoverContent(
+            show_arrow: show_arrow,
+            translucent: translucent,
+            respect_safe_area: respect_safe_area,
+        ) {
             export part { content, arrow }
             on dismiss => emit self::dismiss()
             fill direct {

@@ -3,14 +3,14 @@ import "../themes/radius.fret" as radii
 
 import { AppTokens } from "../themes/light.fret"
 
-import { AppDensityTokens } from "../themes/comfortable.fret"
+import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
 import { FocusSkin, selection_wash } from "./chrome.fret"
 
 import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
-export skin ListRowSkin(selected: Bool = false, disabled: Bool = false) {
-    h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded)
+export skin ListRowSkin(selected: Bool = false, disabled: Bool = false, coarse: Bool = false) {
+    h: clamp(app_target(coarse, $AppDensityTokens.control.row_height), .fit, .unbounded)
     pad_x: $AppDensityTokens.control.pad_x + $AppTokens.space.xs
     pad_y: $AppDensityTokens.control.pad_y + 0.375rem
     radius: radii::radius_md()
@@ -85,7 +85,11 @@ component ListRowTrigger(
         w: 1fr,
         gap: $AppTokens.space.sm,
         align_y: .center,
-        skin: ListRowSkin(selected: selected ?? false, disabled: disabled),
+        skin: ListRowSkin(
+            selected: selected ?? false,
+            disabled: disabled,
+            coarse: $env.pointer_coarse,
+        ),
         disabled: disabled,
         role: link ? .link : .button,
         a11y_label: label,
@@ -118,7 +122,11 @@ export component ListRow(
     let label = a11y_label ?? title
     row(
         w: 100%,
-        h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded),
+        h: clamp(
+            app_target($env.pointer_coarse, $AppDensityTokens.control.row_height),
+            .fit,
+            .unbounded,
+        ),
         gap: $AppTokens.space.sm,
         align_y: .center,
         text_style: $AppTokens.font.body,
@@ -130,7 +138,11 @@ export component ListRow(
         disabled: disabled,
     ) as export part root: Skin<Layout, Paint, Typography> {
         when item_key != null {
-            skin: ListRowSkin(selected: selected ?? false, disabled: disabled)
+            skin: ListRowSkin(
+                selected: selected ?? false,
+                disabled: disabled,
+                coarse: $env.pointer_coarse,
+            )
             hit: .opaque
             when .active && !.focus_visible {
                 outline: { width: 1px, offset: -2px, color: $AppTokens.border.strong }
