@@ -632,7 +632,9 @@ impl MediaProjection {
             self.textures.background = None;
             self.bg_image = None;
         } else if value.as_asset().is_some() {
-            let sample = resolved_image(input, value);
+            let cached = published_textures(input)
+                .and_then(|textures| textures.background.as_ref().map(|(s, _)| s));
+            let sample = resolved_image(input, value, tree, cached);
             let image = BackgroundImage {
                 tint: Color::WHITE,
                 fit: 0,
@@ -640,12 +642,13 @@ impl MediaProjection {
                 sampling: 0,
                 slice_insets: [0.0; 4],
             };
+            self.bg_image = sample
+                .as_ref()
+                .and_then(|sample| ready_texture(sample.resolution))
+                .map(|texture| (texture, image));
             self.textures.background = sample
                 .filter(|_| input.layer.is_none())
                 .map(|sample| (sample, image));
-            self.bg_image = sample
-                .and_then(|sample| ready_texture(sample.resolution))
-                .map(|texture| (texture, image));
         } else if let Some(count) = value.len() {
             let mut sample = None;
             let mut tint = Color::WHITE;
