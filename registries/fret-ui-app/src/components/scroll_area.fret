@@ -80,19 +80,26 @@ export skin ScrollViewportSkin {
 export skin ScrollTrackSkin {
     pad: $AppTokens.space.hairline
     radius: radii::radius_pill()
+    corner_smoothing: 0.0
     cursor: .default
     @transition(prop: .bg, duration: $AppTokens.motion.fast, curve: .ease_out)
+    @transition(prop: .opacity, duration: $AppTokens.motion.slide, curve: .ease_out)
     when .hover { bg: with_alpha($AppTokens.control.scroll_track_hover, 0.65) }
     when .high_contrast && .hover { bg: $AppTokens.control.scroll_track_hover }
-    when .reduced_motion { @transition(prop: .bg, duration: motion_instant, curve: .linear) }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
+        @transition(prop: .opacity, duration: motion_instant, curve: .linear)
+    }
 }
 
 export skin ScrollThumbSkin {
     ...FocusOutlineSkin(validates: false)
     bg: mix_color($AppTokens.border.default, $AppTokens.text.muted, 0.35)
     radius: radii::radius_pill()
+    corner_smoothing: 0.0
     cursor: .default
     @transition(prop: .bg, duration: $AppTokens.motion.fast, curve: .ease_out)
+    @transition(prop: .opacity, duration: $AppTokens.motion.slide, curve: .ease_out)
     when .hover { bg: $AppTokens.text.muted }
     when .pressed || .active {
         bg: $AppTokens.text.primary
@@ -103,7 +110,10 @@ export skin ScrollThumbSkin {
         when .hover { bg: $AppTokens.text.secondary }
         when .pressed || .active { bg: $AppTokens.text.primary }
     }
-    when .reduced_motion { @transition(prop: .bg, duration: motion_instant, curve: .linear) }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
+        @transition(prop: .opacity, duration: motion_instant, curve: .linear)
+    }
 }
 
 skin ScrollCornerSkin {
@@ -124,7 +134,7 @@ export component ScrollArea(
     content_padding: String = "none",
     overscroll: String = "contain",
     step: Number = 40.0,
-    min_thumb_length: Length = 18dp,
+    min_thumb_length: Length = 24dp,
     track_size: Length = 10dp,
     thumb_size: Length = 6dp,
     scroll_bounce: ScrollBounce? = null,

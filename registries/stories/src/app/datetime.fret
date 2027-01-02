@@ -42,11 +42,23 @@ computed second_week: CalendarWeek = {
     cells: [
         { date: "2026-02-08", column: 0, day: "8", label: "Sunday, February 8, 2026" },
         { date: "2026-02-09", column: 1, day: "9", label: "Monday, February 9, 2026" },
-        { date: "2026-02-10", column: 2, day: "10", label: "Tuesday, February 10, 2026" },
+        {
+            date: "2026-02-10",
+            column: 2,
+            day: "10",
+            label: "Tuesday, February 10, 2026",
+            is_today: true,
+        },
         { date: "2026-02-11", column: 3, day: "11", label: "Wednesday, February 11, 2026" },
         { date: "2026-02-12", column: 4, day: "12", label: "Thursday, February 12, 2026" },
         { date: "2026-02-13", column: 5, day: "13", label: "Friday, February 13, 2026" },
-        { date: "2026-02-14", column: 6, day: "14", label: "Saturday, February 14, 2026" },
+        {
+            date: "2026-02-14",
+            column: 6,
+            day: "14",
+            label: "Saturday, February 14, 2026",
+            is_selected: true,
+        },
     ],
 }
 
@@ -164,7 +176,7 @@ export component Story() {
                 ) {
                     on select_slot(time) => emit choose_time(time)
                 }
-                Toggle(checked <=> show_slots, label: "Suggested times")
+                Toggle(checked <=> show_slots, label: "Suggested times", variant: .Outline)
                 DateTimePicker(
                     view: date_time_view ?? {
                         value: "2026-02-14T09:30:00",

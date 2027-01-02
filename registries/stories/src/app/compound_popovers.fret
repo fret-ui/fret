@@ -91,7 +91,7 @@ export component Story() {
             ) {
                 app::HoverCardRoot(open <=> hover_open, side: .Bottom, align: .Start) {
                     app::HoverCardTrigger(attached: true) {
-                        app::Button(label: "@fret_ui", variant: .Ghost)
+                        app::Button(label: "@fret_ui", variant: .Link, pad_x: 0dp)
                     }
                     app::HoverCardContent() {
                         fill arrow {

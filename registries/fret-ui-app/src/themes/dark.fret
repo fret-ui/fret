@@ -41,7 +41,7 @@ export theme dark for AppTokens {
     border {
         subtle = #262626
         default = #2E2E2E
-        ring = #FAFAFA1A
+        ring = #262626
         tab_active = #454545
         outline = $AppTokens.border.input
         input = #3A3A3A
@@ -55,7 +55,7 @@ export theme dark for AppTokens {
         invalid_alpha = 0.40
     }
     control {
-        disabled_fill_mix = 0.5
+        disabled_fill_mix = 0.78
     }
     contrast {
         high = false
@@ -72,6 +72,7 @@ export theme dark for AppTokens {
         success_on_solid = #FFFFFF
         success_border = #4ADE8038
         warning = #FBBF24
+        warning_fill = #FBBF24
         warning_tint = #302516
         warning_solid = #D97706
         warning_on_solid = #0A0A0A
@@ -101,5 +102,8 @@ export theme dark for AppTokens {
     }
     scrim {
         modal = #0000001A
+    }
+    overlay {
+        frosted_alpha = 0.82
     }
 }

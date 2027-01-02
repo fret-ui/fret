@@ -7,7 +7,7 @@ import { InstantPressMotionSkin } from "./overlay_motion.fret"
 
 import { LayoutOrientation } from "./separator.fret"
 
-import { AppTokens } from "../themes/light.fret"
+import { AppTokens, motion_instant } from "../themes/light.fret"
 
 import { AppDensityTokens, app_row_min_height, app_target } from "../themes/comfortable.fret"
 
@@ -47,7 +47,7 @@ export(package) fn pill_pressed() -> Color = mix_color(
     0.35,
 )
 
-export skin TabsListSkin(variant: TabsVariant = .Segmented) {
+export skin TabsListSkin(variant: TabsVariant = .Segmented, vertical: Bool = false) {
     pad: $AppDensityTokens.control.tray_pad
     corner_smoothing: radii::radius_smoothing()
     match variant {
@@ -57,8 +57,17 @@ export skin TabsListSkin(variant: TabsVariant = .Segmented) {
             when .high_contrast { border: { width: 1px, color: $AppTokens.border.subtle } }
         },
         .Underline => {
+            pad: 0dp
             radius: 0dp
             bg: .transparent
+            when vertical {
+                border_end: { width: 1px, color: $AppTokens.border.subtle }
+                when .high_contrast { border_end_color: $AppTokens.border.strong }
+            }
+            else {
+                border_bottom: { width: 1px, color: $AppTokens.border.subtle }
+                when .high_contrast { border_bottom_color: $AppTokens.border.strong }
+            }
         },
     }
 }
@@ -96,14 +105,16 @@ export skin TabsTriggerSkin(
     font_weight: 500
     color: $AppTokens.text.secondary
     cursor: .default
+    @transition(prop: .color, duration: $AppTokens.motion.fast, curve: .ease_out)
     when .high_contrast { color: $AppTokens.text.primary }
     when .hover || .pressed { color: $AppTokens.text.primary }
     when .active || .selected { color: $AppTokens.text.primary }
     when .hover && !.pressed && !.selected {
-        when variant == .Segmented { bg: tray_hover() }
         when .high_contrast { bg: $AppTokens.surface.hover }
     }
-    when .pressed && !.selected { transform: { y: 1px } }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .color, duration: motion_instant, curve: .linear)
+    }
     when variant == .Segmented {
         radius: .parent_radius
         when .selected {
@@ -369,7 +380,7 @@ export(package) component ScrollableTabsList(
         h: vertical ? clamp(0dp, .fit, 50vh) : clamp(0dp, .fit, 5rem),
         axis: vertical ? .y : .x,
         scroll_bounce: scroll_bounce,
-        skin: TabsListSkin(variant: variant),
+        skin: TabsListSkin(variant: variant, vertical: vertical),
         focusable: false,
         a11y_label: label,
     ) as export part strip: Skin<Paint> {
@@ -410,7 +421,7 @@ export component TabsList(
             100%,
         ),
         h: .fit,
-        skin: TabsListSkin(variant: variant),
+        skin: TabsListSkin(variant: variant, vertical: vertical),
         a11y_label: label,
         ...root,
     ) as export part strip: Skin<Paint> {

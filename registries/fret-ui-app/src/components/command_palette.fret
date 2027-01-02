@@ -9,15 +9,7 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { AppTextSkin, AppControl, CloseButtonSkin, FocusSkin } from "./chrome.fret"
 
-import {
-    ButtonSize,
-    ButtonSizeSkin,
-    ButtonSkin,
-    ButtonVariant,
-    button_extent,
-    button_height_limit,
-    button_ink,
-} from "./button.fret"
+import { ButtonSize, ButtonVariant, TriggerButtonShell, button_ink } from "./button.fret"
 
 import { EditorInk } from "./field.fret"
 
@@ -26,6 +18,7 @@ import { DialogPresentation } from "./dialog.fret"
 import { KbdSequence, ShortcutPlatform } from "./kbd.fret"
 
 import {
+    frosted_surface,
     modal_scrim,
     ElevatedSurfaceSkin,
     InstantPressMotionSkin,
@@ -73,17 +66,10 @@ export skin CommandOptionSkin(coarse: Bool, modal: Bool = false) {
     ...FocusSkin
     h: clamp(app_target(coarse, $AppDensityTokens.control.height), .fit, .unbounded)
     pad_x: $AppTokens.space.sm
-    pad_y: 0.375rem
+    pad_y: 0.5rem
     gap: $AppTokens.space.sm
     corner_smoothing: radii::radius_smoothing()
-    match modal {
-        true => {
-            radius: .concentric
-        },
-        false => {
-            radius: radii::radius_sm()
-        },
-    }
+    radius: .concentric
     color: $AppTokens.text.primary
     when .pressed { bg: $AppTokens.surface.pressed }
     else when .hover || .active { bg: $AppTokens.surface.elevated }
@@ -173,11 +159,17 @@ export component CommandRoot(
     error: Bool = false,
     results_revision: Int? = null,
     item_metadata: List<CommandOptionData>? = null,
+    translucent: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::CommandPalette {
     event select(RowKey)
     event back()
     event dismiss()
+    let frosted = frosted_surface(
+        translucent,
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+    )
     col(
         key: "command_root",
         w: 100%,
@@ -208,7 +200,7 @@ export component CommandRoot(
             key: "command_root_content",
             w: 100%,
             h: clamp(0dp, .fit, 1fr),
-            skin: CommandPalettePanelSkin,
+            skin: CommandPalettePanelSkin(translucent: frosted),
             a11y_label: title,
         ) @wire(headless::CommandPalette::Content) as export part content: Skin<Paint, Typography> {
             on dismiss => emit self::dismiss()
@@ -234,6 +226,7 @@ export component CommandDialog(
     error: Bool = false,
     results_revision: Int? = null,
     item_metadata: List<CommandOptionData>? = null,
+    translucent: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::CommandPalette {
     event open_change(Bool)
@@ -241,6 +234,11 @@ export component CommandDialog(
     event select(RowKey)
     event back()
     let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
+    let frosted = frosted_surface(
+        translucent,
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+    )
     let effective_inset = min(placement_inset, max(12dp, $view.h / 8))
     col(
         key: "command_dialog",
@@ -281,7 +279,7 @@ export component CommandDialog(
             key: "command_dialog_content",
             h: clamp(0dp, .fit, max(0dp, 100vh - 24dp)),
             w: clamp(0dp, 512dp, max(0dp, 100vw - 32dp)),
-            skin: CommandPaletteModalSkin,
+            skin: CommandPaletteModalSkin(translucent: frosted),
             a11y_label: title,
             a11y_description: description != "" ? description : null,
             anchor: .center,
@@ -300,30 +298,16 @@ export component CommandTrigger(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::CommandPalette::Trigger {
     event open()
-    let coarse = $env.pointer_coarse
-    let icon_side = button_extent(.Md, coarse)
-    row &command_trigger(
+    TriggerButtonShell &command_trigger(
         key: "command_trigger",
-        skin: [
-            attached ? null : ButtonSkin(variant: variant),
-            attached ? null : ButtonSizeSkin(size: size),
-        ],
-        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, 100%),
-        align_x: .center,
-        align_y: .center,
-        display: attached ? .contents : .auto,
-        a11y_label: attached ? null : label,
+        label: label,
+        variant: variant,
+        size: size,
+        attached: attached,
+        clamp_to_parent: true,
         ...root,
-    ) as export part trigger: Skin<Paint, Typography> {
-        when !attached && size == .Icon { h: icon_side }
-        when !attached && coarse && size != .Icon {
-            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
-        }
-        on click => {
-            if !attached {
-                emit self::open()
-            }
-        }
+    ) as export part trigger = trigger {
+        on activate => emit self::open()
         slot {
             if !attached {
                 Icon(
@@ -500,12 +484,12 @@ export component CommandItem<K>(
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }
-        col(w: 1fr, gap: 0.375rem) {
+        col(w: 1fr, gap: 2dp) {
             text(
                 label,
                 w: 100%,
                 font_size: $AppTokens.font.size_md,
-                line_height: $AppTokens.font.line_height,
+                line_height: $AppTokens.font.leading_snug,
                 truncate: true,
             )
                 @wire(headless::CommandPalette::OptionLabel)
@@ -719,12 +703,12 @@ export component CommandOption(
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }
-        col(w: 1fr, gap: 0.375rem) {
+        col(w: 1fr, gap: 2dp) {
             text(
                 item.label,
                 w: 100%,
                 font_size: $AppTokens.font.size_md,
-                line_height: $AppTokens.font.line_height,
+                line_height: $AppTokens.font.leading_snug,
                 truncate: true,
             )
                 @wire(headless::CommandPalette::OptionLabel)
@@ -811,15 +795,15 @@ export(package) component RegisteredCommandRow(modal: Bool) wraps headless::Comm
     }
 }
 
-export skin CommandPalettePanelSkin {
-    ...ElevatedSurfaceSkin(elevation: .Modal)
+export skin CommandPalettePanelSkin(translucent: Bool = false) {
+    ...ElevatedSurfaceSkin(elevation: .Modal, translucent: translucent)
     pad: 0dp
     corner_smoothing: radii::radius_smoothing()
     overflow: .clip
 }
 
-skin CommandPaletteModalSkin {
-    ...CommandPalettePanelSkin
+skin CommandPaletteModalSkin(translucent: Bool = false) {
+    ...CommandPalettePanelSkin(translucent: translucent)
     ...ModalMotionSkin
 }
 
@@ -855,6 +839,7 @@ export component CommandPalette(
     footer_hint: String = t("fret-ui-app-command-hint"),
     wrap_navigation: Bool = true,
     local_filter: Bool? = null,
+    translucent: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::CommandPalette {
     event open()
@@ -865,6 +850,11 @@ export component CommandPalette(
     // The results slot needs the live editor value even without a caller binding.
     state local_query: String = default_query
     let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
+    let frosted = frosted_surface(
+        translucent,
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+    )
     let effective_query = is_provided(query) ? query : local_query
     let empty_items: List<CommandOptionData> = []
     let rows = items ?? empty_items
@@ -937,7 +927,9 @@ export component CommandPalette(
             key: "command_palette_panel",
             h: modal ? clamp(0dp, .fit, max(0dp, 100vh - 24dp)) : clamp(0dp, .fit, 1fr),
             w: modal ? clamp(0dp, 512dp, max(0dp, 100vw - 32dp)) : 100%,
-            skin: modal ? CommandPaletteModalSkin : CommandPalettePanelSkin,
+            skin: modal ? CommandPaletteModalSkin(translucent: frosted) : CommandPalettePanelSkin(
+                translucent: frosted,
+            ),
             a11y_label: title,
         ) @wire(headless::CommandPalette::Content) as export part content: Skin<Paint, Typography> {
             when modal { anchor: .center }

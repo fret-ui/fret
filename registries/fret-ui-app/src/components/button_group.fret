@@ -5,75 +5,40 @@ import { AppDensityTokens } from "../themes/comfortable.fret"
 
 import { AppTokens } from "../themes/light.fret"
 
+import { ButtonSize, button_extent, button_height_limit, button_radius } from "./button.fret"
+
+import {
+    attached_button_orientation,
+    attached_button_radius,
+    attached_buttons,
+} from "./chrome.fret"
+
 import { LayoutOrientation } from "./separator.fret"
-
-export(package) context attached_buttons: Bool = false
-
-export(package) context attached_button_orientation: LayoutOrientation? = null
 
 context button_group_orientation: LayoutOrientation = .Horizontal
 
-/// Single-variant `@item_group` horizontal strip skin (runtime params only = 1 LUT entry).
-export(package) skin JoinedHorizontalSkin(
-    seam_width: Length = 0px,
-    seam_color: Color = #00000000,
-    hc_seam_color: Color = #00000000,
-) {
-    radius: 0dp
-    corner_smoothing: radii::radius_smoothing()
-    when .first_item { radius_start: radii::radius_lg() }
-    when .last_item { radius_end: radii::radius_lg() }
-    when !.first_item {
-        border_start_width: seam_width
-        when !.selected {
-            border_start_color: seam_color
-            when .high_contrast { border_start_color: hc_seam_color }
-        }
-    }
-    when .hover { z_index: 1 }
-    when .focus_visible_within { z_index: 10 }
-    when .disabled && .focus_visible_within { z_index: 10 }
-}
-
-/// Single-variant `@item_group` vertical strip skin (runtime params only = 1 LUT entry).
-export(package) skin JoinedVerticalSkin(
-    seam_width: Length = 0px,
-    seam_color: Color = #00000000,
-    hc_seam_color: Color = #00000000,
-) {
-    radius: 0dp
-    corner_smoothing: radii::radius_smoothing()
-    when .first_item { radius_top: radii::radius_lg() }
-    when .last_item { radius_bottom: radii::radius_lg() }
-    when !.first_item {
-        border_top_width: seam_width
-        when !.selected {
-            border_top_color: seam_color
-            when .high_contrast { border_top_color: hc_seam_color }
-        }
-    }
-    when .hover { z_index: 1 }
-    when .focus_visible_within { z_index: 10 }
-    when .disabled && .focus_visible_within { z_index: 10 }
-}
+context button_group_size: ButtonSize? = null
 
 /// Pure `@item_group` skin for joined strip members inside `ButtonGroup`.
 /// Flattens interior corners and suppresses doubled interior borders while
 /// preserving crisp outer corners on `.first_item` / `.last_item` (RTL-mirrored
 /// via logical `radius_start` / `radius_end`) and elevating hovered or focused
 /// members above adjacent siblings so focus halos never occlude.
-export skin JoinedButtonSkin(orientation: LayoutOrientation = .Horizontal) {
+export skin JoinedButtonSkin(
+    orientation: LayoutOrientation = .Horizontal,
+    outer_radius: Length = radii::radius_lg(),
+) {
     radius: 0dp
     corner_smoothing: radii::radius_smoothing()
     match orientation {
         .Horizontal => {
-            when .first_item { radius_start: radii::radius_lg() }
-            when .last_item { radius_end: radii::radius_lg() }
+            when .first_item { radius_start: outer_radius }
+            when .last_item { radius_end: outer_radius }
             when !.first_item { border_start_width: 0px }
         },
         .Vertical => {
-            when .first_item { radius_top: radii::radius_lg() }
-            when .last_item { radius_bottom: radii::radius_lg() }
+            when .first_item { radius_top: outer_radius }
+            when .last_item { radius_bottom: outer_radius }
             when !.first_item { border_top_width: 0px }
         },
     }
@@ -82,7 +47,7 @@ export skin JoinedButtonSkin(orientation: LayoutOrientation = .Horizontal) {
     when .disabled && .focus_visible_within { z_index: 10 }
 }
 
-skin ButtonGroupTextSkin {
+skin ButtonGroupTextSkin(size: ButtonSize = .Md) {
     bg: $AppTokens.surface.elevated
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
@@ -91,9 +56,26 @@ skin ButtonGroupTextSkin {
     pad_x: $AppDensityTokens.control.pad_x + 4dp
     pad_y: 0.25rem
     gap: $AppTokens.space.sm
-    radius: radii::radius_lg()
+    radius: button_radius(size)
     corner_smoothing: radii::radius_smoothing()
     border: { width: 1px, color: $AppTokens.border.outline }
+    match size {
+        .Xs => {
+            pad_x: $AppTokens.space.sm
+            font_size: $AppTokens.font.size_xs
+        },
+        .Sm => {
+            font_size: $AppTokens.font.size_sm
+        },
+        .Lg => {
+            font_size: $AppTokens.font.size_md
+        },
+        .Xl => {
+            pad_x: $AppTokens.space.lg
+            font_size: $AppTokens.font.size_lg
+        },
+        _ => {},
+    }
     when .disabled {
         bg: mix_color($AppTokens.surface.elevated, $AppTokens.surface.raised, 0.5)
         border_color: mix_color($AppTokens.border.outline, $AppTokens.surface.raised, 0.5)
@@ -111,6 +93,7 @@ skin ButtonGroupTextSkin {
 export component ButtonGroup(
     label: String = t("fret-ui-app-actions"),
     orientation: LayoutOrientation = .Horizontal,
+    size: ButtonSize? = null,
     attached: Bool = true,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
@@ -130,24 +113,37 @@ export component ButtonGroup(
     ) @item_group as export part root: Skin<Layout, Paint> {
         provide attached_buttons: attached
         provide attached_button_orientation: attached ? orientation : null
+        provide attached_button_radius: size != null ? button_radius(size ?? .Md) : null
         provide button_group_orientation: orientation
+        provide button_group_size: size
         slot
     }
 }
 
 export component ButtonGroupText(
     label: String = "",
+    size: ButtonSize? = null,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     consume attached_buttons as joined
     consume attached_button_orientation as attached_orientation
+    consume button_group_size as inherited_size
     let orientation = attached_orientation ?? .Horizontal
+    let resolved_size = size ?? inherited_size ?? .Md
+    let outer_radius = button_radius(resolved_size)
     row(
         w: joined && orientation == .Vertical ? .auto : .fit,
-        h: clamp($AppDensityTokens.control.height, .fit, 80dp),
+        h: joined && orientation == .Horizontal ? .auto : clamp(
+            button_extent(resolved_size, $env.pointer_coarse),
+            .fit,
+            button_height_limit(resolved_size),
+        ),
         align_x: .center,
         align_y: .center,
-        skin: [ButtonGroupTextSkin, joined ? JoinedButtonSkin(orientation: orientation) : null],
+        skin: [
+            ButtonGroupTextSkin(size: resolved_size),
+            joined ? JoinedButtonSkin(orientation: orientation, outer_radius: outer_radius) : null,
+        ],
         ...root,
     ) as export part text: Skin<Layout, Paint, Typography> {
         slot {
@@ -163,12 +159,16 @@ export component ButtonGroupSeparator(
     decorative: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
 ) {
+    consume attached_buttons as joined
     consume button_group_orientation as group_orientation
     let resolved = orientation ?? (group_orientation == .Vertical ? .Horizontal : .Vertical)
     let vertical = resolved == .Vertical
     frame(
         w: vertical ? 1px : .auto,
         h: vertical ? .auto : 1px,
+        margin_start: joined && vertical ? -1px : 0dp,
+        margin_top: joined && !vertical ? -1px : 0dp,
+        z_index: joined ? 1 : 0,
         bg: $AppTokens.border.input,
         ...root,
         role: .separator,

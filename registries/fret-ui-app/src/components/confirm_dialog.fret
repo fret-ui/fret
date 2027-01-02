@@ -15,11 +15,13 @@ import {
     ButtonSize,
     ButtonSkin,
     ButtonSizeSkin,
+    TriggerButtonShell,
     button_extent,
     button_height_limit,
 } from "./button.fret"
 
 import {
+    frosted_surface,
     modal_scrim,
     ElevatedSurfaceSkin,
     DialogTitleSkin,
@@ -35,8 +37,8 @@ context alert_dialog_open: Bool = false
 
 context alert_dialog_body_pad: Length = 0dp
 
-export skin AlertDialogContentSkin {
-    ...ElevatedSurfaceSkin(elevation: .Modal)
+export skin AlertDialogContentSkin(translucent: Bool = false) {
+    ...ElevatedSurfaceSkin(elevation: .Modal, translucent: translucent)
     pad: 0dp
 }
 
@@ -99,35 +101,20 @@ export component AlertDialogTrigger(
 ) wraps headless::AlertDialog::Trigger {
     event open()
     consume alert_dialog_open as is_open
-    let coarse = $env.pointer_coarse
-    let icon_side = button_extent(.Md, coarse)
-    row(
+    TriggerButtonShell(
         key: "alert_dialog_trigger",
-        skin: [
-            attached ? null : ButtonSkin(variant: variant),
-            attached ? null : ButtonSizeSkin(size: size),
-        ],
-        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, .unbounded),
-        align_x: .center,
-        align_y: .center,
-        display: attached ? .contents : .auto,
-        a11y_label: attached ? null : label,
+        label: label,
+        variant: variant,
+        size: size,
+        attached: attached,
         ...root,
-    ) as export part trigger: Skin<Paint, Typography> {
-        when !attached && size == .Icon { h: icon_side }
-        when !attached && coarse && size != .Icon {
-            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
-        }
-        on click => {
-            if !attached && !is_open {
+    ) as export part trigger = trigger {
+        on activate => {
+            if !is_open {
                 emit self::open()
             }
         }
-        slot {
-            if !attached {
-                text(label)
-            }
-        }
+        fill => slot
     }
 }
 
@@ -135,15 +122,21 @@ export component AlertDialogContent(
     size: AlertDialogSize = .Default,
     pad: Length = $AppTokens.space.lg,
     gap: Length = $AppTokens.space.lg,
+    translucent: Bool = false,
     ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) wraps headless::AlertDialog::Content {
     event dismiss()
     let has_header = has_slot(header)
+    let frosted = frosted_surface(
+        translucent,
+        $env.prefers_reduced_transparency,
+        $env.prefers_high_contrast,
+    )
     col(
         key: "dialog_panel",
         w: clamp(0dp, size == .Sm ? 320dp : 512dp, max(0px, 100vw - 32dp)),
         h: clamp(0dp, .fit, min(560dp, max(0dp, 100vh - 32dp))),
-        skin: [AlertDialogContentSkin, ModalMotionSkin],
+        skin: [AlertDialogContentSkin(translucent: frosted), ModalMotionSkin],
         overflow: .clip,
         anchor: .center,
         ...root,
@@ -394,6 +387,7 @@ export component ConfirmDialog(
     request_open: Bool = false,
     request_cancel: Bool = false,
     dismiss_on_backdrop: Bool = false,
+    translucent: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event cancel()
@@ -418,7 +412,11 @@ export component ConfirmDialog(
             export on { open }
             fill => slot trigger
         }
-        AlertDialogContent(size: size, gap: has_body ? $AppTokens.space.lg : 0dp) {
+        AlertDialogContent(
+            size: size,
+            gap: has_body ? $AppTokens.space.lg : 0dp,
+            translucent: translucent,
+        ) {
             export part { content, body }
             on dismiss => emit self::cancel()
             fill header {
@@ -438,7 +436,7 @@ export component ConfirmDialog(
                         pad: $AppTokens.space.sm,
                         bg: $AppTokens.status.danger_tint,
                         border: { width: 1px, color: $AppTokens.status.danger_border },
-                        radius: radii::radius_sm(),
+                        radius: .concentric,
                     ) {
                         text(
                             impact,
@@ -496,6 +494,7 @@ export component AlertDialog(
     request_open: Bool = false,
     request_cancel: Bool = false,
     dismiss_on_backdrop: Bool = false,
+    translucent: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     ConfirmDialog(
@@ -514,6 +513,7 @@ export component AlertDialog(
         request_open: request_open,
         request_cancel: request_cancel,
         dismiss_on_backdrop: dismiss_on_backdrop,
+        translucent: translucent,
         ...root,
     ) {
         export part { root, trigger, content, body, footer, safe_action }

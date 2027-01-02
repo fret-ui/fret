@@ -108,7 +108,7 @@ export skin SegmentItemSkin(
     align_y: .center
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppDensityTokens.control.pad_y
-    radius: max(0dp, radii::radius_lg() - $AppDensityTokens.control.tray_pad)
+    radius: .concentric
     corner_smoothing: radii::radius_smoothing()
     text_style: $AppTokens.font.body
     font_size: size == .Sm ? $AppTokens.font.size_sm : $AppTokens.font.size_md
