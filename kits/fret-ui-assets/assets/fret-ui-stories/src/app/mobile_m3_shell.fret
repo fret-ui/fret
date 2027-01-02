@@ -1,4 +1,4 @@
-// fret-story {"schema": 1, "title": "Adaptive Material 3 scaffold with collapsible rail, master-detail secondary body, FAB, and action sheet", "symbols": ["AdaptiveLayout", "AdaptiveAppShell", "NavBar", "BottomNavBar", "BottomNavItem", "NavigationRail", "NavigationRailItem", "Fab", "ExtendedFab", "ActionSheet", "ActionSheetRoot", "ActionSheetContent", "ActionSheetGroup", "ActionSheetHeader", "ActionSheetItem", "ActionSheetCancel", "Dialog", "CommandDialog", "Chip", "BadgeAnchor", "Card"], "viewport": [390, 844]}
+// fret-story {"schema": 1, "title": "Adaptive Material 3 shell with collapsible rail, master-detail secondary body, FAB, and action sheet", "symbols": ["AdaptiveLayout", "AppShell", "NavBar", "BottomNavBar", "BottomNavItem", "NavigationRail", "NavigationRailItem", "Fab", "ExtendedFab", "ActionSheet", "ActionSheetRoot", "ActionSheetContent", "ActionSheetGroup", "ActionSheetHeader", "ActionSheetItem", "ActionSheetCancel", "Dialog", "CommandDialog", "Chip", "BadgeAnchor", "Card"], "viewport": [390, 844]}
 @fret(1)
 @story("app.mobile-m3-shell")
 
@@ -10,7 +10,7 @@ import { light, dark, high_contrast } from "./support/themes/index.fret"
 
 export import "./support/themes/index.fret"
 
-const destinations: List<app::MobileNavDestination> = [
+const destinations: List<app::AppNavItem> = [
     { id: 1, label: "Home", icon: $Icons.home, section: "Workspace" },
     { id: 2, label: "Inbox", icon: $Icons.info, badge_count: 14, section: "Workspace" },
     {
@@ -201,43 +201,70 @@ component ShellSecondaryDetailPane(selected_thread: Int, inout sheet_open: Bool)
     }
 }
 
-export component Story(default_rail_extended: Bool? = null) {
+export component Story(default_rail_expanded: Bool = false) {
     state active_tab: RowKey? = 2
+    state rail_expanded: Bool = default_rail_expanded
     state selected_thread: Int = 1
     state sheet_open: Bool = false
     state dialog_open: Bool = false
     state search_open: Bool = false
-    let compact = app::is_compact_viewport($view.w)
     col(w: 100%, h: 100vh)
         @theme(
             apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == .dark ? dark : light,
         ) {
-        app::AdaptiveAppShell(
+        app::AppShell(
             items: destinations,
-            selected <=> active_tab,
-            default_rail_extended: default_rail_extended,
+            active <=> active_tab,
+            rail_expanded <=> rail_expanded,
             title: "Workspace",
             subtitle: "Adaptive Shell",
-            centered_nav_bar: compact,
+            nav_label: "Workspace",
+            compact_nav: .BottomBar,
+            use_drawer: true,
             body_ratio: 0.48,
             primary_action_label: "Compose",
             primary_action_icon: $Icons.edit,
             primary_action_variant: .Tonal,
         ) {
             on primary_action => set sheet_open = true
-            fill nav_trailing {
-                app::IconButton(
-                    icon: $Icons.search,
-                    a11y_label: "Search",
-                    variant: .Ghost,
-                    size: .Md,
-                ) {
-                    on activate => set search_open = true
+            fill header {
+                row(w: 100%, h: .fit, align_y: .center, distribute: .end) {
+                    app::IconButton(
+                        icon: $Icons.search,
+                        a11y_label: "Search",
+                        variant: .Ghost,
+                        size: .Sm,
+                    ) {
+                        on activate => set search_open = true
+                    }
                 }
             }
             fill nav_footer {
-                app::BadgeAnchor(dot: true, tone: .Success) {
-                    app::Avatar(label: "Ada Lovelace", initials: "AL", size: 32dp)
+                row(
+                    w: 100%,
+                    h: .fit,
+                    pad_x: $app::AppTokens.space.sm,
+                    pad_y: $app::AppTokens.space.xs,
+                    align_y: .center,
+                    gap: $app::AppTokens.space.sm,
+                ) {
+                    app::BadgeAnchor(dot: true, tone: .Success) {
+                        app::Avatar(label: "Ada Lovelace", initials: "AL", size: 28dp)
+                    }
+                    col(w: 1fr, h: .fit, gap: 1dp) {
+                        text(
+                            "Ada Lovelace",
+                            font_size: $app::AppTokens.font.size_sm,
+                            font_weight: 500,
+                            truncate: true,
+                        )
+                        text(
+                            "ada@fret.dev",
+                            font_size: $app::AppTokens.font.size_xs,
+                            color: $app::AppTokens.text.secondary,
+                            truncate: true,
+                        )
+                    }
                 }
             }
             fill secondary_body {
@@ -298,7 +325,7 @@ export component Story(default_rail_extended: Bool? = null) {
 }
 
 export component ExpandedRailStory() {
-    Story(default_rail_extended: true)
+    Story(default_rail_expanded: true)
 }
 
 export component ActionSheetStory() {
@@ -311,12 +338,13 @@ export component ActionSheetStory() {
         @theme(
             apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == .dark ? dark : light,
         ) {
-        app::AdaptiveAppShell(
+        app::AppShell(
             items: destinations,
-            selected <=> active_tab,
+            active <=> active_tab,
             title: "Workspace",
             subtitle: "Action Sheet",
-            centered_nav_bar: true,
+            compact_nav: .BottomBar,
+            use_drawer: true,
         ) {
             ShellPrimaryPane(
                 active_tab: active_tab,

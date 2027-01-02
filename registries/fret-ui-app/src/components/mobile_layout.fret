@@ -1,12 +1,15 @@
 @fret(1)
+import { AppBreakpoints } from "../themes/breakpoints.fret"
+
 import { ScrollBounce } from "./scroll_area.fret"
 
-/// Material Design 3 / `flutter_adaptive_scaffold` 5-tier window width size classes:
-/// - `Compact`: `< 600dp` (phone portrait)
-/// - `Medium`: `600dp..840dp` (tablet portrait / foldable)
-/// - `Expanded`: `840dp..1200dp` (tablet landscape / compact desktop)
-/// - `Large`: `1200dp..1600dp` (desktop)
-/// - `ExtraLarge`: `>= 1600dp` (ultrawide desktop)
+/// Material Design 3 / `flutter_adaptive_scaffold` 5-tier window width size classes
+/// driven by [`AppBreakpoints`] tokens:
+/// - `Compact`: `< $AppBreakpoints.medium` (default `< 600dp`, phone portrait)
+/// - `Medium`: `$AppBreakpoints.medium ..< $AppBreakpoints.expanded` (default `600..839dp`)
+/// - `Expanded`: `$AppBreakpoints.expanded ..< $AppBreakpoints.large` (default `840..1199dp`)
+/// - `Large`: `$AppBreakpoints.large ..< $AppBreakpoints.extra_large` (default `1200..1599dp`)
+/// - `ExtraLarge`: `>= $AppBreakpoints.extra_large` (default `>= 1600dp`)
 export enum WindowSizeClass { Compact, Medium, Expanded, Large, ExtraLarge }
 
 /// Custom width breakpoint range mirroring `flutter_adaptive_scaffold::WidthPlatformBreakpoint`.
@@ -23,23 +26,24 @@ export struct SafeInsets {
     end: Length = 0dp
 }
 
-/// Classifies viewport width into the 5 Material Design 3 window width size classes.
-export fn window_size_class(width: Length) -> WindowSizeClass = width < 600dp ? .Compact : width < 840dp ? .Medium : width < 1200dp ? .Expanded : width < 1600dp ? .Large : .ExtraLarge
+/// Classifies viewport width into the 5 Material Design 3 window width size classes
+/// using `$AppBreakpoints` as the single source of truth.
+export fn window_size_class(width: Length) -> WindowSizeClass = width < $AppBreakpoints.medium ? .Compact : width < $AppBreakpoints.expanded ? .Medium : width < $AppBreakpoints.large ? .Expanded : width < $AppBreakpoints.extra_large ? .Large : .ExtraLarge
 
 /// Tests whether `width` falls within `[min_width, max_width)` (`max_width == null` is unbounded).
 export fn matches_breakpoint(width: Length, min_width: Length = 0dp, max_width: Length? = null) -> Bool = width >= min_width && (
     max_width == null || width < (max_width ?? width)
 )
 
-export fn is_compact_viewport(width: Length) -> Bool = width < 600dp
+export fn is_compact_viewport(width: Length) -> Bool = width < $AppBreakpoints.medium
 
-export fn is_medium_viewport(width: Length) -> Bool = width >= 600dp && width < 840dp
+export fn is_medium_viewport(width: Length) -> Bool = width >= $AppBreakpoints.medium && width < $AppBreakpoints.expanded
 
-export fn is_expanded_viewport(width: Length) -> Bool = width >= 840dp
+export fn is_expanded_viewport(width: Length) -> Bool = width >= $AppBreakpoints.expanded
 
-export fn is_large_viewport(width: Length) -> Bool = width >= 1200dp
+export fn is_large_viewport(width: Length) -> Bool = width >= $AppBreakpoints.large
 
-export fn is_extra_large_viewport(width: Length) -> Bool = width >= 1600dp
+export fn is_extra_large_viewport(width: Length) -> Bool = width >= $AppBreakpoints.extra_large
 
 /// Reserves bottom clearance above either the home indicator safe area or the on-screen keyboard.
 export fn bottom_clearance(safe_bottom: Length, keyboard_inset: Length) -> Length = max(

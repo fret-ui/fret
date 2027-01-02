@@ -36,5 +36,3 @@ export import "./components/tree_view.fret"
 export import "./components/mobile_navigation.fret"
 
 export import "./components/nav_bar.fret"
-
-export import "./components/adaptive_scaffold.fret"

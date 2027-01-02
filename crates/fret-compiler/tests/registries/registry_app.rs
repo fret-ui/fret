@@ -27,7 +27,6 @@ const MODULES: &[&str] = &[
     "components/accordion.fret",
     "components/action_bar.fret",
     "components/action_sheet.fret",
-    "components/adaptive_scaffold.fret",
     "components/adaptive_shell.fret",
     "components/alert.fret",
     "components/app_sidebar.fret",
@@ -794,10 +793,6 @@ export component RegistryApp(contrast: Bool = false) {
                 AdaptiveLayout(body_ratio: 0.45, h: 12rem) {
                     fill secondary_body { text("Detail pane", selectable: false) }
                     text("Primary pane", selectable: false)
-                }
-                AdaptiveAppShell(items: [{ id: 1, label: "Home", icon: $Icons.home }], selected <=> selected, title: "Studio", h: 320dp) {
-                    fill secondary_body { text("Shell detail", selectable: false) }
-                    text("Shell body", selectable: false)
                 }
                 Gallery(selected_render_quality <=> render_quality, h: 640dp)
             }
