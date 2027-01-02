@@ -108,7 +108,10 @@ mod tests {
     fn fixture() -> (wgpu::Device, BuiltinPipeline) {
         let (adapter, device, _) = noop_device();
         let renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
-        let (module, layout) = renderer.shaders.shader(&renderer, 0, None);
+        let (module, layout) =
+            renderer
+                .shaders
+                .shader(&renderer, super::super::BuiltinShaders::QUAD, None);
         (
             device,
             BuiltinPipeline {
@@ -116,6 +119,7 @@ mod tests {
                 layout: layout.clone(),
                 module: module.clone(),
                 target: PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm),
+                vertex_entry: "vs_main",
                 fragment_entry: "fs_simple",
             },
         )

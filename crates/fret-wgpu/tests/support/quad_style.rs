@@ -11,32 +11,128 @@ use super::{
     headless_gpu, projection, put, quad, render_pixels, sprite, texture, texture_desc,
 };
 
+#[derive(Debug, Default)]
+struct PipelineRecorder(std::sync::Mutex<Vec<fret_wgpu::PipelineInfo>>);
+
+impl fret_wgpu::GpuStartupObserver for PipelineRecorder {
+    fn renderer_started(&self) {}
+    fn submit_started(&self) {}
+    fn submit_finished(&self) {}
+    fn pipeline_started(&self, info: fret_wgpu::PipelineInfo) {
+        self.0.lock().unwrap().push(info);
+    }
+}
+
 #[test]
 fn decorated_quad_tiers_match_cpu_pixels() {
     use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
-    use fret_render::{DamageRegion, font_resolver};
+    use fret_render::{ClipPolygon, DamageRegion, font_resolver};
+    use fret_wgpu::{PrepareConfig, debug_labels};
 
     let (adapter, device, queue) = headless_gpu();
-    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
-    let mut state = renderer.create_pass_state();
     let mut cpu = CpuUiRenderer::new();
     let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
-    // Prepare separate targets so the stacked shadow cannot promote the lean cases.
-    for case in [
-        "outer", "stacked", "padding", "oklab", "combined", "outline",
-    ] {
+    let cases = [
+        ("outer", debug_labels::PIPELINE_SHADOW_QUAD, "fs_shadow"),
+        ("stacked", debug_labels::PIPELINE_QUAD, "fs_main"),
+        (
+            "padding",
+            debug_labels::PIPELINE_DECORATED_FLAT,
+            "fs_decorated_flat",
+        ),
+        (
+            "oklab",
+            debug_labels::PIPELINE_DECORATED_FLAT,
+            "fs_decorated_flat",
+        ),
+        (
+            "linear8",
+            debug_labels::PIPELINE_DECORATED_FLAT,
+            "fs_decorated_flat",
+        ),
+        (
+            "combined",
+            debug_labels::PIPELINE_DECORATED_QUAD,
+            "fs_decorated_basic",
+        ),
+        (
+            "outline",
+            debug_labels::PIPELINE_DECORATED_FLAT,
+            "fs_decorated_flat",
+        ),
+        (
+            "outline_rounded_host",
+            debug_labels::PIPELINE_DECORATED_QUAD,
+            "fs_decorated_basic",
+        ),
+        (
+            "rounded_clip",
+            debug_labels::PIPELINE_DECORATED_FLAT,
+            "fs_decorated_flat",
+        ),
+        (
+            "elliptical_border",
+            debug_labels::PIPELINE_DECORATED_QUAD,
+            "fs_decorated_basic",
+        ),
+        (
+            "shadow_flat_join",
+            debug_labels::PIPELINE_DECORATED_QUAD,
+            "fs_decorated_basic",
+        ),
+        (
+            "polygon_clip",
+            debug_labels::PIPELINE_DECORATED_QUAD,
+            "fs_decorated_basic",
+        ),
+    ];
+    for (case, expected_label, expected_entry) in cases {
+        // Use a fresh renderer per case so compiled pipelines reflect only this case's tier.
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let mut state = renderer.create_pass_state();
+        let recorder = PipelineRecorder::default();
         let mut list = DrawList::new();
         list.push(quad(Rect::new(0., 0., 128., 128.), Color::BLACK));
-        if case == "outline" {
-            list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
-                46., 46., 32., 32.,
-            ))));
-            list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
-                52., 52., 24., 24.,
-            ))));
+        match case {
+            "outline" => {
+                list.push(DrawCmd::PushClip(ClipShape::host_rect(Rect::new(
+                    46., 46., 32., 32.,
+                ))));
+                list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+                    52., 52., 24., 24.,
+                ))));
+            }
+            "outline_rounded_host" => {
+                list.push(DrawCmd::PushClip(ClipShape::host_padding_box(
+                    Rect::new(46., 46., 32., 32.),
+                    Corners::all(6.),
+                    BorderWidths::default(),
+                )));
+                list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+                    52., 52., 24., 24.,
+                ))));
+            }
+            "rounded_clip" => {
+                // Two nested rounded clips slicing distinct regions of the [50, 78]x[50, 78] ink.
+                list.push(DrawCmd::PushClip(ClipShape::new(
+                    Rect::new(48., 48., 28., 28.),
+                    Corners::all(12.),
+                )));
+                list.push(DrawCmd::PushClip(ClipShape::new(
+                    Rect::new(54., 52., 26., 26.),
+                    Corners::all(10.),
+                )));
+            }
+            "polygon_clip" => {
+                // Diagonal convex polygon slicing through all four sides of the [50, 78]x[50, 78] ink.
+                let poly =
+                    ClipPolygon::new(&[[52., 50.], [78., 56.], [72., 78.], [50., 70.]]).unwrap();
+                list.push_clip_polygon(poly);
+            }
+            _ => {}
         }
         let id = list.push_decoration(&QuadDecoration::default().with(|d| {
-            if case == "outline" {
+            if matches!(case, "outline" | "outline_rounded_host") {
                 d.ring_width = 2.;
                 d.ring_offset = -2.;
                 d.ring_color = BLUE;
@@ -52,10 +148,21 @@ fn decorated_quad_tiers_match_cpu_pixels() {
                         .with_color(GREEN),
                 );
             }
-            if matches!(case, "padding" | "combined") {
+            if matches!(
+                case,
+                "padding"
+                    | "combined"
+                    | "rounded_clip"
+                    | "elliptical_border"
+                    | "shadow_flat_join"
+                    | "polygon_clip"
+            ) {
                 d.background_clip = BackgroundClip::PaddingBox;
             }
-            if matches!(case, "oklab" | "combined") {
+            if matches!(
+                case,
+                "oklab" | "combined" | "rounded_clip" | "elliptical_border"
+            ) {
                 d.gradient = Some(Gradient::Linear {
                     angle: 0.,
                     color_space: GradientColorSpace::Oklab,
@@ -73,24 +180,92 @@ fn decorated_quad_tiers_match_cpu_pixels() {
                     .collect(),
                 });
             }
+            if case == "linear8" {
+                let stops = [
+                    (0.0, RED),
+                    (0.125, Color::from_linear(1., 0.5, 0., 1.)),
+                    (0.25, Color::from_linear(1., 1., 0., 1.)),
+                    (0.375, GREEN),
+                    (0.5, Color::from_linear(0., 1., 1., 1.)),
+                    (0.625, BLUE),
+                    (0.75, Color::from_linear(0.5, 0., 1., 1.)),
+                    (1.0, Color::WHITE),
+                ];
+                d.gradient = Some(Gradient::Linear {
+                    angle: 0.,
+                    color_space: GradientColorSpace::Linear,
+                    stops: stops
+                        .into_iter()
+                        .map(|(offset, color)| GradientStop { offset, color })
+                        .collect(),
+                });
+            }
         }));
+        let (widths, corners) = if case == "elliptical_border" {
+            (BorderWidths([2., 6., 3., 5.]), Corners::all(10.))
+        } else {
+            (BorderWidths::all(2.), Corners::default())
+        };
         list.push_quad(
             Rect::new(48., 48., 32., 32.),
             RED,
-            BorderWidths::all(2.),
+            widths,
             1.,
             QuadPaint::default().with(|q| {
-                q.border_color = Color::TRANSPARENT;
+                q.border_color = if case == "elliptical_border" {
+                    BLUE
+                } else {
+                    Color::TRANSPARENT
+                };
+                q.corners = corners;
                 q.decoration = Some(id);
             }),
         );
-        if case == "outline" {
-            list.push(DrawCmd::PopClip);
-            list.push(DrawCmd::PopClip);
+        if case == "shadow_flat_join" {
+            let shadow_id = list.push_decoration(&QuadDecoration::default().with(|d| {
+                d.shadows
+                    .push(BoxShadow::default().with_offset([4., 4.]).with_color(BLUE));
+            }));
+            list.push_quad(
+                Rect::new(12., 12., 24., 24.),
+                GREEN,
+                BorderWidths::default(),
+                1.,
+                QuadPaint::default().with(|q| {
+                    q.decoration = Some(shadow_id);
+                }),
+            );
+        }
+        match case {
+            "outline" | "outline_rounded_host" | "rounded_clip" => {
+                list.push(DrawCmd::PopClip);
+                list.push(DrawCmd::PopClip);
+            }
+            "polygon_clip" => {
+                list.push(DrawCmd::PopClip);
+            }
+            _ => {}
         }
         renderer
-            .prepare(&mut state, &queue, &list, target, SURFACE)
+            .prepare_with(
+                &mut state,
+                &queue,
+                &list,
+                target,
+                SURFACE,
+                PrepareConfig::new().with_startup_observer(&recorder),
+            )
             .unwrap();
+        let compiled = recorder.0.lock().unwrap();
+        assert!(
+            compiled
+                .iter()
+                .any(|info| info.label() == expected_label
+                    && info.fragment_entry() == expected_entry),
+            "{case}: expected ({expected_label}, {expected_entry}), got {compiled:?}"
+        );
+        drop(compiled);
+
         let gpu = render_pixels(
             &device,
             &queue,
@@ -151,12 +326,285 @@ fn decorated_quad_tiers_match_cpu_pixels() {
             0,
             "{case} vs full"
         );
-        assert_eq!(
-            diff.iter().filter(|d| **d != [0; 4]).count(),
-            0,
-            "{case} on {:?}",
-            adapter.get_info()
+        if matches!(case, "rounded_clip" | "polygon_clip") {
+            let mut unclipped_list = DrawList::new();
+            unclipped_list.push(quad(Rect::new(0., 0., 128., 128.), Color::BLACK));
+            let unclipped_id =
+                unclipped_list.push_decoration(&QuadDecoration::default().with(|d| {
+                    d.background_clip = BackgroundClip::PaddingBox;
+                    if case == "rounded_clip" {
+                        d.gradient = Some(Gradient::Linear {
+                            angle: 0.,
+                            color_space: GradientColorSpace::Oklab,
+                            stops: [
+                                GradientStop {
+                                    offset: 0.,
+                                    color: RED,
+                                },
+                                GradientStop {
+                                    offset: 1.,
+                                    color: GREEN,
+                                },
+                            ]
+                            .into_iter()
+                            .collect(),
+                        });
+                    }
+                }));
+            unclipped_list.push_quad(
+                Rect::new(48., 48., 32., 32.),
+                RED,
+                BorderWidths::all(2.),
+                1.,
+                QuadPaint::default().with(|q| {
+                    q.border_color = Color::TRANSPARENT;
+                    q.decoration = Some(unclipped_id);
+                }),
+            );
+            let mut unclipped = vec![[0_u8; 4]; gpu.len()];
+            cpu.render(
+                &unclipped_list,
+                CpuTarget::new(
+                    unclipped.as_flattened_mut(),
+                    SIDE,
+                    SIDE,
+                    SIDE as usize * 4,
+                    CpuPixelFormat::Rgba8Srgb,
+                    1.,
+                ),
+                DamageRegion::FULL,
+                &font_resolver(|_| None),
+            )
+            .unwrap();
+            let black = [0_u8, 0, 0, 255];
+            let (mut clipped_out, mut inside, mut partial) = (0usize, 0usize, 0usize);
+            for y in 0..SIDE {
+                for x in 0..SIDE {
+                    let base = at(&unclipped, x, y);
+                    let px = at(&gpu, x, y);
+                    let cpu_px = at(&software, x, y);
+                    let delta = channel_deltas(px, cpu_px);
+                    let is_partial = base != black && cpu_px != black && cpu_px != base;
+                    // Hardware sRGB encoders may differ by 1 LSB on partial-coverage blended
+                    // clip edges; fully covered and clipped-out pixels must match CPU exactly.
+                    let limit = u8::from(is_partial);
+                    assert!(
+                        delta.into_iter().all(|c| c <= limit),
+                        "{case} at ({x}, {y}): GPU {px:?}, CPU {cpu_px:?}, base {base:?} on {:?}",
+                        adapter.get_info()
+                    );
+                    if (50..78).contains(&x) && (50..78).contains(&y) {
+                        assert_ne!(base, black, "{case}: expected opaque ink at ({x}, {y})");
+                        if px == black {
+                            clipped_out += 1;
+                        } else if px == base {
+                            inside += 1;
+                        } else {
+                            partial += 1;
+                        }
+                    }
+                }
+            }
+            assert!(
+                clipped_out > 0 && inside > 0 && partial > 0,
+                "{case}: clip must slice opaque ink (clipped_out={clipped_out}, inside={inside}, partial={partial})"
+            );
+            if case == "rounded_clip" {
+                // Verify outer clip slices the right edge while inner clip slices the left edge.
+                assert_eq!(
+                    at(&gpu, 77, 64),
+                    black,
+                    "outer rounded clip should cut right"
+                );
+                assert_eq!(
+                    at(&gpu, 51, 64),
+                    black,
+                    "inner rounded clip should cut left"
+                );
+            }
+        } else {
+            assert_eq!(
+                diff.iter().filter(|d| **d != [0; 4]).count(),
+                0,
+                "{case} on {:?}",
+                adapter.get_info()
+            );
+        }
+    }
+}
+
+#[test]
+fn simple_quad_and_glyph_clip_routing_matches_cpu_pixels() {
+    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+    use fret_render::{ClipPolygon, DamageRegion, Icon, IconPath, IconStyle, font_resolver};
+    use fret_wgpu::{PrepareConfig, debug_labels};
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut cpu = CpuUiRenderer::new();
+    let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
+    let icon = Icon::new([IconPath::new("M2 2H22V22H2Z", IconStyle::Fill)]);
+
+    for (case, expected_quad, expected_glyph, expected_entry) in [
+        (
+            "simple_rounded_chain",
+            debug_labels::PIPELINE_SIMPLE_QUAD,
+            debug_labels::PIPELINE_SIMPLE_GLYPH,
+            "fs_simple",
+        ),
+        (
+            "complex_polygon",
+            debug_labels::PIPELINE_SIMPLE_QUAD_CLIPPED,
+            debug_labels::PIPELINE_SIMPLE_GLYPH_CLIPPED,
+            "fs_simple_clipped",
+        ),
+    ] {
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let mut state = renderer.create_pass_state();
+        let recorder = PipelineRecorder::default();
+        let mut list = DrawList::new();
+        list.push(quad(Rect::new(0., 0., 128., 128.), Color::BLACK));
+        if case == "simple_rounded_chain" {
+            // Nested rounded clips slicing distinct regions of both the red quad and green icon.
+            list.push(DrawCmd::PushClip(ClipShape::new(
+                Rect::new(12., 24., 84., 76.),
+                Corners::all(20.),
+            )));
+            list.push(DrawCmd::PushClip(ClipShape::new(
+                Rect::new(24., 36., 84., 72.),
+                Corners::all(16.),
+            )));
+        } else {
+            // Tilted convex polygon slicing diagonally across both the red quad and green icon.
+            let poly = ClipPolygon::new(&[[26., 24.], [98., 38.], [90., 96.], [20., 84.]]).unwrap();
+            list.push_clip_polygon(poly);
+        }
+        list.push(quad(Rect::new(16., 16., 48., 96.), RED));
+        list.push_icon(&icon, Rect::new(68., 28., 36., 36.), GREEN);
+        list.push(DrawCmd::PopClip);
+        if case == "simple_rounded_chain" {
+            list.push(DrawCmd::PopClip);
+        }
+
+        renderer
+            .prepare_with(
+                &mut state,
+                &queue,
+                &list,
+                target,
+                SURFACE,
+                PrepareConfig::new().with_startup_observer(&recorder),
+            )
+            .unwrap();
+        let compiled = recorder.0.lock().unwrap();
+        assert!(
+            compiled.iter().any(|info| info.label() == expected_quad
+                && info.vertex_entry() == "vs_main"
+                && info.fragment_entry() == expected_entry),
+            "{case}: expected quad ({expected_quad}, {expected_entry}), got {compiled:?}"
         );
+        assert!(
+            compiled.iter().any(|info| info.label() == expected_glyph
+                && info.vertex_entry() == "vs_main"
+                && info.fragment_entry() == expected_entry),
+            "{case}: expected glyph ({expected_glyph}, {expected_entry}), got {compiled:?}"
+        );
+        drop(compiled);
+
+        let gpu = render_pixels(
+            &device,
+            &queue,
+            &renderer,
+            &state,
+            [projection()],
+            (target, None),
+        );
+        let mut software = vec![[0_u8; 4]; gpu.len()];
+        cpu.render(
+            &list,
+            CpuTarget::new(
+                software.as_flattened_mut(),
+                SIDE,
+                SIDE,
+                SIDE as usize * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                1.,
+            ),
+            DamageRegion::FULL,
+            &font_resolver(|_| None),
+        )
+        .unwrap();
+        let diff: Vec<_> = gpu
+            .iter()
+            .zip(&software)
+            .map(|(a, b)| channel_deltas(*a, *b))
+            .collect();
+        capture_parity_artifacts(
+            [SIDE; 2],
+            &format!("simple-clip-{case}"),
+            &gpu,
+            &software,
+            &diff,
+        );
+        let black = [0_u8, 0, 0, 255];
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let px = at(&gpu, x, y);
+                let cpu_px = at(&software, x, y);
+                let delta = channel_deltas(px, cpu_px);
+                let is_partial =
+                    cpu_px != black && cpu_px != [255, 0, 0, 255] && cpu_px != [0, 255, 0, 255];
+                // Hardware sRGB encoders may differ by 1 LSB on partial-coverage blended
+                // clip edges; fully covered and clipped-out pixels must match CPU exactly.
+                let limit = u8::from(is_partial);
+                assert!(
+                    delta.into_iter().all(|c| c <= limit),
+                    "{case} at ({x}, {y}): GPU {px:?}, CPU {cpu_px:?} on {:?}",
+                    adapter.get_info()
+                );
+            }
+        }
+        let assert_region_sliced = |name: &str,
+                                    xs: std::ops::Range<u32>,
+                                    ys: std::ops::Range<u32>,
+                                    channel: usize| {
+            let (mut clipped_out, mut inside, mut partial) = (0usize, 0usize, 0usize);
+            let mut full = black;
+            full[channel] = 255;
+            for y in ys {
+                for x in xs.clone() {
+                    let px = at(&gpu, x, y);
+                    if px == black {
+                        clipped_out += 1;
+                    } else if px == full {
+                        inside += 1;
+                    } else if px[channel] > 0 && px[channel] < 255 {
+                        partial += 1;
+                    }
+                }
+            }
+            assert!(
+                clipped_out > 0 && inside > 0 && partial > 0,
+                "{case}/{name}: clip must slice opaque ink (clipped_out={clipped_out}, inside={inside}, partial={partial})"
+            );
+        };
+        // Red quad spans [16, 64) x [16, 112); green icon fill spans [71, 101) x [31, 61).
+        assert_region_sliced("quad", 16..64, 16..112, 0);
+        assert_region_sliced("icon", 71..101, 31..61, 1);
+        if case == "simple_rounded_chain" {
+            // Confirm both nested rounded clips contribute distinct cuts to both primitives.
+            assert_eq!(at(&gpu, 20, 64), black, "inner clip should slice quad left");
+            assert_eq!(
+                at(&gpu, 48, 104),
+                black,
+                "outer clip should slice quad bottom"
+            );
+            assert_eq!(at(&gpu, 80, 33), black, "inner clip should slice icon top");
+            assert_eq!(
+                at(&gpu, 99, 50),
+                black,
+                "outer clip should slice icon right"
+            );
+        }
     }
 }
 
