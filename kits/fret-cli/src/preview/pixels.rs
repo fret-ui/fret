@@ -106,8 +106,9 @@ fn rasterize_cpu(
         Default::default(),
         surface.scale_factor(),
     );
-    let stats =
-        CpuReport::from(CpuUiRenderer::new().render(list, target, DamageRegion::FULL, text)?);
+    let mut renderer = CpuUiRenderer::new();
+    renderer.set_crisp_edges(report.fixture.crisp_edges);
+    let stats = CpuReport::from(renderer.render(list, target, DamageRegion::FULL, text)?);
     for (kind, count) in stats.skipped().into_iter().filter(|&(_, count)| count != 0) {
         report.limit(PIXEL_PHASE, kind, count.to_string(), None);
     }

@@ -7,7 +7,7 @@ use fret_base::{
 use fret_core::{
     ChangeReason, ChangeSource, EditPhase, InputEvent, InputResponse, NodeId, RemovalCursor,
     SeatId, SeatSelectionCursor, SeatStamp, TransactionId, TreeId, UiAction, UiTree, UiValue,
-    layout::Length,
+    layout::ViewportMetrics,
     semantics::{SemanticActionRequest, SemanticsRole},
 };
 use fret_data::{
@@ -62,6 +62,7 @@ struct Entry {
     grid: Grid,
     authored_layout: GridLayout,
     authored_options: GridOptions,
+    last_viewport: Option<ViewportMetrics>,
     multiple: bool,
     list_port: bool,
     parts: MountedParts,
@@ -557,10 +558,32 @@ impl GridMounts {
                 self.remove(tree, node, &mut on_remove);
             }
         }
+        let surface_viewport = mounted.surface_viewport(tree, store);
+        let viewport_changed: Vec<NodeId> = self
+            .entries
+            .iter()
+            .filter_map(|(&node, entry)| {
+                if delta.spawned.contains(&node)
+                    || delta.props_changed.contains(&node)
+                    || tree.kind(node).is_none()
+                    || mounted.tag(node) != Some(DATA_GRID_TAG.tag)
+                {
+                    return None;
+                }
+                let viewport = surface_viewport.or_else(|| tree.layout_view(node));
+                (entry.last_viewport != viewport).then_some(node)
+            })
+            .collect();
+        for &node in &viewport_changed {
+            if let Err(error) = self.update(tree, store, mounted, delta, node) {
+                errors.push((node, error));
+            }
+        }
         for &node in &delta.sessions_reset {
             if let Some(entry) = self.entries.get_mut(&node)
                 && !delta.spawned.contains(&node)
                 && !delta.props_changed.contains(&node)
+                && !viewport_changed.contains(&node)
             {
                 entry.sync_selection(tree, store, mounted, delta);
             }
@@ -569,6 +592,7 @@ impl GridMounts {
             if entry.pending.is_some()
                 && !delta.spawned.contains(&node)
                 && !delta.props_changed.contains(&node)
+                && !viewport_changed.contains(&node)
                 && !delta.sessions_reset.contains(&node)
                 && mounted.tag(node) == Some(DATA_GRID_TAG.tag)
             {
@@ -628,7 +652,10 @@ impl GridMounts {
         delta: &MountDelta,
         node: NodeId,
     ) -> Result<(), GridError> {
-        let (layout, options, multiple) = read_props(store, mounted, node)?;
+        let viewport = mounted
+            .surface_viewport(tree, store)
+            .or_else(|| tree.layout_view(node));
+        let (layout, options, multiple) = read_props(store, mounted, node, viewport)?;
         let list_port = multiple
             || matches!(
                 mounted.active_prop(store, node, SELECTION.name()),
@@ -659,6 +686,7 @@ impl GridMounts {
             }
             entry.authored_layout = layout;
             entry.authored_options = options;
+            entry.last_viewport = viewport;
             if entry.multiple != multiple || entry.list_port != list_port {
                 entry
                     .selection
@@ -676,6 +704,7 @@ impl GridMounts {
                 grid,
                 authored_layout: layout,
                 authored_options: options,
+                last_viewport: viewport,
                 multiple,
                 list_port,
                 parts: MountedParts::new(tree, mounted, node, &DATA_GRID_TAG),
@@ -720,10 +749,11 @@ fn read_props(
     store: &DataStore,
     mounted: &MountedBundle,
     node: NodeId,
+    viewport: Option<ViewportMetrics>,
 ) -> Result<(GridLayout, GridOptions, bool), GridError> {
     let read = |name| mounted.active_prop(store, node, name);
     let tile_size = |name| {
-        positive_size(&read(name).ok_or(GridError::InvalidProp(name))?)
+        positive_size(viewport, &read(name).ok_or(GridError::InvalidProp(name))?)
             .ok_or(GridError::InvalidProp(name))
     };
     let bands = |name| read(name).filter(|value| *value != UiValue::Null);
@@ -734,13 +764,13 @@ fn read_props(
                 tile_width: tile_size("tile_width")?,
                 tile_height,
                 header_height: read("header_height").map_or(Ok(tile_height), |value| {
-                    positive_size(&value).ok_or(GridError::InvalidProp("header_height"))
+                    positive_size(viewport, &value).ok_or(GridError::InvalidProp("header_height"))
                 })?,
             }
         }
         (rows, columns) => GridLayout::Matrix {
-            row_heights: size_list(rows, "row_heights")?,
-            column_widths: size_list(columns, "column_widths")?,
+            row_heights: size_list(viewport, rows, "row_heights")?,
+            column_widths: size_list(viewport, columns, "column_widths")?,
         },
     };
     let bool_prop = |name, default| match read(name) {
@@ -766,23 +796,31 @@ fn read_props(
     Ok((layout, options, bool_prop("multiple", false)?))
 }
 
-fn size_list(value: Option<UiValue>, name: &'static str) -> Result<Vec<f64>, GridError> {
+fn size_list(
+    viewport: Option<ViewportMetrics>,
+    value: Option<UiValue>,
+    name: &'static str,
+) -> Result<Vec<f64>, GridError> {
     let Some(UiValue::List(sizes)) = value else {
         return Err(GridError::InvalidProp(name));
     };
     sizes
         .iter()
-        .map(|size| positive_size(size).ok_or(GridError::InvalidProp(name)))
+        .map(|size| positive_size(viewport, size).ok_or(GridError::InvalidProp(name)))
         .collect()
 }
 
-fn positive_size(value: &UiValue) -> Option<f64> {
-    let size = match value {
-        UiValue::I64(size) => *size as f64,
-        UiValue::U64(size) => *size as f64,
-        UiValue::F64(size) => *size,
-        UiValue::Length(Length::Px(size)) => f64::from(*size),
-        _ => return None,
+fn positive_size(viewport: Option<ViewportMetrics>, value: &UiValue) -> Option<f64> {
+    let metrics = viewport.unwrap_or_else(|| ViewportMetrics::new([0.0, 0.0]));
+    let size = if let Some(px) = metrics.resolve_length_value(value) {
+        f64::from(px)
+    } else {
+        match value {
+            UiValue::I64(size) => *size as f64,
+            UiValue::U64(size) => *size as f64,
+            UiValue::F64(size) => *size,
+            _ => return None,
+        }
     };
     (size > 0.0 && size.is_finite()).then_some(size)
 }

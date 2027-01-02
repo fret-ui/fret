@@ -4,9 +4,10 @@ use fret_core::layout::Length;
 use fret_data::{
     ActionWireEnvelope, DataStore, UiValue,
     blueprint::type_table::{
-        NULLABLE_TYPE_BIT, NominalTypeKind, TY_ANGLE_ID, TY_BOOL_ID, TY_COLOR_ID, TY_DURATION_ID,
-        TY_INT_ID, TY_LENGTH_ID, TY_NUMBER_ID, TY_RATIO_ID, TY_RATIO_SCALE_ID, TY_SIZE_SPEC_ID,
-        TY_STRING_ID, TY_U64_ID,
+        NULLABLE_TYPE_BIT, NominalTypeKind, TY_ANGLE_ID, TY_ASSET_CUE_ID, TY_ASSET_CURSOR_ID,
+        TY_ASSET_FONT_ID, TY_ASSET_ICON_ID, TY_ASSET_IMAGE_ID, TY_BOOL_ID, TY_COLOR_ID,
+        TY_DURATION_ID, TY_INT_ID, TY_LENGTH_ID, TY_LINE_HEIGHT_ID, TY_NUMBER_ID, TY_RATIO_ID,
+        TY_RATIO_SCALE_ID, TY_SIZE_SPEC_ID, TY_STRING_ID, TY_TRACK_SIZE_ID, TY_U64_ID,
     },
     patch::CompiledModule,
     runtime::{BundleExtern, FretBundle},
@@ -216,7 +217,7 @@ impl Decoder<'_> {
                 .map(|items| UiValue::List(items.into()));
         }
         match kind {
-            None => scalar(base, value, path),
+            None => self.scalar(base, value, path),
             Some(NominalTypeKind::Struct) => self.record(base, value, path, depth),
             Some(NominalTypeKind::Enum) => self.enumeration(base, value, path, depth),
             _ => Err(invalid(path, "missing reflected type")),
@@ -295,51 +296,98 @@ impl Decoder<'_> {
         }
         Err(invalid(path, "unknown enum case"))
     }
-}
-
-fn scalar(ty: u16, value: &Value, path: &str) -> CliResult<UiValue> {
-    let typed = |value: Option<UiValue>, expected| value.ok_or_else(|| invalid(path, expected));
-    let finite = || value.as_f64().filter(|number| number.is_finite());
-    match ty {
-        TY_BOOL_ID => typed(value.as_bool().map(UiValue::Bool), "expected Bool"),
-        TY_INT_ID => typed(
-            value.as_i64().map(UiValue::I64),
-            "expected a signed 64-bit integer",
-        ),
-        TY_U64_ID => typed(
-            unsigned(value).map(UiValue::U64),
-            "expected an unsigned 64-bit integer",
-        ),
-        TY_STRING_ID => typed(value.as_str().map(UiValue::from), "expected String"),
-        TY_NUMBER_ID | TY_ANGLE_ID | TY_DURATION_ID => {
-            typed(finite().map(UiValue::F64), "expected a finite number")
+    fn scalar(&self, ty: u16, value: &Value, path: &str) -> CliResult<UiValue> {
+        let typed = |value: Option<UiValue>, expected| value.ok_or_else(|| invalid(path, expected));
+        let finite = || value.as_f64().filter(|number| number.is_finite());
+        match ty {
+            TY_BOOL_ID => typed(value.as_bool().map(UiValue::Bool), "expected Bool"),
+            TY_INT_ID => typed(
+                value.as_i64().map(UiValue::I64),
+                "expected a signed 64-bit integer",
+            ),
+            TY_U64_ID => typed(
+                unsigned(value).map(UiValue::U64),
+                "expected an unsigned 64-bit integer",
+            ),
+            TY_STRING_ID => typed(value.as_str().map(UiValue::from), "expected String"),
+            TY_NUMBER_ID | TY_ANGLE_ID | TY_DURATION_ID => {
+                typed(finite().map(UiValue::F64), "expected a finite number")
+            }
+            TY_RATIO_ID => typed(
+                finite()
+                    .filter(|value| (0.0..=1.0).contains(value))
+                    .map(UiValue::F64),
+                "expected a finite Ratio between 0 and 1",
+            ),
+            TY_RATIO_SCALE_ID => typed(
+                finite().filter(|value| *value >= 0.0).map(UiValue::F64),
+                "expected a finite, nonnegative RatioScale",
+            ),
+            TY_COLOR_ID => typed(
+                value.as_str().and_then(Color::from_hex).map(UiValue::Color),
+                "expected a hex Color",
+            ),
+            TY_LENGTH_ID | TY_SIZE_SPEC_ID => typed(
+                length(value, ty == TY_SIZE_SPEC_ID).map(UiValue::Length),
+                if ty == TY_SIZE_SPEC_ID {
+                    "expected a finite length, .auto, or .fit for Size"
+                } else {
+                    "expected a finite Length in pixels or with a unit"
+                },
+            ),
+            TY_TRACK_SIZE_ID => typed(
+                track_size(value).map(UiValue::Length),
+                "expected a finite length, .auto, .fit, or .min_content for TrackSize",
+            ),
+            TY_LINE_HEIGHT_ID => typed(
+                line_height(value),
+                "expected a positive finite RatioScale or finite Length for LineHeight",
+            ),
+            TY_ASSET_ICON_ID | TY_ASSET_IMAGE_ID | TY_ASSET_CUE_ID | TY_ASSET_FONT_ID
+            | TY_ASSET_CURSOR_ID => self.asset(ty, value, path),
+            _ => Err(invalid(
+                path,
+                "this reflected type is unsupported by preview data",
+            )),
         }
-        TY_RATIO_ID => typed(
-            finite()
-                .filter(|value| (0.0..=1.0).contains(value))
-                .map(UiValue::F64),
-            "expected a finite Ratio between 0 and 1",
-        ),
-        TY_RATIO_SCALE_ID => typed(
-            finite().filter(|value| *value >= 0.0).map(UiValue::F64),
-            "expected a finite, nonnegative RatioScale",
-        ),
-        TY_COLOR_ID => typed(
-            value.as_str().and_then(Color::from_hex).map(UiValue::Color),
-            "expected a hex Color",
-        ),
-        TY_LENGTH_ID | TY_SIZE_SPEC_ID => typed(
-            length(value, ty == TY_SIZE_SPEC_ID).map(UiValue::Length),
-            if ty == TY_SIZE_SPEC_ID {
-                "expected a finite length, .auto, or .fit for Size"
-            } else {
-                "expected a finite Length in pixels or with a unit"
-            },
-        ),
-        _ => Err(invalid(
+    }
+
+    fn asset(&self, ty: u16, value: &Value, path: &str) -> CliResult<UiValue> {
+        let (expected_kind, label) = match ty {
+            TY_ASSET_ICON_ID => (1, "AssetRef<Icon>"),
+            TY_ASSET_IMAGE_ID => (2, "AssetRef<Image>"),
+            TY_ASSET_CUE_ID => (3, "AssetRef<Cue>"),
+            TY_ASSET_FONT_ID => (4, "AssetRef<Font>"),
+            TY_ASSET_CURSOR_ID => (5, "AssetRef<Cursor>"),
+            _ => unreachable!("asset type checked by caller"),
+        };
+        if let Some(asset_path) = value.as_str() {
+            for id in 0..self.bundle.asset_count() {
+                if let Some(asset) = self.bundle.asset(id)
+                    && asset.kind() == expected_kind
+                    && self.bundle.string(asset.path_id()) == Some(asset_path)
+                {
+                    return Ok(UiValue::U64(u64::from(id)));
+                }
+            }
+            return Err(invalid(
+                path,
+                &format!("unknown {label} asset path {asset_path:?}"),
+            ));
+        }
+        if let Some(raw_id) = unsigned(value)
+            && let Ok(id) = u32::try_from(raw_id)
+            && self
+                .bundle
+                .asset(id)
+                .is_some_and(|asset| asset.kind() == expected_kind)
+        {
+            return Ok(UiValue::U64(u64::from(id)));
+        }
+        Err(invalid(
             path,
-            "this reflected type is unsupported by preview data",
-        )),
+            &format!("expected a valid {label} id or bundle asset path"),
+        ))
     }
 }
 
@@ -374,6 +422,27 @@ fn length(value: &Value, size: bool) -> Option<Length> {
         UiValue::F64(value.as_f64()?)
     };
     ActionWireEnvelope::decode_length_payload(&number, size)
+}
+
+fn track_size(value: &Value) -> Option<Length> {
+    if let Some(text) = value.as_str() {
+        match text {
+            ".min_content" | "min_content" => return Some(Length::MinContent),
+            ".max_content" | "max_content" => return Some(Length::MaxContent),
+            _ => {}
+        }
+    }
+    length(value, true)
+}
+
+fn line_height(value: &Value) -> Option<UiValue> {
+    if value.is_string() {
+        return length(value, false).map(UiValue::Length);
+    }
+    value
+        .as_f64()
+        .filter(|number| number.is_finite() && *number > 0.0)
+        .map(UiValue::F64)
 }
 
 #[cfg(test)]
@@ -586,5 +655,97 @@ export component Main() {
             error,
             "preview data \"report.sequence\": expected an unsigned 64-bit integer"
         );
+    }
+
+    #[test]
+    fn preview_data_decodes_track_size_line_height_and_asset_refs() {
+        let source = r#"@fret(1)
+extern readonly col_track: TrackSize = "grid.track"
+export component Main() {
+    text("ok")
+}
+"#;
+        let compiled = fret_data::parse_blueprint(source)
+            .unwrap()
+            .compile(&[])
+            .unwrap();
+        let fixture = json!({
+            "grid": { "track": ".min_content" }
+        });
+        let mut store = DataStore::new();
+        let supplied = install(&mut store, &compiled, Some(&fixture)).unwrap();
+        assert_eq!(supplied, ["grid.track".to_owned()].into());
+        assert_eq!(
+            store.get(store.find_path("grid.track").unwrap()),
+            Some(&UiValue::Length(Length::MinContent))
+        );
+
+        let decoder = Decoder {
+            bundle: compiled.bundle().unwrap(),
+            compiled: &compiled,
+        };
+        assert_eq!(
+            decoder
+                .scalar(TY_TRACK_SIZE_ID, &json!(".auto"), "t")
+                .unwrap(),
+            UiValue::Length(Length::Auto)
+        );
+        assert_eq!(
+            decoder
+                .scalar(TY_TRACK_SIZE_ID, &json!(".fit"), "t")
+                .unwrap(),
+            UiValue::Length(Length::MaxContent)
+        );
+        assert_eq!(
+            decoder
+                .scalar(TY_TRACK_SIZE_ID, &json!("120dp"), "t")
+                .unwrap(),
+            UiValue::Length(Length::Px(120.0))
+        );
+        assert_eq!(
+            decoder
+                .scalar(TY_LINE_HEIGHT_ID, &json!(1.5), "lh")
+                .unwrap(),
+            UiValue::F64(1.5)
+        );
+        assert_eq!(
+            decoder
+                .scalar(TY_LINE_HEIGHT_ID, &json!("24px"), "lh")
+                .unwrap(),
+            UiValue::Length(Length::Px(24.0))
+        );
+        assert_eq!(
+            decoder
+                .scalar(TY_LINE_HEIGHT_ID, &json!("1.5rem"), "lh")
+                .unwrap(),
+            UiValue::Length(Length::Rem(1.5))
+        );
+        assert!(
+            decoder
+                .scalar(TY_LINE_HEIGHT_ID, &json!(0.0), "lh")
+                .unwrap_err()
+                .to_string()
+                .contains("LineHeight")
+        );
+
+        // Verify all 5 AssetRef scalar type IDs route through the asset decoder (not unsupported).
+        for (ty, expected) in [
+            (TY_ASSET_ICON_ID, "AssetRef<Icon>"),
+            (TY_ASSET_IMAGE_ID, "AssetRef<Image>"),
+            (TY_ASSET_CUE_ID, "AssetRef<Cue>"),
+            (TY_ASSET_FONT_ID, "AssetRef<Font>"),
+            (TY_ASSET_CURSOR_ID, "AssetRef<Cursor>"),
+        ] {
+            let err = decoder
+                .scalar(ty, &json!("missing.asset"), "asset")
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(expected), "{expected}: {err}");
+            let id_err = decoder
+                .scalar(ty, &json!(0), "asset")
+                .unwrap_err()
+                .to_string();
+            assert!(id_err.contains(expected), "{expected}: {id_err}");
+        }
     }
 }

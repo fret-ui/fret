@@ -45,6 +45,14 @@ const PSEUDO_STATES: &[(&str, &str)] = &[
         "focus_visible",
         "Focus ring should be shown for keyboard navigation",
     ),
+    (
+        "focus_within",
+        "Node or one of its descendants owns keyboard focus",
+    ),
+    (
+        "focus_visible_within",
+        "Node or one of its descendants shows a keyboard focus ring",
+    ),
     ("disabled", "Control is disabled (Layer 3.2 precedence)"),
     ("readonly", "Control is read-only"),
     ("rtl", "Right-to-left layout direction"),
@@ -52,9 +60,24 @@ const PSEUDO_STATES: &[(&str, &str)] = &[
     ("checked", "Toggle, checkbox, or radio is checked"),
     ("indeterminate", "Mixed/indeterminate checked state"),
     ("open", "Disclosure, menu, or overlay is open"),
+    (
+        "exiting",
+        "Node is running its exit transition before unmount",
+    ),
+    (
+        "starting",
+        "First mounted frame before entering resting styles",
+    ),
+    ("ending", "Node is finishing its exit transition"),
+    ("empty", "Input or collection currently has no content"),
+    (
+        "placeholder_shown",
+        "Text input is currently displaying its placeholder",
+    ),
     ("active", "Active descendant or active trigger"),
     ("dragging", "Drag interaction in progress"),
     ("drop_target", "Valid drop target during drag"),
+    ("resizing", "Node or split pane is actively being resized"),
     ("invalid", "Field validation error state"),
     (
         "high_contrast",
@@ -173,8 +196,11 @@ const COLOR_PROPS: &[&str] = &[
     "border_top_color",
     "border_bottom_color",
     "tint",
+    "text_decoration_color",
+    "fallback_color",
+    "scrim_color",
     "caret_color",
-    "selection_bg",
+    "selection_color",
     "placeholder_color",
     "fill",
     "stroke",
@@ -2761,4 +2787,35 @@ fn intrinsic_details_resolve_source_domains_by_host() {
         assert_eq!(item.label, key);
         assert_eq!(item.detail, expected);
     }
+}
+
+#[test]
+fn pseudo_states_and_color_props_match_canonical_schema() {
+    let actual_states: BTreeSet<&str> = PSEUDO_STATES.iter().map(|&(name, _)| name).collect();
+    assert_eq!(
+        actual_states.len(),
+        PSEUDO_STATES.len(),
+        "duplicate pseudo-state entry in PSEUDO_STATES"
+    );
+    let mut expected_states: BTreeSet<&str> = fret_data::schema::VISUAL_PROJECTION_STATES
+        .iter()
+        .map(|&(name, _)| name)
+        .collect();
+    expected_states.extend(["rtl", "high_contrast", "reduced_motion"]);
+    assert_eq!(actual_states, expected_states);
+
+    let actual_colors: BTreeSet<&str> = COLOR_PROPS.iter().copied().collect();
+    assert_eq!(
+        actual_colors.len(),
+        COLOR_PROPS.len(),
+        "duplicate property entry in COLOR_PROPS"
+    );
+    assert!(!actual_colors.contains("selection_bg"));
+    let mut expected_colors: BTreeSet<&str> = AuthoringSchema::INTRINSICS
+        .iter()
+        .filter(|prop| matches!(prop.domain_name(), "Color" | "Paint"))
+        .map(|prop| prop.as_str())
+        .collect();
+    expected_colors.extend(["scrim_color", "stroke"]);
+    assert_eq!(actual_colors, expected_colors);
 }

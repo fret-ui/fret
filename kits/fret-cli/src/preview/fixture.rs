@@ -34,6 +34,10 @@ pub(super) struct Fixture {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     reduced_motion: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    reduced_transparency: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) crisp_edges: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     coarse: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(super) allow_infinite_motion: bool,
@@ -83,6 +87,8 @@ impl Fixture {
             locale,
             rtl: options.rtl,
             reduced_motion: options.reduced_motion,
+            reduced_transparency: options.reduced_transparency,
+            crisp_edges: options.crisp_edges,
             coarse: options.coarse,
             allow_infinite_motion: options.allow_infinite_motion,
             pseudo_l10n: options.pseudo_l10n,
@@ -124,6 +130,7 @@ impl Fixture {
         });
         env.pointer_coarse = self.coarse;
         env.reduced_motion = self.reduced_motion.then_some(true);
+        env.reduced_transparency = self.reduced_transparency;
         env.high_contrast = matches!(self.theme, PreviewTheme::HighContrast);
         env
     }

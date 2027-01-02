@@ -266,3 +266,117 @@ fn output_flag_rejects_known_cli_flags_and_accepts_flexible_check_ordering() {
         String::from_utf8_lossy(&crlf_check.stderr)
     );
 }
+
+#[test]
+fn cli_bindgen_supports_multilanguage_targets_and_engine_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("native.fret");
+    fs::write(
+        &source,
+        "@fret(1)\nextern readonly hp: Int = \"hud.hp\"\nexport component Hud() { text(f\"{hp}\") }\n",
+    )
+    .unwrap();
+    let blueprint = fret_data::parse_blueprint(&fs::read_to_string(&source).unwrap()).unwrap();
+
+    for (flag, target) in [
+        ("rust", fret_bindgen::TargetLanguage::Rust),
+        ("c99", fret_bindgen::TargetLanguage::C99),
+        ("cpp20", fret_bindgen::TargetLanguage::Cpp20),
+        ("csharp", fret_bindgen::TargetLanguage::CSharp),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_fret"))
+            .args(["bindgen", "--target", flag])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "target {flag}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let expected = fret_bindgen::generate(
+            &blueprint,
+            &fret_bindgen::Options::default().with(|options| {
+                options.target = target;
+                options.custom_tags = fret_tooling::catalog::ProjectCatalog::default()
+                    .tags()
+                    .to_vec();
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            std::str::from_utf8(&output.stdout).unwrap(),
+            expected.code(),
+            "target {flag}"
+        );
+    }
+
+    let bad_target = Command::new(env!("CARGO_BIN_EXE_fret"))
+        .args(["bindgen", "--target", "zig"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!bad_target.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_target.stderr).contains("unsupported bindgen target"),
+        "{}",
+        String::from_utf8_lossy(&bad_target.stderr)
+    );
+
+    let dup_target = Command::new(env!("CARGO_BIN_EXE_fret"))
+        .args(["bindgen", "--target", "c99", "--target", "cpp20"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!dup_target.status.success());
+    assert!(
+        String::from_utf8_lossy(&dup_target.stderr).contains("duplicate --target"),
+        "{}",
+        String::from_utf8_lossy(&dup_target.stderr)
+    );
+
+    // Valid engine schema manifest round-trip via `--engine-schema <path>`.
+    let manifest = blueprint
+        .compile(fret_tooling::catalog::ProjectCatalog::default().tags())
+        .unwrap()
+        .engine_schema_manifest(
+            1,
+            fret_data::schema::EngineRegistryPins::new(
+                "1".repeat(64),
+                "2".repeat(64),
+                "3".repeat(64),
+                "4".repeat(64),
+                "5".repeat(64),
+            ),
+        )
+        .unwrap();
+    let schema_path = dir.path().join("engine-schema.json");
+    fs::write(&schema_path, manifest.try_canonical_json().unwrap()).unwrap();
+    let with_schema = Command::new(env!("CARGO_BIN_EXE_fret"))
+        .args(["bindgen", "--engine-schema"])
+        .arg(&schema_path)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        with_schema.status.success(),
+        "{}",
+        String::from_utf8_lossy(&with_schema.stderr)
+    );
+    let digest = manifest.try_digest().unwrap();
+    assert!(
+        String::from_utf8_lossy(&with_schema.stdout).contains(&digest),
+        "generated bindings must embed the pinned engine schema digest"
+    );
+
+    // Invalid JSON in `--engine-schema` fails with a clear diagnostic.
+    let bad_schema = dir.path().join("bad-schema.json");
+    fs::write(&bad_schema, "{not json").unwrap();
+    let bad_result = Command::new(env!("CARGO_BIN_EXE_fret"))
+        .args(["bindgen", "--engine-schema"])
+        .arg(&bad_schema)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!bad_result.status.success());
+}

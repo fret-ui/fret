@@ -6,7 +6,7 @@ use std::{
 
 use fret_core::{
     NodeId, TreeError, UiTree,
-    layout::{AlignItems, Direction, EdgeInsets, Length, Position},
+    layout::{AlignItems, Direction, EdgeInsets, Length, Position, ViewportMetrics},
     runtime::AxisSizing,
     semantics::{SemanticsActions, SemanticsRole, SortDirection as SemanticSortDirection},
     text::TextVerticalAlign,
@@ -36,10 +36,17 @@ impl ManagedSort {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct DividerWidth {
+    authored: Option<Length>,
+    authored_px: f64,
+    applied_px: f32,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct HeaderScratch {
     offsets: HashMap<NodeId, [NodeId; 3]>,
-    divider_widths: HashMap<NodeId, (f64, f32)>,
+    divider_widths: HashMap<NodeId, DividerWidth>,
     managed_sort: HashMap<NodeId, ManagedSort>,
     rows: Vec<NodeId>,
     labels: Vec<(usize, usize, NodeId)>,
@@ -200,9 +207,11 @@ impl MountedTable {
                 };
                 let mut geometry = geometry.clone();
                 geometry.x = column_x(window, &geometry, self.table.direction);
-                let authored_width = authored_divider_width(
+                let viewport = self.header_viewport(tree, divider);
+                let (authored_width, _) = authored_divider_width(
                     tree,
                     divider,
+                    viewport,
                     self.header_scratch.divider_widths.get(&divider).copied(),
                 );
                 position_header(
@@ -417,9 +426,12 @@ impl MountedTable {
                 self.sort_targets.insert(trigger, key.clone());
             }
             if let Some((clip, divider)) = header_geometry_nodes(tree, header, column) {
-                if let Some(style) = tree.style(clip)
-                    && let Some(AxisSizing::Length(Length::Px(height))) = style.h
-                {
+                let clip_viewport = self
+                    .surface_viewport
+                    .or_else(|| tree.layout_view(clip))
+                    .or_else(|| tree.layout_view(self.root))
+                    .unwrap_or_else(|| ViewportMetrics::new([0.0, 0.0]));
+                if let Some(height) = resolved_clip_height(tree, clip, clip_viewport) {
                     clip_height = clip_height.max(height);
                 }
                 let geometry = key
@@ -429,9 +441,15 @@ impl MountedTable {
                 tree.set_control_hidden(clip, geometry.is_none());
                 if let Some(geometry) = geometry {
                     offsets.insert(column, [header, clip, divider]);
-                    let authored_width = authored_divider_width(
+                    let divider_viewport = self
+                        .surface_viewport
+                        .or_else(|| tree.layout_view(divider))
+                        .or_else(|| tree.layout_view(self.root))
+                        .unwrap_or_else(|| ViewportMetrics::new([0.0, 0.0]));
+                    let (authored_width, authored_length) = authored_divider_width(
                         tree,
                         divider,
+                        divider_viewport,
                         divider_widths.get(&divider).copied(),
                     );
                     let applied_width = position_header(
@@ -442,7 +460,14 @@ impl MountedTable {
                         authored_width,
                         resize_from_left(geometry.pin, self.table.direction),
                     )?;
-                    divider_widths.insert(divider, (authored_width, applied_width));
+                    divider_widths.insert(
+                        divider,
+                        DividerWidth {
+                            authored: authored_length,
+                            authored_px: authored_width,
+                            applied_px: applied_width,
+                        },
+                    );
                     self.header_targets.insert(column, geometry.key.clone());
                     if divider != column
                         && self
@@ -647,6 +672,13 @@ impl MountedTable {
         Ok(())
     }
 
+    fn header_viewport(&self, tree: &UiTree, node: NodeId) -> ViewportMetrics {
+        self.surface_viewport
+            .or_else(|| tree.layout_view(node))
+            .or_else(|| tree.layout_view(self.root))
+            .unwrap_or_else(|| ViewportMetrics::new([0.0, 0.0]))
+    }
+
     pub(super) fn sort_header(&mut self, column: &ColumnKey, shift: bool) -> bool {
         self.table.toggle_sort_column(column, shift)
     }
@@ -821,25 +853,65 @@ pub(super) fn resize_from_left(pin: ColumnPin, direction: Direction) -> bool {
     pin == ColumnPin::Right || (pin == ColumnPin::None && direction.is_rtl())
 }
 
-fn authored_divider_width(tree: &UiTree, divider: NodeId, previous: Option<(f64, f32)>) -> f64 {
+fn resolved_clip_height(tree: &UiTree, clip: NodeId, viewport: ViewportMetrics) -> Option<f32> {
+    let style = tree.style(clip)?;
+    let raw_height = match style.h {
+        Some(AxisSizing::Length(len) | AxisSizing::Clamp { value: len, .. }) => Some(len),
+        _ => (style.height != Length::Auto).then_some(style.height),
+    }?;
+    let resolved = match raw_height {
+        Length::Calc(_) => tree.local_bounds(clip).map(|rect| rect.height),
+        other => viewport.resolve_length(other),
+    };
+    resolved.filter(|height| height.is_finite() && *height > 0.0)
+}
+
+fn resolve_divider_length(
+    tree: &UiTree,
+    divider: NodeId,
+    viewport: ViewportMetrics,
+    len: Length,
+) -> Option<f64> {
+    let px = match len {
+        Length::Calc(_) => tree.local_bounds(divider).map(|rect| rect.width),
+        other => viewport.resolve_length(other),
+    }?;
+    (px.is_finite() && px > 0.0).then_some(f64::from(px))
+}
+
+fn authored_divider_width(
+    tree: &UiTree,
+    divider: NodeId,
+    viewport: ViewportMetrics,
+    previous: Option<DividerWidth>,
+) -> (f64, Option<Length>) {
     let raw_length = tree.style(divider).and_then(|s| match s.w {
         Some(AxisSizing::Length(len) | AxisSizing::Clamp { value: len, .. }) => Some(len),
         _ => (s.width != Length::Auto).then_some(s.width),
     });
-    let resolved = raw_length.and_then(|len| match len {
-        Length::Px(px) if px.is_finite() && px > 0.0 => Some(f64::from(px)),
-        Length::Rem(rem) if rem.is_finite() && rem > 0.0 => Some(f64::from(rem * 16.0)),
-        _ => None,
-    });
+    if let Some(Length::Px(px)) = raw_length
+        && px.is_finite()
+        && px > 0.0
+        && let Some(prev) = previous
+        && ((px - prev.applied_px).abs() <= 0.01 || (px - prev.authored_px as f32).abs() <= 0.01)
+    {
+        let resolved = prev
+            .authored
+            .and_then(|len| resolve_divider_length(tree, divider, viewport, len))
+            .unwrap_or(prev.authored_px);
+        return (resolved, prev.authored);
+    }
+    let resolved = raw_length.and_then(|len| resolve_divider_length(tree, divider, viewport, len));
     match (resolved, previous) {
-        (Some(current), Some((authored, last_applied)))
-            if (current as f32 - last_applied).abs() <= 0.01 =>
-        {
-            authored
+        (Some(current), _) => (current, raw_length),
+        (None, Some(prev)) => {
+            let fallback = prev
+                .authored
+                .and_then(|len| resolve_divider_length(tree, divider, viewport, len))
+                .unwrap_or(prev.authored_px);
+            (fallback, prev.authored)
         }
-        (Some(current), _) => current,
-        (None, Some((authored, _))) => authored,
-        (None, None) => DEFAULT_RESIZE_DIVIDER_WIDTH,
+        (None, None) => (DEFAULT_RESIZE_DIVIDER_WIDTH, None),
     }
 }
 

@@ -392,7 +392,11 @@ fn high_contrast(tree: &UiTree, store: &DataStore, mounted: &MountedBundle, root
         Some(UiValue::Bool(true))
     ) || matches!(
         store
-            .surface_environment_path(tree.id(), mounted.root(), "$env.high-contrast")
+            .surface_environment_path(
+                tree.id(),
+                mounted.presenting_surface(),
+                "$env.high-contrast"
+            )
             .and_then(|path| store.get(path)),
         Some(UiValue::Bool(true))
     )

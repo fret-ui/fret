@@ -591,16 +591,21 @@ fn collect_inflow_layout_children(tree: &UiTree, parent: NodeId, out: &mut Vec<N
     }
 }
 
-fn resolved_parent_gap_dp(parent_style: &fret_core::NodeStyle, axis: usize) -> f32 {
+fn resolved_parent_gap_dp(
+    tree: &UiTree,
+    parent: NodeId,
+    parent_style: &fret_core::NodeStyle,
+    axis: usize,
+) -> f32 {
     let raw = if axis == 0 {
         parent_style.column_gap.unwrap_or(parent_style.gap)
     } else {
         parent_style.row_gap.unwrap_or(parent_style.gap)
     };
-    match raw {
-        Length::Px(px) if px.is_finite() => px.max(0.0),
-        _ => 0.0,
-    }
+    tree.layout_view(parent)
+        .unwrap_or_else(|| fret_core::layout::ViewportMetrics::new([0.0, 0.0]))
+        .resolve_length(raw)
+        .map_or(0.0, |px| px.max(0.0))
 }
 
 fn is_percent_axis(style: &fret_core::NodeStyle, axis: usize) -> bool {
@@ -741,7 +746,8 @@ fn is_externally_constrained_on_axis(
                     count += 1;
                 }
                 if count > 1 {
-                    occupied += resolved_parent_gap_dp(&parent_style, axis) * (count - 1) as f32;
+                    occupied += resolved_parent_gap_dp(tree, parent, &parent_style, axis)
+                        * (count - 1) as f32;
                 }
                 parent_content_ext - occupied <= uncapped_margin_dp
             } else {
@@ -823,4 +829,31 @@ fn find_uncapped_adaptive_container(
         return None;
     }
     Some((container, ext, max_ext))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fret_core::{
+        NodeKind, NodeStyle,
+        layout::{LayoutPass, ViewportMetrics},
+    };
+
+    #[test]
+    fn resolved_parent_gap_dp_handles_rem_and_viewport_units() {
+        let mut tree = UiTree::new();
+        let parent = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.column_gap = Some(Length::Rem(1.5));
+                s.row_gap = Some(Length::Vh(5.0));
+            }),
+        );
+        tree.layout(LayoutPass::new(
+            ViewportMetrics::new([400.0, 200.0]).with_root_font_size(20.0),
+        ));
+        let style = tree.style(parent).unwrap();
+        assert!((resolved_parent_gap_dp(&tree, parent, &style, 0) - 30.0).abs() < 1e-4);
+        assert!((resolved_parent_gap_dp(&tree, parent, &style, 1) - 10.0).abs() < 1e-4);
+    }
 }
