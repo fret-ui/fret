@@ -6,7 +6,7 @@ use fret_render::{
 };
 use parley::{
     FontContext,
-    fontique::{Collection, CollectionOptions, FamilyId, SourceCache},
+    fontique::{Collection, CollectionOptions, FamilyId, Script, SourceCache},
 };
 use smallvec::SmallVec;
 use smol_str::SmolStr;
@@ -288,6 +288,11 @@ impl FontDatabase {
             .count()
     }
 
+    /// Whether this database includes native system fonts.
+    pub(super) fn uses_system_fonts(&self) -> bool {
+        self.system_fonts
+    }
+
     pub(super) fn context(&self) -> FontContext {
         let mut collection = collection(self.system_fonts);
         for entry in self.entries.values() {
@@ -359,7 +364,48 @@ fn collection(system_fonts: bool) -> Collection {
     collection
 }
 
+/// Platform-standard monochrome symbol and color emoji fallback families.
+///
+/// Appended strictly after authored families, general fallbacks, and generic UI
+/// families so missing geometric and dingbat UI glyphs (such as `▸`, `★`, `✓`)
+/// resolve cleanly without shadowing primary Latin, CJK, or monospace faces.
+pub(super) const PLATFORM_SYMBOL_FALLBACKS: &[&str] = if cfg!(target_os = "windows") {
+    &["Segoe UI Symbol", "Segoe UI Emoji"]
+} else if cfg!(target_os = "macos") {
+    &["Apple Symbols", "Apple Color Emoji"]
+} else {
+    &[
+        "Noto Sans Symbols 2",
+        "Noto Sans Symbols",
+        "Noto Color Emoji",
+    ]
+};
+
+/// Platform-standard UI sans, monochrome symbol, and color emoji tail families
+/// appended to `system-ui`, `ui-sans-serif`, and `sans-serif` when system fonts
+/// are enabled.
+const PLATFORM_UI_TAIL_FALLBACKS: &[&str] = if cfg!(target_os = "windows") {
+    &["Segoe UI", "Segoe UI Symbol", "Segoe UI Emoji"]
+} else if cfg!(target_os = "macos") {
+    &[".SF NS", "SF Pro", "Apple Symbols", "Apple Color Emoji"]
+} else {
+    &[
+        "Noto Sans",
+        "Noto Sans Symbols 2",
+        "Noto Sans Symbols",
+        "DejaVu Sans",
+        "Noto Color Emoji",
+    ]
+};
+
 fn install_system_ui_aliases(fonts: &mut Collection) {
+    let ui_names: &[&str] = if cfg!(target_os = "macos") {
+        &[".SF NS", "SF Pro"]
+    } else if cfg!(target_os = "windows") {
+        &["Segoe UI"]
+    } else {
+        &["Noto Sans", "DejaVu Sans"]
+    };
     let mono_names: &[&str] = if cfg!(target_os = "macos") {
         &[".SF NS Mono", "SF Mono"]
     } else if cfg!(target_os = "windows") {
@@ -368,11 +414,7 @@ fn install_system_ui_aliases(fonts: &mut Collection) {
         &[]
     };
     for (generic, fallback, names) in [
-        (
-            GenericFamily::SystemUi,
-            GenericFamily::SansSerif,
-            &["SF Pro"][..],
-        ),
+        (GenericFamily::SystemUi, GenericFamily::SansSerif, ui_names),
         (GenericFamily::UiSansSerif, GenericFamily::SystemUi, &[][..]),
         (
             GenericFamily::UiMonospace,
@@ -383,11 +425,63 @@ fn install_system_ui_aliases(fonts: &mut Collection) {
         if fonts.generic_families(generic).next().is_some() {
             continue;
         }
+        let mut ids = SmallVec::<[FamilyId; 8]>::new();
         if let Some(preferred) = names.iter().find_map(|name| fonts.family_id(name)) {
-            fonts.append_generic_families(generic, std::iter::once(preferred));
+            ids.push(preferred);
         }
-        let fallback_ids: SmallVec<[_; 4]> = fonts.generic_families(fallback).collect();
-        fonts.append_generic_families(generic, fallback_ids.into_iter());
+        for id in fonts.generic_families(fallback) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if !ids.is_empty() {
+            fonts.append_generic_families(generic, ids.into_iter());
+        }
+    }
+
+    let mut ui_tail_ids = SmallVec::<[FamilyId; 8]>::new();
+    for name in PLATFORM_UI_TAIL_FALLBACKS {
+        if let Some(id) = fonts.family_id(name)
+            && !ui_tail_ids.contains(&id)
+        {
+            ui_tail_ids.push(id);
+        }
+    }
+    if !ui_tail_ids.is_empty() {
+        for generic in [
+            GenericFamily::SystemUi,
+            GenericFamily::UiSansSerif,
+            GenericFamily::SansSerif,
+        ] {
+            // `Collection::append_generic_families` writes into the override map, which
+            // fontique iterates ahead of system defaults. Rebuild the full list with the
+            // existing families first so primary UI fonts are never shadowed.
+            let mut families: SmallVec<[FamilyId; 8]> = fonts.generic_families(generic).collect();
+            let before = families.len();
+            for &id in &ui_tail_ids {
+                if !families.contains(&id) {
+                    families.push(id);
+                }
+            }
+            if families.len() != before {
+                fonts.set_generic_families(generic, families.into_iter());
+            }
+        }
+    }
+
+    // Prime only Common (`Zyyy`) with monochrome symbol + emoji fallbacks (zero OS
+    // script-fallback cost since `Zyyy` has no sample). Never touch `Hani`, so OS
+    // neutral Han fallback stays lazy and unpoisoned.
+    let mut symbol_tail_ids = SmallVec::<[FamilyId; 4]>::new();
+    for name in PLATFORM_SYMBOL_FALLBACKS {
+        if let Some(id) = fonts.family_id(name)
+            && !symbol_tail_ids.contains(&id)
+        {
+            symbol_tail_ids.push(id);
+        }
+    }
+    if !symbol_tail_ids.is_empty() {
+        fonts.set_fallbacks(Script::from_bytes(*b"Zyyy"), symbol_tail_ids.into_iter());
     }
 }
 
