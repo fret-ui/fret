@@ -26,6 +26,7 @@ const ICONS: &str = "registries/fret-ui-icons";
 const MODULES: &[&str] = &[
     "components/accordion.fret",
     "components/action_bar.fret",
+    "components/action_sheet.fret",
     "components/alert.fret",
     "components/app_sidebar.fret",
     "components/avatar.fret",
@@ -34,11 +35,14 @@ const MODULES: &[&str] = &[
     "components/button.fret",
     "components/button_group.fret",
     "components/calendar.fret",
+    "components/callout.fret",
     "components/card.fret",
     "components/carousel.fret",
     "components/checkbox.fret",
     "components/checkbox_group.fret",
+    "components/chip.fret",
     "components/chrome.fret",
+    "components/code_block.fret",
     "components/combobox.fret",
     "components/command_palette.fret",
     "components/confirm_dialog.fret",
@@ -52,6 +56,7 @@ const MODULES: &[&str] = &[
     "components/dropdown_menu.fret",
     "components/edge_overlays.fret",
     "components/empty_state.fret",
+    "components/fab.fret",
     "components/field.fret",
     "components/field_group.fret",
     "components/fieldset.fret",
@@ -65,6 +70,8 @@ const MODULES: &[&str] = &[
     "components/menu_shared.fret",
     "components/menubar.fret",
     "components/mobile_layout.fret",
+    "components/mobile_navigation.fret",
+    "components/navigation_menu.fret",
     "components/number_field.fret",
     "components/overlay_motion.fret",
     "components/page_header.fret",
@@ -86,6 +93,7 @@ const MODULES: &[&str] = &[
     "components/skeleton.fret",
     "components/slider.fret",
     "components/sortable.fret",
+    "components/status_indicator.fret",
     "components/stepper.fret",
     "components/summary.fret",
     "components/switch.fret",
@@ -717,6 +725,57 @@ export component RegistryApp(contrast: Bool = false) {
                 TimePicker(view: time, show_slots: true)
                 TimeSegments(view: time)
                 DateTimePicker(view: { value: "2026-12-10T09:30:00", draft: null, date: date, time: time, calendar: calendar, invalid: false, error: null })
+                NavigationMenu(sections: [{ id: 1, label: "Docs", links: [{ id: 11, title: "Overview", description: "Architecture" }] }], active: 1)
+                NavigationMenuRoot() {
+                    NavigationMenuList() {
+                        NavigationMenuItem(active: true) {
+                            NavigationMenuTrigger(label: "Guides")
+                            NavigationMenuContent() {
+                                NavigationMenuLink(title: "Getting Started", description: "Quick tour")
+                            }
+                        }
+                        NavigationMenuIndicator(active: true)
+                    }
+                }
+                Banner(message: "Build ready", tone: .Success, action_label: "Open", dismissible: true)
+                CalloutRoot(tone: .Info, border_edge: .Start) {
+                    text("Root callout", selectable: false)
+                }
+                Callout(title: "Tip", description: "Use quick open.", shortcut_action: "Quick Open", shortcut_fallback: "Ctrl+K", dismissible: true)
+                StatusIndicator(tone: .Success, variant: .Dot, label: "Online", show_label: true)
+                CopyButton(value: "fret check", copied: enabled)
+                CodeBlockHeader(title: "main.fret", language: "fret", value: "row()")
+                CodeBlockLine(code: "row()", line_number: 1)
+                CodeBlock(title: "sample.fret", language: "fret", lines: [{ id: 1, text: "@fret(1)", number: 1 }, { id: 2, text: "row()", number: 2, highlighted: true }], show_line_numbers: true)
+                BadgeAnchor(count: 12) { IconButton(icon: $Icons.info, a11y_label: "Notifications") }
+                Chip(label: "Filter", kind: .Filter, selected <=> enabled)
+                Chip(label: "Tag", kind: .Input)
+                Fab(icon: $Icons.plus, a11y_label: "Create")
+                ExtendedFab(label: "Compose", icon: $Icons.edit)
+                SplitButton(label: "Deploy") {
+                    DropdownMenuItem(label: "Staging")
+                }
+                ActionSheet(open <=> open, title: "Share", actions: [{ id: 1, label: "Copy link" }])
+                ActionSheetRoot(open <=> open) {
+                    ActionSheetTrigger(label: "Options")
+                    ActionSheetContent() {
+                        ActionSheetGroup() {
+                            ActionSheetHeader(title: "Actions")
+                            ActionSheetItem(label: "Delete", tone: .Destructive)
+                        }
+                        ActionSheetCancel()
+                    }
+                }
+                NavBar(title: "Workspace", show_back: true)
+                BottomNavBar::<RowKey>(selected <=> selected) {
+                    BottomNavItem(value: 1, label: "Home", icon: $Icons.home, badge_dot: true)
+                }
+                NavigationRail::<RowKey>(selected <=> selected, h: 240dp) {
+                    NavigationRailItem(value: 1, label: "Home", icon: $Icons.home, badge_count: 3)
+                }
+                AdaptiveAppShell(items: [{ id: 1, label: "Home", icon: $Icons.home }], selected <=> selected, title: "Studio", h: 320dp) {
+                    text("Shell body", selectable: false)
+                }
                 Gallery(selected_render_quality <=> render_quality, h: 640dp)
             }
         }

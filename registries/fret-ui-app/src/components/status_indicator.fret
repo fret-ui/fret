@@ -1,0 +1,161 @@
+@fret(1)
+import "../themes/radius.fret" as radii
+
+import { AppTokens } from "../themes/light.fret"
+
+import { StatusTone, status_ink } from "./badge.fret"
+
+export enum StatusIndicatorVariant { Dot, Ring, Bar }
+
+export enum StatusIndicatorSize { Sm, Default, Lg }
+
+keyframes status_indicator_pulse {
+    from {
+        opacity: 0.55
+        scale: 0.9
+    }
+    to {
+        opacity: 0.0
+        scale: 1.55
+    }
+}
+
+fn indicator_diameter(size: StatusIndicatorSize) -> Length = match size {
+    .Sm => 6dp,
+    .Default => 8dp,
+    .Lg => 10dp,
+}
+
+fn indicator_bar_width(size: StatusIndicatorSize) -> Length = match size {
+    .Sm => 14dp,
+    .Default => 18dp,
+    .Lg => 22dp,
+}
+
+fn indicator_bar_height(size: StatusIndicatorSize) -> Length = match size {
+    .Sm => 3dp,
+    .Default => 4dp,
+    .Lg => 5dp,
+}
+
+fn indicator_color(tone: StatusTone) -> Color {
+    match tone {
+        .Neutral => $AppTokens.text.muted,
+        .Warning => $AppTokens.status.warning_fill,
+        _ => status_ink(tone),
+    }
+}
+
+export skin StatusIndicatorSkin(
+    variant: StatusIndicatorVariant = .Dot,
+    size: StatusIndicatorSize = .Default,
+    ink: Color = $AppTokens.text.muted,
+) {
+    let diameter = indicator_diameter(size)
+    radius: radii::radius_pill()
+    corner_smoothing: 0.0
+    match variant {
+        .Dot => {
+            w: diameter
+            h: diameter
+            bg: ink
+            border: { width: 1px, color: .transparent }
+            when .high_contrast { border_color: $AppTokens.border.strong }
+        },
+        .Ring => {
+            w: diameter
+            h: diameter
+            bg: .transparent
+            border: { width: 2dp, color: ink }
+        },
+        .Bar => {
+            w: indicator_bar_width(size)
+            h: indicator_bar_height(size)
+            bg: ink
+            border: { width: 1px, color: .transparent }
+            when .high_contrast { border_color: $AppTokens.border.strong }
+        },
+    }
+}
+
+/// Frameless semantic status indicator (`Dot`, `Ring`, or `Bar`) with opt-in
+/// reduced-motion-safe pulse halo (`delta_d = 4dp`) and accessible labeling.
+export component StatusIndicator(
+    tone: StatusTone = .Neutral,
+    variant: StatusIndicatorVariant = .Dot,
+    size: StatusIndicatorSize = .Default,
+    label: String = "",
+    show_label: Bool = false,
+    pulse: Bool = false,
+    decorative: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y, Hit>,
+) {
+    let ink = indicator_color(tone)
+    let diameter = indicator_diameter(size)
+    let halo_size = diameter + 4dp
+    let show_pulse = pulse && variant != .Bar
+    let has_visible_label = show_label && label != ""
+    let resolved_label = label != "" ? label : t("fret-ui-app-status")
+    row(
+        w: .fit,
+        h: .fit,
+        align_y: .center,
+        gap: $AppTokens.space.xs,
+        a11y: decorative ? .decorative : .auto,
+        a11y_label: decorative || has_visible_label ? null : resolved_label,
+        hit: .none,
+        ...root,
+    ) as export part root: Skin<Layout, Paint, Typography> {
+        when !decorative { role: .status }
+        stack(
+            w: variant == .Bar ? indicator_bar_width(size) : (show_pulse ? halo_size : diameter),
+            h: variant == .Bar ? indicator_bar_height(size) : (show_pulse ? halo_size : diameter),
+            align_x: .center,
+            align_y: .center,
+            a11y: .decorative,
+            hit: .none,
+        ) {
+            if show_pulse {
+                frame(
+                    w: halo_size,
+                    h: halo_size,
+                    anchor: .center,
+                    radius: radii::radius_pill(),
+                    corner_smoothing: 0.0,
+                    bg: with_alpha(ink, 0.28),
+                    opacity: 0.0,
+                    a11y: .decorative,
+                    hit: .none,
+                ) as export part halo: Skin<Paint, Motion> {
+                    when !.reduced_motion && !.high_contrast {
+                        opacity: 0.55
+                        @animation(
+                            frames: status_indicator_pulse,
+                            duration: $AppTokens.motion.skeleton_pulse,
+                            track: "status.pulse",
+                            iterations: .infinite,
+                            curve: .ease_out,
+                        )
+                    }
+                }
+            }
+            frame(
+                anchor: .center,
+                skin: StatusIndicatorSkin(variant: variant, size: size, ink: ink),
+                a11y: .decorative,
+                hit: .none,
+            ) as export part mark: Skin<Paint>
+        }
+        if has_visible_label {
+            text(
+                label,
+                color: $AppTokens.text.secondary,
+                font_size: $AppTokens.font.size_xs,
+                font_weight: 500,
+                line_height: $AppTokens.font.leading_snug,
+                max_lines: 1,
+                truncate: true,
+            ) as export part label: Skin<Paint, Typography>
+        }
+    }
+}

@@ -1,0 +1,236 @@
+// fret-story {"schema": 1, "title": "Adaptive mobile navigation shell, FAB, action sheet, and compact overlays", "symbols": ["AdaptiveAppShell", "NavBar", "BottomNavBar", "BottomNavItem", "NavigationRail", "NavigationRailItem", "Fab", "ExtendedFab", "ActionSheet", "ActionSheetRoot", "ActionSheetContent", "ActionSheetGroup", "ActionSheetHeader", "ActionSheetItem", "ActionSheetCancel", "Dialog", "CommandDialog", "Chip", "BadgeAnchor", "Card"], "viewport": [390, 844]}
+@fret(1)
+@story("app.mobile-m3-shell")
+
+import "@fret_ui/app" as app
+
+import { Icons } from "@fret_ui/icons"
+
+import { light, dark, high_contrast } from "./support/themes/index.fret"
+
+export import "./support/themes/index.fret"
+
+const destinations: List<app::MobileNavDestination> = [
+    { id: 1, label: "Home", icon: $Icons.home },
+    { id: 2, label: "Inbox", icon: $Icons.info, badge_count: 14 },
+    { id: 3, label: "Files", icon: $Icons.folder_open, badge_dot: true },
+    { id: 4, label: "Settings", icon: $Icons.settings },
+]
+
+const sheet_actions: List<app::ActionSheetActionData> = [
+    { id: 1, label: "Share Workspace Link", icon: $Icons.external_link },
+    { id: 2, label: "Duplicate Snapshot", icon: $Icons.copy },
+    { id: 3, label: "Archive Project", icon: $Icons.trash, tone: .Destructive },
+]
+
+component ShellWorkspaceBody(
+    active_tab: RowKey?,
+    inout sheet_open: Bool,
+    inout dialog_open: Bool,
+    inout search_open: Bool,
+) {
+    state chip_unread: Bool = true
+    state chip_pinned: Bool = false
+    let size_class = app::window_size_class($view.w)
+    let compact = app::is_compact_viewport($view.w)
+    let class_label = match size_class {
+        .Compact => "Compact (< 600dp)",
+        .Medium => "Medium (600-839dp)",
+        _ => "Expanded (>= 840dp)",
+    }
+    let active_label = active_tab == 2 ? "Inbox" : active_tab == 3 ? "Files" : active_tab == 4 ? "Settings" : "Home"
+    scroll_view(w: 100%, h: 1fr, axis: .y, overscroll: .contain) {
+        col(w: 100%, h: .fit, pad: compact ? 16dp : 24dp, pad_bottom: 96dp, gap: 16dp) {
+            row(w: 100%, distribute: .space_between, align_y: .center, gap: 8dp, wrap: true) {
+                col(w: flex_fit(1), gap: 2dp) {
+                    text(
+                        active_label,
+                        font_size: $app::AppTokens.font.size_xl,
+                        font_weight: 600,
+                        letter_spacing: $app::AppTokens.font.tracking_tight,
+                    )
+                    text(
+                        "Adaptive Material 3 layout with safe-area and keyboard clearance.",
+                        font_size: $app::AppTokens.font.size_sm,
+                        color: $app::AppTokens.text.muted,
+                    )
+                }
+                app::Badge(label: class_label, tone: .Info)
+            }
+            row(w: 100%, gap: 8dp, align_y: .center, wrap: true) {
+                app::Chip(label: "Unread", kind: .Filter, selected <=> chip_unread)
+                app::Chip(
+                    label: "Pinned",
+                    kind: .Filter,
+                    selected <=> chip_pinned,
+                    icon: $Icons.pin,
+                )
+                app::Chip(label: "Export", kind: .Assist, icon: $Icons.external_link) {
+                    on activate => emit write_intent(sheet_open, true)
+                }
+            }
+            app::Card(
+                title: "Compact Full-Screen Overlays",
+                description: "Launch an iOS/M3 ActionSheet, a compact full-screen Dialog, or a full-screen SearchView.",
+                variant: .Elevated,
+                show_footer: false,
+            ) {
+                row(w: 100%, gap: 8dp, align_y: .center, wrap: true) {
+                    app::ActionSheet(
+                        open <=> sheet_open,
+                        title: "Workspace Actions",
+                        description: "Choose an operation for the active mobile workspace.",
+                        actions: sheet_actions,
+                        trigger_label: "Action Sheet",
+                    ) {
+                        fill trigger {
+                            text("Action Sheet")
+                        }
+                    }
+                    app::Dialog(
+                        w: .fit,
+                        open <=> dialog_open,
+                        title: "Edit Mobile Profile",
+                        description: "Expands full-screen on compact viewports (< 600dp) with safe-area header and footer clearance.",
+                        trigger_label: "Compact Dialog",
+                        show_cancel: true,
+                        show_confirm: true,
+                        fullscreen_on_compact: true,
+                    ) {
+                        fill body {
+                            app::Banner(
+                                message: "Safe-area and virtual keyboard insets are reserved automatically.",
+                                tone: .Info,
+                            )
+                        }
+                    }
+                    app::CommandDialog(
+                        open <=> search_open,
+                        title: "Search Workspace",
+                        fullscreen_on_compact: true,
+                    ) {
+                        fill trigger {
+                            app::CommandTrigger(label: "Search View", variant: .Secondary)
+                        }
+                        app::CommandInput(placeholder: "Search files, actions, or settings...")
+                        app::CommandList() {
+                            app::CommandGroup(heading: "Quick Actions") {
+                                app::CommandItem(
+                                    value: 1,
+                                    label: "Open Action Sheet",
+                                    icon: $Icons.menu,
+                                )
+                                app::CommandItem(
+                                    value: 2,
+                                    label: "Switch Theme",
+                                    icon: $Icons.palette,
+                                )
+                            }
+                            app::CommandEmpty()
+                        }
+                    }
+                }
+            }
+            app::Card(
+                title: "Recent Activity",
+                description: "Surface cards adapt from stacked mobile columns to spacious tablet panes.",
+                variant: .Filled,
+                show_footer: false,
+            ) {
+                col(w: 100%, gap: 8dp) {
+                    app::ListRow(
+                        title: "Release Candidate v0.1",
+                        subtitle: "Signed bundle ready for verification",
+                        selected: true,
+                    ) {
+                        fill trailing {
+                            app::StatusIndicator(tone: .Success, variant: .Dot, label: "Passed")
+                        }
+                    }
+                    app::ListRow(
+                        title: "Localization Catalogs",
+                        subtitle: "English, German, and French synchronized",
+                    ) {
+                        fill trailing {
+                            app::Badge(label: "3 locales", variant: .Secondary, size: .Sm)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Story() {
+    state active_tab: RowKey? = 2
+    state sheet_open: Bool = false
+    state dialog_open: Bool = false
+    state search_open: Bool = false
+    let compact = app::is_compact_viewport($view.w)
+    col(w: 100%, h: 100vh)
+        @theme(
+            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == .dark ? dark : light,
+        ) {
+        app::AdaptiveAppShell(
+            items: destinations,
+            selected <=> active_tab,
+            title: "Workspace",
+            subtitle: "Mobile Shell",
+            centered_nav_bar: compact,
+        ) {
+            fill nav_trailing {
+                app::IconButton(
+                    icon: $Icons.search,
+                    a11y_label: "Search",
+                    variant: .Ghost,
+                    size: .Md,
+                ) {
+                    on activate => set search_open = true
+                }
+            }
+            fill fab {
+                if compact {
+                    app::ExtendedFab(label: "Actions", icon: $Icons.plus, floating: true) {
+                        on activate => set sheet_open = true
+                    }
+                } else {
+                    app::Fab(icon: $Icons.plus, a11y_label: "Open actions", size: .Default) {
+                        on activate => set sheet_open = true
+                    }
+                }
+            }
+            ShellWorkspaceBody(
+                active_tab: active_tab,
+                sheet_open <=> sheet_open,
+                dialog_open <=> dialog_open,
+                search_open <=> search_open,
+            )
+        }
+    }
+}
+
+export component ActionSheetStory() {
+    state active_tab: RowKey? = 1
+    state sheet_open: Bool = true
+    state dialog_open: Bool = false
+    state search_open: Bool = false
+    col(w: 100%, h: 100vh)
+        @theme(
+            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == .dark ? dark : light,
+        ) {
+        app::AdaptiveAppShell(
+            items: destinations,
+            selected <=> active_tab,
+            title: "Workspace",
+            subtitle: "Action Sheet",
+            centered_nav_bar: true,
+        ) {
+            ShellWorkspaceBody(
+                active_tab: active_tab,
+                sheet_open <=> sheet_open,
+                dialog_open <=> dialog_open,
+                search_open <=> search_open,
+            )
+        }
+    }
+}

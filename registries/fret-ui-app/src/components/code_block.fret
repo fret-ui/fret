@@ -1,0 +1,274 @@
+@fret(1)
+import "../themes/radius.fret" as radii
+
+import { AppTokens } from "../themes/light.fret"
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+import { Badge } from "./badge.fret"
+
+import { Button, ButtonSize, ButtonVariant, IconButton } from "./button.fret"
+
+import { selection_wash } from "./chrome.fret"
+
+import { ScrollArea, ScrollOrientation } from "./scroll_area.fret"
+
+export struct CodeLine {
+    id: RowKey
+    text: String
+    number: Int? = null
+    highlighted: Bool = false
+}
+
+export skin CodeBlockSkin {
+    w: 100%
+    direction: .ltr
+    bg: $AppTokens.surface.raised
+    color: $AppTokens.text.primary
+    text_style: $AppTokens.font.code
+    font_size: $AppTokens.font.size_sm
+    border: { width: 1px, color: $AppTokens.border.ring }
+    radius: radii::radius_lg()
+    corner_smoothing: radii::radius_smoothing()
+    overflow: .clip
+    when .high_contrast { border_color: $AppTokens.border.strong }
+}
+
+export skin CodeBlockHeaderSkin {
+    w: 100%
+    pad_x: $AppTokens.space.md
+    pad_y: 6dp
+    gap: $AppTokens.space.sm
+    bg: $AppTokens.surface.muted_subtle
+    border_bottom: { width: 1px, color: $AppTokens.border.subtle }
+    when .high_contrast { border_bottom_color: $AppTokens.border.strong }
+}
+
+export skin CodeBlockLineSkin(highlighted: Bool = false) {
+    w: 100%
+    pad_x: $AppTokens.space.md
+    pad_y: 2dp
+    gap: $AppTokens.space.md
+    direction: .ltr
+    text_style: $AppTokens.font.code
+    font_size: $AppTokens.font.size_sm
+    line_height: $AppTokens.font.leading_relaxed
+    when highlighted {
+        bg: selection_wash()
+        border_start: { width: 2dp, color: $AppTokens.accent.selection_mark }
+        pad_start: $AppTokens.space.md - 2dp
+    }
+}
+
+/// Hostless copy action button that emits `on copy(value)` and reflects `copied` state
+/// by cleanly swapping the copy glyph for a success checkmark.
+export component CopyButton(
+    value: String = "",
+    copied: Bool = false,
+    label: String = t("fret-ui-app-copy"),
+    copied_label: String = t("fret-ui-app-copied"),
+    variant: ButtonVariant = .Ghost,
+    size: ButtonSize = .Sm,
+    show_label: Bool = false,
+    disabled: Bool = false,
+    ...root: Props<Paint, Motion, A11y>,
+) {
+    event copy(String)
+    let active_label = copied ? copied_label : label
+    let active_icon = copied ? $Icons.check : $Icons.copy
+    let glyph_size = match size { .Xs => 12dp, .Sm => 14dp, .Xl => 18dp, _ => 16dp }
+    if show_label {
+        Button(
+            label: active_label,
+            variant: variant,
+            size: size,
+            disabled: disabled,
+            a11y_label: active_label,
+            ...root,
+        ) as export part trigger = trigger {
+            on activate => emit self::copy(value)
+            fill prefix {
+                Icon(
+                    glyph: active_icon,
+                    size: glyph_size,
+                    color: copied ? $AppTokens.status.success_ink : null,
+                    a11y: .decorative,
+                )
+            }
+        }
+    } else {
+        IconButton(
+            icon: active_icon,
+            a11y_label: active_label,
+            variant: variant,
+            size: size,
+            icon_size: glyph_size,
+            disabled: disabled,
+            ...root,
+        ) as export part trigger = trigger {
+            override part trigger {
+                color: copied ? $AppTokens.status.success_ink : $AppTokens.text.secondary
+            }
+            on activate => emit self::copy(value)
+        }
+    }
+}
+
+/// Optional top bar for [`CodeBlock`] displaying filename/title, language badge, and [`CopyButton`].
+export component CodeBlockHeader(
+    title: String = "",
+    language: String = "",
+    value: String = "",
+    copied: Bool = false,
+    show_copy: Bool = true,
+    copy_label: String = t("fret-ui-app-copy"),
+    copied_label: String = t("fret-ui-app-copied"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    event copy(String)
+    row(
+        skin: CodeBlockHeaderSkin,
+        align_y: .center,
+        distribute: .space_between,
+        direction: .ltr,
+        ...root,
+    ) as export part header: Skin<Layout, Paint, Typography> {
+        row(w: flex_fit(1), align_y: .center, gap: $AppTokens.space.sm) {
+            if title != "" {
+                text(
+                    title,
+                    w: clamp(0dp, .fit, 100%),
+                    color: $AppTokens.text.primary,
+                    font_family: $AppTokens.font.mono,
+                    font_size: $AppTokens.font.size_xs,
+                    font_weight: 500,
+                    max_lines: 1,
+                    truncate: true,
+                ) as export part title: Skin<Paint, Typography>
+            }
+            if language != "" {
+                Badge(label: language, variant: .Outline, size: .Sm, pill: false)
+                    as export part language = root
+            }
+            slot
+        }
+        if show_copy {
+            CopyButton(
+                value: value,
+                copied: copied,
+                label: copy_label,
+                copied_label: copied_label,
+                size: .Xs,
+                variant: .Ghost,
+            ) as export part copy_button = trigger {
+                on copy(payload) => emit self::copy(payload)
+            }
+        }
+    }
+}
+
+/// Single monospace source line inside [`CodeBlock`] with optional `.tabular` line-number gutter.
+export component CodeBlockLine(
+    code: String = "",
+    line_number: Int? = null,
+    show_line_number: Bool = true,
+    highlighted: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    row(skin: CodeBlockLineSkin(highlighted: highlighted), align_y: .baseline, ...root)
+        as export part line: Skin<Layout, Paint, Typography> {
+        if show_line_number {
+            if let num = line_number {
+                text(
+                    f"{num}",
+                    w: 32dp,
+                    text_align: .end,
+                    font_numeric: .tabular,
+                    font_family: $AppTokens.font.mono,
+                    font_size: $AppTokens.font.size_xs,
+                    color: $AppTokens.text.muted,
+                    a11y: .decorative,
+                    hit: .none,
+                ) as export part gutter: Skin<Paint, Typography>
+            }
+        }
+        slot {
+            text(
+                code,
+                w: .fit,
+                direction: .ltr,
+                font_family: $AppTokens.font.mono,
+                font_size: $AppTokens.font.size_sm,
+                line_height: $AppTokens.font.leading_relaxed,
+                color: $AppTokens.text.primary,
+                selectable: true,
+            ) as export part content: Skin<Paint, Typography>
+        }
+    }
+}
+
+/// Physical LTR monospace code viewer with auto-hiding horizontal [`ScrollArea`],
+/// optional `.tabular` line-number gutter, language badge, and hostless [`CopyButton`].
+/// Omits header chrome completely when no title, language, copy button, or header slot is present.
+export component CodeBlock(
+    code: String = "",
+    lines: List<CodeLine> = [],
+    language: String = "",
+    title: String = "",
+    copied: Bool = false,
+    show_copy: Bool = true,
+    show_line_numbers: Bool = false,
+    start_line: Int = 1,
+    max_height: Length? = null,
+    label: String = t("fret-ui-app-code-block"),
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event copy(String)
+    let has_header = title != "" || language != "" || show_copy || has_slot(header)
+    let scroll_dir: ScrollOrientation = max_height != null ? .Both : .Horizontal
+    let copy_payload = code != "" ? code : title
+    col(skin: CodeBlockSkin, role: .region, a11y_label: title != "" ? title : label, ...root)
+        as export part root: Skin<Layout, Paint, Typography> {
+        if has_header {
+            slot header {
+                CodeBlockHeader(
+                    title: title,
+                    language: language,
+                    value: copy_payload,
+                    copied: copied,
+                    show_copy: show_copy,
+                ) as export part header = header {
+                    on copy(payload) => emit self::copy(payload)
+                }
+            }
+        }
+        ScrollArea(
+            w: 100%,
+            h: max_height != null ? clamp(0dp, .fit, max_height ?? 320dp) : .fit,
+            orientation: scroll_dir,
+            visibility: .scrolling,
+            label: label,
+        ) as export part viewport = viewport {
+            col(w: clamp(100%, .fit, .unbounded), h: .fit, pad_y: $AppTokens.space.sm, gap: 0dp) {
+                slot {
+                    if len(lines) > 0 {
+                        for line, idx in lines key line.id {
+                            CodeBlockLine(
+                                code: line.text,
+                                line_number: line.number ?? (start_line + idx),
+                                show_line_number: show_line_numbers,
+                                highlighted: line.highlighted,
+                            )
+                        }
+                    } else if code != "" {
+                        CodeBlockLine(
+                            code: code,
+                            line_number: show_line_numbers ? start_line : null,
+                            show_line_number: show_line_numbers,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
