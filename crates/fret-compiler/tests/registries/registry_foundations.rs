@@ -460,7 +460,7 @@ fn verify_tokens(
     exported_token_count: usize,
 ) {
     let schemas = raw.u32_le(0).expect("token schema count");
-    assert_eq!(schemas, 9);
+    assert_eq!(schemas, 10);
     let expected_themes = BTreeSet::from([
         "accent_amber",
         "accent_blue",

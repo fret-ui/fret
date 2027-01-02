@@ -229,6 +229,7 @@ impl Story {
                     | "studio.canvas_workspace"
                     // Viewport-filling (`h: 1fr` / `h: 100%` / `size: .fill`), fullscreen HUD/overlay,
                     // or internal-scroll workbench shells:
+                    | "app.adaptive-shell"
                     | "app.app-shell"
                     | "app.export-preview"
                     | "app.list-detail"

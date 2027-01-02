@@ -27,7 +27,7 @@ CORE_DOCS = (
     "docs/ebnf-quickref.md",
 )
 STORIES = {
-    "app": "App", "studio": "Studio", "game_hud": "Game & HUD",
+    "app": "App", "adaptive_workspace": "App", "studio": "Studio", "game_hud": "Game & HUD",
     "primitives": "Rendering & Motion", "scroll_motion": "Rendering & Motion",
     "localization_rtl": "Localization",
 }

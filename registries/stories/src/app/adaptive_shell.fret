@@ -9,15 +9,15 @@ import {
     AppShell,
     AppShellVariant,
     AppTokens,
+    Avatar,
     Badge,
     Button,
     Card,
-    ChoiceItem,
     FieldGroup,
     Input,
     ListRow,
     MasterDetail,
-    SegmentedControl,
+    MetricTile,
     SettingsRow,
     SettingsShell,
     StatusTone,
@@ -25,7 +25,7 @@ import {
     TextArea,
 } from "@fret_ui/app"
 
-import { Icon, Icons } from "@fret_ui/icons"
+import { Icons } from "@fret_ui/icons"
 
 export import "./support/themes/index.fret"
 
@@ -42,8 +42,8 @@ struct IncidentRecord {
 }
 
 const nav_items: List<AppNavItem> = [
-    { id: 1u64, label: "Incidents", icon: $Icons.warning, badge: "3" },
-    { id: 2u64, label: "Assets", icon: $Icons.folder },
+    { id: 1u64, label: "Dashboard", icon: $Icons.home, badge: "4" },
+    { id: 2u64, label: "Incidents", icon: $Icons.warning, badge: "3" },
     { id: 3u64, label: "Settings", icon: $Icons.settings },
     { id: 4u64, label: "Archive", icon: $Icons.lock, disabled: true },
 ]
@@ -52,11 +52,6 @@ const settings_categories: List<AppNavItem> = [
     { id: 1u64, label: "General", icon: $Icons.sliders },
     { id: 2u64, label: "Alerts", icon: $Icons.warning, badge: "2" },
     { id: 3u64, label: "Access", icon: $Icons.lock },
-]
-
-const compact_nav_choices: List<ChoiceItem> = [
-    { id: 1u64, label: "Drawer" },
-    { id: 2u64, label: "Bottom bar" },
 ]
 
 const incidents: List<IncidentRecord> = [
@@ -113,8 +108,6 @@ export component AdaptiveShellDemo(
     inout aside_open: Bool = state(false),
     inout showing_detail: Bool = state(false),
 ) {
-    state compact_choice: RowKey? = 1u64
-    state inset_canvas: Bool = false
     state selected_incident: Int = 0
     state quick_draft: String = "Confirm substation telemetry before switching to backup feed."
     state incident_notes: String = "Verified phase sync on bus B. Dispatch crew standing by for confirmation."
@@ -127,8 +120,6 @@ export component AdaptiveShellDemo(
     state quiet_hours: Bool = false
     state saved_quiet_hours: Bool = false
 
-    let compact_mode: AppCompactNav = compact_choice == 2u64 ? .BottomBar : .Drawer
-    let shell_variant: AppShellVariant = inset_canvas ? .Inset : .Default
     let current = incidents[selected_incident]
     let settings_dirty = region_name != saved_region || auto_escalate != saved_auto_escalate || quiet_hours != saved_quiet_hours
 
@@ -138,31 +129,22 @@ export component AdaptiveShellDemo(
         sidebar_collapsed <=>? sidebar_collapsed,
         drawer_open <=>? drawer_open,
         aside_open <=>? aside_open,
-        title: "Field Operations",
+        title: active_nav == 3u64 ? "Settings" : "Documents",
         nav_label: "Workspace",
         aside_title: "Incident Inspector",
-        compact_nav: compact_mode,
-        variant: shell_variant,
+        compact_nav: .Drawer,
+        variant: .Inset,
         w: 100vw,
         h: clamp(0dp, 100vh, 100%),
     ) {
         fill header {
-            flow(
-                w: 100%,
-                h: .fit,
-                dir: .row,
-                wrap: true,
-                align_y: .center,
-                distribute: .end,
-                gap: $AppTokens.space.sm,
-            ) {
-                SegmentedControl(
-                    label: "Compact navigation",
-                    items: compact_nav_choices,
-                    selected <=> compact_choice,
-                )
-                Button(label: inset_canvas ? "Default" : "Inset", variant: .Outline, size: .Sm) {
-                    on activate => set inset_canvas = !inset_canvas
+            row(w: 100%, h: .fit, align_y: .center, distribute: .end, gap: $AppTokens.space.sm) {
+                Button(
+                    label: acknowledged ? "Reopen incident" : "Quick Create",
+                    variant: .Solid,
+                    size: .Sm,
+                ) {
+                    on activate => set acknowledged = !acknowledged
                 }
             }
         }
@@ -173,16 +155,23 @@ export component AdaptiveShellDemo(
                 pad_x: $AppTokens.space.sm,
                 pad_y: $AppTokens.space.xs,
                 align_y: .center,
-                gap: $AppTokens.space.xs,
+                gap: $AppTokens.space.sm,
             ) {
-                Badge(label: "Live", tone: .Success, dot: true, size: .Sm)
-                text(
-                    region_name,
-                    w: 1fr,
-                    font_size: $AppTokens.font.size_xs,
-                    color: $AppTokens.text.secondary,
-                    truncate: true,
-                )
+                Avatar(label: "Acme Inc.", initials: "AC", size: 28dp)
+                col(w: 1fr, h: .fit, gap: 1dp) {
+                    text(
+                        "Acme Inc.",
+                        font_size: $AppTokens.font.size_sm,
+                        font_weight: 600,
+                        truncate: true,
+                    )
+                    text(
+                        region_name,
+                        font_size: $AppTokens.font.size_xs,
+                        color: $AppTokens.text.secondary,
+                        truncate: true,
+                    )
+                }
             }
         }
         fill nav_footer {
@@ -192,21 +181,23 @@ export component AdaptiveShellDemo(
                 pad_x: $AppTokens.space.sm,
                 pad_y: $AppTokens.space.xs,
                 align_y: .center,
-                gap: $AppTokens.space.xs,
+                gap: $AppTokens.space.sm,
             ) {
-                Icon(
-                    glyph: $Icons.info,
-                    size: 14dp,
-                    color: $AppTokens.text.muted,
-                    a11y: .decorative,
-                )
-                text(
-                    "Shift B · On call",
-                    w: 1fr,
-                    font_size: $AppTokens.font.size_xs,
-                    color: $AppTokens.text.secondary,
-                    truncate: true,
-                )
+                Avatar(label: "Maya Chen", initials: "MC", size: 28dp)
+                col(w: 1fr, h: .fit, gap: 1dp) {
+                    text(
+                        "Maya Chen",
+                        font_size: $AppTokens.font.size_sm,
+                        font_weight: 500,
+                        truncate: true,
+                    )
+                    text(
+                        "maya@acme.dev",
+                        font_size: $AppTokens.font.size_xs,
+                        color: $AppTokens.text.secondary,
+                        truncate: true,
+                    )
+                }
             }
         }
         fill aside {
@@ -214,10 +205,10 @@ export component AdaptiveShellDemo(
                 w: 100%,
                 h: 1fr,
                 axis: .y,
-                pad: $AppTokens.space.md,
+                pad: $AppTokens.space.lg,
                 gap: $AppTokens.space.md,
             ) {
-                col(w: 100%, h: .fit, gap: $AppTokens.space.sm) {
+                col(w: 100%, h: .fit, gap: $AppTokens.space.md) {
                     row(w: 100%, h: .fit, align_y: .center, gap: $AppTokens.space.sm) {
                         text(
                             current.code,
@@ -239,6 +230,7 @@ export component AdaptiveShellDemo(
                             w: 100%,
                             font_size: $AppTokens.font.size_sm,
                             color: $AppTokens.text.secondary,
+                            line_height: $AppTokens.font.leading_relaxed,
                             overflow_wrap: .anywhere,
                             selectable: true,
                         )
@@ -247,27 +239,60 @@ export component AdaptiveShellDemo(
             }
         }
         col(w: 100%, h: 1fr, overflow: .clip) {
-            row(
+            col(
                 w: 100%,
                 h: .fit,
-                pad_x: $AppTokens.space.md,
-                pad_y: $AppTokens.space.sm,
-                gap: $AppTokens.space.sm,
-                align_y: .center,
+                pad_x: $AppTokens.space.lg,
+                pad_y: $AppTokens.space.md,
+                gap: $AppTokens.space.md,
                 border_bottom: { width: $AppTokens.space.hairline, color: $AppTokens.border.subtle },
             ) {
                 when .high_contrast { border_bottom_color: $AppTokens.border.strong }
+                grid(w: 100%, cols: [1fr, 1fr, 1fr], gap: $AppTokens.space.md)
+                    @container(axis: .inline) {
+                    when container.w < 540dp { cols: [1fr] }
+                    MetricTile(
+                        label: "Grid Load",
+                        value: "1,250 MW",
+                        detail: "Trending up 12.5% this shift",
+                        compact: true,
+                    ) {
+                        fill action {
+                            Badge(label: "+12.5%", tone: .Success, size: .Sm)
+                        }
+                    }
+                    MetricTile(
+                        label: "Open Incidents",
+                        value: "3",
+                        detail: "1 active · 1 monitoring · 1 scheduled",
+                        compact: true,
+                    ) {
+                        fill action {
+                            Badge(label: "SLA 99.9%", tone: .Info, size: .Sm)
+                        }
+                    }
+                    MetricTile(
+                        label: "Backup Margin",
+                        value: "94.5%",
+                        detail: "All tie-lines synchronized",
+                        compact: true,
+                    ) {
+                        fill action {
+                            Badge(label: "Healthy", tone: .Success, size: .Sm)
+                        }
+                    }
+                }
                 Input(
                     label: "Shift log note",
                     placeholder: "Record handoff note…",
                     value <=> quick_draft,
-                    w: 1fr,
+                    w: 100%,
                 )
             }
             if active_nav == 3u64 {
                 SettingsShell(
                     title: "Dispatch preferences",
-                    description: "Configure routing defaults and escalation thresholds for this console.",
+                    description: "Configure routing defaults and escalation thresholds for this workspace.",
                     categories: settings_categories,
                     active <=> settings_tab,
                     dirty: settings_dirty,
@@ -316,7 +341,7 @@ export component AdaptiveShellDemo(
                     FieldGroup(title: "Control room") {
                         Input(
                             label: "Primary region",
-                            description: "Displayed in the navigation badge and exported shift logs.",
+                            description: "Displayed in the workspace switcher and exported shift logs.",
                             value <=> region_name,
                             w: clamp(160dp, 320dp, 100%),
                         )
@@ -346,15 +371,21 @@ export component AdaptiveShellDemo(
                             h: 100%,
                             axis: .y,
                             overscroll: .contain,
-                            pad: $AppTokens.space.sm,
+                            pad: $AppTokens.space.md,
                         ) {
-                            col(w: 100%, h: .fit, gap: $AppTokens.space.xs) {
+                            col(w: 100%, h: .fit, gap: $AppTokens.space.sm) {
                                 for item, index in incidents key item.id {
                                     ListRow(
                                         title: item.title,
                                         subtitle: f"{item.code} · {item.site}",
                                         selected: index == selected_incident,
                                     ) {
+                                        override part title {
+                                            line_height: $AppTokens.font.leading_relaxed
+                                        }
+                                        override part subtitle {
+                                            line_height: $AppTokens.font.leading_relaxed
+                                        }
                                         on activate => {
                                             set selected_incident = index
                                             set showing_detail = true
@@ -387,10 +418,13 @@ export component AdaptiveShellDemo(
                             h: 100%,
                             axis: .y,
                             overscroll: .contain,
-                            pad: $AppTokens.space.lg,
+                            pad: $AppTokens.space.xl,
                         ) {
-                            col(w: 100%, h: .fit, gap: $AppTokens.space.md) {
-                                Card(title: current.site) {
+                            col(w: clamp(0dp, 100%, 720dp), h: .fit, gap: $AppTokens.space.lg) {
+                                Card(
+                                    title: current.site,
+                                    description: f"Assigned to {current.owner} · Updated {current.updated}",
+                                ) {
                                     text(
                                         current.summary,
                                         w: 100%,
@@ -400,7 +434,12 @@ export component AdaptiveShellDemo(
                                         selectable: true,
                                     )
                                 }
-                                TextArea(label: "Operator response log", value <=> incident_notes)
+                                Card(
+                                    title: "Operator response log",
+                                    description: "Notes recorded here remain intact across breakpoint and theme changes.",
+                                ) {
+                                    TextArea(label: "Dispatch entry", value <=> incident_notes)
+                                }
                             }
                         }
                     }

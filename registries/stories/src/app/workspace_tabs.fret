@@ -106,6 +106,42 @@ fn document_summary(active: RowKey?) -> String = match active {
     _ => "New scratch buffer ready for notes, quick snippets, or temporary comparisons.",
 }
 
+fn document_snippet_1(active: RowKey?) -> String = match active {
+    1u64 => "# Workspace Health  ·  All 3 workspaces green",
+    2u64 => "pub fn concentric_radius(outer: f32, pad: f32) -> f32 {",
+    3u64 => "## Frame Loop Budget: 0 steady-state heap allocations",
+    4u64 => "export theme light for AppTokens {",
+    5u64 => "COMPILER_FREE_ROOTS = {\"fret-core\", \"fret-host\", \"fret-cpu\"}",
+    _ => "// Fresh buffer",
+}
+
+fn document_snippet_2(active: RowKey?) -> String = match active {
+    1u64 => "- Branch main synced  ·  Middle-click any tab to close without shifting neighbors",
+    2u64 => "    (outer - pad).max(2.0).min(outer)",
+    3u64 => "- Retained state survives resize and hot-reload in place",
+    4u64 => "    surface.base = #ffffff   surface.subtle = #f8fafc",
+    5u64 => "assert_no_forbidden_edges(graph, COMPILER_FREE_ROOTS)",
+    _ => "// Press + to add tabs or click the overflow menu to jump",
+}
+
+fn document_snippet_3(active: RowKey?) -> String = match active {
+    1u64 => "- Selection fallback: .recent  ·  Width lock: active until pointer leaves strip",
+    2u64 => "}",
+    3u64 => "- Every interactive part exports clean semantics and focus rings",
+    4u64 => "}",
+    5u64 => "print(\"All boundary invariants verified\")",
+    _ => "",
+}
+
+fn document_lang(active: RowKey?) -> String = match active {
+    1u64 => "Markdown",
+    2u64 => "Rust",
+    3u64 => "Markdown",
+    4u64 => "Fret",
+    5u64 => "Python",
+    _ => "Plain text",
+}
+
 const comparison_tabs: List<app::WorkspaceTab> = [
     { id: 10u64, label: "Overview", icon: $Icons.home, pinned: true, closable: false },
     { id: 11u64, label: "pipeline.rs", icon: $Icons.file, dirty: true },
@@ -238,18 +274,101 @@ export component Story() {
                 col(
                     w: 100%,
                     h: 100%,
-                    pad: $app::AppTokens.space.lg,
-                    gap: $app::AppTokens.space.sm,
+                    pad: $app::AppTokens.space.xl,
+                    gap: $app::AppTokens.space.md,
                 ) {
-                    row(w: 100%, distribute: .space_between, align_y: .center) {
+                    col(w: 100%, h: .fit, gap: $app::AppTokens.space.xs) {
+                        row(
+                            w: 100%,
+                            distribute: .space_between,
+                            align_y: .center,
+                            gap: $app::AppTokens.space.sm,
+                        ) {
+                            text(
+                                document_path(active_doc),
+                                font_weight: 600,
+                                font_size: $app::AppTokens.font.size_lg,
+                                line_height: $app::AppTokens.font.leading_snug,
+                            )
+                            row(align_y: .center, gap: $app::AppTokens.space.xs) {
+                                app::Badge(
+                                    label: document_lang(active_doc),
+                                    variant: .Secondary,
+                                    size: .Sm,
+                                )
+                                app::Badge(label: "UTF-8 · LF", variant: .Outline, size: .Sm)
+                            }
+                        }
                         text(
-                            document_path(active_doc),
-                            font_weight: 600,
-                            font_size: $app::AppTokens.font.size_lg,
+                            document_summary(active_doc),
+                            skin: GalleryCopySkin,
+                            line_height: $app::AppTokens.font.leading_relaxed,
+                            selectable: true,
                         )
-                        app::Badge(label: "UTF-8 · LF", variant: .Outline, size: .Sm)
                     }
-                    text(document_summary(active_doc), skin: GalleryCopySkin, selectable: true)
+                    col(
+                        w: 100%,
+                        h: .fit,
+                        pad: $app::AppTokens.space.md,
+                        gap: $app::AppTokens.space.xs,
+                        radius: $app::AppTokens.radius.md,
+                        bg: $app::AppTokens.surface.muted_subtle,
+                        border: {
+                            width: $app::AppTokens.space.hairline,
+                            color: $app::AppTokens.border.subtle,
+                        },
+                    ) {
+                        row(w: 100%, gap: $app::AppTokens.space.md, align_y: .center) {
+                            text(
+                                "01",
+                                skin: GalleryMonoSkin,
+                                color: $app::AppTokens.text.muted,
+                                font_numeric: .tabular,
+                            )
+                            text(
+                                document_snippet_1(active_doc),
+                                skin: GalleryMonoSkin,
+                                w: 1fr,
+                                line_height: $app::AppTokens.font.leading_relaxed,
+                                overflow_wrap: .anywhere,
+                                selectable: true,
+                            )
+                        }
+                        row(w: 100%, gap: $app::AppTokens.space.md, align_y: .center) {
+                            text(
+                                "02",
+                                skin: GalleryMonoSkin,
+                                color: $app::AppTokens.text.muted,
+                                font_numeric: .tabular,
+                            )
+                            text(
+                                document_snippet_2(active_doc),
+                                skin: GalleryMonoSkin,
+                                w: 1fr,
+                                line_height: $app::AppTokens.font.leading_relaxed,
+                                overflow_wrap: .anywhere,
+                                selectable: true,
+                            )
+                        }
+                        if document_snippet_3(active_doc) != "" {
+                            row(w: 100%, gap: $app::AppTokens.space.md, align_y: .center) {
+                                text(
+                                    "03",
+                                    skin: GalleryMonoSkin,
+                                    color: $app::AppTokens.text.muted,
+                                    font_numeric: .tabular,
+                                )
+                                text(
+                                    document_snippet_3(active_doc),
+                                    skin: GalleryMonoSkin,
+                                    w: 1fr,
+                                    line_height: $app::AppTokens.font.leading_relaxed,
+                                    overflow_wrap: .anywhere,
+                                    selectable: true,
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

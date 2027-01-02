@@ -92,6 +92,7 @@ fn all_site_demo_modules_compile_format_and_verify() {
         })
         .collect();
     let expected = vec![
+        "gallery/stories/adaptive_workspace.fret",
         "gallery/stories/app.fret",
         "gallery/stories/game_hud.fret",
         "gallery/stories/localization_rtl.fret",

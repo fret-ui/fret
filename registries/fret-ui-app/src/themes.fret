@@ -11,6 +11,8 @@ export import "./themes/radius.fret"
 
 export import "./themes/accent.fret"
 
+export import "./themes/breakpoints.fret"
+
 export {
     AppDensityTokens,
     app_density,

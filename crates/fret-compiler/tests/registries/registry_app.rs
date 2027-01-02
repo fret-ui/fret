@@ -26,6 +26,7 @@ const ICONS: &str = "registries/fret-ui-icons";
 const MODULES: &[&str] = &[
     "components/accordion.fret",
     "components/action_bar.fret",
+    "components/adaptive_shell.fret",
     "components/alert.fret",
     "components/app_sidebar.fret",
     "components/avatar.fret",
@@ -97,11 +98,13 @@ const MODULES: &[&str] = &[
     "components/tooltip.fret",
     "components/virtual_grid.fret",
     "components/virtual_list.fret",
+    "components/workspace_tabs.fret",
     "core.fret",
     "gallery.fret",
     "index.fret",
     "themes.fret",
     "themes/accent.fret",
+    "themes/breakpoints.fret",
     "themes/comfortable.fret",
     "themes/dark.fret",
     "themes/high_contrast.fret",
@@ -617,6 +620,19 @@ export component RegistryApp(contrast: Bool = false) {
                     ResizablePanelGroup(panels: [{ id: "editor", label: "Editor" }, { id: "preview", label: "Preview" }]) {
                         fill panel(panel: panel) { text(panel.label, selectable: false) }
                     }
+                }
+                AppShell(items: [{ id: 1u64, label: "Overview", icon: $Icons.home }], h: 16rem) {
+                    MasterDetail(detail_title: "Incident") {
+                        fill list { text("List", selectable: false) }
+                        fill detail { text("Detail", selectable: false) }
+                    }
+                }
+                SettingsShell(title: "Settings", categories: [{ id: 1u64, label: "General", icon: $Icons.settings }], h: 16rem) {
+                    text("Body", selectable: false)
+                }
+                TabBar(tabs: [{ id: 1u64, label: "Home", pinned: true, closable: false }, { id: 2u64, label: "main.rs", dirty: true }])
+                TabPanel(tabs: [{ id: 1u64, label: "Doc" }], h: 12rem) {
+                    text("Document", selectable: false)
                 }
                 SidebarProvider(h: 240dp) {
                     Sidebar(label: "Workspace", collapsible: .Icon) {
