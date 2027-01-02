@@ -658,3 +658,46 @@ fn invalid_quad_geometry_and_opacity_do_not_paint() {
     let quad = TestQuad::new(&list, &command(bounds, f32::NAN), None, IDENTITY, |_| true).unwrap();
     assert_eq!(quad.paint([8.0; 2], 1.0), CLEAR);
 }
+
+#[test]
+fn uniform_superellipse_border_keeps_constant_thickness_around_corners() {
+    for smoothing in [0.0_f32, 0.6, 1.0] {
+        let mut list = DrawList::new();
+        let bounds = Rect::new(0.0, 0.0, 40.0, 40.0);
+        let mut paint = QuadPaint::default();
+        paint.border_color = Color::BLACK;
+        paint.corners = Corners::all(10.0);
+        paint.corner_smoothing = smoothing;
+        list.push_quad(
+            bounds,
+            Color::TRANSPARENT,
+            BorderWidths::all(1.0),
+            1.0,
+            paint,
+        );
+        let quad = TestQuad::new(&list, &list.commands()[0], None, IDENTITY, |_| true).unwrap();
+
+        // Integrate border alpha across the top straight edge (x = 20.0) and across the
+        // 45-degree corner diagonal from the corner center (10.0, 10.0) toward (0.0, 0.0).
+        let steps = 400;
+        let straight_mass: f32 = (0..steps)
+            .map(|i| {
+                let y = -1.0 + (i as f32 + 0.5) * (4.0 / steps as f32);
+                quad.paint([20.0, y], 1.0)[3] * (4.0 / steps as f32)
+            })
+            .sum();
+        let diag_len = 14.0_f32;
+        let corner_mass: f32 = (0..steps)
+            .map(|i| {
+                let d = (i as f32 + 0.5) * (diag_len / steps as f32);
+                let xy = 10.0 - d * std::f32::consts::FRAC_1_SQRT_2;
+                quad.paint([xy, xy], 1.0)[3] * (diag_len / steps as f32)
+            })
+            .sum();
+        let ratio = corner_mass / straight_mass.max(1e-6);
+        assert!(
+            (ratio - 1.0).abs() < 0.05,
+            "smoothing={smoothing}: 45-deg corner stroke mass ({corner_mass:.4}) diverged from straight edge ({straight_mass:.4}), ratio={ratio:.4}"
+        );
+    }
+}

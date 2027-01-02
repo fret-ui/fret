@@ -883,3 +883,69 @@ fn virtual_reveal_requires_an_explicit_public_owner() {
         assert!(!tree.semantic_action_allowed(root, owner, A::SCROLL_INTO_VIEW));
     }
 }
+
+#[test]
+fn aria_hidden_decorative_child_bubbles_pointer_hover_and_click_to_parent_button() {
+    use fret_core::input::{DispatchOptions, InputEvent, PointerButton, PointerId};
+    use fret_core::{FocusMode, PseudoState};
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, sized(160., 60.));
+    let button = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            sized(140., 40.).with(|style| style.focus_mode = FocusMode::All),
+        )
+        .unwrap();
+    tree.set_event_actions(button, &[(EventKind::Click, ActionId(42))]);
+    let icon_stack = tree
+        .spawn_child(button, NodeKind::Box, sized(24., 24.))
+        .unwrap();
+    assert!(tree.set_aria_hidden(icon_stack, true));
+    tree.layout(LayoutPass::new(ViewportMetrics::new([160., 60.])));
+
+    // Decorative child stays excluded from focus and accessibility projection.
+    assert!(!tree.eligibility(icon_stack).is_focus_eligible());
+    assert!(
+        tree.semantic_node(icon_stack)
+            .is_some_and(|sem| sem.flags.contains(F::HIDDEN))
+    );
+
+    // Pointer hover and click over the decorative child bubble cleanly to the parent button.
+    let point = [12.0, 12.0];
+    let _ = tree.dispatch(
+        root,
+        InputEvent::PointerMove {
+            id: PointerId::Mouse,
+            point,
+            delta: [0.0, 0.0],
+        },
+        DispatchOptions::default(),
+    );
+    assert!(
+        tree.pseudo_state(button).contains(PseudoState::HOVERED),
+        "hovering a decorative aria_hidden child must still hover the enclosing button"
+    );
+
+    let _ = tree.dispatch(
+        root,
+        InputEvent::PointerDown {
+            id: PointerId::Mouse,
+            point,
+            button: PointerButton::Primary,
+        },
+        DispatchOptions::default(),
+    );
+    let response = tree.dispatch(
+        root,
+        InputEvent::PointerUp {
+            id: PointerId::Mouse,
+            point,
+            button: PointerButton::Primary,
+        },
+        DispatchOptions::default(),
+    );
+    assert!(response.consumed);
+    assert_eq!(tree.input_activation(), Some(button));
+}

@@ -85,13 +85,19 @@ impl NodeEligibility {
     }
 
     pub(crate) fn allows(self, intent: Interaction) -> bool {
-        self.is_interaction_branch()
-            && match intent {
-                Interaction::Pointer => self.is_pointer_branch() && !self.is_disabled(),
-                Interaction::Edit => !self.is_read_only() && !self.is_disabled(),
-                Interaction::Activate => !self.is_disabled(),
-                _ => true,
+        match intent {
+            // `aria-hidden` / `a11y: .decorative` removes decorative visual wrappers
+            // (icon+badge stacks, indicator pills, star overlays) from accessibility
+            // and keyboard focus without turning them into pointer dead zones inside
+            // parent buttons or tabs (matching W3C ARIA, Flutter ExcludeSemantics,
+            // and SwiftUI accessibilityHidden). Pointer-inert subtrees use `hit: .none`.
+            Interaction::Pointer => self.is_pointer_branch() && !self.is_disabled(),
+            Interaction::Edit => {
+                self.is_interaction_branch() && !self.is_read_only() && !self.is_disabled()
             }
+            Interaction::Activate => self.is_interaction_branch() && !self.is_disabled(),
+            _ => self.is_interaction_branch(),
+        }
     }
 
     pub(crate) fn is_read_only(self) -> bool {

@@ -24,7 +24,10 @@ use fret_core::{
     Modifiers, NodeId, NodeKind, NodeStyle, OccupantId, PointerFilter, PseudoState, SeatId,
     SeatStamp, TreeError, UiTree,
     behaviors::Interaction,
-    layout::{EdgeInsets, Length, OverflowAnchor, Position},
+    layout::{
+        CalcLengths, CalcOp, DEFAULT_ROOT_FONT_SIZE, EdgeInsets, Length, OverflowAnchor, Position,
+        ViewportMetrics,
+    },
     runtime::AxisSizing,
     semantics::{SemanticsActions, SemanticsFlags, SemanticsRole},
 };
@@ -158,11 +161,10 @@ impl Tables {
 
             let height = mounted
                 .active_prop(store, id, ROW_HEIGHT_PROP)
-                .and_then(|value| value.length());
-            let height = match height {
-                Some(Length::Px(px)) if px.is_finite() && px > 0.0 => px,
-                _ => DEFAULT_ROW_HEIGHT,
-            };
+                .as_ref()
+                .and_then(|value| resolve_row_height(tree, id, value))
+                .filter(|px| px.is_finite() && *px > 0.0)
+                .unwrap_or(DEFAULT_ROW_HEIGHT);
             if state.authored_row_height != height {
                 state.authored_row_height = height;
                 state.table.set_row_height(height);
@@ -1288,6 +1290,21 @@ fn position_slot(
     }
     tree.set_virtual_offset(node, [left, top]);
     Ok(())
+}
+
+fn resolve_row_height(tree: &UiTree, id: NodeId, value: &fret_data::UiValue) -> Option<f32> {
+    let metrics = tree.layout_view(id).unwrap_or_else(|| {
+        ViewportMetrics::new([0.0, 0.0]).with_root_font_size(DEFAULT_ROOT_FONT_SIZE)
+    });
+    if let Some(decoded) = CalcLengths::decode_program(value) {
+        let ops: Vec<CalcOp> = decoded.collect();
+        return CalcLengths::resolve_program(&ops, metrics, 0.0);
+    }
+    let len = value.length()?;
+    if matches!(len, Length::Percent(_)) {
+        return None;
+    }
+    CalcLengths::resolve_program(&[CalcOp::Length(len)], metrics, 0.0)
 }
 
 fn within(tree: &UiTree, node: NodeId, root: NodeId) -> bool {

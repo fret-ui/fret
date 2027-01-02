@@ -91,7 +91,14 @@ impl BorderPaint {
 #[derive(Debug, Clone, Copy)]
 enum PaddingBox {
     Borderless,
-    Inset { shape: RoundBox, shift: [f32; 2] },
+    ParallelInset {
+        width: f32,
+        shadow_shape: RoundBox,
+    },
+    Inset {
+        shape: RoundBox,
+        shift: [f32; 2],
+    },
     Empty,
 }
 
@@ -195,6 +202,7 @@ impl Quad {
         if !valid_rect(quad.paint_bounds) {
             return None;
         }
+        let outer_exponent = fret_render::corner_exponent(paint.corner_smoothing);
         let padding = if has_border {
             let contour =
                 ClipBox::padding_box(bounds, paint.corners, BorderWidths(widths), [true; 2])
@@ -202,6 +210,13 @@ impl Quad {
                     .resolve(None);
             if contour.is_empty() {
                 PaddingBox::Empty
+            } else if widths == [widths[0]; 4] && outer_exponent > 2.0 {
+                // Match sdf_quad.wgsl's parallel SDF offset so uniform superellipse borders
+                // keep constant thickness around corners instead of bulging by 2^(1/2 - 1/n).
+                PaddingBox::ParallelInset {
+                    width: widths[0],
+                    shadow_shape: RoundBox::from_clip(contour),
+                }
             } else {
                 let [left, right, top, bottom] = widths;
                 PaddingBox::Inset {
@@ -222,9 +237,10 @@ impl Quad {
         let outer = RoundBox {
             half: size.map(|side| 0.5 * side),
             radii: Radii::Circular(radii),
-            exponent: fret_render::corner_exponent(paint.corner_smoothing),
+            exponent: outer_exponent,
         };
         let inner = match padding {
+            PaddingBox::ParallelInset { shadow_shape, .. } => shadow_shape,
             PaddingBox::Inset { shape, .. } => shape,
             _ => outer,
         };
@@ -374,6 +390,15 @@ impl QuadStyle {
         });
         let (inner_point, inner_coverage) = match self.padding {
             PaddingBox::Borderless => (point, coverage),
+            PaddingBox::ParallelInset { width, .. } => {
+                let weight = edge.coverage(-width);
+                let weight = if self.ring.is_some() {
+                    ring_coverage(weight)
+                } else {
+                    weight
+                };
+                (point, weight.min(coverage))
+            }
             PaddingBox::Inset { shape, shift } => {
                 let point = [point[0] + shift[0], point[1] + shift[1]];
                 let weight = shape.edge(point, footprint).coverage(0.0);
@@ -537,6 +562,7 @@ impl Quad {
         let (inner, shift) = match style.padding {
             PaddingBox::Empty => return None,
             PaddingBox::Borderless => (style.outer, [0.0; 2]),
+            PaddingBox::ParallelInset { shadow_shape, .. } => (shadow_shape, [0.0; 2]),
             PaddingBox::Inset { shape, shift } => (shape, shift),
         };
         let aa = self

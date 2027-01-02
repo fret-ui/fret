@@ -199,8 +199,14 @@ fn quad_contour(handle: u32, flags: u32, half_size: vec2<f32>, p: vec2<f32>,
             } else {
                 inner_radii = fret_padding_radii(inner_size * 2.0, radii, widths);
             }
-            inner_coverage = min(inner_contour_coverage(inner_p, inner_size, inner_radii,
-                                                        elliptical, exponent, pixel_to_local), coverage);
+            if !asymmetric && exponent > 2.0 {
+                // Parallel SDF offset keeps uniform border thickness around superellipse corners
+                // (shrinking R -> R - w thickens 45 deg corners by 2^(1/2 - 1/n), e.g. +21% at n=4.4).
+                inner_coverage = min(sdf_coverage(distance + widths.x, aa), coverage);
+            } else {
+                inner_coverage = min(inner_contour_coverage(inner_p, inner_size, inner_radii,
+                                                            elliptical, exponent, pixel_to_local), coverage);
+            }
         }
     }
     return QuadContour(border, radii, widths, distance, aa, coverage, inner_size,
@@ -238,8 +244,12 @@ fn quad_contour_simple(handle: u32, flags: u32, half_size: vec2<f32>, p: vec2<f3
             } else {
                 inner_radii = fret_padding_radii(inner_size * 2.0, radii, widths);
             }
-            let inner = fret_round_contour(inner_p, inner_size, inner_radii.x, exponent, pixel_to_local);
-            inner_coverage = min(sdf_coverage(inner.x, inner.y), coverage);
+            if !asymmetric && exponent > 2.0 {
+                inner_coverage = min(sdf_coverage(distance + widths.x, aa), coverage);
+            } else {
+                let inner = fret_round_contour(inner_p, inner_size, inner_radii.x, exponent, pixel_to_local);
+                inner_coverage = min(sdf_coverage(inner.x, inner.y), coverage);
+            }
         }
     }
     return QuadContour(border, radii, widths, distance, aa, coverage, inner_size,

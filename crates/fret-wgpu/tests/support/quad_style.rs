@@ -1216,9 +1216,11 @@ fn stacked_outer_shadows_and_one_logical_pixel_inset_bevels_are_sharp_at_each_dp
         assert_pixel_near(&pixels, 32, 15, [0; 4]);
         assert_pixel_near(&pixels, 32, 16, [13; 4]);
         assert_pixel_near(&pixels, 32, 17, [0, 0, 128, 128]);
-        let fraction = scale_factor - 1.0;
-        let bevel = (127.5 * fraction).round() as u8;
-        let fill = (127.5 * (1.0 - fraction)).round() as u8;
+        // Hard inset bevels share PixelSnap::border's snap_stroke rule:
+        // 1 crisp physical pixel at 1.0x/1.25x/1.5x (< 1.65) and 2 at 2.0x.
+        let snapped_two_px = scale_factor >= 1.65;
+        let bevel = if snapped_two_px { 128 } else { 0 };
+        let fill = if snapped_two_px { 0 } else { 128 };
         assert_pixel_near(&pixels, 32, 18, [0, fill, bevel, 128]);
         assert_pixel_near(&pixels, 32, 19, [0, 128, 0, 128]);
         assert_pixel_near(&pixels, 32, 37, [bevel, fill, 0, 128]);
