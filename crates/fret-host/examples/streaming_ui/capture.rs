@@ -1,32 +1,41 @@
-use std::{
-    fs,
-    io::BufWriter,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::path::Path;
+#[cfg(any(test, feature = "backend-wgpu"))]
+use std::time::{Duration, Instant};
+#[cfg(feature = "backend-wgpu")]
+use std::{fs, io::BufWriter};
 
+#[cfg(any(test, feature = "backend-wgpu"))]
 use fret_base::PartId;
+#[cfg(any(test, feature = "backend-wgpu"))]
 use fret_core::{
     InputEvent, NodeId, PointerButton, PointerId, WakeDemand, input::PointerPhase,
     layout::ViewportMetrics, text::TextLayoutCache,
 };
+#[cfg(any(test, feature = "backend-wgpu"))]
 use fret_data::frame::SurfaceFrameInput;
+#[cfg(any(test, feature = "backend-wgpu"))]
 use fret_host::{ClipboardService, HostWindowId, SurfaceId, session::HostedSurface};
+#[cfg(any(test, feature = "backend-wgpu"))]
 use fret_render::UiSurface;
+#[cfg(feature = "backend-wgpu")]
 use fret_wgpu::{FrameStats, Rgba8Readback};
 
-use super::{
-    Planner, Result, SIZE, SOURCE,
-    gpu::{FORMAT, Gpu},
-};
+use super::Result;
+#[cfg(feature = "backend-wgpu")]
+use super::gpu::{FORMAT, Gpu};
+#[cfg(any(test, feature = "backend-wgpu"))]
+use super::{Planner, SIZE, SOURCE};
 
+#[cfg(any(test, feature = "backend-wgpu"))]
 pub const SURFACE: UiSurface = UiSurface::Offscreen {
     width: SIZE[0] as f32,
     height: SIZE[1] as f32,
     scale_factor: 1.0,
 };
+#[cfg(any(test, feature = "backend-wgpu"))]
 pub const STEP: Duration = Duration::from_nanos(16_666_667);
 
+#[cfg(any(test, feature = "backend-wgpu"))]
 pub struct Scene {
     pub planner: Planner,
     pub ui: HostedSurface,
@@ -37,6 +46,7 @@ pub struct Scene {
     origin: Instant,
 }
 
+#[cfg(any(test, feature = "backend-wgpu"))]
 impl Scene {
     pub fn new() -> Result<Self> {
         let (planner, ui, text) = Planner::new()?;
@@ -228,6 +238,7 @@ impl Scene {
     }
 }
 
+#[cfg(feature = "backend-wgpu")]
 pub fn capture(directory: &Path) -> Result<()> {
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -297,6 +308,7 @@ pub fn capture(directory: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "backend-wgpu")]
 pub fn render(gpu: &mut Gpu, scene: &Scene) -> Result<(Vec<u8>, FrameStats)> {
     let list = scene.ui.draw_list();
     if !list.is_balanced()
@@ -330,10 +342,16 @@ pub fn render(gpu: &mut Gpu, scene: &Scene) -> Result<(Vec<u8>, FrameStats)> {
     Ok((pixels, stats))
 }
 
+#[cfg(feature = "backend-wgpu")]
 fn write_png(path: &Path, size: [u32; 2], pixels: &[u8]) -> Result<()> {
     let mut encoder = png::Encoder::new(BufWriter::new(fs::File::create(path)?), size[0], size[1]);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header()?.write_image_data(pixels)?;
     Ok(())
+}
+
+#[cfg(not(feature = "backend-wgpu"))]
+pub fn capture(_directory: &Path) -> Result<()> {
+    Err("--capture requires the backend-wgpu feature".into())
 }

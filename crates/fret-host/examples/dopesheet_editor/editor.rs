@@ -1,8 +1,10 @@
 use dockspace::{Axis, DockLayout, DockNode, ItemKeyMap};
 use fret_base::{BaseRuntime, CONTROL_TAGS, UiSurfaceRuntime};
+#[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
+use fret_canvas::CanvasMaterials;
+#[cfg(feature = "backend-wgpu")]
 use fret_canvas::{
-    CANVAS_CURVE_MATERIAL, CANVAS_SEGMENT_MATERIAL, CURVE_SDF_SHADER_WGSL, CanvasMaterials,
-    SEGMENT_SDF_SHADER_WGSL,
+    CANVAS_CURVE_MATERIAL, CANVAS_SEGMENT_MATERIAL, CURVE_SDF_SHADER_WGSL, SEGMENT_SDF_SHADER_WGSL,
 };
 use fret_core::{
     DirtyFlags, InputDeviceId, InputEvent, NodeId, OccupantId, PointerId, SeatId, TransactionId,
@@ -12,10 +14,9 @@ use fret_core::{
     paint::{PaintOverlay, PaintOverlayContext},
     text::{Blob, TextLayoutCache},
 };
-use fret_data::{
-    BlueprintError, DataStore, frame::SurfaceFrameInput, patch::MountOptions,
-    runtime::MountedBundle,
-};
+#[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
+use fret_data::frame::SurfaceFrameInput;
+use fret_data::{BlueprintError, DataStore, patch::MountOptions, runtime::MountedBundle};
 use fret_dopesheet::{
     DOPESHEET_TAGS, DopesheetInput, DopesheetMount, DopesheetPanes, DopesheetRenderer,
     DopesheetSession,
@@ -34,12 +35,13 @@ use fret_dopesheet::{
         view::{RowHeightPolicy, TrackKindHeights, ViewMode, Viewport2D, YAxisMode},
     },
 };
+#[cfg(feature = "backend-wgpu")]
+use fret_host::session::SharedGpuContext;
+#[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
+use fret_host::session::{FrameRequests, RedrawPolicy};
 use fret_host::{
-    AppHost, SurfaceId,
-    session::{
-        ClipboardService, FrameRequests, HostApp, HostCommand, HostConfig, HostedSurface,
-        RedrawPolicy, SharedGpuContext,
-    },
+    AppHost, HostBackend, SurfaceId,
+    session::{ClipboardService, HostApp, HostCommand, HostConfig, HostedSurface},
 };
 use fret_render::{DrawList, Rect};
 use std::sync::Arc;
@@ -198,12 +200,14 @@ impl Gesture {
 struct Editor {
     session: DopesheetSession,
     panes: [Pane; 2],
+    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     gpu_attached: bool,
     input: DopesheetInput,
     painting: usize,
     intervals: PlaybackIntervals,
     gesture: Option<Gesture>,
     frame_started: bool,
+    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     seek_revision: u64,
     wake_peer: [bool; 2],
 }
@@ -294,9 +298,11 @@ fn build() -> Result<(Editor, [Box<HostedSurface>; 2])> {
     session.activate_pane(left)?;
     Ok((
         Editor {
+            #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
             seek_revision: session.playhead_seek_revision(),
             session,
             panes: [a, b],
+            #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
             gpu_attached: false,
             input: DopesheetInput::new(),
             painting: 0,
@@ -327,7 +333,7 @@ fn publish_tools(session: &DopesheetSession, keys: KeyPreset, store: &mut DataSt
     }
 }
 
-fn dock([left, right]: [Box<HostedSurface>; 2]) -> Result<AppHost> {
+fn dock([left, right]: [Box<HostedSurface>; 2], backend: HostBackend) -> Result<AppHost> {
     let mut keys = ItemKeyMap::new();
     let sheet = keys.ensure_item("Dope Sheet");
     let graph = keys.ensure_item("Curves");
@@ -335,18 +341,17 @@ fn dock([left, right]: [Box<HostedSurface>; 2]) -> Result<AppHost> {
         Axis::Horizontal,
         [(DockNode::tabs([sheet]), 1.), (DockNode::tabs([graph]), 1.)],
     )?);
-    Ok(AppHost::new(
-        HostConfig::new("Camera rig / Animation", WIDTH * 2, HEIGHT + 36),
-        left,
-    )
-    .with_dockspace_document(layout, keys, [(sheet, SurfaceId::ROOT), (graph, CURVES)])
-    .with_tab(CURVES, right, KeepLifecycle::Keep)
-    .with_text_cache(Box::new(fonts())))
+    let mut config = HostConfig::new("Camera rig / Animation", WIDTH * 2, HEIGHT + 36);
+    config.backend = backend;
+    Ok(AppHost::new(config, left)
+        .with_dockspace_document(layout, keys, [(sheet, SurfaceId::ROOT), (graph, CURVES)])
+        .with_tab(CURVES, right, KeepLifecycle::Keep)
+        .with_text_cache(Box::new(fonts())))
 }
 
-pub(super) fn run() -> Result<()> {
+pub(super) fn run(backend: HostBackend) -> Result<()> {
     let (app, views) = build()?;
-    dock(views)?.run(app)?;
+    dock(views, backend)?.run(app)?;
     Ok(())
 }
 
@@ -383,6 +388,7 @@ impl Editor {
 
     // Surface epochs diverge while a tab is hidden. A dock presentation delimits
     // one shared frame, regardless of which visible pane is visited first.
+    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     fn advance(&mut self, id: SurfaceId, dt: f64) -> Result<()> {
         if std::mem::replace(&mut self.frame_started, true) {
             return Ok(());
@@ -895,10 +901,12 @@ impl HostApp for Editor {
             Vec::new()
         }
     }
+    #[cfg(feature = "backend-wgpu")]
     fn on_gpu_recovered(&mut self, _: &mut SharedGpuContext) {
         self.set_materials(None);
     }
 
+    #[cfg(feature = "backend-wgpu")]
     fn before_frame(
         &mut self,
         id: SurfaceId,
@@ -978,6 +986,7 @@ impl Editor {
     }
 
     // Both panes share the device, but their retained lists and display scales are independent.
+    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     fn set_materials(&mut self, materials: Option<CanvasMaterials>) {
         if materials.is_none() && !self.gpu_attached {
             return;
@@ -992,6 +1001,7 @@ impl Editor {
         }
     }
 
+    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     fn prepare_frame(&mut self, id: SurfaceId, input: SurfaceFrameInput) -> FrameRequests {
         let pane = &mut self.panes[index(id)];
         if pane.renderer.gpu.scale_factor != input.scale_factor() {

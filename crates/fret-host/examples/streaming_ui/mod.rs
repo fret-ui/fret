@@ -1,25 +1,40 @@
 mod capture;
+#[cfg(feature = "backend-wgpu")]
 mod gpu;
 mod package;
+#[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
 mod stream;
 
-use std::{sync::Arc, time::Duration};
+#[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
+use std::sync::Arc;
+#[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
+use std::time::Duration;
 
 use fret_base::{BaseRuntime, CONTROL_TAGS};
-use fret_compiler::{CompileOutput, StreamingCompileContext, StreamingCompiler};
+#[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
+use fret_compiler::CompileOutput;
+use fret_compiler::{StreamingCompileContext, StreamingCompiler};
 use fret_core::{
     InputEvent, InputResponse, NodeId, PathId, UiAction, UiTree, UiValue, text::TextLayoutCache,
 };
+#[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
+use fret_data::frame::SurfaceFrameInput;
+#[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
+use fret_data::runtime::FretBundle;
 use fret_data::{
     DataStore,
-    frame::SurfaceFrameInput,
-    runtime::{BundleMountOptions, FretBundle, MountedBundle},
+    runtime::{BundleMountOptions, MountedBundle},
 };
+#[cfg(feature = "backend-cpu")]
+use fret_host::SharedCpuContext;
+#[cfg(feature = "backend-wgpu")]
+use fret_host::SharedGpuContext;
 use fret_host::{
-    AppHost, ClipboardService, FrameRequests, HostApp, HostCommand, HostConfig, SharedGpuContext,
-    SurfaceId,
-    session::{HostedSurface, RedrawPolicy},
+    AppHost, ClipboardService, HostApp, HostBackend, HostCommand, HostConfig, SurfaceId,
+    session::HostedSurface,
 };
+#[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
+use fret_host::{FrameRequests, session::RedrawPolicy};
 use fret_syntax::{ParseLimits, SyntaxKind, lexer};
 
 pub use capture::capture;
@@ -35,13 +50,17 @@ struct Planner {
     chrome: MountedBundle,
     content: Option<MountedBundle>,
     compiler: StreamingCompiler<'static>,
+    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     native: Option<stream::NativeStream>,
+    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     last_output: Option<Arc<CompileOutput>>,
     boundaries: Vec<usize>,
     status_paths: [PathId; 4],
     content_paths: [PathId; 6],
     cursor: usize,
+    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     publications: usize,
+    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     credit: f64,
     playing: bool,
     complete: bool,
@@ -147,13 +166,17 @@ impl Planner {
             chrome,
             content: None,
             compiler: compiler()?,
+            #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
             native: None,
+            #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
             last_output: None,
             boundaries: token_boundaries(SOURCE),
             status_paths: paths,
             content_paths,
             cursor: 0,
+            #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
             publications: 0,
+            #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
             credit: 0.0,
             playing: true,
             complete: false,
@@ -164,10 +187,12 @@ impl Planner {
         Ok((planner, ui, text))
     }
 
+    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     fn rate(&self) -> u32 {
         if self.fast { 60 } else { 30 }
     }
 
+    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     fn publish(&mut self, ui: &mut HostedSurface, output: &CompileOutput) -> Result<()> {
         if !output
             .public_interface
@@ -210,6 +235,7 @@ impl Planner {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     fn push_next(&mut self, ui: &mut HostedSurface) -> Result<bool> {
         let Some(&end) = self.boundaries.get(self.cursor) else {
             return Ok(false);
@@ -224,6 +250,7 @@ impl Planner {
         Ok(true)
     }
 
+    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     fn apply_snapshot(&mut self, ui: &mut HostedSurface, snapshot: stream::Snapshot) -> Result<()> {
         if let Some(output) = snapshot.output
             && self
@@ -312,6 +339,7 @@ impl Planner {
         ui.controls.state(ui.controls.control(node)?)
     }
 
+    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     fn advance(&mut self, ui: &mut HostedSurface, dt: Duration) -> Result<bool> {
         let mut changed = false;
         if self.error.is_none()
@@ -346,13 +374,17 @@ impl Planner {
                         .unmount_bundle(&mut ui.tree, &mut ui.store, mount)?;
                 }
                 self.compiler = compiler()?;
+                #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
                 if self.native.is_some() {
                     self.native = Some(stream::NativeStream::new()?);
                 }
-                self.last_output = None;
+                #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
+                {
+                    self.last_output = None;
+                    self.publications = 0;
+                    self.credit = 0.0;
+                }
                 self.cursor = 0;
-                self.publications = 0;
-                self.credit = 0.0;
                 self.complete = false;
                 self.playing = true;
                 self.error = None;
@@ -369,21 +401,12 @@ impl Planner {
         self.playing = false;
         let _ = self.status(ui);
     }
-}
 
-impl HostApp for Planner {
-    fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
-        std::iter::once(&mut self.chrome).chain(self.content.iter_mut())
-    }
-
-    fn before_frame(
+    #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu"))]
+    fn prepare_host_frame(
         &mut self,
-        _: SurfaceId,
         ui: &mut HostedSurface,
-        _: &mut SharedGpuContext,
-        _: &mut wgpu::CommandEncoder,
         input: SurfaceFrameInput,
-        _: &mut TextLayoutCache,
     ) -> FrameRequests {
         let changed = match self.advance(
             ui,
@@ -410,6 +433,37 @@ impl HostApp for Planner {
             },
             Vec::new(),
         )
+    }
+}
+
+impl HostApp for Planner {
+    fn frame_mounts(&mut self, _: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
+        std::iter::once(&mut self.chrome).chain(self.content.iter_mut())
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    fn before_frame(
+        &mut self,
+        _: SurfaceId,
+        ui: &mut HostedSurface,
+        _: &mut SharedGpuContext,
+        _: &mut wgpu::CommandEncoder,
+        input: SurfaceFrameInput,
+        _: &mut TextLayoutCache,
+    ) -> FrameRequests {
+        self.prepare_host_frame(ui, input)
+    }
+
+    #[cfg(feature = "backend-cpu")]
+    fn before_cpu_frame(
+        &mut self,
+        _: SurfaceId,
+        ui: &mut HostedSurface,
+        _: &mut SharedCpuContext,
+        input: SurfaceFrameInput,
+        _: &mut TextLayoutCache,
+    ) -> FrameRequests {
+        self.prepare_host_frame(ui, input)
     }
 
     fn on_actions(
@@ -441,12 +495,19 @@ impl HostApp for Planner {
     }
 }
 
-pub fn run() -> Result<()> {
+pub fn run(backend: HostBackend) -> Result<()> {
+    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
     let (mut planner, ui, text) = Planner::new()?;
-    planner.native = Some(stream::NativeStream::new()?);
+    #[cfg(not(any(test, feature = "backend-wgpu", feature = "backend-cpu")))]
+    let (planner, ui, text) = Planner::new()?;
+    #[cfg(any(test, feature = "backend-wgpu", feature = "backend-cpu"))]
+    {
+        planner.native = Some(stream::NativeStream::new()?);
+    }
     let mut config = HostConfig::new("Move Planner · Native streaming UI", SIZE[0], SIZE[1]);
     config.min_size = Some([640, 640]);
     config.theme = Some(winit::window::Theme::Light);
+    config.backend = backend;
     AppHost::new(config, ui)
         .with_text_cache(text)
         .run(planner)?;

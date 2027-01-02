@@ -155,7 +155,7 @@ fn dock_panes_bind_their_own_chrome_and_shared_document() -> Result<()> {
         assert!(bounds.width > 500. && bounds.height > 250., "{bounds:?}");
         assert!(ui.tree.find_by_key(ui.root, "ds_clock").is_some());
     }
-    let mut host = dock(w.views)?.into_session()?;
+    let mut host = dock(w.views, HostBackend::Auto)?.into_session()?;
     host.present_dock_layout(
         &w.app,
         SurfaceCoordinates::new([WIDTH * 2, HEIGHT + 36], 1., 1.),
@@ -250,7 +250,7 @@ fn dual_pane_capture() -> Result<()> {
     // With CPU host support, include the compositor's dock strips and splitter.
     #[cfg(feature = "backend-cpu")]
     let (pixels, height) = {
-        let mut host = dock(w.views)?.into_session()?;
+        let mut host = dock(w.views, HostBackend::Auto)?.into_session()?;
         let coordinates = SurfaceCoordinates::new([WIDTH * 2, HEIGHT + 36], 1., 1.);
         let image = host.capture_dock_composite(&mut w.app, coordinates)?;
         (image.rgba().to_vec(), HEIGHT + 36)
