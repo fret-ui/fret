@@ -5,11 +5,14 @@ use fret_render::{
     BorderWidths, BoxShadow, Color, Corners, DrawCmd, DrawList, FontSource, GlyphKey,
     GradientColorSpace, GradientStop, GradientView, PositionedGlyph, QuadDecorationView, QuadPaint,
     Rect, UiSurface, font_resolver,
-    liquid_glass::{LIQUID_GLASS_MATERIAL, LiquidGlassParams},
+    liquid_glass::{
+        LIQUID_GLASS_MATERIAL, LIQUID_GLASS_MORPH_MATERIAL, LiquidGlassCapsule,
+        LiquidGlassMorphGroup, LiquidGlassParams,
+    },
 };
 use fret_wgpu::{
     BackdropSource, PassTargetKey, PrepareConfig, UiPassState, UiRenderPass, WgpuUiRenderer,
-    register_liquid_glass_material_for_frame,
+    register_liquid_glass_material_for_frame, register_liquid_glass_morph_material_for_frame,
     test_support::{
         OffscreenColor, OffscreenTarget, headless_gpu, read_pixels, record_offscreen,
         write_rgba_png,
@@ -716,10 +719,562 @@ fn liquid_glass_showcase_scene_renders_on_metal_gpu() {
 
     if let Ok(path) = std::env::var("FRET_DUMP_LIQUID_GLASS_PNG") {
         let out_path = std::path::Path::new(&path);
-        if let Some(parent) = out_path.parent() {
-            std::fs::create_dir_all(parent).expect("create liquid glass output dir");
+        if out_path.extension().is_some() {
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent).expect("create liquid glass output dir");
+            }
+            let file = std::fs::File::create(out_path).expect("create GPU liquid glass PNG");
+            write_rgba_png(file, phys_size, &pixels, true).expect("encode GPU liquid glass PNG");
         }
-        let file = std::fs::File::create(out_path).expect("create GPU liquid glass PNG");
-        write_rgba_png(file, phys_size, &pixels, true).expect("encode GPU liquid glass PNG");
+    }
+}
+
+#[test]
+fn liquid_glass_morph_smin_fuses_adjacent_capsules_and_splits_when_separated() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    if !renderer.capabilities().backdrop {
+        return;
+    }
+
+    let logical_w = 360.0_f32;
+    let logical_h = 220.0_f32;
+    let scale = 2.0_f32;
+    let phys_size = [(logical_w * scale) as u32, (logical_h * scale) as u32];
+    let surface = UiSurface::Offscreen {
+        width: logical_w,
+        height: logical_h,
+        scale_factor: scale,
+    };
+
+    let (morph_id, morph_binding) = register_liquid_glass_morph_material_for_frame(
+        &device,
+        &mut renderer,
+        SRGB_TARGET,
+        14.0,
+        1.0,
+        32.0,
+    )
+    .expect("morph material must register on supported target");
+    assert_ne!(morph_id, fret_render::MaterialId(0));
+    assert!(renderer.has_material_for_target(LIQUID_GLASS_MORPH_MATERIAL, SRGB_TARGET));
+    assert!(
+        renderer
+            .has_material_for_target(LIQUID_GLASS_MORPH_MATERIAL, SRGB_TARGET.backdrop_prefix())
+    );
+
+    let render_morph = |renderer: &mut WgpuUiRenderer,
+                        group: &LiquidGlassMorphGroup,
+                        params: LiquidGlassParams,
+                        bg_fn: &dyn Fn(&mut DrawList)|
+     -> Vec<[u8; 4]> {
+        morph_binding.update(&queue, group);
+        let mut list = DrawList::new();
+        bg_fn(&mut list);
+        let payload = params.to_payload_bytes();
+        let bounds = group.bounding_rect().expect("non-empty morph group");
+        list.push_material(bounds, morph_id, &payload, 1.0, 4);
+
+        let mut state = renderer.create_pass_state();
+        renderer
+            .prepare(&mut state, &queue, &list, SRGB_TARGET, surface)
+            .unwrap();
+        render_scene(
+            &device,
+            &queue,
+            renderer,
+            &mut state,
+            phys_size,
+            SRGB_TARGET,
+            wgpu::Color::BLACK,
+        )
+    };
+
+    // 1. Adjacent capsules (gap = 12dp < smooth_k * 0.5 for smooth_k = 36dp) fuse into a continuous
+    //    refractive glass bridge at their midpoint (x = 146, y = 100 -> phys 292, 200).
+    let left_cap = LiquidGlassCapsule::new(Rect::new(40.0, 60.0, 100.0, 80.0), 34.0, 4.5);
+    let right_near = LiquidGlassCapsule::new(Rect::new(152.0, 60.0, 100.0, 80.0), 34.0, 4.5);
+    let fused_group = LiquidGlassMorphGroup::new(36.0)
+        .with_capsule(left_cap)
+        .with_capsule(right_near);
+
+    let bridge_params = LiquidGlassParams::crystal_lens()
+        .with_frost(0.10)
+        .with_tint(Color::from_srgb8(80, 170, 255, 110))
+        .with_caustic_shadow(true);
+
+    let fused_pixels = render_morph(&mut renderer, &fused_group, bridge_params, &|list| {
+        list.push_quad(
+            Rect::new(0.0, 0.0, 150.0, logical_h),
+            Color::BLACK,
+            BorderWidths::default(),
+            1.0,
+            QuadPaint::default(),
+        );
+        list.push_quad(
+            Rect::new(150.0, 0.0, logical_w - 150.0, logical_h),
+            Color::WHITE,
+            BorderWidths::default(),
+            1.0,
+            QuadPaint::default(),
+        );
+    });
+    // Midpoint (x = 146, y = 100) sits over pure black, so any strong blue/white signal proves
+    // the fused smin bridge is actively shading & refracting at the midpoint.
+    let fused_mid = pixel(&fused_pixels, phys_size[0], 292, 200);
+    assert!(
+        fused_mid[2] >= 60,
+        "adjacent capsules must fuse and shade/refract their midpoint bridge, got {fused_mid:?}"
+    );
+
+    // 2. Separating capsules beyond smooth_k (gap = 72dp, midpoint x = 176, y = 100 -> phys 352, 200)
+    //    splits the bridge and leaves the midpoint pure un-refracted black background.
+    let right_far = LiquidGlassCapsule::new(Rect::new(212.0, 60.0, 100.0, 80.0), 34.0, 4.5);
+    let split_group = LiquidGlassMorphGroup::new(36.0)
+        .with_capsule(left_cap)
+        .with_capsule(right_far);
+    let split_pixels = render_morph(&mut renderer, &split_group, bridge_params, &|list| {
+        list.push_quad(
+            Rect::new(0.0, 0.0, 180.0, logical_h),
+            Color::BLACK,
+            BorderWidths::default(),
+            1.0,
+            QuadPaint::default(),
+        );
+        list.push_quad(
+            Rect::new(180.0, 0.0, logical_w - 180.0, logical_h),
+            Color::WHITE,
+            BorderWidths::default(),
+            1.0,
+            QuadPaint::default(),
+        );
+    });
+    let split_mid = pixel(&split_pixels, phys_size[0], 352, 200);
+    assert!(
+        split_mid[0] <= 4 && split_mid[1] <= 4 && split_mid[2] <= 4,
+        "separated capsules must restore pure un-refracted background at midpoint, got {split_mid:?}"
+    );
+
+    // 3. Caustic shadow apron invariant: pixels 6dp below the capsule contour (inside 22dp apron)
+    //    darken & tint when LIQUID_GLASS_FLAG_CAUSTIC_SHADOW is enabled and stay untouched when off.
+    let white_bg = |list: &mut DrawList| {
+        list.push_quad(
+            Rect::new(0.0, 0.0, logical_w, logical_h),
+            Color::WHITE,
+            BorderWidths::default(),
+            1.0,
+            QuadPaint::default(),
+        );
+    };
+    let shadow_on = render_morph(
+        &mut renderer,
+        &fused_group,
+        LiquidGlassParams::clear_apple().with_caustic_shadow(true),
+        &white_bg,
+    );
+    let shadow_off = render_morph(
+        &mut renderer,
+        &fused_group,
+        LiquidGlassParams::clear_apple().with_caustic_shadow(false),
+        &white_bg,
+    );
+    // Point (x = 90, y = 146) -> 6dp below left_cap's bottom edge (y = 140), phys (180, 292).
+    let px_shadow_on = pixel(&shadow_on, phys_size[0], 180, 292);
+    let px_shadow_off = pixel(&shadow_off, phys_size[0], 180, 292);
+    assert!(
+        px_shadow_off[0] >= 252 && px_shadow_off[1] >= 252 && px_shadow_off[2] >= 252,
+        "disabled caustic shadow must leave apron pixels untouched white, got {px_shadow_off:?}"
+    );
+    assert!(
+        px_shadow_on[0] + 12 < px_shadow_off[0],
+        "enabled caustic shadow must darken pixels inside 22dp shadow apron: on={px_shadow_on:?} vs off={px_shadow_off:?}"
+    );
+
+    // Verify colored backdrop produces a chroma-tinted caustic shadow (red channel dominates blue).
+    let coral_bg = |list: &mut DrawList| {
+        list.push_quad(
+            Rect::new(0.0, 0.0, logical_w, logical_h),
+            Color::from_srgb8(255, 92, 64, 255),
+            BorderWidths::default(),
+            1.0,
+            QuadPaint::default(),
+        );
+    };
+    let coral_shadow = render_morph(
+        &mut renderer,
+        &fused_group,
+        LiquidGlassParams::clear_apple().with_caustic_shadow(true),
+        &coral_bg,
+    );
+    let px_coral_shadow = pixel(&coral_shadow, phys_size[0], 180, 292);
+    assert!(
+        px_coral_shadow[0] < 250 && px_coral_shadow[0] > px_coral_shadow[2].saturating_add(120),
+        "caustic shadow over vivid coral must darken while retaining warm red caustic chroma, got {px_coral_shadow:?}"
+    );
+}
+
+#[test]
+fn liquid_glass_morph_showcase_renders_on_metal_gpu() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    if !renderer.capabilities().backdrop {
+        return;
+    }
+
+    let logical_w = 960.0_f32;
+    let logical_h = 480.0_f32;
+    let scale = 2.0_f32;
+    let phys_size = [(logical_w * scale) as u32, (logical_h * scale) as u32];
+    let surface = UiSurface::Offscreen {
+        width: logical_w,
+        height: logical_h,
+        scale_factor: scale,
+    };
+
+    let (morph_id, morph_binding) = register_liquid_glass_morph_material_for_frame(
+        &device,
+        &mut renderer,
+        SRGB_TARGET,
+        14.0,
+        1.0,
+        32.0,
+    )
+    .expect("morph material must register on supported target");
+
+    let font_data = ttf_noto_sans::REGULAR;
+    let face = FontRef::from_index(font_data, 0).expect("Noto Sans font");
+    let fonts = font_resolver(|_| Some(FontSource::new(font_data, 0, &[], false, None)));
+
+    let mut list = DrawList::new();
+
+    // 1. Vibrant layered wallpaper gradient + glowing organic orbs.
+    let wallpaper_stops = [
+        GradientStop {
+            color: Color::from_srgb8(16, 26, 74, 255),
+            offset: 0.0,
+        },
+        GradientStop {
+            color: Color::from_srgb8(38, 122, 238, 255),
+            offset: 0.34,
+        },
+        GradientStop {
+            color: Color::from_srgb8(236, 84, 152, 255),
+            offset: 0.68,
+        },
+        GradientStop {
+            color: Color::from_srgb8(255, 190, 76, 255),
+            offset: 1.0,
+        },
+    ];
+    push_gradient_quad(
+        &mut list,
+        Rect::new(0.0, 0.0, logical_w, logical_h),
+        GradientView::Linear {
+            angle: 132.0_f32.to_radians(),
+            stops: &wallpaper_stops,
+            color_space: GradientColorSpace::Oklab,
+        },
+    );
+
+    let orb1_stops = [
+        GradientStop {
+            color: Color::from_srgb8(72, 242, 224, 215),
+            offset: 0.0,
+        },
+        GradientStop {
+            color: Color::from_srgb8(72, 242, 224, 0),
+            offset: 1.0,
+        },
+    ];
+    push_gradient_quad(
+        &mut list,
+        Rect::new(-70.0, -50.0, 460.0, 460.0),
+        GradientView::Radial {
+            center: [0.5, 0.5],
+            radius: [0.5, 0.5],
+            stops: &orb1_stops,
+            color_space: GradientColorSpace::Srgb,
+        },
+    );
+
+    let orb2_stops = [
+        GradientStop {
+            color: Color::from_srgb8(255, 222, 108, 220),
+            offset: 0.0,
+        },
+        GradientStop {
+            color: Color::from_srgb8(255, 118, 176, 0),
+            offset: 1.0,
+        },
+    ];
+    push_gradient_quad(
+        &mut list,
+        Rect::new(500.0, 40.0, 500.0, 500.0),
+        GradientView::Radial {
+            center: [0.5, 0.5],
+            radius: [0.5, 0.5],
+            stops: &orb2_stops,
+            color_space: GradientColorSpace::Srgb,
+        },
+    );
+
+    // 2. Crisp angled color stripes so liquid bridge curvature bends lines vividly.
+    let band_colors = [
+        Color::from_srgb8(255, 68, 92, 235),
+        Color::from_srgb8(255, 206, 54, 235),
+        Color::from_srgb8(48, 218, 152, 235),
+        Color::from_srgb8(54, 152, 255, 235),
+        Color::from_srgb8(184, 88, 255, 235),
+        Color::from_srgb8(255, 255, 255, 240),
+    ];
+    list.push_transform(glam::Mat4::from_rotation_z(-0.30).to_cols_array_2d());
+    for i in 0..17 {
+        let x = -130.0 + i as f32 * 72.0;
+        push_rounded_quad(
+            &mut list,
+            Rect::new(x, -110.0, 24.0, 700.0),
+            band_colors[i % band_colors.len()],
+            8.0,
+            0.90,
+        );
+    }
+    list.push(DrawCmd::PopTransform);
+
+    // 3. Light studio card in top-right with crisp colored stripes to highlight colored caustic shadows.
+    push_rounded_quad(
+        &mut list,
+        Rect::new(514.0, 34.0, 412.0, 174.0),
+        Color::from_srgb8(248, 250, 255, 248),
+        22.0,
+        1.0,
+    );
+    for i in 0..7 {
+        push_rounded_quad(
+            &mut list,
+            Rect::new(536.0 + i as f32 * 56.0, 48.0, 26.0, 146.0),
+            band_colors[i % band_colors.len()],
+            8.0,
+            0.92,
+        );
+    }
+
+    // 4. Colorful app icon tiles peeking above and behind the bottom 3-pill Liquid Glass Dock
+    //    (clean geometric icons without colliding white letters so foreground dock labels stay crisp).
+    let dock_icons = [
+        (114.0, 266.0, Color::from_srgb8(48, 209, 88, 255)),
+        (216.0, 274.0, Color::from_srgb8(10, 132, 255, 255)),
+        (320.0, 264.0, Color::from_srgb8(255, 159, 10, 255)),
+        (424.0, 272.0, Color::from_srgb8(255, 55, 95, 255)),
+        (528.0, 264.0, Color::from_srgb8(191, 90, 242, 255)),
+        (632.0, 274.0, Color::from_srgb8(90, 200, 250, 255)),
+        (736.0, 266.0, Color::from_srgb8(255, 214, 10, 255)),
+    ];
+    for (tx, ty, col) in dock_icons {
+        push_rounded_quad(&mut list, Rect::new(tx, ty, 78.0, 78.0), col, 20.0, 1.0);
+        push_rounded_quad(
+            &mut list,
+            Rect::new(tx + 22.0, ty + 22.0, 34.0, 34.0),
+            Color::from_srgb8(255, 255, 255, 92),
+            10.0,
+            1.0,
+        );
+    }
+
+    // === Multi-Body Liquid Glass Morph Groups ===
+    // True circular capsule endcaps (exponent = 2.0) + generous smooth_k (46dp) over 16-18dp gaps
+    // produce unmistakable Apple-grade concave hourglass molten glass bridges.
+    let smooth_k = 46.0;
+
+    // Cluster A (top-left): Dynamic Island pill + emerging circular satellite droplet (gap = 18dp).
+    let island_main = LiquidGlassCapsule::new(Rect::new(56.0, 76.0, 286.0, 80.0), 40.0, 2.0);
+    let island_drop = LiquidGlassCapsule::new(Rect::new(360.0, 80.0, 72.0, 72.0), 36.0, 2.0);
+
+    // Cluster B (top-right): Crystal clear pill + circular droplet over crisp bright stripes (caustic shadow showcase).
+    let crystal_main = LiquidGlassCapsule::new(Rect::new(548.0, 78.0, 236.0, 78.0), 39.0, 2.0);
+    let crystal_drop = LiquidGlassCapsule::new(Rect::new(802.0, 81.0, 72.0, 72.0), 36.0, 2.0);
+
+    // Cluster C (bottom): 3-pill morphing Liquid Glass Dock / Tab Bar (gaps = 16dp).
+    let dock_left = LiquidGlassCapsule::new(Rect::new(92.0, 294.0, 230.0, 86.0), 43.0, 2.0);
+    let dock_mid = LiquidGlassCapsule::new(Rect::new(338.0, 284.0, 284.0, 106.0), 53.0, 2.0);
+    let dock_right = LiquidGlassCapsule::new(Rect::new(638.0, 294.0, 230.0, 86.0), 43.0, 2.0);
+
+    // All 7 capsules fit inside one 8-capsule Group 2 uniform; vertical & horizontal separation
+    // between clusters is >> smooth_k so each cluster morphs independently.
+    let full_group = LiquidGlassMorphGroup::new(smooth_k)
+        .with_capsule(island_main)
+        .with_capsule(island_drop)
+        .with_capsule(crystal_main)
+        .with_capsule(crystal_drop)
+        .with_capsule(dock_left)
+        .with_capsule(dock_mid)
+        .with_capsule(dock_right);
+    morph_binding.update(&queue, &full_group);
+
+    let island_bounds = LiquidGlassMorphGroup::new(smooth_k)
+        .with_capsule(island_main)
+        .with_capsule(island_drop)
+        .bounding_rect()
+        .unwrap();
+    let crystal_bounds = LiquidGlassMorphGroup::new(smooth_k)
+        .with_capsule(crystal_main)
+        .with_capsule(crystal_drop)
+        .bounding_rect()
+        .unwrap();
+    let dock_bounds = LiquidGlassMorphGroup::new(smooth_k)
+        .with_capsule(dock_left)
+        .with_capsule(dock_mid)
+        .with_capsule(dock_right)
+        .bounding_rect()
+        .unwrap();
+
+    // Cluster A: Dark Obsidian Dynamic Island + Satellite Droplet.
+    let island_payload = LiquidGlassParams::dark_glass()
+        .with_bezel(22.0, 12.0)
+        .with_refract_strength(1.15)
+        .with_dispersion(0.20)
+        .with_frost(0.30)
+        .with_specular(1.05)
+        .to_payload_bytes();
+    list.push_material(island_bounds, morph_id, &island_payload, 1.0, 4);
+    push_text(
+        &mut list,
+        &face,
+        "Dynamic Island",
+        20.0,
+        scale,
+        [94.0, 112.0],
+        Color::from_srgb8(248, 250, 255, 252),
+    );
+    push_text(
+        &mut list,
+        &face,
+        "smin bridge  •  satellite droplet",
+        12.5,
+        scale,
+        [94.0, 135.0],
+        Color::from_srgb8(206, 218, 240, 235),
+    );
+    push_text(
+        &mut list,
+        &face,
+        "12",
+        21.0,
+        scale,
+        [384.0, 124.0],
+        Color::from_srgb8(248, 250, 255, 252),
+    );
+
+    // Cluster B: Crystal Clear Morph + Colored Caustic Contact Shadow.
+    let crystal_payload = LiquidGlassParams::crystal_lens()
+        .with_bezel(24.0, 13.0)
+        .with_frost(0.14)
+        .with_dispersion(0.26)
+        .with_specular(1.0)
+        .to_payload_bytes();
+    list.push_material(crystal_bounds, morph_id, &crystal_payload, 1.0, 4);
+    push_text(
+        &mut list,
+        &face,
+        "Caustic Shadow",
+        19.0,
+        scale,
+        [584.0, 114.0],
+        Color::from_srgb8(18, 22, 34, 245),
+    );
+    push_text(
+        &mut list,
+        &face,
+        "22dp apron  •  RGB prism",
+        12.5,
+        scale,
+        [584.0, 136.0],
+        Color::from_srgb8(30, 36, 50, 230),
+    );
+
+    // Cluster C: 3-Pill Morphing Liquid Glass Dock / Tab Bar.
+    let dock_payload = LiquidGlassParams::clear_apple()
+        .with_bezel(22.0, 12.5)
+        .with_refract_strength(1.25)
+        .with_dispersion(0.22)
+        .with_frost(0.20)
+        .with_specular(0.98)
+        .to_payload_bytes();
+    list.push_material(dock_bounds, morph_id, &dock_payload, 1.0, 4);
+    push_text(
+        &mut list,
+        &face,
+        "Library",
+        19.5,
+        scale,
+        [174.0, 344.0],
+        Color::WHITE,
+    );
+    push_text(
+        &mut list,
+        &face,
+        "Liquid Glass Dock",
+        21.0,
+        scale,
+        [394.0, 336.0],
+        Color::WHITE,
+    );
+    push_text(
+        &mut list,
+        &face,
+        "3-pill smin morph  •  analytic SDF",
+        12.5,
+        scale,
+        [384.0, 358.0],
+        Color::from_srgb8(244, 248, 255, 240),
+    );
+    push_text(
+        &mut list,
+        &face,
+        "Search",
+        19.5,
+        scale,
+        [720.0, 344.0],
+        Color::WHITE,
+    );
+
+    let mut state = renderer.create_pass_state();
+    let stats = renderer
+        .prepare_with(
+            &mut state,
+            &queue,
+            &list,
+            SRGB_TARGET,
+            surface,
+            PrepareConfig::new().with_fonts(&fonts),
+        )
+        .unwrap();
+    assert_eq!(stats.custom_materials, 3);
+    assert_eq!(state.backdrop_count(), 3);
+
+    let pixels = render_scene(
+        &device,
+        &queue,
+        &renderer,
+        &mut state,
+        phys_size,
+        SRGB_TARGET,
+        wgpu::Color::BLACK,
+    );
+    assert_eq!(pixels.len(), (phys_size[0] * phys_size[1]) as usize);
+    // Verify opaque rendered coverage across all 3 clusters including their molten bridges.
+    assert_eq!(pixel(&pixels, phys_size[0], 702, 232)[3], 255); // Island-droplet bridge
+    assert_eq!(pixel(&pixels, phys_size[0], 1586, 234)[3], 255); // Crystal-droplet bridge
+    assert_eq!(pixel(&pixels, phys_size[0], 660, 674)[3], 255); // Dock left-mid bridge
+    assert_eq!(pixel(&pixels, phys_size[0], 1260, 674)[3], 255); // Dock mid-right bridge
+
+    if std::env::var_os("FRET_DUMP_LIQUID_GLASS_PNG").is_some() {
+        let out_path = std::path::Path::new(
+            "/tmp/agent-scratch/ephemeral/liquid-glass-morph-verify/gpu_morph.png",
+        );
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent).expect("create liquid glass morph output dir");
+        }
+        let file = std::fs::File::create(out_path).expect("create GPU morph PNG");
+        write_rgba_png(file, phys_size, &pixels, true).expect("encode GPU morph PNG");
     }
 }

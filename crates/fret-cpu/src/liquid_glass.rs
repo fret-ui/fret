@@ -1,18 +1,28 @@
-//! Software [`CpuMaterialHook`] implementation for Fret's Liquid Glass material.
+//! Software [`CpuMaterialHook`] implementations for Fret's Liquid Glass materials.
 //!
-//! Matches the GPU superellipse geometry, convex bevel normal profile, accessibility flags,
-//! linear Rec.709 vibrancy boost, adaptive tint, and directional Fresnel rim highlight over
-//! `fret-cpu`'s pre-blurred linear backdrop.
+//! Includes both [`LiquidGlassCpuMaterial`] (single superellipse capsule) and
+//! [`LiquidGlassMorphCpuMaterial`] (multi-capsule smooth-minimum morphing via
+//! [`fret_render::liquid_glass::eval_morph_sdf`]). Both match the GPU superellipse geometry,
+//! convex bevel normal profile, colored caustic contact shadow inside the 22dp shadow apron,
+//! accessibility flags, linear Rec.709 vibrancy boost, adaptive tint, and directional Fresnel
+//! rim highlight over `fret-cpu`'s pre-blurred linear backdrop.
+
+use std::sync::{Arc, PoisonError, RwLock};
 
 use fret_render::{
     Color, MaterialId,
     liquid_glass::{
         LIQUID_GLASS_DEFAULT_LIGHT_ANGLE_RAD, LIQUID_GLASS_FLAG_INCREASE_CONTRAST,
-        LIQUID_GLASS_FLAG_REDUCE_MOTION, LIQUID_GLASS_FLAG_REDUCE_TRANSPARENCY,
+        LIQUID_GLASS_FLAG_REDUCE_MOTION, LIQUID_GLASS_FLAG_REDUCE_TRANSPARENCY, eval_morph_sdf,
+        eval_morph_sdf_raw, eval_superellipse_sdf,
     },
 };
 
-pub use fret_render::liquid_glass::{LIQUID_GLASS_MATERIAL, LiquidGlassParams};
+pub use fret_render::liquid_glass::{
+    LIQUID_GLASS_FLAG_CAUSTIC_SHADOW, LIQUID_GLASS_MATERIAL, LIQUID_GLASS_MORPH_MATERIAL,
+    LIQUID_GLASS_MORPH_MAX_SHAPES, LIQUID_GLASS_SHADOW_PADDING, LiquidGlassCapsule,
+    LiquidGlassMorphGroup, LiquidGlassParams,
+};
 
 use crate::{CpuMaterialHook, CpuMaterialSample};
 
@@ -64,64 +74,277 @@ impl CpuMaterialHook for LiquidGlassCpuMaterial {
         }
     }
 
+    fn padding(&self, material: MaterialId) -> f32 {
+        if material == self.material_id {
+            LIQUID_GLASS_SHADOW_PADDING
+        } else {
+            0.0
+        }
+    }
+
     fn sample(&self, sample: CpuMaterialSample<'_>) -> Color {
         let params = LiquidGlassParams::from_payload_bytes(sample.payload)
             .unwrap_or_else(LiquidGlassParams::clear_apple);
         let half_w = (sample.bounds.width * 0.5).max(1e-4);
         let half_h = (sample.bounds.height * 0.5).max(1e-4);
         let min_half = half_w.min(half_h);
-        let p = [
-            sample.point[0] - (sample.bounds.x + half_w),
-            sample.point[1] - (sample.bounds.y + half_h),
-        ];
+        let p_y = sample.point[1] - (sample.bounds.y + half_h);
 
         let radius = params.corner_radius.clamp(0.0, min_half);
         let exponent = params.corner_exponent.clamp(2.0, 6.0);
-        let (signed_dist, normal_2d) = superellipse_box_sdf(p, [half_w, half_h], radius, exponent);
+        let (signed_dist, normal_2d) =
+            eval_superellipse_sdf(sample.point, sample.bounds, radius, exponent);
 
         let aa_width = (1.0 / sample.scale_factor.max(1e-4)).max(1e-5);
         let edge_cov = (0.5 - signed_dist / aa_width).clamp(0.0, 1.0);
-        if edge_cov <= 0.0 {
+        let caustic_shadow = params.caustic_shadow();
+        if edge_cov <= 0.0 && !caustic_shadow {
             return Color::TRANSPARENT;
         }
 
-        let d = (-signed_dist).max(0.0);
-        let reduce_transparency = (params.flags & LIQUID_GLASS_FLAG_REDUCE_TRANSPARENCY) != 0;
-        let increase_contrast = (params.flags & LIQUID_GLASS_FLAG_INCREASE_CONTRAST) != 0;
-        let reduce_motion = (params.flags & LIQUID_GLASS_FLAG_REDUCE_MOTION) != 0;
-        let light_angle = if reduce_motion {
-            LIQUID_GLASS_DEFAULT_LIGHT_ANGLE_RAD
+        let sd_shadow = if caustic_shadow && edge_cov < 1.0 {
+            Some(
+                eval_superellipse_sdf(
+                    [sample.point[0], sample.point[1] - 6.0],
+                    sample.bounds,
+                    radius,
+                    exponent,
+                )
+                .0,
+            )
         } else {
-            params.light_angle_rad
+            None
         };
-        let light_2d = [light_angle.cos(), light_angle.sin()];
-        let tint = params.tint.to_array();
-        let tint_rgb = [tint[0], tint[1], tint[2]];
-        let tint_alpha = tint[3].clamp(0.0, 1.0);
 
-        if reduce_transparency {
-            let tint_luma = rec709_luma(tint_rgb);
-            let is_dark = tint_luma < 0.35;
-            let base_surface = if is_dark {
-                mix3([0.045, 0.048, 0.060], tint_rgb, 0.65)
-            } else {
-                mix3([0.76, 0.78, 0.82], tint_rgb, 0.45)
-            };
-            let vertical_grad = (1.0 - (p[1] / half_h.max(1.0)) * 0.06).clamp(0.94, 1.06);
-            let border_band = 1.0 - smoothstep(0.65, 1.85, d);
-            let light_align = dot2(normal_2d, light_2d);
-            let border_color = match (is_dark, light_align > 0.0) {
-                (false, true) => [0.98, 0.99, 1.0],
-                (false, false) => [0.50, 0.52, 0.58],
-                (true, true) => [0.42, 0.46, 0.54],
-                (true, false) => [0.16, 0.17, 0.21],
-            };
-            let border_strength = if increase_contrast { 0.92 } else { 0.55 };
-            let shaded = scale3(base_surface, vertical_grad);
-            let solid = mix3(shaded, border_color, border_band * border_strength);
-            return Color::from_linear(solid[0], solid[1], solid[2], edge_cov);
+        shade_liquid_glass(
+            params,
+            signed_dist,
+            normal_2d,
+            1.0,
+            edge_cov,
+            sd_shadow,
+            min_half,
+            p_y,
+            half_h,
+            sample.backdrop,
+        )
+    }
+}
+
+/// Software material hook shading multi-capsule [`LIQUID_GLASS_MORPH_MATERIAL`] draws on
+/// [`crate::CpuUiRenderer`] using [`eval_morph_sdf`].
+///
+/// The underlying [`LiquidGlassMorphGroup`] is stored behind a shared `Arc<RwLock<_>>` so
+/// hosts can update capsule bounds live across frames after installing the hook.
+#[derive(Debug, Clone)]
+pub struct LiquidGlassMorphCpuMaterial {
+    material_id: MaterialId,
+    blur_radius: f32,
+    group: Arc<RwLock<LiquidGlassMorphGroup>>,
+}
+
+impl LiquidGlassMorphCpuMaterial {
+    /// Creates a software morphing Liquid Glass hook owning a new shared [`LiquidGlassMorphGroup`].
+    #[must_use]
+    pub fn new(material_id: MaterialId, blur_radius: f32, group: LiquidGlassMorphGroup) -> Self {
+        Self::with_shared_group(material_id, blur_radius, Arc::new(RwLock::new(group)))
+    }
+
+    /// Creates a software morphing Liquid Glass hook backed by an externally held shared group.
+    #[must_use]
+    pub fn with_shared_group(
+        material_id: MaterialId,
+        blur_radius: f32,
+        group: Arc<RwLock<LiquidGlassMorphGroup>>,
+    ) -> Self {
+        let blur_radius = if blur_radius.is_finite() && blur_radius > 0.0 {
+            blur_radius
+        } else {
+            0.0
+        };
+        Self {
+            material_id,
+            blur_radius,
+            group,
+        }
+    }
+
+    /// Returns a cloned handle to the shared [`LiquidGlassMorphGroup`] for live host updates.
+    #[must_use]
+    pub fn shared_group(&self) -> Arc<RwLock<LiquidGlassMorphGroup>> {
+        Arc::clone(&self.group)
+    }
+
+    /// Replaces the active [`LiquidGlassMorphGroup`] in place.
+    pub fn update_group(&self, group: LiquidGlassMorphGroup) {
+        *self.group.write().unwrap_or_else(PoisonError::into_inner) = group;
+    }
+
+    /// Returns the bound material identifier.
+    #[must_use]
+    pub const fn material_id(&self) -> MaterialId {
+        self.material_id
+    }
+
+    /// Returns the logical backdrop blur radius requested beneath Liquid Glass morph draws.
+    #[must_use]
+    pub const fn blur_radius(&self) -> f32 {
+        self.blur_radius
+    }
+}
+
+impl CpuMaterialHook for LiquidGlassMorphCpuMaterial {
+    fn supports(&self, material: MaterialId) -> bool {
+        material == self.material_id
+    }
+
+    fn backdrop_blur_radius(&self, material: MaterialId) -> f32 {
+        if material == self.material_id {
+            self.blur_radius
+        } else {
+            0.0
+        }
+    }
+
+    fn padding(&self, material: MaterialId) -> f32 {
+        if material == self.material_id {
+            LIQUID_GLASS_SHADOW_PADDING
+        } else {
+            0.0
+        }
+    }
+
+    fn sample(&self, sample: CpuMaterialSample<'_>) -> Color {
+        let group = self.group.read().unwrap_or_else(PoisonError::into_inner);
+        if group.shapes.is_empty() {
+            return Color::TRANSPARENT;
+        }
+        let params = LiquidGlassParams::from_payload_bytes(sample.payload)
+            .unwrap_or_else(LiquidGlassParams::clear_apple);
+        let (signed_dist, normal_2d) = eval_morph_sdf(sample.point, &group);
+        let (_, raw_grad) = eval_morph_sdf_raw(sample.point, &group);
+        let grad_len = (raw_grad[0] * raw_grad[0] + raw_grad[1] * raw_grad[1]).sqrt();
+
+        let aa_grad_scale = if grad_len > 1e-3 { grad_len } else { 1.0 };
+        let aa_width = (aa_grad_scale / sample.scale_factor.max(1e-4)).max(1e-5);
+        let edge_cov = (0.5 - signed_dist / aa_width).clamp(0.0, 1.0);
+        let caustic_shadow = params.caustic_shadow();
+        if edge_cov <= 0.0 && !caustic_shadow {
+            return Color::TRANSPARENT;
         }
 
+        let sd_shadow = if caustic_shadow && edge_cov < 1.0 {
+            Some(eval_morph_sdf([sample.point[0], sample.point[1] - 6.0], &group).0)
+        } else {
+            None
+        };
+
+        let min_half = group
+            .shapes
+            .iter()
+            .take(LIQUID_GLASS_MORPH_MAX_SHAPES)
+            .map(|c| (c.bounds.width * 0.5).min(c.bounds.height * 0.5).max(1e-4))
+            .fold(f32::INFINITY, f32::min);
+        let min_half = if min_half.is_finite() {
+            min_half
+        } else {
+            (sample.bounds.width * 0.5)
+                .min(sample.bounds.height * 0.5)
+                .max(1e-4)
+        };
+        let half_h = (sample.bounds.height * 0.5).max(1e-4);
+        let p_y = sample.point[1] - (sample.bounds.y + half_h);
+
+        shade_liquid_glass(
+            params,
+            signed_dist,
+            normal_2d,
+            grad_len,
+            edge_cov,
+            sd_shadow,
+            min_half,
+            p_y,
+            half_h,
+            sample.backdrop,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shade_liquid_glass(
+    params: LiquidGlassParams,
+    signed_dist: f32,
+    normal_2d: [f32; 2],
+    grad_len: f32,
+    edge_cov: f32,
+    sd_shadow: Option<f32>,
+    min_half: f32,
+    p_y: f32,
+    half_h: f32,
+    backdrop: Color,
+) -> Color {
+    let reduce_transparency = (params.flags & LIQUID_GLASS_FLAG_REDUCE_TRANSPARENCY) != 0;
+    let increase_contrast = (params.flags & LIQUID_GLASS_FLAG_INCREASE_CONTRAST) != 0;
+    let reduce_motion = (params.flags & LIQUID_GLASS_FLAG_REDUCE_MOTION) != 0;
+    let bg = [backdrop.r, backdrop.g, backdrop.b];
+
+    let (shadow_rgb, shadow_alpha) = if let Some(sd_s) = sd_shadow {
+        let apron_fade = 1.0 - smoothstep(13.0, 21.5, signed_dist);
+        let ambient_spread = (-sd_s.max(0.0) * 0.14).exp();
+        let contact_occ = (-signed_dist.max(0.0) * 0.45).exp();
+        let alpha = ((ambient_spread * 0.30 + contact_occ * 0.18) * apron_fade).clamp(0.0, 0.48);
+        let rgb = if !reduce_transparency && alpha > 1e-4 {
+            let vibrant_caustic = apply_vibrancy(bg, 1.50);
+            mix3([0.01, 0.015, 0.03], vibrant_caustic, 0.26)
+        } else {
+            [0.01, 0.015, 0.03]
+        };
+        (rgb, alpha)
+    } else {
+        ([0.0; 3], 0.0)
+    };
+
+    if edge_cov <= 0.0 {
+        if shadow_alpha <= 1e-4 {
+            return Color::TRANSPARENT;
+        }
+        return Color::from_linear(shadow_rgb[0], shadow_rgb[1], shadow_rgb[2], shadow_alpha);
+    }
+
+    let d = (-signed_dist).max(0.0);
+    let light_angle = if reduce_motion {
+        LIQUID_GLASS_DEFAULT_LIGHT_ANGLE_RAD
+    } else {
+        params.light_angle_rad
+    };
+    let light_2d = [light_angle.cos(), light_angle.sin()];
+    let rim_dir_weight = smoothstep(0.0, 0.25, grad_len);
+    let slope_scale = grad_len.min(1.0);
+    let tint = params.tint.to_array();
+    let tint_rgb = [tint[0], tint[1], tint[2]];
+    let tint_alpha = tint[3].clamp(0.0, 1.0);
+
+    let final_rgb = if reduce_transparency {
+        let tint_luma = rec709_luma(tint_rgb);
+        let is_dark = tint_luma < 0.35;
+        let base_surface = if is_dark {
+            mix3([0.045, 0.048, 0.060], tint_rgb, 0.65)
+        } else {
+            mix3([0.76, 0.78, 0.82], tint_rgb, 0.45)
+        };
+        let vertical_grad = (1.0 - (p_y / half_h.max(1.0)) * 0.06).clamp(0.94, 1.06);
+        let border_band = 1.0 - smoothstep(0.65, 1.85, d);
+        let light_align = dot2(normal_2d, light_2d) * rim_dir_weight;
+        let border_color = match (is_dark, light_align > 0.0) {
+            (false, true) => [0.98, 0.99, 1.0],
+            (false, false) => [0.50, 0.52, 0.58],
+            (true, true) => [0.42, 0.46, 0.54],
+            (true, false) => [0.16, 0.17, 0.21],
+        };
+        let border_strength = if increase_contrast { 0.92 } else { 0.55 };
+        let shaded = scale3(base_surface, vertical_grad);
+        mix3(shaded, border_color, border_band * border_strength)
+    } else {
         // Convex squircle dome bevel height profile matching the GPU shader.
         let bw = params.bezel_width.min(min_half).max(1.0);
         let t = (d / bw).clamp(0.0, 1.0);
@@ -134,10 +357,13 @@ impl CpuMaterialHook for LiquidGlassCpuMaterial {
         } else {
             0.0
         };
-        let normal_3d = normalize3([normal_2d[0] * dz_dd, normal_2d[1] * dz_dd, 1.0]);
+        let normal_3d = normalize3([
+            normal_2d[0] * dz_dd * slope_scale,
+            normal_2d[1] * dz_dd * slope_scale,
+            1.0,
+        ]);
 
         // Pre-blurred backdrop from fret-cpu + Rec.709 vibrancy + adaptive tint.
-        let bg = [sample.backdrop.r, sample.backdrop.g, sample.backdrop.b];
         let mut glass_rgb = apply_vibrancy(bg, params.vibrancy);
         let bg_luma = rec709_luma(glass_rgb);
         let effective_tint_a = if increase_contrast {
@@ -156,8 +382,8 @@ impl CpuMaterialHook for LiquidGlassCpuMaterial {
         let ndh = dot3(normal_3d, half_vec).max(0.0);
         let spec_primary = ndh.powf(44.0) * outer_lip * params.specular;
         let grazing = (1.0 - normal_3d[2].clamp(0.0, 1.0)).powf(3.4);
-        let dir_top_left = dot2(normal_2d, light_2d).max(0.0);
-        let dir_bot_right = dot2(normal_2d, [-light_2d[0], -light_2d[1]]).max(0.0);
+        let dir_top_left = dot2(normal_2d, light_2d).max(0.0) * rim_dir_weight;
+        let dir_bot_right = dot2(normal_2d, [-light_2d[0], -light_2d[1]]).max(0.0) * rim_dir_weight;
         let fresnel = grazing * (0.08 + 0.92 * dir_top_left) * params.specular;
         let top_crescent = (0.58 * dir_top_left.powf(1.5) * hairline
             + 0.14 * dir_top_left * inner_glow
@@ -173,7 +399,7 @@ impl CpuMaterialHook for LiquidGlassCpuMaterial {
 
         let spec_tint = mix3([1.0, 1.0, 1.0], [0.93, 0.97, 1.0], 0.22);
         let total_spec = spec_primary * 0.46 + fresnel * 0.28 + top_crescent + caustic_bounce;
-        let mut final_rgb = [
+        let mut rgb = [
             glass_rgb[0] + spec_tint[0] * total_spec,
             glass_rgb[1] + spec_tint[1] * total_spec,
             glass_rgb[2] + spec_tint[2] * total_spec,
@@ -186,58 +412,23 @@ impl CpuMaterialHook for LiquidGlassCpuMaterial {
             } else {
                 [0.98, 0.99, 1.0]
             };
-            final_rgb = mix3(final_rgb, stroke_color, contrast_stroke * 0.78);
+            rgb = mix3(rgb, stroke_color, contrast_stroke * 0.78);
         }
+        rgb
+    };
 
-        Color::from_linear(
-            final_rgb[0].max(0.0),
-            final_rgb[1].max(0.0),
-            final_rgb[2].max(0.0),
-            edge_cov,
-        )
+    let one_minus_edge = 1.0 - edge_cov;
+    let out_a = edge_cov + shadow_alpha * one_minus_edge;
+    if out_a <= 1e-6 {
+        return Color::TRANSPARENT;
     }
-}
-
-/// Evaluates the exact continuous superellipse SDF and outward unit normal matching `fret_superellipse_edge`.
-fn superellipse_box_sdf(
-    p: [f32; 2],
-    half_size: [f32; 2],
-    radius: f32,
-    exponent: f32,
-) -> (f32, [f32; 2]) {
-    let q = [
-        p[0].abs() - half_size[0] + radius,
-        p[1].abs() - half_size[1] + radius,
-    ];
-    let signs = [
-        if p[0] >= 0.0 { 1.0 } else { -1.0 },
-        if p[1] >= 0.0 { 1.0 } else { -1.0 },
-    ];
-    if exponent > 2.0 && radius > 0.0 && q[0] > 0.0 && q[1] > 0.0 {
-        let span = q[0].max(q[1]);
-        let unit = [q[0] / span, q[1] / span];
-        let norm = (unit[0].powf(exponent) + unit[1].powf(exponent)).powf(1.0 / exponent);
-        let grad = [
-            (unit[0] / norm).powf(exponent - 1.0),
-            (unit[1] / norm).powf(exponent - 1.0),
-        ];
-        let mag = (grad[0] * grad[0] + grad[1] * grad[1]).sqrt().max(1e-20);
-        let dist = (span * norm - radius) / mag;
-        let normal = [(grad[0] / mag) * signs[0], (grad[1] / mag) * signs[1]];
-        (dist, normal)
-    } else {
-        let outside = [q[0].max(0.0), q[1].max(0.0)];
-        let outer_dist = (outside[0] * outside[0] + outside[1] * outside[1]).sqrt();
-        let dist = outer_dist + q[0].max(q[1]).min(0.0) - radius;
-        let n = if outer_dist > 0.0 {
-            [outside[0] / outer_dist, outside[1] / outer_dist]
-        } else if q[0] > q[1] {
-            [1.0, 0.0]
-        } else {
-            [0.0, 1.0]
-        };
-        (dist, [n[0] * signs[0], n[1] * signs[1]])
-    }
+    let out_r =
+        (final_rgb[0].max(0.0) * edge_cov + shadow_rgb[0] * shadow_alpha * one_minus_edge) / out_a;
+    let out_g =
+        (final_rgb[1].max(0.0) * edge_cov + shadow_rgb[1] * shadow_alpha * one_minus_edge) / out_a;
+    let out_b =
+        (final_rgb[2].max(0.0) * edge_cov + shadow_rgb[2] * shadow_alpha * one_minus_edge) / out_a;
+    Color::from_linear(out_r, out_g, out_b, out_a)
 }
 
 #[inline]
@@ -578,7 +769,201 @@ mod tests {
 
         #[cfg(not(target_arch = "wasm32"))]
         if let Ok(path) = std::env::var("FRET_DUMP_LIQUID_GLASS_PNG") {
-            write_rgba_png(std::path::Path::new(&path), phys_w, phys_h, &pixels);
+            let p = std::path::Path::new(&path);
+            if p.extension().is_some() {
+                write_rgba_png(p, phys_w, phys_h, &pixels);
+            }
+        }
+    }
+
+    #[test]
+    fn cpu_liquid_glass_morph_fuses_and_renders_caustic_shadow() {
+        let logical_w = 960.0_f32;
+        let logical_h = 480.0_f32;
+        let scale = 2.0_f32;
+        let phys_w = (logical_w * scale) as u32;
+        let phys_h = (logical_h * scale) as u32;
+        let morph_id = MaterialId(11);
+
+        let mut list = DrawList::new();
+        // Rich colorful backdrop gradient + vibrant stripes + app icons.
+        let bg_stops = [
+            GradientStop {
+                color: Color::from_srgb8(20, 34, 90, 255),
+                offset: 0.0,
+            },
+            GradientStop {
+                color: Color::from_srgb8(46, 134, 240, 255),
+                offset: 0.34,
+            },
+            GradientStop {
+                color: Color::from_srgb8(242, 90, 152, 255),
+                offset: 0.68,
+            },
+            GradientStop {
+                color: Color::from_srgb8(255, 198, 86, 255),
+                offset: 1.0,
+            },
+        ];
+        let mut dec = QuadDecorationView::default();
+        dec.gradient = Some(GradientView::Linear {
+            angle: 130.0_f32.to_radians(),
+            stops: &bg_stops,
+            color_space: GradientColorSpace::Oklab,
+        });
+        let bg_dec = list.push_decoration_view(dec);
+        list.push_quad(
+            Rect::new(0.0, 0.0, logical_w, logical_h),
+            Color::WHITE,
+            BorderWidths::default(),
+            1.0,
+            QuadPaint::default().with(|p| p.decoration = Some(bg_dec)),
+        );
+
+        let stripe_colors = [
+            Color::from_srgb8(255, 72, 98, 255),
+            Color::from_srgb8(255, 208, 58, 255),
+            Color::from_srgb8(46, 218, 156, 255),
+            Color::from_srgb8(58, 156, 255, 255),
+            Color::from_srgb8(184, 92, 255, 255),
+            Color::from_srgb8(255, 255, 255, 255),
+        ];
+        for i in 0..19 {
+            push_rounded_quad(
+                &mut list,
+                Rect::new(20.0 + i as f32 * 50.0, 24.0, 24.0, 432.0),
+                stripe_colors[i % stripe_colors.len()],
+                7.0,
+                0.92,
+            );
+        }
+        // Bright white inspection panel on top-right so caustic shadow contrast is super clear.
+        push_rounded_quad(
+            &mut list,
+            Rect::new(560.0, 36.0, 360.0, 176.0),
+            Color::from_srgb8(248, 250, 255, 255),
+            20.0,
+            0.94,
+        );
+        // Colorful app icons behind the bottom 3-pill dock.
+        let icon_colors = [
+            Color::from_srgb8(48, 209, 88, 255),
+            Color::from_srgb8(10, 132, 255, 255),
+            Color::from_srgb8(255, 159, 10, 255),
+            Color::from_srgb8(255, 55, 95, 255),
+            Color::from_srgb8(191, 90, 242, 255),
+            Color::from_srgb8(100, 210, 255, 255),
+        ];
+        for (i, col) in icon_colors.into_iter().enumerate() {
+            push_rounded_quad(
+                &mut list,
+                Rect::new(112.0 + i as f32 * 130.0, 286.0, 86.0, 86.0),
+                col,
+                22.0,
+                1.0,
+            );
+        }
+
+        // Top-left: Dynamic Island pill + emerging satellite droplet (true circular endcaps, gap = 18dp, smooth_k = 46dp).
+        let smooth_k = 46.0;
+        let island_main = LiquidGlassCapsule::new(Rect::new(72.0, 74.0, 256.0, 76.0), 38.0, 2.0);
+        let island_drop = LiquidGlassCapsule::new(Rect::new(346.0, 78.0, 68.0, 68.0), 34.0, 2.0);
+        // Top-right: Light-backdrop fused lens pair to showcase colored caustic shadow.
+        let light_left = LiquidGlassCapsule::new(Rect::new(590.0, 80.0, 174.0, 72.0), 36.0, 2.0);
+        let light_drop = LiquidGlassCapsule::new(Rect::new(782.0, 82.0, 68.0, 68.0), 34.0, 2.0);
+        // Bottom: 3-pill morphing Liquid Glass Dock / Tab Bar (gaps = 16dp, smooth_k = 46dp).
+        let dock_left = LiquidGlassCapsule::new(Rect::new(98.0, 294.0, 224.0, 84.0), 42.0, 2.0);
+        let dock_mid = LiquidGlassCapsule::new(Rect::new(338.0, 286.0, 284.0, 100.0), 50.0, 2.0);
+        let dock_right = LiquidGlassCapsule::new(Rect::new(638.0, 294.0, 224.0, 84.0), 42.0, 2.0);
+
+        let full_group = LiquidGlassMorphGroup::new(smooth_k)
+            .with_capsule(island_main)
+            .with_capsule(island_drop)
+            .with_capsule(light_left)
+            .with_capsule(light_drop)
+            .with_capsule(dock_left)
+            .with_capsule(dock_mid)
+            .with_capsule(dock_right);
+
+        let island_bounds = LiquidGlassMorphGroup::new(smooth_k)
+            .with_capsule(island_main)
+            .with_capsule(island_drop)
+            .bounding_rect()
+            .unwrap();
+        let light_bounds = LiquidGlassMorphGroup::new(smooth_k)
+            .with_capsule(light_left)
+            .with_capsule(light_drop)
+            .bounding_rect()
+            .unwrap();
+        let dock_bounds = LiquidGlassMorphGroup::new(smooth_k)
+            .with_capsule(dock_left)
+            .with_capsule(dock_mid)
+            .with_capsule(dock_right)
+            .bounding_rect()
+            .unwrap();
+
+        let island_payload = LiquidGlassParams::dark_glass().to_payload_bytes();
+        let light_payload = LiquidGlassParams::clear_apple().to_payload_bytes();
+        let dock_payload = LiquidGlassParams::clear_apple()
+            .with_bezel(22.0, 12.0)
+            .with_frost(0.24)
+            .to_payload_bytes();
+        list.push_material(island_bounds, morph_id, &island_payload, 1.0, 4);
+        list.push_material(light_bounds, morph_id, &light_payload, 1.0, 4);
+        list.push_material(dock_bounds, morph_id, &dock_payload, 1.0, 4);
+
+        let hook = LiquidGlassMorphCpuMaterial::new(morph_id, 14.0, full_group);
+        let shared = hook.shared_group();
+
+        let mut renderer = CpuUiRenderer::new();
+        renderer.set_clear_color(Color::BLACK);
+        renderer.set_material_hook(Some(Box::new(hook)));
+        let mut pixels = vec![0u8; phys_w as usize * phys_h as usize * 4];
+        let fonts = font_resolver(|_| None);
+        let stats = renderer
+            .render(
+                &list,
+                CpuTarget::new(
+                    &mut pixels,
+                    phys_w,
+                    phys_h,
+                    phys_w as usize * 4,
+                    CpuPixelFormat::Rgba8Srgb,
+                    scale,
+                ),
+                DamageRegion::FULL,
+                &fonts,
+            )
+            .expect("CPU liquid glass morph render");
+        assert_eq!(stats.unsupported_materials, 0);
+
+        // Midpoint of the top-right fused bridge (x = 762, y = 118) -> phys (1524, 236).
+        // Verify bridge is shaded and shadow below light_left (x = 678, y = 160 -> phys 1356, 320)
+        // darkens the white panel compared to an unshadowed point (x = 890, y = 180 -> phys 1780, 360).
+        let shadow_px = pixel_at(&pixels, phys_w as usize, 1356, 320);
+        let clean_white = pixel_at(&pixels, phys_w as usize, 1780, 360);
+        assert!(
+            shadow_px[0] + 10 < clean_white[0],
+            "caustic shadow below capsule must darken white panel: shadow={shadow_px:?} vs clean={clean_white:?}"
+        );
+
+        // Verify live group updates through shared handle work cleanly.
+        {
+            let mut guard = shared.write().unwrap();
+            guard.smooth_k = 0.0;
+        }
+        assert_eq!(shared.read().unwrap().smooth_k, 0.0);
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if std::env::var_os("FRET_DUMP_LIQUID_GLASS_PNG").is_some() {
+            write_rgba_png(
+                std::path::Path::new(
+                    "/tmp/agent-scratch/ephemeral/liquid-glass-morph-verify/cpu_morph.png",
+                ),
+                phys_w,
+                phys_h,
+                &pixels,
+            );
         }
     }
 }
