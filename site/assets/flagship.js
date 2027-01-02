@@ -62,7 +62,7 @@ export function createFrameMeter(windowMs = 500) {
         start = now;
         frames = 0;
         totalMs = 0;
-        return {fps, ms: avgMs, text: `${fps} fps · ${avgMs.toFixed(1)} ms`, updated: true};
+        return {fps, ms: avgMs, text: `${avgMs.toFixed(1)} ms · ${fps} FPS`, updated: true};
       }
       return {fps: null, ms, text: null, updated: false};
     },

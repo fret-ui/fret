@@ -1,6 +1,7 @@
 import {
   PlayerView,
   bindPreferences,
+  formatFrameTime,
   params,
   readAsset,
   showError,
@@ -298,8 +299,9 @@ async function main() {
   // Player initialization
   const ensurePlayer = () => {
     if (playerPromise) return playerPromise;
-    playerPromise = PlayerView.load('gallery', ({fps, bytes, repainted, wakeParked, drawCommands}) => {
-      if (fps) byId('tel-fps').textContent = `${fps} FPS`;
+    playerPromise = PlayerView.load('gallery', (sample) => {
+      const {bytes, repainted, wakeParked, drawCommands} = sample;
+      byId('tel-fps').textContent = formatFrameTime(sample);
       if (!repainted && bytes != null) byId('tel-alloc').textContent = `${numberFmt.format(bytes)} B steady`;
       if (drawCommands != null) byId('tel-cmds').textContent = `${numberFmt.format(drawCommands)} cmds`;
       const wakeEl = byId('tel-wake');
@@ -776,6 +778,30 @@ async function main() {
     window.scrollTo({top: 0, behavior: 'instant'});
   };
 
+  const syncThemeToolbarForKit = (kit) => {
+    const lightBtn = document.querySelector('[data-theme-choice="light"]');
+    const pineBtn = document.querySelector('[data-theme-choice="pine"]');
+    if (kit === 'game') {
+      if (lightBtn) lightBtn.textContent = 'Parchment';
+      if (pineBtn) pineBtn.hidden = true;
+      if (syncTheme && syncTheme.state().theme === 'pine') {
+        syncTheme.setTheme('dark', false);
+      }
+    } else if (kit === 'studio') {
+      if (lightBtn) lightBtn.textContent = 'Light';
+      if (pineBtn) {
+        pineBtn.hidden = false;
+        pineBtn.textContent = 'Slate';
+      }
+    } else {
+      if (lightBtn) lightBtn.textContent = 'Light';
+      if (pineBtn) {
+        pineBtn.hidden = false;
+        pineBtn.textContent = 'Pine';
+      }
+    }
+  };
+
   const selectComponent = (id) => {
     const comp = CATALOG.find((c) => c.id === id) || CATALOG[0];
     inDirectory = false;
@@ -791,6 +817,7 @@ async function main() {
     byId('comp-title').textContent = comp.title;
     byId('comp-summary').textContent = comp.summary;
     byId('cc0-credit').hidden = comp.kit !== 'game';
+    syncThemeToolbarForKit(comp.kit);
 
     const strip = byId('comp-symbol-strip');
     strip.replaceChildren(...comp.components.map((sym) => {

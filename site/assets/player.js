@@ -98,6 +98,12 @@ export function bindPreferences(apply) {
     if (changed) sync(true);
   });
   sync.state = () => ({theme, rtl, scale, density});
+  sync.setTheme = (next, userInitiated = false) => {
+    if (themes.includes(next) && next !== theme) {
+      theme = next;
+      sync(userInitiated);
+    }
+  };
   sync(false);
   return sync;
 }
@@ -332,6 +338,16 @@ async function fetchWasmWithProgress(wasmUrl, onProgress) {
   });
 }
 
+export function formatFrameTime(sample) {
+  const ms = sample?.frameMs;
+  if (ms == null || !Number.isFinite(ms)) return '— ms';
+  const msText = ms < 10 ? `${ms.toFixed(2)} ms` : `${ms.toFixed(1)} ms`;
+  if (sample.animating && sample.activeFps) {
+    return `${msText} · ${sample.activeFps} FPS`;
+  }
+  return msText;
+}
+
 export class PlayerView {
   static async load(mode, onSample = () => {}, onProgress = null) {
     if (!hasWasm) return null;
@@ -365,6 +381,9 @@ export class PlayerView {
     this.status = document.querySelector('#player-status');
     this.placeholder = document.querySelector('#player-placeholder');
     this.lastSampleAt = -Infinity;
+    this.activeFrameMsSum = 0;
+    this.activeFrameCount = 0;
+    this.lastActiveFrameMs = null;
     this.pointers = new Map();
     this.toggle.addEventListener('pointerdown', (event) => event.preventDefault());
     this.toggle.addEventListener('click', (event) => {
@@ -380,6 +399,10 @@ export class PlayerView {
 
   loadFresh(source) {
     this.player.reset?.();
+    this.lastSampleAt = -Infinity;
+    this.activeFrameMsSum = 0;
+    this.activeFrameCount = 0;
+    this.lastActiveFrameMs = null;
     return this.loadSource(source);
   }
 
@@ -482,9 +505,12 @@ export class PlayerView {
           this.toggle.setAttribute('aria-label', `GPU (WebGPU) ⇄ CPU (Canvas2D). Active renderer ${name}`);
           this.status.textContent = pending.note ? `${pending.note}. Rendering with ${name}.` : `Rendering with ${name}.`;
           this.lastSampleAt = -Infinity;
+          this.activeFrameMsSum = 0;
+          this.activeFrameCount = 0;
+          this.lastActiveFrameMs = null;
           try { this.onBackendChange?.(this.active); }
           catch (error) { showError(this.status, error); }
-          return;
+          return true;
         }
         pending.remaining -= Math.min(50, now - (this.previousFrame ?? now));
         if (pending.remaining <= 0) throw new Error('The canvas never returned a frame');
@@ -501,7 +527,7 @@ export class PlayerView {
     }
     if (this.active && !this.active.failed) {
       try {
-        this.reportDraw(this.active.renderer);
+        return this.reportDraw(this.active.renderer);
       } catch (error) {
         this.active.failed = true;
         if (this.active.kind === 'wgpu' && !this.pending && !this.switching) {
@@ -511,11 +537,13 @@ export class PlayerView {
         }
       }
     }
+    return false;
   }
 
   frame(now) {
     if (!document.hidden) {
       try {
+        const frameStart = performance.now();
         this.measure();
         const tick = this.player.frame(now);
         const repainted = tick.repainted;
@@ -526,14 +554,37 @@ export class PlayerView {
         const glyphCount = tick.glyph_count;
         const liveNodes = tick.live_nodes;
         tick.free();
-        this.present(now);
+        const wasPending = Boolean(this.pending);
+        const presented = this.present(now);
+        const frameMs = performance.now() - frameStart;
+        if (repainted || (wasPending && presented) || (this.lastActiveFrameMs == null && presented)) {
+          this.activeFrameMsSum += frameMs;
+          this.activeFrameCount += 1;
+          this.lastActiveFrameMs = frameMs;
+        }
         if (repainted && this.surface.contains(document.activeElement)) this.syncEditor();
         this.sampleFrames = (this.sampleFrames ?? 0) + 1;
-        if (now - this.lastSampleAt >= 180) {
-          const fps = Math.round(1000 * this.sampleFrames / (now - this.lastSampleAt));
+        const elapsed = now - this.lastSampleAt;
+        if (elapsed >= 180) {
+          const fps = elapsed > 0 && Number.isFinite(elapsed)
+            ? Math.round(1000 * this.sampleFrames / elapsed)
+            : 0;
+          const activeFps = elapsed > 0 && Number.isFinite(elapsed) && this.activeFrameCount > 0
+            ? Math.round(1000 * this.activeFrameCount / elapsed)
+            : 0;
+          const avgFrameMs = this.activeFrameCount > 0
+            ? this.activeFrameMsSum / this.activeFrameCount
+            : this.lastActiveFrameMs;
+          const animating = this.activeFrameCount >= 2 || (!wakeParked && this.activeFrameCount > 0);
           this.sampleFrames = 0;
+          this.activeFrameMsSum = 0;
+          this.activeFrameCount = 0;
           this.lastSampleAt = now;
           this.onSample({
+            frameMs: avgFrameMs,
+            lastFrameMs: this.lastActiveFrameMs,
+            animating,
+            activeFps,
             fps,
             cpu,
             bytes,

@@ -3,6 +3,7 @@ import {
   bindCommandPalette,
   bindCustomizerPopover,
   bindPreferences,
+  formatFrameTime,
   params,
   routeMode,
   showError,
@@ -241,22 +242,21 @@ async function main() {
   };
   const ensurePlayer = () => {
     if (playerPromise) return playerPromise;
-    playerPromise = PlayerView.load('gallery', ({
-      fps,
-      cpu,
-      bytes,
-      repainted,
-      wakeParked,
-      drawCommands,
-      glyphCount,
-      liveNodes,
-      drawCalls,
-      psoSwitches,
-    }) => {
-      if (fps) {
-        byId('fps').textContent = fps + ' FPS';
-        byId('perf-fps').textContent = fps + ' FPS';
-      }
+    playerPromise = PlayerView.load('gallery', (sample) => {
+      const {
+        cpu,
+        bytes,
+        repainted,
+        wakeParked,
+        drawCommands,
+        glyphCount,
+        liveNodes,
+        drawCalls,
+        psoSwitches,
+      } = sample;
+      const frameText = formatFrameTime(sample);
+      byId('fps').textContent = frameText;
+      byId('perf-fps').textContent = frameText;
       byId('perf-cpu').textContent = `${number.format(cpu)} µs`;
       if (!repainted) {
         byId('perf-alloc').textContent = `${number.format(bytes)} B`;
