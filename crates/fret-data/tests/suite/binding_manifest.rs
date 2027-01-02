@@ -717,13 +717,13 @@ export component Main() {
         vec![lbl2, lbl1]
     );
 
-    // 2. Symmetric radius cascade
+    // 2. Orthogonal radius mode + logical corner overrides (per ADR-0029 & language_layout)
     let sem_style = tree.style(sem_target).unwrap();
-    assert_eq!(sem_style.corner_radius_mode, CornerRadiusMode::Explicit);
+    assert_eq!(sem_style.corner_radius_mode, CornerRadiusMode::Concentric);
     assert_eq!(sem_style.logical_corners[0], Some(8.0));
     let radius_reset = mount.named_node("radius_reset").unwrap();
     let reset_style = tree.style(radius_reset).unwrap();
-    assert_eq!(reset_style.logical_corners, [None; 4]);
+    assert_eq!(reset_style.logical_corners[0], Some(10.0));
     assert_eq!(reset_style.corners.top_left, 4.0);
 
     // 3. @focus(scope: .restore | .none | .inherit) & unavailable: .clear

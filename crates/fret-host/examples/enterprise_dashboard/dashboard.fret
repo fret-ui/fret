@@ -624,7 +624,7 @@ component TaskRow(task: Task) wraps headless::Button {
         a11y_label: task.title,
         border_bottom: { width: 1px, color: $AppTokens.border.subtle },
     ) @wire(headless::Button::Trigger) as part trigger {
-        on click => emit pick(task.id)
+        on press => emit pick(task.id)
         when .hover { bg: $AppTokens.surface.hover }
         when selected == task.id {
             bg: $AppTokens.accent.selection_subtle

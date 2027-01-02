@@ -2528,6 +2528,21 @@ fn equal_root_prefix_and_layer_targets_compile_scene_layer_once() {
             ..Default::default()
         },
     );
+    let after_raw = device.get_internal_counters().hal.render_pipelines.read();
+    // 1 coverage + 2 scene_layer stages (builtin_composite is false so 2 composite stages are skipped).
+    assert_eq!(after_raw - before, 3);
+
+    renderer.ensure_backdrop_pipelines(
+        (target, Some(target)),
+        None,
+        BackdropUsage {
+            builtin_composite: true,
+            captures_in_layer: true,
+            coverage: true,
+            scene_layers: [true, false],
+            ..Default::default()
+        },
+    );
     let after = device.get_internal_counters().hal.render_pipelines.read();
     // 1 coverage + 2 composite stages + 2 scene_layer stages (not 6 duplicate scene_layer stages).
     assert_eq!(after - before, 5);
@@ -2536,6 +2551,7 @@ fn equal_root_prefix_and_layer_targets_compile_scene_layer_once() {
         (target, Some(target)),
         None,
         BackdropUsage {
+            builtin_composite: true,
             captures_in_layer: true,
             coverage: true,
             scene_layers: [true, false],

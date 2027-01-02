@@ -4,6 +4,7 @@
 // Gallery: Studio | Scene inspector | Drag the handles beside Depth and Zoom or type a precise value.
 
 extern readonly theme_name: String = "showcase.theme"
+
 extern readonly density_name: String = "showcase.density"
 
 export tokens Inspector as studio {
@@ -189,9 +190,12 @@ component CameraSection(inout open: Bool) wraps headless::Collapsible {
             text("Camera", w: 1fr, font_weight: 600)
             text(open ? "−" : "+", max_lines: 1, font_size: $studio.subtitle_size)
         }
-        col(w: .fill, pad: $studio.section_pad, gap: $studio.section_gap, display: open ? .auto : .none)
-            @wire(headless::Collapsible::Content)
-            as export part content: Skin<Paint> {
+        col(
+            w: .fill,
+            pad: $studio.section_pad,
+            gap: $studio.section_gap,
+            display: open ? .auto : .none,
+        ) @wire(headless::Collapsible::Content) as export part content: Skin<Paint> {
             slot
         }
     }
@@ -214,13 +218,8 @@ export component Demo() {
     )
         @theme(
             apply: [
-                $env.prefers_high_contrast || theme_name == "high-contrast" ? contrast
-                    : theme_name == "pine" ? slate
-                    : theme_name == "light" || $env.color_scheme == "light" ? daylight
-                    : Inspector,
-                density_name == "compact" ? compact
-                    : density_name == "comfortable" ? comfortable
-                    : null,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? contrast : theme_name == "pine" ? slate : theme_name == "light" || $env.color_scheme == "light" ? daylight : Inspector,
+                density_name == "compact" ? compact : density_name == "comfortable" ? comfortable : null,
             ],
         ) {
         col(w: clamp(0dp, 100% - 48dp, 776dp), skin: Workbench) {

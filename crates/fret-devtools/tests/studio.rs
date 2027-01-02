@@ -440,7 +440,7 @@ entry = "src/main.fret"
         let toggle = devtools.element_row_node(group, "branch_toggle").unwrap();
         let semantics = tree.semantic_node(toggle).unwrap();
         assert_eq!(semantics.label.as_deref(), Some(label));
-        assert!(tree.trigger(toggle, &EventKind::Click, ChangeSource::Mouse));
+        assert!(tree.trigger(toggle, &EventKind::named("press"), ChangeSource::Mouse));
         let emitted = store.drain_actions(&mut tree);
         let [UiAction::Trigger { action, source, .. }] = emitted.as_slice() else {
             panic!("expected a single branch toggle, got {emitted:?}");
@@ -481,7 +481,11 @@ entry = "src/main.fret"
         }
         found.unwrap()
     };
-    assert!(tree.trigger(click_target, &EventKind::Click, ChangeSource::Mouse));
+    assert!(tree.trigger(
+        click_target,
+        &EventKind::named("press"),
+        ChangeSource::Mouse
+    ));
     let actions = store.drain_actions(&mut tree);
     assert!(actions.iter().any(|action| {
         devtools

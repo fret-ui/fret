@@ -386,11 +386,11 @@ export component PhantomHud() {
                     a11y_label: "STRIKE",
                     skin: RiftCommand,
                 ) {
-                    on press => emit phantom_strike()
+                    on click => emit phantom_strike()
                     text("STRIKE", selectable: false)
                 }
                 button &relay(key: "relay", a11y_label: "RELAY", skin: RiftCommand) {
-                    on press => emit phantom_relay()
+                    on click => emit phantom_relay()
                     text("RELAY", selectable: false)
                 }
             }
@@ -401,11 +401,11 @@ export component PhantomHud() {
                     a11y_label: "SKILLS",
                     skin: RiftCommand,
                 ) {
-                    on press => emit phantom_wheel()
+                    on click => emit phantom_wheel()
                     text("SKILLS", selectable: false)
                 }
                 button &pause(key: "pause", a11y_label: "PAUSE", skin: RiftCommand) {
-                    on press => emit phantom_pause()
+                    on click => emit phantom_pause()
                     text("PAUSE", selectable: false)
                 }
             }

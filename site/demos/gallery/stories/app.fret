@@ -4,6 +4,7 @@
 // Gallery: App | Project settings | Edit the project name, switch guides and drag the sample range.
 
 extern readonly theme_name: String = "showcase.theme"
+
 extern readonly density_name: String = "showcase.density"
 
 export tokens Paper as ui {
@@ -238,13 +239,8 @@ export component Demo() {
     )
         @theme(
             apply: [
-                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
-                    : theme_name == "pine" ? pine
-                    : theme_name == "light" || $env.color_scheme == "light" ? light
-                    : Paper,
-                density_name == "compact" ? compact
-                    : density_name == "comfortable" ? comfortable
-                    : null,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast : theme_name == "pine" ? pine : theme_name == "light" || $env.color_scheme == "light" ? light : Paper,
+                density_name == "compact" ? compact : density_name == "comfortable" ? comfortable : null,
             ],
         ) {
         col(w: clamp(0dp, 100% - 48dp, 588dp), skin: Card, pad: $ui.pad_card, gap: $ui.gap_card) {

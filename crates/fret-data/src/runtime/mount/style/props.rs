@@ -1442,7 +1442,6 @@ impl Projection<'_> {
                             R::Explicit([self.pixels(value).unwrap_or_default().max(0.0); 4])
                         }
                     });
-                self.style.logical_corners = [None; 4];
                 self.style.corner_radius_mode = match spec {
                     R::Explicit([top_left, top_right, bottom_right, bottom_left]) => {
                         self.style.corners = fret_render::Corners {
@@ -1461,20 +1460,14 @@ impl Projection<'_> {
                 self.style.corner_smoothing = number(value).map(fret_render::corner_smoothing);
             }
             RadiusTopStart => {
-                self.style.corner_radius_mode = fret_core::CornerRadiusMode::Explicit;
-                self.style.logical_corners[0] = self.pixels(value).map(|n| n.max(0.0));
+                self.style.logical_corners[0] = self.pixels(value).map(|n| n.max(0.0))
             }
-            RadiusTopEnd => {
-                self.style.corner_radius_mode = fret_core::CornerRadiusMode::Explicit;
-                self.style.logical_corners[1] = self.pixels(value).map(|n| n.max(0.0));
-            }
+            RadiusTopEnd => self.style.logical_corners[1] = self.pixels(value).map(|n| n.max(0.0)),
             RadiusBottomEnd => {
-                self.style.corner_radius_mode = fret_core::CornerRadiusMode::Explicit;
-                self.style.logical_corners[2] = self.pixels(value).map(|n| n.max(0.0));
+                self.style.logical_corners[2] = self.pixels(value).map(|n| n.max(0.0))
             }
             RadiusBottomStart => {
-                self.style.corner_radius_mode = fret_core::CornerRadiusMode::Explicit;
-                self.style.logical_corners[3] = self.pixels(value).map(|n| n.max(0.0));
+                self.style.logical_corners[3] = self.pixels(value).map(|n| n.max(0.0))
             }
             BlendMode => {
                 use fret_loader::schema::BlendModeKeyword as K;

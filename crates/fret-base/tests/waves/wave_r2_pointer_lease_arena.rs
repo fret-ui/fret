@@ -870,7 +870,14 @@ fn hidden_disabled_and_recycled_origins_cannot_finish_either_swipe() {
                     .is_some()
             );
             match invalidate {
-                "hide" => assert!(scene.tree.set_aria_hidden(origin, true)),
+                "hide" => {
+                    scene
+                        .tree
+                        .node_mut(origin)
+                        .unwrap()
+                        .edit_style(|style| style.display = fret_core::layout::Display::None)
+                        .unwrap();
+                }
                 "disable" => scene
                     .tree
                     .set_pseudo_state(origin, PseudoState::DISABLED, true),
