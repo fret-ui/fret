@@ -121,11 +121,15 @@ pub fn isolated_gpu_with_features(required_features: wgpu::Features) -> Option<G
 }
 
 pub fn wait_for_submission(device: &wgpu::Device, submission: impl Into<crate::SubmissionReceipt>) {
+    let submission = submission
+        .into()
+        .into_index()
+        .expect("native GPU submission was rejected");
     // Wait for this test's work and serialize blocking polls on the shared device.
     let _guard = POLL.lock().unwrap_or_else(PoisonError::into_inner);
     device
         .poll(wgpu::PollType::Wait {
-            submission_index: submission.into().into_index(),
+            submission_index: Some(submission),
             timeout: Some(GPU_TIMEOUT),
         })
         .expect("complete GPU submission");

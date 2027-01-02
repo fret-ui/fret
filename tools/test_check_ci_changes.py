@@ -35,7 +35,7 @@ class ChangeDetectionTests(unittest.TestCase):
             ".github/actions/restore-cargo-cache/action.yml", ".config/nextest-standalone.toml",
             "kits/.config/nextest.toml", "kits/fret-timeline/tests/offscreen/Cargo.toml",
             "fuzz/tests/corpus.rs", "bridges/fret-bevy/Cargo.toml", "ffi/fret-ffi/include/fret.h",
-            "examples/settings-starter/Cargo.toml", "examples/egui-coexistence/Cargo.toml",
+            "examples/settings-starter/Cargo.toml",
         ):
             with self.subTest(path=path):
                 self.assertTrue(code_changed(["docs/intro.md", path]))

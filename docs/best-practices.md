@@ -11,7 +11,6 @@ for each surface you ship.
 | --- | --- | --- |
 | [Settings starter](../examples/settings-starter/README.md) | Document values and host actions | Toggle Show details by pointer and Space, then try both CPU and WGPU backends. |
 | [Hostless engine](engine-integration.md) | Device, queue, pass, input routing, clock and wake scheduling | Run the [3D sandbox](../crates/fret-wgpu/examples/embedded_3d_sandbox.rs) with `--headless`. Verify occlusion, UI capture and camera input. |
-| [egui coexistence](../examples/egui-coexistence/README.md) | Arbitration and attachment compatibility during incremental migration | Prepare both renderers before the shared pass. Replay a drag that crosses UI boundaries and check which system kept capture. |
 | [Native editor](../crates/fret-host/examples/editor.rs) | Windows, document sessions and pane policy through `fret-host` | Try [docking](../crates/fret-host/examples/editor/docking.rs), focus transfer and closing a second window with a dirty document. |
 
 For an engine such as nara, keep one `WgpuUiRenderer` per device, a `UiPassState` per

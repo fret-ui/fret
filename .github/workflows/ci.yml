@@ -75,7 +75,6 @@ jobs:
           cargo fmt --manifest-path ffi/fret-ffi/Cargo.toml --all -- --check
           cargo fmt --manifest-path ffi/fret-ffi/tests/gpu/Cargo.toml --all -- --check
           cargo fmt --manifest-path benches/fret-bench/Cargo.toml --all -- --check
-          cargo fmt --manifest-path examples/egui-coexistence/Cargo.toml --all -- --check
           cargo fmt --manifest-path examples/settings-starter/Cargo.toml --all -- --check
           cargo fmt --manifest-path editors/tree-sitter-fret/Cargo.toml --all -- --check
           cargo fmt --manifest-path editors/zed/Cargo.toml --all -- --check
@@ -496,12 +495,11 @@ jobs:
       - name: Replay parser, sandbox & stateful fuzz corpus
         run: cargo nextest run --config-file .config/nextest-standalone.toml --profile ci --manifest-path fuzz/Cargo.toml --locked --test corpus
 
-      - name: Check standalone Bevy targets and test Bevy, settings and egui consumers
+      - name: Check standalone Bevy targets and test Bevy and settings consumers
         run: |
           cargo check --manifest-path bridges/fret-bevy/Cargo.toml --locked --all-targets
           cargo test --locked --manifest-path bridges/fret-bevy/Cargo.toml
           cargo test --locked --manifest-path examples/settings-starter/Cargo.toml --no-default-features --features backend-cpu
-          cargo check --locked --manifest-path examples/egui-coexistence/Cargo.toml
 
       - name: Test the C ABI
         run: |

@@ -428,7 +428,7 @@ impl Gpu {
         id: SurfaceId,
         ui: &mut HostedSurface,
         size: [u32; 2],
-    ) -> Result<(FrameStats, Option<wgpu::SubmissionIndex>)> {
+    ) -> Result<(FrameStats, wgpu::SubmissionIndex)> {
         if [self.output.width(), self.output.height()] != size {
             self.output = Self::output_texture(&self.device, size);
             self.view = self.output.create_view(&Default::default());
@@ -482,13 +482,16 @@ impl Gpu {
                 &mut fret_wgpu::UiRenderPass::new(&mut pass, size),
             )?;
         }
-        let submission = self.queue.submit([encoder.finish()]);
+        let submission = self
+            .queue
+            .submit([encoder.finish()])
+            .ok_or("editor headless GPU submission was rejected")?;
         Ok((stats, submission))
     }
 
-    fn wait(&self, submission: Option<wgpu::SubmissionIndex>) -> Result<()> {
+    fn wait(&self, submission: wgpu::SubmissionIndex) -> Result<()> {
         self.device.poll(wgpu::PollType::Wait {
-            submission_index: submission,
+            submission_index: Some(submission),
             timeout: Some(TIMEOUT),
         })?;
         Ok(())
@@ -517,7 +520,10 @@ impl Gpu {
             },
             size,
         );
-        let submission = self.queue.submit([encoder.finish()]);
+        let submission = self
+            .queue
+            .submit([encoder.finish()])
+            .ok_or("editor headless readback submission was rejected")?;
         let (tx, rx) = mpsc::channel();
         buffer.map_async(wgpu::MapMode::Read, .., move |result| {
             let _ = tx.send(result);

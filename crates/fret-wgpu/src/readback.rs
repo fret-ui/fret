@@ -111,13 +111,15 @@ impl Rgba8Readback {
         self.validate_source(texture)?;
         let buffer = self.create_buffer(device);
         self.copy(&mut encoder, texture, &buffer);
-        let submission = queue.submit([encoder.finish()]);
+        let submission = queue
+            .submit([encoder.finish()])
+            .ok_or(ReadbackError::SubmissionRejected)?;
         let (send, receive) = mpsc::sync_channel(1);
         buffer.map_async(wgpu::MapMode::Read, .., move |result| {
             let _ = send.send(result);
         });
         device.poll(wgpu::PollType::Wait {
-            submission_index: submission,
+            submission_index: Some(submission),
             timeout: Some(TIMEOUT),
         })?;
         receive.recv_timeout(TIMEOUT)??;

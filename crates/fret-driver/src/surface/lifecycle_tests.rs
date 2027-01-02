@@ -30,10 +30,12 @@ fn configuration_does_not_capture_errors_from_poll_callbacks() {
     let notified = Arc::new(AtomicBool::new(false));
     let observed = Arc::clone(&notified);
     device.on_uncaptured_error(Arc::new(move |_| observed.store(true, Ordering::Release)));
-    let submission = queue.submit([]);
+    let submission = queue
+        .submit([])
+        .expect("driver lifecycle test GPU submission was rejected");
     device
         .poll(wgpu::PollType::Wait {
-            submission_index: submission,
+            submission_index: Some(submission),
             timeout: Some(TIMEOUT),
         })
         .unwrap();
@@ -231,15 +233,17 @@ fn extended_linear_native_pass_preserves_premultiplied_srgb_primaries() {
         },
         extent,
     );
-    let submission =
-        pollster::block_on(fret_wgpu::submit_checked(&device, &queue, encoder)).unwrap();
+    let submission = pollster::block_on(fret_wgpu::submit_checked(&device, &queue, encoder))
+        .unwrap()
+        .into_index()
+        .expect("native submit_checked receipt must carry a submission index");
     let (send, receive) = mpsc::sync_channel(1);
     readback.map_async(wgpu::MapMode::Read, .., move |result| {
         send.send(result).unwrap();
     });
     device
         .poll(wgpu::PollType::Wait {
-            submission_index: submission.into_index(),
+            submission_index: Some(submission),
             timeout: Some(TIMEOUT),
         })
         .unwrap();
@@ -515,14 +519,18 @@ pub(super) fn render_and_readback(
         },
         texture.size(),
     );
-    let submission = gpu.submissions.submit(&gpu.queue, encoder.finish());
+    let submission = gpu
+        .submissions
+        .submit(&gpu.queue, encoder.finish())
+        .into_index()
+        .expect("driver lifecycle GPU submission was rejected");
     let (send, receive) = mpsc::sync_channel(1);
     readback.map_async(wgpu::MapMode::Read, .., move |result| {
         send.send(result).unwrap()
     });
     gpu.device
         .poll(wgpu::PollType::Wait {
-            submission_index: submission.into_index(),
+            submission_index: Some(submission),
             timeout: Some(TIMEOUT),
         })
         .unwrap();

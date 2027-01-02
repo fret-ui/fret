@@ -220,10 +220,13 @@ impl Offscreen {
                 pass.draw(0..3, 0..1);
             }
         }
-        let submission = self.queue.submit([encoder.finish()]);
+        let submission = self
+            .queue
+            .submit([encoder.finish()])
+            .expect("offscreen submission was rejected");
         self.device
             .poll(wgpu::PollType::Wait {
-                submission_index: submission,
+                submission_index: Some(submission),
                 timeout: None,
             })
             .expect("complete offscreen submission");
@@ -269,9 +272,12 @@ impl Offscreen {
                 }
             };
         let submitted = Instant::now();
+        let submission = submission
+            .into_index()
+            .ok_or(OffscreenError::MissingSubmission)?;
         measure_stage(allocations.map(|a| &mut a.wgpu_render), || {
             self.device.poll(wgpu::PollType::Wait {
-                submission_index: submission.into_index(),
+                submission_index: Some(submission),
                 timeout: None,
             })?;
             self.ring.recall()?;
@@ -350,9 +356,10 @@ impl Offscreen {
                             &mut UiRenderPass::new(&mut pass, size),
                         )?;
                     }
-                    Ok(Some(fret_wgpu::SubmissionReceipt::from_submit(
-                        queue.submit([encoder.finish()]),
-                    )))
+                    let submission = queue
+                        .submit([encoder.finish()])
+                        .ok_or(OffscreenError::MissingSubmission)?;
+                    Ok(Some(fret_wgpu::SubmissionReceipt::from_index(submission)))
                 })?
                 .ok_or(OffscreenError::MissingSubmission)?;
             Ok((stats, prepared, submission))
@@ -405,7 +412,10 @@ impl Offscreen {
                 depth_or_array_layers: 1,
             },
         );
-        let submission = self.queue.submit([encoder.finish()]);
+        let submission = self
+            .queue
+            .submit([encoder.finish()])
+            .expect("offscreen readback submission was rejected");
         let (send, receive) = mpsc::sync_channel(1);
         readback.map_async(wgpu::MapMode::Read, .., move |result| {
             send.send(result).unwrap()
@@ -413,7 +423,7 @@ impl Offscreen {
         let timeout = Duration::from_secs(10);
         self.device
             .poll(wgpu::PollType::Wait {
-                submission_index: submission,
+                submission_index: Some(submission),
                 timeout: Some(timeout),
             })
             .unwrap();

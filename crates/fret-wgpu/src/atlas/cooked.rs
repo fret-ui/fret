@@ -1,7 +1,7 @@
 //! Read-only cooked pages live outside dynamic admission and eviction.
 use super::*;
 use fret_render::raster::GLYPH_BAKE_RECIPE_VERSION;
-use wgpu::{TextureUsages as Usage, TextureViewDimension as View};
+use wgpu::TextureUsages as Usage;
 
 type Key = (FontInstanceKey, u16, GlyphBakeRecipe);
 
@@ -208,6 +208,7 @@ impl SharedGlyphCache {
             height,
             depth_or_array_layers: 1,
         };
+        let expected_dim = kind.view_dimension();
         let texture = match source {
             StaticPageSource::Bytes(queue, bytes) => {
                 let stride = width * kind.bytes_per_texel();
@@ -223,7 +224,7 @@ impl SharedGlyphCache {
                     format: kind.format(),
                     usage: Usage::TEXTURE_BINDING | Usage::COPY_DST,
                     view_formats: &[],
-                    texture_binding_view_dimension: None,
+                    texture_binding_view_dimension: Some(expected_dim),
                 });
                 queue.write_texture(
                     t.as_image_copy(),
@@ -243,6 +244,8 @@ impl SharedGlyphCache {
                     || t.dimension() != wgpu::TextureDimension::D2
                     || t.format() != kind.format()
                     || !t.usage().contains(Usage::TEXTURE_BINDING)
+                    || t.texture_binding_view_dimension()
+                        .is_some_and(|dim| dim != expected_dim)
                 {
                     return Err(invalid);
                 }
@@ -251,11 +254,7 @@ impl SharedGlyphCache {
         };
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
             label: Some(crate::debug_labels::VIEW_ATLAS_PAGE),
-            dimension: Some(if kind.is_distance() {
-                View::D2Array
-            } else {
-                View::D2
-            }),
+            dimension: Some(expected_dim),
             mip_level_count: Some(1),
             ..Default::default()
         });

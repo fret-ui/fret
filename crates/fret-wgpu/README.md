@@ -73,6 +73,10 @@ stage each change, submit only after successful staging and recording, and ackno
 submission with `submitted`. Discard the encoder on a staging error. The registry restores the
 last published bindings and their leases.
 
-Enable `vello` for the optional vector prepass. See the [engine integration guide](https://github.com/fret-ui/fret/blob/main/docs/engine-integration.md) for texture registration, pass setup, and depth conventions.
+Enable `vello` for the optional vector prepass. While `vello_gpu 0.5.0` awaits upstream
+`wgpu 31` support (`linebender/vello#2136`), external workspaces enabling the optional `vello`
+feature must carry the temporary `[patch.crates-io]` override from the root `Cargo.toml`. See the
+[engine integration guide](https://github.com/fret-ui/fret/blob/main/docs/engine-integration.md)
+for texture registration, pass setup, and depth conventions.
 
 Licensed under either MIT or Apache-2.0, at your option.

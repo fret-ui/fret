@@ -483,3 +483,15 @@ fn a_rejected_copy_cannot_publish_the_previous_pixels_of_a_reused_slot() {
         }
     }
 }
+
+#[test]
+fn submit_checked_rejects_lost_native_device() {
+    let (_, device, queue) = isolated_gpu();
+    let encoder = device.create_command_encoder(&Default::default());
+    device.destroy();
+    let result = pollster::block_on(submit_checked(&device, &queue, encoder));
+    assert!(
+        result.is_err(),
+        "submit_checked must reject a lost native device even when error scopes return None"
+    );
+}

@@ -268,8 +268,11 @@ fn local_update(
                 .expect("finish staging ring");
             Some(totals(frame_stats))
         });
-        let submission =
-            fret_wgpu::SubmissionReceipt::from_submit(queue.submit([upload_encoder.finish()]));
+        let submission = fret_wgpu::SubmissionReceipt::from_index(
+            queue
+                .submit([upload_encoder.finish()])
+                .expect("Fret upload submission was rejected"),
+        );
         upload.expect("recorded UI upload").submitted(&submission);
 
         let mut draw_encoder = device.create_command_encoder(&Default::default());
@@ -285,10 +288,12 @@ fn local_update(
                 )
                 .unwrap();
         }
-        let submission = queue.submit([draw_encoder.finish()]);
+        let submission = queue
+            .submit([draw_encoder.finish()])
+            .expect("Fret draw submission was rejected");
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: submission,
+                submission_index: Some(submission),
                 timeout: None,
             })
             .expect("complete offscreen Fret frame");
@@ -386,10 +391,13 @@ impl ScrollTarget {
                     .unwrap();
             }
         }
-        let submission = self.queue.submit([encoder.finish()]);
+        let submission = self
+            .queue
+            .submit([encoder.finish()])
+            .expect("Fret scrolling submission was rejected");
         self.device
             .poll(wgpu::PollType::Wait {
-                submission_index: submission,
+                submission_index: Some(submission),
                 timeout: None,
             })
             .expect("complete scrolling frame");

@@ -684,7 +684,11 @@ fn vello_prepass_evictions_commit_with_the_batch() {
             registry.stage(TEXTURE, desc)
         })
         .unwrap();
-    let index = fret_wgpu::SubmissionReceipt::from_submit(queue.submit([]));
+    let index = fret_wgpu::SubmissionReceipt::from_index(
+        queue
+            .submit([])
+            .expect("empty vello submission was rejected"),
+    );
     staged.submitted(&index);
     registry.submitted(&index).unwrap();
     assert!(layers.external_texture(ID).is_none());
@@ -1543,7 +1547,11 @@ fn submit_receipt(
     queue: &wgpu::Queue,
     encoder: wgpu::CommandEncoder,
 ) -> fret_wgpu::SubmissionReceipt {
-    fret_wgpu::SubmissionReceipt::from_submit(queue.submit([encoder.finish()]))
+    fret_wgpu::SubmissionReceipt::from_index(
+        queue
+            .submit([encoder.finish()])
+            .expect("vello test GPU submission was rejected"),
+    )
 }
 
 fn assert_pixels(

@@ -298,8 +298,12 @@ fn submit_encoder(
     }
     let scopes = GpuErrorScopes::new(device);
     let receipt = submissions.submit(queue, command_buffer);
-    // Check error scopes before treating a submission receipt as accepted.
-    Ok(validate_scopes(errors, scopes)?.then_some(receipt))
+    let accepted = validate_scopes(errors, scopes)?;
+    let has_native_index =
+        receipt.index().is_some() || device.adapter_info().backend == wgpu::Backend::BrowserWebGpu;
+    // Check error scopes and require a submission index on non-WebGPU backends
+    // (a lost native device bypasses error scopes and returns None).
+    Ok((accepted && has_native_index).then_some(receipt))
 }
 
 #[cfg(feature = "backend-wgpu")]

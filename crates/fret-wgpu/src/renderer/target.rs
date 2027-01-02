@@ -271,8 +271,16 @@ const BASELINE_STORAGE_BUFFERS: u32 = 2;
 const INDEXED_PAINT_STORAGE_BUFFERS: u32 = 3;
 const INDEXED_BG_IMAGE_SAMPLERS: u32 = 3;
 
+fn effective_storage_buffers(limits: &wgpu::Limits) -> u32 {
+    limits
+        .max_storage_buffers_per_shader_stage
+        .min(limits.max_storage_buffers_in_vertex_stage)
+        .min(limits.max_storage_buffers_in_fragment_stage)
+}
+
 fn paint_support(limits: &wgpu::Limits, flags: DownlevelFlags) -> [bool; 3] {
-    let baseline = limits.max_storage_buffers_per_shader_stage >= BASELINE_STORAGE_BUFFERS
+    let storage_buffers = effective_storage_buffers(limits);
+    let baseline = storage_buffers >= BASELINE_STORAGE_BUFFERS
         && limits.max_samplers_per_shader_stage >= 1
         && limits.max_sampled_textures_per_shader_stage >= 1
         && flags.contains(DownlevelFlags::VERTEX_STORAGE | DownlevelFlags::FRAGMENT_STORAGE);
@@ -280,7 +288,7 @@ fn paint_support(limits: &wgpu::Limits, flags: DownlevelFlags) -> [bool; 3] {
         .max_storage_buffer_binding_size
         .min(limits.max_buffer_size);
     let gradients = baseline
-        && limits.max_storage_buffers_per_shader_stage >= INDEXED_PAINT_STORAGE_BUFFERS
+        && storage_buffers >= INDEXED_PAINT_STORAGE_BUFFERS
         && limits.max_bind_groups >= 2
         && binding_size >= size_of::<GpuGradientPayload>() as u64;
     let images = gradients
@@ -452,7 +460,7 @@ pub(super) fn validate_device(
             "FRAGMENT_STORAGE is unavailable",
         ),
         (
-            limits.max_storage_buffers_per_shader_stage >= BASELINE_STORAGE_BUFFERS,
+            effective_storage_buffers(limits) >= BASELINE_STORAGE_BUFFERS,
             "two storage buffers per shader stage are required",
         ),
         (

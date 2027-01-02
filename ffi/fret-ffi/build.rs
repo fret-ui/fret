@@ -12,12 +12,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=shaders/packet.wgsl");
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing OUT_DIR")?);
     let module = naga::front::wgsl::parse_str(SOURCE).map_err(|err| err.emit_to_string(SOURCE))?;
-    let info = Validator::new(
-        ValidationFlags::all(),
-        Capabilities::SHADER_FLOAT16_IN_FLOAT32,
-    )
-    .validate(&module)
-    .map_err(|err| err.emit_to_string(SOURCE))?;
+    let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
+        .validate(&module)
+        .map_err(|err| err.emit_to_string(SOURCE))?;
 
     let binding = |binding| ResourceBinding { group: 0, binding };
     let mut dx = hlsl::Options {

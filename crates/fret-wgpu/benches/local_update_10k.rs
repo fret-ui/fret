@@ -284,8 +284,11 @@ mod native {
                 max_draw_calls = max_draw_calls.max(stats.draw_calls);
             }
             let upload_submit_start = Instant::now();
-            let submission =
-                fret_wgpu::SubmissionReceipt::from_submit(queue.submit([upload_encoder.finish()]));
+            let submission = fret_wgpu::SubmissionReceipt::from_index(
+                queue
+                    .submit([upload_encoder.finish()])
+                    .expect("upload submission was rejected"),
+            );
             upload.expect("recorded UI upload").submitted(&submission);
             belt.recall();
             let upload_submit_elapsed = upload_submit_start.elapsed();
@@ -307,10 +310,12 @@ mod native {
             let commands = draw_encoder.finish();
             let record_elapsed = record_start.elapsed();
             let submit_start = Instant::now();
-            let submission = queue.submit([commands]);
+            let submission = queue
+                .submit([commands])
+                .expect("draw submission was rejected");
             device
                 .poll(wgpu::PollType::Wait {
-                    submission_index: submission,
+                    submission_index: Some(submission),
                     timeout: None,
                 })
                 .unwrap();

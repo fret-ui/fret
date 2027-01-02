@@ -108,7 +108,6 @@ pub struct StagingRing {
 
 #[derive(Debug)]
 struct Chunk {
-    mapped: Option<wgpu::BufferViewMut>,
     buffer: wgpu::Buffer,
     map: MapStatus,
     end: u64,
@@ -163,18 +162,15 @@ impl StagingRing {
     /// Discarding that encoder instead releases those chunks on the next recall.
     pub fn finish(&mut self, encoder: &mut wgpu::CommandEncoder) -> Result<(), StagingError> {
         self.check_open()?;
-        for chunk in &mut self.chunks {
-            chunk.mapped = None;
-            if chunk.end != 0 {
-                chunk.buffer.unmap();
-                encoder.map_buffer_on_submit(
-                    &chunk.buffer,
-                    wgpu::MapMode::Write,
-                    ..,
-                    chunk.map.request(),
-                );
-                chunk.end = 0;
-            }
+        for chunk in self.chunks.iter_mut().filter(|chunk| chunk.end != 0) {
+            chunk.buffer.unmap();
+            encoder.map_buffer_on_submit(
+                &chunk.buffer,
+                wgpu::MapMode::Write,
+                ..,
+                chunk.map.request(),
+            );
+            chunk.end = 0;
         }
         for buffer in self.one_shots.drain(..) {
             buffer.unmap();
@@ -192,7 +188,6 @@ impl StagingRing {
     /// frame, dropping the encoder also cancels its deferred remaps.
     pub fn abort_unsubmitted(&mut self) {
         for chunk in &mut self.chunks {
-            chunk.mapped = None;
             chunk.end = 0;
         }
         self.one_shots.clear();
@@ -204,9 +199,6 @@ impl StagingRing {
     pub fn mark_device_lost(&mut self) {
         self.lost = true;
         self.open = false;
-        for chunk in &mut self.chunks {
-            chunk.mapped = None;
-        }
         self.chunks.clear();
         self.one_shots.clear();
     }
@@ -215,9 +207,6 @@ impl StagingRing {
     /// for GPU execution. A failed or unwinding poll retires the ring as lost.
     pub fn recall(&mut self) -> Result<(), StagingError> {
         self.check_live()?;
-        for chunk in &mut self.chunks {
-            chunk.mapped = None;
-        }
         if !poll_device(&self.device) {
             self.mark_device_lost();
             return Err(StagingError::DeviceLost);
@@ -260,9 +249,8 @@ impl StagingRing {
         {
             return Err(StagingError::InvalidCopy);
         }
-        let (source, start) = self.stage(size, |view, start| {
-            view.slice(start..start + bytes.len())
-                .copy_from_slice(bytes);
+        let (source, start) = self.stage(size, |view| {
+            view.slice(..).copy_from_slice(bytes);
         })?;
         encoder.copy_buffer_to_buffer(source, start, destination, offset, size);
         Ok(())
@@ -322,9 +310,9 @@ impl StagingRing {
             return Err(StagingError::InvalidCopy);
         }
         let copy_size = u64::from(stride) * u64::from(extent.height);
-        let (source, offset) = self.stage(copy_size, |view, start| {
+        let (source, offset) = self.stage(copy_size, |view| {
             for (index, row) in bytes.chunks_exact(row as usize).enumerate() {
-                let start = start + index * stride as usize;
+                let start = index * stride as usize;
                 view.slice(start..start + row.len()).copy_from_slice(row);
             }
         })?;
@@ -372,7 +360,7 @@ impl StagingRing {
     fn stage(
         &mut self,
         size: u64,
-        write: impl FnOnce(&mut wgpu::BufferViewMut, usize),
+        write: impl FnOnce(&mut wgpu::BufferViewMut),
     ) -> Result<(&wgpu::Buffer, u64), StagingError> {
         self.check_open()?;
         if size == 0 || size > self.max_size || !size.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT) {
@@ -384,7 +372,10 @@ impl StagingRing {
                 size,
                 crate::debug_labels::BUFFER_STAGING_ONE_SHOT,
             );
-            write(&mut buffer.get_mapped_range_mut(..)?, 0);
+            {
+                let mut mapped = buffer.get_mapped_range_mut(..)?;
+                write(&mut mapped);
+            }
             self.one_shots.push(buffer);
             return self
                 .one_shots
@@ -392,18 +383,20 @@ impl StagingRing {
                 .map(|buffer| (buffer, 0))
                 .ok_or(StagingError::InvalidCopy);
         }
-        let index = self.chunks.iter().position(|chunk| {
+        let existing = self.chunks.iter().position(|chunk| {
             chunk.map.state() == MapState::Ready
                 && chunk.end.next_multiple_of(ALIGNMENT) + size <= self.chunk_size
         });
-        let index = if let Some(index) = index {
-            if self.chunks[index].mapped.is_none() {
-                match self.chunks[index].buffer.get_mapped_range_mut(..) {
-                    Ok(mapped) => self.chunks[index].mapped = Some(mapped),
-                    Err(error) => {
-                        self.chunks.swap_remove(index);
-                        return Err(error.into());
-                    }
+        let index = if let Some(index) = existing {
+            let start = self.chunks[index].end.next_multiple_of(ALIGNMENT);
+            match self.chunks[index]
+                .buffer
+                .get_mapped_range_mut(start..start + size)
+            {
+                Ok(mut mapped) => write(&mut mapped),
+                Err(error) => {
+                    self.chunks.swap_remove(index);
+                    return Err(error.into());
                 }
             }
             index
@@ -413,10 +406,12 @@ impl StagingRing {
                 self.chunk_size,
                 crate::debug_labels::BUFFER_STAGING_CHUNK,
             );
-            let mapped = buffer.get_mapped_range_mut(..)?;
+            {
+                let mut mapped = buffer.get_mapped_range_mut(0..size)?;
+                write(&mut mapped);
+            }
             let index = self.chunks.len();
             self.chunks.push(Chunk {
-                mapped: Some(mapped),
                 buffer,
                 map: MapStatus::default(),
                 end: 0,
@@ -426,8 +421,6 @@ impl StagingRing {
         };
         let chunk = &mut self.chunks[index];
         let start = chunk.end.next_multiple_of(ALIGNMENT);
-        let mapped = chunk.mapped.as_mut().ok_or(StagingError::InvalidCopy)?;
-        write(mapped, start as usize);
         chunk.end = start + size;
         chunk.last_used = self.frame;
         Ok((&chunk.buffer, start))
@@ -512,7 +505,6 @@ pub(crate) mod tests {
     impl RawCopyBaseline {
         pub(crate) fn for_warm_chunk(ring: &StagingRing) -> Self {
             let chunk = &ring.chunks[0];
-            assert!(chunk.mapped.is_none());
             assert_eq!(chunk.end, 0);
             Self {
                 source: chunk.buffer.clone(),
@@ -580,10 +572,12 @@ pub(crate) mod tests {
         assert_eq!(ring.one_shots.len(), 1);
         let first = ring.chunks[0].buffer.clone();
         ring.finish(&mut encoder).unwrap();
-        let submission = queue.submit([encoder.finish()]);
+        let submission = queue
+            .submit([encoder.finish()])
+            .expect("noop submission index");
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: submission,
+                submission_index: Some(submission),
                 timeout: None,
             })
             .unwrap();
@@ -659,7 +653,7 @@ pub(crate) mod tests {
         let (device, _) = wgpu::Device::noop(&Default::default());
         let mut ring = StagingRing::new(&device);
         ring.begin_frame().unwrap();
-        ring.stage(4, |_, _| {}).unwrap();
+        ring.stage(4, |_| {}).unwrap();
         ring.chunks[0].map.request()(Err(wgpu::BufferAsyncError));
         ring.abort_frame();
         ring.recall().unwrap();
@@ -786,21 +780,17 @@ pub(crate) mod tests {
         let (device, _) = wgpu::Device::noop(&Default::default());
         let mut ring = StagingRing::new(&device);
         ring.begin_frame().unwrap();
-        ring.stage(4, |_, _| {}).unwrap();
+        ring.stage(4, |_| {}).unwrap();
         ring.abort_unsubmitted();
-        assert!(ring.chunks[0].mapped.is_none());
         ring.chunks[0].buffer.unmap();
         ring.begin_frame().unwrap();
-        assert!(matches!(
-            ring.stage(4, |_, _| {}),
-            Err(StagingError::Map(_))
-        ));
+        assert!(matches!(ring.stage(4, |_| {}), Err(StagingError::Map(_))));
         assert_eq!(ring.resident_chunks(), 0);
-        assert!(ring.stage(4, |_, _| {}).is_ok());
+        assert!(ring.stage(4, |_| {}).is_ok());
     }
 
     #[test]
-    fn abort_unsubmitted_drops_mapped_views_before_recall_and_drop() {
+    fn open_frame_staging_allows_device_poll_and_destroy_without_deadlock() {
         let (device, queue) = wgpu::Device::noop(&Default::default());
         let target = destination(&device);
         {
@@ -809,35 +799,38 @@ pub(crate) mod tests {
             ring.begin_frame().unwrap();
             ring.copy_buffer(&mut encoder, &target, 0, &[1, 2, 3, 4])
                 .unwrap();
-            assert!(ring.chunks[0].mapped.is_some());
+            // Polling while a staging frame is open must not hold any BufferViewMut lock.
+            device.poll(wgpu::PollType::Poll).unwrap();
             drop(encoder);
             ring.abort_unsubmitted();
-            assert!(ring.chunks.iter().all(|chunk| chunk.mapped.is_none()));
             ring.recall().unwrap();
 
-            // Subsequent frame can stage, submit, and abort cleanly before drop.
+            // Subsequent frame can stage, submit, and poll cleanly.
             let mut encoder = device.create_command_encoder(&Default::default());
             ring.begin_frame().unwrap();
             ring.copy_buffer(&mut encoder, &target, 0, &[5, 6, 7, 8])
                 .unwrap();
             ring.finish(&mut encoder).unwrap();
-            let sub = queue.submit([encoder.finish()]);
+            let sub = queue
+                .submit([encoder.finish()])
+                .expect("noop submission index");
             device
                 .poll(wgpu::PollType::Wait {
-                    submission_index: sub,
+                    submission_index: Some(sub),
                     timeout: None,
                 })
                 .unwrap();
             ring.recall().unwrap();
 
+            // Destroying the device while a frame is open and polling must not panic or deadlock.
             ring.begin_frame().unwrap();
-            ring.stage(4, |view, start| {
-                view.slice(start..start + 4).copy_from_slice(&[9, 8, 7, 6]);
+            ring.stage(4, |view| {
+                view.slice(..).copy_from_slice(&[9, 8, 7, 6]);
             })
             .unwrap();
+            device.destroy();
+            let _ = device.poll(wgpu::PollType::Poll);
             ring.abort_frame();
-            assert!(ring.chunks.iter().all(|chunk| chunk.mapped.is_none()));
         }
-        device.poll(wgpu::PollType::Poll).unwrap();
     }
 }

@@ -1,5 +1,7 @@
 //! Validation for caller-owned command-buffer submissions.
 
+use std::fmt;
+
 /// Receipt for an accepted [`wgpu::Queue::submit`] call.
 ///
 /// In `wgpu` 31, [`wgpu::Queue::submit`] returns `Option<wgpu::SubmissionIndex>` and always
@@ -12,6 +14,10 @@ pub struct SubmissionReceipt {
 
 impl SubmissionReceipt {
     /// Wraps the return value of [`wgpu::Queue::submit`].
+    ///
+    /// On non-WebGPU backends, `None` means the submission was rejected or the device was lost;
+    /// pass `None` only when acknowledging an accepted browser WebGPU submission (for example,
+    /// after verifying error scopes with [`submit_checked`]).
     #[must_use]
     pub fn from_submit(index: Option<wgpu::SubmissionIndex>) -> Self {
         Self { index }
@@ -48,6 +54,17 @@ impl From<wgpu::SubmissionIndex> for SubmissionReceipt {
     }
 }
 
+#[derive(Debug)]
+struct SubmissionNotAccepted;
+
+impl fmt::Display for SubmissionNotAccepted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("queue submission was not accepted (device may be lost)")
+    }
+}
+
+impl std::error::Error for SubmissionNotAccepted {}
+
 /// Submits one encoder and awaits any wgpu errors before acknowledging the work.
 /// On error, abort the associated staging, prepass, and readback candidates.
 /// For commands recorded under an earlier error scope, check that scope as well.
@@ -66,6 +83,12 @@ pub async fn submit_checked(
     let internal = internal.pop();
     if let Some(error) = memory.await.or(validation.await).or(internal.await) {
         Err(error)
+    } else if index.is_none() && device.adapter_info().backend != wgpu::Backend::BrowserWebGpu {
+        // On native wgpu-core, DeviceError::Lost bypasses error scopes and returns None.
+        Err(wgpu::Error::Internal {
+            source: Box::new(SubmissionNotAccepted),
+            description: SubmissionNotAccepted.to_string(),
+        })
     } else {
         Ok(SubmissionReceipt::from_submit(index))
     }
