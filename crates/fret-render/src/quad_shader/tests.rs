@@ -852,3 +852,232 @@ fn reports_missing_modules_symbols_cycles_and_abi_collisions() {
         })
     );
 }
+
+#[test]
+fn frame_quad_and_backdrop_preludes_expose_globals_dither_and_headroom_once() {
+    assert!(QUAD_BACKDROP_SHADER_PRELUDE.starts_with(QUAD_SHADER_PRELUDE));
+    for prelude in [
+        FRAME_SHADER_PRELUDE,
+        QUAD_SHADER_PRELUDE,
+        QUAD_BACKDROP_SHADER_PRELUDE,
+    ] {
+        assert_eq!(prelude.matches("time_seconds: f32,").count(), 1);
+        assert_eq!(prelude.matches("layer_origin_px: vec2<f32>,").count(), 1);
+        assert!(
+            prelude.find("time_seconds: f32,").unwrap()
+                < prelude.find("layer_origin_px: vec2<f32>,").unwrap()
+        );
+        assert_eq!(
+            prelude.matches("const FRET_DITHER_SDR: u32 = 32u;").count(),
+            1
+        );
+        assert_eq!(
+            prelude
+                .matches("const FRET_DITHER_HARDWARE_SRGB: u32 = 64u;")
+                .count(),
+            1
+        );
+        assert_eq!(prelude.matches("fn fret_dither_sdr(").count(), 1);
+        assert_eq!(prelude.matches("fn fret_hdr_headroom() -> f32").count(), 1);
+    }
+    for symbol in [
+        "struct FretBackdropParams",
+        "const FRET_BACKDROP_DECODE_SRGB: u32 = 1u;",
+        "const FRET_BACKDROP_HAS_BLURRED: u32 = 2u;",
+        "@group(1) @binding(0) var fret_backdrop_sharp: texture_2d<f32>;",
+        "@group(1) @binding(1) var fret_backdrop_blurred: texture_2d<f32>;",
+        "@group(1) @binding(2) var fret_backdrop_sampler: sampler;",
+        "@group(1) @binding(3) var<uniform> fret_backdrop: FretBackdropParams;",
+        "fn fret_backdrop_decode_sharp(",
+        "fn fret_sample_backdrop_raw(",
+        "fn fret_sample_backdrop_blurred(",
+        "fn fret_backdrop_vibrancy(",
+    ] {
+        assert!(!QUAD_SHADER_PRELUDE.contains(symbol), "{symbol}");
+        assert_eq!(
+            QUAD_BACKDROP_SHADER_PRELUDE.matches(symbol).count(),
+            1,
+            "{symbol}"
+        );
+    }
+}
+
+#[test]
+fn backdrop_materials_reserve_groups_zero_and_one_and_keep_quad_admission_rules() {
+    let portable = MaterialAdmissionPolicy::portable();
+    let native = MaterialAdmissionPolicy::native();
+
+    for group in 0..=8 {
+        let source = format!("@group({group}) @binding(0) var samp: sampler;\n{ENTRY_POINTS}");
+        let module = format!("import fret::prelude;\n{source}");
+        for (policy, max) in [
+            (portable, 3),
+            (native, 7),
+            (portable.with_max_extra_bind_groups(1), 2),
+            (portable.with_max_extra_bind_groups(0), 1),
+        ] {
+            let wgsl = admit_backdrop_material_wgsl(&source, "vs_main", "fs_main", &policy);
+            let wesl = admit_backdrop_material_wesl(
+                &[ShaderModuleSource::new("app::glass", &module)],
+                "app::glass",
+                ShaderFeatureFlags::default(),
+                "vs_main",
+                "fs_main",
+                &policy,
+            );
+            if group == 0 {
+                assert_eq!(
+                    wgsl,
+                    Err(MaterialAdmissionError::ForbiddenGroupZeroDeclaration { binding: 0 })
+                );
+                assert_eq!(
+                    wesl,
+                    Err(MaterialAdmissionError::ForbiddenGroupZeroDeclaration { binding: 0 })
+                );
+            } else if group == 1 {
+                assert_eq!(
+                    wgsl,
+                    Err(MaterialAdmissionError::ForbiddenBackdropGroupDeclaration { binding: 0 })
+                );
+                assert_eq!(
+                    wesl,
+                    Err(MaterialAdmissionError::ForbiddenBackdropGroupDeclaration { binding: 0 })
+                );
+            } else if group <= max {
+                let (code, reflected) = wesl.unwrap();
+                assert_eq!(code.matches("struct FretBackdropParams").count(), 1);
+                assert_eq!(code.matches("var<uniform> fret_backdrop").count(), 1);
+                for reflection in [wgsl.unwrap(), reflected] {
+                    assert_eq!(reflection.bindings()[0].group(), group);
+                    assert_eq!(reflection.extra_bind_group_count(), group - 1);
+                    assert_eq!(reflection.sampler_binding_count(), 1);
+                    assert_eq!(
+                        (reflection.vertex_entry(), reflection.fragment_entry()),
+                        ("vs_main", "fs_main")
+                    );
+                    assert!(reflection.uses_fret_clip_coverage());
+                }
+            } else {
+                assert_eq!(
+                    wgsl,
+                    Err(MaterialAdmissionError::BindGroupOutOfRange {
+                        group,
+                        max_group: max,
+                    })
+                );
+                assert!(wesl.is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn backdrop_material_wgsl_and_wesl_reflect_payload_clip_and_non_glyph_identifiers() {
+    let source = r"
+diagnostic(off, derivative_uniformity);
+@group(2) @binding(0) var<uniform> glass_tint: vec4<f32>;
+@group(2) @binding(1) var atlas: texture_2d<f32>;
+
+@payload(glass, 0, 16)
+fn shade_glass(input: FretVertex) -> vec4<f32> {
+    let item = fret_instances[input.instance];
+    let params = fret_material_payload_vec4(item, 0u);
+    let clip = fret_clip_coverage(input, item.clip);
+    let raw = fret_sample_backdrop_raw(input.position.xy + fret_globals.layer_origin_px);
+    let blurred = fret_sample_backdrop_blurred(input.position.xy);
+    let vibrant = fret_backdrop_vibrancy(mix(raw.rgb, blurred.rgb, params.x), fret_backdrop.saturation);
+    let headroom = fret_hdr_headroom();
+    let color = vec4<f32>(vibrant * glass_tint.rgb * headroom, 1.0) * (clip * fret_material_opacity(item));
+    return fret_dither_sdr(fret_target_color(color), input.position.xy);
+}
+
+@vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FretVertex {
+    return fret_quad_vertex(v, i, 0.0);
+}
+
+@fragment fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
+    return shade_glass(input);
+}
+";
+    let policy = MaterialAdmissionPolicy::portable();
+    let (assembled, reflected) =
+        custom_backdrop_material_wgsl_source(source, "vs_main", "fs_main", &policy).unwrap();
+    assert_eq!(
+        reflected,
+        admit_backdrop_material_wgsl(source, "vs_main", "fs_main", &policy).unwrap()
+    );
+    assert!(!assembled.contains("@payload"));
+    assert!(
+        assembled
+            .find("diagnostic(off, derivative_uniformity);")
+            .unwrap()
+            < assembled.find("struct FretGlobals").unwrap()
+    );
+    assert_eq!(assembled.matches("struct FretBackdropParams").count(), 1);
+    assert_eq!(
+        assembled
+            .matches("fn fret_sample_backdrop_blurred(")
+            .count(),
+        1
+    );
+    assert_eq!(reflected.extra_bind_group_count(), 1);
+    assert_eq!(reflected.bindings().len(), 2);
+    assert_eq!(reflected.bindings()[0].group(), 2);
+    assert_eq!(reflected.bindings()[1].name(), "atlas");
+    assert_eq!(reflected.texture_binding_count(), 1);
+    assert!(reflected.uses_fret_clip_coverage());
+    assert_eq!(reflected.payload_fields().len(), 1);
+    assert_eq!(reflected.payload_fields()[0].name(), "glass");
+    assert_eq!(reflected.payload_words_referenced(), 0b1111);
+
+    let wesl_module = format!(
+        "import fret::prelude::{{FretVertex, FretBackdropParams, fret_globals, fret_backdrop, fret_instances, fret_quad_vertex, fret_clip_coverage, fret_material_opacity, fret_material_payload_vec4, fret_sample_backdrop_raw, fret_sample_backdrop_blurred, fret_backdrop_vibrancy, fret_hdr_headroom, fret_target_color, fret_dither_sdr}};\n{source}"
+    );
+    let (wesl_wgsl, wesl_reflected) = admit_backdrop_material_wesl(
+        &[ShaderModuleSource::new("app::frosted", &wesl_module)],
+        "app::frosted",
+        ShaderFeatureFlags::default(),
+        "vs_main",
+        "fs_main",
+        &policy,
+    )
+    .unwrap();
+    assert_eq!(wesl_wgsl.matches("struct FretBackdropParams").count(), 1);
+    assert_eq!(wesl_reflected.extra_bind_group_count(), 1);
+    assert!(wesl_reflected.uses_fret_clip_coverage());
+    assert_eq!(wesl_reflected.payload_words_referenced(), 0b1111);
+
+    let unclipped = r"
+@vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FretVertex {
+    return fret_quad_vertex(v, i, 0.0);
+}
+@fragment fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
+    return fret_sample_backdrop_raw(input.position.xy);
+}
+";
+    assert!(
+        !admit_backdrop_material_wgsl(unclipped, "vs_main", "fs_main", &policy)
+            .unwrap()
+            .uses_fret_clip_coverage()
+    );
+
+    let colliding =
+        format!("import fret::prelude;\nfn fret_sample_backdrop_raw() {{}}\n{ENTRY_POINTS}");
+    assert_eq!(
+        admit_backdrop_material_wesl(
+            &[ShaderModuleSource::new("app::bad", &colliding)],
+            "app::bad",
+            ShaderFeatureFlags::default(),
+            "vs_main",
+            "fs_main",
+            &policy,
+        ),
+        Err(MaterialAdmissionError::ComposeFailed(
+            ShaderComposeError::DuplicateSymbol {
+                symbol: "fret_sample_backdrop_raw".into(),
+                first: "fret::prelude".into(),
+                second: "app::bad".into(),
+            }
+        ))
+    );
+}

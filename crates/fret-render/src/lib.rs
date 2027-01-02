@@ -71,9 +71,11 @@ pub use quad_shader::{
     FRAME_SHADER_PRELUDE, GLYPH_SHADER_PRELUDE, MaterialAdmissionError, MaterialAdmissionPolicy,
     MaterialAdmissionReceipt, MaterialBindingKind, MaterialBindingReflection,
     MaterialBindingSummary, MaterialPayloadFieldReflection, MaterialShaderDigest,
-    MaterialShaderReflection, QUAD_SHADER_PRELUDE, ShaderComposeError, ShaderComposer,
-    ShaderFeatureFlags, ShaderModuleSource, admit_glyph_material_wesl, admit_glyph_material_wgsl,
-    admit_material_wesl, admit_material_wgsl, custom_glyph_material_wgsl_source,
+    MaterialShaderReflection, QUAD_BACKDROP_SHADER_PRELUDE, QUAD_SHADER_PRELUDE,
+    ShaderComposeError, ShaderComposer, ShaderFeatureFlags, ShaderModuleSource,
+    admit_backdrop_material_wesl, admit_backdrop_material_wgsl, admit_glyph_material_wesl,
+    admit_glyph_material_wgsl, admit_material_wesl, admit_material_wgsl,
+    custom_backdrop_material_wgsl_source, custom_glyph_material_wgsl_source,
     custom_material_wgsl_source,
 };
 pub use sprite::{

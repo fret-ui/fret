@@ -17,6 +17,8 @@ struct FretGlobals {
         r"
 }
 const FRET_SOFTWARE_SRGB: u32 = 1u;
+const FRET_DITHER_SDR: u32 = 32u;
+const FRET_DITHER_HARDWARE_SRGB: u32 = 64u;
 const FRET_ISOLATED_ATTACHMENT: u32 = 128u;
 const FRET_MIN_SURFACE_W: f32 = 1e-4;
 const FRET_CLIP_NONE: u32 = 0u;
@@ -353,25 +355,11 @@ fn fret_srgb_to_linear(rgb: vec3<f32>) -> vec3<f32> {
     return select(pow(base, vec3<f32>(2.4)), rgb / 12.92, rgb <= vec3<f32>(0.04045));
 }
 
-"
-    )
-    };
+fn fret_hdr_headroom() -> f32 {
+    let bits = fret_globals.flags & 0xffffff00u;
+    if bits == 0u { return 1.0; }
+    return bitcast<f32>(bits);
 }
-
-/// Shared frame layout used to compile Fret's private primitive shaders.
-#[doc(hidden)]
-pub const FRAME_SHADER_PRELUDE: &str = concat!(
-    frame_prelude!(
-        r"
-    primitive_aux_start: u32,
-    gamma_ratios: vec4<f32>,
-    glyph_contrast: f32,
-    time_seconds: f32,
-"
-    ),
-    r"
-const FRET_DITHER_SDR: u32 = 32u;
-const FRET_DITHER_HARDWARE_SRGB: u32 = 64u;
 
 fn fret_dither_sdr(color: vec4<f32>, position: vec2<f32>) -> vec4<f32> {
     if color.a <= 0.0 || (fret_globals.flags & FRET_DITHER_SDR) == 0u { return color; }
@@ -389,6 +377,24 @@ fn fret_dither_sdr(color: vec4<f32>, position: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(color.rgb + (2.0 * noise - 1.0) * amplitude, color.a);
 }
 
+"
+    )
+    };
+}
+
+/// Shared frame layout used to compile Fret's private primitive shaders.
+#[doc(hidden)]
+pub const FRAME_SHADER_PRELUDE: &str = concat!(
+    frame_prelude!(
+        r"
+    primitive_aux_start: u32,
+    gamma_ratios: vec4<f32>,
+    glyph_contrast: f32,
+    time_seconds: f32,
+    layer_origin_px: vec2<f32>,
+"
+    ),
+    r"
 fn fret_rect_clip_coverage(input: FretVertex, handle: u32) -> f32 {
     if handle == FRET_CLIP_NONE {
         if (fret_globals.flags & FRET_ISOLATED_ATTACHMENT) != 0u {
@@ -441,24 +447,19 @@ fn fret_simple_clip_coverage(input: FretVertex, handle: u32) -> f32 {
 "
 );
 
-/// WGSL ABI for custom materials. Prefix this to the shader or import its definitions with WESL.
-/// Fret owns group 0. The material may use groups 1 through 3 on the portable tier or
-/// 1 through 7 on the native tier, subject to host limits. The trailing members of
-/// `FretGlobals` are reserved. `fret_quad_vertex` emits a counterclockwise triangle strip
-/// for screen overlays and for world-space panels viewed from their local positive Z side.
-/// Call `fret_clip_coverage(input, item.clip)` with the instance's clip handle before divergent
-/// fragment control flow and multiply
-/// the premultiplied output by the coverage. `fret_target_color` applies HDR white and transfer.
-pub const QUAD_SHADER_PRELUDE: &str = concat!(
-    frame_prelude!(
-        r"
+macro_rules! quad_prelude {
+    () => {
+        concat!(
+            frame_prelude!(
+                r"
     reserved0: u32,
     reserved1: vec4<u32>,
     reserved2: u32,
     time_seconds: f32,
+    layer_origin_px: vec2<f32>,
 "
-    ),
-    r"
+            ),
+            r"
 struct FretMaterialInstance {
     bounds: vec4<f32>,
     payload: array<vec4<u32>, 4>,
@@ -477,6 +478,83 @@ fn fret_material_opacity(item: FretMaterialInstance) -> f32 { return item.opacit
 fn fret_material_payload_len(item: FretMaterialInstance) -> u32 { return item.payload_len; }
 fn fret_material_payload_vec4(item: FretMaterialInstance, i: u32) -> vec4<f32> {
     return bitcast<vec4<f32>>(item.payload[min(i, 3u)]);
+}
+"
+        )
+    };
+}
+
+/// WGSL ABI for custom materials. Prefix this to the shader or import its definitions with WESL.
+/// Fret owns group 0. The material may use groups 1 through 3 on the portable tier or
+/// 1 through 7 on the native tier, subject to host limits. The `reserved*` members of
+/// `FretGlobals` are reserved. `fret_quad_vertex` emits a counterclockwise triangle strip
+/// for screen overlays and for world-space panels viewed from their local positive Z side.
+/// Call `fret_clip_coverage(input, item.clip)` with the instance's clip handle before divergent
+/// fragment control flow and multiply
+/// the premultiplied output by the coverage. `fret_target_color` applies HDR white and transfer.
+pub const QUAD_SHADER_PRELUDE: &str = quad_prelude!();
+
+/// WGSL ABI for custom backdrop-sampling materials. Extends [`QUAD_SHADER_PRELUDE`] with
+/// Fret-owned group 1 bindings for the captured sharp and blurred backdrop textures, sampler,
+/// and [`FretBackdropParams`](QUAD_BACKDROP_SHADER_PRELUDE) uniform, plus sampling and vibrancy
+/// helpers. Fret owns groups 0 and 1; the material may use groups 2 through 3 on the portable
+/// tier or 2 through 7 on the native tier, subject to host limits.
+pub const QUAD_BACKDROP_SHADER_PRELUDE: &str = concat!(
+    quad_prelude!(),
+    r"
+struct FretBackdropParams {
+    origin_px: vec2<f32>,
+    extent_px: vec2<f32>,
+    blurred_scale: vec2<f32>,
+    blurred_extent_px: vec2<f32>,
+    flags: u32,
+    white_scale: f32,
+    saturation: f32,
+    reserved: u32,
+}
+const FRET_BACKDROP_DECODE_SRGB: u32 = 1u;
+const FRET_BACKDROP_HAS_BLURRED: u32 = 2u;
+@group(1) @binding(0) var fret_backdrop_sharp: texture_2d<f32>;
+@group(1) @binding(1) var fret_backdrop_blurred: texture_2d<f32>;
+@group(1) @binding(2) var fret_backdrop_sampler: sampler;
+@group(1) @binding(3) var<uniform> fret_backdrop: FretBackdropParams;
+
+fn fret_backdrop_decode_sharp(texel: vec4<f32>) -> vec4<f32> {
+    var rgb = texel.rgb;
+    if (fret_backdrop.flags & FRET_BACKDROP_DECODE_SRGB) != 0u && texel.a > 0.0 {
+        rgb = fret_srgb_to_linear(rgb / texel.a) * texel.a;
+    }
+    return vec4<f32>(rgb / max(fret_backdrop.white_scale, 1e-6), texel.a);
+}
+
+fn fret_sample_backdrop_raw(frag_pos_px: vec2<f32>) -> vec4<f32> {
+    let p = clamp(
+        frag_pos_px - fret_backdrop.origin_px,
+        vec2<f32>(0.5),
+        max(fret_backdrop.extent_px - 0.5, vec2<f32>(0.5)),
+    );
+    let uv = p / vec2<f32>(textureDimensions(fret_backdrop_sharp));
+    let texel = textureSampleLevel(fret_backdrop_sharp, fret_backdrop_sampler, uv, 0.0);
+    return fret_backdrop_decode_sharp(texel);
+}
+
+fn fret_sample_backdrop_blurred(frag_pos_px: vec2<f32>) -> vec4<f32> {
+    if (fret_backdrop.flags & FRET_BACKDROP_HAS_BLURRED) == 0u {
+        return fret_sample_backdrop_raw(frag_pos_px);
+    }
+    let p = clamp(
+        (frag_pos_px - fret_backdrop.origin_px) * fret_backdrop.blurred_scale,
+        vec2<f32>(0.5),
+        max(fret_backdrop.blurred_extent_px - 0.5, vec2<f32>(0.5)),
+    );
+    let uv = p / vec2<f32>(textureDimensions(fret_backdrop_blurred));
+    let texel = textureSampleLevel(fret_backdrop_blurred, fret_backdrop_sampler, uv, 0.0);
+    return vec4<f32>(texel.rgb / max(fret_backdrop.white_scale, 1e-6), texel.a);
+}
+
+fn fret_backdrop_vibrancy(rgb: vec3<f32>, saturation: f32) -> vec3<f32> {
+    let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return max(mix(vec3<f32>(luma), rgb, saturation), vec3<f32>(0.0));
 }
 "
 );
