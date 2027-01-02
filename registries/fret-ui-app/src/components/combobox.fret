@@ -720,7 +720,7 @@ export component Combobox(
                                         h: clamp(32dp, .fit, .unbounded),
                                         disabled: disabled,
                                     ) as export part retry: Skin<Paint> {
-                                        on click => emit self::retry()
+                                        on press => emit self::retry()
                                         text(retry_label)
                                     }
                                 }
@@ -843,7 +843,7 @@ export component TagInput(
                     h: clamp(32dp, .fit, .unbounded),
                     disabled: disabled,
                 ) as export part retry: Skin<Paint> {
-                    on click => emit self::retry()
+                    on press => emit self::retry()
                     text(retry_label)
                 }
             }
@@ -1114,7 +1114,7 @@ component TagEditor(
                         h: clamp(32dp, .fit, .unbounded),
                         disabled: disabled,
                     ) as export part error_retry: Skin<Paint> {
-                        on click => emit self::retry()
+                        on press => emit self::retry()
                         text(retry_label, overflow_wrap: .anywhere)
                     }
                 }

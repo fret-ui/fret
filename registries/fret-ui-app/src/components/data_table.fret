@@ -602,7 +602,7 @@ export component DataTable(
                                 )
                                     @state_scope(table_sort_head)
                                     as export part column: Skin<Paint, Typography> {
-                                    on click => emit self::sort(column.id)
+                                    on press => emit self::sort(column.id)
                                     SortHeading(label: column.label, direction: active_sort)
                                 }
                             } else if active_sort != .None {

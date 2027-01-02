@@ -277,7 +277,7 @@ component ToastDismiss(label: String) wraps headless::Button {
     frame(skin: CloseButtonSkin(coarse: $env.pointer_coarse), a11y_label: label)
         @wire(headless::Button::Trigger)
         as export part trigger: Skin<Paint> {
-        on click => emit self::dismiss()
+        on press => emit self::dismiss()
         icon($Icons.close, size: 0.875rem, stroke_width: 1.5dp, anchor: .center)
     }
 }

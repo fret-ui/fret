@@ -701,7 +701,7 @@ component CommandBackButton(label: String) wraps headless::Button {
         skin: CloseButtonSkin(coarse: $env.pointer_coarse),
         a11y_label: label,
     ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
-        on click => emit self::activate()
+        on press => emit self::activate()
         Icon(glyph: $Icons.chevron_left, size: 0.875rem, mirror_rtl: true, a11y: .decorative)
     }
 }
@@ -951,10 +951,9 @@ export component CommandPalette(
         when groups == null { item_metadata: matches ?? rows }
         when !modal { h: clamp(0dp, .fit, 100vh) }
         if has_slot(trigger) {
-            row(
-                key: "command_palette_trigger",
-                display: show_trigger ? .contents : .none,
-            ) @wire(headless::CommandPalette::Trigger) as export part trigger: Skin<Paint, Typography> {
+            row(key: "command_palette_trigger", display: show_trigger ? .contents : .none)
+                @wire(headless::CommandPalette::Trigger)
+                as export part trigger: Skin<Paint, Typography> {
                 slot trigger
             }
         } else {
@@ -965,7 +964,9 @@ export component CommandPalette(
                 align_y: .center,
                 a11y_label: trigger_label,
                 display: show_trigger ? .auto : .none,
-            ) @wire(headless::CommandPalette::Trigger) as export part trigger: Skin<Paint, Typography> {
+            )
+                @wire(headless::CommandPalette::Trigger)
+                as export part trigger: Skin<Paint, Typography> {
                 on click => emit self::open()
                 Icon(
                     glyph: $Icons.search,

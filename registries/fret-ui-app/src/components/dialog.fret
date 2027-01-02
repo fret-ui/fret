@@ -61,7 +61,7 @@ component DialogCloseIconButton(
         a11y_label: label,
         ...root,
     ) as export part close: Skin<Paint> {
-        on click => emit self::close()
+        on press => emit self::close()
         icon($Icons.close, size: 14dp, a11y: .decorative, anchor: .center)
     }
 }
@@ -75,7 +75,7 @@ component DialogCancelButton(label: String) {
         a11y_label: label,
         autofocus: true,
     ) as export part close: Skin<Paint> {
-        on click => emit self::close()
+        on press => emit self::close()
         text(label)
     }
 }

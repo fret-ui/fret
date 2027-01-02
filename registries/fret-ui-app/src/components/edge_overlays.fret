@@ -234,7 +234,7 @@ component EdgeCloseButton(
         skin: CloseButtonSkin(coarse: $env.pointer_coarse),
         a11y_label: label,
     ) as export part close: Skin<Paint, Typography> {
-        on click => emit self::close()
+        on press => emit self::close()
         icon($Icons.close, size: min(1rem, 20dp), a11y: .decorative, anchor: .center)
     }
 }

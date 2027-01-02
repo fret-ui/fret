@@ -675,7 +675,9 @@ export component TabBar(
                                         variant: .Ghost,
                                         size: .Sm,
                                         selected: overflow_open,
-                                    )
+                                    ) {
+                                        on activate => set overflow_open = !overflow_open
+                                    }
                                 }
                                 PopoverContent(
                                     pad: $AppTokens.space.xs,
