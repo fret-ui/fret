@@ -287,16 +287,67 @@ function modifiers(event) {
     (Number(event.getModifierState('NumLock')) << 5);
 }
 
+async function fetchWasmWithProgress(wasmUrl, onProgress) {
+  const response = await fetch(wasmUrl);
+  if (!response.ok) throw new Error(`Could not load WASM runtime (${response.status})`);
+  const total = Number(response.headers.get('content-length')) || 0;
+  if (!response.body || typeof ReadableStream !== 'function') {
+    onProgress?.({phase: 'compiling', ratio: 0.9, label: 'Compiling WebAssembly…', detail: ''});
+    return response;
+  }
+  let loaded = 0;
+  const reader = response.body.getReader();
+  const stream = new ReadableStream({
+    async pull(controller) {
+      const {done, value} = await reader.read();
+      if (done) {
+        onProgress?.({
+          phase: 'compiling',
+          ratio: 0.92,
+          label: 'Compiling WebAssembly…',
+          detail: `${(loaded / 1048576).toFixed(1)} MB`,
+        });
+        controller.close();
+        return;
+      }
+      loaded += value.byteLength;
+      const ratio = total > 0
+        ? Math.min(0.88, (loaded / total) * 0.88)
+        : Math.min(0.82, 0.08 + loaded / (20 * 1048576));
+      const mb = (loaded / 1048576).toFixed(1);
+      const detail = total > 0
+        ? `${mb} / ${(total / 1048576).toFixed(1)} MB (${Math.min(100, Math.round((loaded / total) * 100))}%)`
+        : `${mb} MB`;
+      onProgress?.({phase: 'downloading', ratio, label: 'Loading WebGPU / Canvas2D runtime…', detail});
+      controller.enqueue(value);
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+  return new Response(stream, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: {'Content-Type': 'application/wasm'},
+  });
+}
+
 export class PlayerView {
-  static async load(mode, onSample = () => {}) {
+  static async load(mode, onSample = () => {}, onProgress = null) {
     if (!hasWasm) return null;
     const moduleUrl = new URL('../demos/playground/pkg/fret_web_player.js', import.meta.url);
+    const wasmUrl = new URL('../demos/playground/pkg/fret_web_player_bg.wasm', import.meta.url);
     const uiFont = new URL('./fonts/InterVariable.ttf', import.meta.url);
     const monoFont = new URL('./fonts/JetBrainsMonoVariable.ttf', import.meta.url);
-    const [wasm, inter, mono] = await Promise.all([
-      import(moduleUrl), readAsset(uiFont, 'arrayBuffer'), readAsset(monoFont, 'arrayBuffer'),
+    onProgress?.({phase: 'starting', ratio: 0.04, label: 'Loading WebGPU / Canvas2D runtime…', detail: ''});
+    const [wasm, trackedWasm, inter, mono] = await Promise.all([
+      import(moduleUrl),
+      onProgress ? fetchWasmWithProgress(wasmUrl, onProgress) : Promise.resolve(undefined),
+      readAsset(uiFont, 'arrayBuffer'),
+      readAsset(monoFont, 'arrayBuffer'),
     ]);
-    await wasm.default();
+    await (trackedWasm ? wasm.default({module_or_path: trackedWasm}) : wasm.default());
+    onProgress?.({phase: 'ready', ratio: 0.98, label: 'Initializing WebGPU…', detail: ''});
     const monoBytes = new Uint8Array(mono);
     const player = new wasm.WebPlayer(new Uint8Array(inter), monoBytes, mode, isMac);
     return new PlayerView(wasm, player, onSample, monoBytes);
@@ -316,9 +367,20 @@ export class PlayerView {
     this.lastSampleAt = -Infinity;
     this.pointers = new Map();
     this.toggle.addEventListener('pointerdown', (event) => event.preventDefault());
-    this.toggle.addEventListener('click', () => this.setBackend(this.active?.kind === 'wgpu' ? 'cpu' : 'wgpu'));
+    this.toggle.addEventListener('click', (event) => {
+      const opt = event.target?.closest?.('[data-opt]')?.dataset.opt;
+      const target = (opt === 'wgpu' || opt === 'cpu')
+        ? opt
+        : (this.active?.kind === 'wgpu' ? 'cpu' : 'wgpu');
+      this.setBackend(target);
+    });
     this.bindInput();
     this.measure();
+  }
+
+  loadFresh(source) {
+    this.player.reset?.();
+    return this.loadSource(source);
   }
 
   loadSource(source) {
@@ -416,6 +478,7 @@ export class PlayerView {
           const name = pending.kind === 'wgpu' ? 'WebGPU (GPU)' : 'Canvas2D (CPU)';
           this.surface.dataset.backend = pending.kind;
           this.backendName.textContent = name;
+          this.toggle.dataset.activeBackend = pending.kind;
           this.toggle.setAttribute('aria-label', `GPU (WebGPU) ⇄ CPU (Canvas2D). Active renderer ${name}`);
           this.status.textContent = pending.note ? `${pending.note}. Rendering with ${name}.` : `Rendering with ${name}.`;
           this.lastSampleAt = -Infinity;

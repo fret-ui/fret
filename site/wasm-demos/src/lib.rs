@@ -145,6 +145,11 @@ impl WebPlayer {
             .map_err(error)
     }
 
+    /// Unmounts the active preview so the next `reload` starts with clean scroll, focus, and state.
+    pub fn reset(&mut self) {
+        self.session.reset_mount();
+    }
+
     pub fn reload(&mut self, code: &str) -> Result<JsValue, JsError> {
         let mut result = ReloadResult {
             diagnostics: Vec::new(),

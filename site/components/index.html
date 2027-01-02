@@ -129,47 +129,64 @@
 
           <div class="stage-card">
             <div class="stage-toolbar" role="toolbar" aria-label="Live preview controls">
-              <div class="toolbar-group" role="group" aria-label="Preview theme">
-                <span class="toolbar-label">Theme</span>
-                <div class="seg-group">
-                  <button type="button" data-theme-choice="dark" aria-pressed="true">Dark</button>
-                  <button type="button" data-theme-choice="light" aria-pressed="false">Light</button>
-                  <button type="button" data-theme-choice="pine" aria-pressed="false">Pine</button>
-                  <button type="button" data-theme-choice="hc" aria-pressed="false" title="High contrast">HC</button>
+              <div class="toolbar-row">
+                <div class="toolbar-cluster">
+                  <div class="toolbar-group" role="group" aria-label="Preview theme">
+                    <span class="toolbar-label">Theme</span>
+                    <div class="seg-group">
+                      <button type="button" data-theme-choice="dark" aria-pressed="true">Dark</button>
+                      <button type="button" data-theme-choice="light" aria-pressed="false">Light</button>
+                      <button type="button" data-theme-choice="pine" aria-pressed="false">Pine</button>
+                      <button type="button" data-theme-choice="hc" aria-pressed="false" title="High contrast">HC</button>
+                    </div>
+                  </div>
+
+                  <div class="toolbar-group" role="group" aria-label="Control density">
+                    <span class="toolbar-label">Density</span>
+                    <div class="seg-group">
+                      <button type="button" data-density-choice="compact" aria-pressed="false">Compact</button>
+                      <button type="button" data-density-choice="regular" aria-pressed="true">Regular</button>
+                      <button type="button" data-density-choice="comfortable" aria-pressed="false">Comfy</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="toolbar-group" role="group" aria-label="Text scale">
+                  <span class="toolbar-label">Scale</span>
+                  <div class="seg-group">
+                    <button type="button" data-scale-choice="1" aria-pressed="true">1×</button>
+                    <button type="button" data-scale-choice="1.25" aria-pressed="false">1.25×</button>
+                    <button type="button" data-scale-choice="1.5" aria-pressed="false">1.5×</button>
+                    <button type="button" data-scale-choice="2" aria-pressed="false">2×</button>
+                  </div>
                 </div>
               </div>
 
-              <div class="toolbar-group" role="group" aria-label="Control density">
-                <span class="toolbar-label">Density</span>
-                <div class="seg-group">
-                  <button type="button" data-density-choice="compact" aria-pressed="false">Compact</button>
-                  <button type="button" data-density-choice="regular" aria-pressed="true">Regular</button>
-                  <button type="button" data-density-choice="comfortable" aria-pressed="false">Comfy</button>
-                </div>
-              </div>
+              <div class="toolbar-row toolbar-row-secondary">
+                <div class="toolbar-cluster">
+                  <div class="toolbar-group" role="group" aria-label="Viewport width">
+                    <span class="toolbar-label">Width</span>
+                    <div class="seg-group">
+                      <button type="button" data-width-choice="0" aria-pressed="true">Auto</button>
+                      <button type="button" data-width-choice="390" aria-pressed="false">390px</button>
+                      <button type="button" data-width-choice="768" aria-pressed="false">768px</button>
+                      <button type="button" data-width-choice="1280" aria-pressed="false">1280px</button>
+                    </div>
+                  </div>
 
-              <div class="toolbar-group" role="group" aria-label="Viewport width">
-                <span class="toolbar-label">Width</span>
-                <div class="seg-group">
-                  <button type="button" data-width-choice="0" aria-pressed="true">Auto</button>
-                  <button type="button" data-width-choice="390" aria-pressed="false">390px</button>
-                  <button type="button" data-width-choice="768" aria-pressed="false">768px</button>
-                  <button type="button" data-width-choice="1280" aria-pressed="false">1280px</button>
+                  <div class="toolbar-group" role="group" aria-label="Text direction">
+                    <span class="toolbar-label">Dir</span>
+                    <button class="comp-tool-btn comp-dir-btn" id="rtl" type="button" aria-pressed="false" title="Toggle right-to-left layout">RTL</button>
+                  </div>
                 </div>
-              </div>
 
-              <div class="toolbar-group toolbar-group-end">
-                <button class="comp-tool-btn" id="rtl" type="button" aria-pressed="false" title="Toggle right-to-left layout">RTL</button>
-                <label class="scale-select-wrap" title="Text scale">
-                  <span class="visually-hidden">Text scale</span>
-                  <select id="text-scale" class="comp-tool-select" aria-label="Text scale">
-                    <option value="1" selected>1×</option>
-                    <option value="1.25">1.25×</option>
-                    <option value="1.5">1.5×</option>
-                    <option value="2">2×</option>
-                  </select>
-                </label>
-                <button class="comp-tool-btn" id="backend-toggle" type="button" disabled title="Switch between WebGPU and Canvas2D">WebGPU ⇄ CPU</button>
+                <div class="toolbar-group" role="group" aria-label="Active renderer">
+                  <span class="toolbar-label">Renderer</span>
+                  <button class="backend-switch" id="backend-toggle" type="button" disabled data-active-backend="wgpu" title="Click to switch between WebGPU (GPU) and Canvas2D (CPU)">
+                    <span class="backend-opt" data-opt="wgpu"><span class="backend-dot" aria-hidden="true"></span>WebGPU</span>
+                    <span class="backend-opt" data-opt="cpu"><span class="backend-dot" aria-hidden="true"></span>CPU</span>
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -177,7 +194,11 @@
               <div id="surface" class="stage-surface" tabindex="0" aria-label="Interactive Fret component preview" aria-describedby="canvas-keys">
                 <textarea id="ime-input" class="ime-input" tabindex="-1" aria-label="Fret canvas text input" autocomplete="off" autocapitalize="off" spellcheck="false" rows="1"></textarea>
                 <div id="player-placeholder" class="stage-placeholder">
-                  <p id="placeholder-message">Loading interactive WebGPU / Canvas2D player…</p>
+                  <p id="placeholder-message">Loading WebGPU / Canvas2D runtime…</p>
+                  <div class="stage-progress" id="placeholder-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="5" aria-label="Runtime loading progress">
+                    <div class="stage-progress-fill" id="placeholder-progress"></div>
+                  </div>
+                  <span id="placeholder-meta" class="stage-progress-meta"></span>
                 </div>
               </div>
             </div>

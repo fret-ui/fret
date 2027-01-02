@@ -266,6 +266,35 @@ async function main() {
     }
   });
 
+  const placeholderEl = byId('player-placeholder');
+  const placeholderMsg = byId('placeholder-message');
+  const placeholderTrack = byId('placeholder-progress-track');
+  const placeholderFill = byId('placeholder-progress');
+  const placeholderMeta = byId('placeholder-meta');
+
+  const setPlaceholderProgress = ({ratio, label, detail}) => {
+    if (!placeholderEl) return;
+    placeholderEl.dataset.error = 'false';
+    if (placeholderMsg && label) placeholderMsg.textContent = label;
+    if (placeholderTrack) {
+      placeholderTrack.hidden = false;
+      placeholderTrack.setAttribute('aria-valuenow', String(Math.round((ratio || 0) * 100)));
+    }
+    if (placeholderFill) placeholderFill.style.width = `${Math.max(4, Math.min(100, Math.round((ratio || 0) * 100)))}%`;
+    if (placeholderMeta) placeholderMeta.textContent = detail || '';
+  };
+
+  const showPlaceholderError = (err) => {
+    const msg = err?.message || String(err);
+    showError(statusEl, err);
+    if (!placeholderEl) return;
+    placeholderEl.hidden = false;
+    placeholderEl.dataset.error = 'true';
+    if (placeholderMsg) placeholderMsg.textContent = `Preview failed to mount: ${msg}`;
+    if (placeholderTrack) placeholderTrack.hidden = true;
+    if (placeholderMeta) placeholderMeta.textContent = '';
+  };
+
   // Player initialization
   const ensurePlayer = () => {
     if (playerPromise) return playerPromise;
@@ -278,19 +307,23 @@ async function main() {
         wakeEl.textContent = wakeParked ? 'Parked' : 'Active';
         wakeEl.dataset.parked = String(Boolean(wakeParked));
       }
-    }).then((loaded) => {
+    }, setPlaceholderProgress).then((loaded) => {
       view = loaded;
       if (!view) {
         byId('backend-name').textContent = 'Static build';
         byId('tel-fps').textContent = '—';
-        byId('placeholder-message').textContent =
-          'Live WebGPU / Canvas2D previews activate in WASM site builds (--with-wasm). Inspect code snippets and API reference below.';
+        if (placeholderTrack) placeholderTrack.hidden = true;
+        if (placeholderMeta) placeholderMeta.textContent = '';
+        if (placeholderMsg) {
+          placeholderMsg.textContent =
+            'Live WebGPU / Canvas2D previews activate in WASM site builds (--with-wasm). Inspect code snippets and API reference below.';
+        }
         statusEl.textContent = 'Static preview mode (build with --with-wasm for live canvas)';
       }
       return view;
     }).catch((err) => {
       playerPromise = null;
-      showError(statusEl, err);
+      showPlaceholderError(err);
       return null;
     });
     return playerPromise;
@@ -323,10 +356,11 @@ async function main() {
     const loadedView = await playerTask;
     if (gen !== loadGen || !loadedView || inDirectory) return;
     resizeStage();
-    const res = loadedView.loadSource(src);
+    const res = loadedView.loadFresh ? loadedView.loadFresh(src) : loadedView.loadSource(src);
     if (res.diagnostics.length) {
-      showError(statusEl, new Error(res.diagnostics[0].message));
+      showPlaceholderError(new Error(res.diagnostics[0].message));
     } else {
+      if (placeholderEl && loadedView.active) placeholderEl.hidden = true;
       syncTheme(false);
     }
   };

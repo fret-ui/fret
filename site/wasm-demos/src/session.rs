@@ -612,6 +612,15 @@ impl Session {
         }
     }
 
+    pub(crate) fn reset_mount(&mut self) {
+        if let Some(mut old_mount) = self.mount.take() {
+            old_mount.unmount(&mut self.tree, &mut self.store);
+        }
+        self.base = BaseRuntime::default();
+        self.liquid_glass_layout = None;
+        self.force_extract = true;
+    }
+
     pub(crate) fn reload(
         &mut self,
         blueprint: UiBlueprint,
