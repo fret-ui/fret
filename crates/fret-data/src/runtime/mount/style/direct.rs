@@ -3,7 +3,7 @@
 use fret_core::{NodeKind, layout::Length, runtime::StrRef};
 use fret_loader::schema::BuiltinProp;
 
-use super::super::{Property, dirty::Features, tree_error};
+use super::super::{Property, dirty::Features, paint, tree_error};
 use super::*;
 use crate::patch::TagSpec;
 
@@ -423,7 +423,8 @@ impl MountedBundle {
         if let Some((slot, text)) = patch.text {
             let rom = self.bundle.program.text_bytes();
             let resolved = tree.resolve_str(rom, text).ok_or(rom::INVALID)?;
-            node.projected_text_hash = Some(blake3_64(resolved.as_bytes()));
+            node.projected_text_hash =
+                (!node.is_display_site()).then(|| paint::text_content_hash(resolved));
             if self.host.inputs.capture_properties {
                 record(
                     slot,

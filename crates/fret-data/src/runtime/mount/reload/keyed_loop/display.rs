@@ -731,8 +731,23 @@ impl MountedBundle {
                     )?;
                     let id = admitted.id;
                     tree.set_item_group(id, seed.item_group);
-                    let node =
-                        seed.instantiate(admitted, NodeIdentity::Display, frame, parent_index);
+                    let display = seed.initial.is_some();
+                    #[cfg(all(test, feature = "source"))]
+                    let display = display && !style::FORCE_CASCADE.get();
+                    let identity = if display {
+                        NodeIdentity::Display
+                    } else {
+                        let instance = &self.bundle.instances[frame];
+                        let owner = &self.bundle.rom.owners[&instance.owner];
+                        site_identity(
+                            &self.bundle.program,
+                            instance.identity,
+                            owner,
+                            seed.record as usize,
+                        )?
+                        .into()
+                    };
+                    let node = seed.instantiate(admitted, identity, frame, parent_index);
                     let slot = self.bundle.nodes.insert(&mut live.vacant_nodes, node);
                     if i == 0
                         && let Some(plan) = &self.bundle.nodes[slot].initial

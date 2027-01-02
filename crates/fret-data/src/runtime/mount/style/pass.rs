@@ -740,7 +740,8 @@ impl MountedBundle {
                     let reference = fret_core::runtime::StrRef::from_rom(0, value.len() as u32)
                         .ok_or(rom::INVALID)?;
                     tree.set_node_text_from_str_ref(id, value.as_bytes(), reference);
-                    node.projected_text_hash = Some(fret_loader::blake3_64(value.as_bytes()));
+                    node.projected_text_hash =
+                        (!node.is_display_site()).then(|| paint::text_content_hash(value));
                 }
             }
             if max_lines.is_some() || truncate != fret_core::text::TextOverflow::Clip {

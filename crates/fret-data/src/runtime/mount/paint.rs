@@ -31,7 +31,7 @@ impl MountedBundle {
             let Some(edit) = tree.text_edit(id) else {
                 continue;
             };
-            if edit.config().is_none() || fret_loader::blake3_64(edit.draft().as_bytes()) == hash {
+            if edit.config().is_none() || text_content_hash(edit.draft()) == hash {
                 image.nodes[index].projected_text_hash = Some(hash);
             }
         }
@@ -354,6 +354,12 @@ pub(super) fn clip_path(
     fret_core::ClipPath::polygon(points)
 }
 
+pub(super) fn text_content_hash(text: &str) -> u64 {
+    #[cfg(test)]
+    super::identity::TEXT_HASHES.update(|n| n + 1);
+    fret_loader::blake3_64(text.as_bytes())
+}
+
 pub(super) fn set_display_text(
     tree: &mut UiTree,
     retained: &super::Retained,
@@ -376,9 +382,7 @@ pub(super) fn set_display_text(
                 return Ok(());
             }
         } else {
-            #[cfg(test)]
-            super::identity::TEXT_HASHES.update(|n| n + 1);
-            let hash = fret_loader::blake3_64(resolved.as_bytes());
+            let hash = text_content_hash(resolved);
             *projected_hash = Some(hash);
             if !is_rich && previous_hash == Some(hash) {
                 return Ok(());
@@ -637,7 +641,7 @@ pub(super) fn secret_editor_text_changed(
     text: &str,
     previous_hash: Option<u64>,
 ) -> (u64, bool) {
-    let hash = fret_loader::blake3_64(text.as_bytes());
+    let hash = text_content_hash(text);
     if previous_hash == Some(hash) {
         return (hash, false);
     }

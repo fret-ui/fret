@@ -499,7 +499,9 @@ impl<'a> PriorState<'a> {
         image: &super::super::MountedImage,
         next: &super::super::Retained,
     ) -> Option<&super::super::Retained> {
-        if next.is_display_site() {
+        // Materialize deferred display rows before any early lookup so eager
+        // and lazy candidates observe the same set and cross-map ambiguity.
+        if !self.indices.pending_display.is_empty() {
             self.index_display(None);
         }
         self.lookup_node(next.identity_key(image, self.indices.mode), next)
