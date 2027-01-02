@@ -11,6 +11,7 @@ pub(super) fn underline_pattern_coverage(
     [px, py]: [f32; 2],
     [w, h]: [f32; 2],
     footprint: Footprint,
+    crisp: bool,
 ) -> f32 {
     let packed = pattern.pack_params();
     let (period, thickness) = QuadPattern::unpack_params(packed);
@@ -23,13 +24,13 @@ pub(super) fn underline_pattern_coverage(
         distance: px.abs() - 0.5 * w,
         aa: cap_aa,
     }
-    .coverage(0.0);
+    .coverage(0.0, crisp);
     let band_aa = normal_width([0.0, 1.0], footprint);
     let band_cov = Edge {
         distance: py.abs() - 0.5 * h,
         aa: band_aa,
     }
-    .coverage(0.0);
+    .coverage(0.0, crisp);
     let box_cov = cap_cov * band_cov;
     if box_cov <= 0.0 {
         return 0.0;
@@ -49,7 +50,7 @@ pub(super) fn underline_pattern_coverage(
             let dist = (py - y_wave).abs() * inv_norm - half_thick;
             let normal = [-slope * inv_norm, inv_norm];
             let aa = normal_width(normal, footprint);
-            Edge { distance: dist, aa }.coverage(0.0) * box_cov
+            Edge { distance: dist, aa }.coverage(0.0, crisp) * box_cov
         }
         QuadPattern::DottedUnderline { .. } => {
             let cell_x = u - ((u / period).floor() + 0.5) * period;
@@ -64,7 +65,7 @@ pub(super) fn underline_pattern_coverage(
                 distance: dist - half_thick,
                 aa,
             }
-            .coverage(0.0)
+            .coverage(0.0, crisp)
                 * box_cov
         }
         QuadPattern::DashedUnderline { .. } => {
@@ -74,18 +75,24 @@ pub(super) fn underline_pattern_coverage(
                 distance: cell_x.abs() - dash_half,
                 aa: cap_aa,
             }
-            .coverage(0.0);
+            .coverage(0.0, crisp);
             let dy_cov = Edge {
                 distance: py.abs() - half_thick,
                 aa: band_aa,
             }
-            .coverage(0.0);
+            .coverage(0.0, crisp);
             dx_cov.min(dy_cov) * box_cov
         }
     }
 }
 
-pub(super) fn dash_coverage([x, y]: [f32; 2], shape: RoundBox, min_period: f32, aa: f32) -> f32 {
+pub(super) fn dash_coverage(
+    [x, y]: [f32; 2],
+    shape: RoundBox,
+    min_period: f32,
+    aa: f32,
+    crisp: bool,
+) -> f32 {
     let Radii::Circular(radii) = shape.radii else {
         return 1.0;
     };
@@ -137,5 +144,9 @@ pub(super) fn dash_coverage([x, y]: [f32; 2], shape: RoundBox, min_period: f32, 
     let count = (perimeter / min_period).round_ties_even().max(1.0);
     let period = (perimeter / count).max(MIN_AA);
     let phase = ((along / period + 0.5).fract() - 0.5).abs();
-    unit(0.5 - (phase - 0.3) * period / aa)
+    if crisp {
+        f32::from(phase <= 0.3)
+    } else {
+        unit(0.5 - (phase - 0.3) * period / aa)
+    }
 }

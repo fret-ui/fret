@@ -104,6 +104,10 @@ impl<A: HostApp> Driver<A> {
         #[cfg(feature = "devtools")]
         let upload_start = ui.inspector.measure();
         cpu.sync_uploads(&host.rendering.uploads)?;
+        cpu.renderer.set_crisp_edges(host.config.crisp_edges);
+        cpu.renderer
+            .glyph_cache_mut()
+            .set_text_render_mode(host.config.text_render_mode);
         #[cfg(feature = "devtools")]
         let upload = upload_start.map_or(Duration::ZERO, |start| start.elapsed());
         let frame = PresentFrame {
@@ -212,6 +216,10 @@ impl<A: HostApp> Driver<A> {
             #[cfg(feature = "devtools")]
             let upload_start = Instant::now();
             cpu.sync_uploads(&host.rendering.uploads)?;
+            cpu.renderer.set_crisp_edges(host.config.crisp_edges);
+            cpu.renderer
+                .glyph_cache_mut()
+                .set_text_render_mode(host.config.text_render_mode);
             #[cfg(feature = "devtools")]
             let upload = upload_start.elapsed();
             let mut damage = dock.cpu_damage.finish(window.coordinates.mapping());

@@ -15,7 +15,7 @@ use crate::{DirtyFlags, NodeId, TreeError, UiTree, UiValue};
 
 pub use crate::runtime::{ThemeMetricValue, ThemeScopeDiff};
 
-use super::{NodeLinks, slot_index, text_scratch::TextEffects};
+use super::{NodeLinks, slot_index, text_scratch::TextEffects, update_sparse};
 
 /// Authored foreground color intent for text and icons.
 ///
@@ -149,6 +149,7 @@ struct FrozenTypography {
     foreground: Option<Color>,
     effects: TextEffects,
     decoration: Option<crate::text::TextDecoration>,
+    render_mode: Option<fret_render::TextRenderMode>,
     optical_control: Option<bool>,
     vertical_align: Option<TextVerticalAlign>,
 }
@@ -163,6 +164,7 @@ pub(crate) struct ThemeScopes {
     portal_roots: FxHashSet<NodeId>,
     metrics: TextMetricsPool,
     typography: SparseSecondaryMap<NodeId, Typography>,
+    render_modes: SparseSecondaryMap<NodeId, fret_render::TextRenderMode>,
     layout: SparseSecondaryMap<NodeId, [Option<(Token, Length)>; 6]>,
     geometry_spines: ThemeGeometrySpines,
     contrast_sources: FxHashMap<ThemeScopeId, [u64; 4]>,
@@ -189,6 +191,7 @@ impl ThemeScopes {
             && !self.portal_roots.contains(&id)
             && !self.metric_scopes.contains_key(id)
             && !self.typography.contains_key(id)
+            && !self.render_modes.contains_key(id)
             && !self.layout.contains_key(id)
             && !self.frozen.contains_key(id)
             && !self.contrast_readers.contains_key(id)
@@ -495,6 +498,28 @@ impl ThemeScopes {
         self.frozen.get(id)?.decoration
     }
 
+    pub(super) fn resolve_render_mode(
+        &self,
+        id: NodeId,
+        links: &SlotMap<NodeId, NodeLinks>,
+    ) -> Option<fret_render::TextRenderMode> {
+        if let Some(frozen) = self.frozen.get(id) {
+            return frozen.render_mode;
+        }
+        if self.render_modes.is_empty() {
+            return None;
+        }
+        for node in self.lexical_ancestry(id, links) {
+            if let Some(&mode) = self.render_modes.get(node) {
+                return Some(mode);
+            }
+            if self.is_typography_reset(node) {
+                break;
+            }
+        }
+        None
+    }
+
     pub(crate) fn resolve_text_style<'a>(
         &'a self,
         id: NodeId,
@@ -502,6 +527,9 @@ impl ThemeScopes {
         viewport: ViewportMetrics,
         mut style: ResolvedTextStyle<'a>,
     ) -> ResolvedTextStyle<'a> {
+        if let Some(mode) = self.resolve_render_mode(id, links) {
+            style.render_mode = mode;
+        }
         let slots = self.projected(id, links);
         let Some(metrics) = self.metrics.get(slots.metrics_id) else {
             return style;
@@ -1000,6 +1028,39 @@ impl UiTree {
         locales.insert(id, name.into());
         self.invalidate_global_paint();
         Some(id)
+    }
+
+    /// Publishes an inheritable glyph raster mode override (`text_render_mode`) at a lexical node.
+    pub fn set_node_text_render_mode(
+        &mut self,
+        id: NodeId,
+        mode: Option<fret_render::TextRenderMode>,
+    ) {
+        if !self.links.contains_key(id) || self.is_exiting_snapshot(id) {
+            return;
+        }
+        if mode.is_some() {
+            self.note(id, Caps::THEME);
+        }
+        if update_sparse(&mut self.theme_scopes.render_modes, id, mode) {
+            self.mark_subtree_paint(id);
+            self.mark_dirty(id, DirtyFlags::PAINT);
+            if !self.children(id).is_empty() || self.theme_scopes.has_lexical_children(id) {
+                self.dirty_visuals = true;
+                self.invalidate_global_paint();
+            }
+        }
+    }
+
+    /// Resolves the effective inherited `TextRenderMode` at a lexical node, falling back to
+    /// the node's direct `TextStyle::render_mode` (or `TextRenderMode::Auto`).
+    pub fn resolve_node_text_render_mode(&self, id: NodeId) -> fret_render::TextRenderMode {
+        self.theme_scopes
+            .resolve_render_mode(id, &self.links)
+            .unwrap_or_else(|| {
+                self.text_style(id)
+                    .map_or(fret_render::TextRenderMode::Auto, |style| style.render_mode)
+            })
     }
 
     /// Sets the eleven inheritable fields selected by `overrides` at a lexical node.
@@ -1976,6 +2037,7 @@ impl UiTree {
         }
         theme.forget_metric_reader(id);
         theme.typography.remove(id);
+        theme.render_modes.remove(id);
         theme.layout.remove(id);
         theme.frozen.remove(id);
         theme.geometry_spines.remove(id);
@@ -2022,6 +2084,9 @@ impl UiTree {
             let base = crate::text::TextStyle::defaulted(self.text_style(id)).decoration;
             self.resolve_node_text_decoration(id, base)
         });
+        let render_mode = is_text
+            .then(|| self.theme_scopes.resolve_render_mode(id, &self.links))
+            .flatten();
         let metrics = self
             .theme_scopes
             .metrics
@@ -2065,6 +2130,7 @@ impl UiTree {
                 foreground,
                 effects,
                 decoration,
+                render_mode,
                 optical_control,
                 vertical_align,
             },

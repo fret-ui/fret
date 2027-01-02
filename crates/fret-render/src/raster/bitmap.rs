@@ -158,6 +158,7 @@ impl Decoder {
         font: &FontRef<'_>,
         strike: &BitmapGlyph<'_>,
         size: f32,
+        nearest: bool,
         image: &mut RasterImage,
     ) -> Option<()> {
         let scale = [size / strike.ppem_x, size / strike.ppem_y];
@@ -174,6 +175,12 @@ impl Decoder {
         };
         if target == source {
             image.data.extend_from_slice(&self.decoded);
+        } else if nearest {
+            if content == RasterContent::Color {
+                resize_nearest::<4>(&self.decoded, source, target, &mut image.data);
+            } else {
+                resize_nearest::<1>(&self.decoded, source, target, &mut image.data);
+            }
         } else if content == RasterContent::Color {
             self.resize::<4>(source, target, &mut image.data);
         } else {
@@ -389,6 +396,25 @@ fn resize_axis<const N: usize>(
                 out[dest + i] = (sum[i] * divide * 255.0) as u8;
             }
             out[dest + N - 1] = (alpha * normalize * 255.0) as u8;
+        }
+    }
+}
+
+fn resize_nearest<const N: usize>(
+    input: &[u8],
+    [sw, sh]: [u32; 2],
+    [dw, dh]: [u32; 2],
+    out: &mut Vec<u8>,
+) {
+    let (sw, sh, dw, dh) = (sw as usize, sh as usize, dw as usize, dh as usize);
+    out.resize(dw * dh * N, 0);
+    for dy in 0..dh {
+        let sy = ((dy * sh) / dh).min(sh - 1);
+        for dx in 0..dw {
+            let sx = ((dx * sw) / dw).min(sw - 1);
+            let src = (sy * sw + sx) * N;
+            let dst = (dy * dw + dx) * N;
+            out[dst..dst + N].copy_from_slice(&input[src..src + N]);
         }
     }
 }

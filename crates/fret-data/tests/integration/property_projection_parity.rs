@@ -2773,3 +2773,130 @@ export component Main() {
         "truncate: .middle without max_lines must stay single-line: short={short_bounds:?} wrapped={wrapped_bounds:?}"
     );
 }
+
+#[test]
+fn text_render_mode_dsl_inherits_resets_and_emits_glyph_run_flags() {
+    let scene = Scene::from_source(
+        r#"@fret(1)
+export component Main() {
+    col(text_render_mode: .pixel_crisp) {
+        text &inherited("Crisp")
+        text &override_sdf("Vector", text_render_mode: .sdf)
+        text &override_mtsdf("Sharp", text_render_mode: .mtsdf)
+        col(typography_boundary: .reset) {
+            text &after_reset("Auto")
+        }
+    }
+}
+"#,
+    );
+    assert_eq!(
+        scene
+            .tree
+            .resolve_node_text_render_mode(scene.node("inherited")),
+        fret_render::TextRenderMode::PixelCrisp {
+            base_ppem: 0,
+            world_aa: false,
+        }
+    );
+    assert_eq!(
+        scene
+            .tree
+            .resolve_node_text_render_mode(scene.node("override_sdf")),
+        fret_render::TextRenderMode::Sdf
+    );
+    assert_eq!(
+        scene
+            .tree
+            .resolve_node_text_render_mode(scene.node("override_mtsdf")),
+        fret_render::TextRenderMode::Mtsdf
+    );
+    assert_eq!(
+        scene
+            .tree
+            .resolve_node_text_render_mode(scene.node("after_reset")),
+        fret_render::TextRenderMode::Auto
+    );
+}
+
+#[test]
+fn image_and_sprite_unify_src_nine_slice_and_radial_fill_in_any_order() {
+    let (bundle, textures) = image_app(
+        r#"@fret(1)
+export component Main() {
+    col {
+        image &img_nine(
+            nine_slice: { start: 8px, top: 8px, end: 8px, bottom: 8px },
+            nine_slice_x: .tile,
+            radial_fill: 0.75,
+            sampling: .nearest,
+            src: asset("assets/photo.png"),
+        )
+        sprite &spr_src(
+            src: asset("assets/photo.png"),
+            nine_slice: { start: 4px, top: 4px, end: 4px, bottom: 4px },
+            radial_fill: 0.5,
+            sampling: .nearest,
+        )
+        nine_slice &ns_src(
+            src: asset("assets/photo.png"),
+            nine_slice: { start: 6px, top: 6px, end: 6px, bottom: 6px },
+            omit_center: true,
+        )
+    }
+}
+"#,
+    );
+    let scene = Scene::new(
+        &bundle,
+        DataStore::new(),
+        BundleMountOptions::default().with_textures(&textures),
+    );
+
+    for (name, expected_inset, expected_radial) in [
+        ("img_nine", 8.0, Some(0.75)),
+        ("spr_src", 4.0, Some(0.5)),
+        ("ns_src", 6.0, None),
+    ] {
+        let id = scene.node(name);
+        let Some(NodeKind::Sprite {
+            texture,
+            nine_slice,
+            ..
+        }) = scene.tree.kind(id)
+        else {
+            panic!(
+                "{name} should project to NodeKind::Sprite, got {:?}",
+                scene.tree.kind(id)
+            );
+        };
+        assert_eq!(*texture, TextureId(7), "{name} texture");
+        assert_eq!(
+            nine_slice.map(|n| n.left),
+            Some(expected_inset),
+            "{name} nine_slice"
+        );
+        assert_eq!(
+            scene.tree.sprite_radial_fill(id).map(|r| r.amount()),
+            expected_radial,
+            "{name} radial_fill"
+        );
+    }
+    assert_eq!(
+        scene
+            .tree
+            .nine_slice_style(scene.node("img_nine"))
+            .horizontal_stretch,
+        fret_render::AxisStretchMode::Tile
+    );
+    assert!(
+        scene
+            .tree
+            .nine_slice_style(scene.node("ns_src"))
+            .omit_center
+    );
+    assert_eq!(
+        scene.style("img_nine").texture_sampling,
+        TextureSampling::Nearest
+    );
+}

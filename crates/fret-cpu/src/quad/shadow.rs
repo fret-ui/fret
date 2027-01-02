@@ -92,6 +92,7 @@ pub(super) fn paint_shadows(
     point: [f32; 2],
     footprint: Footprint,
     inset_coverage: Option<f32>,
+    crisp: bool,
 ) -> Pixel {
     let mut color = CLEAR;
     for shadow in shadows {
@@ -101,7 +102,7 @@ pub(super) fn paint_shadows(
         let p = [point[0] - shadow.offset[0], point[1] - shadow.offset[1]];
         let mask = match &shadow.mask {
             Mask::Empty => 0.0,
-            Mask::Sharp(shape) => shape.edge(p, footprint).coverage(0.0),
+            Mask::Sharp(shape) => shape.edge(p, footprint).coverage(0.0, crisp),
             Mask::Blurred(shape) => shape.coverage(p),
         };
         let weight = match inset_coverage {
@@ -293,8 +294,8 @@ mod tests {
             for y in 0..44 {
                 for x in 0..86 {
                     let point = [(x as f32 + 0.5) * 0.75, y as f32 + 0.5];
-                    let expected = quad.paint_clipped(style, point, 1.0, 1.0);
-                    let (actual, dither) = edge.paint(point);
+                    let expected = quad.paint_clipped(style, point, 1.0, 1.0, false);
+                    let (actual, dither) = edge.paint(point, false);
                     assert_eq!(actual, expected, "{point:?}");
                     let actual = if dither {
                         dither_srgb(actual, x, y)

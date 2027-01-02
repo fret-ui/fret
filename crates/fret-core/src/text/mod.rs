@@ -59,7 +59,10 @@ pub use filter::{
     BeforeInputText, FilterMode, InputCharset, InputEdit, InputRejection, InputRewrite,
     InputRewriter, InputTextContext, InputTransformation, InputValidator,
 };
-pub use fret_render::TextRenderMode;
+pub use fret_render::{
+    BitmapAtlasPage, BitmapFontColorMode, BitmapFontError, BmFontDesc, GridBitmapFontDesc,
+    TextRenderMode,
+};
 pub use geometry::{Caret, PreparedTextGeometry};
 pub use ime::{EnterKeyHint, ImeCommitStamp, ImePurpose, ImeQuery, InputMode, Utf16Range};
 pub use reveal::{
@@ -573,7 +576,7 @@ text_styles! {
         "coverage" => TextRenderMode::Coverage,
         "sdf" => TextRenderMode::Sdf,
         "mtsdf" => TextRenderMode::Mtsdf,
-        "pixel-crisp" => TextRenderMode::PixelCrisp { base_ppem: 0, world_aa: false },
+        "pixel-crisp" | "pixel_crisp" => TextRenderMode::PixelCrisp { base_ppem: 0, world_aa: false },
         _ => return None,
     },
     /// Optional offset shadow painted under glyphs.

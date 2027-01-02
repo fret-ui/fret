@@ -62,6 +62,7 @@ pub(super) struct FrameStyle {
     pub time_seconds: f32,
     pub gamma: Option<super::GammaParams>,
     pub transfer: Option<fret_render::ColorTransfer>,
+    pub crisp_edges: bool,
     prefer_sdr_layers: bool,
 }
 
@@ -239,6 +240,11 @@ impl<'a> PrepareConfig<'a> {
     /// Chooses 4-byte sRGB intermediates for SDR content.
     pub fn with_prefer_sdr_layers(mut self, prefer: bool) -> Self {
         self.style.prefer_sdr_layers = prefer;
+        self
+    }
+    /// Disables 1px anti-aliasing fringes on rounded shapes, borders, lines, and clips.
+    pub fn with_crisp_edges(mut self, enabled: bool) -> Self {
+        self.style.crisp_edges = enabled;
         self
     }
     /// Applies the preset's layer preference. Explicit choices may follow.

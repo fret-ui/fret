@@ -129,7 +129,7 @@ fn fs_simple_clipped(input: FretVertex) -> @location(0) vec4<f32> {
 }
 
 fn sdf_coverage(distance: f32, aa: f32) -> f32 {
-    return clamp(0.5 - distance / aa, 0.0, 1.0);
+    return fret_edge_coverage(distance, aa);
 }
 
 fn inner_contour_coverage(p: vec2<f32>, half_size: vec2<f32>, radii: FretRadii,

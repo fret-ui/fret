@@ -520,6 +520,7 @@ fn compiler_keywords_and_capabilities_follow_loader_schema() {
         ("direction", schema::DirectionKeyword::NAMES),
         ("fit", schema::FitKeyword::NAMES),
         ("sampling", schema::SamplingKeyword::NAMES),
+        ("text_render_mode", schema::TextRenderModeKeyword::NAMES),
         ("visible_chars_mode", schema::VisibleCharsModeKeyword::NAMES),
         ("border_style", schema::BorderStyleKeyword::NAMES),
         ("blend_mode", schema::BlendModeKeyword::NAMES),

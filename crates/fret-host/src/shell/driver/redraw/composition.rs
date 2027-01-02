@@ -151,6 +151,10 @@ impl HostSession {
         list.set_font_scope(self.text.font_scope());
         cpu.sync_uploads(&self.rendering.uploads)?;
         cpu.renderer.set_clear_color(self.config.clear_color);
+        cpu.renderer.set_crisp_edges(self.config.crisp_edges);
+        cpu.renderer
+            .glyph_cache_mut()
+            .set_text_render_mode(self.config.text_render_mode);
         let rgba = crate::cpu::render_rgba(
             &mut cpu.renderer,
             PresentFrame {

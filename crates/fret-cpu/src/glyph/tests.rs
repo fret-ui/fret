@@ -182,6 +182,7 @@ fn glyph_scale_animation_reuses_masks_and_keeps_resting_dpr_size() {
             MaskFont::Scoped(SCOPE),
             GlyphVariant::new(glyph.key, 0, 0, false),
             BakedGlyphRepresentation::Coverage,
+            false,
         );
         assert!(cache.index.contains_key(&resting_key), "DPR {dpr}");
 

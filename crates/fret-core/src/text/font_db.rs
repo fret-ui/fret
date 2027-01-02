@@ -1,6 +1,9 @@
 //! Ordered font sources and immutable render-time font resolution.
 use super::{Blob, GenericFamily, GlyphFont, cache};
-use fret_render::{FontInstanceKey, FontResolver, FontScope, FontSource, extract_ttc_face};
+use fret_render::{
+    BitmapFontError, BmFontDesc, FontInstanceKey, FontResolver, FontScope, FontSource,
+    GridBitmapFontDesc, compile_bmfont_sfnt, compile_grid_bitmap_font_sfnt, extract_ttc_face,
+};
 use parley::{
     FontContext,
     fontique::{Collection, CollectionOptions, FamilyId, SourceCache},
@@ -17,12 +20,15 @@ use std::{
 };
 
 /// Failure to register one explicitly selected face.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum FontRegistrationError {
     /// The SFNT directory or requested collection index is invalid.
     #[error(transparent)]
     Ttc(#[from] fret_render::TtcError),
+    /// The bitmap font descriptor or atlas could not be compiled.
+    #[error(transparent)]
+    Bitmap(#[from] BitmapFontError),
     /// The selected face has no usable family or font metadata.
     #[error("no usable font face")]
     NoValidFace,
@@ -138,6 +144,41 @@ impl FontSet {
         face_index: u32,
     ) -> Result<RegisteredFontFace, FontRegistrationError> {
         self.push_standalone(single_face(bytes, face_index, copy_blob)?, face_index)
+    }
+
+    /// Compiles an AngelCode BMFont text descriptor (`.fnt`) and its RGBA8 atlas pages into
+    /// an in-memory OpenType bitmap font (`EBLC`/`EBDT` or `CBLC`/`CBDT`) and adds it to the set.
+    pub fn try_with_bmfont(mut self, desc: &BmFontDesc<'_>) -> Result<Self, FontRegistrationError> {
+        self.try_push_bmfont(desc)?;
+        Ok(self)
+    }
+
+    /// Compiles an AngelCode BMFont into the set and returns its registered face metadata.
+    pub fn try_push_bmfont(
+        &mut self,
+        desc: &BmFontDesc<'_>,
+    ) -> Result<RegisteredFontFace, FontRegistrationError> {
+        let sfnt = compile_bmfont_sfnt(desc)?;
+        self.push_standalone(Blob::new(Arc::new(sfnt)), 0)
+    }
+
+    /// Compiles a monospace grid spritesheet into an in-memory OpenType bitmap font
+    /// (`EBLC`/`EBDT` or `CBLC`/`CBDT`) and adds it to the set.
+    pub fn try_with_grid_font(
+        mut self,
+        desc: &GridBitmapFontDesc<'_>,
+    ) -> Result<Self, FontRegistrationError> {
+        self.try_push_grid_font(desc)?;
+        Ok(self)
+    }
+
+    /// Compiles a monospace grid bitmap font into the set and returns its registered face metadata.
+    pub fn try_push_grid_font(
+        &mut self,
+        desc: &GridBitmapFontDesc<'_>,
+    ) -> Result<RegisteredFontFace, FontRegistrationError> {
+        let sfnt = compile_grid_bitmap_font_sfnt(desc)?;
+        self.push_standalone(Blob::new(Arc::new(sfnt)), 0)
     }
 
     fn push_standalone(
@@ -502,5 +543,97 @@ impl FontResolver for FontSnapshot {
 
     fn resolve_font_key(&self, id: u32) -> Option<FontInstanceKey> {
         self.font(id).map(GlyphFont::instance_key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::{
+        BitmapAtlasPage, BmFontDesc, GridBitmapFontDesc, ParagraphShapeRequest, ShapedParagraph,
+        TextLayoutCache, TextStyle,
+    };
+
+    fn make_atlas(color: [u8; 4]) -> Vec<u8> {
+        let mut rgba = vec![0u8; 16 * 8 * 4];
+        for y in 1..7 {
+            for x in 1..7 {
+                let i = (y * 16 + x) * 4;
+                rgba[i..i + 4].copy_from_slice(&color);
+                let j = (y * 16 + x + 8) * 4;
+                rgba[j..j + 4].copy_from_slice(&color);
+            }
+        }
+        rgba
+    }
+
+    #[test]
+    fn font_set_grid_and_bmfont_shape_through_parley_with_kerning() {
+        let white = make_atlas([255, 255, 255, 255]);
+        let gold = make_atlas([255, 200, 32, 255]);
+
+        let mut set = FontSet::new();
+        let grid_face = set
+            .try_push_grid_font(&GridBitmapFontDesc::new(
+                "Retro8",
+                BitmapAtlasPage::new(16, 8, &white),
+                [8, 8],
+                "AB",
+                8,
+            ))
+            .unwrap();
+        assert_eq!(grid_face.family_name(), Some("Retro8"));
+        assert!(!grid_face.is_color_font());
+
+        let fnt = r#"
+info face="GoldBM" size=8
+common lineHeight=8 base=7 scaleW=16 scaleH=8 pages=1
+page id=0 file="gold.png"
+chars count=2
+char id=65 x=0 y=0 width=8 height=8 xoffset=0 yoffset=0 xadvance=8 page=0
+char id=66 x=8 y=0 width=8 height=8 xoffset=0 yoffset=0 xadvance=8 page=0
+kernings count=1
+kerning first=65 second=66 amount=-2
+"#;
+        let bm_face = set
+            .try_push_bmfont(&BmFontDesc::new(fnt, &[BitmapAtlasPage::new(16, 8, &gold)]))
+            .unwrap();
+        assert_eq!(bm_face.family_name(), Some("GoldBM"));
+        assert!(bm_face.is_color_font());
+
+        let mut cache = TextLayoutCache::new();
+        cache.mount_font_set(set);
+
+        let grid_style = TextStyle {
+            font_family: "Retro8".into(),
+            font_size: crate::layout::Length::Px(8.0),
+            ..TextStyle::default()
+        };
+        let mut para_grid = ShapedParagraph::default();
+        cache.shape_paragraph(
+            &ParagraphShapeRequest::new("AB", grid_style),
+            &mut para_grid,
+        );
+        assert_eq!(para_grid.glyphs().len(), 2);
+        assert!(
+            (para_grid.width() - 16.0).abs() < 0.01,
+            "grid width={}",
+            para_grid.width()
+        );
+
+        let bm_style = TextStyle {
+            font_family: "GoldBM".into(),
+            font_size: crate::layout::Length::Px(8.0),
+            ..TextStyle::default()
+        };
+        let mut para_bm = ShapedParagraph::default();
+        cache.shape_paragraph(&ParagraphShapeRequest::new("AB", bm_style), &mut para_bm);
+        assert_eq!(para_bm.glyphs().len(), 2);
+        // 8 + 8 - 2 kerning = 14px exact!
+        assert!(
+            (para_bm.width() - 14.0).abs() < 0.01,
+            "kerned bmfont width={}",
+            para_bm.width()
+        );
     }
 }

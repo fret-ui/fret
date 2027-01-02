@@ -260,6 +260,10 @@ records! {
         pub ui_scale_policy: fret_core::UiScalePolicy,
         /// Rounding applied to the resolved UI scale.
         pub ui_scale_snap: fret_core::UiScaleSnap,
+        /// Disables 1px anti-aliasing fringes on rounded shapes, borders, lines, and clips.
+        pub crisp_edges: bool,
+        /// Default text raster policy for runs using `TextRenderMode::Auto`.
+        pub text_render_mode: fret_render::TextRenderMode,
     }
 }
 
@@ -287,7 +291,27 @@ impl HostConfig {
             visual_inspector: false,
             ui_scale_policy: Default::default(),
             ui_scale_snap: Default::default(),
+            crisp_edges: false,
+            text_render_mode: fret_render::TextRenderMode::Auto,
         }
+    }
+
+    /// Configures a crisp integer-scaled virtual pixel-art canvas (letterboxed to fit the
+    /// host window with whole-number pixel scaling, hard-edge shapes/clips, and pixel-crisp
+    /// glyph sampling).
+    #[must_use]
+    pub fn with_pixel_canvas(mut self, logical_size: [u32; 2]) -> Self {
+        let [w, h] = [logical_size[0].max(1), logical_size[1].max(1)];
+        self.ui_scale_policy = fret_core::UiScalePolicy::ContainAspect {
+            reference: [w as f32, h as f32],
+        };
+        self.ui_scale_snap = fret_core::UiScaleSnap::Integer;
+        self.crisp_edges = true;
+        self.text_render_mode = fret_render::TextRenderMode::PixelCrisp {
+            base_ppem: 0,
+            world_aa: false,
+        };
+        self
     }
 }
 
@@ -3705,5 +3729,27 @@ mod host_event_tests {
         assert_eq!(wakeups.0.load(Relaxed), 1);
         sender.send_event(redraw()).unwrap();
         assert_eq!(wakeups.0.load(Relaxed), 2);
+    }
+
+    #[test]
+    fn host_config_with_pixel_canvas_configures_integer_crisp_pixel_defaults() {
+        let cfg = HostConfig::new("Retro", 1280, 720).with_pixel_canvas([320, 180]);
+        assert_eq!(cfg.width, 1280);
+        assert_eq!(cfg.height, 720);
+        assert_eq!(
+            cfg.ui_scale_policy,
+            fret_core::UiScalePolicy::ContainAspect {
+                reference: [320.0, 180.0],
+            }
+        );
+        assert_eq!(cfg.ui_scale_snap, fret_core::UiScaleSnap::Integer);
+        assert!(cfg.crisp_edges);
+        assert_eq!(
+            cfg.text_render_mode,
+            fret_render::TextRenderMode::PixelCrisp {
+                base_ppem: 0,
+                world_aa: false,
+            }
+        );
     }
 }

@@ -732,7 +732,11 @@ impl WgpuUiRenderer {
             primitive_aux_start: state.geometry.instances.extra_start(),
             gamma_ratios: gamma.gamma_ratios,
             glyph_contrast: gamma.contrast,
-            reserved: [frame.style.time_seconds.to_bits(), 0, 0],
+            reserved: [
+                frame.style.time_seconds.to_bits(),
+                u32::from(frame.style.crisp_edges),
+                0,
+            ],
         }
     }
 

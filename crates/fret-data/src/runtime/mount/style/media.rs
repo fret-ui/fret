@@ -104,6 +104,7 @@ const MEDIA_TEXTURE_RESOLUTION: u16 = 1 << 8;
 pub(super) struct MediaProjection {
     pub(super) textures: NodeTextures,
     sprite: Option<SpriteProjection>,
+    sprite_has_source: bool,
     sprite_fit: fret_render::TextureFit,
     inline_icon: paint::InlineIcon,
     texture_resource: TextureResourceProjection,
@@ -115,9 +116,11 @@ pub(super) struct MediaProjection {
 
 impl MediaProjection {
     pub(super) fn new(kind: &NodeKind) -> Self {
+        let is_sprite = matches!(kind, NodeKind::Sprite { .. });
         Self {
             textures: NodeTextures::default(),
-            sprite: matches!(kind, NodeKind::Sprite { .. }).then(SpriteProjection::default),
+            sprite: is_sprite.then(SpriteProjection::default),
+            sprite_has_source: is_sprite,
             sprite_fit: TextureFit::Fill,
             inline_icon: paint::InlineIcon::default(),
             texture_resource: TextureResourceProjection::default(),
@@ -153,17 +156,19 @@ impl MediaProjection {
         input: &Inputs<'_>,
         tag: &str,
     ) {
-        if !matches!(tag, "image" | "icon") {
+        if !matches!(tag, "image" | "icon" | "sprite" | "nine_slice") {
             return;
         }
         if prop != BuiltinProp::Icon {
-            self.textures.optional_sprite = true;
+            let optional = tag == "image";
+            self.textures.optional_sprite = optional;
             let texture = self.project_primary_texture(prop, input, value);
-            if texture.is_some() || self.texture_resource.primary.is_some() {
+            if !optional || texture.is_some() || self.texture_resource.primary.is_some() {
+                self.sprite_has_source = true;
                 self.sprite.get_or_insert_default().texture =
                     texture.unwrap_or(fret_render::TextureId(0));
             } else {
-                self.sprite = None;
+                self.sprite_has_source = false;
             }
             return;
         }
@@ -176,9 +181,11 @@ impl MediaProjection {
         if let Some(texture) =
             asset.and_then(|asset| input.mount.host.inputs.textures.get(&asset.digest).copied())
         {
+            self.sprite_has_source = true;
             self.sprite.get_or_insert_default().texture = texture;
             self.inline_icon.asset = None;
         } else {
+            self.sprite_has_source = false;
             self.sprite = None;
             self.inline_icon.asset = asset
                 .and_then(|asset| input.mount.host.inputs.icons.get(&asset.digest))
@@ -322,8 +329,14 @@ impl MediaProjection {
         )) = &mut self.viewport
         {
             *current = texture;
-        } else if let Some(sprite) = &mut self.sprite {
-            sprite.texture = texture.unwrap_or(fret_render::TextureId(0));
+        } else {
+            if texture.is_some() || self.texture_resource.primary.is_some() {
+                self.sprite_has_source = true;
+            }
+            if self.sprite_has_source {
+                self.sprite.get_or_insert_default().texture =
+                    texture.unwrap_or(fret_render::TextureId(0));
+            }
         }
     }
 
@@ -340,8 +353,8 @@ impl MediaProjection {
         self.textures.sprite_uv = uv;
         if let Some((NodeKind::Viewport { uv: current, .. }, _)) = &mut self.viewport {
             *current = uv;
-        } else if let Some(sprite) = &mut self.sprite {
-            sprite.uv = uv;
+        } else {
+            self.sprite.get_or_insert_default().uv = uv;
         }
     }
 
@@ -359,9 +372,10 @@ impl MediaProjection {
 
     pub(super) fn project_nine_slice(&mut self, value: vm::ValueRef<'_>, units: PixelUnits) {
         let inset = |value: vm::ValueRef<'_>| units.value_pixels(value).or_else(|| number(value));
-        let Some(sprite) = &mut self.sprite else {
+        if self.viewport.is_some() {
             return;
-        };
+        }
+        let sprite = self.sprite.get_or_insert_default();
         if value.is_null() == Ok(true) {
             sprite.nine_slice = None;
         } else if let Some(all) = inset(value) {
@@ -385,8 +399,8 @@ impl MediaProjection {
     }
 
     pub(super) fn project_inset_scale(&mut self, value: vm::ValueRef<'_>) {
-        if let Some(sprite) = &mut self.sprite {
-            sprite.inset_scale = number(value).filter(|n| *n > 0.0);
+        if self.viewport.is_none() {
+            self.sprite.get_or_insert_default().inset_scale = number(value).filter(|n| *n > 0.0);
         }
     }
 
@@ -404,13 +418,19 @@ impl MediaProjection {
                 let name = value.as_text()?.resolve(tree, bundle.text_bytes())?;
                 NineSliceAxisKeyword::from_name(if name == "tile-fit" { "tile_fit" } else { name })
             });
-        if let (Some(sprite), Some(mode)) = (&mut self.sprite, mode) {
+        if self.viewport.is_none()
+            && let Some(mode) = mode
+        {
             let mode = match mode {
                 NineSliceAxisKeyword::Stretch => AxisStretchMode::Stretch,
                 NineSliceAxisKeyword::Tile => AxisStretchMode::Tile,
                 NineSliceAxisKeyword::TileFit => AxisStretchMode::TileFit,
             };
-            let style = sprite.nine_slice_style.get_or_insert_default();
+            let style = self
+                .sprite
+                .get_or_insert_default()
+                .nine_slice_style
+                .get_or_insert_default();
             if horizontal {
                 style.horizontal_stretch = mode;
             } else {
@@ -420,30 +440,42 @@ impl MediaProjection {
     }
 
     pub(super) fn project_omit_center(&mut self, value: vm::ValueRef<'_>) {
-        if let (Some(sprite), Some(omit)) = (&mut self.sprite, value.as_bool()) {
-            sprite.nine_slice_style.get_or_insert_default().omit_center = omit;
+        if self.viewport.is_none()
+            && let Some(omit) = value.as_bool()
+        {
+            self.sprite
+                .get_or_insert_default()
+                .nine_slice_style
+                .get_or_insert_default()
+                .omit_center = omit;
         }
     }
 
     pub(super) fn project_radial_fill(&mut self, value: vm::ValueRef<'_>) {
-        if let Some(sprite) = &mut self.sprite {
-            if value.is_null() == Ok(true) {
-                sprite.radial_fill = Some(None);
-            } else if let Some(amount) = number(value) {
-                sprite.radial_fill = Some(Some(amount));
-            }
+        if self.viewport.is_some() {
+            return;
+        }
+        let sprite = self.sprite.get_or_insert_default();
+        if value.is_null() == Ok(true) {
+            sprite.radial_fill = Some(None);
+        } else if let Some(amount) = number(value) {
+            sprite.radial_fill = Some(Some(amount));
         }
     }
 
     pub(super) fn project_radial_start(&mut self, value: vm::ValueRef<'_>) {
-        if let (Some(sprite), Some(angle)) = (&mut self.sprite, number(value)) {
-            sprite.radial_start_angle = angle;
+        if self.viewport.is_none()
+            && let Some(angle) = number(value)
+        {
+            self.sprite.get_or_insert_default().radial_start_angle = angle;
         }
     }
 
     pub(super) fn project_radial_clockwise(&mut self, value: vm::ValueRef<'_>) {
-        if let (Some(sprite), Some(clockwise)) = (&mut self.sprite, value.as_bool()) {
-            sprite.radial_clockwise = clockwise;
+        if self.viewport.is_none()
+            && let Some(clockwise) = value.as_bool()
+        {
+            self.sprite.get_or_insert_default().radial_clockwise = clockwise;
         }
     }
 
@@ -599,6 +631,7 @@ impl MediaProjection {
         let Self {
             textures,
             sprite,
+            sprite_has_source,
             sprite_fit,
             inline_icon,
             texture_resource,
@@ -622,7 +655,7 @@ impl MediaProjection {
         if inline_icon.has_icon() {
             inline_icon.publish(tree, id)?;
             mask |= MEDIA_INLINE_ICON;
-        } else if let Some(sprite) = sprite {
+        } else if let Some(sprite) = sprite.filter(|_| sprite_has_source) {
             let mut nine_slice = sprite.nine_slice;
             if let Some(scale) = sprite.inset_scale {
                 nine_slice.get_or_insert_default().inset_scale = scale;

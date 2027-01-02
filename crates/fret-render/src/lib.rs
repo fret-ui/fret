@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 mod batching;
+pub mod bitmap_font;
 #[doc(hidden)]
 pub mod capacity;
 mod clip;
@@ -34,6 +35,10 @@ pub mod types;
 mod visual;
 
 pub use batching::{BatchBreakCounts, BatchBreakReason};
+pub use bitmap_font::{
+    BitmapAtlasPage, BitmapFontColorMode, BitmapFontError, BmFontDesc, GridBitmapFontDesc,
+    compile_bmfont_sfnt, compile_grid_bitmap_font_sfnt,
+};
 pub use clip::{
     ClipBox, ClipContour, ClipPolygon, ClipShape, MAX_CLIP_POLYGON_VERTICES, PixelSnap,
     corner_exponent, corner_smoothing,

@@ -131,6 +131,7 @@ struct Variant {
     raster: GlyphVariant,
     distance: bool,
     mtsdf: bool,
+    nearest_bitmap: bool,
     spread: u8,
 }
 
@@ -234,6 +235,7 @@ impl Variant {
         .with_spread_texels(self.spread)
         .with_stroke_q4(r.stroke_q4())
         .with_hint_mode(r.hint_mode())
+        .with_nearest_bitmap(self.nearest_bitmap)
         .with_subpixel_x(r.subpixel_x())
         .canonical()
     }
@@ -1009,12 +1011,22 @@ impl GlyphAtlas {
             _ => distance.raster(raster, size_px_q4),
         };
         let mut nominal = distance.unwrap_or(raster);
+        let nearest_bitmap = matches!(self.text_mode, TextRenderMode::PixelCrisp { .. });
         if let TextRenderMode::PixelCrisp { base_ppem, .. } = self.text_mode {
-            nominal = nominal.with_snap(false).with_zoom(if base_ppem == 0 {
-                1.0
-            } else {
+            let zoom = if base_ppem != 0 {
                 f32::from(base_ppem) * 16.0 / f32::from(size_px_q4)
-            });
+            } else if let Some(source) = fonts(glyph.key.font_id)
+                && let Some(strike_ppem) = GlyphRasterizer::nearest_bitmap_strike_ppem(
+                    source,
+                    glyph.key.glyph_id,
+                    f32::from(size_px_q4) / 16.0,
+                )
+            {
+                strike_ppem * 16.0 / f32::from(size_px_q4)
+            } else {
+                1.0
+            };
+            nominal = nominal.with_snap(false).with_zoom(zoom);
         }
         let GlyphTilePaint {
             stroke_width,
@@ -1060,6 +1072,7 @@ impl GlyphAtlas {
                 0
             },
             mtsdf: analytic,
+            nearest_bitmap,
         };
         if let Some(tile) = self.cached_tile(variant) {
             return Ok(self.visible_tile(tile, placement, pins, visible));
@@ -2351,6 +2364,7 @@ mod tests {
                 ),
                 distance: false,
                 mtsdf: false,
+                nearest_bitmap: false,
                 spread: 0,
             };
             let bounds = Rect::new(0.0, 0.0, 9.0, 9.0);
@@ -2437,6 +2451,7 @@ mod tests {
             ),
             distance: false,
             mtsdf: false,
+            nearest_bitmap: false,
             spread: 0,
         };
         let v_big = make_variant(1);
@@ -2513,6 +2528,7 @@ mod tests {
             ),
             distance: false,
             mtsdf: false,
+            nearest_bitmap: false,
             spread: 0,
         };
         let v_hot = make_variant(1);

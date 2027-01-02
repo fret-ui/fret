@@ -216,15 +216,28 @@ fn fret_box_clip_distance(clip: FretClip, local: vec3<f32>) -> f32 {
     return max(edge.x, edge.y);
 }
 
+fn fret_edge_coverage(distance: f32, aa: f32) -> f32 {
+    if fret_globals.crisp_edges != 0u {
+        return select(0.0, 1.0, distance <= 0.0);
+    }
+    return clamp(0.5 - distance / aa, 0.0, 1.0);
+}
+
 fn fret_affine_box_clip_coverage(clip: FretClip, local: vec3<f32>, lx: vec3<f32>, ly: vec3<f32>) -> f32 {
     let point = local.xy / local.z;
     let dx = (lx.xy - point * lx.z) / local.z;
     let dy = (ly.xy - point * ly.z) / local.z;
     let p = point - clip.bounds.xy;
-    // Parallel edges use the same footprint, so taking the innermost edges
-    // gives exactly the minimum coverage of compatible ancestor boxes.
-    let width = max(sqrt(dx * dx + dy * dy), vec2<f32>(0.00001));
-    let coverage = clamp(0.5 + min(p, clip.bounds.zw - p) / width, vec2<f32>(0.0), vec2<f32>(1.0));
+    let dist = min(p, clip.bounds.zw - p);
+    var coverage: vec2<f32>;
+    if fret_globals.crisp_edges != 0u {
+        coverage = select(vec2<f32>(0.0), vec2<f32>(1.0), dist >= vec2<f32>(0.0));
+    } else {
+        // Parallel edges use the same footprint, so taking the innermost edges
+        // gives exactly the minimum coverage of compatible ancestor boxes.
+        let width = max(sqrt(dx * dx + dy * dy), vec2<f32>(0.00001));
+        coverage = clamp(0.5 + dist / width, vec2<f32>(0.0), vec2<f32>(1.0));
+    }
     if (clip.refs.y & 2u) == 0u { return coverage.y; }
     if (clip.refs.y & 4u) == 0u { return coverage.x; }
     return min(coverage.x, coverage.y);
@@ -255,7 +268,7 @@ fn fret_polygon_coverage(clip: FretClip, point: vec2<f32>, footprint: mat2x2<f32
                               fret_polygon_coefficient(words, first + 2u));
         let distance = dot(plane.xy, point) + plane.z;
         let aa = max(length(plane.xy * footprint), 0.00001);
-        coverage = min(coverage, clamp(0.5 - distance / aa, 0.0, 1.0));
+        coverage = min(coverage, fret_edge_coverage(distance, aa));
     }
     return coverage;
 }
@@ -302,12 +315,12 @@ fn fret_clip_coverage(input: FretVertex, handle: u32) -> f32 {
                     let radii = fret_padding_radii(clip.bounds.zw, clip.radii, insets);
                     let contour = fret_padding_contour(point - clip.bounds.xy, clip.bounds.zw, radii,
                                                        fret_corner_exponent(clip.refs.y), footprint);
-                    shape_coverage = clamp(0.5 - contour.x / fret_clip_aa(clip, contour.y), 0.0, 1.0);
+                    shape_coverage = fret_edge_coverage(contour.x, fret_clip_aa(clip, contour.y));
                 } else {
                     let half_size = 0.5 * clip.bounds.zw;
                     let contour = fret_round_contour(point - clip.bounds.xy - half_size, half_size, clip.radii,
                                                      fret_corner_exponent(clip.refs.y), footprint);
-                    shape_coverage = clamp(0.5 - contour.x / fret_clip_aa(clip, contour.y), 0.0, 1.0);
+                    shape_coverage = fret_edge_coverage(contour.x, fret_clip_aa(clip, contour.y));
                 }
             } else if (clip.refs.y & FRET_HARD_BOX_CLIP) != 0u {
                 let point = local.xy / local.z - clip.bounds.xy;
@@ -318,7 +331,7 @@ fn fret_clip_coverage(input: FretVertex, handle: u32) -> f32 {
                 let distance = fret_box_clip_distance(clip, local);
                 let gradient = vec2<f32>(fret_box_clip_distance(clip, local + lx),
                                          fret_box_clip_distance(clip, local + ly)) - distance;
-                shape_coverage = clamp(0.5 - distance / max(length(gradient), 0.00001), 0.0, 1.0);
+                shape_coverage = fret_edge_coverage(distance, max(length(gradient), 0.00001));
             }
             coverage = min(coverage, shape_coverage);
             if coverage == 0.0 { return 0.0; }
@@ -367,6 +380,7 @@ pub const FRAME_SHADER_PRELUDE: &str = concat!(
     gamma_ratios: vec4<f32>,
     glyph_contrast: f32,
     time_seconds: f32,
+    crisp_edges: u32,
 "
     ),
     r"
@@ -431,7 +445,7 @@ fn fret_simple_clip_coverage(input: FretVertex, handle: u32) -> f32 {
             let half_size = 0.5 * clip.bounds.zw;
             let contour = fret_round_contour(point - clip.bounds.xy - half_size, half_size, clip.radii,
                                              fret_corner_exponent(clip.refs.y), footprint);
-            coverage = min(coverage, clamp(0.5 - contour.x / fret_clip_aa(clip, contour.y), 0.0, 1.0));
+            coverage = min(coverage, fret_edge_coverage(contour.x, fret_clip_aa(clip, contour.y)));
             if coverage == 0.0 { return 0.0; }
         }
         index = clip.refs.x;
@@ -456,6 +470,7 @@ pub const QUAD_SHADER_PRELUDE: &str = concat!(
     reserved1: vec4<u32>,
     reserved2: u32,
     time_seconds: f32,
+    crisp_edges: u32,
 "
     ),
     r"

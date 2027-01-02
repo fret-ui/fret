@@ -1841,3 +1841,135 @@ fn invalid_quad_bounds_and_shadow_parameters_do_not_corrupt_the_frame() {
     assert_eq!(at(&pixels, 86, 78), [0; 4]);
     assert_eq!(at(&pixels, 114, 78), [0; 4]);
 }
+
+#[test]
+fn crisp_edges_disables_sdf_and_clip_aa_fringes_matching_cpu() {
+    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+    use fret_render::{ClipBox, DamageRegion, font_resolver};
+    use fret_wgpu::PrepareConfig;
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
+
+    let mut list = DrawList::new();
+    // Rounded card with border and a rounded clip child.
+    let mut paint = QuadPaint::default();
+    paint.corners = Corners::all(12.0);
+    paint.border_color = BLUE;
+    list.push_quad(
+        Rect::new(8.0, 8.0, 48.0, 48.0),
+        RED,
+        BorderWidths::all(4.0),
+        1.0,
+        paint,
+    );
+    list.push(DrawCmd::PushClip(fret_render::ClipShape::Box(
+        ClipBox::new(Rect::new(68.0, 8.0, 48.0, 48.0), Corners::all(14.0)),
+    )));
+    list.push_quad(
+        Rect::new(68.0, 8.0, 48.0, 48.0),
+        GREEN,
+        BorderWidths::default(),
+        1.0,
+        QuadPaint::default(),
+    );
+    list.push(DrawCmd::PopClip);
+
+    // Smooth mode produces fractional AA fringes along rounded corners.
+    renderer
+        .prepare_with(
+            &mut state,
+            &queue,
+            &list,
+            target,
+            SURFACE,
+            PrepareConfig::new().with_crisp_edges(false),
+        )
+        .unwrap();
+    let smooth_gpu = render_pixels(
+        &device,
+        &queue,
+        &renderer,
+        &state,
+        [projection()],
+        (target, None),
+    );
+    let smooth_fringes = smooth_gpu
+        .iter()
+        .filter(|px| px[3] > 0 && px[3] < 255)
+        .count();
+    assert!(
+        smooth_fringes > 16,
+        "smooth mode should produce AA fringe pixels, got {smooth_fringes}"
+    );
+
+    // Crisp mode snaps all SDF & clip coverages to binary 0/255 with zero intermediate fringes.
+    renderer
+        .prepare_with(
+            &mut state,
+            &queue,
+            &list,
+            target,
+            SURFACE,
+            PrepareConfig::new().with_crisp_edges(true),
+        )
+        .unwrap();
+    let crisp_gpu = render_pixels(
+        &device,
+        &queue,
+        &renderer,
+        &state,
+        [projection()],
+        (target, None),
+    );
+    let crisp_fringes = crisp_gpu
+        .iter()
+        .filter(|px| px[3] > 0 && px[3] < 255)
+        .count();
+    assert_eq!(
+        crisp_fringes, 0,
+        "crisp_edges GPU render must have zero semi-transparent AA fringe pixels"
+    );
+
+    // CPU renderer with set_crisp_edges(true) matches GPU crisp pixels exactly.
+    let mut cpu_renderer = CpuUiRenderer::new();
+    cpu_renderer.set_crisp_edges(true);
+    let side = SIDE as usize;
+    let mut cpu_pixels = vec![0u8; side * side * 4];
+    cpu_renderer
+        .render(
+            &list,
+            CpuTarget::new(
+                &mut cpu_pixels,
+                SIDE,
+                SIDE,
+                side * 4,
+                CpuPixelFormat::Rgba8Srgb,
+                1.0,
+            ),
+            DamageRegion::FULL,
+            &font_resolver(|_| None),
+        )
+        .unwrap();
+    let cpu_fringes = cpu_pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[3] > 0 && px[3] < 255)
+        .count();
+    assert_eq!(
+        cpu_fringes, 0,
+        "crisp_edges CPU render must have zero semi-transparent AA fringe pixels"
+    );
+    let mismatches = crisp_gpu
+        .iter()
+        .zip(cpu_pixels.as_chunks::<4>().0.iter())
+        .filter(|(g, c)| g != c)
+        .count();
+    assert_eq!(
+        mismatches, 0,
+        "crisp_edges GPU and CPU renders must match pixel-for-pixel (mismatches={mismatches})"
+    );
+}
