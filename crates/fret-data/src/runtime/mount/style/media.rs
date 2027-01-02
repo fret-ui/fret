@@ -19,10 +19,22 @@ use super::{
 use crate::asset::AssetUri;
 use smol_str::SmolStr;
 
+fn published_textures<'a>(input: &Inputs<'a>) -> Option<&'a NodeTextures> {
+    let node = input.mount.bundle.nodes.get(input.node?)?.node;
+    input
+        .mount
+        .bundle
+        .lifecycle
+        .tables
+        .published_textures
+        .get(&node)
+}
+
 fn resolved_image(
     input: &Inputs<'_>,
     value: vm::ValueRef<'_>,
     tree: &vm::Scratch<'_>,
+    cached: Option<&TextureSample>,
 ) -> Option<TextureSample> {
     if let Some(id) = value.as_asset() {
         return image_sample(input, id);
@@ -36,8 +48,17 @@ fn resolved_image(
     if raw.is_empty() {
         return None;
     }
+    if let Some(TextureSource::Dynamic(prev_uri)) = cached.map(|sample| &sample.source)
+        && raw == prev_uri.as_str()
+    {
+        return input
+            .mount
+            .resolve_dynamic_uri(input.store(), prev_uri.clone());
+    }
     let uri = AssetUri::new(raw).ok()?;
-    input.mount.resolve_dynamic_image(input.store(), uri)
+    input
+        .mount
+        .resolve_dynamic_uri(input.store(), SmolStr::new(uri.as_str()))
 }
 
 fn image_sample(input: &Inputs<'_>, id: u32) -> Option<TextureSample> {
@@ -340,7 +361,8 @@ impl MediaProjection {
         value: vm::ValueRef<'_>,
         tree: &vm::Scratch<'_>,
     ) {
-        let sample = resolved_image(input, value, tree);
+        let cached = published_textures(input).and_then(|textures| textures.fallback.as_ref());
+        let sample = resolved_image(input, value, tree, cached);
         self.texture_resource.fallback_texture = Some(
             sample
                 .as_ref()
@@ -360,7 +382,9 @@ impl MediaProjection {
         value: vm::ValueRef<'_>,
         tree: &vm::Scratch<'_>,
     ) -> Option<fret_render::TextureId> {
-        let sample = resolved_image(input, value, tree);
+        let cached = published_textures(input)
+            .and_then(|textures| textures.primary.as_ref().map(|(_, s)| s));
+        let sample = resolved_image(input, value, tree, cached);
         let ready = sample
             .as_ref()
             .and_then(|sample| ready_texture(sample.resolution));
@@ -616,7 +640,9 @@ impl MediaProjection {
             let mut slice_insets = [0.0; 4];
             for field in (0..count).filter_map(|index| value.field(index)) {
                 if field.as_asset().is_some() {
-                    sample = resolved_image(input, field, tree);
+                    let cached = published_textures(input)
+                        .and_then(|textures| textures.background.as_ref().map(|(s, _)| s));
+                    sample = resolved_image(input, field, tree, cached);
                 } else if let Some(color) = field.as_color() {
                     tint = color;
                 } else if let Some(mode) = field.as_u64().and_then(FitKeyword::from_hash) {

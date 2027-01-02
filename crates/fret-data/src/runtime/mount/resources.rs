@@ -19,7 +19,9 @@ use smol_str::SmolStr;
 
 use crate::{
     DataStore, PathId, PathOrigin,
-    asset::{AssetUri, binding_path, binding_path_str, binding_uri, texture_resolution},
+    asset::{
+        AssetUri, binding_path, binding_path_str, binding_uri, find_asset_path, texture_resolution,
+    },
     store::{FlushStats, bundle_changes::Subscription},
 };
 
@@ -324,6 +326,22 @@ impl TextureInputs {
         }
     }
 
+    fn is_synced(
+        &self,
+        node: NodeId,
+        index: usize,
+        occupant: OccupantId,
+        textures: &NodeTextures,
+    ) -> bool {
+        let work = self.work();
+        !work.deferred_nodes.contains(&node)
+            && work.bindings.get(&node).is_some_and(|binding| {
+                binding.index == index
+                    && binding.occupant == occupant
+                    && binding.textures == *textures
+            })
+    }
+
     fn update(&self, store: &DataStore, node: NodeId, binding: Option<TextureBinding>) {
         let mut work = self.work();
         let before = work
@@ -363,7 +381,7 @@ impl TextureInputs {
             }
         }
         let mut node_needs_deferred = false;
-        for path in unique_paths(after).filter(|path| !before.contains(&Some(*path))) {
+        for path in unique_paths(after) {
             work.deferred_removals.remove(&path);
             let subscribed = work.changes.as_ref().is_some_and(|s| s.reads(path))
                 && work.tree_changes.as_ref().is_some_and(|s| s.reads(path));
@@ -517,7 +535,7 @@ impl TextureSample {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct BackgroundImage {
     pub(super) tint: Color,
     pub(super) fit: u8,
@@ -552,7 +570,7 @@ impl BackgroundImage {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct NodeTextures {
     pub(super) primary: Option<(BuiltinProp, TextureSample)>,
     pub(super) fallback: Option<TextureSample>,
@@ -598,7 +616,7 @@ impl NodeTextures {
             let sample = sample.filter(|sample| !sample.direct)?;
             match &sample.source {
                 TextureSource::Asset(id) => paths.path(store, *id),
-                TextureSource::Dynamic(uri) => store.find_path(&binding_path_str(uri)),
+                TextureSource::Dynamic(uri) => find_asset_path(store, uri),
             }
         })
     }
@@ -786,21 +804,19 @@ impl MountedBundle {
         })
     }
 
-    pub(super) fn resolve_dynamic_image(
+    pub(super) fn resolve_dynamic_uri(
         &self,
         store: &DataStore,
-        uri: AssetUri,
+        uri: SmolStr,
     ) -> Option<TextureSample> {
         if self.bundle.sandbox.is_some() {
             return None;
         }
-        let path_name = binding_path(&uri);
-        let value = store
-            .find_path(&path_name)
+        let value = find_asset_path(store, &uri)
             .filter(|&path| store.is_initialized(path))
             .and_then(|path| store.public_value(path));
         Some(TextureSample {
-            source: TextureSource::Dynamic(SmolStr::new(uri.as_str())),
+            source: TextureSource::Dynamic(uri),
             resolution: texture_resolution(value),
             published: value.is_some(),
             direct: false,
@@ -810,7 +826,13 @@ impl MountedBundle {
     pub(super) fn sync_dynamic_textures(&mut self, tree: &UiTree, store: &mut DataStore) {
         if let Some(inputs) = self.bundle.lifecycle.resources.texture_inputs.clone() {
             inputs.reconcile_deferred(store);
-        } else if !self.bundle.lifecycle.tables.published_textures.is_empty() {
+        } else if !self.bundle.lifecycle.tables.published_textures.is_empty()
+            || self
+                .bundle
+                .nodes
+                .iter()
+                .any(|node| is_texture_primitive(&node.tag))
+        {
             let textures = TextureInputs::new(self, tree, store);
             if let (Some(inputs), Some(owner)) = (&textures, self.binding_owner()) {
                 inputs.set_binding_owner(owner);
@@ -827,6 +849,21 @@ impl MountedBundle {
         textures: NodeTextures,
     ) {
         let node = self.bundle.nodes[index].node;
+        if let Some(previous) = self.bundle.lifecycle.tables.published_textures.get(&node)
+            && *previous == textures
+            && self
+                .bundle
+                .lifecycle
+                .resources
+                .texture_inputs
+                .as_ref()
+                .is_none_or(|inputs| {
+                    tree.occupant_id(node)
+                        .is_some_and(|occupant| inputs.is_synced(node, index, occupant, &textures))
+                })
+        {
+            return;
+        }
         if let Some(inputs) = &self.bundle.lifecycle.resources.texture_inputs {
             let paths = textures.paths(&self.bundle.pools.texture_paths, store);
             let keep_binding = paths.iter().any(Option::is_some) || textures.has_dynamic_source();
@@ -881,7 +918,7 @@ impl MountedBundle {
         };
         let path = match &sample.source {
             TextureSource::Asset(id) => self.bundle.pools.texture_paths.path(store, *id)?,
-            TextureSource::Dynamic(uri) => store.find_path(&binding_path_str(uri))?,
+            TextureSource::Dynamic(uri) => find_asset_path(store, uri)?,
         };
         crate::asset::binding_uri(store.resolve_path(path)?)
     }

@@ -916,3 +916,232 @@ export component Main() {
         })
     ));
 }
+
+#[test]
+fn exiting_dynamic_texture_node_unsubscribes_cleanly_on_exit_completion() {
+    use fret_core::layout::{LayoutPass, ViewportMetrics};
+
+    let bundle = compile_source_app(
+        r#"@fret(1)
+extern readonly shown: Bool
+extern readonly icon_key: String
+keyframes fade_out { from { opacity: 1.0 } to { opacity: 0.0 } }
+
+export component Main() {
+    col(w: 120px, h: 120px) {
+        if shown {
+            col &panel(w: 64px, h: 64px)
+                @animation(track: "exit", frames: fade_out, duration: 200ms, curve: .linear, phase: .exit) {
+                sprite &hero(w: 32px, h: 32px, texture: icon_key)
+            }
+        }
+    }
+}
+"#,
+    );
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let shown = store.path("shown");
+    let icon_key = store.path("icon_key");
+    let uri = AssetUri::new("exit_hero/portrait_01").unwrap();
+    assert!(store.set_texture_resolution(&uri, TextureResolution::Ready(TextureId(51))));
+    assert!(store.set(shown, true.into()));
+    assert!(store.set(icon_key, UiValue::from("exit_hero/portrait_01")));
+
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[shown, icon_key]),
+        )
+        .unwrap();
+    let panel = mount.named_node("panel").unwrap();
+    let hero = mount.named_node("hero").unwrap();
+    let tex_path = store.find_path(&binding_path(&uri)).unwrap();
+    assert!(store.bundle_changes.has_readers(tex_path));
+
+    tree.layout(LayoutPass::new(ViewportMetrics::new([120.0, 120.0])));
+    assert!(store.set(shown, false.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(tree.is_exiting_snapshot(panel));
+
+    // Advance exit animation to completion and flush retirement.
+    assert!(tree.tick_animations(0.25));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(!tree.is_exiting_snapshot(panel));
+    assert!(tree.kind(hero).is_none());
+    assert!(!store.bundle_changes.has_readers(tex_path));
+    if let Some(inputs) = &mount.bundle.lifecycle.resources.texture_inputs {
+        assert!(!inputs.reads(tex_path));
+    }
+}
+
+#[test]
+fn repeated_readonly_updates_before_reconcile_deferred_preserve_dynamic_subscription() {
+    use fret_core::NodeKind;
+
+    let bundle = compile_source_app(
+        r#"@fret(1)
+extern readonly icon_key: String?
+
+export component Main() {
+    sprite &hero(w: 32px, h: 32px, texture: icon_key)
+}
+"#,
+    );
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let icon_key = store.path("icon_key");
+    let uri = AssetUri::new("deferred/sword_icon").unwrap();
+    // Pre-intern path as Loading BEFORE mount so store.find_path returns Some(path),
+    // while the mount initially starts with icon_key = null (so path is NOT subscribed).
+    let _ = store.set_texture_resolution(&uri, TextureResolution::Loading);
+    let _ = store.set(icon_key, UiValue::Null);
+
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[icon_key]),
+        )
+        .unwrap();
+    let hero = mount.named_node("hero").unwrap();
+    let index = mount.node_index(hero).unwrap();
+    let tex_path = store.find_path(&binding_path(&uri)).unwrap();
+    assert!(!store.bundle_changes.has_readers(tex_path));
+
+    // Switch key and perform TWO back-to-back read-only re-projections before any reconcile_deferred!
+    assert!(store.set(icon_key, UiValue::from("deferred/sword_icon")));
+    mount
+        .refresh_transition_node(&mut tree, &store, index)
+        .unwrap();
+    mount
+        .refresh_transition_node(&mut tree, &store, index)
+        .unwrap();
+
+    // Now resolve the texture asynchronously and flush via DataStore::flush.
+    assert!(store.set_texture_resolution(&uri, TextureResolution::Ready(TextureId(88))));
+    assert!(store.bundle_changes.has_readers(tex_path));
+    store.flush(&mut tree);
+    assert!(matches!(
+        tree.kind(hero),
+        Some(NodeKind::Sprite {
+            texture: TextureId(88),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn dynamic_branch_mounting_null_texture_primitive_initializes_texture_inputs() {
+    use fret_core::NodeKind;
+
+    let bundle = compile_source_app(
+        r#"@fret(1)
+extern readonly shown: Bool
+extern readonly icon_key: String?
+
+export component Main() {
+    col(w: 80px, h: 80px) {
+        if shown {
+            sprite &hero(w: 32px, h: 32px, texture: icon_key)
+        }
+    }
+}
+"#,
+    );
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let shown = store.path("shown");
+    let icon_key = store.path("icon_key");
+    let uri = AssetUri::new("late_branch/shield_icon").unwrap();
+    assert!(store.set(shown, false.into()));
+    let _ = store.set(icon_key, UiValue::Null);
+
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[shown, icon_key]),
+        )
+        .unwrap();
+    assert!(mount.bundle.lifecycle.resources.texture_inputs.is_none());
+
+    // Attach the branch with texture = null: TextureInputs must be initialized immediately.
+    assert!(store.set(shown, true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(mount.bundle.lifecycle.resources.texture_inputs.is_some());
+
+    // Even a read-only refresh now records deferred sync properly before set_texture_resolution.
+    let hero = mount.named_node("hero").unwrap();
+    let index = mount.node_index(hero).unwrap();
+    assert!(store.set(icon_key, UiValue::from("late_branch/shield_icon")));
+    mount
+        .refresh_transition_node(&mut tree, &store, index)
+        .unwrap();
+    assert!(store.set_texture_resolution(&uri, TextureResolution::Ready(TextureId(99))));
+    store.flush(&mut tree);
+    assert!(matches!(
+        tree.kind(hero),
+        Some(NodeKind::Sprite {
+            texture: TextureId(99),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn steady_state_reprojection_of_unchanged_dynamic_texture_key_allocates_zero_heap() {
+    let bundle = compile_source_app(
+        r#"@fret(1)
+extern readonly icon_key: String
+extern readonly faded: Bool
+
+export component Main() {
+    sprite &hero(
+        w: 32px,
+        h: 32px,
+        texture: icon_key,
+        opacity: faded ? 0.5 : 1.0,
+    )
+}
+"#,
+    );
+
+    // Use a URI longer than SmolStr's 23-byte inline threshold so any stray
+    // SmolStr::new / AssetUri::new / binding_path_str allocation is caught immediately.
+    let long_key = "assets/rpg/inventory/legendary_greatsword_icon_v2.png";
+    let uri = AssetUri::new(long_key).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let icon_key = store.path("icon_key");
+    let faded = store.path("faded");
+    assert!(store.set_texture_resolution(&uri, TextureResolution::Ready(TextureId(42))));
+    assert!(store.set(icon_key, UiValue::from(long_key)));
+    assert!(store.set(faded, false.into()));
+
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[icon_key, faded]),
+        )
+        .unwrap();
+    // Warm up one flush so scratch buffers and caches are already sized.
+    assert!(store.set(faded, true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+
+    let measured = allocation_counter::measure(|| {
+        for step in 0..8 {
+            assert!(store.set(faded, UiValue::Bool(step % 2 == 1)));
+            mount.flush(&mut tree, &mut store).unwrap();
+        }
+    });
+    assert_eq!(
+        measured.bytes_total, 0,
+        "steady-state re-projection of an unchanged dynamic texture key must allocate 0 bytes: {measured:?}"
+    );
+}

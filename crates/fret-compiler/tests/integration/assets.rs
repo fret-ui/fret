@@ -1127,6 +1127,67 @@ export component App(
 }
 
 #[test]
+fn dynamic_string_mixes_with_literal_match_and_nested_ternary_but_rejects_explicit_asset() {
+    let mixed_literals = app(&app_files(
+        r#"
+enum Mode { Boss, Elite, Hero }
+
+export component App(mode: Mode, a: Bool, b: Bool, dynamic_key: String, maybe_key: String?) {
+    col {
+        image(src: match mode {
+            .Boss => "boss.png",
+            .Elite => "elite.png",
+            .Hero => dynamic_key,
+        })
+        image(src: match mode {
+            .Hero => dynamic_key,
+            .Boss => "boss.png",
+            .Elite => null,
+        })
+        image(src: a ? (b ? "a.png" : "b.png") : dynamic_key)
+        sprite(texture: a ? dynamic_key : (b ? "a.png" : "b.png"))
+        sprite(texture: (maybe_key ?? "fallback.png"))
+    }
+}
+"#,
+        "",
+    ));
+    clean(&mixed_literals);
+    assert!(mixed_literals.fretb.is_some());
+    assert!(
+        mixed_literals.asset_paths.values().all(BTreeSet::is_empty),
+        "mixed literal + dynamic String branches must compile as dynamic String: {:?}",
+        mixed_literals.asset_paths
+    );
+
+    // Explicit `asset("...")` must never silently downgrade to dynamic String in either arm order.
+    let fs_with_asset = |source: &str| {
+        let mut fs = app_files(source, "");
+        fs.insert_bytes("app/hero.png", png_header(2, 2));
+        app(&fs)
+    };
+    for source in [
+        r#"export component App(c: Bool, k: String) { sprite(texture: c ? k : asset("hero.png")) }"#,
+        r#"export component App(c: Bool, k: String) { sprite(texture: c ? asset("hero.png") : k) }"#,
+        r#"export component App(k: String?) { sprite(texture: k ?? asset("hero.png")) }"#,
+        r#"
+enum Mode { A, B }
+export component App(m: Mode, k: String) {
+    image(src: match m { .A => k, .B => asset("hero.png") })
+}
+"#,
+        r#"
+enum Mode { A, B }
+export component App(m: Mode, k: String) {
+    image(src: match m { .A => asset("hero.png"), .B => k })
+}
+"#,
+    ] {
+        reject(&fs_with_asset(source), "E205", "incompatible types");
+    }
+}
+
+#[test]
 fn mod_overrides_cannot_bind_dynamic_string_texture_keys() {
     let mut fs = app_files(
         "export component Card() { sprite(w: 32px, h: 32px) as export part icon }",

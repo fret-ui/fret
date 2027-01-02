@@ -234,7 +234,6 @@ impl NodeLifecycle {
                 RetireMode::FinishExit => {} // Already absent from the live controller index.
             }
             if !matches!(mode, RetireMode::BeginExit)
-                && tables.published_textures.contains_key(&id)
                 && let Some(textures) = &resources.texture_inputs
             {
                 textures.remove_node(ctx.store, id);
@@ -626,6 +625,18 @@ impl MountedBundle {
         {
             self.bundle.lifecycle.resources.icon_inputs =
                 Some(resources::IconInputs::new(self, tree, store));
+        }
+        if self.bundle.lifecycle.resources.texture_inputs.is_none()
+            && next
+                .nodes
+                .iter()
+                .any(|&i| resources::is_texture_primitive(&self.bundle.nodes[i].tag))
+        {
+            let textures = resources::TextureInputs::new(self, tree, store);
+            if let (Some(inputs), Some(owner)) = (&textures, self.binding_owner()) {
+                inputs.set_binding_owner(owner);
+            }
+            self.bundle.lifecycle.resources.texture_inputs = textures;
         }
         self.sync_dynamic_textures(tree, store);
         dirty.link_nodes(self, tree, store, &next.nodes);

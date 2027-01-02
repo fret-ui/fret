@@ -179,6 +179,14 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         if want.is_none() {
             self.check_keyword_branches(input, results());
         }
+        let want_asset_image = want.and_then(|t| {
+            self.resolver
+                .types
+                .as_primitive(self.resolver.types.strip_option(t))
+        }) == Some(PrimitiveType::AssetImage);
+        let mut arm_want = want;
+        let mut saw_string = false;
+        let mut checked_arms: Vec<(ExprId, std::rc::Rc<LocalEnv>, TypeId)> = Vec::new();
         let mut joined: Option<TypeId> = None;
         let mut arm_pats = Vec::new();
         for stmt in self.body.block(arms).unwrap_or_default() {
@@ -190,14 +198,45 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                     self.bind_match_pattern(*p, scr_ty, &mut arm_env);
                 }
                 if let Some(HirStmt::Expr(val_e)) = astmts.get(1) {
+                    let scope = std::rc::Rc::new(arm_env);
                     let vty = self
-                        .check_expr(*val_e, &ExprScope::Nested(std::rc::Rc::new(arm_env)), want)
+                        .check_expr(*val_e, &ExprScope::Nested(scope.clone()), arm_want)
                         .await;
-                    joined = match joined {
-                        None => Some(vty),
-                        Some(prev) => Some(self.join_values(*val_e, prev, vty)),
-                    };
+                    if want_asset_image {
+                        let inner = self.resolver.types.strip_option(vty);
+                        if self.resolver.types.as_primitive(inner) == Some(PrimitiveType::String) {
+                            saw_string = true;
+                            arm_want = Some(inner);
+                        }
+                        checked_arms.push((*val_e, scope, vty));
+                    } else {
+                        joined = match joined {
+                            None => Some(vty),
+                            Some(prev) => Some(self.join_values(*val_e, prev, vty)),
+                        };
+                    }
                 }
+            }
+        }
+        if want_asset_image {
+            let string_ty = saw_string.then(|| self.prim(PrimitiveType::String));
+            for (val_e, scope, mut vty) in checked_arms {
+                if let Some(string_ty) = string_ty
+                    && self
+                        .resolver
+                        .types
+                        .as_primitive(self.resolver.types.strip_option(vty))
+                        == Some(PrimitiveType::AssetImage)
+                    && self.is_untyped_string_literal_tree(val_e)
+                {
+                    vty = self
+                        .check_expr(val_e, &ExprScope::Nested(scope), Some(string_ty))
+                        .await;
+                }
+                joined = match joined {
+                    None => Some(vty),
+                    Some(prev) => Some(self.join_values(val_e, prev, vty)),
+                };
             }
         }
         if scr_ty == TypeId::ERROR {

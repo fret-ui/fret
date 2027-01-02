@@ -265,6 +265,27 @@ impl<'a> ExprChecker<'a> {
     pub(super) fn bare_zero(&self, e: ExprId) -> bool {
         matches!(self.body.exprs().get(unwrap_group(self.body,e)), Some(HirExpr::Literal(Literal::Int(n))) if self.body.text(*n)==Some("0"))
     }
+    /// Reports whether every value leaf in `expr` is a bare string literal or `null`
+    /// (never an explicit `asset(...)` call or typed `AssetRef<Image>` binding).
+    pub(super) fn is_untyped_string_literal_tree(&self, expr: ExprId) -> bool {
+        let b = self.body;
+        let leaves = domains::branches(b, expr);
+        !leaves.is_empty()
+            && leaves.into_iter().all(|leaf| match b.exprs().get(leaf) {
+                Some(HirExpr::Literal(Literal::Str(_) | Literal::RawStr(_) | Literal::Null)) => {
+                    true
+                }
+                Some(HirExpr::Binary {
+                    op: crate::hir::BinaryOp::Coalesce,
+                    lhs,
+                    rhs,
+                }) => {
+                    self.is_untyped_string_literal_tree(*lhs)
+                        && self.is_untyped_string_literal_tree(*rhs)
+                }
+                _ => false,
+            })
+    }
 }
 
 impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
@@ -570,10 +591,8 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 .types
                 .as_primitive(self.resolver.types.strip_option(no))
                 == Some(PrimitiveType::String)
-            && matches!(
-                self.body.exprs().get(unwrap_group(self.body, then_expr)),
-                Some(HirExpr::Literal(Literal::Str(_) | Literal::RawStr(_)))
-            ) {
+            && self.is_untyped_string_literal_tree(then_expr)
+        {
             let string_ty = self.prim(PrimitiveType::String);
             let mut branch = (**env).clone();
             self.assume(cond, true, &mut branch);
