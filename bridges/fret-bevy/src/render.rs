@@ -1,6 +1,7 @@
 use fret_core::{NodeId, UiScalePolicy, UiScaleSnap, UiTree, layout::Edges};
 use fret_data::{
-    Breakpoints, ColorScheme, DataStore, SurfaceEnvironment, i18n::document_direction,
+    Breakpoints, ColorScheme, DataStore, SurfaceEnvironment, frame::SurfaceFrameInput,
+    i18n::document_direction,
 };
 use fret_render::{DrawList, FontResolver, Rect, SurfaceMapping, UiSurface};
 use fret_wgpu::{
@@ -213,20 +214,41 @@ impl BevyViewTarget {
         preferences.surface_environment(self.mapping)
     }
 
-    /// Publishes this target's [`SurfaceEnvironment`] and optional system locale to `store`
-    /// for the presenting `root` before flushing or stepping the surface.
+    /// Builds a [`SurfaceFrameInput`] carrying this target's mapping and the `font_scale`-scaled
+    /// root font size from `preferences` so `rem` units reflect accessible text scaling.
+    pub fn frame_input(
+        self,
+        root: NodeId,
+        delta_seconds: f32,
+        preferences: &BevySurfacePreferences,
+    ) -> SurfaceFrameInput {
+        let env = self.surface_environment(preferences);
+        SurfaceFrameInput::new(root, env.viewport, self.mapping.scale(), delta_seconds)
+            .with_mapping(self.mapping)
+    }
+
+    /// Publishes this target's [`SurfaceEnvironment`], reduced-motion preference, and system
+    /// locale to `tree` and `store` for the presenting `root` before flushing or stepping.
+    ///
+    /// System locale is `DataStore`-scoped (shared by roots on the same store when no custom
+    /// `Localizer` is installed). Passing `None` or a whitespace-only string clears any prior
+    /// system locale override back to `"und"` / left-to-right.
     pub fn publish_environment(
         self,
-        tree: &UiTree,
+        tree: &mut UiTree,
         store: &mut DataStore,
         root: NodeId,
         preferences: &BevySurfacePreferences,
     ) {
         let env = self.surface_environment(preferences);
+        tree.set_reduced_motion(preferences.reduced_motion.unwrap_or(false));
         store.set_surface_environment(tree, root, env);
-        if let Some(locale) = preferences.locale.as_deref() {
-            store.set_system_locale(Some(locale), document_direction(Some(locale)));
-        }
+        let locale = preferences
+            .locale
+            .as_deref()
+            .map(str::trim)
+            .filter(|tag| !tag.is_empty());
+        store.set_system_locale(locale, document_direction(locale));
     }
 
     /// Borrows the caller's active pass. Use one wrapper for all Fret draws in the pass.
@@ -331,6 +353,9 @@ impl FretBevyBridge {
     /// Prepares screen-space draws with caller-supplied [`PrepareConfig`] (for example
     /// [`fret_render::TextRenderMode::PixelCrisp`], scroll offsets, animation time, or
     /// glyph run paint overrides) and applies this view's HDR calibration on success.
+    ///
+    /// Enforces `target.attachment_size()` as the physical attachment extent so fractional
+    /// scales never round past the backing texture dimensions.
     pub fn prepare_with_config(
         &mut self,
         state: &mut UiPassState,
@@ -344,7 +369,7 @@ impl FretBevyBridge {
             draw_list,
             target.key,
             target.mapping.render_surface(),
-            config,
+            config.with_attachment_extent(target.attachment_size),
         )?;
         state.set_surface_calibration(target.mapping);
         Ok(stats)
@@ -410,12 +435,26 @@ impl FretBevyBridge {
 
     /// Records prepared [`UiSurface::WorldSpace3D`] draws into the caller's pass using the camera
     /// view-projection matrix (`projection * view`, column-major).
+    ///
+    /// Returns [`RenderError::InvalidSurface`] if `view_projection` contains any non-finite
+    /// entry or if `state` was prepared for a screen/offscreen surface instead of
+    /// [`UiSurface::WorldSpace3D`].
     pub fn record_world(
         &self,
         state: &UiPassState,
         pass: &mut UiRenderPass<'_, '_>,
         view_projection: [[f32; 4]; 4],
     ) -> Result<(), RenderError> {
+        if !view_projection
+            .iter()
+            .flatten()
+            .all(|value| value.is_finite())
+        {
+            return Err(RenderError::InvalidSurface);
+        }
+        if state.prepared_world_space() == Some(false) {
+            return Err(RenderError::InvalidSurface);
+        }
         self.renderer
             .render_with_projection(state, pass, view_projection)
     }
@@ -539,7 +578,8 @@ mod tests {
             mapping: viewport.mapping(),
             attachment_size: viewport.attachment_size,
         };
-        target.publish_environment(&tree, &mut store, root, &prefs);
+        target.publish_environment(&mut tree, &mut store, root, &prefs);
+        assert!(tree.reduced_motion());
         assert_eq!(store.surface_hud_scale(tree.id(), root), 1.5);
         let scheme_path = store
             .surface_environment_path(tree.id(), root, "$env.color-scheme")
@@ -551,5 +591,62 @@ mod tests {
         assert_eq!(store.get(contrast_path), Some(&UiValue::Bool(true)));
         assert_eq!(store.get(locale_tag), Some(&UiValue::Str("ar-EG".into())));
         assert_eq!(store.get(locale_dir), Some(&UiValue::Str("rtl".into())));
+
+        // Preferences (including keyboard inset, pointer_coarse, sdr_white_scale, font_scale,
+        // and reduced_motion) survive SurfaceFrame::step and subsequent idle frames.
+        let mut text = fret_core::text::TextLayoutCache::new();
+        let mut paint_cache = fret_core::paint::PaintCache::new();
+        let mut draw_list = DrawList::new();
+        let frame_input = target.frame_input(root, 1.0 / 60.0, &prefs);
+        assert_eq!(
+            frame_input.viewport.root_font_size(),
+            env.viewport.root_font_size()
+        );
+        for _ in 0..2 {
+            fret_data::frame::SurfaceFrame::new(
+                &mut tree,
+                &mut store,
+                &mut text,
+                &mut paint_cache,
+                &mut draw_list,
+            )
+            .step(frame_input, [], |_| {})
+            .unwrap();
+        }
+        let kb_path = store
+            .surface_environment_path(tree.id(), root, "$env.keyboard-inset-bottom")
+            .unwrap();
+        let coarse_path = store
+            .surface_environment_path(tree.id(), root, "$env.pointer-coarse")
+            .unwrap();
+        let sdr_path = store
+            .surface_environment_path(tree.id(), root, "$env.sdr-white-scale")
+            .unwrap();
+        let font_scale_path = store
+            .surface_environment_path(tree.id(), root, "$env.font-scale")
+            .unwrap();
+        assert_eq!(
+            store.get(kb_path),
+            Some(&UiValue::Length(fret_core::layout::Length::Px(48.0)))
+        );
+        assert_eq!(store.get(coarse_path), Some(&UiValue::Bool(true)));
+        assert_eq!(store.get(sdr_path), Some(&UiValue::F64(2.0)));
+        assert_eq!(store.get(font_scale_path), Some(&UiValue::F64(1.25)));
+        assert!(tree.reduced_motion());
+
+        // Clearing locale to None or whitespace resets system locale back to "und" / LTR.
+        let cleared = prefs.clone().with(|p| {
+            p.locale = None;
+            p.reduced_motion = None;
+        });
+        target.publish_environment(&mut tree, &mut store, root, &cleared);
+        assert_eq!(store.get(locale_tag), Some(&UiValue::Str("und".into())));
+        assert_eq!(store.get(locale_dir), Some(&UiValue::Str("ltr".into())));
+        assert!(!tree.reduced_motion());
+
+        let blank = prefs.with(|p| p.locale = Some("   ".into()));
+        target.publish_environment(&mut tree, &mut store, root, &blank);
+        assert_eq!(store.get(locale_tag), Some(&UiValue::Str("und".into())));
+        assert_eq!(store.get(locale_dir), Some(&UiValue::Str("ltr".into())));
     }
 }

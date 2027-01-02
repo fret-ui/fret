@@ -405,14 +405,33 @@ impl DataStore {
         let key = (tree.id(), surface);
         let paths = if let Some(published) = self.surface_env.get(&key) {
             if !preferences && let Some(last) = published.last {
-                environment.color_scheme = last.color_scheme;
-                environment.high_contrast = last.high_contrast;
-                environment.reduced_transparency = last.reduced_transparency;
-                environment.reduced_motion = last.reduced_motion;
-                environment.hud_scale = last.hud_scale;
-                environment.font_scale = last.font_scale;
-                environment.hdr_headroom = last.hdr_headroom;
-                environment.breakpoints = last.breakpoints;
+                let SurfaceEnvironment {
+                    viewport: _,
+                    dpi: _,
+                    scale: _,
+                    hud_scale,
+                    keyboard_inset_bottom,
+                    pointer_coarse,
+                    color_scheme,
+                    high_contrast,
+                    reduced_transparency,
+                    reduced_motion,
+                    font_scale,
+                    hdr_headroom,
+                    sdr_white_scale,
+                    breakpoints,
+                } = last;
+                environment.hud_scale = hud_scale;
+                environment.keyboard_inset_bottom = keyboard_inset_bottom;
+                environment.pointer_coarse = pointer_coarse;
+                environment.color_scheme = color_scheme;
+                environment.high_contrast = high_contrast;
+                environment.reduced_transparency = reduced_transparency;
+                environment.reduced_motion = reduced_motion;
+                environment.font_scale = font_scale;
+                environment.hdr_headroom = hdr_headroom;
+                environment.sdr_white_scale = sdr_white_scale;
+                environment.breakpoints = breakpoints;
             }
             if published.metrics_published
                 && published.last == Some(environment)

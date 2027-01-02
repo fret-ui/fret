@@ -1033,8 +1033,11 @@ impl SurfaceFrame<'_> {
             } else {
                 self.tree.surface_wake_demand(input.root, now)
             };
+            let surface_switched =
+                self.paint_cache.last_extracted_surface() != Some((self.tree.id(), input.root));
             let repainted = self.targets_changed
                 || input.force_extract
+                || surface_switched
                 || self.tree.has_dirty_surface_visuals(input.root)
                 || self.draw_list.font_scope() != self.text.font_scope();
             if !repainted {
@@ -1069,7 +1072,7 @@ impl SurfaceFrame<'_> {
             }
             let damage = if !repainted {
                 DamageRegion::EMPTY
-            } else if self.targets_changed || input.force_extract {
+            } else if self.targets_changed || input.force_extract || surface_switched {
                 DamageRegion::FULL
             } else {
                 self.paint_cache.damage_region()

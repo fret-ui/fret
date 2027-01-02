@@ -121,12 +121,14 @@ bridge.record(&ui_state, &mut target.wrap_pass(&mut pass))?;
 ```
 
 Use `BevyViewport::from_scale_policy` to resolve `UiScalePolicy` and `UiScaleSnap`
-(including integer-snapped letterboxed pixel-art HUDs), and `BevyViewTarget::publish_environment`
+(including integer-snapped letterboxed pixel-art HUDs), `target.publish_environment(&mut tree, &mut store, root, &prefs)`
 with `BevySurfacePreferences` to forward dark mode, high contrast, reduced motion, font scale,
-HUD scale, safe insets, and locale into `DataStore`. Use `bridge.prepare_with_config` to pass a
-custom `PrepareConfig` (such as `TextRenderMode::PixelCrisp` or scroll offsets), and
-`bridge.prepare_world` / `bridge.record_world` to render `UiSurface::WorldSpace3D` panels with a
-camera view-projection matrix. Enable the optional `vello` Cargo feature to forward `fret-wgpu/vello`.
+HUD scale, safe insets, and `DataStore`-scoped system locale, and `target.frame_input(root, delta_seconds, &prefs)`
+to construct a `SurfaceFrameInput` carrying both the target mapping and the `font_scale`-scaled
+root font size. Use `bridge.prepare_with_config` to pass a custom `PrepareConfig` (such as
+`TextRenderMode::PixelCrisp` or scroll offsets), and `bridge.prepare_world` / `bridge.record_world`
+to render `UiSurface::WorldSpace3D` panels with a camera view-projection matrix. Enable the
+optional `vello` Cargo feature to forward `fret-wgpu/vello`.
 
 For a pass with depth, build the key with `with_depth_format` and the appropriate
 depth comparison. A Reverse-Z scene typically uses `GreaterEqual`. The bridge

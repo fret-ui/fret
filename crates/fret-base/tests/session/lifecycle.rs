@@ -316,3 +316,120 @@ export component Hud() {
 
     ui.unmount_bundle(mount).unwrap();
 }
+
+#[test]
+fn step_bundle_reextracts_draw_list_when_switching_roots_a_b_a() {
+    let source = r##"@fret(1)
+export component PanelA() {
+    frame(w: 100%, h: 100%, bg: #EF4444)
+}
+export component PanelB() {
+    row(w: 100%, h: 100%, bg: #3B82F6) {
+        frame(w: 24dp, h: 24dp, bg: #FFFFFF)
+    }
+}
+"##;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let mut ui = UiSession::new();
+    let mut mount_a = ui
+        .mount_bundle(&bundle, "PanelA", Default::default())
+        .unwrap();
+    let mut mount_b = ui
+        .mount_bundle(&bundle, "PanelB", Default::default())
+        .unwrap();
+
+    let viewport = ViewportMetrics::new([160.0, 90.0]);
+    let input_a = SurfaceFrameInput::new(mount_a.root(), viewport, 1.0, 0.016);
+    let input_b = SurfaceFrameInput::new(mount_b.root(), viewport, 1.0, 0.016);
+
+    let first_a = ui.step_bundle(&mut mount_a, input_a).unwrap();
+    assert!(first_a.repainted());
+    assert!(first_a.damage().is_full());
+    let commands_a = ui.draw_list().commands().to_vec();
+
+    let first_b = ui.step_bundle(&mut mount_b, input_b).unwrap();
+    assert!(first_b.repainted());
+    assert!(first_b.damage().is_full());
+    let commands_b = ui.draw_list().commands().to_vec();
+    assert_ne!(commands_a, commands_b);
+
+    // Switching back to clean mount_a must re-extract mount_a instead of leaving mount_b's draw list.
+    let second_a = ui.step_bundle(&mut mount_a, input_a).unwrap();
+    assert!(second_a.repainted());
+    assert!(second_a.damage().is_full());
+    assert_eq!(ui.draw_list().commands(), commands_a.as_slice());
+
+    // Now staying on mount_a is genuinely idle.
+    let idle_a = ui.step_bundle(&mut mount_a, input_a).unwrap();
+    assert!(!idle_a.repainted());
+    assert!(idle_a.damage().is_empty());
+
+    // Stepping mount_b directly through runtime() must not leave stale commands when returning to step_bundle(mount_a).
+    let runtime_b = ui.runtime().step(input_b, [&mut mount_b]).unwrap();
+    assert!(runtime_b.repainted());
+    assert!(runtime_b.damage().is_full());
+    assert_eq!(ui.draw_list().commands(), commands_b.as_slice());
+
+    let third_a = ui.step_bundle(&mut mount_a, input_a).unwrap();
+    assert!(third_a.repainted());
+    assert!(third_a.damage().is_full());
+    assert_eq!(ui.draw_list().commands(), commands_a.as_slice());
+
+    ui.unmount_bundle(mount_a).unwrap();
+    ui.unmount_bundle(mount_b).unwrap();
+}
+
+#[test]
+fn set_damage_tracking_toggles_incremental_damage_reporting() {
+    let source = r##"@fret(1)
+extern readonly lit: Bool
+export component Lamp() {
+    col(w: 100%, h: 100%, bg: #09090B) {
+        frame(w: 20dp, h: 20dp, bg: lit ? #10B981 : #3F3F46)
+    }
+}
+"##;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let mut ui = UiSession::new();
+    assert!(ui.is_damage_tracking_enabled());
+    let lit = ui.store_mut().path("lit");
+    assert!(ui.store_mut().set(lit, false.into()));
+    let paths = [lit];
+    let mut mount = ui
+        .mount_bundle(
+            &bundle,
+            "Lamp",
+            BundleMountOptions::default().with_extern_paths(&paths),
+        )
+        .unwrap();
+    let input = SurfaceFrameInput::new(
+        mount.root(),
+        ViewportMetrics::new([120.0, 60.0]),
+        1.0,
+        0.016,
+    );
+    ui.step_bundle(&mut mount, input).unwrap();
+
+    ui.set_damage_tracking(false);
+    assert!(!ui.is_damage_tracking_enabled());
+    assert!(ui.store_mut().set(lit, true.into()));
+    let full = ui.step_bundle(&mut mount, input).unwrap();
+    assert!(full.repainted());
+    assert!(full.damage().is_full());
+
+    let idle = ui.step_bundle(&mut mount, input).unwrap();
+    assert!(!idle.repainted());
+    assert!(idle.damage().is_empty());
+
+    ui.set_damage_tracking(true);
+    assert!(ui.is_damage_tracking_enabled());
+    assert!(ui.store_mut().set(lit, false.into()));
+    let baseline = ui.step_bundle(&mut mount, input).unwrap();
+    assert!(baseline.damage().is_full());
+    assert!(ui.store_mut().set(lit, true.into()));
+    let partial = ui.step_bundle(&mut mount, input).unwrap();
+    assert!(!partial.damage().is_empty());
+    assert!(!partial.damage().is_full());
+
+    ui.unmount_bundle(mount).unwrap();
+}

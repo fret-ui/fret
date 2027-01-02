@@ -188,11 +188,13 @@ fn run_loop() -> Result<LoopSummary, Box<dyn Error>> {
 fn main() -> Result<(), Box<dyn Error>> {
     let summary = run_loop()?;
     println!(
-        "hostless_session: draw_cmds={} changed_pixels={} idle_touched={} toggle_touched={}",
+        "hostless_session: draw_cmds={} changed_pixels={} idle_touched={} toggle_touched={} damage_rects={} damage_area={:.1}",
         summary.draw_cmds,
         summary.changed_pixels,
         summary.idle_pixels_touched,
-        summary.toggle_pixels_touched
+        summary.toggle_pixels_touched,
+        summary.toggle_damage.iter().len(),
+        summary.toggle_damage.area()
     );
     Ok(())
 }

@@ -271,7 +271,8 @@ fn prepares_with_config_and_records_world_space_3d_panels() {
         .unwrap();
     assert!(screen_stats.draw_calls > 0);
 
-    // WorldSpace3D panel path + rejection of non-world surface.
+    // WorldSpace3D panel positioned at z = -2.0 and viewed with a real right-handed
+    // orthographic projection covering [-2, 2] x [-2, 2] x [-4, 0] -> WebGPU z in [0, 1].
     let mut world_state = bridge.create_pass_state();
     assert!(matches!(
         bridge.prepare_world(
@@ -299,13 +300,36 @@ fn prepares_with_config_and_records_world_space_3d_panels() {
         .prepare_world(&mut world_state, &draws, target, world_surface, &fonts)
         .unwrap();
     assert!(world_stats.draw_calls > 0);
+    assert!(world_state.is_world_space());
+    assert!(!screen_state.is_world_space());
 
+    // Column-major orthographic view-projection mapping z in [-4, 0] -> WebGPU NDC z in [1, 0]
+    // (Reverse-Z: z = -2.0 maps to ndc_z = 0.5, passing DepthCompare::GreaterEqual against 0.0).
     let view_proj = [
-        [1.0, 0.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
+        [0.5, 0.0, 0.0, 0.0],
+        [0.0, 0.5, 0.0, 0.0],
+        [0.0, 0.0, 0.25, 0.0],
+        [0.0, 0.0, 1.0, 1.0],
     ];
+    let clip = world_surface.world_clip_matrix(view_proj).unwrap();
+    for [lx, ly] in [
+        [0.0f32, 0.0],
+        [32.0, 0.0],
+        [0.0, 24.0],
+        [32.0, 24.0],
+        [16.0, 12.0],
+    ] {
+        let x = clip[0][0] * lx + clip[1][0] * ly + clip[3][0];
+        let y = clip[0][1] * lx + clip[1][1] * ly + clip[3][1];
+        let z = clip[0][2] * lx + clip[1][2] * ly + clip[3][2];
+        let w = clip[0][3] * lx + clip[1][3] * ly + clip[3][3];
+        assert!(w > 0.0);
+        let (ndc_x, ndc_y, ndc_z) = (x / w, y / w, z / w);
+        assert!((-1.0..=1.0).contains(&ndc_x), "ndc_x={ndc_x}");
+        assert!((-1.0..=1.0).contains(&ndc_y), "ndc_y={ndc_y}");
+        assert!((0.0..=1.0).contains(&ndc_z), "ndc_z={ndc_z}");
+    }
+
     let mut encoder = device.create_command_encoder(&Default::default());
     {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -330,6 +354,25 @@ fn prepares_with_config_and_records_world_space_3d_panels() {
         });
         let mut ui_pass = target.wrap_pass(&mut pass);
         bridge.record(&screen_state, &mut ui_pass).unwrap();
+
+        // Reject non-finite camera projection and screen-prepared states in record_world.
+        let mut nan_proj = view_proj;
+        nan_proj[0][0] = f32::NAN;
+        assert!(matches!(
+            bridge.record_world(&world_state, &mut ui_pass, nan_proj),
+            Err(RenderError::InvalidSurface)
+        ));
+        let mut inf_proj = view_proj;
+        inf_proj[3][2] = f32::INFINITY;
+        assert!(matches!(
+            bridge.record_world(&world_state, &mut ui_pass, inf_proj),
+            Err(RenderError::InvalidSurface)
+        ));
+        assert!(matches!(
+            bridge.record_world(&screen_state, &mut ui_pass, view_proj),
+            Err(RenderError::InvalidSurface)
+        ));
+
         bridge
             .record_world(&world_state, &mut ui_pass, view_proj)
             .unwrap();
@@ -340,6 +383,27 @@ fn prepares_with_config_and_records_world_space_3d_panels() {
             submission_index: Some(submission),
             timeout: Some(WORK_TIMEOUT),
         })
+        .unwrap();
+
+    // Fractional DPI attachment extent check: 900 / 1.2 * 1.2 must not overshoot [900, 600].
+    let frac_size = [900u32, 600u32];
+    let frac_color = attachment_view_sized(&device, TextureFormat::Rgba8UnormSrgb, 1, frac_size);
+    let frac_viewport = BevyViewport::new(frac_size, 1.2);
+    let frac_target = bridge
+        .view_target(
+            &frac_color,
+            PassTargetKey::new(TextureFormat::Rgba8UnormSrgb),
+            frac_viewport,
+        )
+        .unwrap();
+    let mut frac_state = bridge.create_pass_state();
+    bridge
+        .prepare_with_config(
+            &mut frac_state,
+            &draws,
+            frac_target,
+            PrepareConfig::new().with_fonts(&fonts),
+        )
         .unwrap();
 
     let error = block_on(validation.pop());
@@ -354,7 +418,15 @@ fn attachment_view(
     format: TextureFormat,
     samples: u32,
 ) -> wgpu::TextureView {
-    let [width, height] = SIZE;
+    attachment_view_sized(device, format, samples, SIZE)
+}
+
+fn attachment_view_sized(
+    device: &wgpu::Device,
+    format: TextureFormat,
+    samples: u32,
+    [width, height]: [u32; 2],
+) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
             label: Some("Host attachment"),
