@@ -233,6 +233,7 @@ pub(crate) enum Controller {
     InputCapture,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NativeOutput {
     Scalar(Ty),
     NullableList(Ty),

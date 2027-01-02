@@ -986,29 +986,38 @@ impl Image {
             if let &HirExpr::Field { base, field, .. } = expr
                 && let Some(&HirExpr::HandleRef(h)) = b.exprs().get(base)
                 && reads.insert((h, field))
-                && let Some((tag, nid)) = handles.get(&h)
+                && let Some((_, nid)) = handles.get(&h)
             {
-                use crate::model::nodes::{Controller, NativeOutput};
+                use crate::model::nodes::NativeOutput;
+                use crate::sema::component::{HandleOutputKind, resolve_handle_output};
                 let field_name = b.text(field).ok_or(INVALID)?;
-                let mut resolved_ty = None;
-                if let Some(sym) = scope.resolve(tag)
-                    && sym.kind == ItemKind::Component
-                    && let Some((_, _, callee_body)) = r.universe.body(sym.owner)
-                {
-                    // Resolve user component `out` port type (including generic substitution).
-                    let out_ty_h = callee_body.stmts().iter().find_map(|s| {
-                        let HirStmt::Declare(Declaration::Output, block) = *s else {
-                            return None;
+                let ty = match resolve_handle_output(
+                    r.universe,
+                    origin.file,
+                    b,
+                    *nid,
+                    wrap.map(|w| (None, w.path.as_str())),
+                    field_name,
+                ) {
+                    Some(HandleOutputKind::ComponentPort(callee_owner)) => {
+                        let Some((_, _, callee_body)) = r.universe.body(callee_owner) else {
+                            continue;
                         };
-                        if records::target(callee_body, block).as_deref() != Some(field_name) {
-                            return None;
-                        }
-                        callee_body.block(block)?.iter().find_map(|st| match *st {
-                            HirStmt::Type(t) => Some(t),
-                            _ => None,
-                        })
-                    });
-                    if let Some(out_ty_h) = out_ty_h {
+                        let out_ty_h = callee_body.stmts().iter().find_map(|s| {
+                            let HirStmt::Declare(Declaration::Output, block) = *s else {
+                                return None;
+                            };
+                            if records::target(callee_body, block).as_deref() != Some(field_name) {
+                                return None;
+                            }
+                            callee_body.block(block)?.iter().find_map(|st| match *st {
+                                HirStmt::Type(t) => Some(t),
+                                _ => None,
+                            })
+                        });
+                        let Some(out_ty_h) = out_ty_h else {
+                            continue;
+                        };
                         let mut callee_subst = BTreeMap::new();
                         if let Some(node) = b.nodes().get(*nid) {
                             let names = sema::resolve::extract_type_params(callee_body);
@@ -1020,35 +1029,15 @@ impl Image {
                             }
                         }
                         let id = r
-                            .resolve_hir_type(sym.owner, callee_body, out_ty_h, &callee_subst)
+                            .resolve_hir_type(callee_owner, callee_body, out_ty_h, &callee_subst)
                             .map_err(|_| INVALID)?;
-                        resolved_ty = Some(self.project(i, &r.types, id, 0)?);
+                        self.project(i, &r.types, id, 0)?
                     }
-                }
-                let ty = if let Some(ty) = resolved_ty {
-                    ty
-                } else {
-                    let output = r
-                        .universe
-                        .control(origin.file, tag)
-                        .and_then(|control| {
-                            control.outputs.iter().find(|out| out.key == field_name)
-                        })
-                        .and_then(|out| NativeOutput::catalog(&out.kind))
-                        .or_else(|| {
-                            Controller::for_tag(tag).and_then(|c| c.output_type(field_name))
-                        })
-                        .or_else(|| {
-                            wrap.and_then(|w| Controller::for_tag(&w.path))?
-                                .output_type(field_name)
-                        });
-                    match output {
-                        Some(NativeOutput::Scalar(ty)) => ty,
-                        Some(NativeOutput::NullableList(t)) => {
-                            self.types.list(t).map_err(|_| CAP)? | NULLABLE_TYPE_BIT
-                        }
-                        None => continue,
+                    Some(HandleOutputKind::Native(NativeOutput::Scalar(ty))) => ty,
+                    Some(HandleOutputKind::Native(NativeOutput::NullableList(t))) => {
+                        self.types.list(t).map_err(|_| CAP)? | NULLABLE_TYPE_BIT
                     }
+                    None => continue,
                 };
                 let slot = u16::MAX;
                 self.next_slot = self.next_slot.checked_add(1).ok_or(CAP)?;

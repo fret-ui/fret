@@ -331,6 +331,7 @@ struct LocalEnv {
     component_events: BTreeMap<String, Vec<(Option<String>, TypeId)>>,
     restrict_hud_scale: bool,
     in_pseudo: bool,
+    in_skin_arg: bool,
     style_guard: skin::StyleGuard,
     property_target: Option<PropertyTarget>,
     native_node: Option<NodeId>,

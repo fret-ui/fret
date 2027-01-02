@@ -21,6 +21,10 @@ import { SolidFocusSkin } from "./chrome.fret"
 
 import { SheetContent, SheetHeader, SheetRoot, SheetTitle } from "./edge_overlays.fret"
 
+import { ExtendedFab, Fab, FabVariant } from "./fab.fret"
+
+import { AppNavItem, BottomNavBar, NavLabelBehavior } from "./mobile_navigation.fret"
+
 import { InteractiveSurfaceMotionSkin, PopupMotionSkin } from "./overlay_motion.fret"
 
 import { PageHeader } from "./page_header.fret"
@@ -31,13 +35,8 @@ export enum AppCompactNav { Drawer, BottomBar }
 
 export enum AppShellVariant { Default, Inset }
 
-export struct AppNavItem {
-    id: RowKey
-    label: String
-    icon: AssetRef<Icon>
-    badge: String = ""
-    disabled: Bool = false
-}
+/// Orientation of primary and secondary panes inside [`AdaptiveLayout`] and [`AppShell`].
+export enum AdaptiveBodyOrientation { Horizontal, Vertical }
 
 fn rail_button_width(coarse: Bool) -> Length = coarse ? 48dp : 36dp
 
@@ -73,42 +72,6 @@ export skin AppShellNavItemSkin(current: Bool, coarse: Bool) {
         bg: $AppTokens.surface.hover
         border_color: $AppTokens.border.subtle
         font_weight: 500
-        when .high_contrast {
-            border_color: brand::solid_selection()
-            when .hover { border_color: brand::solid_selection_hover() }
-            when !.pressed { bg: $AppTokens.accent.selection_subtle }
-        }
-    }
-    when .pressed { bg: $AppTokens.surface.pressed }
-    else when .hover && !current { bg: $AppTokens.surface.hover }
-    when .disabled {
-        color: $AppTokens.text.disabled
-        when .high_contrast {
-            color: $AppTokens.text.primary
-            border_style: .dashed
-            border_color: $AppTokens.text.primary
-        }
-    }
-}
-
-export skin AppShellBottomNavItemSkin(current: Bool, coarse: Bool) {
-    h: clamp(app_target(coarse, 48dp), .fit, .unbounded)
-    pad_x: $AppTokens.space.xs
-    pad_y: $AppTokens.space.xs
-    gap: 2dp
-    cursor: .default
-    ...InteractiveSurfaceMotionSkin
-    ...SolidFocusSkin(inset: true)
-    radius: radii::radius_md()
-    corner_smoothing: radii::radius_smoothing()
-    border: { width: 1px, color: .transparent }
-    color: $AppTokens.text.primary
-    font_size: $AppTokens.font.size_xs
-    line_height: $AppTokens.font.leading_snug
-    when current {
-        bg: $AppTokens.surface.hover
-        border_color: $AppTokens.border.subtle
-        font_weight: 600
         when .high_contrast {
             border_color: brand::solid_selection()
             when .hover { border_color: brand::solid_selection_hover() }
@@ -163,12 +126,14 @@ export skin AppShellCategoryPillSkin(current: Bool, coarse: Bool) {
     }
 }
 
-component AdaptiveNavHint(label: String, collapsed: Bool) wraps headless::Tooltip {
+component AdaptiveNavHint(label: String, collapsed: Bool, rail_expanded: Bool = false) wraps headless::Tooltip {
     col(
         w: 100%,
         h: .fit,
         trigger_wrapper: true,
-        only_when_truncated: !collapsed && $view.w >= $AppBreakpoints.expanded,
+        only_when_truncated: ($view.w >= $AppBreakpoints.expanded && !collapsed) || (
+            $view.w < $AppBreakpoints.expanded && rail_expanded
+        ),
         delay: $AppTokens.motion.slow,
         placement: .end,
     ) {
@@ -192,9 +157,13 @@ component AdaptiveNavButton(
     item: AppNavItem,
     current: Bool,
     collapsed: Bool = false,
+    rail_expanded: Bool = false,
     adaptive_rail: Bool = false,
 ) wraps headless::Button {
     event activate()
+    let resolved_icon = current ? (item.selected_icon ?? item.icon) : item.icon
+    let has_count = item.badge_count != null && (item.badge_count ?? 0) > 0
+    let has_badge = item.badge != "" || has_count || item.badge_dot
     row(
         w: 100%,
         skin: AppShellNavItemSkin(current: current, coarse: $env.pointer_coarse),
@@ -205,62 +174,115 @@ component AdaptiveNavButton(
         disabled: item.disabled,
     ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
         on press => emit self::activate()
-        Icon(glyph: item.icon, size: 1rem, a11y: .decorative)
-        text(
-            item.label,
-            w: 1fr,
-            text_align: .start,
-            max_lines: 1,
-            truncate: true,
-            a11y: .decorative,
-            hit: .none,
-        ) {
-            when collapsed { display: .none }
-            when adaptive_rail && container.w < $AppBreakpoints.expanded { display: .none }
+        if adaptive_rail && has_badge {
+            stack(w: .fit, h: .fit, a11y: .decorative) {
+                Icon(glyph: resolved_icon, size: 1rem, a11y: .decorative)
+                frame(
+                    w: 6dp,
+                    h: 6dp,
+                    anchor: .top_end,
+                    offset_inline: 2dp,
+                    offset_block: -2dp,
+                    radius: radii::radius_pill(),
+                    corner_smoothing: 0.0,
+                    bg: $AppTokens.status.danger,
+                    a11y: .decorative,
+                ) {
+                    when !collapsed && container.w >= $AppBreakpoints.expanded { display: .none }
+                    when rail_expanded && container.w < $AppBreakpoints.expanded { display: .none }
+                }
+            }
+        } else {
+            Icon(glyph: resolved_icon, size: 1rem, a11y: .decorative)
         }
-        if item.badge != "" {
-            frame(w: .fit, h: .fit, a11y: .decorative, hit: .none) {
+        if adaptive_rail {
+            text(
+                item.label,
+                w: 1fr,
+                text_align: .start,
+                max_lines: 1,
+                truncate: true,
+                a11y: .decorative,
+                hit: .none,
+            ) {
+                when collapsed && container.w >= $AppBreakpoints.expanded { display: .none }
+                when !rail_expanded && container.w < $AppBreakpoints.expanded { display: .none }
+            }
+        } else {
+            text(
+                item.label,
+                w: 1fr,
+                text_align: .start,
+                max_lines: 1,
+                truncate: true,
+                a11y: .decorative,
+                hit: .none,
+            ) {
                 when collapsed { display: .none }
-                when adaptive_rail && container.w < $AppBreakpoints.expanded { display: .none }
-                Badge(label: item.badge, variant: .Secondary, size: .Sm, pill: true)
             }
         }
-    }
-}
-
-component AdaptiveBottomNavButton(item: AppNavItem, current: Bool) wraps headless::Button {
-    event activate()
-    col(
-        w: 1fr,
-        skin: AppShellBottomNavItemSkin(current: current, coarse: $env.pointer_coarse),
-        align_x: .center,
-        align_y: .center,
-        a11y_label: item.label,
-        aria_current: current ? .page : null,
-        disabled: item.disabled,
-    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
-        on press => emit self::activate()
-        row(w: .fit, h: .fit, align_y: .center, gap: $AppTokens.space.xs, hit: .none) {
-            Icon(glyph: item.icon, size: 1rem, a11y: .decorative)
-            if item.badge != "" {
-                Badge(label: item.badge, variant: .Secondary, size: .Sm, pill: true)
+        if has_badge {
+            if adaptive_rail {
+                frame(w: .fit, h: .fit, a11y: .decorative, hit: .none) {
+                    when collapsed && container.w >= $AppBreakpoints.expanded { display: .none }
+                    when !rail_expanded && container.w < $AppBreakpoints.expanded {
+                        display: .none
+                    }
+                    if item.badge != "" {
+                        Badge(label: item.badge, variant: .Secondary, size: .Sm, pill: true)
+                    } else if let count = item.badge_count {
+                        if count > 0 {
+                            Badge(
+                                label: count > 99 ? "99+" : f"{count}",
+                                variant: .Destructive,
+                                size: .Sm,
+                                pill: true,
+                            )
+                        }
+                    } else if item.badge_dot {
+                        frame(
+                            w: 8dp,
+                            h: 8dp,
+                            radius: radii::radius_pill(),
+                            corner_smoothing: 0.0,
+                            bg: $AppTokens.status.danger,
+                            a11y: .decorative,
+                        )
+                    }
+                }
+            } else {
+                frame(w: .fit, h: .fit, a11y: .decorative, hit: .none) {
+                    when collapsed { display: .none }
+                    if item.badge != "" {
+                        Badge(label: item.badge, variant: .Secondary, size: .Sm, pill: true)
+                    } else if let count = item.badge_count {
+                        if count > 0 {
+                            Badge(
+                                label: count > 99 ? "99+" : f"{count}",
+                                variant: .Destructive,
+                                size: .Sm,
+                                pill: true,
+                            )
+                        }
+                    } else if item.badge_dot {
+                        frame(
+                            w: 8dp,
+                            h: 8dp,
+                            radius: radii::radius_pill(),
+                            corner_smoothing: 0.0,
+                            bg: $AppTokens.status.danger,
+                            a11y: .decorative,
+                        )
+                    }
+                }
             }
         }
-        text(
-            item.label,
-            w: 100%,
-            color: current ? $AppTokens.text.primary : $AppTokens.text.secondary,
-            text_align: .center,
-            max_lines: 1,
-            truncate: true,
-            a11y: .decorative,
-            hit: .none,
-        )
     }
 }
 
 component AdaptiveCategoryPill(item: AppNavItem, current: Bool) wraps headless::Button {
     event activate()
+    let resolved_icon = current ? (item.selected_icon ?? item.icon) : item.icon
     row(
         w: .fit,
         skin: AppShellCategoryPillSkin(current: current, coarse: $env.pointer_coarse),
@@ -271,10 +293,108 @@ component AdaptiveCategoryPill(item: AppNavItem, current: Bool) wraps headless::
         disabled: item.disabled,
     ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
         on press => emit self::activate()
-        Icon(glyph: item.icon, size: 1rem, a11y: .decorative)
+        Icon(glyph: resolved_icon, size: 1rem, a11y: .decorative)
         text(item.label, max_lines: 1, a11y: .decorative, hit: .none)
         if item.badge != "" {
             Badge(label: item.badge, variant: .Secondary, size: .Sm, pill: true)
+        } else if let count = item.badge_count {
+            if count > 0 {
+                Badge(
+                    label: count > 99 ? "99+" : f"{count}",
+                    variant: .Destructive,
+                    size: .Sm,
+                    pill: true,
+                )
+            }
+        }
+    }
+}
+
+component AdaptiveNavItems(
+    items: List<AppNavItem> = [],
+    active: RowKey? = null,
+    collapsed: Bool = false,
+    rail_expanded: Bool = false,
+    adaptive_rail: Bool = true,
+) {
+    event select(RowKey)
+    col(w: 100%, h: .fit, gap: $AppTokens.space.xs) {
+        for item, index in items key item.id {
+            let prev_section = index > 0 ? items[index - 1].section : ""
+            if item.section != "" && item.section != prev_section {
+                if adaptive_rail {
+                    text(
+                        item.section,
+                        w: 100%,
+                        pad_start: $AppTokens.space.sm,
+                        pad_top: index > 0 ? $AppTokens.space.sm : 2dp,
+                        pad_bottom: 2dp,
+                        color: $AppTokens.text.muted,
+                        font_size: $AppTokens.font.size_xs,
+                        font_weight: 600,
+                        letter_spacing: 0.04rem,
+                        max_lines: 1,
+                        truncate: true,
+                    ) {
+                        when collapsed && container.w >= $AppBreakpoints.expanded { display: .none }
+                        when !rail_expanded && container.w < $AppBreakpoints.expanded {
+                            display: .none
+                        }
+                    }
+                    if index > 0 {
+                        row(w: 100%, h: .fit, pad_y: 4dp, align_x: .center, a11y: .decorative) {
+                            when !collapsed && container.w >= $AppBreakpoints.expanded {
+                                display: .none
+                            }
+                            when rail_expanded && container.w < $AppBreakpoints.expanded {
+                                display: .none
+                            }
+                            frame(w: 24dp, h: 1px, bg: $AppTokens.border.subtle, a11y: .decorative)
+                        }
+                    }
+                } else {
+                    text(
+                        item.section,
+                        w: 100%,
+                        pad_start: $AppTokens.space.sm,
+                        pad_top: index > 0 ? $AppTokens.space.sm : 2dp,
+                        pad_bottom: 2dp,
+                        color: $AppTokens.text.muted,
+                        font_size: $AppTokens.font.size_xs,
+                        font_weight: 600,
+                        letter_spacing: 0.04rem,
+                        max_lines: 1,
+                        truncate: true,
+                    )
+                }
+            }
+            if adaptive_rail {
+                AdaptiveNavHint(
+                    label: item.label,
+                    collapsed: collapsed,
+                    rail_expanded: rail_expanded,
+                ) {
+                    AdaptiveNavButton(
+                        item: item,
+                        current: item.id == active,
+                        collapsed: collapsed,
+                        rail_expanded: rail_expanded,
+                        adaptive_rail: true,
+                    ) {
+                        on activate => emit self::select(item.id)
+                    }
+                }
+            } else {
+                AdaptiveNavButton(
+                    item: item,
+                    current: item.id == active,
+                    collapsed: false,
+                    rail_expanded: true,
+                    adaptive_rail: false,
+                ) {
+                    on activate => emit self::select(item.id)
+                }
+            }
         }
     }
 }
@@ -283,30 +403,28 @@ component AdaptiveNavScrollList(
     items: List<AppNavItem> = [],
     active: RowKey? = null,
     collapsed: Bool = false,
+    rail_expanded: Bool = false,
+    adaptive_rail: Bool = true,
 ) {
     event select(RowKey)
     scroll_view(w: 100%, h: 1fr, axis: .y, overscroll: .contain) {
-        col(w: 100%, h: .fit, gap: $AppTokens.space.xs) {
-            for item in items key item.id {
-                AdaptiveNavHint(label: item.label, collapsed: collapsed) {
-                    AdaptiveNavButton(
-                        item: item,
-                        current: item.id == active,
-                        collapsed: collapsed,
-                        adaptive_rail: true,
-                    ) {
-                        on activate => emit self::select(item.id)
-                    }
-                }
-            }
+        AdaptiveNavItems(
+            items: items,
+            active: active,
+            collapsed: collapsed,
+            rail_expanded: rail_expanded,
+            adaptive_rail: adaptive_rail,
+        ) {
+            on select(id) => emit self::select(id)
         }
     }
 }
 
-component AdaptiveCollapseToggle(collapsed: Bool) wraps headless::Button {
+component AdaptiveCollapseToggle(collapsed: Bool, rail_expanded: Bool = false) wraps headless::Button {
     event activate()
     let coarse = $env.pointer_coarse
     let side = rail_button_width(coarse)
+    let is_expanded = $view.w >= $AppBreakpoints.expanded ? !collapsed : rail_expanded
     row(
         w: side,
         h: side,
@@ -316,44 +434,169 @@ component AdaptiveCollapseToggle(collapsed: Bool) wraps headless::Button {
         pad_y: 0dp,
         align_x: .center,
         align_y: .center,
-        a11y_label: collapsed ? t("fret-ui-app-sidebar-expand") : t("fret-ui-app-sidebar-collapse"),
-        aria_expanded: !collapsed,
+        a11y_label: is_expanded ? t("fret-ui-app-sidebar-collapse") : t(
+            "fret-ui-app-sidebar-expand",
+        ),
+        aria_expanded: is_expanded,
     ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
         on press => emit self::activate()
-        Icon(glyph: $Icons.menu, size: 1rem, a11y: .decorative)
+        Icon(glyph: is_expanded ? $Icons.chevron_left : $Icons.menu, size: 1rem, a11y: .decorative)
     }
 }
 
-/// Adaptive application shell that transitions across compact, medium icon rail,
-/// expanded sidebar, and large supporting-pane layouts without recreating its main slot.
+/// Low-level 6-slot responsive layout primitive mirroring `flutter_adaptive_scaffold::AdaptiveLayout`.
+/// Mounts primary `body` and optional `secondary_body` at a single stable tree path so resizing
+/// across [`AppBreakpoints`] preserves scroll position, focus, and local form state.
+export component AdaptiveLayout(
+    body_ratio: Ratio = 0.5,
+    body_orientation: AdaptiveBodyOrientation = .Horizontal,
+    show_secondary_body: Bool = true,
+    body_divider: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    let clamped_ratio = clamp(0.2, body_ratio, 0.8)
+    let split_active = show_secondary_body && has_slot(secondary_body)
+    let horizontal_split = body_orientation == .Horizontal
+    let primary_pct = clamped_ratio * 100%
+    row(key: "adaptive_layout", w: 100%, h: 1fr, align_y: .stretch, overflow: .clip, ...root)
+        as export part root: Skin<Layout, Paint> {
+        if has_slot(primary_navigation) {
+            slot primary_navigation
+        }
+        col(w: 1fr, h: 100%, overflow: .clip) {
+            if has_slot(top_navigation) {
+                slot top_navigation
+            }
+            stack(w: 100%, h: 1fr, overflow: .clip) {
+                if horizontal_split {
+                    row(w: 100%, h: 100%, align_y: .stretch, overflow: .clip) {
+                        col(
+                            key: "adaptive_body",
+                            w: split_active ? primary_pct : 100%,
+                            h: 100%,
+                            role: .main,
+                            overflow: .clip,
+                        ) as export part body: Skin<Layout, Paint> {
+                            slot
+                        }
+                        if split_active {
+                            if body_divider {
+                                frame(
+                                    w: 1px,
+                                    h: 100%,
+                                    bg: $AppTokens.border.subtle,
+                                    a11y: .decorative,
+                                ) {
+                                    when .high_contrast { bg: $AppTokens.border.strong }
+                                }
+                            }
+                            col(
+                                key: "adaptive_secondary_body",
+                                w: 1fr,
+                                h: 100%,
+                                role: .region,
+                                overflow: .clip,
+                            ) as export part secondary_body: Skin<Layout, Paint> {
+                                slot secondary_body
+                            }
+                        }
+                    }
+                } else {
+                    col(w: 100%, h: 100%, overflow: .clip) {
+                        col(
+                            key: "adaptive_body",
+                            w: 100%,
+                            h: split_active ? primary_pct : 100%,
+                            role: .main,
+                            overflow: .clip,
+                        ) as export part body: Skin<Layout, Paint> {
+                            slot
+                        }
+                        if split_active {
+                            if body_divider {
+                                frame(
+                                    w: 100%,
+                                    h: 1px,
+                                    bg: $AppTokens.border.subtle,
+                                    a11y: .decorative,
+                                ) {
+                                    when .high_contrast { bg: $AppTokens.border.strong }
+                                }
+                            }
+                            col(
+                                key: "adaptive_secondary_body",
+                                w: 100%,
+                                h: 1fr,
+                                role: .region,
+                                overflow: .clip,
+                            ) as export part secondary_body: Skin<Layout, Paint> {
+                                slot secondary_body
+                            }
+                        }
+                    }
+                }
+                if has_slot(floating_action) {
+                    slot floating_action
+                }
+            }
+            if has_slot(bottom_navigation) {
+                slot bottom_navigation
+            }
+        }
+        if has_slot(secondary_navigation) {
+            slot secondary_navigation
+        }
+    }
+}
+
+/// Unified adaptive application shell driven by `@container(axis: .inline)` and [`AppBreakpoints`],
+/// transitioning across compact (`Drawer` or [`BottomNavBar`]), collapsible medium icon rail,
+/// expanded sidebar, optional Master-Detail `secondary_body`, and persistent `aside` inspector
+/// without ever recreating its main content slots.
 export component AppShell(
     items: List<AppNavItem>,
     inout active: RowKey? = state(null),
     inout sidebar_collapsed: Bool = state(false),
+    inout rail_expanded: Bool = state(false),
     inout drawer_open: Bool = state(false),
     inout aside_open: Bool = state(false),
     title: String = "",
+    subtitle: String = "",
     nav_label: String = t("fret-ui-app-sidebar-navigation"),
     aside_title: String = t("fret-ui-app-shell-inspector"),
     compact_nav: AppCompactNav = .Drawer,
+    use_drawer: Bool = false,
+    bottom_label_behavior: NavLabelBehavior = .Always,
     variant: AppShellVariant = .Default,
     sidebar_width: Length = 240dp,
     aside_width: Length = 300dp,
+    body_ratio: Ratio = 0.48,
+    show_secondary_body_on_compact: Bool = false,
+    body_divider: Bool = true,
+    primary_action_label: String = "",
+    primary_action_icon: AssetRef<Icon>? = null,
+    primary_action_variant: FabVariant = .Tonal,
+    translucent_chrome: Bool = false,
     respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     event navigate(RowKey)
+    event primary_action()
     let coarse = $env.pointer_coarse
     let inset = variant == .Inset
     let rail_width = rail_pane_width(coarse)
     let has_header = has_slot(header)
     let has_aside = has_slot(aside)
     let has_footer = has_slot(footer)
+    let has_secondary = has_slot(secondary_body)
+    let has_primary_action = primary_action_label != "" || primary_action_icon != null
+    let drawer_enabled = compact_nav == .Drawer || use_drawer
     let safe_top = respect_safe_area ? $view.safe_top : 0dp
     let safe_bottom = respect_safe_area ? max($view.safe_bottom, $env.keyboard_inset_bottom) : 0dp
     let safe_start = respect_safe_area ? $view.safe_start : 0dp
     let safe_end = respect_safe_area ? $view.safe_end : 0dp
-    let show_top_bar = has_header || title != "" || has_aside || compact_nav == .Drawer
+    let show_top_bar = has_header || title != "" || has_aside || drawer_enabled
+    let primary_pct = clamp(0.2, body_ratio, 0.8) * 100%
     col(
         key: "app_shell",
         w: 100%,
@@ -385,7 +628,7 @@ export component AppShell(
                 when !has_header && title == "" && container.w >= $AppBreakpoints.large {
                     display: .none
                 }
-                if compact_nav == .Drawer {
+                if drawer_enabled {
                     frame(w: .fit, h: .fit) {
                         when container.w >= $AppBreakpoints.medium { display: .none }
                         IconButton(
@@ -400,17 +643,30 @@ export component AppShell(
                     }
                 }
                 if title != "" {
-                    text(
-                        title,
-                        w: clamp(0dp, .fit, 1fr),
-                        font_size: $AppTokens.font.size_lg,
-                        font_weight: 600,
-                        line_height: $AppTokens.font.leading_snug,
-                        max_lines: 1,
-                        truncate: true,
-                        role: .heading,
-                        heading_level: 1,
-                    ) as export part title: Skin<Paint, Typography>
+                    col(w: clamp(0dp, .fit, 1fr), gap: 1dp) {
+                        text(
+                            title,
+                            w: clamp(0dp, .fit, 100%),
+                            font_size: $AppTokens.font.size_lg,
+                            font_weight: 600,
+                            line_height: $AppTokens.font.leading_snug,
+                            max_lines: 1,
+                            truncate: true,
+                            role: .heading,
+                            heading_level: 1,
+                        ) as export part title: Skin<Paint, Typography>
+                        if subtitle != "" {
+                            text(
+                                subtitle,
+                                w: clamp(0dp, .fit, 100%),
+                                color: $AppTokens.text.muted,
+                                font_size: $AppTokens.font.size_xs,
+                                line_height: $AppTokens.font.leading_snug,
+                                max_lines: 1,
+                                truncate: true,
+                            ) as export part subtitle: Skin<Paint, Typography>
+                        }
+                    }
                 }
                 row(w: 1fr, h: .fit, align_y: .center, gap: $AppTokens.space.sm) {
                     if has_header {
@@ -462,13 +718,24 @@ export component AppShell(
             ) as export part navigation: Skin<Layout, Paint, Typography> {
                 when !inset && .high_contrast { border_end_color: $AppTokens.border.strong }
                 when container.w < $AppBreakpoints.medium { display: .none }
-                when container.w >= $AppBreakpoints.medium && container.w < $AppBreakpoints.expanded {
+                when !rail_expanded && container.w >= $AppBreakpoints.medium && container.w < $AppBreakpoints.expanded {
                     w: rail_width
                 }
+                when rail_expanded && container.w >= $AppBreakpoints.medium && container.w < $AppBreakpoints.expanded {
+                    w: sidebar_width
+                }
                 row(w: 100%, h: .fit, align_y: .center, gap: $AppTokens.space.xs) {
-                    when container.w < $AppBreakpoints.expanded { display: .none }
-                    AdaptiveCollapseToggle(collapsed: sidebar_collapsed) {
-                        on activate => emit write_intent(sidebar_collapsed, !sidebar_collapsed)
+                    AdaptiveCollapseToggle(
+                        collapsed: sidebar_collapsed,
+                        rail_expanded: rail_expanded,
+                    ) {
+                        on activate => {
+                            if $view.w < $AppBreakpoints.expanded {
+                                emit write_intent(rail_expanded, !rail_expanded)
+                            } else {
+                                emit write_intent(sidebar_collapsed, !sidebar_collapsed)
+                            }
+                        }
                     }
                     text(
                         nav_label,
@@ -482,17 +749,73 @@ export component AppShell(
                         a11y: .decorative,
                         hit: .none,
                     ) {
-                        when sidebar_collapsed { display: .none }
+                        when sidebar_collapsed && container.w >= $AppBreakpoints.expanded {
+                            display: .none
+                        }
+                        when !rail_expanded && container.w < $AppBreakpoints.expanded {
+                            display: .none
+                        }
+                    }
+                }
+                if has_primary_action {
+                    col(w: 100%, h: .fit, align_x: .start) {
+                        frame(w: 100%, h: .fit) {
+                            when sidebar_collapsed && container.w >= $AppBreakpoints.expanded {
+                                display: .none
+                            }
+                            when !rail_expanded && container.w < $AppBreakpoints.expanded {
+                                display: .none
+                            }
+                            ExtendedFab(
+                                label: primary_action_label != "" ? primary_action_label : t(
+                                    "fret-ui-app-create",
+                                ),
+                                icon: primary_action_icon ?? $Icons.edit,
+                                variant: primary_action_variant,
+                                w: 100%,
+                                align_x: .start,
+                            ) {
+                                on activate => emit self::primary_action()
+                            }
+                        }
+                        row(w: 100%, h: .fit, align_x: .center) {
+                            when !sidebar_collapsed && container.w >= $AppBreakpoints.expanded {
+                                display: .none
+                            }
+                            when rail_expanded && container.w < $AppBreakpoints.expanded {
+                                display: .none
+                            }
+                            Fab(
+                                icon: primary_action_icon ?? $Icons.edit,
+                                a11y_label: primary_action_label != "" ? primary_action_label : t(
+                                    "fret-ui-app-create",
+                                ),
+                                variant: primary_action_variant,
+                                size: .Sm,
+                            ) {
+                                on activate => emit self::primary_action()
+                            }
+                        }
                     }
                 }
                 if has_slot(nav_header) {
                     col(w: 100%, h: .fit, gap: $AppTokens.space.xs) {
-                        when sidebar_collapsed { display: .none }
-                        when container.w < $AppBreakpoints.expanded { display: .none }
+                        when sidebar_collapsed && container.w >= $AppBreakpoints.expanded {
+                            display: .none
+                        }
+                        when !rail_expanded && container.w < $AppBreakpoints.expanded {
+                            display: .none
+                        }
                         slot nav_header
                     }
                 }
-                AdaptiveNavScrollList(items: items, active: active, collapsed: sidebar_collapsed) {
+                AdaptiveNavScrollList(
+                    items: items,
+                    active: active,
+                    collapsed: sidebar_collapsed,
+                    rail_expanded: rail_expanded,
+                    adaptive_rail: true,
+                ) {
                     on select(id) => {
                         emit write_intent(active, id)
                         emit self::navigate(id)
@@ -500,8 +823,12 @@ export component AppShell(
                 }
                 if has_slot(nav_footer) {
                     col(w: 100%, h: .fit, gap: $AppTokens.space.xs) {
-                        when sidebar_collapsed { display: .none }
-                        when container.w < $AppBreakpoints.expanded { display: .none }
+                        when sidebar_collapsed && container.w >= $AppBreakpoints.expanded {
+                            display: .none
+                        }
+                        when !rail_expanded && container.w < $AppBreakpoints.expanded {
+                            display: .none
+                        }
                         slot nav_footer
                     }
                 }
@@ -517,14 +844,76 @@ export component AppShell(
                 when has_aside && aside_open && container.w < $AppBreakpoints.medium {
                     display: .none
                 }
-                col(
+                stack(
                     key: "app_shell_main_canvas",
                     w: 100%,
                     h: 1fr,
                     skin: AppShellCanvasSkin(inset: inset),
                     overflow: .clip,
                 ) {
-                    slot
+                    if has_secondary {
+                        row(w: 100%, h: 100%, align_y: .stretch, overflow: .clip) {
+                            col(
+                                key: "app_shell_primary_pane",
+                                w: primary_pct,
+                                h: 100%,
+                                overflow: .clip,
+                            ) {
+                                when !show_secondary_body_on_compact && container.w < $AppBreakpoints.medium {
+                                    w: 100%
+                                }
+                                slot
+                            }
+                            if body_divider {
+                                frame(
+                                    w: 1px,
+                                    h: 100%,
+                                    bg: $AppTokens.border.subtle,
+                                    a11y: .decorative,
+                                ) {
+                                    when .high_contrast { bg: $AppTokens.border.strong }
+                                    when !show_secondary_body_on_compact && container.w < $AppBreakpoints.medium {
+                                        display: .none
+                                    }
+                                }
+                            }
+                            col(
+                                key: "app_shell_secondary_pane",
+                                w: 1fr,
+                                h: 100%,
+                                role: .region,
+                                overflow: .clip,
+                            ) as export part secondary_body: Skin<Layout, Paint> {
+                                when !show_secondary_body_on_compact && container.w < $AppBreakpoints.medium {
+                                    display: .none
+                                }
+                                slot secondary_body
+                            }
+                        }
+                    } else {
+                        col(w: 100%, h: 100%, overflow: .clip) {
+                            slot
+                        }
+                    }
+                    if has_slot(fab) || has_primary_action {
+                        col(w: .fit, h: .fit, anchor: .bottom_end) {
+                            when container.w >= $AppBreakpoints.medium { display: .none }
+                            if has_slot(fab) {
+                                slot fab
+                            } else {
+                                ExtendedFab(
+                                    label: primary_action_label != "" ? primary_action_label : t(
+                                        "fret-ui-app-create",
+                                    ),
+                                    icon: primary_action_icon ?? $Icons.edit,
+                                    variant: primary_action_variant,
+                                    floating: true,
+                                ) {
+                                    on activate => emit self::primary_action()
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if has_aside {
@@ -606,40 +995,38 @@ export component AppShell(
             }
         }
         if compact_nav == .BottomBar {
-            row(
-                key: "app_shell_bottom_bar",
-                w: 100%,
-                h: .fit,
-                pad_x: $AppTokens.space.xs,
-                pad_top: $AppTokens.space.xs,
-                pad_bottom: safe_bottom + $AppTokens.space.xs,
-                gap: $AppTokens.space.xs,
-                align_y: .center,
-                bg: $AppTokens.surface.base,
-                border_top: { width: $AppTokens.space.hairline, color: $AppTokens.border.subtle },
-                role: .navigation,
-                a11y_label: nav_label,
-            ) as export part bottom_bar: Skin<Layout, Paint, Typography> {
-                when .high_contrast { border_top_color: $AppTokens.border.strong }
+            col(key: "app_shell_bottom_bar", w: 100%, h: .fit)
+                as export part bottom_bar: Skin<Layout, Paint, Typography> {
                 when container.w >= $AppBreakpoints.medium { display: .none }
-                for item in items key item.id {
-                    AdaptiveBottomNavButton(item: item, current: item.id == active) {
-                        on activate => {
-                            emit write_intent(active, item.id)
-                            emit self::navigate(item.id)
-                        }
+                BottomNavBar::<RowKey>(
+                    selected: active,
+                    items: items,
+                    label: nav_label,
+                    label_behavior: bottom_label_behavior,
+                    translucent: translucent_chrome,
+                    respect_safe_area: respect_safe_area,
+                ) {
+                    on change(next) => {
+                        emit write_intent(active, next)
+                        emit self::navigate(next)
                     }
                 }
             }
         }
-        if compact_nav == .Drawer && $view.w < $AppBreakpoints.medium {
-            SheetRoot(side: .Start, open <=>? drawer_open, modal: true, swipe: true) {
+        if drawer_enabled && $view.w < $AppBreakpoints.medium {
+            SheetRoot(
+                side: .Start,
+                open <=>? drawer_open,
+                modal: true,
+                swipe: true,
+                display: .contents,
+            ) {
                 SheetContent(
                     close_label: t("fret-ui-app-close"),
                     respect_safe_area: respect_safe_area,
                 ) {
                     SheetHeader() {
-                        SheetTitle(title: nav_label)
+                        SheetTitle(title: title != "" ? title : nav_label)
                     }
                     col(
                         w: 100%,
@@ -648,14 +1035,27 @@ export component AppShell(
                         role: .navigation,
                         a11y_label: nav_label,
                     ) {
-                        for item in items key item.id {
-                            AdaptiveNavButton(item: item, current: item.id == active) {
-                                on activate => {
-                                    emit write_intent(active, item.id)
-                                    emit self::navigate(item.id)
-                                    emit write_intent(drawer_open, false)
-                                }
+                        AdaptiveNavItems(
+                            items: items,
+                            active: active,
+                            collapsed: false,
+                            rail_expanded: true,
+                            adaptive_rail: false,
+                        ) {
+                            on select(id) => {
+                                emit write_intent(active, id)
+                                emit self::navigate(id)
+                                emit write_intent(drawer_open, false)
                             }
+                        }
+                    }
+                    if has_slot(drawer_footer) {
+                        col(
+                            w: 100%,
+                            pad_top: 8dp,
+                            border_top: { width: 1px, color: $AppTokens.border.subtle },
+                        ) {
+                            slot drawer_footer
                         }
                     }
                 }

@@ -238,7 +238,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                         "environment preferences require an argumentless when condition",
                     );
                 }
-                self.check_dot_member(name, args, env, want).await
+                self.check_dot_member(expr_id, name, args, env, want).await
             }
             HirExpr::Unary { op, expr: sub } => self.check_unary(expr_id, op, sub, env, want).await,
             HirExpr::Binary { op, lhs, rhs } => {

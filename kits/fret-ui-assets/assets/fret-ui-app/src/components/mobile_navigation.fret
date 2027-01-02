@@ -23,14 +23,16 @@ export enum NavLabelBehavior { Always, Selected, Never }
 /// Mirrors Flutter `NavigationRail.groupAlignment` (`Top` = -1.0, `Center` = 0.0, `Bottom` = 1.0).
 export enum NavRailGroupAlignment { Top, Center, Bottom }
 
-/// Mirrors Flutter `NavigationDestination` / `NavigationRailDestination` with optional
-/// `selected_icon` and M3 Expressive `section` grouping.
-export struct MobileNavDestination {
+/// Unified navigation destination shared by [`AppShell`], [`SettingsShell`],
+/// [`BottomNavBar`], and [`NavigationRail`]. Supports optional `selected_icon`,
+/// `section` headers, free-form `badge` text, numeric `badge_count`, or `badge_dot`.
+export struct AppNavItem {
     id: RowKey
     label: String
     icon: AssetRef<Icon>
     selected_icon: AssetRef<Icon>? = null
     section: String = ""
+    badge: String = ""
     badge_count: Int? = null
     badge_dot: Bool = false
     disabled: Bool = false
@@ -227,7 +229,7 @@ export skin NavigationRailItemSkin(extended: Bool = false) {
 export component BottomNavBar<K>(
     inout? selected: K?,
     default_selected: K? = null,
-    items: List<MobileNavDestination>? = null,
+    items: List<AppNavItem>? = null,
     label: String = t("fret-ui-app-bottom-nav"),
     height: Length = 64dp,
     label_behavior: NavLabelBehavior = .Always,
@@ -293,6 +295,7 @@ export component BottomNavBar<K>(
                             label: dest.label,
                             icon: dest.icon,
                             selected_icon: dest.selected_icon,
+                            badge: dest.badge,
                             badge_count: dest.badge_count,
                             badge_dot: dest.badge_dot,
                             disabled: dest.disabled,
@@ -310,6 +313,7 @@ export component BottomNavItem<K>(
     label: String,
     icon: AssetRef<Icon>,
     selected_icon: AssetRef<Icon>? = null,
+    badge: String = "",
     badge_count: Int? = null,
     badge_dot: Bool = false,
     show_label: Bool? = null,
@@ -324,6 +328,7 @@ export component BottomNavItem<K>(
         false => NavLabelBehavior::Never,
         null => inherited_behavior,
     }
+    let has_text_badge = badge != "" || badge_count != null
     col &nav_item(
         key: "bottom_nav_item",
         skin: BottomNavItemSkin,
@@ -348,10 +353,11 @@ export component BottomNavItem<K>(
                     )
             }
             BadgeAnchor(
+                label: badge,
                 count: badge_count,
                 dot: badge_dot,
                 tone: .Danger,
-                offset_inline: badge_count != null ? 14dp : 4dp,
+                offset_inline: has_text_badge ? 14dp : 4dp,
                 offset_block: -5dp,
                 anchor: .center,
             ) {
@@ -411,7 +417,7 @@ export component NavigationRail<K>(
     default_extended: Bool = false,
     expandable: Bool = true,
     title: String = "",
-    items: List<MobileNavDestination>? = null,
+    items: List<AppNavItem>? = null,
     label: String = t("fret-ui-app-nav-rail"),
     min_width: Length = 80dp,
     min_extended_width: Length = 240dp,
@@ -641,6 +647,7 @@ export component NavigationRail<K>(
                                 label: dest.label,
                                 icon: dest.icon,
                                 selected_icon: dest.selected_icon,
+                                badge: dest.badge,
                                 badge_count: dest.badge_count,
                                 badge_dot: dest.badge_dot,
                                 disabled: dest.disabled,
@@ -674,6 +681,7 @@ export component NavigationRailItem<K>(
     label: String,
     icon: AssetRef<Icon>,
     selected_icon: AssetRef<Icon>? = null,
+    badge: String = "",
     badge_count: Int? = null,
     badge_dot: Bool = false,
     show_label: Bool? = null,
@@ -689,6 +697,7 @@ export component NavigationRailItem<K>(
         false => NavLabelBehavior::Never,
         null => inherited_behavior,
     }
+    let has_text_badge = badge != "" || badge_count != null
     stack &rail_item(
         key: "nav_rail_item",
         skin: NavigationRailItemSkin(extended: is_extended),
@@ -752,7 +761,9 @@ export component NavigationRailItem<K>(
                     as export part label: Skin<Paint, Typography> {
                     when .high_contrast && .selected { color: brand::solid_ink() }
                 }
-                if let count = badge_count {
+                if badge != "" {
+                    Badge(label: badge, size: .Sm, variant: .Secondary)
+                } else if let count = badge_count {
                     if count > 0 {
                         Badge(
                             label: count > 99 ? "99+" : f"{count}",
@@ -788,10 +799,11 @@ export component NavigationRailItem<K>(
                             )
                     }
                     BadgeAnchor(
+                        label: badge,
                         count: badge_count,
                         dot: badge_dot,
                         tone: .Danger,
-                        offset_inline: badge_count != null ? 12dp : 4dp,
+                        offset_inline: has_text_badge ? 12dp : 4dp,
                         offset_block: -5dp,
                         anchor: .center,
                     ) {

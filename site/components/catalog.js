@@ -518,9 +518,9 @@ host.on_action("wizard.next", |store, _| {
     id: 'adaptive-shell',
     kit: 'app',
     shortTitle: 'Adaptive App Shell',
-    title: 'AdaptiveAppShell, AppSidebar, NavigationRail & BottomNavBar',
-    summary: 'Breakpoint-driven responsive scaffold that morphs seamlessly across mobile BottomNavBar (390px), tablet NavigationRail (768px), and desktop AppSidebar (1280px).',
-    components: ['AdaptiveAppShell', 'AppSidebar', 'NavigationRail', 'BottomNavBar', 'AppShell'],
+    title: 'AppShell, AppSidebar, NavigationRail & BottomNavBar',
+    summary: 'Breakpoint-driven responsive shell that morphs seamlessly across mobile BottomNavBar (390px), tablet NavigationRail (768px), and desktop AppSidebar (1280px).',
+    components: ['AppShell', 'AppSidebar', 'NavigationRail', 'BottomNavBar', 'SidebarProvider'],
     aliases: ['responsive', 'layout', 'navigation', 'mobile', 'sidebar', 'rail', 'drawer'],
     keyboard: [
       ['Tab / Shift+Tab', 'Move between primary navigation landmark and main pane'],
@@ -536,7 +536,7 @@ host.on_action("wizard.next", |store, _| {
 import "@fret_ui/app" as app
 import { Icons } from "@fret_ui/icons"
 
-const nav: List<app::MobileNavDestination> = [
+const nav: List<app::AppNavItem> = [
     { id: 1u64, label: "Home", icon: $Icons.home },
     { id: 2u64, label: "Inbox", icon: $Icons.info, badge_count: 6 },
     { id: 3u64, label: "Settings", icon: $Icons.settings },
@@ -544,22 +544,21 @@ const nav: List<app::MobileNavDestination> = [
 
 export component Shell() {
     state active: RowKey? = 1u64
-    app::AdaptiveAppShell(w: $view.w, h: $view.h, items: nav, selected <=> active) {
+    app::AppShell(w: $view.w, h: $view.h, items: nav, active <=> active, compact_nav: .BottomBar, variant: .Inset) {
         text(f"Destination #{active ?? 1u64}")
     }
 }`,
     skin: `@fret(1)
 import "@fret_ui/app" as app
 
-app::AdaptiveAppShell(items: nav, selected <=> active) {
-    override part root {
-        bg: $app::AppTokens.surface.base
-    }
+app::AppShell(items: nav, active <=> active, variant: .Inset, primary_action_label: "New") {
+    on primary_action => set count = count + 1
+    text("Adaptive content")
 }`,
     host: `use fret::prelude::*;
 
 // Fret automatically feeds physical window dimensions into $view.w / $view.h
-// so AdaptiveAppShell switches breakpoints at 60 FPS during live window resize.`,
+// so AppShell switches breakpoints at 60 FPS during live window resize.`,
   },
   {
     id: 'collections',

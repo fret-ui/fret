@@ -1141,16 +1141,36 @@ export component App() {
         "scope::panel.hover",
     );
 
-    // Valid uses remain accepted: `when` guards, `@visual_from`, `Direction` enum `.rtl`,
-    // and explicit component `out` ports sharing a pseudo-state name.
+    // Bare pseudo-states in general Bool positions outside `when` (not skin call arguments).
+    reject(
+        "export component App() { state hovered: Bool = .hover; frame(visible: hovered) }",
+        "E211",
+        ".hover",
+    );
+    reject(
+        "export component App() { button { text(\"Go\", font_weight: .selected ? 600 : 400) } }",
+        "E211",
+        ".selected",
+    );
+    reject(
+        "export component App() { row { text(\"Dir\", visible: !.rtl) } }",
+        "E211",
+        ".rtl",
+    );
+
+    // Valid uses remain accepted: `when` guards, skin call arguments, `@visual_from`,
+    // `Direction` enum `.rtl`, and explicit component `out` ports sharing a pseudo-state name.
     app(r#"
+skin HoverFlag(active: Bool = false) {
+    when active { opacity: 0.85 }
+}
 component ToggleCard() {
     state is_selected: Bool = true
     out selected: Bool = is_selected
     frame(w: 20dp, h: 20dp)
 }
 export component App(is_rtl: Bool = false) {
-    col &root(direction: is_rtl ? .rtl : .ltr) @state_scope(panel) {
+    col &root(direction: is_rtl ? .rtl : .ltr, skin: HoverFlag(.hover)) @state_scope(panel) {
         ToggleCard &card()
         let selected_out: Bool = &card.selected
         text("Out", font_weight: selected_out ? 600 : 400)

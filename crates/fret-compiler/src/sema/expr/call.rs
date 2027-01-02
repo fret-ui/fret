@@ -302,8 +302,11 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 && let Some((_, _, skin)) = self.universe.body(sym.owner)
             {
                 self.check_skin_operand(expr_id);
+                let mut local = (**env).clone();
+                local.in_skin_arg = true;
+                let arg_env = ExprScope::Nested(std::rc::Rc::new(local));
                 for (e, expected) in self.skin_arguments(expr_id, args, sym.owner, skin) {
-                    let ty = self.check_expr(e, env, expected).await;
+                    let ty = self.check_expr(e, &arg_env, expected).await;
                     self.check_skin_selector(sym.owner, e, ty, expected);
                 }
                 return self.prim(PrimitiveType::U64);
