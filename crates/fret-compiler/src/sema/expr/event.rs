@@ -16,7 +16,8 @@ impl<'a> StatementFrame<'_, '_, 'a> {
         let has_binders = stmts
             .iter()
             .any(|s| matches!(s, HirStmt::Control(Control::Bind(false), _)));
-        let native = if has_binders && !env.attached.events.contains_key(event_name) {
+        let known_attached = env.attached.events.contains_key(event_name);
+        let native = if has_binders && !known_attached {
             let named = stmts.iter().find_map(|s| match *s {
                 HirStmt::Control(Control::Bind(false), args) => {
                     self.body.block(args)?.iter().find_map(|part| match *part {
@@ -30,6 +31,33 @@ impl<'a> StatementFrame<'_, '_, 'a> {
         } else {
             None
         };
+        if !known_attached
+            && native.is_none()
+            && !event_name.is_empty()
+            && env
+                .property_target
+                .as_ref()
+                .is_some_and(|target| target.component_call)
+            && (has_binders || !self.is_known_native_event(env, event_name))
+        {
+            let already_reported = env
+                .native_node
+                .and_then(|nid| self.body.nodes().get(nid))
+                .and_then(|node| nominal_name(self.body, node.tag))
+                .and_then(|tag| self.universe.resolve(self.owner.file, &tag))
+                .filter(|sym| sym.kind == ItemKind::Component)
+                .and_then(|sym| self.universe.component_contracts.get(&sym.owner))
+                .is_some_and(|contract| !contract.events.is_empty() && contract.wraps.is_none());
+            if !already_reported {
+                let owner = self.owner;
+                let message = format!("unknown component event {event_name}");
+                if let Some(nid) = env.native_node {
+                    self.resolver.error_at(owner, nid, "E408", message);
+                } else {
+                    self.resolver.error_owner(owner, "E408", message);
+                }
+            }
+        }
         let fields = env
             .attached
             .events
@@ -95,6 +123,77 @@ impl<'a> StatementFrame<'_, '_, 'a> {
 }
 
 impl<'a> ExprChecker<'a> {
+    pub(super) fn is_known_native_event(&self, env: &LocalEnv, event: &str) -> bool {
+        use crate::model::nodes::Controller;
+        if matches!(
+            event,
+            "click"
+                | "double_click"
+                | "pointer_down"
+                | "pointer_up"
+                | "pointer_move"
+                | "pointer_enter"
+                | "pointer_leave"
+                | "wheel"
+                | "context_menu"
+                | "pinch"
+                | "rotate"
+                | "double_tap"
+                | "key_down"
+                | "key_up"
+                | "cancel"
+                | "dismiss"
+                | "expand"
+                | "collapse"
+                | "animation_start"
+                | "animation_cancel"
+                | "animation_end"
+                | "transition_end"
+                | "drag_start"
+                | "drag_end"
+                | "drag_cancel"
+                | "drop"
+                | "submit"
+                | "blur"
+                | "focus"
+                | "hover"
+                | "input"
+        ) {
+            return true;
+        }
+        let Some(tag) = env.property_target.as_ref().map(|t| t.tag.as_str()) else {
+            return false;
+        };
+        if self
+            .universe
+            .control(self.owner.file, tag)
+            .is_some_and(|control| control.events.iter().any(|e| e.key == event))
+        {
+            return true;
+        }
+        let Some(ctrl) = Controller::for_tag(tag) else {
+            return false;
+        };
+        use Controller::*;
+        matches!(
+            (ctrl, event),
+            (Overlay | EdgeOverlay, "dismiss")
+                | (Button | HoldButton, "press")
+                | (Typewriter, "advance" | "complete")
+                | (Form, "submit")
+                | (TextEdit | Rating | Slider | DragNumber, "change")
+                | (ToastViewport, "expanded_change")
+                | (
+                    ToggleGroup | Accordion | Listbox | Tabs | TreeView,
+                    "change" | "select"
+                )
+                | (Tabs, "close")
+                | (TreeView, "activate" | "rename" | "drop")
+                | (SlotTransfer, "pickup" | "cancel" | "transfer")
+                | (Sortable, "drag_over" | "reorder")
+        )
+    }
+
     fn resolve_foreign_event_fields(
         &mut self,
         c_owner: OwnerId,

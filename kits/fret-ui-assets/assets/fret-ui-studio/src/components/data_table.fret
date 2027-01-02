@@ -417,9 +417,9 @@ export component DataTable(
     label: String = t("fret-ui-studio-data-table"),
     variant: StudioDataTableVariant = .Default,
     row_height: Length = max(
-        $StudioDensityTokens.density.row / 1dp,
-        1.4 * 16 * $view.text_a11y_scale + 6,
-    ) * $view.hud_scale * 1px,
+        $StudioDensityTokens.density.row,
+        $StudioTokens.font.size_md * 1.4 + 6dp,
+    ),
     viewport_height: Size = 120dp,
     columns: List<StudioDataTableColumn> = [],
     icon_names: List<String?> = [],

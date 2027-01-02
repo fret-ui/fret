@@ -348,7 +348,7 @@ export component Sidebar(
     consume sidebar_motion as duration
     let collapsed = collapsible == .Icon && ctx_collapsed
     let inset = variant == .Inset
-    let rail_width = ($env.pointer_coarse ? 60dp : 48dp) * $view.hud_scale
+    let rail_width = $env.pointer_coarse ? 60dp : 48dp
     let hidden = collapsible == .Offcanvas && ctx_collapsed
     let resolved_w = width ?? ctx_width
     let safe_top = respect_safe_area ? $view.safe_top : 0dp

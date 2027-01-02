@@ -677,7 +677,7 @@ impl BaseRuntime {
             control.behavior.configure(
                 |prop| {
                     let active = |name| {
-                        use fret_core::layout::Length;
+                        use fret_core::layout::{CalcLengths, Length};
                         let value = mount.active_prop(store, root, name);
                         if matches!(
                             value,
@@ -688,7 +688,8 @@ impl BaseRuntime {
                                     | Length::Vmin(_)
                                     | Length::Vmax(_)
                             ))
-                        ) {
+                        ) || value.as_ref().is_some_and(CalcLengths::is_expression)
+                        {
                             relative.set(true);
                         }
                         value

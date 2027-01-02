@@ -3200,6 +3200,29 @@ pub(super) fn controller_value(
     host_value_inner(value, fields, tree, 0, previous, spare)
 }
 
+fn host_length_value(value: vm::ValueRef<'_>, length: vm::LengthValue<'_>) -> Option<UiValue> {
+    use fret_core::layout::{CalcLengths, CalcOp, CalcOperator};
+
+    let density = value.density();
+    if let Some(core) = length.to_core(density) {
+        return Some(UiValue::Length(core));
+    }
+    if let Some(encoded) = value
+        .with_calc_program(length, density, CalcLengths::encode_program)
+        .flatten()
+    {
+        return Some(encoded);
+    }
+    let mut ops = smallvec::SmallVec::<[CalcOp; 16]>::new();
+    for (i, term) in length.core_terms(density).enumerate() {
+        ops.push(CalcOp::Length(term));
+        if i > 0 {
+            ops.push(CalcOp::Operator(CalcOperator::Add));
+        }
+    }
+    CalcLengths::encode_program(&ops)
+}
+
 fn host_value_inner(
     value: vm::ValueRef<'_>,
     fields: &BTreeMap<u16, Vec<SmolStr>>,
@@ -3212,11 +3235,11 @@ fn host_value_inner(
         return None;
     }
     if let Some(length) = value.as_length() {
-        return length.to_core(value.density()).map(UiValue::Length);
+        return host_length_value(value, length);
     }
     match value.as_size() {
         Some(vm::SizeValue::Simple(vm::SizeAtom::Length(length))) => {
-            return length.to_core(value.density()).map(UiValue::Length);
+            return host_length_value(value, length);
         }
         Some(vm::SizeValue::Simple(vm::SizeAtom::Auto)) => {
             return Some(UiValue::Length(Length::Auto));

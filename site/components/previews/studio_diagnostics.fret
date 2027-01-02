@@ -39,7 +39,8 @@ export component Demo() {
                     : studio::studio_standard,
             ],
         ) {
-        col(w: 100%, h: .fit, pad: $studio::StudioTokens.space.xl, gap: $studio::StudioTokens.space.md) {
+        col(w: 100%, h: .fit, pad: $studio::StudioTokens.space.xl, gap: $studio::StudioTokens.space.md)
+            @container(axis: .inline) {
             row(w: 100%, gap: $studio::StudioTokens.space.md, align_y: .center, wrap: true) {
                 studio::AssetReferenceField(
                     label: "Primary Mesh",

@@ -119,9 +119,7 @@ export component Demo() {
                     show_footer: false,
                     w: clamp(280dp, 1fr, 340dp),
                 ) {
-                    app::Calendar(view: sample_calendar, w: 100%) {
-                        on select_date(date) => set selected_date = date
-                    }
+                    app::Calendar(view: sample_calendar, w: 100%)
                 }
                 col(w: clamp(260dp, 1fr, 380dp), gap: $app::AppTokens.space.md) {
                     app::Card(
@@ -143,14 +141,15 @@ export component Demo() {
                                 calendar_view: sample_calendar,
                             ) {
                                 on dismiss => set popup_open = false
-                                on select_date(date) => {
-                                    set selected_date = date
-                                    set popup_open = false
-                                }
                             }
                             app::TimePicker(
                                 label: "Deploy window",
-                                view: sample_time,
+                                view: {
+                                    value: selected_time,
+                                    text: sample_time.text,
+                                    segments: sample_time.segments,
+                                    slots: sample_time.slots,
+                                },
                                 show_slots: true,
                                 embedded: true,
                             ) {
