@@ -6,7 +6,7 @@ use super::super::{
 };
 use super::commit::{ExitingNode, ProjectionOwnership, RowExit, resets_portal};
 #[cfg(test)]
-use super::prior::SLOT_COMPARISONS;
+use super::prior::{NEW_NODE_INDEXES, PRIOR_NODE_PROBES, SLOT_COMPARISONS};
 use super::{
     BundleReconcile, PreparedBundleUpdate, ReconcileMode,
     prior::{PriorIndices, PriorOwnershipSnapshot, PriorState, insert_unique},
@@ -31,6 +31,7 @@ pub(super) struct ReloadPlan {
     pub(super) retiring_scopes: BTreeSet<NodeId>,
     pub(super) scope_additions: usize,
     pub(super) retiring_nodes: FxHashSet<NodeId>,
+    pub(super) all_retiring_subtrees: bool,
     pub(super) retiring_host_attachments: BTreeSet<NodeId>,
     pub(super) reversing_exits: SmallVec<[NodeId; 4]>,
     pub(super) entering_exits: SmallVec<[NodeId; 4]>,
@@ -333,39 +334,10 @@ impl MountedBundle {
         };
         let indices = candidate.bundle.prior_indices.take().ok_or(rom::INVALID)?;
         let prior_state = PriorState::borrow(self, &indices);
-        prior_state.index_display(Some(candidate));
-        let mut next_by_old = FxHashMap::default();
-        let mut new_indices = FxHashMap::default();
-        let context = selected_scopes.map_or(0, |scopes| scopes.frames.len());
-        for (index, node) in candidate.bundle.nodes.indexed() {
-            // Context frames are outside the scoped survivor map. Exit
-            // snapshots also outlive their owning frames and use frozen keys.
-            if !replacement
-                && self.scratch.row_exits.is_empty()
-                && node.keyed_row
-                && node.is_display_site()
-                && node.instance >= context
-                && !indices
-                    .instances
-                    .contains_key(&candidate.bundle.instances[node.instance].identity.reload)
-            {
-                continue;
-            }
-            insert_unique(
-                &mut new_indices,
-                node.identity_key(&candidate.bundle, mode),
-                index,
-            );
-        }
         let same_schemas = theme_schemas(self) == theme_schemas(candidate);
-        // Resolve each candidate once. Ambiguous sites on either side have no match.
+        let all_fresh = indices.has_no_nodes() && self.scratch.row_exits.is_empty();
+        let mut next_by_old = FxHashMap::default();
         let mut previous = vec![None; candidate.bundle.nodes.len()];
-        for (key, &next) in &new_indices {
-            if let Some(next) = next {
-                previous[next] = indices.node_index(*key);
-            }
-        }
-        let mut key_changed = Vec::with_capacity(candidate.bundle.nodes.len());
         let mut retained = FxHashSet::default();
         let mut retiring_scopes = BTreeSet::new();
         let mut reopening = BTreeMap::new();
@@ -373,204 +345,251 @@ impl MountedBundle {
         let mut retired_exit_nodes = Vec::new();
         let mut reversing_exits = SmallVec::new();
         let mut entering_exits = SmallVec::new();
-        for exit in &self.scratch.row_exits {
-            let running = exit.is_running(tree, store, (self.host.tree, self.bundle.root));
-            let returns = new_indices
-                .get(&exit.identity.key(mode))
-                .is_some_and(Option::is_some);
-            // A parked branch has already surrendered its visual lease. Preserve
-            // its identity through an intervening image swap until the next
-            // structural update can either reclaim or reverse it.
-            let parked = !reset && same_schemas && tree.exit_awaiting_reap(exit.root);
-            if !reset && ((!replacement && running) || parked) && returns {
-                reopened_roots.insert(exit.root);
-                reversing_exits.extend(
-                    exit.participants
-                        .iter()
-                        .copied()
-                        .filter(|&node| node != exit.root)
-                        .chain(std::iter::once(exit.root))
-                        .filter(|&node| !self.foreign_portal_opening(node, tree)),
+        let mut scopes = 0;
+        let mut closing_layers = SmallVec::new();
+        if all_fresh {
+            for node in candidate.bundle.nodes.iter() {
+                staging.kind(node.node).ok_or(rom::INVALID)?;
+                if node.theme_scope.is_some() {
+                    scopes += 1;
+                }
+            }
+        } else {
+            prior_state.index_display(Some(candidate));
+            let mut new_indices = FxHashMap::default();
+            let context = selected_scopes.map_or(0, |scopes| scopes.frames.len());
+            for (index, node) in candidate.bundle.nodes.indexed() {
+                // Context frames are outside the scoped survivor map. Exit
+                // snapshots also outlive their owning frames and use frozen keys.
+                if !replacement
+                    && self.scratch.row_exits.is_empty()
+                    && node.keyed_row
+                    && node.is_display_site()
+                    && node.instance >= context
+                    && {
+                        #[cfg(test)]
+                        PRIOR_NODE_PROBES.with(|count| count.set(count.get() + 1));
+                        !indices.instances.contains_key(
+                            &candidate.bundle.instances[node.instance].identity.reload,
+                        )
+                    }
+                {
+                    continue;
+                }
+                #[cfg(test)]
+                NEW_NODE_INDEXES.with(|count| count.set(count.get() + 1));
+                insert_unique(
+                    &mut new_indices,
+                    node.identity_key(&candidate.bundle, mode),
+                    index,
                 );
-                for &node in &exit.nodes {
-                    if let Some(&Some(index)) = new_indices.get(&node.identity.key(mode)) {
-                        reopening.insert(index, node);
-                        retained.insert(node.node);
-                        if node.owned_scope.is_some() {
-                            retiring_scopes.insert(node.node);
+            }
+            // Resolve each candidate once. Ambiguous sites on either side have no match.
+            for (key, &next) in &new_indices {
+                if let Some(next) = next {
+                    previous[next] = indices.node_index(*key);
+                }
+            }
+            let mut key_changed = Vec::with_capacity(candidate.bundle.nodes.len());
+            for exit in &self.scratch.row_exits {
+                let running = exit.is_running(tree, store, (self.host.tree, self.bundle.root));
+                let returns = new_indices
+                    .get(&exit.identity.key(mode))
+                    .is_some_and(Option::is_some);
+                // A parked branch has already surrendered its visual lease. Preserve
+                // its identity through an intervening image swap until the next
+                // structural update can either reclaim or reverse it.
+                let parked = !reset && same_schemas && tree.exit_awaiting_reap(exit.root);
+                if !reset && ((!replacement && running) || parked) && returns {
+                    reopened_roots.insert(exit.root);
+                    reversing_exits.extend(
+                        exit.participants
+                            .iter()
+                            .copied()
+                            .filter(|&node| node != exit.root)
+                            .chain(std::iter::once(exit.root))
+                            .filter(|&node| !self.foreign_portal_opening(node, tree)),
+                    );
+                    for &node in &exit.nodes {
+                        if let Some(&Some(index)) = new_indices.get(&node.identity.key(mode)) {
+                            reopening.insert(index, node);
+                            retained.insert(node.node);
+                            if node.owned_scope.is_some() {
+                                retiring_scopes.insert(node.node);
+                            }
+                        } else {
+                            retired_exit_nodes.push(node.node);
                         }
-                    } else {
-                        retired_exit_nodes.push(node.node);
+                    }
+                } else if reset || !running && !(replacement && parked) || replacement && returns {
+                    retired_exit_nodes.push(exit.root);
+                }
+            }
+            for (next, node) in candidate.bundle.nodes.indexed() {
+                let kind = staging.kind(node.node).ok_or(rom::INVALID)?;
+                let parent_key_changed = node.parent.is_some_and(|parent| key_changed[parent]);
+                let identity_match = previous[next];
+                let self_key_changed = identity_match.is_some_and(|index| {
+                    let old_key = tree.key(self.bundle.nodes[index].node);
+                    (mode != ReconcileMode::Streaming || old_key.is_some())
+                        && old_key != staging.key(node.node)
+                });
+                let node_key_changed = parent_key_changed || self_key_changed;
+                let prior = identity_match.filter(|&index| {
+                    let old = &self.bundle.nodes[index];
+                    !node_key_changed
+                        && old.tag == node.tag
+                        && old.defaults.semantics == node.defaults.semantics
+                        && old.secret == node.secret
+                        && tree.kind(old.node).is_some_and(|live| {
+                            let live = if old.material {
+                                &old.defaults.kind
+                            } else {
+                                live
+                            };
+                            let kind = if node.material {
+                                &node.defaults.kind
+                            } else {
+                                kind
+                            };
+                            matches!(node.tag.as_str(), "image" | "icon")
+                                || std::mem::discriminant(live) == std::mem::discriminant(kind)
+                        })
+                });
+                key_changed.push(node_key_changed);
+                previous[next] = prior;
+            }
+            // Validate against a complete identity graph, including forward and cyclic edges.
+            self.validate_survivors(candidate, &mut previous);
+            for (next, node) in candidate.bundle.nodes.indexed() {
+                let prior = previous[next];
+                let retained_scope =
+                    prior.filter(|&index| self.bundle.nodes[index].theme_scope.is_some());
+                let keep_scope =
+                    retained_scope.is_some() && node.theme_scope.is_some() && same_schemas;
+                if let Some(index) = prior {
+                    reopening.remove(&next);
+                    let old = &self.bundle.nodes[index];
+                    retained.insert(old.node);
+                    if node.part_name.is_some()
+                        && self.part_owner_index(old.parent).map(Some)
+                            != candidate
+                                .part_owner_index(node.parent)
+                                .map(|owner| previous[owner])
+                    {
+                        rebind_parts.insert(old.node);
+                    }
+                    let writebacks_changed = !prior_state
+                        .ownership()
+                        .same_writebacks(candidate, old, node);
+                    let editor_config_changed = (old.defaults.editor.is_some()
+                        || node.defaults.editor.is_some())
+                        && tree.text_edit(old.node).is_some_and(|edit| {
+                            let next = staging
+                                .text_edit(node.node)
+                                .and_then(fret_core::text::TextEditState::config);
+                            !match (edit.config(), next) {
+                                (None, None) => true,
+                                (Some(old), Some(next)) => old.preserves_session(next),
+                                _ => false,
+                            }
+                        });
+                    if old.wire != node.wire || writebacks_changed || editor_config_changed {
+                        reset_sessions.insert(old.node);
+                    }
+                    if resets_portal(old, node, reset || reset_sessions.contains(&old.node))
+                        && !self.foreign_portal_opening(old.node, tree)
+                    {
+                        unregistering_layers.insert(old.node);
+                    }
+                    if retained_scope.is_some() && !keep_scope {
+                        retiring_scopes.insert(self.bundle.nodes[index].node);
+                    }
+                    if (tree.is_exit_snapshot_root(old.node) || tree.exit_awaiting_reap(old.node))
+                        && !self.foreign_portal_opening(old.node, tree)
+                        && (tree.exit_awaiting_reap(old.node)
+                            || old.exiting && node.visible
+                            || staging.layer_surface(node.node).is_some())
+                    {
+                        reversing_exits.push(old.node);
+                    }
+                    if old.visible
+                        && !node.visible
+                        && !node.gates.is_empty()
+                        && tree.bounds(old.node).is_some()
+                        && tree.can_retain_exit(old.node)
+                    {
+                        entering_exits.push(old.node);
                     }
                 }
-            } else if reset || !running && !(replacement && parked) || replacement && returns {
-                retired_exit_nodes.push(exit.root);
+                if node.theme_scope.is_some() && !keep_scope {
+                    let live = prior
+                        .map(|index| {
+                            let old = &self.bundle.nodes[index];
+                            (old.node, old.theme_scope)
+                        })
+                        .or_else(|| {
+                            reopening
+                                .get(&next)
+                                .map(|exit| (exit.node, exit.owned_scope))
+                        });
+                    if live.is_some_and(|(root, previous)| {
+                        !tree.can_replace_theme_anchor(root, previous)
+                    }) {
+                        return Err(super::super::mount_error(
+                            "E310",
+                            "theme anchor cannot be replaced",
+                        ));
+                    }
+                    scopes += 1;
+                }
+                if let Some(old) = prior {
+                    next_by_old.insert(old, next);
+                }
             }
-        }
-        let mut scopes = 0;
-        for (next, node) in candidate.bundle.nodes.indexed() {
-            let kind = staging.kind(node.node).ok_or(rom::INVALID)?;
-            let parent_key_changed = node.parent.is_some_and(|parent| key_changed[parent]);
-            let identity_match = previous[next];
-            let self_key_changed = identity_match.is_some_and(|index| {
-                let old_key = tree.key(self.bundle.nodes[index].node);
-                (mode != ReconcileMode::Streaming || old_key.is_some())
-                    && old_key != staging.key(node.node)
+
+            // An authored close can freeze a retained portal in this commit,
+            // before any of its removed descendants are eligible for retirement.
+            for &index in &candidate.bundle.lifecycle.structure.portal_sites {
+                if matches!(
+                    candidate
+                        .bundle
+                        .lifecycle
+                        .tables
+                        .portal_bindings
+                        .get(&candidate.bundle.nodes[index].node),
+                    Some(super::super::portal_binding::PortalBinding::Closed)
+                ) && let Some(prior) = previous[index]
+                {
+                    let root = self.bundle.nodes[prior].node;
+                    if tree.layer_open_generation(root).is_some()
+                        && tree.can_retain_exit(root)
+                        && !self.foreign_portal_opening(root, tree)
+                    {
+                        closing_layers.push(root);
+                    }
+                }
+            }
+            self.collect_layer_closes(tree, store, &mut closing_layers, |owner, property| {
+                next_by_old.get(&owner).is_some_and(|&index| {
+                    candidate.presence_property(index) == Some(property)
+                        && candidate
+                            .candidate_property(
+                                Some(&prior_state),
+                                store,
+                                candidate.bundle.nodes[index].node,
+                                property,
+                            )
+                            .and_then(UiValue::as_bool)
+                            == Some(false)
+                })
             });
-            let node_key_changed = parent_key_changed || self_key_changed;
-            let prior = identity_match.filter(|&index| {
-                let old = &self.bundle.nodes[index];
-                !node_key_changed
-                    && old.tag == node.tag
-                    && old.defaults.semantics == node.defaults.semantics
-                    && old.secret == node.secret
-                    && tree.kind(old.node).is_some_and(|live| {
-                        let live = if old.material {
-                            &old.defaults.kind
-                        } else {
-                            live
-                        };
-                        let kind = if node.material {
-                            &node.defaults.kind
-                        } else {
-                            kind
-                        };
-                        matches!(node.tag.as_str(), "image" | "icon")
-                            || std::mem::discriminant(live) == std::mem::discriminant(kind)
-                    })
-            });
-            key_changed.push(node_key_changed);
-            previous[next] = prior;
-        }
-        // Validate against a complete identity graph, including forward and cyclic edges.
-        self.validate_survivors(candidate, &mut previous);
-        for (next, node) in candidate.bundle.nodes.indexed() {
-            let prior = previous[next];
-            let retained_scope =
-                prior.filter(|&index| self.bundle.nodes[index].theme_scope.is_some());
-            let keep_scope = retained_scope.is_some() && node.theme_scope.is_some() && same_schemas;
-            if let Some(index) = prior {
-                reopening.remove(&next);
-                let old = &self.bundle.nodes[index];
-                retained.insert(old.node);
-                if node.part_name.is_some()
-                    && self.part_owner_index(old.parent).map(Some)
-                        != candidate
-                            .part_owner_index(node.parent)
-                            .map(|owner| previous[owner])
-                {
-                    rebind_parts.insert(old.node);
-                }
-                let writebacks_changed = !prior_state
-                    .ownership()
-                    .same_writebacks(candidate, old, node);
-                let editor_config_changed = (old.defaults.editor.is_some()
-                    || node.defaults.editor.is_some())
-                    && tree.text_edit(old.node).is_some_and(|edit| {
-                        let next = staging
-                            .text_edit(node.node)
-                            .and_then(fret_core::text::TextEditState::config);
-                        !match (edit.config(), next) {
-                            (None, None) => true,
-                            (Some(old), Some(next)) => old.preserves_session(next),
-                            _ => false,
-                        }
-                    });
-                if old.wire != node.wire || writebacks_changed || editor_config_changed {
-                    reset_sessions.insert(old.node);
-                }
-                if resets_portal(old, node, reset || reset_sessions.contains(&old.node))
-                    && !self.foreign_portal_opening(old.node, tree)
-                {
-                    unregistering_layers.insert(old.node);
-                }
-                if retained_scope.is_some() && !keep_scope {
-                    retiring_scopes.insert(self.bundle.nodes[index].node);
-                }
-                if (tree.is_exit_snapshot_root(old.node) || tree.exit_awaiting_reap(old.node))
-                    && !self.foreign_portal_opening(old.node, tree)
-                    && (tree.exit_awaiting_reap(old.node)
-                        || old.exiting && node.visible
-                        || staging.layer_surface(node.node).is_some())
-                {
-                    reversing_exits.push(old.node);
-                }
-                if old.visible
-                    && !node.visible
-                    && !node.gates.is_empty()
-                    && tree.bounds(old.node).is_some()
-                    && tree.can_retain_exit(old.node)
-                {
-                    entering_exits.push(old.node);
-                }
-            }
-            if node.theme_scope.is_some() && !keep_scope {
-                let live = prior
-                    .map(|index| {
-                        let old = &self.bundle.nodes[index];
-                        (old.node, old.theme_scope)
-                    })
-                    .or_else(|| {
-                        reopening
-                            .get(&next)
-                            .map(|exit| (exit.node, exit.owned_scope))
-                    });
-                if live
-                    .is_some_and(|(root, previous)| !tree.can_replace_theme_anchor(root, previous))
-                {
-                    return Err(super::super::mount_error(
-                        "E310",
-                        "theme anchor cannot be replaced",
-                    ));
-                }
-                scopes += 1;
-            }
-            if let Some(old) = prior {
-                next_by_old.insert(old, next);
-            }
         }
 
         let retiring_host_attachments = prior_state.ownership().host_attachments(
             tree,
             affected().filter(|&index| !retained.contains(&self.bundle.nodes[index].node)),
         );
-        let mut closing_layers = SmallVec::new();
-        // An authored close can freeze a retained portal in this commit,
-        // before any of its removed descendants are eligible for retirement.
-        for &index in &candidate.bundle.lifecycle.structure.portal_sites {
-            if matches!(
-                candidate
-                    .bundle
-                    .lifecycle
-                    .tables
-                    .portal_bindings
-                    .get(&candidate.bundle.nodes[index].node),
-                Some(super::super::portal_binding::PortalBinding::Closed)
-            ) && let Some(prior) = previous[index]
-            {
-                let root = self.bundle.nodes[prior].node;
-                if tree.layer_open_generation(root).is_some()
-                    && tree.can_retain_exit(root)
-                    && !self.foreign_portal_opening(root, tree)
-                {
-                    closing_layers.push(root);
-                }
-            }
-        }
-        self.collect_layer_closes(tree, store, &mut closing_layers, |owner, property| {
-            next_by_old.get(&owner).is_some_and(|&index| {
-                candidate.presence_property(index) == Some(property)
-                    && candidate
-                        .candidate_property(
-                            Some(&prior_state),
-                            store,
-                            candidate.bundle.nodes[index].node,
-                            property,
-                        )
-                        .and_then(UiValue::as_bool)
-                        == Some(false)
-            })
-        });
 
         let mut retiring = FxHashSet::default();
         let mut retiring_roots = Vec::new();
@@ -579,121 +598,152 @@ impl MountedBundle {
         let mut closing = Vec::new();
         let mut frozen = FxHashSet::default();
         let choreography_targets: FxHashSet<_> = self.choreography_targets().collect();
-        // The live index already covers the full image. A scoped plan may only
-        // transfer ownership of nodes in its selected expansions.
-        let selected = selected_scopes.map(|_| affected().collect::<FxHashSet<_>>());
-        let prior_node = |id| {
-            let index = self.node_index(id)?;
-            if selected.as_ref().is_some_and(|set| !set.contains(&index)) {
-                return None;
+        let all_retiring_subtrees = all_fresh
+            && selected_scopes.is_some()
+            && !tree.has_registered_exits()
+            && choreography_targets.is_empty()
+            && self.bundle.lifecycle.structure.portal_sites.is_empty();
+        let removed_openings = if all_retiring_subtrees {
+            for &scope_index in selected_scopes.into_iter().flat_map(|s| s.indices) {
+                let scope_parent = self.bundle.scopes[scope_index].parent;
+                for index in self.scope_members(scope_index).nodes {
+                    let Some(node) = self.bundle.nodes.get(index) else {
+                        continue;
+                    };
+                    if node.parent == scope_parent && tree.kind(node.node).is_some() {
+                        retiring_roots.push(node.node);
+                    }
+                }
             }
-            self.bundle.nodes.get(index)
-        };
-        for id in affected()
-            .map(|index| self.bundle.nodes[index].node)
-            .chain(retired_exit_nodes)
-        {
-            if retained.contains(&id)
-                || retiring.contains(&id)
-                || frozen.contains(&id)
-                || tree.kind(id).is_none()
+            if (retiring_roots.is_empty() && unregistering_layers.is_empty())
+                || tree.layers().paint_order().next().is_none()
             {
-                continue;
+                SmallVec::new()
+            } else {
+                let roots: FxHashSet<_> = retiring_roots.iter().copied().collect();
+                tree.layers_removed_with(|node| {
+                    unregistering_layers.contains(&node)
+                        || std::iter::successors(Some(node), |&n| tree.parent(n))
+                            .any(|n| roots.contains(&n))
+                })
             }
-            // An admitted candidate can remove children while their retained parent
-            // is still painting an exit snapshot. Retire the authored routes now and
-            // leave the physical children until the snapshot settles or reverses.
-            if std::iter::successors(tree.parent(id), |&node| tree.parent(node)).any(|node| {
-                retained.contains(&node)
-                    && (closing_layers.contains(&node)
-                        || tree.is_exiting_snapshot(node)
-                            && tree
-                                .pseudo_state(node)
-                                .contains(fret_core::PseudoState::EXITING))
-            }) {
-                exit_removals.push(id);
-                pending.push(id);
-                while let Some(node) = pending.pop() {
-                    if !retained.contains(&node) && frozen.insert(node) {
-                        pending.extend_from_slice(tree.children(node));
-                    }
-                }
-                continue;
-            }
-            if !replacement
-                && !reset
-                && let Some(old) = prior_node(id)
-                && (old.keyed_row || old.structural_branch)
-                && old.visible
-                && tree.bounds(id).is_some()
-            {
-                // Reuse the retirement walk for the exit probe. Only a real exit
-                // needs owned snapshots. A host child can register an exit even
-                // when the authored root has no motion, so consult the live tree.
-                pending.push(id);
-                let mut cursor = 0;
-                let mut rescued = false;
-                let mut held = false;
-                let mut participants = Vec::new();
-                while let Some(&node) = pending.get(cursor) {
-                    cursor += 1;
-                    if !rescued {
-                        held |= !choreography_targets.is_empty()
-                            && choreography_targets.contains(&node);
-                        if tree.can_retain_exit(node)
-                            && tree.is_painted(node)
-                            && !tree.is_exiting_snapshot(node)
-                        {
-                            participants.push(node);
-                        }
-                    }
-                    for &child in tree.children(node) {
-                        if retained.contains(&child) {
-                            rescued = true;
-                        } else {
-                            pending.push(child);
-                        }
-                    }
-                }
-                if !rescued && (held || !participants.is_empty()) {
-                    let nodes = pending
-                        .iter()
-                        .filter_map(|&node| prior_node(node))
-                        .map(|node| ExitingNode {
-                            identity: node.identity(&self.bundle),
-                            node: node.node,
-                            owned_scope: node.theme_scope,
-                            projection: ProjectionOwnership::capture(node),
-                        })
-                        .collect();
-                    frozen.extend(pending.drain(..));
-                    closing.push(RowExit {
-                        root: id,
-                        identity: old.identity(&self.bundle),
-                        nodes,
-                        participants,
-                        motion: BTreeMap::new(),
-                    });
-                } else {
-                    retiring_roots.push(id);
-                    retiring.extend(pending.drain(..));
-                }
-                continue;
-            }
-            retiring_roots.push(id);
-            pending.push(id);
-            while let Some(id) = pending.pop() {
-                if !retained.contains(&id) && retiring.insert(id) {
-                    pending.extend_from_slice(tree.children(id));
-                }
-            }
-        }
-        let removed_openings = if retiring.is_empty() && unregistering_layers.is_empty() {
-            SmallVec::new()
         } else {
-            tree.layers_removed_with(|node| {
-                retiring.contains(&node) || unregistering_layers.contains(&node)
-            })
+            // The live index already covers the full image. A scoped plan may only
+            // transfer ownership of nodes in its selected expansions.
+            let selected = selected_scopes.map(|_| affected().collect::<FxHashSet<_>>());
+            let prior_node = |id| {
+                let index = self.node_index(id)?;
+                if selected.as_ref().is_some_and(|set| !set.contains(&index)) {
+                    return None;
+                }
+                self.bundle.nodes.get(index)
+            };
+            for id in affected()
+                .map(|index| self.bundle.nodes[index].node)
+                .chain(retired_exit_nodes)
+            {
+                if retained.contains(&id)
+                    || retiring.contains(&id)
+                    || frozen.contains(&id)
+                    || tree.kind(id).is_none()
+                {
+                    continue;
+                }
+                // An admitted candidate can remove children while their retained parent
+                // is still painting an exit snapshot. Retire the authored routes now and
+                // leave the physical children until the snapshot settles or reverses.
+                if std::iter::successors(tree.parent(id), |&node| tree.parent(node)).any(|node| {
+                    retained.contains(&node)
+                        && (closing_layers.contains(&node)
+                            || tree.is_exiting_snapshot(node)
+                                && tree
+                                    .pseudo_state(node)
+                                    .contains(fret_core::PseudoState::EXITING))
+                }) {
+                    exit_removals.push(id);
+                    pending.push(id);
+                    while let Some(node) = pending.pop() {
+                        if !retained.contains(&node) && frozen.insert(node) {
+                            pending.extend_from_slice(tree.children(node));
+                        }
+                    }
+                    continue;
+                }
+                if !replacement
+                    && !reset
+                    && let Some(old) = prior_node(id)
+                    && (old.keyed_row || old.structural_branch)
+                    && old.visible
+                    && tree.bounds(id).is_some()
+                {
+                    // Reuse the retirement walk for the exit probe. Only a real exit
+                    // needs owned snapshots. A host child can register an exit even
+                    // when the authored root has no motion, so consult the live tree.
+                    pending.push(id);
+                    let mut cursor = 0;
+                    let mut rescued = false;
+                    let mut held = false;
+                    let mut participants = Vec::new();
+                    while let Some(&node) = pending.get(cursor) {
+                        cursor += 1;
+                        if !rescued {
+                            held |= !choreography_targets.is_empty()
+                                && choreography_targets.contains(&node);
+                            if tree.can_retain_exit(node)
+                                && tree.is_painted(node)
+                                && !tree.is_exiting_snapshot(node)
+                            {
+                                participants.push(node);
+                            }
+                        }
+                        for &child in tree.children(node) {
+                            if retained.contains(&child) {
+                                rescued = true;
+                            } else {
+                                pending.push(child);
+                            }
+                        }
+                    }
+                    if !rescued && (held || !participants.is_empty()) {
+                        let nodes = pending
+                            .iter()
+                            .filter_map(|&node| prior_node(node))
+                            .map(|node| ExitingNode {
+                                identity: node.identity(&self.bundle),
+                                node: node.node,
+                                owned_scope: node.theme_scope,
+                                projection: ProjectionOwnership::capture(node),
+                            })
+                            .collect();
+                        frozen.extend(pending.drain(..));
+                        closing.push(RowExit {
+                            root: id,
+                            identity: old.identity(&self.bundle),
+                            nodes,
+                            participants,
+                            motion: BTreeMap::new(),
+                        });
+                    } else {
+                        retiring_roots.push(id);
+                        retiring.extend(pending.drain(..));
+                    }
+                    continue;
+                }
+                retiring_roots.push(id);
+                pending.push(id);
+                while let Some(id) = pending.pop() {
+                    if !retained.contains(&id) && retiring.insert(id) {
+                        pending.extend_from_slice(tree.children(id));
+                    }
+                }
+            }
+            if retiring.is_empty() && unregistering_layers.is_empty() {
+                SmallVec::new()
+            } else {
+                tree.layers_removed_with(|node| {
+                    retiring.contains(&node) || unregistering_layers.contains(&node)
+                })
+            }
         };
         Ok(Box::new(ReloadPlan {
             scoped: None,
@@ -715,6 +765,7 @@ impl MountedBundle {
             retiring_scopes,
             scope_additions: scopes,
             retiring_nodes: retiring,
+            all_retiring_subtrees,
             retiring_host_attachments,
             reversing_exits,
             entering_exits,

@@ -3,6 +3,7 @@
 use super::prior::{GLOBAL_PROBES, INDEX_BUILDS, SLOT_COMPARISONS};
 use super::*;
 
+mod disjoint_branch;
 mod initial;
 mod relink;
 

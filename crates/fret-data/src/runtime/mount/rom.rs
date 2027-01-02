@@ -608,6 +608,75 @@ impl Owner {
         self.words.get(record.payload.clone()).unwrap_or_default()
     }
 
+    /// Returns whether switching a `rom::IF` or `rom::MATCH` branch at `branch`
+    /// from `outgoing` to `incoming` is statically guaranteed to produce
+    /// disjoint `SiteIdentity::reload` values for all nodes, frames, and loops
+    /// during an in-place `ReconcileMode::Update`.
+    pub(super) fn has_disjoint_branch_arms(
+        &self,
+        branch: usize,
+        outgoing: u32,
+        incoming: u32,
+    ) -> bool {
+        if outgoing == incoming {
+            return false;
+        }
+        let Some(record) = self.records.get(branch) else {
+            return false;
+        };
+        let valid_arm = |arm: u32| -> Option<Range<usize>> {
+            if arm == NO_REF {
+                return Some(0..0);
+            }
+            let start = arm as usize;
+            let arm_record = self.records.get(start)?;
+            if start <= branch || start >= record.end || arm_record.end > record.end {
+                return None;
+            }
+            match record.tag {
+                IF => {
+                    let &[_, yes, no] = self.payload(record) else {
+                        return None;
+                    };
+                    (arm == yes || arm == no).then_some(start..arm_record.end)
+                }
+                MATCH => (arm_record.tag == ARM
+                    && self.children(branch).any(|(index, _)| index == start))
+                .then_some(start..arm_record.end),
+                _ => None,
+            }
+        };
+        let (Some(old_range), Some(new_range)) = (valid_arm(outgoing), valid_arm(incoming)) else {
+            return false;
+        };
+        if !old_range.is_empty()
+            && !new_range.is_empty()
+            && old_range.start < new_range.end
+            && new_range.start < old_range.end
+        {
+            return false;
+        }
+        !self.arm_has_frame_handle(old_range) && !self.arm_has_frame_handle(new_range)
+    }
+
+    fn arm_has_frame_handle(&self, range: Range<usize>) -> bool {
+        let mut i = range.start;
+        while i < range.end {
+            let record = &self.records[i];
+            if record.tag == FOR {
+                // Each `for` loop mounts rows in fresh row frames keyed by its
+                // unique `loop_identity`, isolating handles inside the body.
+                i = record.end.max(i + 1);
+                continue;
+            }
+            if record.handle != NO_REF {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
     pub(super) fn state_type(
         &self,
         bundle: &FretBundle,
