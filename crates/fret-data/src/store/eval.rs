@@ -210,6 +210,7 @@ impl DataStore {
                 stats.accumulate(caught_up);
                 revealed = next;
             }
+            self.sync_deferred_texture_inputs();
             self.flush_compiled_textures(tree, &mut stats);
             self.flush_compiled_icons(tree, &mut stats);
             stats

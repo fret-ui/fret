@@ -485,3 +485,434 @@ export component Main() {
         assert_eq!(tree.resource_status(image), Some(ResourceStatus::Ready));
     }
 }
+
+fn compile_source_app(source: &str) -> FretBundle {
+    let mut fs = fret_compiler::MemoryPackageFs::new();
+    fs.insert_text(
+        "fret.toml",
+        "[package]\nname = 'dyn_img'\nversion = '1.0.0'\nrole = 'app'\nentry = 'main.fret'\n",
+    );
+    fs.insert_text("main.fret", source);
+    FretBundle::compile_package(&fs, "", None, &Default::default()).unwrap()
+}
+
+#[test]
+fn dynamic_image_keys_bind_reactively_switch_cleanly_and_never_leak_subscriptions() {
+    use fret_core::NodeKind;
+    use fret_render::Color;
+
+    let bundle = compile_source_app(
+        r##"@fret(1)
+extern readonly primary_key: String?
+extern readonly fallback_key: String?
+extern readonly shown: Bool
+
+export component Main() {
+    col(w: 160px, h: 160px) {
+        sprite &hero(
+            w: 32px,
+            h: 32px,
+            texture: primary_key,
+            fallback_texture: fallback_key,
+            fallback_color: #224466,
+        )
+        image &portrait(
+            primary_key,
+            w: 32px,
+            h: 32px,
+            fallback_texture: fallback_key,
+            fallback_color: #112233,
+        )
+        nine_slice &frame(
+            w: 48px,
+            h: 48px,
+            texture: primary_key,
+            nine_slice: (4px, 4px, 4px, 4px),
+            fallback_texture: fallback_key,
+        )
+        if shown {
+            sprite &temp(w: 16px, h: 16px, texture: primary_key)
+        }
+    }
+}
+"##,
+    );
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let primary = store.path("primary_key");
+    let fallback = store.path("fallback_key");
+    let shown = store.path("shown");
+
+    let uri_a = AssetUri::new("icons/hero_a").unwrap();
+    let uri_b = AssetUri::new("icons/hero_b").unwrap();
+    let uri_fb = AssetUri::new("icons/placeholder").unwrap();
+
+    // Pre-mount registration for hero_a and placeholder; hero_b is NOT registered yet!
+    assert!(store.set_texture_resolution(&uri_a, TextureResolution::Ready(TextureId(101))));
+    assert!(store.set_texture_resolution(&uri_fb, TextureResolution::Ready(TextureId(900))));
+    assert!(store.set(primary, UiValue::from("icons/hero_a")));
+    assert!(store.set(fallback, UiValue::from("icons/placeholder")));
+    assert!(store.set(shown, true.into()));
+
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[primary, fallback, shown]),
+        )
+        .unwrap();
+
+    let hero = mount.named_node("hero").unwrap();
+    let portrait = mount.named_node("portrait").unwrap();
+    let frame = mount.named_node("frame").unwrap();
+    let temp = mount.named_node("temp").unwrap();
+    let path_a = store.find_path(&binding_path(&uri_a)).unwrap();
+    let path_fb = store.find_path(&binding_path(&uri_fb)).unwrap();
+
+    // Pre-mount resolution works immediately across sprite, positional image, and nine_slice.
+    for (node, prop) in [
+        (hero, "texture"),
+        (portrait, "src"),
+        (frame, "texture"),
+        (temp, "texture"),
+    ] {
+        assert!(matches!(
+            tree.kind(node),
+            Some(NodeKind::Sprite {
+                texture: TextureId(101),
+                ..
+            })
+        ));
+        assert_eq!(
+            mount.resource_status(&store, node),
+            Some(ResourceStatus::Ready)
+        );
+        assert_eq!(mount.asset_uri(&store, node, prop), Some("icons/hero_a"));
+    }
+    assert_eq!(
+        tree.texture_resource(hero).and_then(|r| r.fallback_texture),
+        Some(TextureId(900))
+    );
+    assert!(store.bundle_changes.has_readers(path_a));
+    assert!(store.bundle_changes.has_readers(path_fb));
+
+    // Switch to hero_b BEFORE set_texture_resolution("icons/hero_b") has ever been called!
+    assert!(store.set(primary, UiValue::from("icons/hero_b")));
+    mount.flush(&mut tree, &mut store).unwrap();
+
+    // Old path_a must be unsubscribed immediately (zero stale subscription leak!).
+    assert!(!store.bundle_changes.has_readers(path_a));
+    let path_b = store
+        .find_path(&binding_path(&uri_b))
+        .expect("dynamic key must intern PathOrigin::Asset on flush");
+    assert!(store.bundle_changes.has_readers(path_b));
+    assert_eq!(
+        mount.resource_status(&store, hero),
+        Some(ResourceStatus::Loading)
+    );
+    // Fallback texture remains ready while hero_b is loading.
+    assert_eq!(
+        tree.texture_resource(hero)
+            .and_then(|r| r.effective_texture(None)),
+        Some(TextureId(900))
+    );
+
+    // Post-mount async resolution via DataStore::flush updates all subscribed nodes!
+    assert!(store.set_texture_resolution(&uri_b, TextureResolution::Ready(TextureId(202))));
+    store.flush(&mut tree);
+    for node in [hero, portrait, frame, temp] {
+        assert!(matches!(
+            tree.kind(node),
+            Some(NodeKind::Sprite {
+                texture: TextureId(202),
+                ..
+            })
+        ));
+        assert_eq!(tree.resource_status(node), Some(ResourceStatus::Ready));
+    }
+
+    // Hot-swap hero_b to a new TextureId and flush through mount.flush!
+    assert!(store.set_texture_resolution(&uri_b, TextureResolution::Ready(TextureId(203))));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(matches!(
+        tree.kind(hero),
+        Some(NodeKind::Sprite {
+            texture: TextureId(203),
+            ..
+        })
+    ));
+
+    // Switch through null, empty string, and path-traversal URI: no panic, clean fallback, zero leaks.
+    for invalid in [
+        UiValue::Null,
+        UiValue::from(""),
+        UiValue::from("../secret.png"),
+    ] {
+        assert!(store.set(primary, invalid));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert!(!store.bundle_changes.has_readers(path_b));
+        assert!(matches!(
+            tree.kind(hero),
+            Some(NodeKind::Sprite {
+                texture: TextureId(0),
+                ..
+            })
+        ));
+        assert_eq!(
+            tree.texture_resource(hero)
+                .and_then(|r| r.effective_texture(Some(TextureId(0)))),
+            Some(TextureId(900))
+        );
+        // Image also keeps fallback render when src is null/empty/invalid.
+        assert!(matches!(
+            tree.kind(portrait),
+            Some(NodeKind::Sprite {
+                texture: TextureId(0),
+                ..
+            })
+        ));
+    }
+
+    // Also clear fallback_key -> fallback_color takes over cleanly and path_fb unsubscribes.
+    assert!(store.set(fallback, UiValue::Null));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(!store.bundle_changes.has_readers(path_fb));
+    assert_eq!(
+        tree.texture_resource(hero)
+            .and_then(|r| r.fallback_color(Some(TextureId(0)))),
+        Some(Color::from_srgb8(0x22, 0x44, 0x66, 0xff))
+    );
+
+    // Switch back to hero_a, then unmount conditional branch and verify readers track cleanly.
+    assert!(store.set(primary, UiValue::from("icons/hero_a")));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(store.bundle_changes.has_readers(path_a));
+    assert!(matches!(
+        tree.kind(hero),
+        Some(NodeKind::Sprite {
+            texture: TextureId(101),
+            ..
+        })
+    ));
+
+    assert!(store.set(shown, false.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(mount.named_node("temp"), None);
+    assert!(store.bundle_changes.has_readers(path_a));
+
+    // Retiring root releases all dynamic texture readers immediately.
+    assert!(tree.remove_subtree(mount.root()));
+    assert!(mount.retire_if_root_lost(&mut tree, &mut store).unwrap());
+    assert!(!store.bundle_changes.has_readers(path_a));
+    assert!(!store.bundle_changes.has_readers(path_b));
+    assert!(!store.bundle_changes.has_readers(path_fb));
+}
+
+#[test]
+fn dynamic_image_keys_in_for_loop_with_uv_and_nearest_sampling() {
+    use fret_core::NodeKind;
+    use fret_render::{TextureSampling, UvRect};
+
+    let bundle = compile_source_app(
+        r#"@fret(1)
+struct Slot {
+    id: String,
+    icon: String,
+    uv: (Number, Number, Number, Number),
+}
+
+extern readonly slots: List<Slot>
+
+export component Main() {
+    row &bar(w: 200px, h: 40px) {
+        for item in slots key item.id {
+            sprite(
+                w: 32px,
+                h: 32px,
+                texture: item.icon,
+                uv: item.uv,
+                sampling: .nearest,
+            )
+        }
+    }
+}
+"#,
+    );
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let slots = store.path("slots");
+    let sword = AssetUri::new("skills/sword").unwrap();
+    let shield = AssetUri::new("skills/shield").unwrap();
+    assert!(store.set_texture_resolution(&sword, TextureResolution::Ready(TextureId(31))));
+
+    let slot_val = |id: &str, icon: &str, u0: f64, v0: f64, u1: f64, v1: f64| {
+        UiValue::List(
+            vec![
+                UiValue::from(id),
+                UiValue::from(icon),
+                UiValue::List(
+                    vec![
+                        UiValue::F64(u0),
+                        UiValue::F64(v0),
+                        UiValue::F64(u1),
+                        UiValue::F64(v1),
+                    ]
+                    .into(),
+                ),
+            ]
+            .into(),
+        )
+    };
+    assert!(
+        store.set(
+            slots,
+            UiValue::List(
+                vec![
+                    slot_val("s1", "skills/sword", 0.0, 0.0, 0.5, 0.5),
+                    slot_val("s2", "skills/shield", 0.5, 0.5, 1.0, 1.0),
+                ]
+                .into(),
+            ),
+        )
+    );
+
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[slots]),
+        )
+        .unwrap();
+
+    let bar = mount.named_node("bar").unwrap();
+    let children = tree.children(bar).to_vec();
+    assert_eq!(children.len(), 2);
+    assert_eq!(
+        tree.kind(children[0]),
+        Some(&NodeKind::Sprite {
+            texture: TextureId(31),
+            uv: UvRect {
+                u0: 0.0,
+                v0: 0.0,
+                u1: 0.5,
+                v1: 0.5,
+            },
+            nine_slice: None,
+        })
+    );
+    assert_eq!(
+        tree.style(children[0]).unwrap().texture_sampling,
+        TextureSampling::Nearest
+    );
+    // Second slot's texture resolves asynchronously after mount.
+    assert_eq!(
+        tree.kind(children[1]),
+        Some(&NodeKind::Sprite {
+            texture: TextureId(0),
+            uv: UvRect {
+                u0: 0.5,
+                v0: 0.5,
+                u1: 1.0,
+                v1: 1.0,
+            },
+            nine_slice: None,
+        })
+    );
+    assert!(store.set_texture_resolution(&shield, TextureResolution::Ready(TextureId(32))));
+    store.flush(&mut tree);
+    assert_eq!(
+        tree.kind(children[1]),
+        Some(&NodeKind::Sprite {
+            texture: TextureId(32),
+            uv: UvRect {
+                u0: 0.5,
+                v0: 0.5,
+                u1: 1.0,
+                v1: 1.0,
+            },
+            nine_slice: None,
+        })
+    );
+
+    // Removing the second row unsubscribes skills/shield with zero leaks.
+    let shield_path = store.find_path(&binding_path(&shield)).unwrap();
+    let sword_path = store.find_path(&binding_path(&sword)).unwrap();
+    assert!(store.bundle_changes.has_readers(shield_path));
+    assert!(store.set(
+        slots,
+        UiValue::List(vec![slot_val("s1", "skills/sword", 0.0, 0.0, 0.5, 0.5)].into()),
+    ));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(store.bundle_changes.has_readers(sword_path));
+    assert!(!store.bundle_changes.has_readers(shield_path));
+}
+
+#[test]
+fn sandboxed_mount_ignores_dynamic_string_texture_keys() {
+    use crate::SandboxPolicy;
+    use fret_core::NodeKind;
+    use fret_render::Color;
+
+    let bundle = compile_source_app(
+        r##"@fret(1)
+extern readonly icon_key: String
+
+export component Main() {
+    sprite &icon(w: 32px, h: 32px, texture: icon_key, fallback_color: #cc4422)
+}
+"##,
+    );
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let key = store.path("icon_key");
+    let secret_tex = AssetUri::new("host/private_avatar").unwrap();
+    assert!(store.set_texture_resolution(&secret_tex, TextureResolution::Ready(TextureId(777))));
+    assert!(store.set(key, UiValue::from("host/private_avatar")));
+
+    let ns = crate::MountId("mod.sandbox_demo".into());
+    let mut policy = SandboxPolicy::for_mount(ns.clone());
+    policy.allow_read("icon_key");
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[key],
+                sandbox: Some(&policy),
+                namespace: Some(&ns),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let icon = mount.named_node("icon").unwrap();
+    assert!(matches!(
+        tree.kind(icon),
+        Some(NodeKind::Sprite {
+            texture: TextureId(0),
+            ..
+        })
+    ));
+    assert_eq!(
+        tree.texture_resource(icon)
+            .and_then(|r| r.fallback_color(Some(TextureId(0)))),
+        Some(Color::from_srgb8(0xcc, 0x44, 0x22, 0xff))
+    );
+    let tex_path = store.find_path(&binding_path(&secret_tex)).unwrap();
+    assert!(!store.bundle_changes.has_readers(tex_path));
+
+    // Even after a store update, sandboxed mount must never resolve host dynamic texture keys.
+    assert!(store.set_texture_resolution(&secret_tex, TextureResolution::Ready(TextureId(778))));
+    store.flush(&mut tree);
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(matches!(
+        tree.kind(icon),
+        Some(NodeKind::Sprite {
+            texture: TextureId(0),
+            ..
+        })
+    ));
+}

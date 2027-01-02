@@ -22,7 +22,7 @@ pub use package::{PackageRootError, PackageRoots};
 pub use provider::{CompositeAssetProvider, MemoryAssetProvider};
 pub use resource::{ResourceStatus, TextureResolution};
 pub(crate) use resource::{
-    binding_path, binding_uri, patch_texture_resource_binding, texture_resolution,
+    binding_path, binding_path_str, binding_uri, patch_texture_resource_binding, texture_resolution,
 };
 pub use visibility::{ImportItem, SymbolKind, Visibility, VisibleBinding};
 

@@ -44,7 +44,7 @@ pub(super) struct ProjectionOwnership {
     authored_pseudo_mask: fret_core::PseudoState,
     authored_display: Option<fret_core::layout::DisplayMode>,
     media_mask: u16,
-    text_reveal_mask: u8,
+    text_reveal_mask: u16,
     transform: bool,
     gradient: bool,
 }

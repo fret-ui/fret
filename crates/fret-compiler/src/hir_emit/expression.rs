@@ -105,7 +105,7 @@ impl Owner<'_, '_> {
         }
     }
 
-    fn typed_body(&self, origin: OwnerId) -> Option<&sema::TypedBody> {
+    pub(super) fn typed_body(&self, origin: OwnerId) -> Option<&sema::TypedBody> {
         self.image
             .typed
             .get(&origin)

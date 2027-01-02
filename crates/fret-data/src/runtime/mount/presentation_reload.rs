@@ -1107,6 +1107,7 @@ impl MountedBundle {
             }
             self.refresh_dirty_effects(tree, store)?;
         } else {
+            self.sync_dynamic_textures(tree, store);
             self.bundle
                 .lifecycle
                 .scroll_queries

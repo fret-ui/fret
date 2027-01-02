@@ -543,9 +543,18 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             .await;
         let mut branch = (**env).clone();
         self.assume(cond, false, &mut branch);
-        let hint = want.or_else(|| {
-            (self.resolver.types.as_primitive(yes) == Some(PrimitiveType::Size)).then_some(yes)
-        });
+        let want_asset_image = want.and_then(|t| self.resolver.types.as_primitive(t))
+            == Some(PrimitiveType::AssetImage);
+        let yes_inner = self.resolver.types.strip_option(yes);
+        let hint = if want_asset_image
+            && self.resolver.types.as_primitive(yes_inner) == Some(PrimitiveType::String)
+        {
+            Some(yes_inner)
+        } else {
+            want.or_else(|| {
+                (self.resolver.types.as_primitive(yes) == Some(PrimitiveType::Size)).then_some(yes)
+            })
+        };
         let no = self
             .check_guarded_operand(
                 (cond, Some(false)),
@@ -554,6 +563,30 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 hint,
             )
             .await;
+        let yes = if want_asset_image
+            && self.resolver.types.as_primitive(yes_inner) == Some(PrimitiveType::AssetImage)
+            && self
+                .resolver
+                .types
+                .as_primitive(self.resolver.types.strip_option(no))
+                == Some(PrimitiveType::String)
+            && matches!(
+                self.body.exprs().get(unwrap_group(self.body, then_expr)),
+                Some(HirExpr::Literal(Literal::Str(_) | Literal::RawStr(_)))
+            ) {
+            let string_ty = self.prim(PrimitiveType::String);
+            let mut branch = (**env).clone();
+            self.assume(cond, true, &mut branch);
+            self.check_guarded_operand(
+                (cond, Some(true)),
+                then_expr,
+                &ExprScope::Nested(std::rc::Rc::new(branch)),
+                Some(string_ty),
+            )
+            .await
+        } else {
+            yes
+        };
         if cty == TypeId::ERROR {
             return cty;
         }

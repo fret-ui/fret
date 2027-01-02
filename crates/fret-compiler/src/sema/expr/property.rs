@@ -16,11 +16,7 @@ impl<'a> ExprChecker<'a> {
         hint.filter(|&id| {
             matches!(
                 self.resolver.types.as_primitive(id),
-                Some(
-                    PrimitiveType::NonPercentLength
-                        | PrimitiveType::AssetIcon
-                        | PrimitiveType::AssetImage
-                )
+                Some(PrimitiveType::NonPercentLength | PrimitiveType::AssetIcon)
             )
         })
     }

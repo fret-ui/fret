@@ -121,6 +121,7 @@ fn protected_in_high_contrast(prop: BuiltinProp) -> bool {
         | TextDecorationThickness
         | TextUnderlineOffset
         | TextRenderMode
+        | TextBoxTrim
         | VisibleRatio
         | VisibleChars
         | VisibleCharsMode
@@ -950,9 +951,12 @@ impl MountedBundle {
             self.publish_computed_readbacks(store, true);
             if refresh == Refresh::Frame {
                 self.update_choreography(tree, store, None)?;
-                return self.publish_nodes(tree, store);
+                self.publish_nodes(tree, store)?;
+                self.sync_dynamic_textures(tree, store);
+                return Ok(());
             }
             self.publish_projection(tree, store, None, refresh)?;
+            self.sync_dynamic_textures(tree, store);
             self.refresh_event_inputs();
             return Ok(());
         };
@@ -1007,9 +1011,11 @@ impl MountedBundle {
             }
             dirty.collect_pseudo(self, tree);
             self.publish_projection(tree, store, Some(&mut dirty), refresh)?;
+            self.sync_dynamic_textures(tree, store);
             if refresh == Refresh::Frame {
                 dirty.collect_query_definitions(&mut self.bundle.lifecycle.queries);
                 self.refresh_query_scopes(tree, store, Some(&mut dirty))?;
+                self.sync_dynamic_textures(tree, store);
             }
             Ok(())
         })();
@@ -3106,7 +3112,7 @@ struct Published {
     transform: bool,
     gradient: bool,
     material: bool,
-    text_reveal_mask: u8,
+    text_reveal_mask: u16,
     media_mask: u16,
     icon: Option<super::super::resources::IconSample>,
     textures: super::super::resources::NodeTextures,

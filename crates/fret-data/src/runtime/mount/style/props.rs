@@ -765,6 +765,20 @@ impl Projection<'_> {
                     })
                 };
             }
+            TextBoxTrim => {
+                use fret_core::text::TextBoxTrim as Trim;
+                use fret_loader::schema::TextBoxTrimKeyword as K;
+                self.text_reveal.text_box_trim = if value.is_null() == Ok(true) {
+                    None
+                } else {
+                    value.as_u64().and_then(K::from_hash).map(|k| match k {
+                        K::Auto => Trim::Auto,
+                        K::None => Trim::None,
+                        K::CapAlphabetic => Trim::CapAlphabetic,
+                        K::CapBaseline => Trim::CapBaseline,
+                    })
+                };
+            }
             TextOutline => {
                 // Mod typography cannot retain percentages. Explicitly clear an
                 // earlier application's relative target even for a null override.
@@ -1618,7 +1632,7 @@ impl Projection<'_> {
             }
             Src | Image | Icon => self
                 .media
-                .project_asset(prop, value, bundle, input, &node.tag),
+                .project_asset(prop, value, bundle, input, tree, &node.tag),
             Path | ViewBox | StrokeWidth | FillRule | StrokeLinecap | StrokeLinejoin => {
                 if node.tag == "icon" {
                     self.media
@@ -1626,9 +1640,9 @@ impl Projection<'_> {
                 }
             }
             Fit => self.media.project_fit(value),
-            FallbackTexture => self.media.project_fallback_texture(input, value),
+            FallbackTexture => self.media.project_fallback_texture(input, value, tree),
             FallbackColor => self.media.project_fallback_color(value),
-            Texture => self.media.project_texture(input, value, &node.tag),
+            Texture => self.media.project_texture(input, value, tree, &node.tag),
             Uv => self.media.project_uv(value),
             Interactive => self.media.project_interactive(value),
             StretchShrink => self.media.project_stretch_shrink(value),
@@ -1651,7 +1665,7 @@ impl Projection<'_> {
             RadialClockwise => self.media.project_radial_clockwise(value),
             BgImage => self
                 .media
-                .project_background_image(bundle, binding, input, value, self.units),
+                .project_background_image(bundle, binding, input, value, tree, self.units),
             ColorMatrix | Filter => self.media.project_color_matrix(bundle, value, tree),
             BackdropSaturation => self.media.project_backdrop_saturation(value),
             // The skin pass expands skins, and text bindings publish their own payloads.

@@ -185,6 +185,10 @@ impl Subscription {
         self.index(path).is_some()
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.paths.is_empty()
+    }
+
     pub(crate) fn index(&self, path: PathId) -> Option<usize> {
         self.paths[..self.paths.len() - self.appended.len()]
             .binary_search(&path)

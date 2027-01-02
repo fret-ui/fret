@@ -120,7 +120,8 @@ fn authored_value(prop: BuiltinProp) -> String {
         | Overscroll | Dir | Axis | Align | AlignX | AlignY | Distribute | SelfAlign
         | SelfAlignX | SelfAlignY | SelfCrossAlign | Anchor | BlendMode | Isolation | Mask
         | TextAlign | FontStyle | FontNumeric | OverflowWrap | TypographyBoundary
-        | TextDecoration | TextDecorationStyle | TextRenderMode | WritingMode | TextOrientation
+        | TextDecoration | TextDecorationStyle | TextRenderMode | TextBoxTrim | WritingMode
+        | TextOrientation
         | VisibleCharsMode | Hit | FocusMode | Focusable | Fit | PixelSnap | Sampling
         | NineSliceX | NineSliceY | A11y | Role | A11yRole | A11yLive | AriaLive
         | AriaOrientation | AriaSort | AriaCurrent | Cursor | DragEffect | DropZones
