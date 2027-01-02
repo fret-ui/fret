@@ -1,5 +1,5 @@
 //! Native Linux services for the Fret host, including Wayland and XIM session handling.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 #[cfg(any(target_os = "linux", test))]
@@ -10,6 +10,10 @@ pub mod file_dialog;
 pub mod fs;
 #[cfg(any(target_os = "linux", test))]
 pub mod portal;
+mod shm;
+pub use shm::X11FrameMeta;
+#[cfg(target_os = "linux")]
+pub use shm::X11ShmPresenter;
 #[cfg(any(target_os = "linux", test))]
 mod worker;
 #[cfg(any(target_os = "linux", test))]

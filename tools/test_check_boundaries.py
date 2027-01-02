@@ -3132,8 +3132,7 @@ class BoundaryReportTests(unittest.TestCase):
                                         manifests={f"platform/{name}/Cargo.toml": {"lints": {}}})
             self.assertIn(f"{name}: disallowed internal dependencies", stderr)
             self.assertIn(f"{name}: forbidden external dependencies", stderr)
-            lint = "local unsafe_op_in_unsafe_fn" if os_name == "macos" else "unsafe_code"
-            self.assertIn(f"{name}: expected {lint}", stderr)
+            self.assertIn(f'{name}: expected local unsafe_op_in_unsafe_fn = "deny"', stderr)
 
     def test_adapter_must_stay_in_platform_and_cannot_export_proc_macros(self):
         misplaced = "crates/fret-platform-windows/Cargo.toml"

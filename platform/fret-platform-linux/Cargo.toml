@@ -14,10 +14,15 @@ categories = ["gui"]
 description = "Linux text input adapter for the Fret native host."
 exclude = ["/tests/"]
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 wl-clipboard-rs = "0.9"
-x11rb = { version = "0.14", default-features = false }
+x11rb = { version = "0.14", default-features = false, features = ["shm"] }
 zbus = "6.8"
