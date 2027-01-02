@@ -120,7 +120,10 @@ const LG_DEFAULT_LIGHT_ANGLE: f32 = -2.3561945;
         );
         let border_strength = select(0.55, 0.92, increase_contrast);
         let solid_rgb = mix(base_surface * vertical_grad, border_color, border_band * border_strength);
-        let out_solid = fret_dither_sdr(vec4<f32>(solid_rgb * alpha, alpha), input.position.xy);
+        let out_solid = fret_dither_sdr(
+            vec4<f32>(solid_rgb * alpha, alpha),
+            input.position.xy + fret_globals.layer_origin_px,
+        );
         return fret_target_color(out_solid);
     }
 
@@ -153,10 +156,10 @@ const LG_DEFAULT_LIGHT_ANGLE: f32 = -2.3561945;
     let disp = select(dispersion, 0.0, increase_contrast);
     let frag_px = input.position.xy;
 
-    // 3 sharp refracted taps (R, G, B chromatic split) + 1 pre-blurred frost tap = 4 total taps.
-    let sharp_r = fret_sample_backdrop_raw(frag_px + delta_px * (1.0 + disp)).r;
+    // 3 sharp refracted taps (Cauchy dispersion: red bends less, blue bends more) + 1 pre-blurred frost tap.
+    let sharp_r = fret_sample_backdrop_raw(frag_px + delta_px * (1.0 - disp)).r;
     let sharp_g = fret_sample_backdrop_raw(frag_px + delta_px).g;
-    let sharp_b = fret_sample_backdrop_raw(frag_px + delta_px * (1.0 - disp)).b;
+    let sharp_b = fret_sample_backdrop_raw(frag_px + delta_px * (1.0 + disp)).b;
     let sharp_rgb = vec3<f32>(sharp_r, sharp_g, sharp_b);
     let blurred_rgb = fret_sample_backdrop_blurred(frag_px + delta_px * 0.45).rgb;
 
@@ -206,7 +209,10 @@ const LG_DEFAULT_LIGHT_ANGLE: f32 = -2.3561945;
         final_rgb = mix(final_rgb, stroke_color, contrast_stroke * 0.78);
     }
 
-    let out_color = fret_dither_sdr(vec4<f32>(final_rgb * alpha, alpha), input.position.xy);
+    let out_color = fret_dither_sdr(
+        vec4<f32>(final_rgb * alpha, alpha),
+        input.position.xy + fret_globals.layer_origin_px,
+    );
     return fret_target_color(out_color);
 }
 ";
