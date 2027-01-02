@@ -1,0 +1,95 @@
+@fret(1)
+
+import "@fret_ui/app" as app
+
+import { dark, light, pine_light, high_contrast, compact, regular, comfortable } from "@fret_ui/app/themes"
+
+extern readonly theme_name: String = "showcase.theme"
+
+extern readonly density_name: String = "showcase.density"
+
+const faq_items: List<app::AccordionItem> = [
+    {
+        id: 1u64,
+        label: "How does Fret achieve 0 B steady-state allocations?",
+        content: "The retained UI tree and flat DrawList buffers are reused in place across frames. When idle, WakeDemand::Parked skips layout and paint entirely.",
+    },
+    {
+        id: 2u64,
+        label: "Can mods restyle components without Rust code?",
+        content: "Yes. Every control exposes typed `export part` skins and `@theme` token scopes that mods can override safely under a sandbox policy.",
+    },
+    {
+        id: 3u64,
+        label: "Are both WebGPU and Canvas2D supported?",
+        content: "Both renderers consume the exact same DrawList ABI, guaranteeing identical layout, text shaping, and hit-testing.",
+    },
+]
+
+const workflow_steps: List<app::StepItem> = [
+    { id: 1u64, label: "Author .fret" },
+    { id: 2u64, label: "Typecheck & Lint" },
+    { id: 3u64, label: "Bundle .fretpak" },
+    { id: 4u64, label: "Mount in Host" },
+]
+
+const slides: List<app::CarouselSlide> = [
+    { id: 1u64, label: "Retained Layout & Damage Rects" },
+    { id: 2u64, label: "Typed Skins & Theme Scopes" },
+    { id: 3u64, label: "First-Class Gamepad & Keyboard Focus" },
+]
+
+export component Demo() {
+    state expanded_faq: RowKey? = 1u64
+    state current_step: RowKey? = 2u64
+    state slide_page: Int = 1
+    scroll_view(
+        w: $view.w,
+        h: $view.h,
+        axis: .y,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    )
+        @theme(
+            apply: [
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
+                    : theme_name == "pine" ? pine_light
+                    : theme_name == "light" || $env.color_scheme == "light" ? light
+                    : dark,
+                density_name == "compact" ? compact
+                    : density_name == "comfortable" ? comfortable
+                    : regular,
+            ],
+        ) {
+        col(w: 100%, h: .fit, pad: $app::AppTokens.space.xl, gap: $app::AppTokens.space.lg) {
+            app::Card(
+                title: "Stepper",
+                description: "Click any step to move through a multi-stage workflow.",
+                show_footer: false,
+            ) {
+                app::Stepper(steps: workflow_steps, current: current_step) {
+                    on request_step(step) => set current_step = step
+                }
+            }
+            app::Card(
+                title: "Accordion",
+                description: "Smooth animated height disclosure with collapsible single-open mode.",
+                show_footer: false,
+            ) {
+                app::Accordion::<RowKey>(
+                    items: faq_items,
+                    expanded <=> expanded_faq,
+                    collapsible: true,
+                )
+            }
+            app::Card(
+                title: "Carousel",
+                description: "Keyboard-accessible slide deck with previous/next controls and page indicators.",
+                show_footer: false,
+            ) {
+                app::Carousel(slides: slides, page <=> slide_page, bare: false)
+            }
+        }
+    }
+}

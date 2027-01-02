@@ -1,0 +1,68 @@
+@fret(1)
+
+import "@fret_ui/studio" as studio
+
+extern readonly theme_name: String = "showcase.theme"
+
+extern readonly density_name: String = "showcase.density"
+
+const sample_assets: List<studio::AssetItem> = [
+    { id: 1u64, label: "HeroArmor.mesh", kind_label: "Mesh" },
+    { id: 2u64, label: "EmberCoat.mat", kind_label: "Material" },
+    { id: 3u64, label: "ArenaSky.hdr", kind_label: "Texture" },
+    { id: 4u64, label: "BossIntro.anim", kind_label: "Clip" },
+]
+
+export component Demo() {
+    state selected_asset: RowKey? = 1u64
+    state ref_status: studio::ReferenceFieldStatus = .Assigned
+    scroll_view(
+        w: $view.w,
+        h: $view.h,
+        axis: .y,
+        bg: $studio::StudioTokens.surface.frame,
+        color: $studio::StudioTokens.text.primary,
+        text_style: $studio::StudioTokens.font.body,
+    )
+        @theme(
+            apply: [
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_high_contrast
+                    : theme_name == "pine" ? studio::slate_dark
+                    : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_light
+                    : studio::studio_dark,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_app_high_contrast
+                    : theme_name == "pine" ? studio::studio_app_slate_dark
+                    : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_app_light
+                    : studio::studio_app_dark,
+                density_name == "compact" ? studio::compact
+                    : density_name == "comfortable" ? studio::studio_comfortable
+                    : studio::studio_standard,
+            ],
+        ) {
+        col(w: 100%, h: .fit, pad: $studio::StudioTokens.space.xl, gap: $studio::StudioTokens.space.md) {
+            row(w: 100%, gap: $studio::StudioTokens.space.md, align_y: .center, wrap: true) {
+                studio::AssetReferenceField(
+                    label: "Primary Mesh",
+                    reference: "HeroArmor.mesh",
+                    subtitle: "meshes/characters",
+                    status: ref_status,
+                ) {
+                    on clear => set ref_status = .Missing
+                    on pick => set ref_status = .Assigned
+                }
+                studio::DiffStat(added: 142, removed: 38, show_blocks: true)
+            }
+            studio::AssetGrid(
+                label: "Project Assets",
+                assets: sample_assets,
+                selection <=> selected_asset,
+                view_height: 112dp,
+            )
+            studio::FrameHistoryBarChart(
+                label: "Frame Pacing (16.6 ms budget)",
+                plot_height: 88dp,
+            )
+            studio::LogConsole(h: 136dp)
+        }
+    }
+}

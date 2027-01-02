@@ -1,0 +1,116 @@
+@fret(1)
+
+import "@fret_ui/app" as app
+
+import { dark, light, pine_light, high_contrast, compact, regular, comfortable } from "@fret_ui/app/themes"
+
+extern readonly theme_name: String = "showcase.theme"
+
+extern readonly density_name: String = "showcase.density"
+
+const table_columns: List<app::DataTableColumn> = [
+    { id: 1u64, label: "Crate" },
+    { id: 2u64, label: "Layer" },
+    { id: 3u64, label: "Status" },
+]
+
+const table_rows: List<app::DataTableRow> = [
+    {
+        id: 1u64,
+        cells: [
+            { id: 1u64, label: "fret-core" },
+            { id: 2u64, label: "Layout & Paint" },
+            { id: 3u64, label: "0 B steady" },
+        ],
+    },
+    {
+        id: 2u64,
+        cells: [
+            { id: 1u64, label: "fret-data" },
+            { id: 2u64, label: "Reactive Store" },
+            { id: 3u64, label: "O(1) patch" },
+        ],
+    },
+    {
+        id: 3u64,
+        cells: [
+            { id: 1u64, label: "fret-wgpu" },
+            { id: 2u64, label: "WGSL GPU" },
+            { id: 3u64, label: "Instanced" },
+        ],
+    },
+    {
+        id: 4u64,
+        cells: [
+            { id: 1u64, label: "fret-cpu" },
+            { id: 2u64, label: "Software" },
+            { id: 3u64, label: "Parity OK" },
+        ],
+    },
+]
+
+const tree_items: List<app::TreeItem> = [
+    { id: 1u64, label: "registries", depth: 0, branch: true, expanded: true },
+    { id: 2u64, label: "fret-ui-app", depth: 1, branch: true, expanded: true },
+    { id: 3u64, label: "button.fret", depth: 2 },
+    { id: 4u64, label: "data_table.fret", depth: 2 },
+    { id: 5u64, label: "fret-ui-studio", depth: 1, branch: true, expanded: false },
+    { id: 6u64, label: "fret-ui-game", depth: 1, branch: true, expanded: false },
+]
+
+export component Demo() {
+    state selected_row: RowKey? = 1u64
+    state selected_tree: RowKey? = 3u64
+    state page: Int = 2
+    scroll_view(
+        w: $view.w,
+        h: $view.h,
+        axis: .y,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    )
+        @theme(
+            apply: [
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
+                    : theme_name == "pine" ? pine_light
+                    : theme_name == "light" || $env.color_scheme == "light" ? light
+                    : dark,
+                density_name == "compact" ? compact
+                    : density_name == "comfortable" ? comfortable
+                    : regular,
+            ],
+        ) {
+        col(w: 100%, h: .fit, pad: $app::AppTokens.space.xl, gap: $app::AppTokens.space.lg) {
+            app::Card(
+                title: "DataTable & Pagination",
+                description: f"Selected row #{selected_row ?? 1u64} · Page {page} of 5",
+                show_footer: false,
+            ) {
+                col(w: 100%, gap: $app::AppTokens.space.md) {
+                    app::DataTable(
+                        columns: table_columns,
+                        rows: table_rows,
+                        selected: selected_row,
+                        viewport_height: 152,
+                        sortable: true,
+                    ) {
+                        on select(row) => set selected_row = row
+                    }
+                    app::Pagination(page <=> page, page_count: 5, show_status: true)
+                }
+            }
+            app::Card(
+                title: "TreeView",
+                description: "Hierarchical explorer with indentation guides and keyboard navigation.",
+                show_footer: false,
+            ) {
+                app::TreeView(
+                    items: tree_items,
+                    selected <=> selected_tree,
+                    show_guides: true,
+                )
+            }
+        }
+    }
+}

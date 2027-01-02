@@ -1,0 +1,165 @@
+@fret(1)
+
+import "@fret_ui/app" as app
+
+import { dark, light, pine_light, high_contrast, compact, regular, comfortable } from "@fret_ui/app/themes"
+
+extern readonly theme_name: String = "showcase.theme"
+
+extern readonly density_name: String = "showcase.density"
+
+computed week_1: app::CalendarWeek = {
+    key: "0",
+    cells: [
+        { date: "2026-04-01", column: 3, day: "1", label: "Wednesday, April 1, 2026" },
+        { date: "2026-04-02", column: 4, day: "2", label: "Thursday, April 2, 2026" },
+        { date: "2026-04-03", column: 5, day: "3", label: "Friday, April 3, 2026" },
+        { date: "2026-04-04", column: 6, day: "4", label: "Saturday, April 4, 2026" },
+    ],
+}
+
+computed week_2: app::CalendarWeek = {
+    key: "1",
+    cells: [
+        { date: "2026-04-05", column: 0, day: "5", label: "Sunday, April 5, 2026" },
+        { date: "2026-04-06", column: 1, day: "6", label: "Monday, April 6, 2026" },
+        { date: "2026-04-07", column: 2, day: "7", label: "Tuesday, April 7, 2026" },
+        { date: "2026-04-08", column: 3, day: "8", label: "Wednesday, April 8, 2026", is_today: true },
+        { date: "2026-04-09", column: 4, day: "9", label: "Thursday, April 9, 2026" },
+        { date: "2026-04-10", column: 5, day: "10", label: "Friday, April 10, 2026", is_selected: true },
+        { date: "2026-04-11", column: 6, day: "11", label: "Saturday, April 11, 2026" },
+    ],
+}
+
+computed week_3: app::CalendarWeek = {
+    key: "2",
+    cells: [
+        { date: "2026-04-12", column: 0, day: "12", label: "Sunday, April 12, 2026" },
+        { date: "2026-04-13", column: 1, day: "13", label: "Monday, April 13, 2026" },
+        { date: "2026-04-14", column: 2, day: "14", label: "Tuesday, April 14, 2026" },
+        { date: "2026-04-15", column: 3, day: "15", label: "Wednesday, April 15, 2026" },
+        { date: "2026-04-16", column: 4, day: "16", label: "Thursday, April 16, 2026" },
+        { date: "2026-04-17", column: 5, day: "17", label: "Friday, April 17, 2026" },
+        { date: "2026-04-18", column: 6, day: "18", label: "Saturday, April 18, 2026" },
+    ],
+}
+
+computed week_4: app::CalendarWeek = {
+    key: "3",
+    cells: [
+        { date: "2026-04-19", column: 0, day: "19", label: "Sunday, April 19, 2026" },
+        { date: "2026-04-20", column: 1, day: "20", label: "Monday, April 20, 2026" },
+        { date: "2026-04-21", column: 2, day: "21", label: "Tuesday, April 21, 2026" },
+        { date: "2026-04-22", column: 3, day: "22", label: "Wednesday, April 22, 2026" },
+        { date: "2026-04-23", column: 4, day: "23", label: "Thursday, April 23, 2026" },
+        { date: "2026-04-24", column: 5, day: "24", label: "Friday, April 24, 2026" },
+        { date: "2026-04-25", column: 6, day: "25", label: "Saturday, April 25, 2026" },
+    ],
+}
+
+computed sample_calendar: app::CalendarView = {
+    month: "2026-04-01",
+    label: "April 2026",
+    weekdays: [
+        { short: "Sun", full: "Sunday" },
+        { short: "Mon", full: "Monday" },
+        { short: "Tue", full: "Tuesday" },
+        { short: "Wed", full: "Wednesday" },
+        { short: "Thu", full: "Thursday" },
+        { short: "Fri", full: "Friday" },
+        { short: "Sat", full: "Saturday" },
+    ],
+    rows: [week_1, week_2, week_3, week_4],
+}
+
+computed sample_time: app::TimePickerView = {
+    value: "14:30:00",
+    text: "02:30 PM",
+    segments: [
+        { key: "hour", text: "02", value: 2, min: 1, max: 12, step: 1, active: true },
+        { key: "minute", text: "30", value: 30, min: 0, max: 59, step: 1, active: false },
+        { key: "meridiem", text: "PM", value: 1, min: 0, max: 1, step: 1, active: false },
+    ],
+    slots: [
+        { time: "09:00:00", label: "09:00 AM" },
+        { time: "11:30:00", label: "11:30 AM" },
+        { time: "14:30:00", label: "02:30 PM" },
+        { time: "17:00:00", label: "05:00 PM" },
+    ],
+}
+
+export component Demo() {
+    state selected_date: String = "2026-04-10"
+    state selected_time: String = "14:30:00"
+    state popup_open: Bool = false
+    scroll_view(
+        w: $view.w,
+        h: $view.h,
+        axis: .y,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    )
+        @theme(
+            apply: [
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
+                    : theme_name == "pine" ? pine_light
+                    : theme_name == "light" || $env.color_scheme == "light" ? light
+                    : dark,
+                density_name == "compact" ? compact
+                    : density_name == "comfortable" ? comfortable
+                    : regular,
+            ],
+        ) {
+        col(w: 100%, h: .fit, pad: $app::AppTokens.space.xl, gap: $app::AppTokens.space.lg) {
+            flow(w: 100%, wrap: true, gap: $app::AppTokens.space.lg, align_y: .start) {
+                app::Card(
+                    title: "Inline Calendar",
+                    description: f"Selected: {selected_date}",
+                    show_footer: false,
+                    w: clamp(280dp, 1fr, 340dp),
+                ) {
+                    app::Calendar(view: sample_calendar, w: 100%) {
+                        on select_date(date) => set selected_date = date
+                    }
+                }
+                col(w: clamp(260dp, 1fr, 380dp), gap: $app::AppTokens.space.md) {
+                    app::Card(
+                        title: "DatePicker & TimePicker",
+                        description: f"Scheduled slot: {selected_date} · {selected_time}",
+                        show_footer: false,
+                    ) {
+                        col(w: 100%, gap: $app::AppTokens.space.md) {
+                            app::DatePicker(
+                                label: "Target launch date",
+                                placeholder: "YYYY-MM-DD",
+                                view: {
+                                    open: popup_open,
+                                    draft: selected_date,
+                                    invalid: false,
+                                    error: null,
+                                    value: selected_date,
+                                },
+                                calendar_view: sample_calendar,
+                            ) {
+                                on dismiss => set popup_open = false
+                                on select_date(date) => {
+                                    set selected_date = date
+                                    set popup_open = false
+                                }
+                            }
+                            app::TimePicker(
+                                label: "Deploy window",
+                                view: sample_time,
+                                show_slots: true,
+                                embedded: true,
+                            ) {
+                                on select_slot(val) => set selected_time = val
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

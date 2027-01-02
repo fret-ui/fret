@@ -1,0 +1,93 @@
+@fret(1)
+
+import "@fret_ui/studio" as studio
+
+extern readonly theme_name: String = "showcase.theme"
+
+extern readonly density_name: String = "showcase.density"
+
+export component Demo() {
+    state exposure: Number? = 1.25
+    state fov: Number? = 54.0
+    state uv_offset: studio::Vec2 = { x: 0.0, y: 0.25 }
+    state position: studio::Vec3 = { x: 1.5, y: 2.0, z: -4.2 }
+    state scale: studio::Vec3 = { x: 1.0, y: 1.0, z: 1.0 }
+    state scale_linked: Bool = true
+    state rotation: studio::Vec4 = { x: 0.0, y: 0.38, z: 0.0, w: 0.92 }
+    scroll_view(
+        w: $view.w,
+        h: $view.h,
+        axis: .y,
+        bg: $studio::StudioTokens.surface.frame,
+        color: $studio::StudioTokens.text.primary,
+        text_style: $studio::StudioTokens.font.body,
+    )
+        @theme(
+            apply: [
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_high_contrast
+                    : theme_name == "pine" ? studio::slate_dark
+                    : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_light
+                    : studio::studio_dark,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_app_high_contrast
+                    : theme_name == "pine" ? studio::studio_app_slate_dark
+                    : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_app_light
+                    : studio::studio_app_dark,
+                density_name == "compact" ? studio::compact
+                    : density_name == "comfortable" ? studio::studio_comfortable
+                    : studio::studio_standard,
+            ],
+        ) {
+        col(w: 100%, h: .fit, pad: $studio::StudioTokens.space.xl, gap: $studio::StudioTokens.space.md) {
+            studio::PropertyGroup(label: "Transform — Drag any axis pill to scrub") {
+                studio::Vec3Row(
+                    label: "Position",
+                    value <=> position,
+                    step: 0.1,
+                    keyframe_state: .Animated,
+                    can_keyframe: true,
+                )
+                studio::Vec3Row(
+                    label: "Scale",
+                    value <=> scale,
+                    step: 0.05,
+                    proportional <=> scale_linked,
+                    show_link: true,
+                )
+                studio::Vec4Row(
+                    label: "Quaternion",
+                    value <=> rotation,
+                    step: 0.01,
+                )
+                studio::Vec2Row(
+                    label: "UV Offset",
+                    value <=> uv_offset,
+                    step: 0.02,
+                )
+            }
+            studio::PropertyGroup(label: "Camera & Exposure") {
+                studio::PropertyRow(label: "Exposure (EV)", modified: true, keyframe_state: .Driven) {
+                    fill control {
+                        studio::ScrubNumber(
+                            value <=> exposure,
+                            min: -8.0,
+                            max: 8.0,
+                            step: 0.05,
+                            unit: " EV",
+                        )
+                    }
+                }
+                studio::PropertyRow(label: "Field of View") {
+                    fill control {
+                        studio::ScrubNumber(
+                            value <=> fov,
+                            min: 15.0,
+                            max: 120.0,
+                            step: 0.5,
+                            unit: "°",
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

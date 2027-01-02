@@ -1,0 +1,133 @@
+@fret(1)
+
+import "@fret_ui/app" as app
+
+import { dark, light, pine_light, high_contrast, compact, regular, comfortable } from "@fret_ui/app/themes"
+
+import { Icons } from "@fret_ui/icons"
+
+extern readonly theme_name: String = "showcase.theme"
+
+extern readonly density_name: String = "showcase.density"
+
+export component Demo() {
+    state dropdown_open: Bool = false
+    state context_open: Bool = false
+    state show_grid: Bool = true
+    state snap_edges: Bool = true
+    state last_cmd: String = "Open a menu or right-click the canvas surface below"
+    scroll_view(
+        w: $view.w,
+        h: $view.h,
+        axis: .y,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    )
+        @theme(
+            apply: [
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
+                    : theme_name == "pine" ? pine_light
+                    : theme_name == "light" || $env.color_scheme == "light" ? light
+                    : dark,
+                density_name == "compact" ? compact
+                    : density_name == "comfortable" ? comfortable
+                    : regular,
+            ],
+        ) {
+        col(w: 100%, h: .fit, pad: $app::AppTokens.space.xl, gap: $app::AppTokens.space.lg) {
+            app::Card(
+                title: "Menubar",
+                description: "Desktop application menu bar with horizontal arrow traversal and keyboard shortcuts.",
+                show_footer: false,
+            ) {
+                app::MenubarRoot() {
+                    app::MenubarMenu() {
+                        app::MenubarTrigger(label: "File")
+                        app::MenubarContent() {
+                            app::MenubarItem(label: "New Module", shortcut: "Ctrl+N") {
+                                on select => set last_cmd = "File -> New Module"
+                            }
+                            app::MenubarItem(label: "Export .fretb", shortcut: "Ctrl+E") {
+                                on select => set last_cmd = "File -> Export .fretb"
+                            }
+                            app::MenubarSeparator()
+                            app::MenubarItem(label: "Close Workspace", variant: .Destructive) {
+                                on select => set last_cmd = "File -> Close Workspace"
+                            }
+                        }
+                    }
+                    app::MenubarMenu() {
+                        app::MenubarTrigger(label: "View")
+                        app::MenubarContent() {
+                            app::MenubarCheckboxItem(label: "Show Grid", checked <=> show_grid)
+                            app::MenubarCheckboxItem(label: "Snap to Edges", checked <=> snap_edges)
+                        }
+                    }
+                }
+            }
+            flow(w: 100%, wrap: true, gap: $app::AppTokens.space.lg, align_y: .start) {
+                app::Card(
+                    title: "DropdownMenu",
+                    description: "Button-anchored menu with icons, checkboxes, and destructive items.",
+                    show_footer: false,
+                    w: clamp(240dp, 1fr, 400dp),
+                ) {
+                    app::DropdownMenuRoot(open <=> dropdown_open, side: .Bottom, align: .Start) {
+                        app::DropdownMenuTrigger(attached: true) {
+                            app::Button(label: "Actions", variant: .Outline)
+                        }
+                        app::DropdownMenuContent() {
+                            app::DropdownMenuLabel(label: "Module Actions")
+                            app::DropdownMenuItem(label: "Edit Source", icon: $Icons.edit, shortcut: "Enter") {
+                                on select => set last_cmd = "Dropdown -> Edit Source"
+                            }
+                            app::DropdownMenuItem(label: "Duplicate", icon: $Icons.copy, shortcut: "Ctrl+D") {
+                                on select => set last_cmd = "Dropdown -> Duplicate"
+                            }
+                            app::DropdownMenuSeparator()
+                            app::DropdownMenuCheckboxItem(label: "Show Grid", checked <=> show_grid)
+                            app::DropdownMenuSeparator()
+                            app::DropdownMenuItem(label: "Delete", variant: .Destructive) {
+                                on select => set last_cmd = "Dropdown -> Delete"
+                            }
+                        }
+                    }
+                }
+                app::Card(
+                    title: "ContextMenu",
+                    description: "Right-click or press Shift+F10 anywhere inside the dashed target.",
+                    show_footer: false,
+                    w: clamp(240dp, 1fr, 400dp),
+                ) {
+                    app::ContextMenuRoot(w: 100%, open <=> context_open) {
+                        app::ContextMenuTrigger(attached: true) {
+                            col(
+                                w: 100%,
+                                h: 96dp,
+                                align_x: .center,
+                                align_y: .center,
+                                radius: $app::AppTokens.radius.md,
+                                bg: $app::AppTokens.surface.muted_subtle,
+                                border: { width: 1px, color: $app::AppTokens.border.default, style: .dashed },
+                            ) {
+                                text("Right-click here", color: $app::AppTokens.text.muted)
+                            }
+                        }
+                        app::ContextMenuContent() {
+                            app::ContextMenuItem(label: "Inspect Node") {
+                                on select => set last_cmd = "Context -> Inspect Node"
+                            }
+                            app::ContextMenuItem(label: "Copy Token Path") {
+                                on select => set last_cmd = "Context -> Copy Token Path"
+                            }
+                            app::ContextMenuSeparator()
+                            app::ContextMenuCheckboxItem(label: "Snap to Edges", checked <=> snap_edges)
+                        }
+                    }
+                }
+            }
+            text(last_cmd, font_size: $app::AppTokens.font.size_sm, color: $app::AppTokens.text.muted)
+        }
+    }
+}

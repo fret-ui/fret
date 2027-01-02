@@ -1,0 +1,153 @@
+@fret(1)
+
+import "@fret_ui/app" as app
+
+import { dark, light, pine_light, high_contrast, compact, regular, comfortable } from "@fret_ui/app/themes"
+
+import { Icons } from "@fret_ui/icons"
+
+extern readonly theme_name: String = "showcase.theme"
+
+extern readonly density_name: String = "showcase.density"
+
+const sheet_actions: List<app::ActionSheetActionData> = [
+    { id: 1u64, label: "Duplicate workspace", icon: $Icons.copy },
+    { id: 2u64, label: "Export .fretpak bundle", icon: $Icons.external_link },
+    { id: 3u64, label: "Archive permanently", icon: $Icons.trash, tone: .Destructive },
+]
+
+export component Demo() {
+    state dialog_open: Bool = false
+    state confirm_open: Bool = false
+    state popover_open: Bool = false
+    state sheet_open: Bool = false
+    state sheet_snap: Number? = null
+    state action_sheet_open: Bool = false
+    state status_text: String = "Click any trigger to inspect portal overlays and focus trapping."
+    scroll_view(
+        w: $view.w,
+        h: $view.h,
+        axis: .y,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    )
+        @theme(
+            apply: [
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
+                    : theme_name == "pine" ? pine_light
+                    : theme_name == "light" || $env.color_scheme == "light" ? light
+                    : dark,
+                density_name == "compact" ? compact
+                    : density_name == "comfortable" ? comfortable
+                    : regular,
+            ],
+        ) {
+        app::TooltipProvider() {
+            col(w: 100%, h: .fit, pad: $app::AppTokens.space.xl, gap: $app::AppTokens.space.lg) {
+                app::Card(
+                    title: "Modal Overlays — Dialog, ConfirmDialog & Sheet",
+                    description: "True focus trapping, Escape dismissal, backdrop scrims, and focus restoration.",
+                    show_footer: false,
+                ) {
+                    flow(w: 100%, wrap: true, gap: $app::AppTokens.space.sm, align_y: .center) {
+                        app::DialogRoot(open <=> dialog_open) {
+                            app::DialogTrigger(label: "Open Dialog")
+                            app::DialogContent(close_label: "Close dialog") {
+                                app::DialogHeader() {
+                                    app::DialogTitle(title: "Publish package")
+                                    app::DialogDescription(
+                                        description: "Sign and upload @acme/design-system v1.0.0 to the registry.",
+                                    )
+                                }
+                                app::DialogFooter() {
+                                    app::DialogClose(label: "Cancel")
+                                    app::Button(label: "Publish", variant: .Solid) {
+                                        on activate => {
+                                            set dialog_open = false
+                                            set status_text = "Published package from Dialog"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        app::Button(label: "Confirm Delete", variant: .Destructive) {
+                            on activate => set confirm_open = true
+                        }
+                        app::ConfirmDialog(
+                            open <=> confirm_open,
+                            title: "Delete snapshot?",
+                            description: "This removes the cached golden capture from local storage.",
+                            confirm_label: "Delete",
+                            cancel_label: "Keep",
+                            destructive: true,
+                        ) {
+                            on confirm => set status_text = "Confirmed deletion"
+                            on cancel => set status_text = "Cancelled deletion"
+                        }
+                        app::SheetRoot(open <=> sheet_open, active_snap_point <=> sheet_snap, side: .End) {
+                            app::SheetTrigger(label: "Open Inspector Sheet")
+                            app::SheetContent(close_label: "Close inspector") {
+                                app::SheetHeader() {
+                                    app::SheetTitle(title: "Export settings")
+                                    app::SheetDescription(
+                                        description: "Side-docked sheet anchored to the inline end edge.",
+                                    )
+                                }
+                                app::SheetFooter() {
+                                    app::SheetClose(label: "Done")
+                                }
+                            }
+                        }
+                        app::ActionSheet(
+                            open <=> action_sheet_open,
+                            title: "Workspace actions",
+                            actions: sheet_actions,
+                        ) {
+                            fill trigger {
+                                app::Button(label: "ActionSheet", variant: .Outline) {
+                                    on activate => set action_sheet_open = true
+                                }
+                            }
+                            on select(id) => set status_text = f"Picked ActionSheet item #{id}"
+                        }
+                    }
+                }
+                app::Card(
+                    title: "Anchored Popover & Tooltip",
+                    description: "Hover or focus the tooltip trigger, or open the anchored popover.",
+                    show_footer: false,
+                ) {
+                    flow(w: 100%, wrap: true, gap: $app::AppTokens.space.md, align_y: .center) {
+                        app::PopoverRoot(open <=> popover_open) {
+                            app::PopoverTrigger(attached: true) {
+                                app::Button(label: "Inspect Popover", variant: .Outline)
+                            }
+                            app::PopoverContent() {
+                                app::PopoverHeader() {
+                                    app::PopoverTitle(title: "Frame budget")
+                                    app::PopoverDescription(
+                                        description: "Steady-state frame allocations stay at 0 B.",
+                                    )
+                                }
+                                app::PopoverFooter() {
+                                    app::PopoverClose(label: "Got it")
+                                }
+                            }
+                        }
+                        app::Tooltip(message: "Compile and hot-reload in < 2 ms (⌘R)") {
+                            fill trigger {
+                                app::Button(label: "Hover for Tooltip", variant: .Secondary)
+                            }
+                        }
+                    }
+                }
+                text(
+                    status_text,
+                    font_size: $app::AppTokens.font.size_sm,
+                    color: $app::AppTokens.text.muted,
+                )
+            }
+        }
+    }
+}

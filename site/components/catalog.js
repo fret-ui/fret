@@ -1,0 +1,1205 @@
+// Curated 25 Component Library pages covering 100+ official @fret_ui/{app,studio,game} components.
+// API tables (props, types, defaults, events, slots, parts) are hydrated dynamically from ./api-reference.json.
+
+export const KIT_META = {
+  app: {label: 'App Kit', pkg: '@fret_ui/app'},
+  studio: {label: 'Studio Kit', pkg: '@fret_ui/studio'},
+  game: {label: 'Game & HUD Kit', pkg: '@fret_ui/game'},
+};
+
+export const CATALOG = [
+  // =========================================================================
+  // APP KIT (14 pages)
+  // =========================================================================
+  {
+    id: 'button',
+    kit: 'app',
+    shortTitle: 'Button & Actions',
+    title: 'Button, IconButton, ButtonGroup & ActionBar',
+    summary: 'Trigger primary, secondary, outline, ghost, and destructive actions with loading states, attached button groups, and sticky action bars.',
+    components: ['Button', 'IconButton', 'ButtonGroup', 'ActionBar'],
+    aliases: ['cta', 'submit', 'toolbar', 'press', 'trigger', 'hold'],
+    keyboard: [
+      ['Space / Enter', 'Activate focused button'],
+      ['Tab / Shift+Tab', 'Move focus across buttons and groups'],
+      ['Escape', 'Cancel hold-to-confirm press if enabled'],
+    ],
+    a11y: [
+      'Backed by headless::Button with native AccessKit Button role and pressed/disabled state projection.',
+      'IconButton requires an explicit a11y_label so screen readers announce icon-only triggers.',
+      'Focus-visible rings adapt automatically in High Contrast mode.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/app" as app
+import { Icon, Icons } from "@fret_ui/icons"
+
+export component Toolbar() {
+    state deploys: Int = 0
+    app::ButtonGroup(attached: true, label: "Deploy actions") {
+        app::Button(label: f"Deploy ({deploys})", variant: .Solid) {
+            fill prefix {
+                Icon(glyph: $Icons.play, size: 14dp, a11y: .decorative)
+            }
+            on activate => set deploys = deploys + 1
+        }
+        app::IconButton(icon: $Icons.settings, a11y_label: "Settings", variant: .Outline)
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/app" as app
+
+// Override exported parts or apply a scoped @theme patch without forking the control.
+app::Button(label: "Custom CTA", variant: .Solid) {
+    override part trigger {
+        radius: 999dp
+        when .pressed { transform: { scale_x: 0.97, scale_y: 0.97 } }
+    }
+    override part caption {
+        font_weight: 650
+    }
+}`,
+    host: `use fret::prelude::*;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    AppHost::new("Button Demo")
+        .with_builtin_registries()
+        .on_action("deploy", |store, _payload| {
+            let count = store.get_i64("app.deploys").unwrap_or(0) + 1;
+            store.set_i64("app.deploys", count);
+        })
+        .run_source(include_str!("toolbar.fret"), "Toolbar")?;
+    Ok(())
+}`,
+  },
+  {
+    id: 'inputs',
+    kit: 'app',
+    shortTitle: 'Inputs & Fields',
+    title: 'Input, TextArea, PasswordInput, SearchInput, PinInput & Field',
+    summary: 'Single-line, multi-line, secret, search, and segmented OTP/PIN text editors with full native IME, clipboard, and validation states.',
+    components: ['Input', 'TextArea', 'PasswordInput', 'SearchInput', 'PinInput', 'Field'],
+    aliases: ['text', 'textbox', 'form', 'otp', 'secret', 'ime', 'validation'],
+    keyboard: [
+      ['Arrows / Home / End', 'Move caret; hold Shift to extend selection'],
+      ['Ctrl/⌘ + C / V / X / A', 'Native clipboard copy, paste, cut, and select all'],
+      ['Enter', 'Emit submit() on Input, SearchInput, and PasswordInput'],
+      ['Backspace', 'Step backward across PinInput segments'],
+    ],
+    a11y: [
+      'Uses Fret native text editing with full CJK/IME preedit composition and cursor-rect reporting.',
+      'Field associates label, description, and error text directly with the AccessKit text-input node.',
+      'PasswordInput masks glyphs while exposing an accessible reveal toggle.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/app" as app
+
+export component SignInForm() {
+    state email: String = ""
+    state password: String = ""
+    state code: String = ""
+    col(gap: $app::AppTokens.space.md) {
+        app::Input(label: "Work email", placeholder: "you@studio.dev", required: true, value <=> email)
+        app::PasswordInput(label: "Password", value <=> password)
+        app::PinInput(label: "2FA code", length: 6, separator_at: 3, value <=> code)
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/app" as app
+
+app::Input(label: "Project key", value <=> project_key) {
+    override part field {
+        radius: $app::AppTokens.radius.sm
+        when .focus_visible {
+            outline: { width: 2dp, offset: 2dp, color: $app::AppTokens.accent.primary }
+        }
+    }
+}`,
+    host: `use fret::prelude::*;
+
+// Bind form fields via extern paths or read committed state on submit.
+host.on_action("auth.submit", |store, _| {
+    let email = store.get_string("auth.email").unwrap_or_default();
+    println!("Authenticating {email}");
+});`,
+  },
+  {
+    id: 'toggles',
+    kit: 'app',
+    shortTitle: 'Toggles & Choices',
+    title: 'Checkbox, CheckboxGroup, Switch, RadioGroup, Toggle & SegmentedControl',
+    summary: 'Boolean switches, tri-state checkboxes, radio groups, toggle strips, and animated segmented controls with roving focus.',
+    components: ['Checkbox', 'CheckboxGroup', 'Switch', 'RadioGroup', 'Toggle', 'ToggleGroup', 'SegmentedControl'],
+    aliases: ['boolean', 'radio', 'check', 'segmented', 'choice', 'option'],
+    keyboard: [
+      ['Space', 'Toggle focused Checkbox, Switch, or Toggle button'],
+      ['Arrow Keys', 'Move selection across RadioGroup and SegmentedControl'],
+      ['Home / End', 'Jump to first or last choice in a group'],
+    ],
+    a11y: [
+      'Checkbox supports indeterminate (null) state and CheckboxGroup select-all orchestration.',
+      'RadioGroup and SegmentedControl implement WAI-ARIA radiogroup roving tabindex.',
+      'Switch exposes ARIA switch semantics with smooth RTL-aware thumb animation.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/app" as app
+
+const modes: List<app::ChoiceItem> = [
+    { id: 1u64, label: "Preview" },
+    { id: 2u64, label: "Split" },
+    { id: 3u64, label: "Code" },
+]
+
+export component Preferences() {
+    state auto_save: Bool = true
+    state mode: RowKey? = 1u64
+    col(gap: $app::AppTokens.space.md) {
+        app::Switch(label: "Auto-save on reload", checked <=> auto_save, block: true)
+        app::SegmentedControl(items: modes, selected <=> mode, label: "View mode")
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/app" as app
+
+app::Switch(label: "High precision", checked <=> precision) {
+    override part track {
+        radius: 999dp
+        when .checked { bg: $app::AppTokens.status.success_solid }
+    }
+}`,
+    host: `use fret::prelude::*;
+
+// Persist toggle changes straight from DataStore observers.
+let path = store.path("prefs.auto_save");
+store.set(path, UiValue::Bool(true));`,
+  },
+  {
+    id: 'sliders',
+    kit: 'app',
+    shortTitle: 'Sliders & Numeric',
+    title: 'Slider, RangeSlider, Rating & NumberField',
+    summary: 'Continuous and stepped value sliders, dual-thumb range selectors, half-star ratings, and validated numeric steppers.',
+    components: ['Slider', 'RangeSlider', 'Rating', 'NumberField'],
+    aliases: ['range', 'number', 'stepper', 'stars', 'volume', 'numeric'],
+    keyboard: [
+      ['Left / Down', 'Decrement value by step'],
+      ['Right / Up', 'Increment value by step'],
+      ['PageUp / PageDown', 'Adjust value by large step'],
+      ['Home / End', 'Jump directly to min or max bound'],
+    ],
+    a11y: [
+      'Backed by headless::Slider with continuous pointer drag capture and min/max/now AccessKit announcements.',
+      'RangeSlider exposes independent focusable lower and upper thumbs with collision clamping.',
+      'Rating supports half-star precision and optional clear-on-reclick.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/app" as app
+
+export component AudioControls() {
+    state gain: Number = 70.0
+    state clip: List<Number> = [15.0, 85.0]
+    state stars: Number = 4.5
+    col(gap: $app::AppTokens.space.md) {
+        app::Slider::<Number>(value <=> gain, min: 0.0, max: 100.0, label: "Gain")
+        app::RangeSlider(value <=> clip, min: 0.0, max: 100.0, label: "Clip range")
+        app::Rating(value <=> stars, allow_half: true)
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/app" as app
+
+app::Slider::<Number>(value <=> gain, min: 0.0, max: 100.0, label: "Gain") {
+    override part fill { bg: $app::AppTokens.accent.primary }
+    override part thumb {
+        border: { width: 2dp, color: $app::AppTokens.accent.primary }
+    }
+}`,
+    host: `use fret::prelude::*;
+
+// Read tabular numeric state directly in your audio or engine tick:
+let gain = store.get_f64("audio.gain").unwrap_or(70.0);`,
+  },
+  {
+    id: 'select',
+    kit: 'app',
+    shortTitle: 'Select & Combobox',
+    title: 'Select, Combobox, Autocomplete & TagInput',
+    summary: 'Portal-positioned dropdown selectors, live-filtering comboboxes, and multi-value tag inputs with removable chips.',
+    components: ['Select', 'Autocomplete', 'ComboboxRoot', 'TagInput'],
+    aliases: ['dropdown', 'listbox', 'chips', 'tags', 'filter', 'search'],
+    keyboard: [
+      ['Enter / Space / Down', 'Open popup listbox'],
+      ['Up / Down', 'Move highlighted option'],
+      ['Enter', 'Commit highlighted option'],
+      ['Escape', 'Close popup and restore focus to trigger'],
+    ],
+    a11y: [
+      'Popup content mounts into a portal layer with automatic viewport flip and collision clamping.',
+      'Uses active-descendant tracking so focus stays on the search input while traversing filtered options.',
+      'TagInput announces chip additions and removals cleanly.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/app" as app
+
+const engines: List<app::ChoiceItem> = [
+    { id: 1u64, label: "WebGPU" },
+    { id: 2u64, label: "Vulkan" },
+    { id: 3u64, label: "Metal" },
+]
+
+export component BackendPicker() {
+    state selected: RowKey? = 1u64
+    state tags: List<RowKey> = [1u64, 3u64]
+    col(gap: $app::AppTokens.space.md) {
+        app::Select::<RowKey>(options: engines, value <=> selected, label: "Renderer")
+        app::TagInput(items: engines, value <=> tags, label: "Enabled targets")
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/app" as app
+
+app::Select::<RowKey>(options: engines, value <=> selected, label: "Renderer") {
+    override part trigger {
+        radius: $app::AppTokens.radius.md
+    }
+}`,
+    host: `use fret::prelude::*;
+
+// Map RowKey selections back to Rust domain enums on action or store diff.
+let backend_id = store.get_u64("settings.backend").unwrap_or(1);`,
+  },
+  {
+    id: 'datetime',
+    kit: 'app',
+    shortTitle: 'Date & Time',
+    title: 'DatePicker, TimePicker, Calendar & DateTimePicker',
+    summary: 'Segmented civil date/time fields and interactive month calendar grids backed by jiff civil date math in fret-datetime.',
+    components: ['Calendar', 'DatePicker', 'TimePicker', 'DateTimePicker', 'DateField'],
+    aliases: ['calendar', 'schedule', 'clock', 'month', 'date', 'time'],
+    keyboard: [
+      ['Left / Right', 'Move between date/time segments or calendar days'],
+      ['Up / Down', 'Increment segment value or move by week in Calendar'],
+      ['PageUp / PageDown', 'Navigate previous / next month'],
+      ['Enter / Space', 'Select focused calendar day or time slot'],
+    ],
+    a11y: [
+      'Calendar renders a full ARIA grid with weekday headers and spoken full-date labels.',
+      'DatePicker and TimePicker expose spinbutton segments for keyboard-first entry.',
+      'Host civil-date logic stays isolated in kits/fret-datetime (no chrono in core).',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/app" as app
+
+export component SchedulePicker(calendar: app::CalendarView, time: app::TimePickerView) {
+    state chosen_date: String = "2026-04-10"
+    state chosen_time: String = "14:30:00"
+    row(gap: $app::AppTokens.space.lg, align_y: .start) {
+        app::Calendar(view: calendar, label: "Release date") {
+            on select_date(d) => set chosen_date = d
+        }
+        app::TimePicker(view: time, label: "Window") {
+            on select_slot(val) => set chosen_time = val
+        }
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/app" as app
+
+app::Calendar(view: calendar) {
+    override part root {
+        bg: $app::AppTokens.surface.raised
+        border: { width: 1px, color: $app::AppTokens.border.subtle }
+    }
+}`,
+    host: `use fret_datetime::DateTimeMount;
+
+// Publish localized CalendarView & TimePickerView projections via fret-datetime:
+let mut dt = DateTimeMount::new();
+dt.publish_calendar(&mut store, "schedule.calendar");`,
+  },
+  {
+    id: 'overlays',
+    kit: 'app',
+    shortTitle: 'Overlays & Modals',
+    title: 'Dialog, ConfirmDialog, Popover, Tooltip, Sheet & ActionSheet',
+    summary: 'Modal dialogs, destructive confirmations, edge-docked sheets, mobile action sheets, anchored popovers, and hover/focus tooltips.',
+    components: ['Dialog', 'ConfirmDialog', 'Popover', 'Tooltip', 'Sheet', 'ActionSheet'],
+    aliases: ['modal', 'drawer', 'popup', 'alertdialog', 'hovercard', 'scrim'],
+    keyboard: [
+      ['Tab / Shift+Tab', 'Trapped cleanly inside open Dialog, Sheet, and ActionSheet'],
+      ['Escape', 'Dismiss topmost overlay and restore focus to its trigger'],
+      ['Enter / Space', 'Activate trigger or confirm primary modal button'],
+    ],
+    a11y: [
+      'Modal overlays trap keyboard focus and mark background content inert.',
+      'TooltipProvider coordinates warm hover delays and instant Escape dismissal.',
+      'Sheet and ActionSheet respect safe-area insets and RTL inline edges (.Start / .End).',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/app" as app
+
+export component PublishModal() {
+    state open: Bool = false
+    app::DialogRoot(open <=> open) {
+        app::DialogTrigger(label: "Publish release")
+        app::DialogContent(close_label: "Close") {
+            app::DialogHeader() {
+                app::DialogTitle(title: "Publish v1.0.0?")
+                app::DialogDescription(description: "Upload signed bundle to the registry.")
+            }
+            app::DialogFooter() {
+                app::DialogClose(label: "Cancel")
+                app::Button(label: "Publish", variant: .Solid) {
+                    on activate => set open = false
+                }
+            }
+        }
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/app" as app
+
+app::DialogContent(close_label: "Close") {
+    override part content {
+        radius: $app::AppTokens.radius.lg
+        border: { width: 1px, color: $app::AppTokens.border.strong }
+    }
+}`,
+    host: `use fret::prelude::*;
+
+// Overlay open state can be driven locally in .fret or toggled from host commands:
+store.set_bool("ui.publish_dialog_open", true);`,
+  },
+  {
+    id: 'menus',
+    kit: 'app',
+    shortTitle: 'Menus & Menubar',
+    title: 'DropdownMenu, ContextMenu, Menubar & NavigationMenu',
+    summary: 'Desktop menubars, button-anchored dropdowns, right-click context menus, nested submenus, checkable items, and shortcut hints.',
+    components: ['DropdownMenuRoot', 'ContextMenu', 'Menubar', 'NavigationMenu'],
+    aliases: ['menu', 'submenu', 'right-click', 'popup', 'shortcuts'],
+    keyboard: [
+      ['Up / Down', 'Move highlight through menu items'],
+      ['Right / Left', 'Open/close nested submenus or switch Menubar menus'],
+      ['Shift+F10', 'Open ContextMenu from keyboard focus'],
+      ['Escape', 'Dismiss active menu level and restore focus'],
+    ],
+    a11y: [
+      'Full WAI-ARIA menu, menubar, menuitemcheckbox, and menuitemradio semantics.',
+      'Safe-triangle hover corridor prevents accidental submenu dismissal while moving diagonally.',
+      'Shortcut annotations render with platform-aware modifier symbols.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/app" as app
+import { Icons } from "@fret_ui/icons"
+
+export component ActionsMenu() {
+    state open: Bool = false
+    state grid: Bool = true
+    app::DropdownMenuRoot(open <=> open) {
+        app::DropdownMenuTrigger(attached: true) {
+            app::Button(label: "Actions", variant: .Outline)
+        }
+        app::DropdownMenuContent() {
+            app::DropdownMenuItem(label: "Duplicate", icon: $Icons.copy, shortcut: "Ctrl+D")
+            app::DropdownMenuCheckboxItem(label: "Show Grid", checked <=> grid)
+            app::DropdownMenuSeparator()
+            app::DropdownMenuItem(label: "Delete", variant: .Destructive)
+        }
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/app" as app
+
+app::DropdownMenuContent() {
+    override part content {
+        bg: $app::AppTokens.surface.overlay
+        radius: $app::AppTokens.radius.md
+    }
+}`,
+    host: `use fret::prelude::*;
+
+host.on_action("menu.duplicate", |_store, _| {
+    // Dispatch command into your app's undo/redo command stack
+});`,
+  },
+  {
+    id: 'tabs',
+    kit: 'app',
+    shortTitle: 'Tabs & Workspace Tabs',
+    title: 'Tabs, TabBar & TabPanel (IDE Workspace Tabs)',
+    summary: 'Standard animated tablists plus full IDE-grade closable, pinned, dirty-indicator, and overflow-menu workspace document tabs.',
+    components: ['Tabs', 'TabBar', 'TabPanel'],
+    aliases: ['workspace', 'document', 'closable', 'pinned', 'dirty', 'ide'],
+    keyboard: [
+      ['Left / Right', 'Traverse tabs in horizontal tablists'],
+      ['Home / End', 'Jump to first or last tab'],
+      ['Middle-Click', 'Close closable workspace tabs without shifting focus'],
+    ],
+    a11y: [
+      'WAI-ARIA tablist, tab, and tabpanel roles with automatic aria-selected and controls wiring.',
+      'Pinned tabs disable close triggers while preserving dirty-dot status announcements.',
+      'Sliding active indicator respects prefers-reduced-motion automatically.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/app" as app
+import { Icons } from "@fret_ui/icons"
+
+export component EditorTabs(tabs: List<app::WorkspaceTab>, inout active: RowKey?) {
+    app::TabPanel(tabs: tabs, active <=> active, variant: .Tab) {
+        on close(id) => emit close_document(id)
+        // Active document body renders inside default slot
+        text(f"Active buffer #{active ?? 1u64}")
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/app" as app
+
+app::TabBar(tabs: docs, active <=> active_doc, variant: .Underline) {
+    override part root {
+        bg: $app::AppTokens.surface.elevated
+    }
+}`,
+    host: `use fret::prelude::*;
+
+host.on_action("workspace.close_tab", |store, payload| {
+    // Remove tab ID from open buffers list and update active_tab
+});`,
+  },
+  {
+    id: 'disclosure',
+    kit: 'app',
+    shortTitle: 'Disclosure & Steppers',
+    title: 'Accordion, Collapsible, Stepper, Carousel & Sortable',
+    summary: 'Animated disclosure sections, multi-step workflow indicators, keyboard-driven slide carousels, and reorderable sortable lists.',
+    components: ['Accordion', 'Collapsible', 'Stepper', 'Carousel', 'SortableList'],
+    aliases: ['faq', 'expand', 'wizard', 'steps', 'slider', 'reorder', 'drag'],
+    keyboard: [
+      ['Enter / Space', 'Expand or collapse focused Accordion / Collapsible header'],
+      ['Left / Right', 'Navigate Carousel slides or horizontal Stepper steps'],
+      ['Space + Arrows', 'Pick up and reorder items in SortableList'],
+    ],
+    a11y: [
+      'Accordion exposes proper heading levels and aria-expanded states.',
+      'Carousel announces slide index changes and supports pause/resume controls.',
+      'SortableList provides full keyboard drag-and-drop parity without requiring a mouse.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/app" as app
+
+const steps: List<app::StepItem> = [
+    { id: 1u64, label: "Configure" },
+    { id: 2u64, label: "Build" },
+    { id: 3u64, label: "Deploy" },
+]
+
+export component SetupFlow() {
+    state current: RowKey? = 1u64
+    app::Stepper(steps: steps, current: current) {
+        on request_step(step) => set current = step
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/app" as app
+
+app::Accordion::<RowKey>(items: faqs, expanded <=> open_id) {
+    override part root {
+        radius: $app::AppTokens.radius.md
+    }
+}`,
+    host: `use fret::prelude::*;
+
+// Validate wizard transitions on the host before advancing step index
+host.on_action("wizard.next", |store, _| {
+    let step = store.get_u64("wizard.step").unwrap_or(1);
+    store.set_u64("wizard.step", (step + 1).min(3));
+});`,
+  },
+  {
+    id: 'adaptive-shell',
+    kit: 'app',
+    shortTitle: 'Adaptive App Shell',
+    title: 'AdaptiveAppShell, AppSidebar, NavigationRail & BottomNavBar',
+    summary: 'Breakpoint-driven responsive scaffold that morphs seamlessly across mobile BottomNavBar (390px), tablet NavigationRail (768px), and desktop AppSidebar (1280px).',
+    components: ['AdaptiveAppShell', 'AppSidebar', 'NavigationRail', 'BottomNavBar', 'AppShell'],
+    aliases: ['responsive', 'layout', 'navigation', 'mobile', 'sidebar', 'rail', 'drawer'],
+    keyboard: [
+      ['Tab / Shift+Tab', 'Move between primary navigation landmark and main pane'],
+      ['Up / Down / Left / Right', 'Traverse sidebar, rail, or bottom navigation destinations'],
+      ['Escape', 'Close compact navigation drawer'],
+    ],
+    a11y: [
+      'Uses container/viewport breakpoints (window_size_class) with zero JS resize hacks.',
+      'Preserves navigation state across 390px -> 768px -> 1280px viewport transitions without remounting.',
+      'Applies safe-area bottom and inline padding automatically on mobile form factors.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/app" as app
+import { Icons } from "@fret_ui/icons"
+
+const nav: List<app::MobileNavDestination> = [
+    { id: 1u64, label: "Home", icon: $Icons.home },
+    { id: 2u64, label: "Inbox", icon: $Icons.info, badge_count: 6 },
+    { id: 3u64, label: "Settings", icon: $Icons.settings },
+]
+
+export component Shell() {
+    state active: RowKey? = 1u64
+    app::AdaptiveAppShell(w: $view.w, h: $view.h, items: nav, selected <=> active) {
+        text(f"Destination #{active ?? 1u64}")
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/app" as app
+
+app::AdaptiveAppShell(items: nav, selected <=> active) {
+    override part root {
+        bg: $app::AppTokens.surface.base
+    }
+}`,
+    host: `use fret::prelude::*;
+
+// Fret automatically feeds physical window dimensions into $view.w / $view.h
+// so AdaptiveAppShell switches breakpoints at 60 FPS during live window resize.`,
+  },
+  {
+    id: 'collections',
+    kit: 'app',
+    shortTitle: 'Data Collections',
+    title: 'DataTable, VirtualList, TreeView & Pagination',
+    summary: 'Sortable data tables, O(visible) virtualized lists for 100k+ rows, hierarchical tree explorers with guides, and pagination controls.',
+    components: ['DataTable', 'VirtualList', 'TreeView', 'Pagination'],
+    aliases: ['table', 'grid', 'list', 'tree', 'virtual', 'rows', 'explorer'],
+    keyboard: [
+      ['Up / Down', 'Move active row in DataTable, VirtualList, or TreeView'],
+      ['Left / Right', 'Collapse or expand branch nodes in TreeView'],
+      ['Enter / Space', 'Select active row or trigger sort column'],
+    ],
+    a11y: [
+      'VirtualList and virtualized DataTable recycle fixed node pools with 0 steady-state allocations.',
+      'TreeView projects ARIA tree/treeitem depth, setsize, and expanded states to AccessKit.',
+      'Pagination disables boundary prev/next buttons cleanly and announces page status.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/app" as app
+
+export component FilesExplorer(
+    columns: List<app::DataTableColumn>,
+    rows: List<app::DataTableRow>,
+) {
+    state selected: RowKey? = 1u64
+    state page: Int = 1
+    col(gap: $app::AppTokens.space.md) {
+        app::DataTable(columns: columns, rows: rows, selected: selected, sortable: true) {
+            on select(row) => set selected = row
+        }
+        app::Pagination(page <=> page, page_count: 5, show_status: true)
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/app" as app
+
+app::TreeView(items: tree_items, selected <=> active_node, show_guides: true) {
+    override part root {
+        bg: $app::AppTokens.surface.raised
+    }
+}`,
+    host: `use fret_data::patch::{VirtualAdapters, VirtualWindowSnapshot};
+
+// For 10k-1M+ rows, stage only the visible window + overscan via VirtualAdapters:
+// mount.stage_virtual_adapter("rows", snapshot)?;`,
+  },
+  {
+    id: 'feedback',
+    kit: 'app',
+    shortTitle: 'Feedback & Surfaces',
+    title: 'Card, Badge, Chip, Alert, Callout, Toast, Progress, Skeleton & EmptyState',
+    summary: 'Structured surface cards, semantic status badges, filter chips, inline alerts, dismissible toasts, progress bars, skeletons, and empty states.',
+    components: ['Card', 'Badge', 'Chip', 'Alert', 'Callout', 'Toast', 'Progress', 'Skeleton', 'EmptyState', 'StatusIndicator'],
+    aliases: ['notice', 'banner', 'loading', 'spinner', 'tag', 'pill', 'status'],
+    keyboard: [
+      ['Tab / Enter / Space', 'Toggle interactive Filter Chips or dismiss Toasts/Callouts'],
+      ['Escape', 'Dismiss active transient Toast'],
+    ],
+    a11y: [
+      'Alert and Toast expose ARIA status/alert live regions for polite or assertive announcements.',
+      'Progress projects determinate min/max/value or indeterminate busy labels.',
+      'Skeleton animations honor prefers-reduced-motion automatically.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/app" as app
+
+export component BuildStatus() {
+    state filter_ok: Bool = true
+    col(gap: $app::AppTokens.space.md) {
+        row(gap: $app::AppTokens.space.sm) {
+            app::Badge(label: "Passed", tone: .Success, dot: true)
+            app::Chip(label: "GPU Only", kind: .Filter, selected <=> filter_ok)
+        }
+        app::Progress(value: 78.0, label: "Compiling shaders")
+        app::Alert(title: "All gates green", description: "0 steady allocations.", tone: .Success)
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/app" as app
+
+app::Card(title: "Metrics", variant: .Outlined) {
+    override part root {
+        radius: $app::AppTokens.radius.lg
+    }
+}`,
+    host: `use fret::prelude::*;
+
+// Update progress smoothly without re-mounting the card tree:
+store.set_f64("build.progress", 78.0);`,
+  },
+  {
+    id: 'command',
+    kit: 'app',
+    shortTitle: 'Command & Dev Chrome',
+    title: 'CommandPalette, CodeBlock, Kbd, Avatar, Breadcrumb & PageHeader',
+    summary: 'Keyboard-first command palettes, copyable code blocks, platform-aware keycaps, user avatars, interactive breadcrumbs, and page headers.',
+    components: ['CommandPalette', 'CodeBlock', 'Kbd', 'Avatar', 'Breadcrumb', 'PageHeader'],
+    aliases: ['cmdk', 'palette', 'shortcut', 'code', 'header', 'avatar', 'crumb'],
+    keyboard: [
+      ['⌘K / Ctrl+K', 'Conventional app shortcut to open CommandPalette'],
+      ['Up / Down + Enter', 'Navigate and execute filtered palette commands'],
+      ['Escape', 'Close CommandPalette and restore prior focus'],
+    ],
+    a11y: [
+      'CommandPalette implements combobox + listbox semantics with instant query filtering.',
+      'Breadcrumb renders an ARIA navigation landmark with aria-current on the final item.',
+      'Kbd formats chord hints cleanly for screen readers via accessible_label.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/app" as app
+
+export component DevHeader(commands: List<app::CommandOptionData>) {
+    state open: Bool = false
+    state query: String = ""
+    app::PageHeader(title: "Design System", description: "Typed tokens and controls") {
+        fill leading { app::Avatar(label: "Maya Chen", initials: "MC") }
+        fill actions {
+            app::CommandPalette(open <=> open, query <=> query, items: commands) {
+                fill trigger {
+                    app::Button(label: "Search", variant: .Outline) {
+                        fill suffix { app::Kbd(chord: "Ctrl+K") }
+                        on activate => set open = true
+                    }
+                }
+            }
+        }
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/app" as app
+
+app::CodeBlock(title: "main.fret", code: "@fret(1)", show_line_numbers: true) {
+    override part root {
+        radius: $app::AppTokens.radius.md
+    }
+}`,
+    host: `use fret::prelude::*;
+
+host.on_action("cmd.execute", |_store, payload| {
+    println!("Executed command id={payload:?}");
+});`,
+  },
+
+  // =========================================================================
+  // STUDIO KIT (6 pages)
+  // =========================================================================
+  {
+    id: 'studio-numeric',
+    kit: 'studio',
+    shortTitle: 'Scrub & Vec Rows',
+    title: 'ScrubNumber, Vec2/3/4Row & PropertyRow',
+    summary: 'DCC-grade drag-to-scrub numeric inputs, proportional X/Y/Z/W vector rows with axis color coding, and keyframeable inspector property rows.',
+    components: ['ScrubNumber', 'Vec2Row', 'Vec3Row', 'Vec4Row', 'PropertyRow', 'PropertyGroup'],
+    aliases: ['transform', 'inspector', 'vector', 'number', 'drag', 'keyframe', 'dcc'],
+    keyboard: [
+      ['Drag Left / Right', 'Scrub value continuously (hold Shift for fine step, Ctrl for snap)'],
+      ['Click / Enter', 'Switch from scrub pill into direct numeric text entry'],
+      ['Escape', 'Cancel edit and restore pre-drag value'],
+    ],
+    a11y: [
+      'ScrubNumber exposes spinbutton semantics alongside pointer-lock-friendly drag deltas.',
+      'Vec3Row supports proportional axis locking and keyframe state indicators (.Animated / .Driven).',
+      'PropertyGroup enforces aligned inspector label columns across sibling rows.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/studio" as studio
+
+export component TransformInspector() {
+    state pos: studio::Vec3 = { x: 0.0, y: 1.5, z: -3.0 }
+    state linked: Bool = true
+    state scale: studio::Vec3 = { x: 1.0, y: 1.0, z: 1.0 }
+    studio::PropertyGroup(label: "Transform") {
+        studio::Vec3Row(label: "Position", value <=> pos, step: 0.1, can_keyframe: true)
+        studio::Vec3Row(label: "Scale", value <=> scale, proportional <=> linked, show_link: true)
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/studio" as studio
+
+studio::ScrubNumber(value <=> exposure, unit: " EV", step: 0.05) {
+    override part input {
+        radius: $studio::StudioTokens.radius.sm
+    }
+}`,
+    host: `use fret::prelude::*;
+
+// Apply continuous scrub updates directly to your 3D scene entity transform
+// while committing a single undo record on pointer release.`,
+  },
+  {
+    id: 'studio-dock',
+    kit: 'studio',
+    shortTitle: 'Dock & Split Chrome',
+    title: 'DockTabBar, SplitPanel, ToolStrip, StatusBar & WorkbenchTitlebar',
+    summary: 'Full desktop IDE/DCC workbench chrome: draggable split panes, dockable tab strips, exclusive viewport toolbars, breadcrumbs, and telemetry status bars.',
+    components: ['DockTabBar', 'SplitPanel', 'ToolStrip', 'StatusBar', 'WorkbenchTitlebar'],
+    aliases: ['workbench', 'ide', 'split', 'resize', 'toolbar', 'titlebar', 'pane'],
+    keyboard: [
+      ['Left / Right / Up / Down', 'Resize focused SplitPanel handle in accessible increments'],
+      ['Double-Click Handle', 'Reset SplitPanel ratio to reset_ratio (0.5)'],
+      ['Q / W / E / R', 'Conventional viewport tool shortcuts in ToolStrip'],
+    ],
+    a11y: [
+      'SplitPanel renders a focusable ARIA separator with min/max ratio clamping.',
+      'DockTabBar supports dirty-dot indicators, pinned tabs, and focused-group styling.',
+      'WorkbenchTitlebar handles macOS traffic-light safe areas and RTL mirroring automatically.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/studio" as studio
+
+export component WorkbenchFrame(tabs: List<studio::DockTab>) {
+    state active: RowKey? = 1u64
+    state ratio: Number = 0.65
+    col(w: $view.w, h: $view.h) {
+        studio::WorkbenchTitlebar(title: "Fret Studio", controls: false)
+        studio::SplitPanel(w: 100%, h: 1fr, value <=> ratio) {
+            fill first { studio::DockTabBar(tabs: tabs, active <=> active) }
+            fill second { text("Inspector") }
+        }
+        studio::StatusBar(label: "Ready", fps: 60.0, tone: .Success)
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/studio" as studio
+
+studio::StatusBar(label: "Synced", fps: 60.0) {
+    override part root {
+        bg: $studio::StudioTokens.surface.panel
+    }
+}`,
+    host: `use fret_dockspace::DockHost;
+
+// Pair DockTabBar & SplitPanel with kits/fret-dockspace for full multi-window
+// tear-off docking and serialized workspace layout snapshots.`,
+  },
+  {
+    id: 'studio-outliner',
+    kit: 'studio',
+    shortTitle: 'Outliner & Layers',
+    title: 'TreeOutliner, LayerStack, InspectorSection & ReorderableList',
+    summary: 'Scene hierarchy outliners with inline rename/visibility toggles, blend-mode layer stacks, collapsible inspector sections, and reorderable lists.',
+    components: ['TreeOutliner', 'LayerStack', 'InspectorSection', 'ReorderableList'],
+    aliases: ['scene', 'hierarchy', 'layers', 'blend', 'tree', 'inspector'],
+    keyboard: [
+      ['Up / Down', 'Navigate scene nodes or layers; Shift extends multi-selection'],
+      ['Left / Right', 'Collapse or expand hierarchy branches'],
+      ['F2 / Enter', 'Begin inline rename on focused outliner row'],
+      ['Delete', 'Emit delete(keys) for selected scene objects'],
+    ],
+    a11y: [
+      'TreeOutliner supports multi-select, drag-drop zone indicators, and empty-state slots.',
+      'LayerStack pairs blend mode selection, opacity scrubbing, and lock/visibility toggles.',
+      'InspectorSection wraps headless::Collapsible with animated reveal and reset affordances.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/studio" as studio
+
+export component SceneSidebar(nodes: List<studio::OutlinerItem>, layers: List<studio::LayerItem>) {
+    state sel: List<RowKey> = [1u64]
+    state open: Bool = true
+    col(gap: $studio::StudioTokens.space.sm) {
+        studio::InspectorSection(label: "Hierarchy", expanded <=> open) {
+            studio::TreeOutliner(items: nodes, selection <=> sel, view_height: 180dp)
+        }
+        studio::LayerStack(layers: layers)
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/studio" as studio
+
+studio::InspectorSection(label: "Lighting", expanded <=> open) {
+    override part header {
+        bg: $studio::StudioTokens.surface.panel
+    }
+}`,
+    host: `use fret::prelude::*;
+
+host.on_action("outliner.select", |store, keys| {
+    // Sync scene graph selection and refresh PropertyInspector target binding
+});`,
+  },
+  {
+    id: 'studio-color',
+    kit: 'studio',
+    shortTitle: 'Color, Gradient & Curves',
+    title: 'ColorPickerPopover, WorkbenchColorPicker, GradientEditor & CurveRampPreview',
+    summary: 'HDR-aware color fields, swatch palettes, multi-stop OKLab/LinearRGB gradient ramp editors, and easing curve previews.',
+    components: ['ColorPickerPopover', 'WorkbenchColorPicker', 'ColorField', 'GradientEditor', 'CurveRampPreview'],
+    aliases: ['swatch', 'ramp', 'oklab', 'hdr', 'bezier', 'easing', 'palette'],
+    keyboard: [
+      ['Tab / Enter', 'Open ColorPickerPopover or select gradient stops'],
+      ['Left / Right', 'Nudge selected gradient stop position'],
+      ['Escape', 'Dismiss color popover cleanly'],
+    ],
+    a11y: [
+      'GradientEditor supports LinearRGB, sRGB, and OKLab perceptual interpolation modes.',
+      'ColorField displays HDR exposure tags alongside swatch previews and hex readouts.',
+      'CurveRampPreview exposes preset selectors with accessible curve descriptions.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/studio" as studio
+
+export component MaterialRamp(stops: List<studio::GradientStop>) {
+    state interp: studio::GradientInterpolation = .Oklab
+    state preset: studio::CurvePreset = .EaseInOut
+    col(gap: $studio::StudioTokens.space.md) {
+        studio::GradientEditor(stops: stops, interpolation <=> interp)
+        studio::CurveRampPreview(label: "Falloff", preset <=> preset)
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/studio" as studio
+
+studio::GradientEditor(stops: stops, interpolation <=> interp) {
+    override part root {
+        bg: $studio::StudioTokens.surface.panel
+    }
+}`,
+    host: `use fret::prelude::*;
+
+// Bake GradientEditor stops into a 1D LUT texture or shader uniform buffer on stop change.`,
+  },
+  {
+    id: 'studio-canvas',
+    kit: 'studio',
+    shortTitle: 'NodeGraph & Timelines',
+    title: 'NodeGraph, DopesheetEditor & TimelineEditor',
+    summary: 'High-density canvas editors for shader/logic node graphs, animation dopesheets, and keyframe timelines with transport and snap controls.',
+    components: ['NodeGraph', 'DopesheetEditor', 'TimelineEditor'],
+    aliases: ['graph', 'noodles', 'shader', 'animation', 'keyframes', 'sequencer'],
+    keyboard: [
+      ['Space', 'Toggle Play / Pause transport in DopesheetEditor'],
+      ['F', 'Frame all or frame selected nodes/keyframes'],
+      ['Ctrl/⌘ + Z / Shift+Z', 'Undo and Redo canvas mutations'],
+    ],
+    a11y: [
+      'Canvas host slots accept GPU/CPU custom vector layers (kits/fret-graph & kits/fret-dopesheet).',
+      'Track headers expose mute, lock, collapse, and visibility controls with keyboard traversal.',
+      'Zoom and playhead readouts render in tabular monospace to avoid layout jitter.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/studio" as studio
+
+export component AnimationDeck(tracks: List<studio::DopesheetTrackRow>) {
+    state playing: Bool = false
+    studio::DopesheetEditor(
+        h: 260dp,
+        fps: 60.0,
+        playing: playing,
+        tracks: tracks,
+    ) {
+        on play_pause => set playing = !playing
+        fill canvas {
+            // Mount fret-dopesheet retained canvas renderer here
+            frame(w: 100%, h: 100%, bg: $studio::StudioTokens.surface.input)
+        }
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/studio" as studio
+
+studio::NodeGraph(title: "Material Graph", show_minimap_toggle: true) {
+    override part toolbar {
+        bg: $studio::StudioTokens.surface.panel
+    }
+}`,
+    host: `use fret_graph::GraphController;
+use fret_dopesheet::DopesheetController;
+
+// Pair NodeGraph with kits/fret-graph and DopesheetEditor with kits/fret-dopesheet
+// for O(visible) culling, bezier noodles, and box selection.`,
+  },
+  {
+    id: 'studio-diagnostics',
+    kit: 'studio',
+    shortTitle: 'Console, Assets & Profiler',
+    title: 'LogConsole, AssetGrid, AssetReferenceField, ProfilerCharts & DiffStat',
+    summary: 'Diagnostic tool panels for structured log filtering, project asset browsers, asset drop slots, frame-budget bar charts, flame graphs, and diff stats.',
+    components: ['LogConsole', 'AssetGrid', 'AssetReferenceField', 'FrameHistoryBarChart', 'ProfilerFlameGraph', 'DiffStat'],
+    aliases: ['logs', 'console', 'profiler', 'flamegraph', 'assets', 'diff', 'telemetry'],
+    keyboard: [
+      ['Arrows', 'Navigate AssetGrid tiles and LogConsole entries'],
+      ['Enter', 'Open asset picker or inspect selected log detail'],
+      ['Delete / Backspace', 'Clear assigned reference in AssetReferenceField'],
+    ],
+    a11y: [
+      'LogConsole separates Info, Warning, Error, and Success filter toggles with search.',
+      'AssetReferenceField communicates Assigned, Missing, Incompatible, and Pending states without relying on color alone.',
+      'FrameHistoryBarChart and ProfilerFlameGraph keep 16.6ms / 8.3ms budget lines legible in all themes.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/studio" as studio
+
+export component DiagnosticsDock(assets: List<studio::AssetItem>) {
+    state selected: RowKey? = 1u64
+    col(gap: $studio::StudioTokens.space.md) {
+        studio::AssetGrid(assets: assets, selection <=> selected, view_height: 120dp)
+        studio::FrameHistoryBarChart(label: "Frame Budget", plot_height: 96dp)
+        studio::LogConsole(h: 160dp)
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/studio" as studio
+
+studio::FrameHistoryBarChart(label: "GPU Frame Time", plot_height: 96dp) {
+    override part root {
+        bg: $studio::StudioTokens.surface.viewport
+    }
+}`,
+    host: `use fret::prelude::*;
+
+// Feed rolling frame timings from SurfaceFrameResult directly into FrameHistoryView.`,
+  },
+
+  // =========================================================================
+  // GAME & HUD KIT (5 pages — CC0 Kenney RPG sprites)
+  // =========================================================================
+  {
+    id: 'game-boss-vitals',
+    kit: 'game',
+    shortTitle: 'Boss & Combat Vitals',
+    title: 'BossHealthBar, VitalBar, ActionPromptChip & ObjectiveBanner',
+    summary: 'Multi-phase boss health bars with ghost damage trails and poise stagger meters, player health/mana/shield vitals, objective banners, and action prompts.',
+    components: ['BossHealthBar', 'VitalBar', 'ActionPromptChip', 'ObjectiveBanner'],
+    aliases: ['hp', 'health', 'mana', 'shield', 'boss', 'stagger', 'hud', 'rpg'],
+    keyboard: [
+      ['Tab / Gamepad D-Pad', 'Navigate interactive HUD buttons cleanly'],
+      ['Enter / Gamepad A', 'Trigger combat actions and inspect live ghost trails'],
+    ],
+    a11y: [
+      'Ghost-damage catchup trails and hit-flash animations disable gracefully under prefers-reduced-motion.',
+      'Switch to Light or Pine above to preview the built-in Parchment RPG theme, or HC for WCAG AAA HUD outlines.',
+      'ActionPromptChip adapts glyphs between Keyboard and Gamepad devices.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/game" as game
+
+export component BossEncounterHud(hp: Number, ghost: Number, stagger: Number) {
+    col(gap: 12dp) {
+        game::BossHealthBar(
+            title: "Aurelia, Cinder Sovereign",
+            current: hp,
+            ghost: ghost,
+            stagger: stagger,
+            phase_notches: [{ id: 1u64, position: 0.33 }, { id: 2u64, position: 0.66 }],
+        )
+        game::VitalBar(label: "Health", kind: .Health, current: 0.82, shield: 0.35, readout: "197 / 240")
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/game" as game
+
+// Apply built-in Parchment RPG or High-Contrast HUD themes on any container:
+col @theme(apply: game::hud_parchment_rpg) {
+    game::BossHealthBar(title: "Cinder Sovereign", current: 0.62)
+}`,
+    host: `use fret::prelude::*;
+
+// Push combat telemetry from your ECS / gameplay loop at 0 B steady-state alloc:
+store.set_f64("boss.hp", boss.hp / boss.max_hp);
+store.set_f64("boss.stagger", boss.stagger);`,
+  },
+  {
+    id: 'game-skill-bar',
+    kit: 'game',
+    shortTitle: 'SkillBar, CastBar & Auras',
+    title: 'SkillBar, CastBar & AuraStrip',
+    summary: 'RPG/ARPG action hotbars with sprite icons, radial/sweep cooldown overlays, charge pips, spell cast bars with channel ticks, and buff/debuff aura strips.',
+    components: ['SkillBar', 'CastBar', 'AuraStrip'],
+    aliases: ['hotbar', 'abilities', 'spells', 'cooldown', 'buff', 'debuff', 'cast'],
+    keyboard: [
+      ['1 – 5 / Q / E', 'Conventional hotbar bindings displayed on slot keycaps'],
+      ['Left / Right + Enter', 'Traverse and cast abilities via keyboard or gamepad focus'],
+    ],
+    a11y: [
+      'SkillBar distinguishes cooldown, resource shortage, disabled, and queued states with distinct shapes and labels.',
+      'AuraStrip communicates buff vs debuff polarity and expiring timers without relying on hue alone.',
+      'Sprite assets load via typed AssetRef<Image> handles with zero raw URL plumbing.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/game" as game
+
+export component ActionHud(slots: List<game::SkillSlotItem>) {
+    state active: RowKey? = 1u64
+    col(gap: 12dp) {
+        game::CastBar(spell: "Arcane Tempest", progress: 0.64, remaining_seconds: 0.9)
+        game::SkillBar(slots: slots, current: active) {
+            on activate(id) => set active = id
+        }
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/game" as game
+
+game::SkillBar(slots: slots, current: active) {
+    override part root {
+        bg: $game::GameTokens.panel_translucent
+        radius: $game::GameTokens.radius
+    }
+}`,
+    host: `use fret::prelude::*;
+
+host.on_action("combat.cast_skill", |_store, skill_id| {
+    // Trigger ability activation and start cooldown timer in gameplay state
+});`,
+  },
+  {
+    id: 'game-inventory',
+    kit: 'game',
+    shortTitle: 'Inventory & Loot',
+    title: 'InventoryGrid, InventorySlotCard, ItemCompareOverlay & LootBanner',
+    summary: 'Rarity-coded RPG inventory cards and grids, side-by-side gear stat comparison overlays, and animated legendary loot pickup banners.',
+    components: ['InventoryGrid', 'InventorySlotCard', 'ItemCompareOverlay', 'LootBanner', 'StatDiffCard'],
+    aliases: ['bag', 'loot', 'gear', 'equipment', 'rarity', 'compare', 'stats'],
+    keyboard: [
+      ['Arrows / D-Pad', 'Navigate inventory slots'],
+      ['Enter / Space', 'Select slot to inspect and compare against equipped gear'],
+    ],
+    a11y: [
+      'Rarity tiers (Common through Legendary) pair semantic color tokens with explicit text badges.',
+      'ItemCompareOverlay highlights upgrades/downgrades with directional deltas, respecting lower_is_better metrics.',
+      'LootBanner announces item drops politely without stealing combat focus.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/game" as game
+
+export component LootShowcase(
+    equipped: game::CompareItemSummary,
+    candidate: game::CompareItemSummary,
+    stats: List<game::StatDiff>,
+) {
+    col(gap: 14dp) {
+        game::LootBanner(title: "Sunforged Greatsword", rarity: .Legendary, power: 486)
+        game::ItemCompareOverlay(equipped: equipped, candidate: candidate, stats: stats)
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/game" as game
+
+game::InventorySlotCard(label: "Sunforged Sword", rarity: .Legendary, show_rarity: true) {
+    override part root {
+        border: { width: 2px, color: $game::GameTokens.rarity.legendary }
+    }
+}`,
+    host: `use fret::prelude::*;
+
+// Publish equipped + hovered candidate summaries from your RPG inventory system.`,
+  },
+  {
+    id: 'game-dialogue',
+    kit: 'game',
+    shortTitle: 'Dialogue, Quests & Compass',
+    title: 'DialogueBox, QuestTracker & CompassBar',
+    summary: 'Portrait dialogue plates with typewriter text reveal and branching choices, collapsible quest objective trackers, and directional compass bars.',
+    components: ['DialogueBox', 'QuestTracker', 'CompassBar', 'SubtitleOverlay'],
+    aliases: ['npc', 'rpg', 'typewriter', 'quest', 'compass', 'narrative', 'choices'],
+    keyboard: [
+      ['1 / 2 / 3', 'Pick numbered dialogue choices directly'],
+      ['Enter / Space', 'Skip typewriter reveal or advance dialogue'],
+      ['Up / Down', 'Move between dialogue choice buttons or quest items'],
+    ],
+    a11y: [
+      'DialogueBox supports instant-reveal accessibility mode and punctuation-aware pacing.',
+      'CompassBar projects elevation indicators (Above / Level / Below) and faction markers.',
+      'QuestTracker pairs numeric progress counts with progress bars for scannability.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/game" as game
+
+export component NpcConversation(choices: List<game::DialogChoice>) {
+    game::DialogueBox(
+        speaker: "Archmage Lyra",
+        speaker_title: "Keeper of the Spire",
+        portrait: "@fret_ui/stories/assets/kenney/hero_mage.png",
+        line: "The spire's outer wards falter at dusk. Choose our approach.",
+        choices: choices,
+    ) {
+        on choose(id) => emit pick_dialogue_branch(id)
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/game" as game
+
+game::DialogueBox(speaker: "Archmage Lyra", line: "Choose wisely.") {
+    override part root {
+        bg: $game::GameTokens.panel
+    }
+}`,
+    host: `use fret::prelude::*;
+
+host.on_action("dialogue.choose", |_store, choice_id| {
+    // Advance narrative state machine and publish next speaker/line/choices
+});`,
+  },
+  {
+    id: 'game-tactical',
+    kit: 'game',
+    shortTitle: 'Tactical HUD & Radial',
+    title: 'RadialWheel, PartyFrame, KillFeed, PromptLegend & Scoreboard',
+    summary: '6-slice tactical radial ping wheels, squad party health frames, live combat kill feeds, input prompt legends, and faction scoreboards.',
+    components: ['RadialWheel', 'PartyFrame', 'KillFeed', 'PromptLegend', 'Scoreboard'],
+    aliases: ['wheel', 'ping', 'squad', 'party', 'scoreboard', 'killfeed', 'multiplayer'],
+    keyboard: [
+      ['Pointer / Analog Stick', 'Aim outside deadzone to highlight a RadialWheel slice'],
+      ['Arrows + Enter', 'Traverse and confirm radial options via keyboard'],
+      ['Escape', 'Cancel radial selection without activating'],
+    ],
+    a11y: [
+      'RadialWheel supports deadzone hysteresis, disabled-reason tooltips, and full keyboard fallback.',
+      'PartyFrame communicates leader, downed, shield, and targeted states with clear iconography.',
+      'Scoreboard highlights the local player row and uses tabular numerals for K/D/A and ping.',
+    ],
+    usage: `@fret(1)
+import "@fret_ui/game" as game
+
+export component SquadHud(
+    items: List<game::RadialItem>,
+    members: List<game::PartyMember>,
+) {
+    state ping: String? = "ward"
+    row(gap: 16dp, align_y: .start) {
+        game::RadialWheel(items: items, value: ping) {
+            on select(v) => set ping = v
+        }
+        game::PartyFrame(members: members)
+    }
+}`,
+    skin: `@fret(1)
+import "@fret_ui/game" as game
+
+game::Scoreboard(teams: teams, local_player: 1u64) {
+    override part root {
+        bg: $game::GameTokens.panel_translucent
+    }
+}`,
+    host: `use fret::prelude::*;
+
+// Route gamepad seat navigation into RadialWheel via InputEvent::Navigate
+// and push squad health updates straight into DataStore.`,
+  },
+];

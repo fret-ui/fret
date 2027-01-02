@@ -1,0 +1,181 @@
+@fret(1)
+
+import "@fret_ui/game" as game
+
+extern readonly theme_name: String = "showcase.theme"
+
+const equipped_blade: game::CompareItemSummary = {
+    title: "Tempered Steel Blade",
+    category: "One-Handed Sword",
+    rarity: .Rare,
+    power: 412,
+    level: 44,
+    perk_summary: "Parries restore 8% stamina.",
+    icon: "@fret_ui/stories/assets/kenney/steel_blade.png",
+}
+
+const candidate_greatsword: game::CompareItemSummary = {
+    title: "Sunforged Greatsword",
+    category: "Two-Handed Sword",
+    rarity: .Legendary,
+    power: 486,
+    level: 50,
+    perk_summary: "Charged strikes ignite foes and build Solar Haste.",
+    icon: "@fret_ui/stories/assets/kenney/gold_greatsword.png",
+}
+
+const weapon_stats: List<game::StatDiff> = [
+    { id: 1u64, label: "Attack", equipped: 148.0, candidate: 192.0 },
+    { id: 2u64, label: "Crit Rate", equipped: 14.0, candidate: 22.0, unit: "%" },
+    { id: 3u64, label: "Swing Time", equipped: 1.1, candidate: 1.4, unit: "s", lower_is_better: true },
+]
+
+const reserve_slots: List<game::InventorySlot> = [
+    { id: 11u64, label: "Iron Sword", rarity: .Common },
+    { id: 12u64, label: "Battle Axe", rarity: .Rare },
+    { id: 13u64, label: "Arcane Staff", rarity: .Epic },
+    { id: 14u64, label: "Health Flask", quantity: 3, rarity: .Uncommon },
+]
+
+export component Demo() {
+    state selected_slot: RowKey = 2u64
+    state selected_grid: RowKey? = 12u64
+    scroll_view(
+        w: $view.w,
+        h: $view.h,
+        axis: .y,
+        bg: $game::GameTokens.curtain,
+        color: $game::GameTokens.ink,
+    )
+        @theme(
+            apply: $env.prefers_high_contrast || theme_name == "high-contrast" ? game::hud_high_contrast
+                : theme_name == "light" || theme_name == "pine" || $env.color_scheme == "light" ? game::hud_parchment_rpg
+                : null,
+        ) {
+        col(w: 100%, h: .fit, pad: 20dp, gap: 16dp) {
+            row(w: 100%, gap: 12dp, align_y: .center) {
+                frame(
+                    size: 52dp,
+                    radius: $game::GameTokens.radius,
+                    bg: $game::GameTokens.panel,
+                    border: { width: $game::GameTokens.outline_width, color: $game::GameTokens.rarity.legendary },
+                    pad: 6dp,
+                ) {
+                    image(
+                        src: "@fret_ui/stories/assets/kenney/loot_chest.png",
+                        w: 100%,
+                        h: 100%,
+                        fit: .contain,
+                        a11y_label: "Relic chest",
+                    )
+                }
+                game::LootBanner(
+                    w: 1fr,
+                    title: "Sunforged Greatsword",
+                    rarity: .Legendary,
+                    subtitle: "Dropped by Aurelia · Relic Vault",
+                    power: 486,
+                    level: 50,
+                    icon_glyph: "★",
+                    respect_safe_area: false,
+                )
+            }
+            flow(w: 100%, wrap: true, gap: 10dp, align_y: .start) {
+                game::InventorySlotCard(
+                    id: 1u64,
+                    label: "Iron Shield",
+                    rarity: .Uncommon,
+                    show_rarity: true,
+                    details: "Block +28",
+                    selected: selected_slot == 1u64,
+                    w: 168dp,
+                ) {
+                    fill face {
+                        image(
+                            src: "@fret_ui/stories/assets/kenney/iron_shield.png",
+                            w: 28dp,
+                            h: 28dp,
+                            fit: .contain,
+                            a11y: .decorative,
+                        )
+                    }
+                    on activate => set selected_slot = 1u64
+                }
+                game::InventorySlotCard(
+                    id: 2u64,
+                    label: "Sunforged Sword",
+                    rarity: .Legendary,
+                    show_rarity: true,
+                    details: "ATK 192 · Crit +22%",
+                    selected: selected_slot == 2u64,
+                    w: 168dp,
+                ) {
+                    fill face {
+                        image(
+                            src: "@fret_ui/stories/assets/kenney/gold_greatsword.png",
+                            w: 28dp,
+                            h: 28dp,
+                            fit: .contain,
+                            a11y: .decorative,
+                        )
+                    }
+                    on activate => set selected_slot = 2u64
+                }
+                game::InventorySlotCard(
+                    id: 3u64,
+                    label: "Frost Staff",
+                    rarity: .Epic,
+                    show_rarity: true,
+                    details: "Spell +64 · Chill",
+                    selected: selected_slot == 3u64,
+                    w: 168dp,
+                ) {
+                    fill face {
+                        image(
+                            src: "@fret_ui/stories/assets/kenney/frost_staff.png",
+                            w: 28dp,
+                            h: 28dp,
+                            fit: .contain,
+                            a11y: .decorative,
+                        )
+                    }
+                    on activate => set selected_slot = 3u64
+                }
+                game::InventorySlotCard(
+                    id: 4u64,
+                    label: "Antidote Flask",
+                    quantity: 5,
+                    rarity: .Rare,
+                    show_rarity: true,
+                    details: "Clears Poison",
+                    selected: selected_slot == 4u64,
+                    w: 168dp,
+                ) {
+                    fill face {
+                        image(
+                            src: "@fret_ui/stories/assets/kenney/potion_green.png",
+                            w: 28dp,
+                            h: 28dp,
+                            fit: .contain,
+                            a11y: .decorative,
+                        )
+                    }
+                    on activate => set selected_slot = 4u64
+                }
+            }
+            game::InventoryGrid(
+                label: "Reserve Pack",
+                slots: reserve_slots,
+                selected: selected_grid,
+            ) {
+                on activate(id) => set selected_grid = id
+            }
+            game::ItemCompareOverlay(
+                equipped: equipped_blade,
+                candidate: candidate_greatsword,
+                stats: weapon_stats,
+                respect_safe_area: false,
+            )
+        }
+    }
+}
