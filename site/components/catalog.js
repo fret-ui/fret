@@ -290,13 +290,10 @@ let backend_id = store.get_u64("settings.backend").unwrap_or(1);`,
 import "@fret_ui/app" as app
 
 export component SchedulePicker(calendar: app::CalendarView, time: app::TimePickerView) {
-    state chosen_date: String = "2026-04-10"
     state chosen_time: String = "14:30:00"
     row(gap: $app::AppTokens.space.lg, align_y: .start) {
-        app::Calendar(view: calendar, label: "Release date") {
-            on select_date(d) => set chosen_date = d
-        }
-        app::TimePicker(view: time, label: "Window") {
+        app::Calendar(view: calendar)
+        app::TimePicker(view: time, label: "Window", show_slots: true, embedded: true) {
             on select_slot(val) => set chosen_time = val
         }
     }

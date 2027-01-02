@@ -201,8 +201,38 @@ impl BoxShadow {
     pub fn resolve(self, snap: Option<PixelSnap>) -> ResolvedShadow {
         let shadow = self.sanitized();
         let (spread, offset) = snap
-            .filter(|_| shadow.inset && shadow.blur == 0.0 && shadow.spread != 0.0)
-            .map(|snap| snap.hard_inset(shadow.spread, shadow.offset))
+            .filter(|_| {
+                shadow.inset
+                    && shadow.blur == 0.0
+                    && (shadow.spread != 0.0 || shadow.offset != [0.0; 2])
+            })
+            .map(|snap| {
+                if shadow.spread != 0.0 {
+                    snap.hard_inset(shadow.spread, shadow.offset)
+                } else {
+                    let snapped = snap
+                        .border(crate::BorderWidths([
+                            shadow.offset[0].abs(),
+                            0.0,
+                            shadow.offset[1].abs(),
+                            0.0,
+                        ]))
+                        .0;
+                    let offset = [
+                        if shadow.offset[0] == 0.0 {
+                            0.0
+                        } else {
+                            snapped[0].copysign(shadow.offset[0])
+                        },
+                        if shadow.offset[1] == 0.0 {
+                            0.0
+                        } else {
+                            snapped[2].copysign(shadow.offset[1])
+                        },
+                    ];
+                    ([0.0; 2], offset)
+                }
+            })
             .filter(|(spread, offset)| spread.iter().chain(offset).all(|v| (12.0 * v).is_finite()))
             .unwrap_or(([shadow.spread; 2], shadow.offset));
         ResolvedShadow {
@@ -656,6 +686,68 @@ impl QuadDecoration {
             border_style: *border_style,
             border_colors: *border_colors,
             background_clip: *background_clip,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Affine2d, BorderWidths};
+
+    #[test]
+    fn hard_inset_offset_only_rim_highlights_snap_identically_to_borders() {
+        for (scale, expected_hairline_px, expected_two_px) in [
+            (1.0_f32, 1.0_f32, 2.0_f32),
+            (1.25_f32, 1.0_f32, 3.0_f32),
+            (1.5_f32, 1.0_f32, 3.0_f32),
+            (1.75_f32, 2.0_f32, 4.0_f32),
+            (2.0_f32, 2.0_f32, 4.0_f32),
+        ] {
+            let snap = PixelSnap::new(scale, Affine2d::IDENTITY).unwrap();
+            let BorderWidths([border_1px, _, border_2px, _]) =
+                snap.border(BorderWidths([1.0, 0.0, 2.0, 0.0]));
+
+            // Top/bottom 1px inset rim highlights and drag-drop insertion lines (spread == 0).
+            for (offset, expected_axis, sign) in [
+                ([0.0, 1.0], 1, 1.0_f32),
+                ([0.0, -1.0], 1, -1.0_f32),
+                ([1.0, 0.0], 0, 1.0_f32),
+                ([-1.0, 0.0], 0, -1.0_f32),
+            ] {
+                let resolved =
+                    BoxShadow::new(offset, 0.0, 0.0, Color::WHITE, true).resolve(Some(snap));
+                assert_eq!(resolved.spread(), [0.0, 0.0], "scale={scale}");
+                let zero_axis = 1 - expected_axis;
+                assert_eq!(resolved.offset()[zero_axis], 0.0, "scale={scale}");
+                assert_eq!(
+                    resolved.offset()[expected_axis],
+                    border_1px * sign,
+                    "scale={scale} offset={offset:?}"
+                );
+                assert!(
+                    (resolved.offset()[expected_axis].abs() * scale - expected_hairline_px).abs()
+                        < 1e-5,
+                    "scale={scale} offset={offset:?} resolved={:?}",
+                    resolved.offset()
+                );
+            }
+
+            // 2px offset-only inset highlight also snaps via border rule.
+            let two_px =
+                BoxShadow::new([0.0, 2.0], 0.0, 0.0, Color::WHITE, true).resolve(Some(snap));
+            assert_eq!(two_px.spread(), [0.0, 0.0]);
+            assert_eq!(two_px.offset(), [0.0, border_2px]);
+            assert!((two_px.offset()[1] * scale - expected_two_px).abs() < 1e-5);
+
+            // Soft shadows (blur > 0) and outer shadows remain untouched.
+            let blurred =
+                BoxShadow::new([0.0, 1.0], 4.0, 0.0, Color::WHITE, true).resolve(Some(snap));
+            assert_eq!(blurred.offset(), [0.0, 1.0]);
+
+            let outer =
+                BoxShadow::new([0.0, 1.0], 0.0, 0.0, Color::WHITE, false).resolve(Some(snap));
+            assert_eq!(outer.offset(), [0.0, 1.0]);
         }
     }
 }

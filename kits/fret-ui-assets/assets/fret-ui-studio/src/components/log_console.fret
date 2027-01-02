@@ -141,7 +141,7 @@ export component LogConsole(
         text_style: $StudioTokens.font.body,
         ...root,
         a11y_label: label,
-    ) as export part console: Skin<Paint> {
+    ) as export part console: Skin<Paint> @container(axis: .inline) {
         LogToolbar(compact: compact, filters: filters) as export part header = header: Skin<Paint> {
             export part filters = filters: Skin<Paint>
             fill heading {

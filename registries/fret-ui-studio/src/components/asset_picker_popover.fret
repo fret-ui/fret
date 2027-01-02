@@ -52,6 +52,8 @@ export(package) fn option_height(density: Length, text_scale: Number, hud_scale:
     max(density / 1dp, 1.4 * 16 * text_scale + 6) * hud_scale
 }
 
+fn option_extent(density: Length) -> Length = max(density, 1.4rem + 6dp)
+
 export(package) skin AssetTriggerIconSkin {
     color: $StudioTokens.text.secondary
     when .disabled { color: $StudioTokens.text.disabled }
@@ -96,7 +98,7 @@ export component AssetPickerRow(
     row(
         key: "asset-picker-option",
         w: 1fr,
-        h: option_height($StudioDensityTokens.density.row, $view.text_a11y_scale, $view.hud_scale) * 1px,
+        h: option_extent($StudioDensityTokens.density.row),
         align_y: .center,
         skin: AssetPickerOptionSkin(hc: $StudioTokens.high_contrast),
         ...root,
@@ -136,7 +138,7 @@ export(package) component AssetPickerPoolRow() wraps headless::TreeView::Item {
 
     row &option(
         w: 1fr,
-        h: option_height($StudioDensityTokens.density.row, $view.text_a11y_scale, $view.hud_scale) * 1px,
+        h: option_extent($StudioDensityTokens.density.row),
         align_y: .center,
         skin: AssetPickerOptionSkin(hc: $StudioTokens.high_contrast),
         item_key: row_key,
@@ -169,11 +171,7 @@ component AssetPickerResults(
         display: hidden ? .none : .auto,
         disabled: disabled,
         row_template: "AssetPickerPoolRow",
-        row_height: option_height(
-            $StudioDensityTokens.density.row,
-            $view.text_a11y_scale,
-            $view.hud_scale,
-        ),
+        row_height: option_extent($StudioDensityTokens.density.row),
         indentation: 0,
         selection_mode: .single,
         activate_on_click: true,
@@ -253,11 +251,7 @@ component InlinePickerResults(
                 if let window = candidate {
                     for item in @virtual(
                         window,
-                        extent: option_height(
-                            $StudioDensityTokens.density.row,
-                            $view.text_a11y_scale,
-                            $view.hud_scale,
-                        ) * 1px,
+                        extent: option_extent($StudioDensityTokens.density.row),
                         capacity: 64,
                         overscan: 4,
                     ) {

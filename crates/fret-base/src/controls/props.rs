@@ -2,11 +2,12 @@ use std::time::Duration;
 
 use fret_core::{
     NodeStyle, OccupantId, UiTree,
-    layout::{DEFAULT_ROOT_FONT_SIZE, Length, ViewportMetrics},
+    layout::{CalcLengths, CalcOp, DEFAULT_ROOT_FONT_SIZE, Length, ViewportMetrics},
     semantics::Orientation,
 };
 use fret_data::UiValue;
 use fret_render::Color;
+use smallvec::SmallVec;
 use smol_str::SmolStr;
 
 pub(crate) const OPEN: crate::ControlPortSpec = crate::ControlPortSpec::new(
@@ -299,49 +300,103 @@ pub(crate) fn length_px_or_scalar(
     length_px_or_scalar_dyn(name, view, &mut read)
 }
 
+fn read_dimension(
+    view: Option<ViewportMetrics>,
+    read: &mut dyn FnMut(&str) -> UiValue,
+    axis: usize,
+    key: &str,
+) -> Option<f64> {
+    view.map(|view| f64::from(view.size()[axis]))
+        .or_else(|| match read(key) {
+            UiValue::Length(Length::Px(px)) => Some(f64::from(px)),
+            _ => None,
+        })
+        .filter(|px| px.is_finite() && *px >= 0.0)
+}
+
+fn read_root_font_size(
+    view: Option<ViewportMetrics>,
+    read: &mut dyn FnMut(&str) -> UiValue,
+) -> f64 {
+    // A published root size already incorporates the accessibility scale.
+    view.map(|view| f64::from(view.root_font_size()))
+        .filter(|size| size.is_finite() && *size > 0.0)
+        .unwrap_or_else(|| {
+            f64::from(DEFAULT_ROOT_FONT_SIZE)
+                * scalar(&read("__controller_font_scale"))
+                    .filter(|scale| *scale > 0.0)
+                    .unwrap_or(1.0)
+        })
+}
+
 fn length_px_or_scalar_dyn(
     name: &str,
     view: Option<ViewportMetrics>,
     read: &mut dyn FnMut(&str) -> UiValue,
 ) -> Option<f64> {
     let value = read(name);
+    if let Some(decoded) = CalcLengths::decode_program(&value) {
+        let mut ops = SmallVec::<[CalcOp; 16]>::new();
+        let mut needs_w = false;
+        let mut needs_h = false;
+        let mut needs_rem = false;
+        for op in decoded {
+            if let CalcOp::Length(length) = op {
+                match length {
+                    Length::Percent(_) => return None,
+                    Length::Rem(_) => needs_rem = true,
+                    Length::Vw(_) => needs_w = true,
+                    Length::Vh(_) => needs_h = true,
+                    Length::Vmin(_) | Length::Vmax(_) => {
+                        needs_w = true;
+                        needs_h = true;
+                    }
+                    _ => {}
+                }
+            }
+            ops.push(op);
+        }
+        let width = if needs_w {
+            read_dimension(view, read, 0, "__controller_width")?
+        } else {
+            0.0
+        };
+        let height = if needs_h {
+            read_dimension(view, read, 1, "__controller_height")?
+        } else {
+            0.0
+        };
+        let root = if needs_rem {
+            read_root_font_size(view, read)
+        } else {
+            f64::from(DEFAULT_ROOT_FONT_SIZE)
+        };
+        let metrics =
+            ViewportMetrics::new([width as f32, height as f32]).with_root_font_size(root as f32);
+        let pixels = f64::from(CalcLengths::resolve_program(&ops, metrics, 0.0)?);
+        return pixels.is_finite().then_some(pixels);
+    }
     let UiValue::Length(length) = value else {
         return scalar(&value);
     };
-    let mut dimension = |axis: usize, key| {
-        view.map(|view| f64::from(view.size()[axis]))
-            .or_else(|| match read(key) {
-                UiValue::Length(Length::Px(px)) => Some(f64::from(px)),
-                _ => None,
-            })
-            .filter(|px| px.is_finite() && *px >= 0.0)
-    };
     let pixels = match length {
         Length::Px(px) => f64::from(px),
-        Length::Rem(rem) => {
-            // A published root size already incorporates the accessibility scale.
-            let root = view
-                .map(|view| f64::from(view.root_font_size()))
-                .filter(|size| size.is_finite() && *size > 0.0)
-                .unwrap_or_else(|| {
-                    f64::from(DEFAULT_ROOT_FONT_SIZE)
-                        * scalar(&read("__controller_font_scale"))
-                            .filter(|scale| *scale > 0.0)
-                            .unwrap_or(1.0)
-                });
-            f64::from(rem) * root
+        Length::Rem(rem) => f64::from(rem) * read_root_font_size(view, read),
+        Length::Vw(n) => {
+            f64::from(n) * read_dimension(view, read, 0, "__controller_width")? / 100.0
         }
-        Length::Vw(n) => f64::from(n) * dimension(0, "__controller_width")? / 100.0,
-        Length::Vh(n) => f64::from(n) * dimension(1, "__controller_height")? / 100.0,
+        Length::Vh(n) => {
+            f64::from(n) * read_dimension(view, read, 1, "__controller_height")? / 100.0
+        }
         Length::Vmin(n) => {
-            f64::from(n)
-                * dimension(0, "__controller_width")?.min(dimension(1, "__controller_height")?)
-                / 100.0
+            let w = read_dimension(view, read, 0, "__controller_width")?;
+            let h = read_dimension(view, read, 1, "__controller_height")?;
+            f64::from(n) * w.min(h) / 100.0
         }
         Length::Vmax(n) => {
-            f64::from(n)
-                * dimension(0, "__controller_width")?.max(dimension(1, "__controller_height")?)
-                / 100.0
+            let w = read_dimension(view, read, 0, "__controller_width")?;
+            let h = read_dimension(view, read, 1, "__controller_height")?;
+            f64::from(n) * w.max(h) / 100.0
         }
         _ => return None,
     };
@@ -622,5 +677,186 @@ mod tests {
         let props = TypedProps::new(&read_zero);
         assert_eq!(props.duration_ms("value"), Some(Duration::ZERO));
         assert_eq!(props.nonnegative_pixels("value", 12.0).to_bits(), 0);
+    }
+
+    #[test]
+    fn calc_lengths_evaluate_max_min_clamp_and_mixed_units() {
+        let view = ViewportMetrics::new([800.0, 600.0]).with_root_font_size(20.0);
+        let rem_plus_px = CalcLengths::compose(
+            "+",
+            &[
+                UiValue::Length(Length::Rem(1.0)),
+                UiValue::Length(Length::Px(4.0)),
+            ],
+        )
+        .unwrap();
+        let max_expr = CalcLengths::compose(
+            "max",
+            &[UiValue::Length(Length::Px(22.0)), rem_plus_px.clone()],
+        )
+        .unwrap();
+        let min_expr = CalcLengths::compose(
+            "min",
+            &[
+                UiValue::Length(Length::Vw(10.0)),
+                UiValue::Length(Length::Px(64.0)),
+            ],
+        )
+        .unwrap();
+        let clamp_expr = CalcLengths::compose(
+            "clamp",
+            &[
+                UiValue::Length(Length::Px(16.0)),
+                rem_plus_px.clone(),
+                UiValue::Length(Length::Vh(5.0)),
+            ],
+        )
+        .unwrap();
+        let percent_expr = CalcLengths::compose(
+            "+",
+            &[
+                UiValue::Length(Length::Percent(50.0)),
+                UiValue::Length(Length::Px(4.0)),
+            ],
+        )
+        .unwrap();
+
+        let read = |key: &str| match key {
+            "add" => rem_plus_px.clone(),
+            "max" => max_expr.clone(),
+            "min" => min_expr.clone(),
+            "clamp" => clamp_expr.clone(),
+            "percent" => percent_expr.clone(),
+            "__controller_font_scale" => UiValue::F64(1.5),
+            _ => UiValue::Null,
+        };
+        let props = TypedProps::new(&read).with_view(Some(view));
+        assert_eq!(props.pixels("add"), Some(24.0));
+        assert_eq!(props.pixels("max"), Some(24.0));
+        assert_eq!(props.pixels("min"), Some(64.0));
+        assert_eq!(props.pixels("clamp"), Some(24.0));
+        assert_eq!(props.pixels("percent"), None);
+
+        // Smaller viewport changes min()/clamp() outcomes immediately.
+        let compact_view = ViewportMetrics::new([400.0, 360.0]).with_root_font_size(20.0);
+        let compact = TypedProps::new(&read).with_view(Some(compact_view));
+        assert_eq!(compact.pixels("min"), Some(40.0));
+        assert_eq!(compact.pixels("clamp"), Some(18.0));
+
+        // Without ViewportMetrics, rem falls back to __controller_font_scale and vw fails cleanly.
+        let headless = TypedProps::new(&read);
+        assert_eq!(headless.pixels("add"), Some(28.0));
+        assert_eq!(headless.pixels("max"), Some(28.0));
+        assert_eq!(headless.pixels("min"), None);
+    }
+
+    #[test]
+    fn calc_control_props_react_to_viewport_and_font_scale_changes() {
+        use fret_data::{DataStore, SurfaceEnvironment, parse_blueprint, patch::MountOptions};
+
+        use crate::{BaseRuntime, CONTROL_TAGS, TreeRow};
+
+        let module = parse_blueprint(
+            r#"
+            @fret(1)
+            export component Main() {
+                col(w: 100%, h: 100%) {
+                    split_pane(
+                        key: "split",
+                        orientation: .horizontal,
+                        value_unit: .pixels,
+                        min_first: max(24dp, 1rem + 4dp),
+                        max_first: min(50vw, 260dp),
+                    ) {
+                        frame(key: "first") @wire(headless::SplitPane::First)
+                        frame(key: "divider") @wire(headless::SplitPane::Handle)
+                        frame(key: "second") @wire(headless::SplitPane::Second)
+                    }
+                    tree_view(
+                        key: "tree",
+                        row_height: max(24dp, 1.5rem + 4dp),
+                        w: 100%,
+                        h: 120dp,
+                    ) {
+                        scroll_view(w: 100%, h: 100%, axis: .y) {
+                            col(w: 100%, h: .fit) @wire(headless::TreeView::Content)
+                        }
+                    }
+                    scroll_area(
+                        key: "scroller",
+                        w: 100%,
+                        h: 120dp,
+                        min_thumb_length: clamp(16dp, 1rem + 4dp, 40dp),
+                    ) {
+                        scroll_view(w: 100%, h: 100%, axis: .y) @wire(headless::ScrollArea::Viewport) {
+                            frame(w: 100%, h: 600dp)
+                        }
+                        frame(w: 8dp, h: 100%) @wire(headless::ScrollArea::VerticalTrack) {
+                            frame(w: 6dp, h: 24dp) @wire(headless::ScrollArea::VerticalThumb)
+                        }
+                    }
+                }
+            }
+            "#,
+        )
+        .unwrap()
+        .compile(CONTROL_TAGS)
+        .unwrap();
+
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let mut mount = module
+            .mount(
+                &mut tree,
+                &mut store,
+                "Main",
+                MountOptions::default().with(|options| options.track_changes = true),
+            )
+            .unwrap();
+        let mut runtime = BaseRuntime::default();
+        runtime.attach(&mut tree, &mut store, &mount).unwrap();
+
+        let divider = tree.find_by_key(mount.root(), "divider").unwrap();
+        let tree_node = tree.find_by_key(mount.root(), "tree").unwrap();
+        let tree_id = runtime.control(tree_node).unwrap();
+        runtime
+            .set_tree_view_rows(
+                &mut tree,
+                &mut store,
+                tree_id,
+                [TreeRow::new("a", "Alpha"), TreeRow::new("b", "Beta")],
+            )
+            .unwrap();
+        let scroller_node = tree.find_by_key(mount.root(), "scroller").unwrap();
+        assert!(runtime.control(scroller_node).is_some());
+
+        for (viewport_w, font_scale, expected_min, expected_max, expected_row) in [
+            (400.0_f32, 1.0_f32, 24.0_f64, 200.0_f64, 28.0_f32),
+            (600.0_f32, 2.0_f32, 36.0_f64, 260.0_f64, 52.0_f32),
+        ] {
+            let env = SurfaceEnvironment::new(ViewportMetrics::new([viewport_w, 320.0]), 1.0, 1.0)
+                .with_font_scale(font_scale);
+            store.set_surface_environment(&tree, mount.root(), env);
+            runtime.flush(&mut tree, &mut store, &mut mount).unwrap();
+
+            let bounds = tree.semantic_node(divider).unwrap().numeric.unwrap();
+            assert_eq!(bounds.min(), expected_min);
+            assert_eq!(bounds.max(), expected_max);
+            let tree_view = runtime.tree_view(tree_id).unwrap();
+            let row_h = f64::from(expected_row);
+            assert_eq!(
+                tree_view.visible_keys_in_span(row_h - 3.0, row_h - 1.0),
+                ["a"],
+                "active_prop={:?}, first_span={:?}, second_span={:?}",
+                mount.active_prop(&store, tree_node, "row-height"),
+                tree_view.visible_keys_in_span(row_h - 3.0, row_h - 1.0),
+                tree_view.visible_keys_in_span(row_h + 1.0, row_h + 3.0),
+            );
+            assert_eq!(
+                tree_view.visible_keys_in_span(row_h + 1.0, row_h + 3.0),
+                ["b"],
+                "second row should start at {row_h}"
+            );
+        }
     }
 }

@@ -3000,3 +3000,83 @@ fn check_syntax_limits(app: impl Fn(&str) -> CompileOutput, parser_limit: impl F
         parser_limit(&source);
     }
 }
+
+#[test]
+fn unknown_component_event_handlers_fail_in_sema_without_e608() {
+    let cases = [
+        // Component wrapping a headless control with no declared events.
+        r#"
+component WrappedCalendar() wraps headless::Calendar {
+    col { text("April") }
+}
+export component Main() {
+    state picked: String = ""
+    WrappedCalendar() {
+        on select_date(date) => set picked = date
+    }
+}
+"#,
+        // Component wrapping a headless control with an unrelated declared event.
+        r#"
+component WrappedPicker() wraps headless::DatePicker {
+    event dismiss()
+    col { text("Picker") }
+}
+export component Main() {
+    state picked: String = ""
+    WrappedPicker() {
+        on select_date(date) => set picked = date
+    }
+}
+"#,
+        // Plain component with zero declared events and a binderless unknown event.
+        r#"
+component PlainCard() {
+    col { text("Card") }
+}
+export component Main() {
+    state count: Int = 0
+    PlainCard() {
+        on nonexistent_event => set count = count + 1
+    }
+}
+"#,
+    ];
+
+    for source in cases {
+        let output = package("app", source);
+        assert!(
+            output.diagnostics.iter().all(|d| d.code != "E608"),
+            "unknown component event must fail in sema, never E608: {:?}",
+            output.diagnostics
+        );
+        rejects(&output, "E408", "unknown component event");
+    }
+
+    // Valid declared events and native DOM events without binders still compile cleanly.
+    let valid = package(
+        "app",
+        r#"
+component WrappedPicker() wraps headless::DatePicker {
+    event dismiss()
+    col { text("Picker") }
+}
+component ClickableCard(...root: Props<Layout>) {
+    col(...root) { text("Card") }
+}
+export component Main() {
+    state open: Bool = true
+    state clicks: Int = 0
+    col {
+        WrappedPicker() {
+            on dismiss => set open = false
+        }
+        ClickableCard() {
+            on click => set clicks = clicks + 1
+        }
+    }
+}
+"#,
+    );
+    clean(&valid);
+}

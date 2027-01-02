@@ -1139,3 +1139,59 @@ export component Demo() {
         "declarative @material(\"@fret/liquid-glass\") must emit DrawCmd::CustomMaterial"
     );
 }
+
+#[cfg(test)]
+#[test]
+fn component_library_previews_mount_and_paint() {
+    let ui: Arc<[u8]> = Arc::from(
+        include_bytes!("../../../registries/fret-ui-app/fonts/InterVariable.ttf").as_slice(),
+    );
+    let mono: Arc<[u8]> = Arc::from(
+        include_bytes!("../../../registries/fret-ui-app/fonts/JetBrainsMonoVariable.ttf")
+            .as_slice(),
+    );
+    let previews_dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../components/previews");
+    let mut entries: Vec<_> = std::fs::read_dir(&previews_dir)
+        .expect("read site/components/previews")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("fret"))
+        .collect();
+    entries.sort();
+    assert!(
+        entries.len() >= 25,
+        "expected at least 25 component library previews, found {}",
+        entries.len()
+    );
+    for path in entries {
+        let name = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default();
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+        let mut text = TextLayoutCache::new();
+        for font in [&ui, &mono] {
+            assert_ne!(text.register_font_bytes(font), 0, "{name}");
+        }
+        let mut session = Session::new(text, false, true);
+        let blueprint =
+            crate::source::read(&source, &session.policy, &ui, &mono).unwrap_or_else(|issues| {
+                panic!(
+                    "{name} produced {} source diagnostics: {issues:?}",
+                    issues.len()
+                )
+            });
+        session
+            .reload(blueprint)
+            .unwrap_or_else(|err| panic!("{name} produced a mount diagnostic: {err:?}"));
+        assert!(session.root().is_some(), "{name}");
+        let frame = session.tick(16.0).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(
+            frame.repainted() && !session.list.commands().is_empty(),
+            "{name}"
+        );
+        assert!(session.list.is_balanced(), "{name}");
+    }
+}

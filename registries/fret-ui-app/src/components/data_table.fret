@@ -136,11 +136,10 @@ export component TableViewport(
         axis: scroll_axis == .Both ? .both : scroll_axis == .Horizontal ? .x : .y,
         overflow_x: scroll_axis == .Vertical ? .visible : .scroll,
         overflow_y: scroll_axis == .Horizontal ? .visible : .scroll,
-        // DataTable's host kit consumes logical pixels for its row estimate.
         row_height: max(
-            max(effective_height / 1dp, $AppDensityTokens.control.row_height / 1dp),
-            ($AppTokens.font.size_md / 1rem) * 1.4 * 16 * $view.text_a11y_scale + 8,
-        ) * $view.hud_scale * 1px,
+            max(effective_height, $AppDensityTokens.control.row_height),
+            $AppTokens.font.size_md * 1.4 + 8dp,
+        ),
         overscroll: .contain,
         role: .box,
     ) @item_group as export part table_viewport: Skin<Paint> {

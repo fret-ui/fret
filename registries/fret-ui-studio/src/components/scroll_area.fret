@@ -110,7 +110,7 @@ export component StudioScrollArea(
         skin: StudioPaneTypography,
         ...root,
         visibility: visibility,
-        min_thumb_length: $StudioTokens.scrollbar.min_thumb_length / 1dp * $view.hud_scale,
+        min_thumb_length: $StudioTokens.scrollbar.min_thumb_length,
         isolation: .isolate,
     ) @scroll_scope {
         // ScrollArea requires direct parts. Disable edge masks while the viewport paints focus.
@@ -216,7 +216,7 @@ export(package) component StudioCollectionScrollBar(label: String, visibility: V
         anchor: .top_end,
         orientation: .vertical,
         visibility: visibility,
-        min_thumb_length: $StudioTokens.scrollbar.min_thumb_length / 1dp * $view.hud_scale,
+        min_thumb_length: $StudioTokens.scrollbar.min_thumb_length,
     ) {
         frame(
             key: "studio_scroll_area_track",
@@ -248,7 +248,7 @@ export(package) component TableScrollBar(
         h: height,
         orientation: .vertical,
         visibility: visibility,
-        min_thumb_length: $StudioTokens.scrollbar.min_thumb_length / 1dp * $view.hud_scale,
+        min_thumb_length: $StudioTokens.scrollbar.min_thumb_length,
     ) {
         slot viewport(part: viewport)
         frame(
