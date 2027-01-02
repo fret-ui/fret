@@ -5,9 +5,47 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
-import { IconButton, StudioButtonSurface, StudioSelectionSkin } from "./icon_button.fret"
+import { AlphaCheckerboard } from "./color_picker_popover.fret"
+
+import {
+    ActiveCurveKey,
+    BezierCurve,
+    BezierCurveView,
+    CurveHandle,
+    CurveHandleSide,
+    StudioCurveHandleSkin,
+} from "./curve_ramp_preview.fret"
+
+import {
+    GradientInterpolation,
+    GradientRamp,
+    GradientRampView,
+    GradientStop,
+    RampStop,
+    StudioGradientStopSkin,
+} from "./gradient_editor.fret"
+
+import { IconButton, StudioSelectionSkin } from "./icon_button.fret"
 
 import { ScrubNumber } from "./scrub_number.fret"
+
+export {
+    ActiveCurveKey,
+    BezierCurve,
+    BezierCurveView,
+    CurveHandle,
+    CurveHandleSide,
+    StudioCurveHandleSkin,
+} from "./curve_ramp_preview.fret"
+
+export {
+    GradientInterpolation,
+    GradientRamp,
+    GradientRampView,
+    GradientStop,
+    RampStop,
+    StudioGradientStopSkin,
+} from "./gradient_editor.fret"
 
 export skin StudioCanvasSkin {
     w: 1fr
@@ -26,92 +64,6 @@ export skin CanvasFocusSkin {
             color: $StudioTokens.focus.color,
         }
     }
-}
-
-export skin StudioCurveHandleSkin(active: Bool = false) {
-    w: 10dp
-    h: 10dp
-    radius: $StudioTokens.radius.full
-    corner_smoothing: 0.0
-    bg: active ? $StudioTokens.accent.primary : $StudioTokens.surface.input
-    bg_clip: .padding_box
-    border: {
-        width: 2px,
-        color: active ? $StudioTokens.text.primary : $StudioTokens.text.secondary,
-    }
-    cursor: .ns_resize
-    @transition(
-        prop: .border_color,
-        duration: $StudioTokens.motion.hover_duration,
-        curve: .ease_out,
-    )
-    when .pressed {
-        border_color: $StudioTokens.focus.color
-        @transition(prop: .border_color, duration: 0ms, curve: .linear)
-    }
-    else when .hover { border_color: $StudioTokens.accent.text }
-    when .focus_visible {
-        outline: { width: $StudioTokens.focus.width, offset: 1dp, color: $StudioTokens.focus.color }
-    }
-    when .disabled { opacity: $StudioTokens.control.disabled_opacity }
-    when .high_contrast {
-        bg_clip: .border_box
-        border_color: $StudioTokens.text.primary
-    }
-    when .reduced_motion || .high_contrast {
-        @transition(prop: .border_color, duration: 0ms, curve: .linear)
-    }
-}
-
-export skin StudioGradientStopSkin(active: Bool = false) {
-    w: 16dp
-    h: active ? 20dp : 16dp
-    radius: active ? $StudioTokens.radius.sm : $StudioTokens.radius.xs
-    corner_smoothing: $StudioTokens.radius.smoothing
-    bg_clip: .padding_box
-    border: {
-        width: active ? 2px : $StudioTokens.border.control_width,
-        color: active ? $StudioTokens.text.primary : $StudioTokens.text.secondary,
-    }
-    cursor: active ? .ew_resize : .default
-    @transition(
-        prop: .border_color,
-        duration: $StudioTokens.motion.hover_duration,
-        curve: .ease_out,
-    )
-    when .pressed {
-        border_color: active ? $StudioTokens.focus.color : $StudioTokens.picker.marker_dark
-        outline: { width: 1px, offset: -3px, color: $StudioTokens.picker.marker_light }
-        @transition(prop: .border_color, duration: 0ms, curve: .linear)
-    }
-    else when .hover { border_color: $StudioTokens.accent.text }
-    when .focus_visible {
-        outline: { width: $StudioTokens.focus.width, offset: 1dp, color: $StudioTokens.focus.color }
-    }
-    when .disabled { opacity: $StudioTokens.control.disabled_opacity }
-    when .high_contrast {
-        bg_clip: .border_box
-        border_color: active ? $StudioTokens.text.primary : $StudioTokens.border.strong
-    }
-    when .reduced_motion || .high_contrast {
-        @transition(prop: .border_color, duration: 0ms, curve: .linear)
-    }
-}
-
-fn swatch_alpha_checks(light: Color, dark: Color) -> Gradient {
-    linear_gradient(
-        0deg,
-        [
-            (light, 0.0),
-            (light, 0.25),
-            (dark, 0.25),
-            (dark, 0.5),
-            (light, 0.5),
-            (light, 0.75),
-            (dark, 0.75),
-            (dark, 1.0),
-        ],
-    )
 }
 
 export(package) enum CanvasCursor { Auto, Crosshair, ColResize }
@@ -440,12 +392,6 @@ export component CanvasEditors(
                             on activate => emit self::reset_gradient_view()
                         }
                         if let stop_color = selected_stop_color {
-                            let check_dark = $StudioTokens.surface.input
-                            let check_light = mix_color(
-                                check_dark,
-                                $StudioTokens.text.primary,
-                                0.18,
-                            )
                             stack(
                                 w: 18dp,
                                 h: 14dp,
@@ -459,18 +405,7 @@ export component CanvasEditors(
                                 },
                                 a11y: .decorative,
                             ) {
-                                col(w: 1fr, h: 1fr, radius: .concentric, overflow: .clip) {
-                                    frame(
-                                        w: 1fr,
-                                        h: 1fr,
-                                        bg: swatch_alpha_checks(check_light, check_dark),
-                                    ) {}
-                                    frame(
-                                        w: 1fr,
-                                        h: 1fr,
-                                        bg: swatch_alpha_checks(check_dark, check_light),
-                                    ) {}
-                                }
+                                AlphaCheckerboard()
                                 frame(
                                     w: 1fr,
                                     h: 1fr,
@@ -484,7 +419,7 @@ export component CanvasEditors(
                             ScrubNumber(
                                 label: t("fret-ui-studio-position-short"),
                                 accessible_name: t("fret-ui-studio-stop-position"),
-                                value: selected_stop_position,
+                                default_value: selected_stop_position,
                                 min: 0.0,
                                 max: 1.0,
                                 step: 0.01,
@@ -546,450 +481,6 @@ export component CanvasEditors(
                                     a11y: .decorative,
                                 ) {}
                             }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-export enum CurveHandleSide { Key, In, Out }
-
-export struct CurveHandle {
-    id: u64
-    side: CurveHandleSide
-    x: Number
-    y: Number
-    active: Bool
-}
-
-export struct ActiveCurveKey {
-    id: u64
-    x: Number
-    y: Number
-    linked: Bool
-}
-
-export struct BezierCurveView {
-    curve: String = ""
-    guides: String = ""
-    handles: List<CurveHandle> = []
-    active: ActiveCurveKey? = null
-}
-
-export struct RampStop {
-    id: u64
-    position: Number
-    color: Color
-}
-
-export struct GradientRampView {
-    samples: List<Color> = []
-    stops: List<RampStop> = []
-    active: RampStop? = null
-}
-
-skin EditorSurface(framed: Bool = true) {
-    w: 1fr
-    pad: $StudioTokens.space.md
-    gap: $StudioTokens.space.sm
-    bg: $StudioTokens.surface.panel
-    bg_clip: .padding_box
-    color: $StudioTokens.text.primary
-    text_style: $StudioTokens.font.body
-    border: {
-        width: framed ? $StudioTokens.border.control_width : 0px,
-        color: $StudioTokens.border.separator,
-    }
-    when .high_contrast {
-        bg_clip: .border_box
-        border_width: $StudioTokens.border.control_width
-        border_color: $StudioTokens.border.strong
-    }
-}
-
-component CurveHandleSlider(
-    value: Number,
-    label: String,
-    active: Bool = false,
-    disabled: Bool,
-    ...root: Props<Layout, Paint>,
-) wraps headless::Slider {
-    event change(value: Number)
-    event select()
-    stack(
-        ...root,
-        value: value,
-        min: 0.0,
-        max: 1.0,
-        step: 0.001,
-        large_step: 0.05,
-        orientation: .vertical,
-        a11y_label: label,
-        disabled: disabled,
-    ) {
-        on change(next) => emit self::change(next)
-        stack(w: 100%, h: 100%, hit: .opaque) @wire(headless::Slider::Track) {
-            frame(w: 0px, h: 0px, hit: .none, a11y: .decorative) @wire(headless::Slider::Fill) {}
-            frame(
-                anchor: .center,
-                hit_slop: 4dp,
-                hit: .opaque,
-                skin: StudioCurveHandleSkin(active: active),
-                a11y_label: label,
-            ) @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint> {
-                on click => emit self::select()
-            }
-        }
-    }
-}
-
-component StopHandleSlider(
-    value: Number,
-    label: String,
-    ink: Color,
-    disabled: Bool,
-    ...root: Props<Layout, Paint>,
-) wraps headless::Slider {
-    event change(value: Number)
-    event select()
-    stack(
-        ...root,
-        value: value,
-        min: 0.0,
-        max: 1.0,
-        step: 0.001,
-        large_step: 0.05,
-        orientation: .horizontal,
-        a11y_label: label,
-        disabled: disabled,
-    ) {
-        on change(next) => emit self::change(next)
-        stack(w: 100%, h: 100%, hit: .opaque) @wire(headless::Slider::Track) {
-            frame(w: 0px, h: 0px, hit: .none, a11y: .decorative) @wire(headless::Slider::Fill) {}
-            frame(
-                anchor: .center,
-                hit_slop: 4dp,
-                hit: .opaque,
-                skin: StudioGradientStopSkin(active: true),
-                bg: ink,
-                a11y_label: label,
-            ) @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint> {
-                on click => emit self::select()
-            }
-        }
-    }
-}
-
-/// Bind BezierCurve::studio_view. Forward vertical handle edits to move_handle,
-/// key coordinates to set_key_positions and lock changes to set_tangent_mode.
-export component BezierCurve(
-    view: BezierCurveView = {},
-    label: String = t("fret-ui-studio-bezier-curve"),
-    disabled: Bool = false,
-    framed: Bool = true,
-    ...root: Props<Layout, Paint, A11y>,
-) {
-    event select(id: u64)
-    event move_handle(id: u64, side: String, fraction: Number)
-    event position(id: u64, x: Number, y: Number)
-    event lock(id: u64, linked: Bool)
-    col(skin: EditorSurface(framed: framed), ...root, a11y_label: label)
-        as export part editor: Skin<Paint> {
-        flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.sm) {
-            text(label, font_weight: 600)
-            if let active = view.active {
-                CanvasModeButton(
-                    label: active.linked ? t("fret-ui-studio-linked") : t(
-                        "fret-ui-studio-link-tangents",
-                    ),
-                    selected: active.linked,
-                    disabled: disabled,
-                ) {
-                    on activate => emit self::lock(active.id, !active.linked)
-                }
-                ScrubNumber(
-                    w: max(80dp, 5rem),
-                    label: "X",
-                    accessible_name: t("fret-ui-studio-key-time"),
-                    value: active.x,
-                    disabled: disabled,
-                ) {
-                    on change(value) => {
-                        if let x = value {
-                            emit self::position(active.id, x, active.y)
-                        }
-                    }
-                }
-                ScrubNumber(
-                    w: max(80dp, 5rem),
-                    label: "Y",
-                    accessible_name: t("fret-ui-studio-key-value"),
-                    value: active.y,
-                    disabled: disabled,
-                ) {
-                    on change(value) => {
-                        if let y = value {
-                            emit self::position(active.id, active.x, y)
-                        }
-                    }
-                }
-            }
-        }
-        col(
-            w: 100%,
-            pad: 8dp,
-            bg: $StudioTokens.surface.input,
-            bg_clip: .padding_box,
-            radius: $StudioTokens.radius.md,
-            corner_smoothing: $StudioTokens.radius.smoothing,
-            border: {
-                width: $StudioTokens.border.control_width,
-                color: $StudioTokens.border.separator,
-            },
-        ) {
-            stack(w: 100%, aspect_ratio: 3.0, direction: .ltr) as export part plot: Skin<Paint> {
-                icon(
-                    path: "M0 0H300V100H0Z M0 25H300 M0 50H300 M0 75H300 M50 0V100 M100 0V100 M150 0V100 M200 0V100 M250 0V100",
-                    view_box: (0.0, 0.0, 300.0, 100.0),
-                    w: 100%,
-                    h: 100%,
-                    stroke_width: 1dp,
-                    color: $StudioTokens.border.separator,
-                    a11y: .decorative,
-                )
-                if view.guides != "" {
-                    icon(
-                        path: view.guides,
-                        view_box: (0.0, 0.0, 300.0, 100.0),
-                        w: 100%,
-                        h: 100%,
-                        stroke_width: 1dp,
-                        color: $StudioTokens.text.secondary,
-                        a11y: .decorative,
-                    )
-                }
-                if view.curve != "" {
-                    icon(
-                        path: view.curve,
-                        view_box: (0.0, 0.0, 300.0, 100.0),
-                        w: 100%,
-                        h: 100%,
-                        stroke_width: 2dp,
-                        color: $StudioTokens.accent.text,
-                        a11y: .decorative,
-                    ) as export part curve: Skin<Paint>
-                }
-                for handle in view.handles key f"{handle.id}-{handle.side == .Key}-{handle.side == .In}" {
-                    let side = match handle.side { .Key => "key", .In => "in", .Out => "out" }
-                    let handle_id = f"{handle.id}"
-                    CurveHandleSlider(
-                        label: match handle.side {
-                            .Key => t("fret-ui-studio-curve-key", args: { label: handle_id }),
-                            .In => t("fret-ui-studio-curve-in", args: { label: handle_id }),
-                            .Out => t("fret-ui-studio-curve-out", args: { label: handle_id }),
-                        },
-                        w: 12dp,
-                        h: 100% + 10dp,
-                        offset_block: -5dp,
-                        anchor: .top_start,
-                        offset_inline: pct(handle.x * 100.0) - 6dp,
-                        active: handle.active,
-                        value: handle.y,
-                        disabled: disabled,
-                    ) {
-                        on select => emit self::select(handle.id)
-                        on change(next) => {
-                            emit self::select(handle.id)
-                            emit self::move_handle(handle.id, side, next)
-                        }
-                    }
-                }
-                slot overlay
-            }
-        }
-    }
-}
-
-/// Bind GradientRamp::studio_view. The selected stop remains draggable and
-/// keyboard adjustable. The host supplies its own color picker on edit_color.
-export component GradientRamp(
-    view: GradientRampView = {},
-    label: String = t("fret-ui-studio-gradient-ramp"),
-    disabled: Bool = false,
-    framed: Bool = true,
-    ...root: Props<Layout, Paint, A11y>,
-) {
-    event select(id: u64)
-    event position(id: u64, value: Number)
-    event edit_color(id: u64)
-    event add_stop()
-    event delete_stop(id: u64)
-    col(skin: EditorSurface(framed: framed), ...root, a11y_label: label)
-        as export part editor: Skin<Paint> {
-        flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.sm) {
-            text(label, font_weight: 600)
-            IconButton(label: t("fret-ui-studio-add-stop"), icon: $Icons.plus, disabled: disabled) {
-                on activate => emit self::add_stop()
-            }
-            if let active = view.active {
-                IconButton(
-                    label: t("fret-ui-studio-delete-stop"),
-                    icon: $Icons.minus,
-                    disabled: disabled || len(view.stops) <= 2,
-                ) {
-                    on activate => emit self::delete_stop(active.id)
-                }
-                ScrubNumber(
-                    label: t("fret-ui-studio-position-short"),
-                    accessible_name: t("fret-ui-studio-stop-position"),
-                    w: max(100dp, 6.5rem),
-                    value: active.position,
-                    min: 0.0,
-                    max: 1.0,
-                    step: 0.01,
-                    precision: 3,
-                    disabled: disabled,
-                ) {
-                    on change(value) => {
-                        if let next = value {
-                            emit self::position(active.id, next)
-                        }
-                    }
-                }
-                IconButton(label: t("fret-ui-studio-edit-stop-color"), disabled: disabled) {
-                    on activate => emit self::edit_color(active.id)
-                    fill {
-                        let check_dark = $StudioTokens.surface.input
-                        let check_light = mix_color(check_dark, $StudioTokens.text.primary, 0.18)
-                        stack(
-                            size: 18dp,
-                            hit: .none,
-                            radius: $StudioTokens.radius.xs,
-                            corner_smoothing: $StudioTokens.radius.smoothing,
-                            bg_clip: .padding_box,
-                            overflow: .clip,
-                            border: { width: 1px, color: $StudioTokens.border.strong },
-                            a11y: .decorative,
-                        ) {
-                            col(w: 1fr, h: 1fr, radius: .concentric, overflow: .clip) {
-                                frame(
-                                    w: 1fr,
-                                    h: 1fr,
-                                    bg: swatch_alpha_checks(check_light, check_dark),
-                                ) {}
-                                frame(
-                                    w: 1fr,
-                                    h: 1fr,
-                                    bg: swatch_alpha_checks(check_dark, check_light),
-                                ) {}
-                            }
-                            frame(
-                                w: 1fr,
-                                h: 1fr,
-                                radius: .concentric,
-                                bg: active.color,
-                                bg_clip: .padding_box,
-                            ) {}
-                        }
-                    }
-                }
-            }
-        }
-        col(w: 100%, direction: .ltr, pad_x: 10dp, pad_y: 4dp) {
-            let check_dark = $StudioTokens.surface.input
-            let check_light = mix_color(check_dark, $StudioTokens.text.primary, 0.16)
-            stack(
-                w: 100%,
-                h: 36dp,
-                bg: $StudioTokens.surface.input,
-                bg_clip: .padding_box,
-                radius: $StudioTokens.radius.sm,
-                corner_smoothing: $StudioTokens.radius.smoothing,
-                overflow: .clip,
-                border: {
-                    width: $StudioTokens.border.control_width,
-                    color: $StudioTokens.border.control,
-                },
-            ) as export part ramp: Skin<Paint> {
-                col(
-                    w: 1fr,
-                    h: 1fr,
-                    radius: .concentric,
-                    overflow: .clip,
-                    hit: .none,
-                    a11y: .decorative,
-                ) {
-                    row(w: 1fr, h: 1fr) {
-                        frame(w: 1fr, h: 1fr, bg: swatch_alpha_checks(check_light, check_dark)) {}
-                        frame(w: 1fr, h: 1fr, bg: swatch_alpha_checks(check_light, check_dark)) {}
-                        frame(w: 1fr, h: 1fr, bg: swatch_alpha_checks(check_light, check_dark)) {}
-                        frame(w: 1fr, h: 1fr, bg: swatch_alpha_checks(check_light, check_dark)) {}
-                    }
-                    row(w: 1fr, h: 1fr) {
-                        frame(w: 1fr, h: 1fr, bg: swatch_alpha_checks(check_dark, check_light)) {}
-                        frame(w: 1fr, h: 1fr, bg: swatch_alpha_checks(check_dark, check_light)) {}
-                        frame(w: 1fr, h: 1fr, bg: swatch_alpha_checks(check_dark, check_light)) {}
-                        frame(w: 1fr, h: 1fr, bg: swatch_alpha_checks(check_dark, check_light)) {}
-                    }
-                    row(w: 1fr, h: 1fr) {
-                        frame(w: 1fr, h: 1fr, bg: swatch_alpha_checks(check_light, check_dark)) {}
-                        frame(w: 1fr, h: 1fr, bg: swatch_alpha_checks(check_light, check_dark)) {}
-                        frame(w: 1fr, h: 1fr, bg: swatch_alpha_checks(check_light, check_dark)) {}
-                        frame(w: 1fr, h: 1fr, bg: swatch_alpha_checks(check_light, check_dark)) {}
-                    }
-                    row(w: 1fr, h: 1fr) {
-                        frame(w: 1fr, h: 1fr, bg: swatch_alpha_checks(check_dark, check_light)) {}
-                        frame(w: 1fr, h: 1fr, bg: swatch_alpha_checks(check_dark, check_light)) {}
-                        frame(w: 1fr, h: 1fr, bg: swatch_alpha_checks(check_dark, check_light)) {}
-                        frame(w: 1fr, h: 1fr, bg: swatch_alpha_checks(check_dark, check_light)) {}
-                    }
-                }
-                row(
-                    w: 1fr,
-                    h: 1fr,
-                    radius: .concentric,
-                    overflow: .clip,
-                    hit: .none,
-                    a11y: .decorative,
-                ) {
-                    for sample, i in view.samples key i {
-                        frame(w: 1fr, h: 100%, bg: sample, hit: .none, a11y: .decorative) {}
-                    }
-                }
-            }
-            stack(w: 100%, h: 24dp) {
-                if let active = view.active {
-                    StopHandleSlider(
-                        w: 100% + 16dp,
-                        anchor: .top_start,
-                        offset_inline: -8dp,
-                        h: 100%,
-                        label: t("fret-ui-studio-active-stop"),
-                        value: active.position,
-                        ink: active.color,
-                        disabled: disabled,
-                    ) {
-                        on change(next) => emit self::position(active.id, next)
-                    }
-                }
-                for stop in view.stops key stop.id {
-                    if stop.id != view.active?.id {
-                        StudioButtonSurface(
-                            anchor: .top_start,
-                            offset_inline: pct(stop.position * 100.0) - 8dp,
-                            offset_block: 4dp,
-                            hit_slop: 4dp,
-                            disabled: disabled,
-                            a11y_label: t(
-                                "fret-ui-studio-select-stop",
-                                args: { label: f"{stop.id}" },
-                            ),
-                            bg: stop.color,
-                            skin: StudioGradientStopSkin(active: false),
-                        ) {
-                            on activate => emit self::select(stop.id)
                         }
                     }
                 }

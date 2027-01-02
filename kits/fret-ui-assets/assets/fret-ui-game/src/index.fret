@@ -17,9 +17,17 @@ export import "./components/compound/match_overlays.fret"
 
 export import "./components/death_recap.fret"
 
+export import "./components/dialogue_box.fret"
+
 export import "./components/hud_safe_frame.fret"
 
 export import "./components/inventory_grid.fret"
+
+export import "./components/item_compare_overlay.fret"
+
+export import "./components/kill_feed.fret"
+
+export import "./components/loot_banner.fret"
 
 export import "./components/objective_banner.fret"
 
@@ -34,6 +42,8 @@ export import "./components/primitives.fret"
 export import "./components/prompt_legend.fret"
 
 export import "./components/quest_tracker.fret"
+
+export import "./components/radial_wheel.fret"
 
 export import "./components/scoreboard.fret"
 

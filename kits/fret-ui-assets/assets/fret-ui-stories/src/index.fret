@@ -39,6 +39,10 @@ export { Story as AppMenubarAndTree } from "./app/menubar_and_tree.fret"
 
 export { Story as AppMobileResponsive } from "./app/mobile_responsive.fret"
 
+export { Story as AppMobileM3Shell } from "./app/mobile_m3_shell.fret"
+
+export { Story as AppNavigationAndDev } from "./app/navigation_and_dev.fret"
+
 export { Story as AppOverlays } from "./app/overlays.fret"
 
 export { Story as AppPinInput } from "./app/pin_input.fret"
@@ -68,6 +72,8 @@ export { Story as GameEncounterHud } from "./game/encounter_hud.fret"
 
 export { Story as GameHudKitSuite } from "./game/hud_kit_suite.fret"
 
+export { Story as GameOverlaysAndDialogue } from "./game/overlays_and_dialogue.fret"
+
 export { Story as GamePauseMenu } from "./game/pause_menu.fret"
 
 export { Story as GameTacticalHud } from "./game/tactical_hud.fret"
@@ -85,6 +91,8 @@ export { Story as StudioCompoundMaterialWorkbench } from "./studio/compound_mate
 export { Story as StudioCompoundSceneWorkbench } from "./studio/compound_scene_workbench.fret"
 
 export { Story as StudioEditors } from "./studio/editors.fret"
+
+export { Story as StudioGradientAndDiff } from "./studio/gradient_and_diff.fret"
 
 export { Story as StudioInspectorScale } from "./studio/inspector_scale.fret"
 

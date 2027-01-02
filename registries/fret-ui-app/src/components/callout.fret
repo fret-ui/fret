@@ -13,8 +13,6 @@ import { StatusIcon, StatusTone, status_border, status_ink, status_tint } from "
 
 import { Button, IconButton } from "./button.fret"
 
-action callout_shortcut_prompt() = "fret.app.callout.shortcut"
-
 export enum CalloutBorder { Top, Bottom, Start }
 
 context callout_tone: StatusTone = .Info
@@ -247,7 +245,6 @@ export component Callout(
     prompt_hint: RichText? = null,
     shortcut_action: String = "",
     shortcut_fallback: String = "",
-    live_prompt: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event dismiss()
@@ -325,19 +322,6 @@ export component Callout(
                 if let hint = prompt_hint {
                     rich_text(
                         hint,
-                        w: 100%,
-                        color: $AppTokens.text.secondary,
-                        font_size: $AppTokens.font.size_xs,
-                        line_height: $AppTokens.font.leading_snug,
-                        overflow_wrap: .anywhere,
-                    )
-                } else if live_prompt {
-                    rich_text(
-                        t(
-                            "fret-ui-app-shortcut-hint",
-                            args: { action: shortcut_action, fallback: shortcut_fallback },
-                            inline: { prompt: input_prompt(callout_shortcut_prompt) },
-                        ),
                         w: 100%,
                         color: $AppTokens.text.secondary,
                         font_size: $AppTokens.font.size_xs,

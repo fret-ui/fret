@@ -1,0 +1,338 @@
+@fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
+import { AppTokens, motion_instant } from "../themes/light.fret"
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+import { FocusSkin, selection_wash } from "./chrome.fret"
+
+import { InstantPressMotionSkin } from "./overlay_motion.fret"
+
+export enum ChipKind { Assist, Filter, Input, Suggestion }
+
+keyframes chip_check_enter {
+    from {
+        opacity: 0.0
+        scale: 0.72
+    }
+    to {
+        opacity: 1.0
+        scale: 1.0
+    }
+}
+
+export skin ChipSkin(elevated: Bool = false, selected_visual: Bool = false) {
+    ...FocusSkin(validates: false)
+    ...InstantPressMotionSkin
+    h: clamp(32dp, .fit, .unbounded)
+    pad_y: 4dp
+    gap: 6dp
+    radius: radii::radius_md()
+    corner_smoothing: radii::radius_smoothing()
+    bg: elevated ? $AppTokens.surface.raised : .transparent
+    bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
+    border: { width: 1px, color: elevated ? $AppTokens.border.subtle : $AppTokens.border.outline }
+    color: $AppTokens.text.primary
+    text_style: $AppTokens.font.body
+    font_size: $AppTokens.font.size_sm
+    font_weight: 500
+    line_height: $AppTokens.font.leading_snug
+    cursor: .default
+    when elevated {
+        box_shadow: {
+            offset_y: 1dp,
+            blur: 3dp,
+            color: $AppTokens.shadow.control_key,
+        }
+    }
+    when selected_visual || .checked || .selected {
+        bg: selection_wash()
+        border_color: $AppTokens.border.strong
+    }
+    when .pressed {
+        bg: $AppTokens.surface.pressed
+    }
+    else when .hover && !(selected_visual || .checked || .selected) {
+        bg: $AppTokens.surface.hover
+    }
+    when .disabled {
+        color: $AppTokens.text.disabled
+        border_color: $AppTokens.border.subtle
+        box_shadow: null
+        cursor: .default
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
+        when .high_contrast {
+            color: $AppTokens.text.primary
+            border_color: $AppTokens.text.primary
+            border_style: .dashed
+        }
+    }
+    when .high_contrast {
+        box_shadow: null
+        when !.disabled && !(selected_visual || .checked || .selected) {
+            border_color: $AppTokens.border.default
+        }
+        when !.disabled && (selected_visual || .checked || .selected) {
+            when !.pressed {
+                bg: brand::solid_primary()
+                color: brand::solid_ink()
+            }
+            border_color: $AppTokens.border.strong
+        }
+    }
+}
+
+export skin ChipDismissSkin {
+    ...InstantPressMotionSkin
+    ...FocusSkin(validates: false)
+    align_x: .center
+    align_y: .center
+    radius: radii::radius_pill()
+    corner_smoothing: 0.0
+    bg: .transparent
+    border: { width: 1px, color: .transparent }
+    color: $AppTokens.text.muted
+    cursor: .default
+    when .pressed {
+        bg: $AppTokens.surface.pressed
+        color: $AppTokens.text.primary
+    }
+    else when .hover {
+        bg: $AppTokens.surface.hover
+        color: $AppTokens.text.primary
+    }
+    when .disabled {
+        color: $AppTokens.text.disabled
+        cursor: .default
+    }
+    when .high_contrast {
+        color: $AppTokens.text.primary
+        when .hover || .pressed { border_color: $AppTokens.border.strong }
+    }
+}
+
+component ChipDismissButton(label: String, disabled: Bool) wraps headless::Button {
+    event dismiss()
+    let coarse = $env.pointer_coarse
+    stack(
+        key: "chip_dismiss",
+        w: 18dp,
+        h: 18dp,
+        hit_slop: coarse ? 15dp : 4dp,
+        skin: ChipDismissSkin,
+        disabled: disabled,
+        a11y_label: label,
+    ) @wire(headless::Button::Trigger) as export part dismiss: Skin<Paint, Motion> {
+        on press => {
+            if !disabled {
+                emit self::dismiss()
+            }
+        }
+        Icon(glyph: $Icons.close, size: 12dp, color: .inherit, anchor: .center, a11y: .decorative)
+    }
+}
+
+component FilterChipControl(
+    label: String,
+    inout? selected: Bool,
+    default_selected: Bool,
+    icon: AssetRef<Icon>?,
+    elevated: Bool,
+    disabled: Bool,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Toggle {
+    event change(Bool)
+    let coarse = $env.pointer_coarse
+    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $AppTokens.contrast.high
+    row &chip_toggle(
+        key: "chip_filter",
+        w: clamp(0dp, .fit, 100%),
+        align_y: .center,
+        pad_start: 10dp,
+        pad_end: 12dp,
+        hit_slop: coarse ? 8dp : 0dp,
+        skin: ChipSkin(elevated: elevated),
+        ...root,
+        value <=>? selected,
+        default_value: default_selected,
+        disabled: disabled,
+        a11y_label: label,
+    ) @wire(headless::Toggle::Trigger) as export part trigger: Skin<Paint, Typography> {
+        on change(value: next) => emit self::change(next)
+        frame(w: 14dp, h: 14dp, display: .none, a11y: .decorative, hit: .none) {
+            when &chip_toggle.checked {
+                display: .auto
+                when !snap {
+                    @animation(
+                        frames: chip_check_enter,
+                        duration: $AppTokens.motion.normal,
+                        track: "chip.check",
+                        curve: .ease_out,
+                        phase: .enter,
+                    )
+                }
+            }
+            Icon(glyph: $Icons.check, size: 14dp, color: .inherit, a11y: .decorative)
+        }
+        if let glyph = icon {
+            frame(w: 14dp, h: 14dp, a11y: .decorative, hit: .none) {
+                when &chip_toggle.checked { display: .none }
+                Icon(glyph: glyph, size: 14dp, color: .inherit, a11y: .decorative)
+            }
+        }
+        slot {
+            if label != "" {
+                text(label, max_lines: 1, truncate: true)
+                    as export part label: Skin<Paint, Typography>
+            }
+        }
+    }
+}
+
+component ActionChipControl(
+    label: String,
+    icon: AssetRef<Icon>?,
+    elevated: Bool,
+    selected: Bool,
+    disabled: Bool,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Button {
+    event activate()
+    let coarse = $env.pointer_coarse
+    let has_leading = icon != null
+    row(
+        key: "chip_action",
+        w: clamp(0dp, .fit, 100%),
+        align_y: .center,
+        pad_start: has_leading ? 8dp : 12dp,
+        pad_end: 12dp,
+        hit_slop: coarse ? 8dp : 0dp,
+        skin: ChipSkin(elevated: elevated, selected_visual: selected),
+        ...root,
+        disabled: disabled,
+        selected: selected,
+        a11y_label: label,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
+        on press => {
+            if !disabled {
+                emit self::activate()
+            }
+        }
+        if let glyph = icon {
+            Icon(glyph: glyph, size: 14dp, color: .inherit, a11y: .decorative)
+        }
+        slot {
+            if label != "" {
+                text(label, max_lines: 1, truncate: true)
+                    as export part label: Skin<Paint, Typography>
+            }
+        }
+    }
+}
+
+component InputChipBody(label: String, icon: AssetRef<Icon>?, disabled: Bool) wraps headless::Button {
+    event activate()
+    let coarse = $env.pointer_coarse
+    row(
+        w: clamp(0dp, .fit, 100%),
+        h: 100%,
+        align_y: .center,
+        gap: 6dp,
+        hit_slop: coarse ? 8dp : 0dp,
+        color: .inherit,
+        cursor: .default,
+        disabled: disabled,
+        a11y_label: label,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
+        on press => {
+            if !disabled {
+                emit self::activate()
+            }
+        }
+        if let glyph = icon {
+            Icon(glyph: glyph, size: 14dp, color: .inherit, a11y: .decorative)
+        }
+        slot {
+            if label != "" {
+                text(label, max_lines: 1, truncate: true)
+                    as export part label: Skin<Paint, Typography>
+            }
+        }
+    }
+}
+
+/// Interactive Material 3 chip (`Assist`, `Filter`, `Input`, `Suggestion`) with `32dp` visual
+/// height and automatic coarse-pointer `hit_slop` expansion to `>= 48dp` touch targets.
+export component Chip(
+    label: String = t("fret-ui-app-chip"),
+    kind: ChipKind = .Assist,
+    inout? selected: Bool,
+    default_selected: Bool = false,
+    icon: AssetRef<Icon>? = null,
+    dismissible: Bool? = null,
+    dismiss_label: String = "",
+    elevated: Bool = false,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event activate()
+    event change(Bool)
+    event dismiss()
+    let is_filter = kind == .Filter
+    let is_dismissible = dismissible ?? (kind == .Input)
+    let resolved_dismiss_label = dismiss_label != "" ? dismiss_label : (
+        label != "" ? t("fret-ui-app-remove-chip", args: { label: label }) : t("fret-ui-app-remove")
+    )
+    if is_filter {
+        FilterChipControl(
+            label: label,
+            selected <=>? selected,
+            default_selected: default_selected,
+            icon: icon,
+            elevated: elevated,
+            disabled: disabled,
+            ...root,
+        ) as export part root = trigger {
+            on change(next) => emit self::change(next)
+            fill => slot
+        }
+    } else if is_dismissible {
+        row(
+            key: "chip_input",
+            w: clamp(0dp, .fit, 100%),
+            align_y: .center,
+            pad_start: icon != null ? 8dp : 12dp,
+            pad_end: 6dp,
+            skin: ChipSkin(
+                elevated: elevated,
+                selected_visual: is_provided(selected) ? selected : default_selected,
+            ),
+            disabled: disabled,
+            ...root,
+        ) as export part root: Skin<Paint, Typography> {
+            InputChipBody(label: label, icon: icon, disabled: disabled) {
+                on activate => emit self::activate()
+                fill => slot
+            }
+            ChipDismissButton(label: resolved_dismiss_label, disabled: disabled)
+                as export part dismiss_button = dismiss {
+                on dismiss => emit self::dismiss()
+            }
+        }
+    } else {
+        ActionChipControl(
+            label: label,
+            icon: icon,
+            elevated: elevated,
+            selected: is_provided(selected) ? selected : default_selected,
+            disabled: disabled,
+            ...root,
+        ) as export part root = trigger {
+            on activate => emit self::activate()
+            fill => slot
+        }
+    }
+}

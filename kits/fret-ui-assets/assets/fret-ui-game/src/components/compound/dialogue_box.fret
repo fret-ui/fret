@@ -1,0 +1,697 @@
+@fret(1)
+import { GameTokens, hud_backing, hud_surface_bg, hud_surface_blur } from "../../tokens.fret"
+
+import { GameViewportTokens } from "../../themes/desktop.fret"
+
+import { HudSafeBand, HudSafeEdgeInsetSkin, hud_safe_applied } from "../hud_safe_frame.fret"
+
+import {
+    HudActionSurfaceSkin,
+    HudButton,
+    HudLabel,
+    HudLegibleTextSkin,
+    HudPanelSkin,
+    HudSymbols,
+    hud_fade_in,
+    hud_fade_out,
+} from "../primitives.fret"
+
+import { PromptDevice, prompt_glyph } from "./prompt_legend.fret"
+
+action dialogue_advance() = "fret.game.dialogue.advance"
+
+export struct DialogChoice {
+    id: RowKey
+    label: String
+    binding: String = ""
+    gamepad_binding: String = ""
+    disabled: Bool = false
+}
+
+export skin DialoguePlateSkin(solid: Bool = false) {
+    ...HudPanelSkin
+    bg: hud_surface_bg($GameTokens.panel_translucent, $GameTokens.curtain, solid)
+    backdrop_blur: hud_surface_blur($GameTokens.panel_blur, solid)
+    border: {
+        width: $GameTokens.outline_width,
+        color: $GameTokens.high_contrast ? $GameTokens.outline : with_alpha(
+            $GameTokens.outline,
+            0.82,
+        ),
+    }
+    border_top_width: $GameTokens.high_contrast ? $GameTokens.outline_width : 2dp
+    border_top_color: $GameTokens.high_contrast ? $GameTokens.accent : mix_color(
+        $GameTokens.outline,
+        $GameTokens.accent,
+        0.48,
+    )
+    when .high_contrast {
+        bg: $GameTokens.curtain
+        backdrop_blur: 0dp
+        bg_clip: .border_box
+    }
+}
+
+skin DialogueChoiceKeycapSkin {
+    pad_x: 5dp
+    pad_y: 1dp
+    bg: hud_backing($GameTokens.curtain)
+    border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
+    radius: .concentric
+    corner_smoothing: $GameTokens.radius_smoothing
+    color: $GameTokens.accent
+    font_family: $HudSymbols.font
+    font_weight: 700
+    line_height: $GameTokens.leading_none
+    when .high_contrast { border_color: $GameTokens.accent }
+}
+
+export component DialoguePortrait(
+    portrait: AssetRef<Image>? = null,
+    portrait_glyph: String = "",
+    speaker: String = "",
+    accent_ink: Color? = null,
+    ...root: Props<Layout, Paint, Typography>,
+) {
+    let scale = $GameViewportTokens.scale
+    let ink = accent_ink ?? $GameTokens.accent
+    let suppress_glow = $GameTokens.high_contrast || $env.prefers_high_contrast || $GameTokens.light_surface
+    let shown = portrait != null || portrait_glyph != ""
+    stack &portrait_frame(
+        w: 56dp * scale,
+        h: 56dp * scale,
+        display: shown ? .auto : .none,
+        bg: hud_backing($GameTokens.band),
+        bg_clip: .padding_box,
+        border: {
+            width: $GameTokens.outline_width,
+            color: $GameTokens.high_contrast ? ink : mix_color(ink, $GameTokens.outline, 0.35),
+        },
+        radius: .concentric,
+        corner_smoothing: $GameTokens.radius_smoothing,
+        overflow: .clip,
+        align_x: .center,
+        align_y: .center,
+        hit: .none,
+        a11y: .decorative,
+        ...root,
+    ) as export part game_dialogue_portrait: Skin<Paint> {
+        when .high_contrast { bg_clip: .border_box }
+        if !suppress_glow {
+            frame(
+                w: .fill,
+                h: .fill,
+                bg: radial_gradient(
+                    [
+                        (with_alpha(ink, 0.24), 0%),
+                        (with_alpha(ink, 0.06), 64%),
+                        (.transparent, 100%),
+                    ],
+                    (50%, 35%),
+                ),
+                hit: .none,
+                a11y: .decorative,
+            )
+        }
+        if let pic = portrait {
+            image(pic, w: .fill, h: .fill, fit: .cover, a11y: .decorative)
+        } else if portrait_glyph != "" {
+            text(
+                portrait_glyph,
+                skin: HudLegibleTextSkin(heavy: false),
+                font_family: $GameTokens.font,
+                font_size: $GameTokens.title_size * scale,
+                font_weight: 700,
+                line_height: $GameTokens.leading_none,
+                color: ink,
+                text_align: .center,
+                a11y: .decorative,
+            )
+        }
+    }
+}
+
+export component DialogueSpeaker(
+    speaker: String = "",
+    speaker_title: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    let scale = $GameViewportTokens.scale
+    row(
+        w: .fill,
+        wrap: true,
+        align_y: .center,
+        gap: $GameTokens.space_xs * scale,
+        display: speaker != "" ? .auto : .none,
+        ...root,
+    ) {
+        if speaker != "" {
+            HudLabel(
+                label: speaker,
+                role: .heading,
+                heading_level: 2,
+                color: $GameTokens.accent,
+                font_size: $GameTokens.font_size.caption * scale,
+                font_weight: 700,
+                line_height: $GameTokens.leading_tight,
+                letter_spacing: $GameTokens.tracking_wide,
+            ) as export part game_dialogue_speaker: Skin<Paint, Typography>
+        }
+        if speaker_title != "" {
+            text(
+                speaker_title,
+                pad_x: $GameTokens.space_xs * scale,
+                pad_y: 1dp,
+                bg: hud_backing($GameTokens.band),
+                border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
+                radius: .concentric,
+                corner_smoothing: $GameTokens.radius_smoothing,
+                color: $GameTokens.muted,
+                font_size: $GameTokens.font_size.radial_label * scale,
+                font_weight: 600,
+                line_height: $GameTokens.leading_tight,
+                a11y: .decorative,
+            ) as export part game_dialogue_speaker_title: Skin<Paint, Typography>
+        }
+    }
+}
+
+export component DialoguePromptHint(
+    prompt_action: String = "",
+    prompt_fallback: String = "",
+    rich_hint: RichText? = null,
+    live_prompt: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    let scale = $GameViewportTokens.scale
+    let shown = rich_hint != null || (prompt_action != "" && prompt_fallback != "")
+    frame(w: .fit, display: shown ? .auto : .none, hit: .none, ...root)
+        as export part game_dialogue_prompt: Skin<Paint, Typography> {
+        if let hint = rich_hint {
+            rich_text(
+                hint,
+                skin: HudLegibleTextSkin(heavy: false),
+                font_size: $GameTokens.font_size.caption * scale,
+                line_height: $GameTokens.leading_snug,
+                color: $GameTokens.muted,
+                overflow_wrap: .anywhere,
+            )
+        } else if prompt_action != "" && prompt_fallback != "" {
+            if live_prompt {
+                rich_text(
+                    t(
+                        "fret-ui-game-dialogue-prompt",
+                        args: { action: prompt_action, fallback: prompt_fallback },
+                        inline: { prompt: input_prompt(dialogue_advance) },
+                    ),
+                    skin: HudLegibleTextSkin(heavy: false),
+                    font_size: $GameTokens.font_size.caption * scale,
+                    line_height: $GameTokens.leading_snug,
+                    color: $GameTokens.muted,
+                    overflow_wrap: .anywhere,
+                )
+            } else {
+                rich_text(
+                    t(
+                        "fret-ui-game-dialogue-prompt",
+                        args: { action: prompt_action, fallback: prompt_fallback },
+                        inline: {
+                            prompt: span(
+                                f"[{prompt_fallback}]",
+                                color: $GameTokens.accent,
+                                font_weight: 700,
+                            ),
+                        },
+                    ),
+                    skin: HudLegibleTextSkin(heavy: false),
+                    font_size: $GameTokens.font_size.caption * scale,
+                    line_height: $GameTokens.leading_snug,
+                    color: $GameTokens.muted,
+                    overflow_wrap: .anywhere,
+                )
+            }
+        }
+    }
+}
+
+export component DialogueChoiceList(
+    choices: List<DialogChoice> = [],
+    device: PromptDevice = .Keyboard,
+    numbered: Bool = false,
+    cue_asset: AssetRef<Cue>? = null,
+    cue_haptic: CueHaptic = .light,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    event choose(RowKey)
+    let scale = $GameViewportTokens.scale
+    flow(
+        dir: .row,
+        wrap: true,
+        w: .fill,
+        gap: $GameTokens.space_sm * scale,
+        display: len(choices) > 0 ? .auto : .none,
+        ...root,
+    ) {
+        for choice, index in choices key choice.id {
+            let default_pad = index == 0 ? "A" : index == 1 ? "B" : index == 2 ? "X" : "Y"
+            let explicit_glyph = choice.binding != "" || choice.gamepad_binding != ""
+            let kb = explicit_glyph ? choice.binding : f"{index + 1}"
+            let pad = explicit_glyph ? choice.gamepad_binding : default_pad
+            let glyph = explicit_glyph || numbered ? prompt_glyph(device, kb, pad) : ""
+            HudButton(
+                label: choice.label,
+                disabled: choice.disabled,
+                pad_x: $GameTokens.space_md * scale,
+                line_height: $GameTokens.leading_snug,
+                cue_asset: cue_asset,
+                cue_haptic: cue_haptic,
+            ) as export part game_dialogue_choice = trigger: Skin<Paint, Typography, Motion> {
+                on press => emit self::choose(choice.id)
+                if glyph != "" {
+                    row(w: .fit, align_y: .center, gap: $GameTokens.space_xs * scale) {
+                        text(
+                            glyph,
+                            skin: DialogueChoiceKeycapSkin,
+                            font_size: $GameTokens.font_size.caption * scale,
+                            font_numeric: .tabular,
+                            direction: .ltr,
+                            a11y: .decorative,
+                        )
+                        text(choice.label, truncate: true, a11y: .decorative)
+                    }
+                } else {
+                    text(choice.label, truncate: true, a11y: .decorative)
+                }
+            }
+        }
+    }
+}
+
+export component DialogueTypewriterRoot(
+    speaker: String = "",
+    speaker_title: String = "",
+    portrait: AssetRef<Image>? = null,
+    portrait_glyph: String = "",
+    line: String = "",
+    rich_line: RichText? = null,
+    choices: List<DialogChoice> = [],
+    device: PromptDevice = .Keyboard,
+    numbered_choices: Bool = true,
+    speed: Number = 35.0,
+    punctuation_pause: Number = 3.0,
+    paused: Bool = false,
+    instant: Bool = false,
+    disabled: Bool = false,
+    advance_label: String = t("fret-ui-game-dialogue-continue"),
+    skip_label: String = t("fret-ui-game-dialogue-skip"),
+    revealing: Bool? = null,
+    prompt_fallback: String = "",
+    prompt_action: String = "",
+    rich_prompt: RichText? = null,
+    live_prompt: Bool = false,
+    cue_asset: AssetRef<Cue>? = null,
+    cue_haptic: CueHaptic = .light,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) wraps headless::Typewriter {
+    event complete()
+    event advance()
+    event choose(RowKey)
+
+    let scale = $GameViewportTokens.scale
+    let coarse = $env.pointer_coarse
+    let prompt = (revealing ?? false) && !$env.prefers_reduced_motion ? skip_label : advance_label
+    let solid = $env.prefers_reduced_transparency || $env.prefers_high_contrast || $GameTokens.high_contrast || $GameTokens.light_surface
+    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
+    let has_portrait = portrait != null || portrait_glyph != ""
+    let has_prompt = rich_prompt != null || (
+        prompt_fallback != "" && (prompt_action != "" || prompt != "")
+    )
+    let resolved_prompt_action = prompt_action != "" ? prompt_action : prompt
+
+    col &dialog(
+        skin: DialoguePlateSkin(solid: solid),
+        typography_boundary: .reset,
+        w: clamp(0dp, 100%, 620dp * scale),
+        text: line,
+        speed: speed,
+        punctuation_pause: punctuation_pause,
+        paused: paused,
+        disabled: disabled,
+        reduced_motion: $env.prefers_reduced_motion || instant,
+        a11y_label: speaker == "" ? t("fret-ui-game-dialogue") : speaker,
+        ...root,
+    )
+        @animation(
+            frames: hud_fade_in,
+            track: "arrival",
+            duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.modal_enter,
+            phase: .enter,
+        )
+        @animation(
+            frames: hud_fade_out,
+            track: "departure",
+            duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.normal,
+            curve: .ease_out,
+            phase: .exit,
+        )
+        as export part game_dialogue_root: Skin<Paint, Typography, Motion> {
+        on complete => emit self::complete()
+        on advance => emit self::advance()
+        row(w: .fill, align_y: .start, gap: $GameTokens.space_md * scale) {
+            if has_portrait {
+                DialoguePortrait(
+                    portrait: portrait,
+                    portrait_glyph: portrait_glyph,
+                    speaker: speaker,
+                ) as export part game_dialogue_portrait = game_dialogue_portrait: Skin<Paint>
+            }
+            col(w: 1fr, gap: $GameTokens.space_xs * scale) {
+                if speaker != "" {
+                    DialogueSpeaker(speaker: speaker, speaker_title: speaker_title) {
+                        export part game_dialogue_speaker = game_dialogue_speaker: Skin<
+                            Paint,
+                            Typography,
+                        >
+                    }
+                }
+                text(
+                    line,
+                    w: .fill,
+                    font_size: $GameTokens.font_size.body * scale,
+                    line_height: $GameTokens.line_height,
+                    overflow_wrap: .anywhere,
+                )
+                    @wire(headless::Typewriter::Text)
+                    as export part game_dialogue_text: Skin<Paint, Typography>
+                if let body = rich_line {
+                    rich_text(
+                        body,
+                        w: .fill,
+                        font_size: $GameTokens.font_size.caption * scale,
+                        line_height: $GameTokens.leading_snug,
+                        color: $GameTokens.muted,
+                        overflow_wrap: .anywhere,
+                    ) as export part game_dialogue_rich_line: Skin<Paint, Typography>
+                }
+            }
+        }
+        if len(choices) > 0 {
+            col(
+                w: .fill,
+                pad_top: $GameTokens.space_sm * scale,
+                border_top_width: $GameTokens.outline_width,
+                border_top_color: $GameTokens.high_contrast ? $GameTokens.outline : with_alpha(
+                    $GameTokens.outline,
+                    0.65,
+                ),
+            ) as export part game_dialogue_choices: Skin<Paint> {
+                DialogueChoiceList(
+                    choices: choices,
+                    device: device,
+                    numbered: numbered_choices,
+                    cue_asset: cue_asset,
+                    cue_haptic: cue_haptic,
+                ) {
+                    on choose(id) => emit self::choose(id)
+                    export part game_dialogue_choice = game_dialogue_choice: Skin<
+                        Paint,
+                        Typography,
+                        Motion,
+                    >
+                }
+            }
+        }
+        row(
+            w: .fill,
+            wrap: true,
+            align_x: has_prompt ? .space_between : .end,
+            align_y: .center,
+            gap: $GameTokens.space_sm * scale,
+            pad_top: $GameTokens.space_sm * scale,
+            border_top_width: len(choices) == 0 ? $GameTokens.outline_width : 0dp,
+            border_top_color: $GameTokens.high_contrast ? $GameTokens.outline : with_alpha(
+                $GameTokens.outline,
+                0.65,
+            ),
+        ) {
+            if has_prompt {
+                DialoguePromptHint(
+                    prompt_action: resolved_prompt_action,
+                    prompt_fallback: prompt_fallback,
+                    rich_hint: rich_prompt,
+                    live_prompt: live_prompt,
+                )
+            }
+            row &advance(
+                skin: HudActionSurfaceSkin,
+                hit_slop: coarse ? 4dp : 0dp,
+                w: clamp(96dp * scale, .fit, .unbounded),
+                pad_x: $GameTokens.space_md * scale,
+                font_weight: 600,
+                line_height: $GameTokens.leading_snug,
+                border_color: disabled ? $GameTokens.outline : $GameTokens.high_contrast ? $GameTokens.accent : mix_color(
+                    $GameTokens.outline,
+                    $GameTokens.accent,
+                    0.5,
+                ),
+                role: .button,
+                disabled: disabled,
+                a11y_label: revealing == null ? null : prompt,
+            )
+                @wire(headless::Typewriter::Advance)
+                as export part game_dialogue_advance: Skin<Paint, Typography, Motion> {
+                if revealing == null {
+                    text(skip_label, a11y: .decorative) @wire(headless::Typewriter::SkipLabel)
+                    text(advance_label, a11y: .decorative)
+                        @wire(headless::Typewriter::ContinueLabel)
+                } else {
+                    text(prompt, a11y: .decorative)
+                }
+            }
+        }
+    }
+}
+
+export component DialogueStaticRoot(
+    speaker: String = "",
+    speaker_title: String = "",
+    portrait: AssetRef<Image>? = null,
+    portrait_glyph: String = "",
+    line: String = "",
+    rich_line: RichText? = null,
+    reveal_progress: Number = 1.0,
+    choices: List<DialogChoice> = [],
+    device: PromptDevice = .Keyboard,
+    numbered_choices: Bool = false,
+    label: String = t("fret-ui-game-dialogue"),
+    advance_label: String = t("fret-ui-game-dialogue-continue"),
+    cancel_label: String = t("fret-ui-game-dialogue-cancel"),
+    show_advance: Bool = false,
+    show_cancel: Bool = false,
+    prompt_fallback: String = "",
+    prompt_action: String = "",
+    rich_prompt: RichText? = null,
+    live_prompt: Bool = false,
+    advance_ink: Color? = null,
+    cue_asset: AssetRef<Cue>? = null,
+    cue_haptic: CueHaptic = .light,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    event choose(RowKey)
+    event advance()
+    event cancel()
+
+    let scale = $GameViewportTokens.scale
+    let solid = $env.prefers_reduced_transparency || $env.prefers_high_contrast || $GameTokens.high_contrast || $GameTokens.light_surface
+    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
+    let has_portrait = portrait != null || portrait_glyph != ""
+    let has_prompt = rich_prompt != null || (
+        prompt_fallback != "" && (prompt_action != "" || advance_label != "")
+    )
+    let has_actions = len(choices) > 0 || show_advance || show_cancel || has_prompt || has_slot(
+        actions,
+    )
+
+    col &dialog_box(
+        skin: DialoguePlateSkin(solid: solid),
+        typography_boundary: .reset,
+        w: clamp(0dp, 100%, 560dp * scale),
+        role: .group,
+        a11y_label: label,
+        ...root,
+    )
+        @animation(
+            frames: hud_fade_in,
+            track: "dialog-arrival",
+            duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.dialog_enter,
+            phase: .enter,
+        )
+        @animation(
+            frames: hud_fade_out,
+            track: "dialog-departure",
+            duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.normal,
+            curve: .ease_out,
+            phase: .exit,
+        )
+        as export part game_dialogue_root: Skin<Paint, Typography, Motion> {
+        on cancel => {
+            if show_cancel {
+                emit self::cancel()
+            }
+        }
+        row(w: .fill, align_y: .start, gap: $GameTokens.space_md * scale) {
+            if has_portrait {
+                DialoguePortrait(
+                    portrait: portrait,
+                    portrait_glyph: portrait_glyph,
+                    speaker: speaker,
+                ) as export part game_dialogue_portrait = game_dialogue_portrait: Skin<Paint>
+            }
+            col(w: 1fr, gap: $GameTokens.space_xs * scale) {
+                if speaker != "" {
+                    DialogueSpeaker(speaker: speaker, speaker_title: speaker_title) {
+                        export part game_dialogue_speaker = game_dialogue_speaker: Skin<
+                            Paint,
+                            Typography,
+                        >
+                    }
+                }
+                col(w: .fill, gap: 0dp) {
+                    text(
+                        line,
+                        w: .fill,
+                        font_size: $GameTokens.font_size.body * scale,
+                        line_height: $GameTokens.line_height,
+                        overflow_wrap: .anywhere,
+                        visible_ratio: $env.prefers_reduced_motion ? 1.0 : clamp(
+                            0.0,
+                            reveal_progress,
+                            1.0,
+                        ),
+                    ) as export part game_dialogue_line: Skin<Paint, Typography>
+                    if let body = rich_line {
+                        rich_text(
+                            body,
+                            w: .fill,
+                            font_size: $GameTokens.font_size.caption * scale,
+                            line_height: $GameTokens.leading_snug,
+                            color: $GameTokens.muted,
+                            overflow_wrap: .anywhere,
+                        )
+                    }
+                    frame(
+                        size: 0dp,
+                        role: .status,
+                        aria_live: .polite,
+                        aria_label: speaker == "" ? line : f"{speaker}: {line}",
+                    ) as export part game_dialogue_announcement: Skin<A11y>
+                }
+            }
+        }
+        if has_actions {
+            col(
+                w: .fill,
+                gap: $GameTokens.space_sm * scale,
+                pad_top: $GameTokens.space_sm * scale,
+                border_top_width: $GameTokens.outline_width,
+                border_top_color: $GameTokens.high_contrast ? $GameTokens.outline : with_alpha(
+                    $GameTokens.outline,
+                    0.65,
+                ),
+            ) as export part game_dialogue_actions: Skin<Paint> {
+                if len(choices) > 0 {
+                    DialogueChoiceList(
+                        choices: choices,
+                        device: device,
+                        numbered: numbered_choices,
+                        cue_asset: cue_asset,
+                        cue_haptic: cue_haptic,
+                    ) {
+                        on choose(id) => emit self::choose(id)
+                        export part game_dialogue_choice = game_dialogue_choice: Skin<
+                            Paint,
+                            Typography,
+                            Motion,
+                        >
+                    }
+                }
+                if show_advance || show_cancel || has_prompt || has_slot(actions) {
+                    flow(
+                        dir: .row,
+                        wrap: true,
+                        w: .fill,
+                        distribute: has_prompt ? .space_between : .end,
+                        gap: $GameTokens.space_sm * scale,
+                    ) {
+                        if has_prompt {
+                            DialoguePromptHint(
+                                prompt_action: prompt_action != "" ? prompt_action : advance_label,
+                                prompt_fallback: prompt_fallback,
+                                rich_hint: rich_prompt,
+                                live_prompt: live_prompt,
+                            )
+                        }
+                        if show_advance {
+                            HudButton(
+                                label: advance_label,
+                                primary: true,
+                                w: clamp(96dp * scale, .fit, .unbounded),
+                                pad_x: $GameTokens.space_md * scale,
+                                line_height: $GameTokens.leading_snug,
+                                cue_asset: cue_asset,
+                                cue_haptic: cue_haptic,
+                                color: advance_ink ?? (
+                                    $GameTokens.high_contrast ? $GameTokens.curtain : $GameTokens.ink
+                                ),
+                            )
+                                as export part game_dialogue_advance = trigger: Skin<
+                                    Paint,
+                                    Typography,
+                                    Motion,
+                                > {
+                                on press => emit self::advance()
+                            }
+                        }
+                        if show_cancel {
+                            HudButton(
+                                label: cancel_label,
+                                w: clamp(96dp * scale, .fit, .unbounded),
+                                pad_x: $GameTokens.space_md * scale,
+                                line_height: $GameTokens.leading_snug,
+                                cue_asset: cue_asset,
+                                cue_haptic: cue_haptic,
+                            )
+                                as export part game_dialogue_cancel = trigger: Skin<
+                                    Paint,
+                                    Typography,
+                                    Motion,
+                                > {
+                                on press => emit self::cancel()
+                            }
+                        }
+                        slot actions {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component DialogueBoxHost(
+    respect_safe_area: Bool = true,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume hud_safe_applied as safe_applied
+    col &dialogue_host(
+        skin: HudSafeEdgeInsetSkin(
+            bottom: true,
+            band: .Title,
+            respect: respect_safe_area && !safe_applied,
+        ),
+        w: clamp(0dp, 100%, 620dp * $GameViewportTokens.scale),
+        align_x: .center,
+        ...root,
+    ) {
+        slot {}
+    }
+}

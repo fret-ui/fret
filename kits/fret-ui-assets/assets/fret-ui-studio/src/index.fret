@@ -21,15 +21,21 @@ export import "./components/compound/assets_and_workspace.fret"
 
 export import "./components/context_menu.fret"
 
+export import "./components/curve_ramp_preview.fret"
+
 export import "./components/data_table.fret"
 
 export import "./components/devtools.fret"
+
+export import "./components/diff_stat.fret"
 
 export import "./components/dock_tab_bar.fret"
 
 export import "./components/dopesheet_editor.fret"
 
 export import "./components/entity_reference_field.fret"
+
+export import "./components/gradient_editor.fret"
 
 export import "./components/icon_button.fret"
 

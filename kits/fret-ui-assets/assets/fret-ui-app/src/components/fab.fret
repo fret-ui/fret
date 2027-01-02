@@ -1,0 +1,386 @@
+@fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
+import { AppTokens, motion_instant } from "../themes/light.fret"
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+import {
+    Button,
+    ButtonSize,
+    ButtonSizeSkin,
+    ButtonSkin,
+    ButtonVariant,
+    button_extent,
+    button_height_limit,
+    button_ink,
+    button_radius,
+} from "./button.fret"
+
+import { FocusSkin, selection_wash } from "./chrome.fret"
+
+import { DropdownMenuContent, DropdownMenuRoot, DropdownMenuTrigger } from "./dropdown_menu.fret"
+
+import { bottom_clearance } from "./mobile_layout.fret"
+
+import { InstantPressMotionSkin, TactilePressMotionSkin } from "./overlay_motion.fret"
+
+import { PopupAlign, PopupSide } from "./popover.fret"
+
+export enum FabSize { Sm, Default, Lg }
+
+export enum FabVariant { Primary, Secondary, Surface, Tonal }
+
+/// Computes safe-area and virtual-keyboard aware bottom margin for floating action buttons.
+export fn fab_bottom_offset(
+    safe_bottom: Length,
+    keyboard_inset: Length = 0dp,
+    base_margin: Length = 16dp,
+) -> Length = base_margin + bottom_clearance(safe_bottom, keyboard_inset)
+
+fn fab_extent(size: FabSize) -> Length = match size { .Sm => 40dp, .Default => 56dp, .Lg => 96dp }
+
+fn fab_icon_size(size: FabSize) -> Length = match size {
+    .Sm => 20dp,
+    .Default => 24dp,
+    .Lg => 36dp,
+}
+
+fn fab_radius(size: FabSize) -> Length = match size {
+    .Sm => radii::radius_lg(),
+    .Default => radii::radius_xl(),
+    .Lg => radii::radius_xl() * 2,
+}
+
+fn fab_bg(variant: FabVariant) -> Color {
+    match variant {
+        .Primary => brand::solid_primary(),
+        .Secondary => $AppTokens.surface.elevated,
+        .Surface => $AppTokens.surface.raised,
+        .Tonal => selection_wash(),
+    }
+}
+
+fn fab_ink(variant: FabVariant) -> Color {
+    match variant { .Primary => brand::solid_ink(), _ => $AppTokens.text.primary }
+}
+
+export skin FabSkin(variant: FabVariant = .Primary, size: FabSize = .Default) {
+    ...FocusSkin(validates: false)
+    ...InstantPressMotionSkin
+    ...TactilePressMotionSkin(subtle: false)
+    w: fab_extent(size)
+    h: fab_extent(size)
+    align_x: .center
+    align_y: .center
+    radius: fab_radius(size)
+    corner_smoothing: radii::radius_smoothing()
+    bg: fab_bg(variant)
+    color: fab_ink(variant)
+    border: { width: 1px, color: variant == .Surface ? $AppTokens.border.ring : .transparent }
+    cursor: .default
+    box_shadow: [
+        { offset_y: 4dp, blur: 10dp, spread: -1dp, color: $AppTokens.shadow.popup_key },
+        { offset_y: 2dp, blur: 4dp, spread: -2dp, color: $AppTokens.shadow.popup_ambient },
+    ]
+    when .pressed {
+        match variant {
+            .Primary => {
+                bg: brand::solid_active()
+            },
+            _ => {
+                bg: $AppTokens.surface.pressed
+            },
+        }
+    }
+    else when .hover {
+        match variant {
+            .Primary => {
+                bg: brand::solid_hover()
+            },
+            .Tonal => {
+                bg: $AppTokens.surface.hover
+            },
+            _ => {
+                bg: $AppTokens.surface.hover
+            },
+        }
+    }
+    when .disabled {
+        box_shadow: null
+        color: $AppTokens.text.disabled
+        bg: $AppTokens.surface.elevated
+        border_color: $AppTokens.border.subtle
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
+    }
+    when .high_contrast {
+        box_shadow: null
+        border_color: $AppTokens.border.strong
+        when .disabled { border_style: .dashed; color: $AppTokens.text.primary }
+    }
+}
+
+export skin ExtendedFabSkin(variant: FabVariant = .Primary, expanded: Bool = true) {
+    ...FocusSkin(validates: false)
+    ...InstantPressMotionSkin
+    ...TactilePressMotionSkin(subtle: false)
+    w: clamp(56dp, .fit, .unbounded)
+    h: 56dp
+    pad_x: expanded ? 20dp : 0dp
+    gap: $AppTokens.space.sm
+    align_x: .center
+    align_y: .center
+    radius: radii::radius_xl()
+    corner_smoothing: radii::radius_smoothing()
+    bg: fab_bg(variant)
+    color: fab_ink(variant)
+    text_style: $AppTokens.font.body
+    font_size: $AppTokens.font.size_md
+    font_weight: 600
+    border: { width: 1px, color: variant == .Surface ? $AppTokens.border.ring : .transparent }
+    cursor: .default
+    box_shadow: [
+        { offset_y: 4dp, blur: 10dp, spread: -1dp, color: $AppTokens.shadow.popup_key },
+        { offset_y: 2dp, blur: 4dp, spread: -2dp, color: $AppTokens.shadow.popup_ambient },
+    ]
+    when .pressed {
+        match variant {
+            .Primary => {
+                bg: brand::solid_active()
+            },
+            _ => {
+                bg: $AppTokens.surface.pressed
+            },
+        }
+    }
+    else when .hover {
+        match variant {
+            .Primary => {
+                bg: brand::solid_hover()
+            },
+            _ => {
+                bg: $AppTokens.surface.hover
+            },
+        }
+    }
+    when .disabled {
+        box_shadow: null
+        color: $AppTokens.text.disabled
+        bg: $AppTokens.surface.elevated
+        border_color: $AppTokens.border.subtle
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
+    }
+    when .high_contrast {
+        box_shadow: null
+        border_color: $AppTokens.border.strong
+        when .disabled { border_style: .dashed; color: $AppTokens.text.primary }
+    }
+}
+
+/// Material 3 Floating Action Button (`Sm: 40dp`, `Default: 56dp`, `Lg: 96dp`) with crisp
+/// elevation shadow (solid border in high contrast) and safe-area / keyboard avoidance.
+export component Fab(
+    icon: AssetRef<Icon> = $Icons.plus,
+    a11y_label: String = t("fret-ui-app-create"),
+    size: FabSize = .Default,
+    variant: FabVariant = .Primary,
+    disabled: Bool = false,
+    floating: Bool = false,
+    margin_end: Length = 16dp,
+    margin_bottom: Length = 16dp,
+    respect_safe_area: Bool = true,
+    ...root: Props<Layout, Paint, Motion, A11y>,
+) wraps headless::Button {
+    event activate()
+    let coarse = $env.pointer_coarse
+    let safe_end = respect_safe_area ? $view.safe_end : 0dp
+    let safe_bottom_margin = respect_safe_area ? fab_bottom_offset(
+        $view.safe_bottom,
+        $env.keyboard_inset_bottom,
+        margin_bottom,
+    ) : margin_bottom
+    stack(
+        key: "fab",
+        skin: FabSkin(variant: variant, size: size),
+        hit_slop: coarse && size == .Sm ? 4dp : 0dp,
+        margin_end: floating ? margin_end + safe_end : 0dp,
+        margin_bottom: floating ? safe_bottom_margin : 0dp,
+        z_index: floating ? 20 : 0,
+        disabled: disabled,
+        a11y_label: a11y_label,
+        ...root,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Motion> {
+        when floating { anchor: .bottom_end }
+        on press => {
+            if !disabled {
+                emit self::activate()
+            }
+        }
+        Icon(
+            glyph: icon,
+            size: fab_icon_size(size),
+            color: .inherit,
+            anchor: .center,
+            a11y: .decorative,
+        )
+    }
+}
+
+/// Material 3 Extended Floating Action Button displaying an icon and label pill (`56dp` high)
+/// that collapses cleanly to icon-only when `expanded: false`.
+export component ExtendedFab(
+    label: String = t("fret-ui-app-create"),
+    icon: AssetRef<Icon>? = $Icons.plus,
+    variant: FabVariant = .Primary,
+    expanded: Bool = true,
+    disabled: Bool = false,
+    floating: Bool = false,
+    margin_end: Length = 16dp,
+    margin_bottom: Length = 16dp,
+    respect_safe_area: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Button {
+    event activate()
+    let safe_end = respect_safe_area ? $view.safe_end : 0dp
+    let safe_bottom_margin = respect_safe_area ? fab_bottom_offset(
+        $view.safe_bottom,
+        $env.keyboard_inset_bottom,
+        margin_bottom,
+    ) : margin_bottom
+    row(
+        key: "extended_fab",
+        skin: ExtendedFabSkin(variant: variant, expanded: expanded),
+        margin_end: floating ? margin_end + safe_end : 0dp,
+        margin_bottom: floating ? safe_bottom_margin : 0dp,
+        z_index: floating ? 20 : 0,
+        disabled: disabled,
+        a11y_label: label,
+        ...root,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography, Motion> {
+        when floating { anchor: .bottom_end }
+        on press => {
+            if !disabled {
+                emit self::activate()
+            }
+        }
+        if let glyph = icon {
+            Icon(glyph: glyph, size: 20dp, color: .inherit, a11y: .decorative)
+        }
+        if expanded && label != "" {
+            text(label, max_lines: 1, truncate: true)
+                as export part caption: Skin<Paint, Typography>
+        }
+    }
+}
+
+fn split_seam_color(variant: ButtonVariant) -> Color {
+    match variant {
+        .Solid => with_alpha(brand::solid_ink(), 0.28),
+        .DestructiveSolid => with_alpha($AppTokens.status.danger_on_solid, 0.28),
+        .Destructive => $AppTokens.status.danger_border,
+        _ => $AppTokens.border.outline,
+    }
+}
+
+skin SplitTriggerSkin(variant: ButtonVariant = .Solid, size: ButtonSize = .Md) {
+    ...ButtonSkin(variant: variant)
+    ...ButtonSizeSkin(size: size)
+    radius: button_radius(size)
+    radius_start: 0dp
+    pad_x: 0dp
+    pad_y: 0dp
+    border_start: { width: 1px, color: split_seam_color(variant) }
+    when .high_contrast { border_start_color: $AppTokens.border.strong }
+}
+
+/// Material 3 Expressive split button pairing a primary action [`Button`] with a trailing
+/// dropdown menu trigger separated by a crisp `1dp` seam sharing height, variant, and coarse sizing.
+export component SplitButton(
+    label: String = t("fret-ui-app-apply"),
+    icon: AssetRef<Icon>? = null,
+    variant: ButtonVariant = .Solid,
+    size: ButtonSize = .Md,
+    disabled: Bool = false,
+    menu_label: String = t("fret-ui-app-more-options"),
+    inout? open: Bool,
+    default_open: Bool = false,
+    side: PopupSide = .Bottom,
+    align: PopupAlign = .End,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event activate()
+    event open_change(Bool)
+    event select(RowKey?)
+    let coarse = $env.pointer_coarse
+    let target_h = button_extent(size, coarse)
+    let trigger_w = max(target_h, 32dp)
+    let glyph_size = match size { .Xs => 12dp, .Sm => 14dp, .Xl => 18dp, _ => 16dp }
+    row(
+        key: "split_button",
+        w: .fit,
+        h: .fit,
+        gap: 0dp,
+        align_y: .stretch,
+        role: .group,
+        a11y_label: label,
+        ...root,
+    ) as export part root: Skin<Layout, Paint> {
+        Button(
+            label: label,
+            variant: variant,
+            size: size,
+            disabled: disabled,
+            radius: button_radius(size),
+            radius_end: 0dp,
+            border_end_width: 0px,
+        ) as export part primary = trigger {
+            on activate => emit self::activate()
+            fill prefix {
+                if let glyph = icon {
+                    Icon(
+                        glyph: glyph,
+                        size: glyph_size,
+                        color: button_ink(variant),
+                        a11y: .decorative,
+                    )
+                }
+            }
+        }
+        DropdownMenuRoot(
+            open <=>? open,
+            default_open: default_open,
+            side: side,
+            align: align,
+            w: .fit,
+            h: .auto,
+        ) {
+            on open_change(next) => emit self::open_change(next)
+            on select(next) => emit self::select(next)
+            DropdownMenuTrigger(
+                label: menu_label,
+                variant: variant,
+                size: size,
+                show_chevron: false,
+                disabled: disabled,
+                w: trigger_w,
+                h: clamp(target_h, .fit, button_height_limit(size)),
+                skin: SplitTriggerSkin(variant: variant, size: size),
+            ) as export part menu_trigger = trigger {
+                Icon(
+                    glyph: $Icons.chevron_down,
+                    size: glyph_size,
+                    color: match variant {
+                        .Solid | .Destructive | .DestructiveSolid => button_ink(variant),
+                        _ => $AppTokens.text.secondary,
+                    },
+                    a11y: .decorative,
+                )
+            }
+            DropdownMenuContent(label: menu_label) as export part menu_content = content {
+                slot
+            }
+        }
+    }
+}

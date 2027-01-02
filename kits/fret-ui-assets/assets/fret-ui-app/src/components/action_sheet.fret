@@ -1,0 +1,322 @@
+@fret(1)
+import "../themes/radius.fret" as radii
+
+import { AppTokens, motion_instant } from "../themes/light.fret"
+
+import { Icon } from "@fret_ui/icons"
+
+import { ButtonSize, ButtonVariant } from "./button.fret"
+
+import { FocusSkin } from "./chrome.fret"
+
+import {
+    DrawerClose,
+    DrawerContent,
+    DrawerDescription,
+    DrawerRoot,
+    DrawerTitle,
+    DrawerTrigger,
+} from "./edge_overlays.fret"
+
+import { bottom_clearance } from "./mobile_layout.fret"
+
+import { InstantPressMotionSkin } from "./overlay_motion.fret"
+
+export enum ActionSheetItemTone { Default, Destructive }
+
+export struct ActionSheetActionData {
+    id: RowKey
+    label: String
+    icon: AssetRef<Icon>? = null
+    tone: ActionSheetItemTone = .Default
+    disabled: Bool = false
+}
+
+export skin ActionSheetGroupSkin {
+    w: 100%
+    bg: $AppTokens.surface.raised
+    radius: radii::radius_xl()
+    corner_smoothing: radii::radius_smoothing()
+    border: { width: 1px, color: $AppTokens.border.ring }
+    overflow: .clip
+    when .high_contrast { border_color: $AppTokens.border.strong }
+}
+
+export skin ActionSheetItemSkin(tone: ActionSheetItemTone = .Default) {
+    ...FocusSkin(validates: false)
+    ...InstantPressMotionSkin
+    w: 100%
+    h: clamp(48dp, .fit, .unbounded)
+    pad_x: $AppTokens.space.lg
+    pad_y: $AppTokens.space.md
+    gap: $AppTokens.space.sm
+    bg: .transparent
+    border_top: { width: 1px, color: $AppTokens.border.subtle }
+    color: tone == .Destructive ? $AppTokens.status.danger_ink : $AppTokens.text.primary
+    text_style: $AppTokens.font.body
+    font_size: $AppTokens.font.size_md
+    font_weight: 500
+    line_height: $AppTokens.font.leading_snug
+    cursor: .default
+    when .first_item { border_top_color: .transparent }
+    when .pressed {
+        bg: tone == .Destructive ? $AppTokens.status.danger_tint_active : $AppTokens.surface.pressed
+    }
+    else when .hover {
+        bg: tone == .Destructive ? $AppTokens.status.danger_tint_hover : $AppTokens.surface.hover
+    }
+    when .disabled {
+        color: $AppTokens.text.disabled
+        cursor: .default
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
+    }
+    when .high_contrast {
+        when !.first_item { border_top_color: $AppTokens.border.strong }
+    }
+}
+
+export skin ActionSheetCancelSkin {
+    ...FocusSkin(validates: false)
+    ...InstantPressMotionSkin
+    w: 100%
+    h: clamp(48dp, .fit, .unbounded)
+    pad_x: $AppTokens.space.lg
+    pad_y: $AppTokens.space.md
+    radius: radii::radius_xl()
+    corner_smoothing: radii::radius_smoothing()
+    bg: $AppTokens.surface.raised
+    border: { width: 1px, color: $AppTokens.border.ring }
+    color: $AppTokens.text.primary
+    text_style: $AppTokens.font.body
+    font_size: $AppTokens.font.size_md
+    font_weight: 600
+    cursor: .default
+    when .pressed { bg: $AppTokens.surface.pressed }
+    else when .hover { bg: $AppTokens.surface.hover }
+    when .high_contrast { border_color: $AppTokens.border.strong }
+}
+
+/// Root modal controller for an iOS HIG / Material 3 bottom action sheet backed by [`DrawerRoot`].
+export component ActionSheetRoot(
+    inout? open: Bool,
+    default_open: Bool = false,
+    attached: Bool = false,
+    modal: Bool = true,
+    dismiss_on_backdrop: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event open_change()
+    DrawerRoot(
+        open <=>? open,
+        default_open: default_open,
+        attached: attached,
+        side: .Bottom,
+        swipe: true,
+        modal: modal,
+        dismiss_on_backdrop: dismiss_on_backdrop,
+        ...root,
+    ) as export part root = root {
+        on open_change => emit self::open_change()
+        slot
+    }
+}
+
+/// Trigger control opening an [`ActionSheetRoot`].
+export component ActionSheetTrigger(
+    label: String = t("fret-ui-app-actions"),
+    variant: ButtonVariant = .Outline,
+    size: ButtonSize = .Md,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    DrawerTrigger(label: label, variant: variant, size: size, attached: attached, ...root)
+        as export part trigger = trigger {
+        fill => slot
+    }
+}
+
+/// Bottom sheet surface for grouped [`ActionSheetGroup`] and separated [`ActionSheetCancel`]
+/// with automatic `bottom_clearance($view.safe_bottom, $env.keyboard_inset_bottom)`.
+export component ActionSheetContent(
+    translucent: Bool = false,
+    respect_safe_area: Bool = true,
+    show_handle: Bool = true,
+    ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
+) {
+    event dismiss()
+    let extra_bottom = respect_safe_area ? bottom_clearance(
+        $view.safe_bottom,
+        $env.keyboard_inset_bottom,
+    ) : 0dp
+    DrawerContent(
+        show_handle: show_handle,
+        show_close_button: false,
+        pad: $AppTokens.space.md,
+        respect_safe_area: false,
+        translucent: translucent,
+        w: clamp(0dp, 100vw, 512dp),
+        bg: $AppTokens.surface.muted_subtle,
+        ...root,
+    ) as export part content = content {
+        on dismiss => emit self::dismiss()
+        col(w: 100%, h: .fit, gap: $AppTokens.space.sm, pad_bottom: extra_bottom) {
+            slot
+        }
+    }
+}
+
+/// Grouped action card inside [`ActionSheetContent`] holding an optional [`ActionSheetHeader`]
+/// and `>= 48dp` [`ActionSheetItem`] rows.
+export component ActionSheetGroup(...root: Props<Layout, Paint, Typography, A11y>) {
+    col(skin: ActionSheetGroupSkin, role: .group, ...root)
+        @item_group
+        as export part group: Skin<Layout, Paint> {
+        slot
+    }
+}
+
+/// Optional centered title and description header at the top of an [`ActionSheetGroup`].
+export component ActionSheetHeader(
+    title: String = "",
+    description: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    col(
+        w: 100%,
+        h: .fit,
+        align_x: .center,
+        pad_x: $AppTokens.space.lg,
+        pad_y: $AppTokens.space.md,
+        gap: $AppTokens.space.xs,
+        border_bottom: { width: 1px, color: $AppTokens.border.subtle },
+        ...root,
+    ) as export part header: Skin<Layout, Paint, Typography> {
+        when .high_contrast { border_bottom_color: $AppTokens.border.strong }
+        if title != "" {
+            DrawerTitle(
+                title: title,
+                text_align: .center,
+                font_size: $AppTokens.font.size_sm,
+                font_weight: 600,
+                color: $AppTokens.text.secondary,
+            ) as export part title = overlay_title
+        }
+        if description != "" {
+            DrawerDescription(
+                description: description,
+                text_align: .center,
+                font_size: $AppTokens.font.size_xs,
+            ) as export part description = overlay_description
+        }
+        slot
+    }
+}
+
+/// Single `>= 48dp` touch action row inside [`ActionSheetGroup`] with default or destructive styling.
+export component ActionSheetItem(
+    label: String = "",
+    icon: AssetRef<Icon>? = null,
+    tone: ActionSheetItemTone = .Default,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Button {
+    event activate()
+    row(
+        key: "action_sheet_item",
+        align_x: .center,
+        align_y: .center,
+        skin: ActionSheetItemSkin(tone: tone),
+        disabled: disabled,
+        a11y_label: label != "" ? label : null,
+        ...root,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
+        on press => {
+            if !disabled {
+                emit self::activate()
+            }
+        }
+        if let glyph = icon {
+            Icon(glyph: glyph, size: 18dp, color: .inherit, a11y: .decorative)
+        }
+        slot {
+            if label != "" {
+                text(label, max_lines: 1, truncate: true)
+                    as export part label: Skin<Paint, Typography>
+            }
+        }
+    }
+}
+
+/// Separated full-width `>= 48dp` cancel button dismissing the enclosing [`ActionSheetRoot`].
+export component ActionSheetCancel(
+    label: String = t("fret-ui-app-cancel"),
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event cancel()
+    DrawerClose(label: label, w: 100%, skin: ActionSheetCancelSkin, ...root)
+        as export part close = close {
+        on close => emit self::cancel()
+        fill => slot
+    }
+}
+
+/// Data-driven iOS HIG / Material 3 bottom action sheet facade composing [`ActionSheetRoot`],
+/// [`ActionSheetContent`], [`ActionSheetGroup`], [`ActionSheetHeader`], [`ActionSheetItem`],
+/// and a separated safe-area [`ActionSheetCancel`] row.
+export component ActionSheet(
+    inout? open: Bool,
+    default_open: Bool = false,
+    title: String = "",
+    description: String = "",
+    actions: List<ActionSheetActionData> = [],
+    trigger_label: String = t("fret-ui-app-actions"),
+    cancel_label: String = t("fret-ui-app-cancel"),
+    show_trigger: Bool = true,
+    attached: Bool = false,
+    translucent: Bool = false,
+    respect_safe_area: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event open_change()
+    event select(RowKey)
+    event cancel()
+    event dismiss()
+    ActionSheetRoot(open <=>? open, default_open: default_open, attached: attached, ...root)
+        as export part root = root {
+        on open_change => emit self::open_change()
+        if show_trigger {
+            ActionSheetTrigger(label: trigger_label, attached: attached) {
+                export part trigger = trigger
+                fill => slot trigger
+            }
+        }
+        ActionSheetContent(translucent: translucent, respect_safe_area: respect_safe_area) {
+            export part content = content
+            on dismiss => emit self::dismiss()
+            ActionSheetGroup() {
+                if title != "" || description != "" {
+                    ActionSheetHeader(title: title, description: description)
+                }
+                for item in actions key item.id {
+                    ActionSheetItem(
+                        label: item.label,
+                        icon: item.icon,
+                        tone: item.tone,
+                        disabled: item.disabled,
+                    ) {
+                        on activate => {
+                            emit self::select(item.id)
+                            if is_provided(open) {
+                                emit write_intent(open, false)
+                            }
+                        }
+                    }
+                }
+                slot
+            }
+            ActionSheetCancel(label: cancel_label) {
+                on cancel => emit self::cancel()
+            }
+        }
+    }
+}

@@ -121,6 +121,20 @@ export import "./components/field_group.fret"
 
 export import "./components/list_row.fret"
 
+export import "./components/navigation_menu.fret"
+
+export import "./components/callout.fret"
+
+export import "./components/status_indicator.fret"
+
+export import "./components/code_block.fret"
+
+export import "./components/action_sheet.fret"
+
+export import "./components/fab.fret"
+
+export import "./components/chip.fret"
+
 export import {
     MotionTier,
     OverlayElevation,
