@@ -27,6 +27,7 @@ fret-ui-hud-cross-hotbar = Kreuzförmige Schnellzugriffsleiste
 fret-ui-hud-cross-left = Links
 fret-ui-hud-cross-right = Rechts
 fret-ui-hud-slot-cooldown = Abklingzeit
+fret-ui-hud-slot-cooldown-short = CD
 fret-ui-hud-cross-empty = Leer
 fret-ui-hud-inventory-transfer = Inventar
 fret-ui-hud-radial-label = Aktionsrad

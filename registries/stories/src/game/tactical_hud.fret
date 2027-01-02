@@ -62,7 +62,7 @@ export component Story() {
                             current: 0.72,
                             ghost: 0.85,
                             shield: 0.25,
-                            readout: "240/240",
+                            readout: "173 / 240",
                             w: clamp(0dp, 1fr, max(220dp, 10rem)),
                         )
                         game::WorldMarkerPin(
@@ -83,7 +83,7 @@ export component Story() {
                         )
                         game::InventoryGrid(
                             label: "Reserve equipment",
-                            w: 9rem + $game::GameTokens.space_sm,
+                            w: clamp(0dp, 1fr, 24rem),
                             slots: [
                                 { id: 8u64, label: "Frost-Guard Rig", rarity: .Epic },
                                 { id: 9u64, label: "Medkit", quantity: 3, rarity: .Rare },
@@ -91,9 +91,23 @@ export component Story() {
                         )
                     }
                     flow(wrap: true, gap: 8dp) {
-                        game::ActionPromptChip(glyph: "A", action_label: "Select", tone: .Primary)
-                        game::ActionPromptChip(glyph: "B", action_label: "Back", tone: .Danger)
-                        game::ActionPromptChip(glyph: "X", action_label: "Compare")
+                        game::ActionPromptChip(
+                            glyph: "A",
+                            action_label: "Select",
+                            tone: .Primary,
+                            face_button: true,
+                        )
+                        game::ActionPromptChip(
+                            glyph: "B",
+                            action_label: "Back",
+                            tone: .Danger,
+                            face_button: true,
+                        )
+                        game::ActionPromptChip(
+                            glyph: "X",
+                            action_label: "Compare",
+                            face_button: true,
+                        )
                     }
                     flow(wrap: true, w: 100%, gap: 12dp, align_y: .start) {
                         game::Scoreboard(

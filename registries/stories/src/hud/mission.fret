@@ -35,51 +35,62 @@ action rebind_key(String) = "mission.rebind_key"
 export component Story() {
     state inventory: List<hud::TransferSlotItem> = transfer_slots
     state status: String = "Select an item to move"
-    col(
+    scroll_view &mission_viewport(
         w: 100%,
-        h: clamp(100vh, .fit, .unbounded),
-        pad: 24dp,
-        gap: 16dp,
+        h: clamp(0dp, 100vh, 100%),
+        axis: .y,
         bg: $MissionStoryTokens.background,
     ) {
-        hud::Hotbar(slots: loadout, current: 1u64) {
-            on activate(key) => emit activate(key)
-        }
-        hud::DialogBox(speaker: "Scout", line: "Meet at the relay station.", choices: replies) {
-            on choose(key) => emit activate(key)
-        }
-        hud::TypewriterDialog(speaker: "Command", line: "Signal lock acquired.")
-        hud::QuestTracker(
-            quests: [
-                {
-                    id: 7u64,
-                    label: "Reach the relay",
-                    objectives: [{ id: 8u64, label: "Follow the service road", progress: 0.5 }],
-                },
-            ],
-        )
-        hud::RadialWheel(items: wheel_items) {
-            on select(key) => emit activate(key == "scanner" ? 1u64 : 2u64)
-        }
-        hud::HoldAction(label: "Hold to Extract") {
-            on press => emit confirm_hold()
-        }
-        hud::InventoryTransfer(slots: inventory, label: "Field Pack") {
-            on pickup(key) => set status = f"Picked up slot {key}"
-            on cancel(_) => set status = "Transfer cancelled"
-            on transfer(move) => {
-                if move.from != move.to {
-                    set inventory = [
-                        { id: 3u64, label: inventory[1].label },
-                        { id: 4u64, label: inventory[0].label },
-                    ]
-                    set status = f"Swapped slots {move.from} and {move.to}"
+        flow(dir: .row, wrap: true, w: 100%, h: .fit, pad: 20dp, gap: 16dp, align_y: .start) {
+            col(w: clamp(320dp, 1fr, 560dp), gap: 14dp) {
+                hud::Hotbar(slots: loadout, current: 1u64) {
+                    on activate(key) => emit activate(key)
+                }
+                hud::DialogBox(
+                    speaker: "Scout",
+                    line: "Meet at the relay station.",
+                    choices: replies,
+                ) {
+                    on choose(key) => emit activate(key)
+                }
+                hud::TypewriterDialog(speaker: "Command", line: "Signal lock acquired.")
+                hud::QuestTracker(
+                    quests: [
+                        {
+                            id: 7u64,
+                            label: "Reach the relay",
+                            objectives: [
+                                { id: 8u64, label: "Follow the service road", progress: 0.5 },
+                            ],
+                        },
+                    ],
+                )
+            }
+            col(w: clamp(280dp, 1fr, 440dp), gap: 14dp, align_x: .start) {
+                hud::RadialWheel(items: wheel_items) {
+                    on select(key) => emit activate(key == "scanner" ? 1u64 : 2u64)
+                }
+                hud::HoldAction(label: "Hold to Extract") {
+                    on press => emit confirm_hold()
+                }
+                hud::InventoryTransfer(slots: inventory, label: "Field Pack") {
+                    on pickup(key) => set status = f"Picked up slot {key}"
+                    on cancel(_) => set status = "Transfer cancelled"
+                    on transfer(move) => {
+                        if move.from != move.to {
+                            set inventory = [
+                                { id: 3u64, label: inventory[1].label },
+                                { id: 4u64, label: inventory[0].label },
+                            ]
+                            set status = f"Swapped slots {move.from} and {move.to}"
+                        }
+                    }
+                }
+                text(status, role: .status, color: $MissionStoryTokens.ink)
+                hud::KeybindCapture(action_label: "Interact", binding: "Key(E)") {
+                    on change(next) => emit rebind_key(next)
                 }
             }
-        }
-        text(status, role: .status, color: $MissionStoryTokens.ink)
-        hud::KeybindCapture(action_label: "Interact", binding: "Key(E)") {
-            on change(next) => emit rebind_key(next)
         }
     }
 }

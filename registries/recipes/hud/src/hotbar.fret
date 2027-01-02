@@ -7,6 +7,7 @@ import {
     slot_activation_with_labels,
     HudActionSkin,
     HudFill,
+    HudLegibleTextSkin,
     HudTypography,
     hud_backing,
 } from "@fret_ui/game"
@@ -70,6 +71,7 @@ component HotbarContent(item: HotbarSlot, extra: HotbarSlotState?, activation: S
                     item.label,
                     key: "slot-label",
                     w: .fill,
+                    text_align: .center,
                     truncate: true,
                     color: activation.enabled ? $GameTokens.ink : $GameTokens.muted,
                     line_height: $GameTokens.leading_tight,
@@ -103,8 +105,8 @@ component HotbarTrigger(
     ) : quantity
     col &trigger(
         skin: HotbarSlotSkin,
-        h: max(68dp * $GameViewportTokens.scale, 4.25rem + 24dp),
-        w: clamp(68dp * $GameViewportTokens.scale, .fit, 180dp * $GameViewportTokens.scale),
+        h: max(68dp * $GameViewportTokens.scale, 4.25rem + 8dp),
+        w: clamp(72dp * $GameViewportTokens.scale, .fit, 180dp * $GameViewportTokens.scale),
         gap: $GameTokens.space_xs,
         pad: $GameTokens.space_sm,
         align_y: .stretch,
@@ -138,7 +140,7 @@ component HotbarTrigger(
                                 bg: hud_backing($GameTokens.curtain),
                                 skin: HotbarBindingSkin,
                                 font_numeric: .tabular,
-                                radius: $GameTokens.radius / 2,
+                                radius: .concentric,
                                 corner_smoothing: $GameTokens.radius_smoothing,
                                 color: !activation.enabled || !selected ? $GameTokens.muted : cue == HudCueProfile::Click ? click_ink() : $GameTokens.accent,
                                 font_weight: 700,
@@ -199,6 +201,7 @@ component HotbarTrigger(
                         if (item.cooldown_text ?? "") != "" {
                             text(
                                 item.cooldown_text ?? "",
+                                skin: HudLegibleTextSkin(heavy: false),
                                 direction: .ltr,
                                 font_numeric: .tabular,
                                 font_size: $GameTokens.font_size.caption,
@@ -213,10 +216,13 @@ component HotbarTrigger(
             }
             stack(
                 key: "slot-cooldown",
+                display: item.cooldown > 0.0 ? .auto : .none,
                 anchor: .bottom_start,
                 w: .fill,
                 h: 3dp,
                 bg: $GameTokens.track,
+                radius: .concentric,
+                corner_smoothing: $GameTokens.radius_smoothing,
                 overflow: .clip,
             ) as export part cooldown: Skin<Paint> {
                 if item.cooldown > 0.0 {
@@ -233,6 +239,8 @@ component HotbarTrigger(
                             w: .fill,
                             h: 2dp,
                             bg: $GameTokens.track,
+                            radius: .concentric,
+                            corner_smoothing: $GameTokens.radius_smoothing,
                             overflow: .clip,
                         ) as export part recharge: Skin<Paint> {
                             HudFill(fraction: extra?.recharge ?? 0.0, ink: $GameTokens.accent)

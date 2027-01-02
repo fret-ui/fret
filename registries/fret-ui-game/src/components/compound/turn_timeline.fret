@@ -83,6 +83,7 @@ export component TurnTimelineUnit(
     ally_label: String = t("fret-ui-game-ally"),
     enemy_label: String = t("fret-ui-game-enemy"),
     neutral_label: String = t("fret-ui-game-neutral"),
+    squad_label: String = t("fret-ui-game-squad"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     TurnTimelineEntry(
@@ -90,6 +91,7 @@ export component TurnTimelineUnit(
         ally_label: ally_label,
         enemy_label: enemy_label,
         neutral_label: neutral_label,
+        squad_label: squad_label,
         ...root,
     ) as export part game_turn_timeline_unit = game_turn_timeline_unit: Skin<Paint, Motion> {
         fill => slot
@@ -101,6 +103,7 @@ export(package) component TurnTimelineEntry(
     ally_label: String = t("fret-ui-game-ally"),
     enemy_label: String = t("fret-ui-game-enemy"),
     neutral_label: String = t("fret-ui-game-neutral"),
+    squad_label: String = t("fret-ui-game-squad"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     consume turn_active as active
@@ -109,6 +112,7 @@ export(package) component TurnTimelineEntry(
     let side = match unit.faction {
         .Enemy => enemy_label,
         .Neutral => neutral_label,
+        .Squad => squad_label,
         _ => ally_label,
     }
     let ink = faction_ink(unit.faction)

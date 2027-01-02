@@ -80,6 +80,7 @@ fret-ui-game-turn-now = Jetzt
 fret-ui-game-ally = Verbündete
 fret-ui-game-enemy = Gegner
 fret-ui-game-neutral = Neutral
+fret-ui-game-squad = Trupp
 fret-ui-game-prompt-tap = Tippen
 fret-ui-game-prompt-left = Links
 fret-ui-game-prompt-right = Rechts

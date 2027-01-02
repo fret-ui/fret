@@ -3,6 +3,8 @@ import { GameTokens } from "../tokens.fret"
 
 import { GameViewportTokens } from "../themes/desktop.fret"
 
+import { hud_safe_applied } from "./hud_safe_frame.fret"
+
 import { HudPanelSkin } from "./primitives.fret"
 
 export component SubtitleOverlay(
@@ -12,11 +14,15 @@ export component SubtitleOverlay(
     reduced_transparency: Bool = $env.prefers_reduced_transparency,
     compact: Bool = false,
     scrim_opacity: Number = 0.98,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
+    consume hud_safe_applied as safe_applied
+    let safe_bottom = respect_safe_area && !safe_applied ? $view.safe_bottom + $GameViewportTokens.title_inset * 100vh : 0dp
     let suppress_outline = $GameTokens.high_contrast || $GameTokens.halo_blur == 0dp
     col &subtitles(
         skin: HudPanelSkin,
+        margin_bottom: safe_bottom,
         w: clamp(0dp, 100%, 640dp * $GameViewportTokens.scale),
         gap: 2dp * $GameViewportTokens.scale,
         bg: reduced_transparency || $env.prefers_reduced_transparency || $GameTokens.high_contrast ? $GameTokens.curtain : with_alpha(

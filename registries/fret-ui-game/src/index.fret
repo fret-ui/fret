@@ -50,6 +50,9 @@ export theme hud_parchment_rpg for GameTokens {
     tracking_wide = 0.015rem
     light_surface = true
     panel = #F5E5C2F7
+    panel_translucent = #F5E5C2F7
+    scrim_blur = 0dp
+    panel_blur = 0dp
     band = #ECD6A9F7
     local_row = #E4C68C
     track = #FBECCB
@@ -63,7 +66,7 @@ export theme hud_parchment_rpg for GameTokens {
     pressed_fill = #D5AF72
     accent = #862B22
     focus_fill = #8B311A22
-    damage_ghost = #B96E4B
+    damage_ghost = #C9953B
     halo = #FFF7DA
     halo_blur = 0px
     radius = 2dp

@@ -3,7 +3,7 @@ import { GameTokens, hud_backing } from "../../tokens.fret"
 
 import { GameViewportTokens } from "../../themes/desktop.fret"
 
-import { HudSymbols, HudTypography } from "../primitives.fret"
+import { HudLegibleTextSkin, HudSymbols, HudTypography } from "../primitives.fret"
 
 import { Faction, faction_ink } from "./scoreboard.fret"
 
@@ -75,12 +75,17 @@ export(package) component WorldMarkerSurface(
             ),
         },
         border_top_color: accent_ink,
-        border_style: occluded ? .dashed : .solid,
+        border_style: .solid,
+        opacity: occluded && !$GameTokens.high_contrast ? 0.78 : 1.0,
         hit: .none,
         role: .group,
         a11y_label: offscreen ? t("fret-ui-game-offscreen", args: { caption: caption }) : caption,
         ...root,
     ) as export part game_world_marker_pin_root: Skin<Paint, Typography, Motion> {
+        when .high_contrast && occluded {
+            border_style: .dashed
+            opacity: 1.0
+        }
         provide pin_label: label
         provide pin_distance: distance
         provide pin_angle: bearing
@@ -125,11 +130,8 @@ export component WorldMarkerPinLabel(...root: Props<Layout, Paint, Typography, A
     consume pin_label as label
     text(
         label,
+        skin: HudLegibleTextSkin(heavy: true),
         color: $GameTokens.ink,
-        text_outline: {
-            width: $GameTokens.high_contrast || $GameTokens.halo_blur == 0dp ? 0px : 1px,
-            color: $GameTokens.halo,
-        },
         line_height: $GameTokens.leading_snug,
         letter_spacing: $GameTokens.tracking_tight,
         truncate: true,

@@ -128,6 +128,16 @@ component InventoryShowcase() {
                                 )
                             } else if cell.occupant == blade && cell.item_anchor {
                                 BladeAppearance(label: "Blade")
+                            } else if cell.occupant == blade {
+                                frame(
+                                    size: 6dp,
+                                    anchor: .center,
+                                    bg: $game::GameTokens.rarity.rare,
+                                    transform: { rotate: 45deg },
+                                    opacity: $game::GameTokens.high_contrast ? 1.0 : 0.72,
+                                    hit: .none,
+                                    a11y: .decorative,
+                                )
                             } else if cell.item_anchor {
                                 text(
                                     "Medkit",
@@ -172,6 +182,21 @@ component InventoryShowcase() {
                             unit: " kg",
                             lower_is_better: true,
                         },
+                    ],
+                )
+            }
+            col(w: clamp(240dp, 1fr, 340dp), gap: 10dp) {
+                game::ToastQueue(
+                    w: 100%,
+                    notifications: [
+                        { id: 16u64, kind: .Achievement, title: "Relay restored" },
+                        {
+                            id: 17u64,
+                            kind: .Loot,
+                            title: "Relay Blade",
+                            detail: "Added to your pack",
+                        },
+                        { id: 18u64, kind: .System, title: "Checkpoint saved" },
                     ],
                 )
             }
@@ -280,26 +305,13 @@ component Encounter() {
                     ) {
                         on activate(id) => set ability = id
                     }
-                    game::ToastQueue(
-                        w: 100%,
-                        notifications: [
-                            { id: 16u64, kind: .Achievement, title: "Relay restored" },
-                            {
-                                id: 17u64,
-                                kind: .Loot,
-                                title: "Relay Blade",
-                                detail: "Added to your pack",
-                            },
-                            { id: 18u64, kind: .System, title: "Checkpoint saved" },
-                        ],
+                    game::SubtitleOverlay(
+                        speaker: "Moss",
+                        caption: "I can see the relay. Bring the gate online.",
                     )
+                    game::PromptLegend(prompts: bindings, device: .Gamepad, distribute: .start)
                 }
             }
-            game::SubtitleOverlay(
-                speaker: "Moss",
-                caption: "I can see the relay. Bring the gate online.",
-            )
-            game::PromptLegend(prompts: bindings, device: .Gamepad)
         }
     }
 }
