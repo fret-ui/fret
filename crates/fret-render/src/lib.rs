@@ -19,6 +19,7 @@ pub mod glyph;
 mod homography;
 mod icon;
 mod layer_effect;
+pub mod liquid_glass;
 mod oklab;
 mod paint_payload;
 pub mod profile;
@@ -57,6 +58,7 @@ pub use icon::{
     Icon, IconId, IconMaskIdentity, IconPath, IconStyle, StrokeLineCap, StrokeLineJoin,
 };
 pub use layer_effect::{DropShadow, LayerBlur, LayerEffect, layer_pixel_bounds};
+pub use liquid_glass::{LIQUID_GLASS_MATERIAL, LiquidGlassParams};
 pub use oklab::{linear_srgb_to_oklab, oklab_to_linear_srgb, oklch_gradient_stop};
 pub use paint_payload::{
     BgImagePayloadIndex, BgImageRomTemplate, GpuBgImagePayload, GpuGradientPayload,

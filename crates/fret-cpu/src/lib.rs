@@ -10,6 +10,7 @@ mod blur;
 mod clip;
 mod geometry;
 mod glyph;
+pub mod liquid_glass;
 mod pixel;
 mod quad;
 mod raster;
@@ -34,6 +35,7 @@ use fret_render::{
 use rustc_hash::FxHashSet;
 
 pub use glyph::CpuGlyphCache;
+pub use liquid_glass::{LIQUID_GLASS_MATERIAL, LiquidGlassCpuMaterial, LiquidGlassParams};
 pub use texture::{CpuSampler, CpuTexture, CpuTextureAddress, CpuTextureFilter};
 
 use geometry::PixelRect;
