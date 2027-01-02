@@ -16,6 +16,8 @@ export theme slate_dark for StudioTokens {
         hover = #38383D
         pressed = #29292E
         overlay = #303035
+        overlay_frosted = with_alpha(#303035, 0.88)
+        viewport_hud = with_alpha(#303035, 0.80)
         selected_secondary = #293344
     }
     text {

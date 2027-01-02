@@ -248,7 +248,7 @@ export component Story() {
                                     w: 1fr,
                                     skin: SourceText,
                                     selectable: true,
-                                    color: selected == tab.id ? $studio::StudioTokens.accent.text : $studio::StudioTokens.text.primary,
+                                    color: $studio::StudioTokens.text.primary,
                                 )
                                 if tab.id == 3 {
                                     studio::CodeEditorDiagnosticRow(

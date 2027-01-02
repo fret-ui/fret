@@ -144,8 +144,6 @@ component TimelineToggle(label: String, inout checked: Bool = state(false)) wrap
     event change(checked: Bool)
     row(
         w: .fit,
-        h: .fit,
-        pad_y: 1dp,
         hit_slop: 2dp,
         align_y: .center,
         skin: StudioSelectionSkin(selected: checked),
@@ -264,6 +262,7 @@ export component TimelineEditor(
     inout mode: String = state("DopeSheet"),
     inout? split_ratio: Number,
     playhead: Number = 0.0,
+    playhead_x: Length? = null,
     playing: Bool = false,
     show_transport: Bool = false,
     timecode: String? = null,
@@ -432,6 +431,7 @@ export component TimelineEditor(
                 track_width: track_width,
                 ticks: ruler,
                 playhead: playhead,
+                playhead_x: playhead_x,
                 loop_region: loop_region,
                 markers: markers,
             ) {
@@ -451,6 +451,7 @@ export component TimelineEditor(
                     rows: rows,
                     show_ruler: mode == "DopeSheet",
                     playhead: playhead,
+                    playhead_x: playhead_x,
                     ruler: ruler,
                     loop_region: loop_region,
                     markers: markers,
@@ -473,6 +474,7 @@ export component TimelineEditor(
                     curves_label: curves_label,
                     show_ruler: mode == "CurveEditor",
                     playhead: playhead,
+                    playhead_x: playhead_x,
                     ruler: ruler,
                     loop_region: loop_region,
                     markers: markers,

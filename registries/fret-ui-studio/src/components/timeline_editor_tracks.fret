@@ -90,12 +90,16 @@ export(package) component TimelineRuler(
     track_width: Length,
     ticks: List<TimelineRulerTick>,
     playhead: Number = 0.0,
+    playhead_x: Length? = null,
     loop_region: TimelineLoopRegion? = null,
     markers: List<TimelineMarker> = [],
 ) {
     event seek(time: Number)
     event select_marker(id: String)
     event loop_range_change(start: Number, end: Number)
+    let tick_origin = len(ticks) > 0 ? ticks[0].x : 0dp
+    let tick_step = len(ticks) >= 2 ? ticks[1].x - ticks[0].x : 72dp
+    let needle_x = playhead_x ?? max(0dp, tick_origin + tick_step * playhead)
 
     row(
         w: 1fr,
@@ -189,6 +193,7 @@ export(package) component TimelineRuler(
                         w: .fit,
                         anchor: .top_start,
                         offset_inline: tick.x + 4dp,
+                        offset_block: 3dp,
                         font_family: $StudioTokens.font.mono,
                         font_size: $StudioTokens.font.size_sm,
                         line_height: $StudioTokens.font.leading_none,
@@ -200,6 +205,28 @@ export(package) component TimelineRuler(
                     )
                 }
             }
+            frame(
+                key: "timeline_playhead_stem",
+                w: 2px,
+                h: 1fr,
+                anchor: .top_start,
+                offset_inline: max(0dp, needle_x - 1px),
+                bg: $StudioTokens.accent.primary,
+                hit: .none,
+                a11y: .decorative,
+            ) {}
+            frame(
+                key: "timeline_playhead_cap",
+                w: 8dp,
+                h: 7dp,
+                anchor: .top_start,
+                offset_inline: max(0dp, needle_x - 4dp),
+                offset_block: 1dp,
+                radius_bottom: $StudioTokens.radius.sm,
+                bg: $StudioTokens.accent.primary,
+                hit: .none,
+                a11y: .decorative,
+            ) {}
             for marker in markers key marker.id {
                 TimelineHitTarget(
                     key: "timeline_marker",
@@ -304,6 +331,7 @@ export component DopeSheet(
     track_width: Length = 112dp,
     show_ruler: Bool = true,
     playhead: Number = 0.0,
+    playhead_x: Length? = null,
     loop_region: TimelineLoopRegion? = null,
     markers: List<TimelineMarker> = [],
     ...root: Props<Layout, Paint, A11y>,
@@ -315,6 +343,9 @@ export component DopeSheet(
     event seek(time: Number)
     event select_marker(id: String)
     event loop_range_change(start: Number, end: Number)
+    let tick_origin = len(ruler) > 0 ? ruler[0].x : 0dp
+    let tick_step = len(ruler) >= 2 ? ruler[1].x - ruler[0].x : 72dp
+    let needle_x = playhead_x ?? max(0dp, tick_origin + tick_step * playhead)
 
     col(w: 1fr, h: 1fr, bg: $StudioTokens.surface.panel, ...root)
         as export part sheet: Skin<Paint> {
@@ -324,6 +355,7 @@ export component DopeSheet(
                 track_width: track_width,
                 ticks: ruler,
                 playhead: playhead,
+                playhead_x: playhead_x,
                 loop_region: loop_region,
                 markers: markers,
             ) as export part ruler = ruler: Skin<Paint> {
@@ -458,6 +490,16 @@ export component DopeSheet(
                     DopeSheetSurface(tracks_label: tracks_label)
                 }
                 fill overlay {
+                    frame(
+                        key: "timeline_dope_playhead",
+                        w: 2px,
+                        h: 1fr,
+                        anchor: .top_start,
+                        offset_inline: max(0dp, needle_x - 1px),
+                        bg: $StudioTokens.accent.primary,
+                        hit: .none,
+                        a11y: .decorative,
+                    ) {}
                     slot canvas
                 }
             }
@@ -471,6 +513,7 @@ export component CurveEditor(
     track_width: Length = 112dp,
     show_ruler: Bool = true,
     playhead: Number = 0.0,
+    playhead_x: Length? = null,
     loop_region: TimelineLoopRegion? = null,
     markers: List<TimelineMarker> = [],
     ...root: Props<Layout, Paint, A11y>,
@@ -478,6 +521,9 @@ export component CurveEditor(
     event seek(time: Number)
     event select_marker(id: String)
     event loop_range_change(start: Number, end: Number)
+    let tick_origin = len(ruler) > 0 ? ruler[0].x : 0dp
+    let tick_step = len(ruler) >= 2 ? ruler[1].x - ruler[0].x : 72dp
+    let needle_x = playhead_x ?? max(0dp, tick_origin + tick_step * playhead)
 
     col(w: 1fr, h: 1fr, bg: $StudioTokens.surface.panel, ...root)
         as export part editor: Skin<Paint> {
@@ -487,6 +533,7 @@ export component CurveEditor(
                 track_width: track_width,
                 ticks: ruler,
                 playhead: playhead,
+                playhead_x: playhead_x,
                 loop_region: loop_region,
                 markers: markers,
             ) as export part ruler = ruler: Skin<Paint> {
@@ -515,6 +562,16 @@ export component CurveEditor(
                     CurveEditorSurface(curves_label: curves_label)
                 }
                 fill overlay {
+                    frame(
+                        key: "timeline_curve_playhead",
+                        w: 2px,
+                        h: 1fr,
+                        anchor: .top_start,
+                        offset_inline: max(0dp, needle_x - 1px),
+                        bg: $StudioTokens.accent.primary,
+                        hit: .none,
+                        a11y: .decorative,
+                    ) {}
                     slot canvas
                 }
             }

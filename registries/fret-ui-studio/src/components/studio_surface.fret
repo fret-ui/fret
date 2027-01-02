@@ -1,0 +1,22 @@
+@fret(1)
+import { StudioTokens } from "../themes/dark.fret"
+
+export(package) struct StudioGlass {
+    bg: Color
+    blur: Length
+}
+
+export(package) fn studio_glass(
+    reduced_transparency: Bool,
+    high_contrast: Bool,
+    viewport: Bool = false,
+) -> StudioGlass = {
+    bg: reduced_transparency || high_contrast || $StudioTokens.high_contrast ? $StudioTokens.surface.overlay : (
+        viewport ? $StudioTokens.surface.viewport_hud : $StudioTokens.surface.overlay_frosted
+    ),
+    blur: reduced_transparency || high_contrast || $StudioTokens.high_contrast ? 0dp : (
+        viewport ? $StudioTokens.overlay.viewport_blur : $StudioTokens.overlay.blur
+    ),
+}
+
+export(package) fn studio_instant_motion(reduced_motion: Bool, high_contrast: Bool) -> Bool = reduced_motion || high_contrast || $StudioTokens.high_contrast

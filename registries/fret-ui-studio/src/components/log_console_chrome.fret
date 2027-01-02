@@ -20,9 +20,20 @@ export skin StudioLogFilterSkin {
     ...StudioSelectionSkin
     bg_clip: .padding_box
     @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
-    when .checked { border_color: $StudioTokens.border.strong }
-    when .pressed { @transition(prop: .bg, duration: 0ms, curve: .linear) }
-    when .high_contrast { bg_clip: .border_box }
+    when .checked && !.pressed {
+        bg: $StudioTokens.surface.control
+        border_color: $StudioTokens.border.default
+        color: $StudioTokens.text.primary
+    }
+    when .checked && .hover && !.pressed { bg: $StudioTokens.surface.hover }
+    when .pressed {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    when .high_contrast {
+        bg_clip: .border_box
+        when .checked { border_color: $StudioTokens.border.strong }
+    }
     when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
 }
 
