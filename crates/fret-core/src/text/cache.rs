@@ -231,8 +231,17 @@ fn shaping_variations(
 }
 
 fn cap_height_ratio(font: &FontRef<'_>, coords: LocationRef<'_>) -> Option<f32> {
-    let height = font.metrics(Size::new(1.0), coords).cap_height?;
-    (height.is_finite() && height > 0.0).then_some(height)
+    if let Some(height) = font.metrics(Size::new(1.0), coords).cap_height
+        && height.is_finite()
+        && height > 0.0
+    {
+        return Some(height);
+    }
+    // CSS Values 4 / OpenType fallback for OS/2 v0-v1 fonts without sCapHeight
+    // (such as DejaVu Sans): measure the actual 'H' glyph outline height.
+    let gid = font.charmap().map('H')?;
+    let bounds = font.glyph_metrics(Size::new(1.0), coords).bounds(gid)?;
+    (bounds.y_max.is_finite() && bounds.y_max > 0.0).then_some(bounds.y_max)
 }
 
 const FALLBACK_CAP_HEIGHT_RATIO: f32 = 0.7;

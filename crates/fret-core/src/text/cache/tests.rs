@@ -1634,3 +1634,36 @@ fn warmed_cjk_relayout_with_system_locale_defaults_allocates_nothing() {
         (0, 0)
     );
 }
+
+#[test]
+fn cap_height_ratio_falls_back_to_h_glyph_outline_for_os2_v1_fonts() {
+    let mut bytes = font_test_data::AHEM.to_vec();
+    let num_tables = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+    let mut patched = false;
+    for i in 0..num_tables {
+        let rec = 12 + i * 16;
+        if &bytes[rec..rec + 4] == b"OS/2" {
+            let offset = u32::from_be_bytes(bytes[rec + 8..rec + 12].try_into().unwrap()) as usize;
+            // Downgrade OS/2 to version 1 so sCapHeight is absent (as in DejaVu Sans).
+            bytes[offset] = 0;
+            bytes[offset + 1] = 1;
+            patched = true;
+            break;
+        }
+    }
+    assert!(patched, "AHEM test font must contain an OS/2 table");
+    let font = FontRef::new(&bytes).expect("patched AHEM remains a valid SFNT");
+    assert!(
+        font.metrics(Size::new(1.0), LocationRef::default())
+            .cap_height
+            .is_none(),
+        "OS/2 v1 must omit sCapHeight"
+    );
+    let ratio = super::cap_height_ratio(&font, LocationRef::default())
+        .expect("cap_height_ratio must measure glyph 'H' when sCapHeight is missing");
+    // AHEM's 'H' outline reaches y_max = 800 / 1000 = 0.8 (distinct from the 0.7 fallback).
+    assert!(
+        (ratio - 0.8).abs() < 1e-4,
+        "expected AHEM 'H' cap height ratio 0.8, got {ratio}"
+    );
+}
