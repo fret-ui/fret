@@ -1319,18 +1319,20 @@ impl UiTree {
     }
 
     pub(crate) fn dirty_hit_branch(&mut self, id: NodeId) {
+        self.dirty_hit_branch_with_root(id, None);
+    }
+
+    pub(crate) fn dirty_hit_branch_with_root(&mut self, id: NodeId, single_root: Option<NodeId>) {
         if self.spatial.hit.groups.is_empty()
             || self.spatial.hit.order != Some(self.paint_order_revision())
         {
             return;
         }
-        if self.layers.len() == 0
-            && let Some(dirty_root) = self.spatial.hit.dirty_root
+        if let Some(root) = single_root
+            && self.spatial.hit.dirty_root == Some(root)
+            && !self.is_exiting_snapshot(id)
         {
-            let mut roots = self.layout.root_ids();
-            if roots.next() == Some(dirty_root) && roots.next().is_none() {
-                return;
-            }
+            return;
         }
         let root = self.ancestors(id).last().unwrap_or(id);
         if self
@@ -1822,7 +1824,7 @@ impl UiTree {
     }
 
     pub(crate) fn write_local_bounds(&mut self, id: NodeId, local: Rect) -> bool {
-        let changed = self.write_local_bounds_in_layout(id, local, false, &mut None);
+        let changed = self.write_local_bounds_in_layout(id, local, false, &mut None, None);
         if changed {
             self.invalidate_affines();
         }
@@ -1836,18 +1838,13 @@ impl UiTree {
         local: Rect,
         defer_flip: bool,
         invalidated: &mut Option<(NodeId, u64)>,
+        single_root: Option<NodeId>,
     ) -> bool {
         let Some(old) = self.local_bounds(id) else {
             return false;
         };
         if old != local {
-            if !(local.width > 0.0
-                && local.height > 0.0
-                && local.width.is_finite()
-                && local.height.is_finite())
-            {
-                self.capture_collapsing_shared_element(id, local);
-            }
+            self.capture_collapsing_shared_element(id, local);
             if self.motion.flips.contains(id) {
                 self.retain_glide_start(id);
             } else if !self.motion.glide_starts.is_empty()
@@ -1859,7 +1856,7 @@ impl UiTree {
         self.note(id, Caps::LAID_OUT);
         let changed = self.spatial.write(id, local);
         if changed {
-            self.dirty_hit_branch(id);
+            self.dirty_hit_branch_with_root(id, single_root);
             // Normalize only the comparison passed to the vertical index.
             // The published bounds and all geometry observers keep both widths.
             let mut prior_band = old;
@@ -3503,6 +3500,48 @@ mod tests {
                 "nested local portal depth={depth} must traverse linearly (<= {max_linear}), got {visits}"
             );
         }
+    }
+
+    #[test]
+    fn dirty_hit_branch_with_exiting_root_snapshot_invalidates_hit_bands() {
+        let mut tree = UiTree::new();
+        let clip_style = NodeStyle::default().with(|s| s.clip_children = true);
+        let live_root = tree.spawn(NodeKind::Box, clip_style.clone());
+        tree.set_bounds(live_root, Rect::new(0.0, 0.0, 200.0, 400.0));
+        for i in 0..super::BAND_THRESHOLD {
+            let child = tree
+                .spawn_child(live_root, NodeKind::Box, NodeStyle::default())
+                .unwrap();
+            tree.set_bounds(child, Rect::new(0.0, i as f32 * 4.0, 100.0, 4.0));
+        }
+
+        let exiting_root = tree.spawn(NodeKind::Box, clip_style);
+        tree.set_bounds(exiting_root, Rect::new(0.0, 0.0, 200.0, 400.0));
+        let exiting_child = tree
+            .spawn_child(exiting_root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        tree.set_bounds(exiting_child, Rect::new(0.0, 0.0, 100.0, 20.0));
+
+        // Freeze exiting_root as an exit snapshot so live_root is the only remaining
+        // active layout root, while exiting_child still belongs to exiting_root lexically.
+        assert!(tree.reserve_exit_snapshots(4));
+        assert!(tree.begin_exit_snapshot(exiting_root, 1).is_some());
+        tree.refresh_hit_bands();
+        assert!(!tree.spatial.hit.groups.is_empty());
+        assert_eq!(tree.spatial.hit.order, Some(tree.paint_order_revision()));
+
+        // Marking live_root dirty first sets dirty_root = Some(live_root).
+        tree.dirty_hit_branch_with_root(live_root, Some(live_root));
+        assert_eq!(tree.spatial.hit.dirty_root, Some(live_root));
+        assert!(tree.spatial.hit.order.is_some());
+
+        // Marking a descendant of the exiting root snapshot must NOT short-circuit on
+        // single_root == live_root; it must detect a second root and invalidate hit bands.
+        tree.dirty_hit_branch_with_root(exiting_child, Some(live_root));
+        assert!(
+            tree.spatial.hit.order.is_none(),
+            "dirtying an exiting root snapshot descendant must invalidate hit bands"
+        );
     }
 }
 #[test]

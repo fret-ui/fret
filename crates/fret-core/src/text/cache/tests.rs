@@ -1674,7 +1674,7 @@ fn feature_family_cache_hits_with_zero_allocations_and_invalidates_on_font_chang
     cache.register_font_bytes(ttf_noto_sans::REGULAR);
 
     let style = TextStyle::default().with(|s| {
-        s.font_family = "Noto Sans, sans-serif".into();
+        s.font_family = "sans-serif".into();
         s.font_features.push((*b"ss01", 1));
     });
     let resolved = style.resolved(14.0);
@@ -1697,17 +1697,36 @@ fn feature_family_cache_hits_with_zero_allocations_and_invalidates_on_font_chang
     });
     assert_eq!((counts.count_total, counts.bytes_total), (0, 0));
 
-    // Registering a new font advances font_db_rev and invalidates the cached family entry.
+    // Replacing the font collection must invalidate the cached result for the EXACT same key.
     let prev_rev = cache.font_db_rev();
+    cache.font_collection_mut().clear();
     cache.register_font_bytes(font_test_data::AHEM);
     assert_ne!(cache.font_db_rev(), prev_rev);
-    let ahem_style = TextStyle::default().with(|s| {
-        s.font_family = "Ahem".into();
+    let after = cache.shaper.feature_family(resolved, None).unwrap();
+    assert_ne!(
+        after.0.blob.id(),
+        first.0.blob.id(),
+        "same query key must resolve to the newly registered font after invalidation"
+    );
+
+    // Oversized family strings (> 256 bytes) must bypass family_cache.
+    let long_family = format!("{}, sans-serif", "x".repeat(300));
+    let long_style = TextStyle::default().with(|s| {
+        s.font_family = long_family.into();
         s.font_features.push((*b"ss01", 1));
     });
-    let after = cache
-        .shaper
-        .feature_family(ahem_style.resolved(14.0), None)
-        .unwrap();
-    assert_ne!(after.0.blob.id(), first.0.blob.id());
+    let cached_before = cache.shaper.fallbacks.family_cache_len();
+    assert!(
+        cache
+            .shaper
+            .feature_family(long_style.resolved(14.0), None)
+            .is_some()
+    );
+    assert_eq!(cache.shaper.fallbacks.family_cache_len(), cached_before);
+
+    // Zero-budget caches must not retain entries in family_cache.
+    let mut zero = TextLayoutCache::with_budget(0);
+    zero.register_font_bytes(ttf_noto_sans::REGULAR);
+    assert!(zero.shaper.feature_family(resolved, None).is_some());
+    assert_eq!(zero.shaper.fallbacks.family_cache_len(), 0);
 }

@@ -55,8 +55,12 @@ impl NumericLine {
             return true;
         }
         let target = match width {
-            AvailableSpace::Definite(w) if (w * self.scale).is_finite() => {
-                Some((w * self.scale).max(0.0).to_bits())
+            AvailableSpace::Definite(w) => {
+                let physical = w * self.scale;
+                if physical.is_finite() && physical >= f32::MAX {
+                    return false;
+                }
+                physical.is_finite().then(|| physical.max(0.0).to_bits())
             }
             _ => None,
         };
@@ -207,7 +211,15 @@ impl TextShaper {
             (
                 Alignment::End | Alignment::Right | Alignment::Center,
                 AvailableSpace::Definite(w),
-            ) if (w * scale).is_finite() => Some((w * scale).max(0.0)),
+            ) => {
+                let physical = w * scale;
+                // Parley treats max_advance >= f32::MAX as unbounded width; fall back
+                // cleanly so width_key and alignment offset stay exact.
+                if physical.is_finite() && physical >= f32::MAX {
+                    return None;
+                }
+                physical.is_finite().then(|| physical.max(0.0))
+            }
             _ => None,
         };
         let (advance, offset) = if let Some(target) = aligned_box {
@@ -501,7 +513,14 @@ impl TextShaper {
         self.record_reshape(key);
         self.build(&mut layout, text, None, None, style, scale);
         layout.break_all_lines(None);
-        let glyphs = self.numeric_glyphs(&layout, text, style, &primary, (&chars, &ids, proof));
+        let glyphs = self.numeric_glyphs(
+            &layout,
+            text,
+            style,
+            &primary,
+            coords,
+            (&chars, &ids, proof),
+        );
         self.probe_layout = layout;
         Some((mask, ProfileData::Ready(glyphs?)))
     }
@@ -512,6 +531,7 @@ impl TextShaper {
         text: &str,
         style: ResolvedTextStyle<'_>,
         primary: &QueryFont,
+        coords: LocationRef<'_>,
         (chars, ids, proof): (&[char], &[u16], font_proof::Proof),
     ) -> Option<NumericGlyphs> {
         let scale = layout.scale();
@@ -522,12 +542,19 @@ impl TextShaper {
             return None;
         };
         let font = run.run().font();
+        let proved_coords = coords.coords();
+        let shaped_coords = run.run().normalized_coords();
+        let coords_match = (0..proved_coords.len().max(shaped_coords.len())).all(|i| {
+            proved_coords.get(i).map_or(0_i16, |c| c.to_bits())
+                == shaped_coords.get(i).map_or(0_i16, |c| c.to_bits())
+        });
         if layout.len() != 1
             || layout.is_rtl()
             || items.next().is_some()
             || run.offset() != 0.0
             || font.data.id() != primary.blob.id()
             || font.index != primary.index
+            || !coords_match
         {
             return None;
         }
@@ -1030,7 +1057,14 @@ mod tests {
                     for scale in [1.0, 1.25] {
                         let resolved = style.resolved(14.0);
                         for &text in samples {
-                            for width in [None, Some(120.0), Some(200.0), Some(40.0)] {
+                            for width in [
+                                None,
+                                Some(120.0),
+                                Some(200.0),
+                                Some(40.0),
+                                Some(f32::MAX),
+                                Some(f32::INFINITY),
+                            ] {
                                 let a = actual.shape(
                                     key,
                                     text.into(),
@@ -1144,6 +1178,83 @@ mod tests {
                 &["42", "$4,998.97", "#10200", "98.5%"],
                 true,
             );
+        }
+    }
+
+    #[test]
+    fn variable_font_mismatched_normalized_coords_falls_back_to_parley() {
+        use parley::fontique::{FontInfoOverride, UnicodeRangeSet};
+        use std::sync::Arc;
+
+        // Strip GPOS from InterVariable-subset so font_proof itself passes, leaving
+        // normalized_coords verification as the sole guard against mismatched axes.
+        let mut bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/InterVariable-subset.ttf"
+        ))
+        .unwrap();
+        let num_tables = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+        for i in 0..num_tables {
+            let rec = 12 + i * 16;
+            if &bytes[rec..rec + 4] == b"GPOS" {
+                bytes[rec..rec + 4].copy_from_slice(b"XXXX");
+                break;
+            }
+        }
+        let shared_blob = super::super::Blob::new(Arc::new(bytes));
+        let space_only = UnicodeRangeSet::new(std::iter::once(u32::from(' ')..=u32::from(' ')));
+        let bold_axes = [(skrifa::Tag::new(b"wght"), 700.0)];
+
+        let setup = |cache: &mut TextLayoutCache| {
+            // Primary family covers only space at default weight; fallback family shares
+            // the exact same Blob + face index with a different wght axis override.
+            cache.font_collection_mut().register_fonts(
+                shared_blob.clone(),
+                Some(FontInfoOverride {
+                    family_name: Some("PrimaryVar"),
+                    unicode_range: Some(&space_only),
+                    ..Default::default()
+                }),
+            );
+            cache.font_collection_mut().register_fonts(
+                shared_blob.clone(),
+                Some(FontInfoOverride {
+                    family_name: Some("FallbackVar"),
+                    axes: Some(&bold_axes),
+                    ..Default::default()
+                }),
+            );
+        };
+        let mut actual = TextLayoutCache::new();
+        let mut oracle = TextLayoutCache::new();
+        setup(&mut actual);
+        setup(&mut oracle);
+
+        let style = TextStyle::default().with(|s| s.font_family = "PrimaryVar, FallbackVar".into());
+        let resolved = style.resolved(14.0);
+        let key = key();
+        for text in ["42", "10200", "9876543210"] {
+            let a = actual.shape(
+                key,
+                text.into(),
+                resolved,
+                (Some(160.0), 1.0),
+                super::super::TextPresentation::default(),
+                (super::super::ShapePurpose::Display, false),
+            );
+            let b = oracle.shape(
+                key,
+                text.into(),
+                resolved,
+                (Some(160.0), 1.0),
+                super::super::TextPresentation::default(),
+                (super::super::ShapePurpose::Display, true),
+            );
+            assert!(
+                a.numeric.is_none(),
+                "mismatched normalized_coords on shared Blob must reject NumericProfile"
+            );
+            assert_eq!(a.glyphs, b.glyphs, "{text:?}");
         }
     }
 }

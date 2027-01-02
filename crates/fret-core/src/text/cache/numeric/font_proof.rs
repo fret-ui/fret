@@ -264,8 +264,12 @@ fn condition_set_matches(
 ) -> Option<bool> {
     let cs = Table(fv.0.get(cond_set_offset..)?);
     let count = cs.count(0)?;
+    let min_offset = 2usize.checked_add(count.checked_mul(4)?)?;
     for index in 0..count {
         let cond_off = cs.u32(2 + index * 4)? as usize;
+        if cond_off < min_offset {
+            return None;
+        }
         let cond = Table(cs.0.get(cond_off..)?);
         if cond.u16(0)? != 1 {
             return None;
@@ -305,10 +309,16 @@ fn active_feature_substitutions<'a>(
     if record_count > 4096 {
         return None;
     }
+    let min_rec_offset = 8usize.checked_add(record_count.checked_mul(8)?)?;
     for index in 0..record_count {
         let at = 8 + index * 8;
         let cond_off = fv.u32(at)? as usize;
         let sub_off = fv.u32(at + 4)? as usize;
+        if (cond_off != 0 && cond_off < min_rec_offset)
+            || (sub_off != 0 && sub_off < min_rec_offset)
+        {
+            return None;
+        }
         let matches = cond_off == 0 || condition_set_matches(fv, cond_off, coords)?;
         if !matches {
             continue;
@@ -319,10 +329,14 @@ fn active_feature_substitutions<'a>(
                 return None;
             }
             let sub_count = sub.count(4)?;
+            let min_alt_offset = 6usize.checked_add(sub_count.checked_mul(6)?)?;
             for s in 0..sub_count {
                 let sat = 6 + s * 6;
                 let feature_index = usize::from(sub.u16(sat)?);
                 let alt_off = sub.u32(sat + 2)? as usize;
+                if alt_off < min_alt_offset {
+                    return None;
+                }
                 let alt = Table(sub.0.get(alt_off..)?);
                 *subs.get_mut(feature_index)? = Some(alt);
             }
@@ -503,7 +517,7 @@ fn pair_positions(data: Table<'_>, ids: &[u16], proof: &mut Proof) -> Option<()>
         if !matches!(data.u16(4)?, 4 | 0x40 | 0x44) {
             return None;
         }
-        table.u16(at)?;
+        table.0.get(at..at.checked_add(stride)?)?;
         if left < 10 || right < 10 {
             return proof.exclude(left, right);
         }

@@ -1040,6 +1040,7 @@ impl TextShaper {
     fn new(
         fonts: FontContext,
         system_fonts: bool,
+        cache_families: bool,
         short_layouts: ShortLayouts,
         numeric_profiles: NumericProfiles,
     ) -> Self {
@@ -1049,7 +1050,7 @@ impl TextShaper {
             dictionary_provider: None,
             probe_layout: TextLayout::new(),
             reflow_advances: Vec::new(),
-            fallbacks: fallback::FontFallbacks::new(system_fonts),
+            fallbacks: fallback::FontFallbacks::new(system_fonts, cache_families),
             font_db_rev: 0,
             shape_count: 0,
             #[cfg(test)]
@@ -1319,6 +1320,25 @@ impl TextShaper {
         (presentation, usage): (TextPresentation, PrepareUse),
         isolates: impl FnOnce() -> Option<&'a IsolateSpans>,
     ) -> bool {
+        self.prepare_inner(
+            key,
+            entry,
+            content,
+            (style, scale),
+            (presentation, usage, true),
+            isolates,
+        )
+    }
+
+    fn prepare_inner<'a>(
+        &mut self,
+        key: LayoutKey,
+        entry: &mut CachedTextLayout,
+        content: TextContent<'_>,
+        (style, scale): (ResolvedTextStyle<'_>, f32),
+        (presentation, usage, allow_ghost_probe): (TextPresentation, PrepareUse, bool),
+        isolates: impl FnOnce() -> Option<&'a IsolateSpans>,
+    ) -> bool {
         let style = presentation.shaping_style(style);
         let (full_text, rich) = match content {
             TextContent::Plain(text) => (text, None),
@@ -1524,8 +1544,10 @@ impl TextShaper {
             || !text_changed
             || entry.changing_misses < CHANGING_MISS_LIMIT;
         if use_short_cache
-            && let Some((shared, canonical)) =
-                short.and_then(|slot| self.short_layouts.shape(slot, text, style, scale))
+            && let Some((shared, canonical)) = short.and_then(|slot| {
+                self.short_layouts
+                    .shape_with_touch(slot, text, style, scale, allow_ghost_probe)
+            })
         {
             entry.layout_bytes = shared.layout_bytes;
             entry.layout = Arc::clone(&shared.layout);
@@ -1571,7 +1593,17 @@ impl TextShaper {
             {
                 let (allow, touched) = match usage.measurement {
                     Some(measurement) => (true, measurement.promoted_short),
-                    None => self.short_layouts.check_admit(slot, text, style, scale),
+                    None => {
+                        let (_, allow_shape, promoted) = self.short_layouts.check_admit(
+                            slot,
+                            text,
+                            style,
+                            scale,
+                            entry.layout_bytes,
+                            allow_ghost_probe,
+                        );
+                        (allow_shape, promoted)
+                    }
                 };
                 if allow {
                     self.short_layouts.insert_with_touch(
@@ -2202,7 +2234,13 @@ impl TextLayoutCache {
         let measure_cap = if bytes >= 256 * 1024 { bytes / 4 } else { 0 };
         let system_fonts = db.uses_system_fonts();
         Self {
-            shaper: TextShaper::new(db.context(), system_fonts, short_layouts, numeric_profiles),
+            shaper: TextShaper::new(
+                db.context(),
+                system_fonts,
+                bytes != 0,
+                short_layouts,
+                numeric_profiles,
+            ),
             database: db,
             entries: Entries::new(shared_budget),
             placeholders: Entries::new(placeholder_bytes),
@@ -2615,8 +2653,9 @@ impl TextLayoutCache {
         }
         let (bounds, style) = tree.text_layout_inputs(id);
         let style = display_shaping_style(style, presentation.editable);
+        let allow_ghost_probe = !self.measured_matches(key, content, style, scale);
         let entry = self.entries.begin(key);
-        self.shaper.prepare(
+        self.shaper.prepare_inner(
             key,
             entry,
             content,
@@ -2628,6 +2667,7 @@ impl TextLayoutCache {
                     shared: tree.text_edit(id).is_none() && !tree.has_active_text_decorations(id),
                     numeric_width: None,
                 },
+                allow_ghost_probe,
             ),
             || self.trees.get(&key.0)?.isolates.get(&key.1),
         );
@@ -3339,6 +3379,39 @@ impl TextLayoutCache {
         .size
     }
 
+    pub(crate) fn prefers_direct_definite_measure(
+        text: &str,
+        style: ResolvedTextStyle<'_>,
+    ) -> bool {
+        style.wraps()
+            && style.alignment == Alignment::Start
+            && style.direction != TextDirection::Rtl
+            && style.letter_spacing == 0.0
+            && style.word_spacing == 0.0
+            && style.overflow_wrap == super::OverflowWrap::Normal
+            && style.max_lines.is_none()
+            && !style.text_overflow.is_ellipsis()
+            && matches!(style.text_box_trim, TextBoxTrim::Auto | TextBoxTrim::None)
+            && text.len().saturating_mul(256) > MEASURE_SCRATCH_BUDGET
+    }
+
+    fn measured_matches(
+        &self,
+        key: LayoutKey,
+        content: TextContent<'_>,
+        style: ResolvedTextStyle<'_>,
+        scale: f32,
+    ) -> bool {
+        let mut variations = FontVariationSettings::new();
+        MeasureInput::new(content, style, scale, self.font_db_rev(), &mut variations).is_some_and(
+            |input| {
+                self.measured
+                    .get(key)
+                    .is_some_and(|entry| entry.matches(input))
+            },
+        )
+    }
+
     // Culling is read-only. Do not promote a shared measurement to either LRU.
     fn paint_metrics(
         &self,
@@ -3412,7 +3485,9 @@ impl TextLayoutCache {
         };
         let mut previous = self.measured.get_mut(key);
         let mut metrics = measured::Metrics::default();
+        let mut same_node_measured = false;
         if let Some(entry) = previous.as_deref_mut().filter(|entry| entry.matches(input)) {
+            same_node_measured = true;
             metrics = *entry.metrics;
             let had_units = entry.units.is_some();
             if let Some(size) = metrics.get(available_width, input.scale).or_else(|| {
@@ -3476,9 +3551,13 @@ impl TextLayoutCache {
                 .metrics_slot(input.text, input.style, input.scale)
         };
         let shared = home.and_then(|slot| {
-            self.shaper
-                .short_layouts
-                .find(slot, input.text, input.style, input.scale)
+            self.shaper.short_layouts.find_with_touch(
+                slot,
+                input.text,
+                input.style,
+                input.scale,
+                !same_node_measured,
+            )
         });
         // Only the node's own measured history is evidence of churn. A scratch
         // shape can belong to any node, and may not survive the last probe.
@@ -3515,6 +3594,22 @@ impl TextLayoutCache {
                 return Some(size);
             }
         }
+        if !had_shared
+            && let Some((staged_metrics, units)) =
+                self.shaper.short_layouts.peek_staged_paragraph(input)
+        {
+            let mut merged = metrics;
+            merged.merge(staged_metrics);
+            if let Some(size) = merged.get(available_width, input.scale).or_else(|| {
+                let physical = paragraph_width?;
+                Some(merged.reflow(&units, physical, input.scale))
+            }) {
+                self.entries.discard_transient();
+                self.store_paragraph(key, input, merged, changing_misses, Some(units));
+                self.sync_entry_budget();
+                return Some(size);
+            }
+        }
         let repeated_width_miss = paragraph && metrics.definite.is_some();
         let display = self.entries.get(key);
         let resident = display.is_some();
@@ -3522,28 +3617,52 @@ impl TextLayoutCache {
             .or(self.measure_scratch.as_ref())
             .map_or(0, |entry| entry.changing_misses);
         let admit_key = changing_misses < CHANGING_MISS_LIMIT && misses < CHANGING_MISS_LIMIT;
-        let (admit_short, promoted_short) = if admit_key
-            && !had_shared
-            && let Some(slot) = home
-        {
-            self.shaper
-                .short_layouts
-                .check_admit(slot, input.text, input.style, input.scale)
-        } else {
-            (admit_key, false)
-        };
-        // Only build a new projection after template and exact-key lookup.
-        // A prior definite measurement without units already tried this shape.
-        if let Some(physical) = paragraph_width
+        let will_measure_paragraph = paragraph_width.is_some()
             && admit_key
             && template.is_none()
             && metrics.definite.is_none()
-            && (paragraph || metrics.single_line.is_some())
-            && let Some(size) =
-                self.measure_paragraph(key, input, physical, metrics, changing_misses, home)
+            && (paragraph || metrics.single_line.is_some());
+        let wants_shape = input.text.len().saturating_mul(256) <= MEASURE_SCRATCH_BUDGET;
+        let est_payload_bytes = if will_measure_paragraph {
+            // Upper bound on BreakUnits::bytes() (4B advance + 1B code per byte + header).
+            input.text.len().saturating_mul(8).saturating_add(256)
+        } else if wants_shape && template.is_none() {
+            (size_of::<TextLayout>() + 2 * size_of::<usize>())
+                .saturating_add(input.text.len().saturating_add(1).saturating_mul(256))
+        } else {
+            0
+        };
+        let (admit_key_short, admit_payload_short, promoted_short) =
+            if admit_key && let Some(slot) = home {
+                self.shaper.short_layouts.check_admit(
+                    slot,
+                    input.text,
+                    input.style,
+                    input.scale,
+                    est_payload_bytes,
+                    !same_node_measured,
+                )
+            } else {
+                (false, false, false)
+            };
+        // Only build a new projection after template and exact-key lookup.
+        // A prior definite measurement without units already tried this shape.
+        if let Some(physical) = paragraph_width
+            && will_measure_paragraph
+            && let Some(size) = self.measure_paragraph(
+                key,
+                input,
+                physical,
+                metrics,
+                changing_misses,
+                (admit_key_short && admit_payload_short)
+                    .then_some(home)
+                    .flatten(),
+            )
         {
             return Some(size);
         }
+        let admit_shape_short = wants_shape && admit_payload_short;
         let entry = if resident {
             self.entries.begin(key)
         } else {
@@ -3573,8 +3692,7 @@ impl TextLayoutCache {
                     measurement: Some(MeasureSharing {
                         numeric,
                         home,
-                        admit_shape: admit_short
-                            && input.text.len().saturating_mul(256) <= MEASURE_SCRATCH_BUDGET,
+                        admit_shape: admit_shape_short,
                         promoted_short,
                     }),
                     shared: true,
@@ -3623,8 +3741,8 @@ impl TextLayoutCache {
             && let Some(shared) = self.shaper.short_layouts.measure_with_touch(
                 slot,
                 input,
-                admit_short,
-                promoted_short,
+                admit_key_short,
+                (had_shared && !same_node_measured) || promoted_short,
             )
         {
             if entry.numeric.is_none() {
@@ -3828,6 +3946,9 @@ impl TextLayoutCache {
         {
             self.sync_entry_budget();
         }
+        let allow_ghost_probe = placeholder
+            || purpose != ShapePurpose::Display
+            || !self.measured_matches(key, content, style, scale);
         let entries = if placeholder {
             &mut self.placeholders
         } else {
@@ -3844,12 +3965,12 @@ impl TextLayoutCache {
                 && !has_overlay)
                 .then(|| max_width.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite)),
         };
-        let updated = self.shaper.prepare(
+        let updated = self.shaper.prepare_inner(
             key,
             entry,
             content,
             (style, scale),
-            (presentation, usage),
+            (presentation, usage, allow_ghost_probe),
             || {
                 if placeholder {
                     None

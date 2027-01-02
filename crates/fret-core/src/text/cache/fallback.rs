@@ -188,6 +188,7 @@ impl FamilyChain {
 }
 
 const MAX_FAMILY_CACHE: usize = 16;
+const MAX_FAMILY_CACHE_KEY_BYTES: usize = 256;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct FamilyQueryAttrs {
@@ -229,13 +230,17 @@ pub(super) struct FontFallbacks {
     general: FamilyChain,
     tail: FamilyChain,
     routes: RouteRanges,
+    family_cache_enabled: bool,
     family_cache_rev: Option<u64>,
     family_cache: Vec<FamilyCacheEntry>,
 }
 
 impl FontFallbacks {
-    pub(super) fn new(system_fonts: bool) -> Self {
-        let mut fallbacks = Self::default();
+    pub(super) fn new(system_fonts: bool, cache_families: bool) -> Self {
+        let mut fallbacks = Self {
+            family_cache_enabled: cache_families,
+            ..Self::default()
+        };
         if system_fonts {
             fallbacks
                 .tail
@@ -247,6 +252,11 @@ impl FontFallbacks {
     pub(super) fn clear_family_cache(&mut self) {
         self.family_cache.clear();
         self.family_cache_rev = None;
+    }
+
+    #[cfg(test)]
+    pub(super) fn family_cache_len(&self) -> usize {
+        self.family_cache.len()
     }
 }
 
@@ -419,12 +429,15 @@ impl TextShaper {
         span: Option<&str>,
         select: impl FnOnce(&mut Query<'_>) -> Option<QueryFont>,
     ) -> Option<(QueryFont, FamilyInfo)> {
+        let family_str = span.unwrap_or(style.font_family.as_str());
+        if !self.fallbacks.family_cache_enabled || family_str.len() > MAX_FAMILY_CACHE_KEY_BYTES {
+            return self.first_family(style, span, select);
+        }
         if self.fallbacks.family_cache_rev != Some(self.font_db_rev) {
             self.fallbacks.family_cache.clear();
             self.fallbacks.family_cache_rev = Some(self.font_db_rev);
         }
         let attrs = FamilyQueryAttrs::new(feature_mode, span.is_some(), style);
-        let family_str = span.unwrap_or(style.font_family.as_str());
         if let Some(index) = self
             .fallbacks
             .family_cache

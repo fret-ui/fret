@@ -1,7 +1,7 @@
 use std::{
     hash::{Hash, Hasher},
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicUsize, Ordering::Relaxed},
     },
 };
@@ -148,6 +148,14 @@ pub(super) struct SharedLine {
     touched: bool,
 }
 
+struct StagedParagraph {
+    text: Box<str>,
+    style: TextStyle,
+    scale: f32,
+    metrics: Metrics,
+    units: Weak<BreakUnits>,
+}
+
 /// Independent clocks over a single exact-key arena. Glyph eviction leaves
 /// the much cheaper measurements intact. Hash chains share the entire slot
 /// arena, so colliding labels can coexist even at high occupancy. The font
@@ -166,6 +174,7 @@ pub(super) struct ShortLayouts {
     unit_bytes: Option<Arc<AtomicUsize>>,
     heads: Vec<u16>,
     ghost: Vec<[u32; 4]>,
+    staged_paragraph: Option<StagedParagraph>,
 }
 
 impl ShortLayouts {
@@ -194,6 +203,7 @@ impl ShortLayouts {
             unit_bytes: None,
             heads: Vec::new(),
             ghost: Vec::new(),
+            staged_paragraph: None,
         }
     }
 
@@ -219,6 +229,18 @@ impl ShortLayouts {
                 .map_or(0, |bytes| UNIT_COUNTER_BYTES + bytes.load(Relaxed))
     }
 
+    fn shape_soft_budget(&self) -> usize {
+        let payload = self.payload_budget();
+        if self.ghost_budget() == 0 {
+            payload
+        } else {
+            // Reserve modest headroom for keys and metrics so one-shot keys never
+            // sweep-evict hot resident shapes before the slot arena fills.
+            let key_headroom = (self.slot_count * 32).min(payload / 8);
+            payload.saturating_sub(key_headroom)
+        }
+    }
+
     fn entry_limit(&self) -> usize {
         self.payload_budget()
             .min(MAX_SLOT_BYTES - size_of::<Option<SharedLine>>())
@@ -234,6 +256,7 @@ impl ShortLayouts {
         self.slots.clear();
         self.heads.clear();
         self.ghost.clear();
+        self.staged_paragraph = None;
         self.occupied = 0;
         self.used_bytes = 0;
         self.hand = 0;
@@ -242,34 +265,13 @@ impl ShortLayouts {
         self.measurement_bytes = 0;
     }
 
-    /// Eviction-gated 2-hit ghost admission check.
-    ///
-    /// Returns `(allow, promoted)`:
-    /// - `(true, false)` when an empty slot or non-evicting admission is available (first-hit fill).
-    /// - `(true, true)` when eviction is required and the key fingerprint was already seen in the
-    ///   bounded ghost table (second-hit promotion).
-    /// - `(false, false)` when eviction is required for a first-seen key; records its fingerprint
-    ///   in the ghost table and preserves all resident slots.
-    pub(super) fn check_admit(
+    fn probe_ghost(
         &mut self,
         home: usize,
         text: &str,
         style: ResolvedTextStyle<'_>,
         scale: f32,
-    ) -> (bool, bool) {
-        if home >= self.slot_count || self.ghost_budget() == 0 {
-            return (true, false);
-        }
-        if self.index(home, text, style, scale).is_some() {
-            return (true, false);
-        }
-        let bytes = key_bytes(text, style);
-        let remaining = self.payload_budget().saturating_sub(bytes);
-        let needs_eviction = self.occupied >= self.slot_count
-            || self.used_bytes.saturating_sub(self.shape_bytes) > remaining;
-        if !needs_eviction {
-            return (true, false);
-        }
+    ) -> bool {
         if self.ghost.is_empty() {
             self.ghost.reserve_exact(self.slot_count);
             self.ghost.resize(self.slot_count, [0; 4]);
@@ -278,11 +280,81 @@ impl ShortLayouts {
         let bucket = &mut self.ghost[home];
         if let Some(pos) = bucket.iter().position(|&tag| tag == fp) {
             bucket[pos] = 0;
-            return (true, true);
+            return true;
         }
         bucket.rotate_right(1);
         bucket[0] = fp;
-        (false, false)
+        false
+    }
+
+    /// Eviction-gated 2-hit ghost admission check for keys and optional shapes.
+    ///
+    /// Returns `(allow_key, allow_shape, promoted)`:
+    /// - When `allow_ghost_probe == false` (same-node repeat probe or Layout->Paint on an
+    ///   already-measured node), never promotes via the ghost table under eviction pressure.
+    /// - Separates key/metrics admission from shape admission so medium one-shot strings
+    ///   cannot sweep-evict hot resident `SharedShape`s while still allowing cheap keys into
+    ///   unused headroom.
+    pub(super) fn check_admit(
+        &mut self,
+        home: usize,
+        text: &str,
+        style: ResolvedTextStyle<'_>,
+        scale: f32,
+        shape_bytes: usize,
+        allow_ghost_probe: bool,
+    ) -> (bool, bool, bool) {
+        if home >= self.slot_count || self.ghost_budget() == 0 {
+            return (true, shape_bytes != 0, false);
+        }
+        let existing = self.index(home, text, style, scale);
+        let key = if existing.is_some() {
+            0
+        } else {
+            key_bytes(text, style)
+        };
+        let payload = self.payload_budget();
+        let needs_key_eviction = existing.is_none()
+            && (self.occupied >= self.slot_count || self.used_bytes.saturating_add(key) > payload);
+        let needs_shape_eviction = shape_bytes != 0
+            && (needs_key_eviction
+                || self
+                    .used_bytes
+                    .saturating_add(key)
+                    .saturating_add(shape_bytes)
+                    > self.shape_soft_budget());
+        if !needs_key_eviction && !needs_shape_eviction {
+            return (true, shape_bytes != 0, false);
+        }
+        if let Some(i) = existing
+            && self.slots[i].as_ref().is_some_and(|line| line.touched)
+        {
+            // Resident key was already hit at least twice; allow upgrading it with a shape.
+            return (true, shape_bytes != 0, true);
+        }
+        if !allow_ghost_probe {
+            return (!needs_key_eviction, false, false);
+        }
+        if self.probe_ghost(home, text, style, scale) {
+            (true, shape_bytes != 0, true)
+        } else {
+            (!needs_key_eviction, false, false)
+        }
+    }
+
+    pub(super) fn peek_staged_paragraph(
+        &self,
+        input: super::MeasureInput<'_>,
+    ) -> Option<(Metrics, Arc<BreakUnits>)> {
+        let staged = self.staged_paragraph.as_ref()?;
+        if staged.text.as_ref() != input.text
+            || staged.scale != input.scale
+            || staged.style.font_size != Length::Px(input.style.font_size)
+            || staged.style.resolved(input.style.font_size) != input.style
+        {
+            return None;
+        }
+        Some((staged.metrics, staged.units.upgrade()?))
     }
 
     pub(super) fn slot(
@@ -365,9 +437,22 @@ impl ShortLayouts {
         style: ResolvedTextStyle<'_>,
         scale: f32,
     ) -> Option<&mut SharedLine> {
+        self.find_with_touch(home, text, style, scale, true)
+    }
+
+    pub(super) fn find_with_touch(
+        &mut self,
+        home: usize,
+        text: &str,
+        style: ResolvedTextStyle<'_>,
+        scale: f32,
+        touch: bool,
+    ) -> Option<&mut SharedLine> {
         let i = self.index(home, text, style, scale)?;
         let line = self.slots[i].as_mut()?;
-        line.touched = true;
+        if touch {
+            line.touched = true;
+        }
         Some(line)
     }
 
@@ -397,9 +482,24 @@ impl ShortLayouts {
         style: ResolvedTextStyle<'_>,
         scale: f32,
     ) -> Option<(&SharedShape, Option<f32>)> {
-        let line = self.find(home, text, style, scale)?;
+        self.shape_with_touch(home, text, style, scale, true)
+    }
+
+    pub(super) fn shape_with_touch(
+        &mut self,
+        home: usize,
+        text: &str,
+        style: ResolvedTextStyle<'_>,
+        scale: f32,
+        touch: bool,
+    ) -> Option<(&SharedShape, Option<f32>)> {
+        let i = self.index(home, text, style, scale)?;
+        let line = self.slots[i].as_mut()?;
         let shape = line.shape.as_mut()?;
-        shape.touched = true;
+        if touch {
+            line.touched = true;
+            shape.touched = true;
+        }
         Some((shape, line.canonical))
     }
 
@@ -452,6 +552,17 @@ impl ShortLayouts {
         // resident. A glyph eviction cannot reclaim bytes owned by keys.
         let new_key = if existing.is_some() { 0 } else { key };
         if self.used_bytes - self.shape_bytes + new_key > remaining {
+            return;
+        }
+        // A first-hit fill must never trigger `trim_shapes` even when the caller's
+        // high-water scratch buffer (`bytes`) exceeds the pre-shape estimate.
+        if !touched
+            && self
+                .used_bytes
+                .saturating_add(new_key)
+                .saturating_add(bytes)
+                > self.shape_soft_budget()
+        {
             return;
         }
         let i =
@@ -542,9 +653,9 @@ impl ShortLayouts {
             }
             return;
         }
-        let (credit, measurement_only) = match &line.shape {
-            Some(old) => (old.charge(), old.measurement_only),
-            None if admit => (0, true),
+        let (credit, measurement_only, old_touched) = match &line.shape {
+            Some(old) => (old.charge(), old.measurement_only, old.touched),
+            None if admit => (0, true, false),
             None => return,
         };
         let bytes = entry.layout_bytes;
@@ -552,17 +663,24 @@ impl ShortLayouts {
         if bytes > free.saturating_add(credit) || bytes > limit.saturating_sub(line.bytes) {
             return;
         }
-        self.set_shape(
+        if !old_touched
+            && self.used_bytes.saturating_sub(credit).saturating_add(bytes)
+                > self.shape_soft_budget()
+        {
+            return;
+        }
+        self.set_shape_with_touch(
             i,
             Some(SharedShape {
                 layout: Arc::clone(layout),
                 layout_bytes: bytes,
                 width,
                 range,
-                touched: true,
+                touched: old_touched,
                 measurement_only,
                 breaks: None,
             }),
+            old_touched,
         );
     }
 
@@ -651,7 +769,41 @@ impl ShortLayouts {
         units: Option<BreakUnits>,
     ) -> Option<Arc<BreakUnits>> {
         let Some(home) = home else {
-            return units.map(Arc::new);
+            let mut units = units;
+            // When the ghost filter skips slot admission for a one-shot paragraph, still
+            // lend strictly idle short-cache headroom to BreakUnits without touching or
+            // evicting any resident slot or shape.
+            if let Some(u) = units.as_mut() {
+                let bytes = u.bytes()
+                    + if self.unit_bytes.is_none() {
+                        UNIT_COUNTER_BYTES
+                    } else {
+                        0
+                    };
+                let spare = self.shape_soft_budget().saturating_sub(self.used_bytes);
+                if bytes.saturating_add(self.entry_limit()) <= spare {
+                    u.charge_shared(self.unit_bytes.get_or_insert_with(Default::default), 0);
+                }
+            }
+            let arc = units.map(Arc::new);
+            if let Some(units) = &arc
+                && self.ghost_budget() != 0
+                && input.text.len() <= MAX_KEY_BYTES
+                && input.style.font_family.len() <= MAX_KEY_BYTES
+                && input
+                    .style
+                    .locale
+                    .is_none_or(|locale| locale.len() <= MAX_KEY_BYTES)
+            {
+                self.staged_paragraph = Some(StagedParagraph {
+                    text: input.text.into(),
+                    style: input.style.to_cached(),
+                    scale: input.scale,
+                    metrics,
+                    units: Arc::downgrade(units),
+                });
+            }
+            return arc;
         };
         let i = self
             .index(home, input.text, input.style, input.scale)
@@ -711,16 +863,19 @@ impl ShortLayouts {
         admit: bool,
         touched: bool,
     ) -> Option<&mut SharedLine> {
-        let i = self.index(home, input.text, input.style, input.scale);
-        let existed = i.is_some();
-        let i = i.or_else(|| {
-            admit
-                .then(|| self.admit_with_touch(home, input.text, input.style, input.scale, touched))
-        })?;
+        let i = self
+            .index(home, input.text, input.style, input.scale)
+            .or_else(|| {
+                admit.then(|| {
+                    self.admit_with_touch(home, input.text, input.style, input.scale, touched)
+                })
+            })?;
         let Some(line) = &mut self.slots[i] else {
             unreachable!()
         };
-        line.touched |= existed || touched;
+        if touched {
+            line.touched = true;
+        }
         Some(line)
     }
 
@@ -1798,31 +1953,94 @@ mod tests {
             })
             .collect();
 
-        // Warm hot labels twice so they are marked touched in ShortLayouts.
-        for _ in 0..2 {
+        // Warm hot labels twice (both measure and paint) so both metrics and SharedShapes
+        // are marked touched in ShortLayouts.
+        let mut hot_arcs = Vec::with_capacity(hot_labels.len());
+        for pass in 0..2 {
             for label in &hot_labels {
                 let id = tree.spawn(NodeKind::Text(label.as_str().into()), NodeStyle::default());
-                cache.measure_intrinsic((tree.id(), id), label.as_str(), resolved, width, 1.0);
+                let key = (tree.id(), id);
+                cache.measure_intrinsic(key, label.as_str(), resolved, width, 1.0);
+                cache.shape_glyph_runs(key, label.as_str(), resolved, Some(220.0), 1.0);
+                if pass == 1 {
+                    let slot = cache
+                        .shaper
+                        .short_layouts
+                        .slot(label.as_str(), resolved, 1.0)
+                        .unwrap();
+                    let shared = Arc::clone(
+                        &cache
+                            .shaper
+                            .short_layouts
+                            .shape(slot, label.as_str(), resolved, 1.0)
+                            .unwrap()
+                            .0
+                            .layout,
+                    );
+                    assert!(Arc::ptr_eq(
+                        &cache.entries.get(key).unwrap().layout,
+                        &shared
+                    ));
+                    hot_arcs.push(shared);
+                }
             }
         }
         let hot_shapes = cache.shape_count();
         assert_eq!(hot_shapes, hot_labels.len() as u64);
 
-        // Stream 6,000 one-shot unique non-digit strings through measurement.
+        // Stream 6,000 one-shot unique non-digit strings through BOTH multi-width measurement
+        // and same-node Layout->Paint, interleaved with unique long wrapping paragraphs.
+        let para_style = TextStyle::default();
+        let para_resolved = para_style.resolved(14.0);
+        let leaf_opts = (crate::text::TextPresentation::default(), None, false, false);
         for i in 0..6000 {
             let a = char::from(b'a' + (i / (26 * 26)) as u8);
             let b = char::from(b'a' + ((i / 26) % 26) as u8);
             let c = char::from(b'a' + (i % 26) as u8);
-            let unique = format!("one-shot-item-{a}{b}{c}");
+            let unique = format!("one-shot-item-{a}{b}{c}-payload-bytes");
             let id = tree.spawn(NodeKind::Text(unique.as_str().into()), NodeStyle::default());
-            cache.measure_intrinsic((tree.id(), id), unique.as_str(), resolved, width, 1.0);
+            let key = (tree.id(), id);
+            // Multi-width probe + same-node paint must NOT self-promote via ghost filter.
+            cache.measure_intrinsic(key, unique.as_str(), resolved, width, 1.0);
+            cache.measure_intrinsic(
+                key,
+                unique.as_str(),
+                resolved,
+                AvailableSpace::Definite(180.0),
+                1.0,
+            );
+            if i % 10 == 0 {
+                cache.shape_glyph_runs(key, unique.as_str(), resolved, Some(220.0), 1.0);
+            }
+            if i % 25 == 0 {
+                let long_para = format!(
+                    "Unique paragraph {a}{b}{c} with enough words to exceed the scratch budget and exercise BreakUnits publication without evicting hot labels or shapes from the shared short cache."
+                );
+                let pid = tree.spawn(
+                    NodeKind::Text(long_para.as_str().into()),
+                    NodeStyle::default(),
+                );
+                cache.measure_leaf(
+                    (tree.id(), pid),
+                    long_para.as_str().into(),
+                    para_resolved,
+                    (AvailableSpace::Definite(240.0), 1.0),
+                    leaf_opts,
+                );
+            }
         }
 
-        // All hot labels must still be resident in ShortLayouts without re-shaping.
+        // All hot labels must retain BOTH their metrics AND their exact resident SharedShapes.
         let before_recheck = cache.shape_count();
-        for label in &hot_labels {
+        for (label, expected_arc) in hot_labels.iter().zip(&hot_arcs) {
             let id = tree.spawn(NodeKind::Text(label.as_str().into()), NodeStyle::default());
-            cache.measure_intrinsic((tree.id(), id), label.as_str(), resolved, width, 1.0);
+            let key = (tree.id(), id);
+            cache.measure_intrinsic(key, label.as_str(), resolved, width, 1.0);
+            cache.shape_glyph_runs(key, label.as_str(), resolved, Some(220.0), 1.0);
+            assert!(
+                Arc::ptr_eq(&cache.entries.get(key).unwrap().layout, expected_arc),
+                "hot label {label:?} lost its resident SharedShape during 6,000-string scan"
+            );
         }
         assert_eq!(
             cache.shape_count(),

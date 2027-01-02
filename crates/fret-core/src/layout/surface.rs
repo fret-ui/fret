@@ -660,11 +660,10 @@ pub(super) fn publish_layout(
     let defer_new_flips = tree.pointer_hover_is_deferred();
     let mut bounds_changed = false;
     let revision = tree.layout.next_geometry_revision();
-    let single_surface = scope.surface.or_else(|| {
-        (tree.layout.roots.len() == 1 && tree.layers.len() == 0)
-            .then(|| tree.layout.roots.iter().next().copied())
-            .flatten()
-    });
+    let single_root = (tree.layout.roots.len() == 1 && tree.layers.len() == 0)
+        .then(|| tree.layout.roots.iter().next().copied())
+        .flatten();
+    let single_surface = scope.surface.or(single_root);
     let mut last_surface = None;
     let mut invalidated = None;
     for id in changed.drain(..) {
@@ -699,7 +698,7 @@ pub(super) fn publish_layout(
         // Solver and virtual-slot updates publish natural boxes through one shared reveal transform.
         let bounds = tree.natural_to_display_bounds(id, bounds);
         let geometry_changed =
-            tree.write_local_bounds_in_layout(id, bounds, true, &mut invalidated);
+            tree.write_local_bounds_in_layout(id, bounds, true, &mut invalidated, single_root);
         if geometry_changed {
             tree.refresh_relative_keyframes(id);
         }

@@ -394,16 +394,11 @@ pub(super) fn text_leaf_measure<'a>(
                 );
                 (SolverSize { width, height }, first_line)
             };
-            // Paragraphs above MEASURE_SCRATCH_BUDGET / 256 (128 bytes) bypass ShortLayouts
-            // shape admission and go straight to BreakUnits on Definite probes; skip the
-            // wasted MaxContent pre-probe that would otherwise shape them twice.
-            let skip_speculative_max_content = style.wrap
-                && !matches!(
-                    style.white_space,
-                    crate::text::WhiteSpace::NoWrap | crate::text::WhiteSpace::Pre
-                )
-                && matches!(width, AvailableSpace::Definite(_))
-                && content.as_str().len() > 128;
+            // BreakUnits-eligible paragraphs above MEASURE_SCRATCH_BUDGET / 256 bypass
+            // ShortLayouts shape admission and go straight to BreakUnits on Definite probes;
+            // skip the wasted MaxContent pre-probe that would otherwise shape them twice.
+            let skip_speculative_max_content = matches!(width, AvailableSpace::Definite(_))
+                && TextLayoutCache::prefers_direct_definite_measure(content.as_str(), style);
             if let Some(lines) = single_lines
                 && !lines.contains_key(id)
                 && width != AvailableSpace::MinContent
