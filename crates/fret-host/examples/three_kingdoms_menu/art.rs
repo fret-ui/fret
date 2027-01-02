@@ -2,8 +2,6 @@
 //! Decodes all baked transparent RGBA PNGs from `examples/three_kingdoms_assets/`
 //! and procedurally renders the crisp 2x-supersampled minimalist flat golden vector crown.
 
-use std::io::Cursor;
-
 use fret_render::TextureId;
 
 // Stable TextureIds for all Three Kingdoms showcase textures
@@ -49,46 +47,11 @@ pub struct SpriteArt {
 }
 
 fn decode_png(id: TextureId, bytes: &[u8]) -> Result<SpriteArt, Box<dyn std::error::Error>> {
-    let mut decoder = png::Decoder::new(Cursor::new(bytes));
-    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut reader = decoder.read_info()?;
-    let mut buf = vec![
-        0u8;
-        reader
-            .output_buffer_size()
-            .ok_or("png output size overflow")?
-    ];
-    let info = reader.next_frame(&mut buf)?;
-    let raw = &buf[..info.buffer_size()];
-    let rgba = match info.color_type {
-        png::ColorType::Rgba => raw.to_vec(),
-        png::ColorType::Rgb => {
-            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
-            for chunk in raw.as_chunks::<3>().0 {
-                out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
-            }
-            out
-        }
-        png::ColorType::GrayscaleAlpha => {
-            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
-            for chunk in raw.as_chunks::<2>().0 {
-                out.extend_from_slice(&[chunk[0], chunk[0], chunk[0], chunk[1]]);
-            }
-            out
-        }
-        png::ColorType::Grayscale => {
-            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
-            for &g in raw {
-                out.extend_from_slice(&[g, g, g, 255]);
-            }
-            out
-        }
-        png::ColorType::Indexed => return Err("unexpected unexpanded indexed png".into()),
-    };
+    let decoded = fret_host::bundle_assets::decode_rgba8_png(bytes)?;
     Ok(SpriteArt {
         id,
-        size: [info.width, info.height],
-        rgba,
+        size: [decoded.width(), decoded.height()],
+        rgba: decoded.into_rgba(),
     })
 }
 

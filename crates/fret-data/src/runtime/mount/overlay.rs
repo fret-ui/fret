@@ -580,7 +580,15 @@ impl MountedBundle {
                 == Some(true);
             if scope.is_some() || remember {
                 let hash = scope.map(|(_, hash)| hash);
+                if hash == Some(blake3_64(b"none")) {
+                    tree.set_focus_scope(node.node, None);
+                    continue;
+                }
+                if hash == Some(blake3_64(b"inherit")) && !remember {
+                    continue;
+                }
                 let roving = hash == Some(blake3_64(b"roving"));
+                let restore = hash == Some(blake3_64(b"restore"));
                 let mut tab_order = Vec::new();
                 if roving {
                     let mut children: Vec<_> =
@@ -600,7 +608,7 @@ impl MountedBundle {
                     Some(FocusScope::default().with(|scope| {
                         scope.trap = hash == Some(blake3_64(b"trap"));
                         scope.roving = roving;
-                        scope.remember_last = remember;
+                        scope.remember_last = remember || restore;
                         scope.trap_pointer = policies
                             .get(&node.node)
                             .is_some_and(|policy| policy.pointer);
@@ -612,11 +620,24 @@ impl MountedBundle {
                 }
             }
         }
+        #[derive(Clone, Copy)]
+        enum UnavailablePolicy {
+            Skip,
+            Fallback,
+            Clear,
+            Block,
+        }
         for index in indices {
             let node = &self.bundle.nodes[index];
-            let block = self
+            let unavailable = match self
                 .directive(node, index, "@focus:unavailable", tree, store)
-                .is_some_and(|(_, hash)| hash == blake3_64(b"block"));
+                .map(|(_, hash)| hash)
+            {
+                Some(h) if h == blake3_64(b"block") => UnavailablePolicy::Block,
+                Some(h) if h == blake3_64(b"fallback") => UnavailablePolicy::Fallback,
+                Some(h) if h == blake3_64(b"clear") => UnavailablePolicy::Clear,
+                _ => UnavailablePolicy::Skip,
+            };
             let mut authored = false;
             let mut link = |name| {
                 let Some(prop) = self.directive_property(node, name) else {
@@ -634,11 +655,25 @@ impl MountedBundle {
                 if hash == blake3_64(b"block") {
                     return NavTarget::Block;
                 }
-                match (self.find_handle((node.prop_instance(prop), hash)), block) {
-                    (Some((_, target)), false) => NavTarget::Node(target.node),
-                    (Some((_, target)), true) => NavTarget::NodeOrBlock(target.node),
-                    (None, true) => NavTarget::Block,
-                    (None, false) => NavTarget::Auto,
+                match (
+                    self.find_handle((node.prop_instance(prop), hash)),
+                    unavailable,
+                ) {
+                    (Some((_, target)), UnavailablePolicy::Skip) => NavTarget::Node(target.node),
+                    (Some((_, target)), UnavailablePolicy::Fallback) => {
+                        NavTarget::NodeOrFallback(target.node)
+                    }
+                    (Some((_, target)), UnavailablePolicy::Clear) => {
+                        NavTarget::NodeOrClear(target.node)
+                    }
+                    (Some((_, target)), UnavailablePolicy::Block) => {
+                        NavTarget::NodeOrBlock(target.node)
+                    }
+                    (None, UnavailablePolicy::Block) => NavTarget::Block,
+                    (None, UnavailablePolicy::Clear) => NavTarget::Clear,
+                    (None, UnavailablePolicy::Skip | UnavailablePolicy::Fallback) => {
+                        NavTarget::Auto
+                    }
                 }
             };
             let links = NavNeighbors::default().with(|neighbors| {

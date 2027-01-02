@@ -263,7 +263,6 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             }
             HirExpr::Match { input, arms } => self.check_match_expr(input, arms, env, want).await,
             HirExpr::Block(block) => self.check_expr_block(block, env, expected).await,
-            HirExpr::Lambda { body: body_e, .. } => self.check_expr(body_e, env, want).await,
         };
         if self.resolver.types.is_option(ty)
             && self

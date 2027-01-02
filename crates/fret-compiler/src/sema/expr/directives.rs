@@ -207,9 +207,7 @@ impl ExprChecker<'_> {
                         !matches!(s.kind, ItemKind::Struct | ItemKind::Enum | ItemKind::Fn)
                     })
             }),
-            HirExpr::HandleRef(_) | HirExpr::Error | HirExpr::Lambda { .. } | HirExpr::Block(_) => {
-                true
-            }
+            HirExpr::HandleRef(_) | HirExpr::Error | HirExpr::Block(_) => true,
             _ => false,
         })
     }

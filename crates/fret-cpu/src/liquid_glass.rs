@@ -16,7 +16,7 @@ use fret_render::{
     liquid_glass::{
         LIQUID_GLASS_DEFAULT_LIGHT_ANGLE_RAD, LIQUID_GLASS_FLAG_INCREASE_CONTRAST,
         LIQUID_GLASS_FLAG_INNER_SHADOW, LIQUID_GLASS_FLAG_REDUCE_MOTION,
-        LIQUID_GLASS_FLAG_REDUCE_TRANSPARENCY, eval_morph_sdf, eval_morph_sdf_raw,
+        LIQUID_GLASS_FLAG_REDUCE_TRANSPARENCY, eval_morph_sdf_raw, eval_morph_sdf_with_min_half,
         eval_superellipse_sdf,
     },
 };
@@ -86,8 +86,7 @@ impl CpuMaterialHook for LiquidGlassCpuMaterial {
     }
 
     fn sample(&self, sample: CpuMaterialSample<'_>) -> Color {
-        let params = LiquidGlassParams::from_payload_bytes(sample.payload)
-            .unwrap_or_else(LiquidGlassParams::clear_apple);
+        let params = LiquidGlassParams::from_declarative_payload(sample.payload);
         let half_w = (sample.bounds.width * 0.5).max(1e-4);
         let half_h = (sample.bounds.height * 0.5).max(1e-4);
         let min_half = half_w.min(half_h);
@@ -226,11 +225,14 @@ impl CpuMaterialHook for LiquidGlassMorphCpuMaterial {
         if group.shapes.is_empty() {
             return Color::TRANSPARENT;
         }
-        let params = LiquidGlassParams::from_payload_bytes(sample.payload)
-            .unwrap_or_else(LiquidGlassParams::clear_apple);
-        let (signed_dist, normal_2d) = eval_morph_sdf(sample.point, &group);
-        let (_, raw_grad) = eval_morph_sdf_raw(sample.point, &group);
+        let params = LiquidGlassParams::from_declarative_payload(sample.payload);
+        let (signed_dist, raw_grad, min_half) = eval_morph_sdf_with_min_half(sample.point, &group);
         let grad_len = (raw_grad[0] * raw_grad[0] + raw_grad[1] * raw_grad[1]).sqrt();
+        let normal_2d = if grad_len > 1e-6 {
+            [raw_grad[0] / grad_len, raw_grad[1] / grad_len]
+        } else {
+            [0.0, -1.0]
+        };
 
         let aa_grad_scale = if grad_len > 1e-3 { grad_len } else { 1.0 };
         let aa_width = (aa_grad_scale / sample.scale_factor.max(1e-4)).max(1e-5);
@@ -241,17 +243,11 @@ impl CpuMaterialHook for LiquidGlassMorphCpuMaterial {
         }
 
         let sd_shadow = if caustic_shadow && edge_cov < 1.0 {
-            Some(eval_morph_sdf([sample.point[0], sample.point[1] - 6.0], &group).0)
+            Some(eval_morph_sdf_raw([sample.point[0], sample.point[1] - 6.0], &group).0)
         } else {
             None
         };
 
-        let min_half = group
-            .shapes
-            .iter()
-            .take(LIQUID_GLASS_MORPH_MAX_SHAPES)
-            .map(|c| (c.bounds.width * 0.5).min(c.bounds.height * 0.5).max(1e-4))
-            .fold(f32::INFINITY, f32::min);
         let min_half = if min_half.is_finite() {
             min_half
         } else {
@@ -1046,5 +1042,52 @@ mod tests {
             frosted_right.saturating_sub(frosted_left) < 120,
             "frost=1.0 must sample blurred backdrop across seam: left={frosted_left}, right={frosted_right}"
         );
+    }
+
+    #[test]
+    fn cpu_liquid_glass_decodes_32_byte_compact_declarative_payload() {
+        let mut compact = [0u8; 32];
+        // { bezel_width: 18.0, ior: 1.45, dispersion: 0.25, frost: 0.85, tint: [0.2, 0.4, 0.9, 0.5] }
+        let values: [f32; 8] = [18.0, 1.45, 0.25, 0.85, 0.2, 0.4, 0.9, 0.5];
+        for (idx, val) in values.into_iter().enumerate() {
+            compact[idx * 4..(idx + 1) * 4].copy_from_slice(&val.to_le_bytes());
+        }
+        let decoded = LiquidGlassParams::from_declarative_payload(&compact);
+        assert!((decoded.bezel_width - 18.0).abs() < 1e-5);
+        assert!((decoded.ior - 1.45).abs() < 1e-5);
+        assert!((decoded.dispersion - 0.25).abs() < 1e-5);
+        assert!((decoded.frost - 0.85).abs() < 1e-5);
+        assert!((decoded.tint.a - 0.5).abs() < 1e-5);
+
+        // Verify both LiquidGlassCpuMaterial and LiquidGlassMorphCpuMaterial render non-transparent
+        // pixels from a 32-byte compact declarative payload without falling back to defaults.
+        let mat_id = MaterialId(7);
+        let mat = LiquidGlassCpuMaterial::new(mat_id, 6.0);
+        let sample = CpuMaterialSample {
+            material: mat_id,
+            bounds: Rect::new(0.0, 0.0, 100.0, 60.0),
+            point: [50.0, 30.0],
+            scale_factor: 1.0,
+            payload: &compact,
+            opacity: 1.0,
+            vertex_count: 4,
+            backdrop: Color::WHITE,
+            backdrop_raw: Color::WHITE,
+            time_seconds: 0.0,
+        };
+        let tinted = mat.sample(sample);
+        assert!(tinted.a > 0.9 && tinted.b > tinted.r);
+
+        let group = LiquidGlassMorphGroup::new(10.0).with_capsule(LiquidGlassCapsule::new(
+            Rect::new(0.0, 0.0, 100.0, 60.0),
+            16.0,
+            4.0,
+        ));
+        let morph = LiquidGlassMorphCpuMaterial::new(MaterialId(8), 6.0, group);
+        let morph_tinted = morph.sample(CpuMaterialSample {
+            material: MaterialId(8),
+            ..sample
+        });
+        assert!(morph_tinted.a > 0.9 && morph_tinted.b > morph_tinted.r);
     }
 }

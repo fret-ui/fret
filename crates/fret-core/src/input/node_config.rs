@@ -755,7 +755,7 @@ impl UiTree {
         let Some(binding) = self.write_binding(source, property) else {
             return false;
         };
-        if edit.phase != EditPhase::Cancel && binding.commit != edit.trigger {
+        if edit.phase != EditPhase::Cancel && !binding.commit.accepts_trigger(edit.trigger) {
             return false;
         }
         self.emit_path_edit(

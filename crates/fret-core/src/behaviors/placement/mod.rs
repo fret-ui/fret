@@ -719,6 +719,16 @@ impl UiTree {
         let [[xx, xy, xw], [yx, yy, yw], [tx, ty, tw]] = transform.0.map(|v| v.map(f64::from));
         let [x, y] = rect_center(local);
         let w = xw * x + yw * y + tw;
+        if policy.contains(Projection::SHOW_BEHIND)
+            && !policy.contains(Projection::CLAMP_BEHIND)
+            && w.abs() > 1e-6
+        {
+            let px = (xx * x + yx * y + tx) / w;
+            let py = (xy * x + yy * y + ty) / w;
+            if px.is_finite() && py.is_finite() {
+                return Clamped([px as f32, py as f32]);
+            }
+        }
         let ray = [xx * x + yx * y + tx - cx * w, xy * x + yy * y + ty - cy * w];
         clamp_anchor(viewport, ray, ellipse, true).map_or(Natural, Clamped)
     }

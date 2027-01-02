@@ -283,7 +283,7 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     }
     let gradient = length(vec2<f32>(dpdx(distance), dpdy(distance)));
     let aa = clamp(gradient, min_pixel, pixel);
-    let coverage = clamp(0.5 - distance / aa, 0.0, 1.0) * attenuation * clip * fret_material_opacity(item);
+    let coverage = fret_edge_coverage(distance, aa) * attenuation * clip * fret_material_opacity(item);
     let color = vec4<f32>(curve_half_color(stroke.z), curve_half_color(stroke.z >> 16u),
         curve_half_color(stroke.w), curve_half_color(stroke.w >> 16u));
     return fret_target_color(fret_premultiply(color) * coverage);

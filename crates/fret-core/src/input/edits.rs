@@ -888,7 +888,7 @@ impl UiTree {
             let tx = if phase == EditPhase::Commit
                 && self
                     .text_value_binding(source)
-                    .is_some_and(|b| b.path == path && b.commit == crate::CommitPolicy::Change)
+                    .is_some_and(|b| b.path == path && b.commit.commits_on_change())
             {
                 TransactionId::allocate()
             } else {

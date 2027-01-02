@@ -1160,6 +1160,8 @@ impl Session {
         self.tick_telemetry();
         self.tick_fast_channel();
         self.publish(true)?;
+        // Drain feedback cues on each stepped frame so retained cues never accumulate unboundedly.
+        let _ = self.ui.tree.drain_cues().count();
         let packet = self.packet.prepare(
             &self.ui.list,
             &self.ui.text,

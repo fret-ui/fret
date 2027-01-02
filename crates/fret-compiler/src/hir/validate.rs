@@ -248,10 +248,6 @@ impl BodyHir {
                             block!(arms)
                         }
                         E::Block(b) => block!(b),
-                        E::Lambda { params, body } => {
-                            block!(params);
-                            work.push(S::Expr(body))
-                        }
                     }
                 }
                 S::Argument(a) => {

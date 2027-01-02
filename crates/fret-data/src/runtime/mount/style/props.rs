@@ -472,6 +472,23 @@ impl Projection<'_> {
             }
             SplitScope => self.split = self.split_config(value),
             Role | A11yRole => {
+                let role_alias = |name: &str| match name {
+                    "column_header" => Some(SemanticsRole::ColumnHeader),
+                    "list_item" => Some(SemanticsRole::ListItem),
+                    "tree_item" => Some(SemanticsRole::TreeItem),
+                    "grid_cell" => Some(SemanticsRole::GridCell),
+                    "menu_bar" => Some(SemanticsRole::MenuBar),
+                    "menu_item" => Some(SemanticsRole::MenuItem),
+                    "menu_item_checkbox" => Some(SemanticsRole::MenuItemCheckBox),
+                    "menu_item_radio" => Some(SemanticsRole::MenuItemRadio),
+                    "radio_group" => Some(SemanticsRole::RadioGroup),
+                    "tab_list" => Some(SemanticsRole::Tabs),
+                    "tab_panel" => Some(SemanticsRole::TabPanel),
+                    "spin_button" => Some(SemanticsRole::SpinButton),
+                    "alert_dialog" => Some(SemanticsRole::AlertDialog),
+                    "progress_bar" => Some(SemanticsRole::ProgressIndicator),
+                    _ => SemanticsRole::from_name(name),
+                };
                 self.semantics.role = Some(
                     authored_name(value, SemanticsRole::AUTHORED_NAMES)
                         .and_then(SemanticsRole::from_name)
@@ -495,6 +512,12 @@ impl Projection<'_> {
                                     ("progress_bar", SemanticsRole::ProgressIndicator),
                                 ],
                             )
+                        })
+                        .or_else(|| {
+                            value
+                                .as_text()
+                                .and_then(|text| text.resolve(tree, bundle.text_bytes()))
+                                .and_then(role_alias)
                         }),
                 );
             }
@@ -644,10 +667,12 @@ impl Projection<'_> {
             }
             A11y => self.semantics.hidden = Some(Some(variant(value, "decorative"))),
             LabelledBy | AriaLabelledBy | AriaLabelledby => {
-                self.semantics.labelled_by = Some(input.handle(value))
+                let handles = input.handles(value);
+                self.semantics.labelled_by = Some((!handles.is_empty()).then_some(handles));
             }
             DescribedBy | AriaDescribedBy | AriaDescribedby => {
-                self.semantics.described_by = Some(input.handle(value))
+                let handles = input.handles(value);
+                self.semantics.described_by = Some((!handles.is_empty()).then_some(handles));
             }
             ForwardFocus => self.semantics.forward_focus = Some(input.handle(value)),
             ClearText => self.semantics.clear_text = Some(input.handle(value)),
@@ -969,8 +994,6 @@ impl Projection<'_> {
                     fret_core::HitMode::None
                 } else if variant(value, "auto") {
                     fret_core::HitMode::Auto
-                } else if variant(value, "bounds") {
-                    fret_core::HitMode::Bounds
                 } else {
                     fret_core::HitMode::Solid
                 };
@@ -1419,6 +1442,7 @@ impl Projection<'_> {
                             R::Explicit([self.pixels(value).unwrap_or_default().max(0.0); 4])
                         }
                     });
+                self.style.logical_corners = [None; 4];
                 self.style.corner_radius_mode = match spec {
                     R::Explicit([top_left, top_right, bottom_right, bottom_left]) => {
                         self.style.corners = fret_render::Corners {
@@ -1437,14 +1461,20 @@ impl Projection<'_> {
                 self.style.corner_smoothing = number(value).map(fret_render::corner_smoothing);
             }
             RadiusTopStart => {
-                self.style.logical_corners[0] = self.pixels(value).map(|n| n.max(0.0))
+                self.style.corner_radius_mode = fret_core::CornerRadiusMode::Explicit;
+                self.style.logical_corners[0] = self.pixels(value).map(|n| n.max(0.0));
             }
-            RadiusTopEnd => self.style.logical_corners[1] = self.pixels(value).map(|n| n.max(0.0)),
+            RadiusTopEnd => {
+                self.style.corner_radius_mode = fret_core::CornerRadiusMode::Explicit;
+                self.style.logical_corners[1] = self.pixels(value).map(|n| n.max(0.0));
+            }
             RadiusBottomEnd => {
-                self.style.logical_corners[2] = self.pixels(value).map(|n| n.max(0.0))
+                self.style.corner_radius_mode = fret_core::CornerRadiusMode::Explicit;
+                self.style.logical_corners[2] = self.pixels(value).map(|n| n.max(0.0));
             }
             RadiusBottomStart => {
-                self.style.logical_corners[3] = self.pixels(value).map(|n| n.max(0.0))
+                self.style.corner_radius_mode = fret_core::CornerRadiusMode::Explicit;
+                self.style.logical_corners[3] = self.pixels(value).map(|n| n.max(0.0));
             }
             BlendMode => {
                 use fret_loader::schema::BlendModeKeyword as K;
@@ -1814,38 +1844,24 @@ pub(in crate::runtime::mount) fn variant(value: vm::ValueRef<'_>, name: &str) ->
 }
 
 pub(super) fn control_keyword_value(key: PropKey, value: vm::ValueRef<'_>) -> Option<UiValue> {
+    use fret_loader::schema::controller_keywords as kw;
     let names: &'static [&'static str] = match key {
-        PropKey::Keyword(ControlKeyword::Orientation) => &["horizontal", "vertical"],
-        PropKey::Keyword(ControlKeyword::ValueUnit) => &["ratio", "pixels"],
-        PropKey::Keyword(ControlKeyword::Collision) => &["none", "push", "swap"],
-        PropKey::Keyword(ControlKeyword::CollisionDetection) => {
-            fret_loader::schema::controller_keywords::COLLISION_DETECTION
-        }
-        PropKey::Keyword(ControlKeyword::SortableDisplacement) => {
-            fret_loader::schema::controller_keywords::SORTABLE_DISPLACEMENT
-        }
-        PropKey::Keyword(ControlKeyword::Activation) => &["automatic", "manual"],
-        PropKey::Keyword(ControlKeyword::Visibility) => {
-            fret_loader::schema::controller_keywords::VISIBILITY
-        }
-        PropKey::Keyword(ControlKeyword::Pattern) => &["numeric", "alphanumeric", "any"],
-        PropKey::Keyword(ControlKeyword::SelectionFallback) => &["adjacent", "recent"],
-        PropKey::Keyword(ControlKeyword::KeepLifecycle) => &["keep", "release", "destroy"],
-        PropKey::Keyword(ControlKeyword::IndicatorSpace) => &["layout", "transformed"],
-        PropKey::Keyword(ControlKeyword::CueHaptic) => &[
-            "none",
-            "light",
-            "medium",
-            "heavy",
-            "selection",
-            "success",
-            "warning",
-            "error",
-        ],
-        PropKey::Keyword(ControlKeyword::Side) => &["top", "right", "bottom", "left"],
-        PropKey::Builtin(BuiltinProp::Align) => &["start", "center", "end"],
-        PropKey::Keyword(ControlKeyword::SwipeDirection) => &["left", "right", "up", "down"],
-        PropKey::Keyword(ControlKeyword::SelectionMode) => &["single", "multiple"],
+        PropKey::Keyword(ControlKeyword::Orientation) => kw::ORIENTATION,
+        PropKey::Keyword(ControlKeyword::ValueUnit) => kw::VALUE_UNIT,
+        PropKey::Keyword(ControlKeyword::Collision) => kw::COLLISION,
+        PropKey::Keyword(ControlKeyword::CollisionDetection) => kw::COLLISION_DETECTION,
+        PropKey::Keyword(ControlKeyword::SortableDisplacement) => kw::SORTABLE_DISPLACEMENT,
+        PropKey::Keyword(ControlKeyword::Activation) => kw::ACTIVATION,
+        PropKey::Keyword(ControlKeyword::Visibility) => kw::VISIBILITY,
+        PropKey::Keyword(ControlKeyword::Pattern) => kw::PATTERN,
+        PropKey::Keyword(ControlKeyword::SelectionFallback) => kw::SELECTION_FALLBACK,
+        PropKey::Keyword(ControlKeyword::KeepLifecycle) => kw::KEEP_LIFECYCLE,
+        PropKey::Keyword(ControlKeyword::IndicatorSpace) => kw::INDICATOR_SPACE,
+        PropKey::Keyword(ControlKeyword::CueHaptic) => kw::CUE_HAPTIC,
+        PropKey::Keyword(ControlKeyword::Side) => kw::SIDE,
+        PropKey::Builtin(BuiltinProp::Align) => kw::ALIGN,
+        PropKey::Keyword(ControlKeyword::SwipeDirection) => kw::SWIPE_DIRECTION,
+        PropKey::Keyword(ControlKeyword::SelectionMode) => kw::SELECTION_MODE,
         _ => return None,
     };
     authored_name(value, names).map(UiValue::from)

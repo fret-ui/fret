@@ -1,4 +1,3 @@
-use std::io::Cursor;
 use std::num::NonZeroU32;
 use std::time::Instant;
 
@@ -408,31 +407,23 @@ impl Gpu {
         frame: AtlasRect,
         max: u32,
     ) -> Result<DecodedPage> {
-        let mut decoder = png::Decoder::new(Cursor::new(bytes.as_ref()));
-        decoder.set_transformations(
-            png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
-        );
-        let mut reader = decoder.read_info()?;
         let [width, height] = page.size();
-        if reader.info().size() != (width, height) || width > max || height > max {
+        if width > max || height > max {
             return Err(format!(
                 "{} dimensions must match the atlas page and fit the device",
                 page.image()
             )
             .into());
         }
-        let capacity = reader
-            .output_buffer_size()
-            .ok_or("atlas pixel buffer is too large")?;
-        let mut pixels = vec![0; capacity];
-        let info = reader.next_frame(&mut pixels)?;
-        if info.color_type != png::ColorType::Rgba || (info.width, info.height) != (width, height) {
+        let decoded = fret_host::bundle_assets::decode_rgba8_png(bytes.as_ref())?;
+        if [decoded.width(), decoded.height()] != [width, height] {
             return Err(format!(
-                "{} must contain a full-size RGB or RGBA PNG frame",
+                "{} dimensions must match the atlas page and fit the device",
                 page.image()
             )
             .into());
         }
+        let pixels = decoded.into_rgba();
         // Background-image sampling addresses the entire registered image.
         let stride = width as usize * 4;
         let start = frame.x as usize * 4;

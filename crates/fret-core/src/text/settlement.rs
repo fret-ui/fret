@@ -379,7 +379,7 @@ impl TextSettlementState {
             self.drain_through(p.seq);
         } else {
             self.remove(p.seq);
-            if p.commit_policy == CommitPolicy::Session
+            if p.commit_policy.is_session()
                 && (matches!(p.phase, EditPhase::Cancel | EditPhase::Commit)
                     || matches!(status, Cancelled | Superseded))
             {
@@ -453,7 +453,7 @@ impl TextEditState {
         !self.is_editing()
             || binding.map_or_else(
                 || self.config().is_some() && !self.composing() && self.is_draft_unmodified(),
-                |binding| binding.commit == CommitPolicy::Change,
+                |binding| binding.commit.commits_on_change(),
             )
     }
 

@@ -33,7 +33,7 @@ fn fret_round_half_away(v: vec2f) -> vec2f {
     let center = snapped_tl + vec2f(half);
 
     let dist = length(pos - center);
-    let dot_cov = clamp(0.5 + (half - dist) * scale, 0.0, 1.0);
+    let dot_cov = fret_edge_coverage(dist - half, 1.0 / scale);
     let sx = cell.x + p1.x;
     let sy = cell.y + p1.y;
     let mx = abs(sx - 4.0 * round(sx * 0.25));

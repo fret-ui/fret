@@ -2895,6 +2895,7 @@ records! {
         resume_warmup: bool,
         rendering: crate::surface::SurfaceRuntime,
         on_action: Option<crate::app_host::ActionHandler>,
+        builtin_materials: Option<crate::liquid_glass::LiquidGlassBackdropConfig>,
         profiler: Option<Box<dyn fret_render::ProfilerSink>>,
         texture_wake_revision: u64,
         #[cfg(feature = "backend-cpu")]
@@ -3271,7 +3272,7 @@ impl HostSession {
                 #[cfg(feature = "external-driver")]
                 headless_active: SurfaceId::ROOT,
                 text,
-                on_action: None, texture_wake_revision: 0, profiler: None,
+                on_action: None, builtin_materials: None, texture_wake_revision: 0, profiler: None,
                 #[cfg(target_os = "windows")]
                 modal_redraw: ModalRedraw::default(),
                 #[cfg(feature = "backend-wgpu")]
@@ -3332,14 +3333,28 @@ impl HostSession {
         };
     }
 
+    #[cfg(test)]
+    pub(crate) const fn builtin_materials_config(
+        &self,
+    ) -> Option<crate::liquid_glass::LiquidGlassBackdropConfig> {
+        self.builtin_materials
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_profiler(&self) -> bool {
+        self.profiler.is_some()
+    }
+
     pub(crate) fn install_app_hooks(
         &mut self,
         driver: HostSessionDriver,
         on_action: Option<crate::app_host::ActionHandler>,
+        builtin_materials: Option<crate::liquid_glass::LiquidGlassBackdropConfig>,
         #[cfg(feature = "backend-wgpu")] slots: crate::RenderSlots,
     ) {
         self.driver.core = driver;
         self.on_action = on_action;
+        self.builtin_materials = builtin_materials;
         #[cfg(feature = "backend-wgpu")]
         {
             self.rendering.slots = slots;
@@ -3378,7 +3393,17 @@ impl HostSession {
     }
 
     /// Start native event processing and dispatch callbacks until the session ends.
-    pub fn run(mut self, mut app: impl HostApp + 'static) -> Result<(), HostError> {
+    pub fn run(mut self, app: impl HostApp + 'static) -> Result<(), HostError> {
+        if let Some(backdrop) = self.builtin_materials.take() {
+            self.run_inner(
+                crate::app_host::BuiltinMaterialsHostApp::with_liquid_glass_backdrop(app, backdrop),
+            )
+        } else {
+            self.run_inner(app)
+        }
+    }
+
+    fn run_inner(mut self, mut app: impl HostApp + 'static) -> Result<(), HostError> {
         #[cfg(feature = "external-driver")]
         if self.external_driver.is_none() {
             self.configure_external_driver(None)?;

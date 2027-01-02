@@ -81,7 +81,7 @@ impl<A: HostApp> Driver<A> {
         #[cfg(feature = "devtools")]
         ui.inspector.clear_batches(&mut ui.tree, ui.root);
         let revision = ui.store.value_revision();
-        host.config.apply_cpu_renderer(&mut cpu.renderer);
+        window.options.apply_cpu_renderer(&mut cpu.renderer);
         let FrameRequests { redraw, siblings } =
             self.app
                 .before_cpu_frame(surface, ui, cpu, input, &mut host.text);
@@ -183,7 +183,7 @@ impl<A: HostApp> Driver<A> {
                 .as_mut()
                 .ok_or(HostError::BackendUnavailable)?;
             window.sim_frame_at = None;
-            host.config.apply_cpu_renderer(&mut cpu.renderer);
+            window.options.apply_cpu_renderer(&mut cpu.renderer);
             let mut continuous = false;
             let composed = compose_dock(
                 dock,

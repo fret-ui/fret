@@ -590,8 +590,8 @@ impl<A: HostApp> Driver<A> {
                 list: &ui.list,
                 screen,
                 fonts: &host.text,
-                crisp_edges: host.config.crisp_edges,
-                text_render_mode: host.config.text_render_mode,
+                crisp_edges: window.options.crisp_edges,
+                text_render_mode: window.options.text_render_mode,
             },
             |staged| {
                 if app_trace {
@@ -794,8 +794,8 @@ impl<A: HostApp> Driver<A> {
                     list: &dock.list,
                     screen,
                     fonts: &host.text,
-                    crisp_edges: host.config.crisp_edges,
-                    text_render_mode: host.config.text_render_mode,
+                    crisp_edges: window.options.crisp_edges,
+                    text_render_mode: window.options.text_render_mode,
                 },
                 |_| {},
                 host.rendering.slots.same_pass_callback(

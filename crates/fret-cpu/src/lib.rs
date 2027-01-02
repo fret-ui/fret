@@ -335,6 +335,16 @@ impl std::error::Error for CpuRenderError {}
 
 /// CPU textures and glyphs can be shared across targets by reusing one renderer.
 /// Scratch capacity grows on demand and is reused on subsequent frames.
+///
+/// # GPU-Only / CPU-Fallback Boundary
+///
+/// `CpuUiRenderer` provides deterministic software rasterization and graceful fallback for
+/// headless testing and software hosts. The following GPU shader features are intentionally
+/// GPU-only on `fret-wgpu` and fall back cleanly on CPU:
+/// - [`fret_render::TextRenderMode::PixelCrisp`] `world_aa` projected box antialiasing (falls back
+///   to standard crisp/coverage glyph rasterization).
+/// - [`fret_render::GlyphPaintRecord`] distance effects (`shadow_blur_px`, `glow_px`) and custom
+///   glyph materials (`material_id`, `material_payload`) (fall back to solid-tinted glyph coverage).
 pub struct CpuUiRenderer {
     glyphs: CpuGlyphCache,
     private_glyphs: Option<Box<CpuGlyphCache>>,

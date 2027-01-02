@@ -69,7 +69,7 @@ fn wire_cap_sd(
     let sd_end = wire_cap_sd(dot(pb, dir), side_end, half_w, p1.w, false);
     let sd = max(sd_start, sd_end);
 
-    let stroke_cov = clamp(0.5 - sd * scale, 0.0, 1.0) * attenuation;
+    let stroke_cov = fret_edge_coverage(sd, 1.0 / scale) * attenuation;
     // Interpolate in premultiplied linear RGBA so transparent endpoints never bleed chroma.
     let premul_a = vec4f(col_a.rgb * col_a.a, col_a.a);
     let premul_b = vec4f(col_b.rgb * col_b.a, col_b.a);

@@ -45,6 +45,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         HostedSurface::new(tree, DataStore::new(), BaseRuntime::default(), root),
     )
     .with_text_cache(text)
+    .with_liquid_glass_backdrop(
+        fret_host::LiquidGlassBackdropConfig::new()
+            .with_blur_radius(LIQUID_GLASS_BLUR_RADIUS)
+            .with_saturation(1.0)
+            .with_padding(LIQUID_GLASS_BACKDROP_PADDING),
+    )
     .run(app)?;
     Ok(())
 }
@@ -157,14 +163,21 @@ impl HostApp for LiquidGlassApp {
         if self.gpu_target == Some(target) {
             return;
         }
-        let id = fret_wgpu::register_liquid_glass_material_for_frame(
-            &gpu.device,
-            &mut gpu.renderer,
-            target,
-            LIQUID_GLASS_BLUR_RADIUS,
-            1.0,
-            LIQUID_GLASS_BACKDROP_PADDING,
-        );
+        // `@fret/liquid-glass` is registered automatically by `AppHost`'s built-in material
+        // adapter; query its id and register the showcase-specific morph shader alongside it.
+        let id = gpu
+            .renderer
+            .material_id(fret_wgpu::LIQUID_GLASS_MATERIAL)
+            .unwrap_or_else(|| {
+                fret_wgpu::register_liquid_glass_material_for_frame(
+                    &gpu.device,
+                    &mut gpu.renderer,
+                    target,
+                    LIQUID_GLASS_BLUR_RADIUS,
+                    1.0,
+                    LIQUID_GLASS_BACKDROP_PADDING,
+                )
+            });
         if self.scene.set_material_id(id) {
             self.needs_paint = true;
         }

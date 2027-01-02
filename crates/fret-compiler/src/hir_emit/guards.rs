@@ -184,6 +184,8 @@ pub(super) struct StyleScope {
     pub explicit: Vec<String>,
     /// Handles on the lexical ancestor chain.
     pub handles: Vec<String>,
+    /// True while emitting the RHS of a `cursor` property so `asset(...)` produces `AssetRef<Cursor>`.
+    pub cursor_context: bool,
 }
 impl StyleScope {
     /// Gate each transient load against the disabled bit of its own receiver.

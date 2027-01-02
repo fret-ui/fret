@@ -414,7 +414,9 @@ pub(crate) fn source_assets(
                             if let HirStmt::Argument(a) = s
                                 && let Some(&HirArg::Value(e)) = body.args().get(a.index())
                             {
-                                targets.insert(e, 3);
+                                for branch in sema::expr::branches(body, e) {
+                                    targets.insert(branch, 3);
+                                }
                             }
                         }
                     }
@@ -433,19 +435,31 @@ pub(crate) fn source_assets(
                             Some(HirAttr::Property(key, e)) => {
                                 let name = key.and_then(|k| body.text(k)).unwrap_or(&tag);
                                 match name {
-                                    "src" if !matches!(tag.as_str(), "image" | "icon") => {
+                                    "src"
+                                        if !matches!(
+                                            tag.as_str(),
+                                            "image" | "icon" | "sprite" | "nine_slice"
+                                        ) =>
+                                    {
                                         // An invalid container property already has a name diagnostic.
                                         // Its contextual type alone does not establish an asset reference.
                                         invalid_sources.insert(sema::unwrap_group(body, e));
                                     }
                                     "image" | "texture" | "fallback_texture" | "src" => {
-                                        targets.insert(e, if tag == "icon" { 1 } else { 2 });
+                                        let kind = if tag == "icon" { 1 } else { 2 };
+                                        for branch in sema::expr::branches(body, e) {
+                                            targets.insert(branch, kind);
+                                        }
                                     }
                                     "icon" => {
-                                        targets.insert(e, 1);
+                                        for branch in sema::expr::branches(body, e) {
+                                            targets.insert(branch, 1);
+                                        }
                                     }
                                     "cue_asset" => {
-                                        targets.insert(e, 3);
+                                        for branch in sema::expr::branches(body, e) {
+                                            targets.insert(branch, 3);
+                                        }
                                     }
                                     _ => (),
                                 }
@@ -469,20 +483,34 @@ pub(crate) fn source_assets(
                     let HirAttr::Property(Some(k), expr) = attr else {
                         continue;
                     };
-                    if body.text(k) != Some("bg_image") {
-                        continue;
-                    }
-                    for branch in sema::expr::branches(body, expr) {
-                        let Some(HirExpr::Record(args)) = body.exprs().get(branch) else {
-                            continue;
-                        };
-                        for &arg in args.get(body.args()).unwrap_or_default() {
-                            if let HirArg::Named(k, e) = arg
-                                && body.text(k) == Some("src")
-                            {
-                                targets.insert(e, 2);
+                    match body.text(k) {
+                        Some("bg_image") => {
+                            for branch in sema::expr::branches(body, expr) {
+                                let Some(HirExpr::Record(args)) = body.exprs().get(branch) else {
+                                    continue;
+                                };
+                                for &arg in args.get(body.args()).unwrap_or_default() {
+                                    if let HirArg::Named(k, e) = arg
+                                        && body.text(k) == Some("src")
+                                    {
+                                        for src_branch in sema::expr::branches(body, e) {
+                                            targets.insert(src_branch, 2);
+                                        }
+                                    }
+                                }
                             }
                         }
+                        Some("cursor") => {
+                            for branch in sema::expr::branches(body, expr) {
+                                if let Some(HirExpr::Call { callee, .. }) = body.exprs().get(branch)
+                                    && sema::body_path_string(body, *callee).as_deref()
+                                        == Some("asset")
+                                {
+                                    targets.insert(branch, 5);
+                                }
+                            }
+                        }
+                        _ => (),
                     }
                 }
                 for (id, expr) in body.exprs().iter() {
@@ -499,12 +527,14 @@ pub(crate) fn source_assets(
                                         let kind = targets
                                             .get(&id)
                                             .copied()
-                                            .or_else(|| literal_asset_kind(body, *e))
                                             .or_else(|| {
                                                 asset_type(&typed?.types, typed?.expr_type(id)?)
                                             })
+                                            .or_else(|| literal_asset_kind(body, *e))
                                             .unwrap_or(2);
-                                        targets.insert(*e, kind);
+                                        for branch in sema::expr::branches(body, *e) {
+                                            targets.insert(branch, kind);
+                                        }
                                     } else {
                                         error(
                                             "E205",
@@ -577,13 +607,14 @@ pub(crate) fn source_assets(
                     }
                 }
                 for (e, kind) in targets {
-                    let e = sema::unwrap_group(body, e);
-                    if let Some(HirExpr::Literal(Literal::Str(k) | Literal::RawStr(k))) =
-                        body.exprs().get(e)
-                        && let Some(raw) = body.text(*k).and_then(sema::decode_literal_string)
-                        && seen.insert((raw.clone(), kind))
-                    {
-                        references.push((raw, kind));
+                    for branch in sema::expr::branches(body, e) {
+                        if let Some(HirExpr::Literal(Literal::Str(k) | Literal::RawStr(k))) =
+                            body.exprs().get(branch)
+                            && let Some(raw) = body.text(*k).and_then(sema::decode_literal_string)
+                            && seen.insert((raw.clone(), kind))
+                        {
+                            references.push((raw, kind));
+                        }
                     }
                 }
             }
@@ -598,6 +629,26 @@ pub(crate) fn source_assets(
                         && seen.insert((raw.clone(), kind))
                     {
                         references.push((raw.clone(), kind));
+                    }
+                }
+                for theme in table.themes.values() {
+                    let Some(schema_owner) = theme.schema_owner else {
+                        continue;
+                    };
+                    let Some(schema_table) = inputs.tables.get(&schema_owner.file) else {
+                        continue;
+                    };
+                    let Some(schema) = schema_table.tokens.get(&schema_owner) else {
+                        continue;
+                    };
+                    for (slot_name, value) in &theme.values {
+                        if let Some(slot) = schema.slots.get(slot_name)
+                            && let (Some(kind), V::String(raw)) =
+                                (asset_type(&schema_table.types, slot.ty), value)
+                            && seen.insert((raw.clone(), kind))
+                        {
+                            references.push((raw.clone(), kind));
+                        }
                     }
                 }
                 for c in table.consts.values() {
@@ -660,7 +711,8 @@ pub(crate) fn source_assets(
                     .cloned(),
             );
             if spec.resources.contains_key(&path)
-                && asset_kind(&path) == Some(kind)
+                && (asset_kind(&path) == Some(kind)
+                    || (kind == 5 && m.cursors.values().any(|c| c.file == path)))
                 && atlas::sub_uri(&path).is_none()
             {
                 continue;

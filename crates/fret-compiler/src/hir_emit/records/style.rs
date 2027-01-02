@@ -273,7 +273,13 @@ impl Owner<'_, '_> {
         } else if param.is_none() && label == "skin" {
             self.skin_choice(e.ok_or(INVALID)?)?
         } else {
-            self.expr(e.ok_or(INVALID)?, hint)?
+            let prev_cursor = std::mem::replace(
+                &mut self.style.cursor_context,
+                param.is_none() && label == "cursor",
+            );
+            let emitted = self.expr(e.ok_or(INVALID)?, hint);
+            self.style.cursor_context = prev_cursor;
+            emitted?
         };
         if param.is_none()
             && matches!(label, "texture" | "fallback_texture")

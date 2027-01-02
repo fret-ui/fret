@@ -217,6 +217,13 @@ impl UiPassState {
             self.frame_buffers.scroll_coverage_quads,
         );
         self.frame_buffers.uploads.observe();
+        if self
+            .paint_buffers
+            .as_mut()
+            .is_some_and(|buffers| buffers.observe_idle())
+        {
+            self.paint_buffers = None;
+        }
         self.uniforms
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)

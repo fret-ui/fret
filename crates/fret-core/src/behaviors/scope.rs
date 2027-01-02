@@ -1138,7 +1138,7 @@ impl UiTree {
         layer: Layer,
         opener: Option<OccupantId>,
         mount: Option<NodeId>,
-        (portal, modal_panel): (bool, Option<NodeId>),
+        (portal, modal_panel, portal_non_modal): (bool, Option<NodeId>, bool),
         opening_seat: Option<SeatId>,
     ) -> u64 {
         let node = layer.root;
@@ -1174,7 +1174,11 @@ impl UiTree {
                 ScopeExtent::SurfaceGlobal
             },
             active: true,
-            policy: Self::layer_policy(layer),
+            policy: Self::layer_policy(if portal_non_modal && layer.kind == LayerKind::Modal {
+                Layer::new(layer.root, LayerKind::Popover)
+            } else {
+                layer
+            }),
             modal_panel,
             surface_registration: surface_scope,
             parent_presentation,
@@ -1476,21 +1480,23 @@ impl UiTree {
     /// Returns the active surface-wide modal, independent of mount-local modals.
     pub fn active_modal(&self, surface: NodeId) -> Option<Layer> {
         self.blocking_layer(surface, None, &[], |layer, _| {
-            layer.kind == LayerKind::Modal
+            layer.kind == LayerKind::Modal && !self.is_portal_non_modal(layer.root)
         })
     }
 
     /// Returns the modal governing this target, including an enclosing surface-wide modal.
     pub fn active_modal_for(&self, surface: NodeId, target: NodeId) -> Option<Layer> {
         self.blocking_layer(surface, Some(target), &[], |layer, _| {
-            layer.kind == LayerKind::Modal
+            layer.kind == LayerKind::Modal && !self.is_portal_non_modal(layer.root)
         })
     }
 
     /// Whether a live modal on the surface can receive input, including mount-local modals.
     pub fn has_interactive_modal(&self, surface: NodeId) -> bool {
         self.interactive_layers(surface).any(|layer| {
-            layer.kind == LayerKind::Modal && self.layer_scope_policy(layer.root).is_some()
+            layer.kind == LayerKind::Modal
+                && !self.is_portal_non_modal(layer.root)
+                && self.layer_scope_policy(layer.root).is_some()
         })
     }
 

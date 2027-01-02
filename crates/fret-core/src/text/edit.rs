@@ -756,7 +756,11 @@ impl UiTree {
         let binding = self.write_binding(id, "value");
         let discard = commit.is_none()
             || commit == Some(CommitPolicy::Blur)
-                && binding.is_some_and(|b| b.commit == CommitPolicy::Enter);
+                && binding.is_some_and(|b| {
+                    !b.commit.commits_on_blur()
+                        && !b.commit.commits_on_change()
+                        && !b.commit.is_session()
+                });
         let time_ns = self.frame_monotonic_ns();
         if self.text_edit(id).is_none() {
             return false;
@@ -823,8 +827,11 @@ impl UiTree {
         let published = std::mem::take(&mut edit.published);
         self.sync_text_draft(id);
         if !self.secret_text(id)
-            && let Some(binding) = binding
-                .filter(|b| published || (changed || force_commit) && commit == Some(b.commit))
+            && let Some(binding) = binding.filter(|b| {
+                published
+                    || (changed || force_commit)
+                        && commit.is_some_and(|c| b.commit.accepts_trigger(c))
+            })
         {
             let phase = if discard {
                 EditPhase::Cancel
@@ -872,7 +879,7 @@ impl UiTree {
         let commit = self
             .write_binding(id, "value")
             .map_or(CommitPolicy::Blur, |binding| binding.commit);
-        let reason = if commit == CommitPolicy::Blur {
+        let reason = if commit.is_blur_only() {
             ChangeReason::Blur
         } else {
             ChangeReason::Typing
@@ -1025,21 +1032,11 @@ impl UiTree {
         source: ChangeSource,
         reason: ChangeReason,
     ) {
-        use CommitPolicy::{Change, Session};
         let secret = self.secret_text(id);
         if changed && let Some(binding) = self.write_binding(id, "value") {
             let edit = &mut self.text_edits[id];
-            match binding.commit {
-                Change => {
-                    if let Some(session) = &mut edit.session {
-                        session.baseline.clone_from(&edit.document.draft);
-                    }
-                    if !secret {
-                        let draft = edit.draft().into();
-                        self.text_action(id, binding, EditPhase::Commit, source, reason, draft);
-                    }
-                }
-                Session if !secret => {
+            if binding.commit.is_session() {
+                if !secret {
                     let draft = edit.draft().into();
                     if !std::mem::replace(&mut edit.published, true)
                         && let Some(base) = edit
@@ -1051,7 +1048,14 @@ impl UiTree {
                     }
                     self.text_action(id, binding, EditPhase::Live, source, reason, draft);
                 }
-                _ => {}
+            } else if binding.commit.commits_on_change() {
+                if let Some(session) = &mut edit.session {
+                    session.baseline.clone_from(&edit.document.draft);
+                }
+                if !secret {
+                    let draft = edit.draft().into();
+                    self.text_action(id, binding, EditPhase::Commit, source, reason, draft);
+                }
             }
         }
         if changed && !secret {
@@ -1398,7 +1402,10 @@ impl UiTree {
         /// Returns only the live, immediate write channel of a protected editor.
         pub fn secret_change_path(&self, id: NodeId) -> Option<crate::PathId> = {
             let binding = self.write_binding(id, "value")?;
-            (self.secret_text(id) && binding.commit == CommitPolicy::Change && !self.text_commit_is_ime(id)).then_some(binding.path)
+            (self.secret_text(id)
+                && binding.commit.commits_on_change()
+                && !self.text_commit_is_ime(id))
+            .then_some(binding.path)
         };
         /// Reports whether the editor has active marked text or a pending IME-owned commit range.
         pub fn text_commit_is_ime(&self, id: NodeId) -> bool = self.active_text_edit(id)
@@ -1692,7 +1699,7 @@ impl UiTree {
                 let policy = self
                     .write_binding(id, "value")
                     .map(|binding| binding.commit);
-                let blur_bound = policy == Some(CommitPolicy::Blur);
+                let blur_bound = policy.is_some_and(CommitPolicy::is_blur_only);
                 let handled = blur_bound && !explicit_submit
                     || self.finish_text(
                         id,
@@ -1713,7 +1720,7 @@ impl UiTree {
                 let submit = (mods.without_locks() == Modifiers::default() || explicit_submit)
                     && self.trigger(id, &EventKind::Submit, source);
                 if handled
-                    && matches!(policy, Some(CommitPolicy::Change | CommitPolicy::Blur))
+                    && policy.is_some_and(|p| !p.commits_on_enter() && !p.is_session())
                     && self.focused_for_seat(self.event_seat()) == Some(id)
                 {
                     let _ = self.begin_text_for_seat(root, self.event_seat(), id);

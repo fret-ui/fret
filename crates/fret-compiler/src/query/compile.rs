@@ -1227,7 +1227,6 @@ fn collect_expr_subtree(
                     }
                 }
             }
-            HirExpr::Lambda { body: e, .. } => stack.push(e),
             HirExpr::Literal(_)
             | HirExpr::Ident(_)
             | HirExpr::Path(_)

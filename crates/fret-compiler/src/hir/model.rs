@@ -200,13 +200,6 @@ pub enum HirExpr {
     },
     /// Block.
     Block(Block),
-    /// Lambda.
-    Lambda {
-        /// Params.
-        params: Block,
-        /// Body.
-        body: ExprId,
-    },
     /// Error.
     Error,
 }

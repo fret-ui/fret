@@ -208,6 +208,7 @@ pub struct AppHost {
     texture_setup: Option<TextureSetup>,
     driver: crate::HostSessionDriver,
     on_action: Option<ActionHandler>,
+    profiler: Option<Box<dyn fret_render::ProfilerSink>>,
     builtin_materials: bool,
     liquid_glass_backdrop: crate::liquid_glass::LiquidGlassBackdropConfig,
     #[cfg(feature = "backend-wgpu")]
@@ -260,6 +261,7 @@ impl AppHost {
             texture_setup: None,
             driver: Default::default(),
             on_action: None,
+            profiler: None,
             builtin_materials: false,
             liquid_glass_backdrop: crate::liquid_glass::LiquidGlassBackdropConfig::default(),
             #[cfg(feature = "backend-wgpu")]
@@ -401,6 +403,12 @@ impl AppHost {
         self
     }
 
+    /// Installs a frame profiler sink on the session.
+    pub fn with_profiler(mut self, profiler: impl fret_render::ProfilerSink + 'static) -> Self {
+        self.profiler = Some(Box::new(profiler));
+        self
+    }
+
     /// Handles published actions left after `HostApp::on_actions` claims its batch items.
     pub fn on_action(
         mut self,
@@ -412,17 +420,7 @@ impl AppHost {
 
     /// Runs with an application-provided model, or `()` for a closure-only application.
     pub fn run(self, app: impl HostApp + 'static) -> Result<(), HostError> {
-        let builtin_materials = self.builtin_materials;
-        let liquid_glass_backdrop = self.liquid_glass_backdrop;
-        let session = self.into_session()?;
-        if builtin_materials {
-            session.run(BuiltinMaterialsHostApp::with_liquid_glass_backdrop(
-                app,
-                liquid_glass_backdrop,
-            ))
-        } else {
-            session.run(app)
-        }
+        self.into_session()?.run(app)
     }
 
     /// Enable the configured external driver endpoint.
@@ -433,6 +431,9 @@ impl AppHost {
     }
 
     /// Build the session without starting its event loop.
+    ///
+    /// Preserves all configured session options including built-in GPU materials
+    /// (`@fret/liquid-glass`), backdrop parameters, and any installed profiler sink.
     pub fn into_session(self) -> Result<HostSession, HostError> {
         let Self {
             #[cfg(feature = "external-driver")]
@@ -447,8 +448,9 @@ impl AppHost {
             texture_setup,
             driver,
             on_action,
-            builtin_materials: _,
-            liquid_glass_backdrop: _,
+            profiler,
+            builtin_materials,
+            liquid_glass_backdrop,
             #[cfg(feature = "backend-wgpu")]
             gpu,
             #[cfg(feature = "backend-wgpu")]
@@ -484,9 +486,13 @@ impl AppHost {
         if let Some(setup) = texture_setup {
             setup(shell.textures())?;
         }
+        if let Some(profiler) = profiler {
+            shell.set_profiler(Some(profiler));
+        }
         shell.install_app_hooks(
             driver,
             on_action,
+            builtin_materials.then_some(liquid_glass_backdrop),
             #[cfg(feature = "backend-wgpu")]
             slots,
         );
@@ -1532,5 +1538,23 @@ export component App(inout checked: Bool = state(false)) {
                 .material_id(fret_render::liquid_glass::LIQUID_GLASS_MATERIAL),
             Some(recovered)
         );
+    }
+
+    #[test]
+    fn into_session_preserves_builtin_materials_and_with_profiler() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+        let backdrop = crate::liquid_glass::LiquidGlassBackdropConfig::new()
+            .with_blur_radius(10.0)
+            .with_saturation(1.25)
+            .with_padding(52.0);
+        let session = AppHost::new(HostConfig::new("SessionParity", 320, 200), ui)
+            .with_liquid_glass_backdrop(backdrop)
+            .with_profiler(fret_render::RecordingProfiler::default())
+            .into_session()
+            .expect("session builds cleanly");
+        assert_eq!(session.builtin_materials_config(), Some(backdrop));
+        assert!(session.has_profiler());
     }
 }
