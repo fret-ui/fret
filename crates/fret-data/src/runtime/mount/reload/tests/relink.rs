@@ -681,3 +681,198 @@ export component Main() {
         }
     }
 }
+
+#[test]
+fn scoped_reload_admits_self_contained_plain_controls_and_falls_back_for_cross_boundary_visual_from()
+ {
+    let plain_bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly page: Int
+extern readonly items: List<Int>
+export component Main() {
+    state clicks: Int = 0
+    col &host {
+        text &counter(f"{clicks}")
+        if page == 0 {
+            col {
+                button &action(focusable: true) {
+                    on click => set clicks = clicks + 1
+                    text("inc")
+                }
+                col &rows {
+                    for item in items key item {
+                        row { text(f"{item}") }
+                    }
+                }
+            }
+        } else {
+            text("other")
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let paths = ["page", "items"].map(|name| store.path(name));
+    let many: Vec<i64> = (0..120).collect();
+    assert!(store.set(paths[0], 1i64.into()));
+    assert!(store.set(paths[1], int_items(&many)));
+    let options = BundleMountOptions::default()
+        .with_extern_paths(&paths)
+        .with(|o| o.capture_properties = true);
+    let mut mount = plain_bundle
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    let counter = mount.named_node("counter").unwrap();
+    let _ = mount.take_delta(&mut store);
+
+    // Switching 1 -> 0 with self-contained plain controls + keyed display rows takes Scoped Reload.
+    assert!(store.set(paths[0], 0i64.into()));
+    let plan = mount
+        .prepare_structure(&mut tree, &mut store, None, None, Default::default())
+        .unwrap()
+        .unwrap();
+    assert!(plan.plan.scoped.is_some());
+    mount
+        .publish_reconciliation(*plan, &mut tree, &mut store)
+        .unwrap();
+    assert_eq!(mount.named_node("counter"), Some(counter));
+    let action = mount.named_node("action").unwrap();
+    let rows = mount.named_node("rows").unwrap();
+    assert_eq!(tree.children(rows).len(), 120);
+    // Newly spawned nodes must not bloat props_changed in the mount delta.
+    let delta = mount.take_delta(&mut store);
+    assert!(delta.spawned.len() > 240);
+    assert!(delta.props_changed.is_empty(), "{:?}", delta.props_changed);
+    // Event routing on the scoped control must work immediately.
+    assert!(tree.trigger(action, &EventKind::Click, ChangeSource::Mouse));
+    let _ = store.drain_actions(&mut tree);
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.text_content(counter).unwrap().as_str(), "1");
+
+    // Switching back 0 -> 1 also uses Scoped Reload and retires all 120 rows cleanly.
+    assert!(store.set(paths[0], 1i64.into()));
+    let plan = mount
+        .prepare_structure(&mut tree, &mut store, None, None, Default::default())
+        .unwrap()
+        .unwrap();
+    assert!(plan.plan.scoped.is_some());
+    mount
+        .publish_reconciliation(*plan, &mut tree, &mut store)
+        .unwrap();
+    assert_eq!(mount.named_node("counter"), Some(counter));
+    let retire_delta = mount.take_delta(&mut store);
+    assert!(retire_delta.removed.len() > 240);
+
+    // Negative test: a branch with cross-boundary @visual_from(&outer, .hover) must fall back to Full Reload.
+    let cross_visual = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly show: Bool
+export component Main() {
+    col {
+        button &outer(focusable: true) { text("outer") }
+        if show {
+            frame &mirror(opacity: 1.0) @visual_from(&outer, .hover) {
+                when .hover { opacity: 0.4 }
+            }
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut vtree, mut vstore) = (UiTree::new(), DataStore::new());
+    let show = vstore.path("show");
+    assert!(vstore.set(show, false.into()));
+    let mut vmount = cross_visual
+        .mount(
+            "Main",
+            &mut vtree,
+            &mut vstore,
+            BundleMountOptions::default().with_extern_paths(&[show]),
+        )
+        .unwrap();
+    assert!(vstore.set(show, true.into()));
+    let plan = vmount
+        .prepare_structure(&mut vtree, &mut vstore, None, None, Default::default())
+        .unwrap()
+        .unwrap();
+    assert!(
+        plan.plan.scoped.is_none(),
+        "cross-boundary @visual_from must fall back to Full Reload",
+    );
+    vmount
+        .publish_reconciliation(*plan, &mut vtree, &mut vstore)
+        .unwrap();
+    let outer = vmount.named_node("outer").unwrap();
+    let mirror = vmount.named_node("mirror").unwrap();
+    vtree.set_pseudo_state(outer, fret_core::PseudoState::HOVERED, true);
+    vmount.flush(&mut vtree, &mut vstore).unwrap();
+    assert_eq!(vtree.style(mirror).unwrap().opacity, 0.4);
+}
+
+#[test]
+fn full_reload_retires_nested_mounts_in_host_slots_while_retiring_owned_subtrees() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly page: Int
+export component Main() {
+    col {
+        button &outer(focusable: true) { text("outer") }
+        if page == 0 {
+            col {
+                frame(opacity: 1.0) @visual_from(&outer, .hover) {
+                    when .hover { opacity: 0.5 }
+                }
+                host_slot(key: "nested")
+            }
+        } else {
+            text("empty")
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let page = store.path("page");
+    assert!(store.set(page, 0i64.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[page]),
+        )
+        .unwrap();
+    let slot = mount.host_slots("nested")[0];
+    let nested_root = tree.spawn(fret_core::NodeKind::Box, Default::default());
+    tree.append_child(slot, nested_root).unwrap();
+    let nested_token = crate::store::MountToken(crate::store::next_id());
+    store
+        .register_mount(
+            tree.id(),
+            nested_token,
+            &crate::MountId("nested-full-reload".into()),
+        )
+        .unwrap();
+    store.set_mount_root(nested_token, nested_root);
+    assert_eq!(
+        store.mount_at_root(tree.id(), nested_root),
+        Some(nested_token)
+    );
+
+    // Switch 0 -> 1 via Full Reload: owned proof must detect the foreign child and retire nested_token.
+    assert!(store.set(page, 1i64.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(tree.kind(nested_root).is_none());
+    assert!(store.mount_at_root(tree.id(), nested_root).is_none());
+    assert!(store.mount_changes(nested_token).is_none());
+
+    // Switch 1 -> 0 -> 1 with NO foreign child: owned fast path retires cleanly.
+    assert!(store.set(page, 0i64.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    let second_slot = mount.host_slots("nested")[0];
+    assert!(tree.kind(second_slot).is_some());
+    assert!(store.set(page, 1i64.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(tree.kind(second_slot).is_none());
+}

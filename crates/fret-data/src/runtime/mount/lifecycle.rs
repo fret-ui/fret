@@ -54,6 +54,9 @@ pub(super) struct StructuralSites {
     // Conservative across retirements. Attaching a new occupant or publishing
     // a motion projection can only invalidate the no-motion proof.
     pub(super) may_have_motion: bool,
+    // Conservative across retirements. True once any node in this mount
+    // declares an authored hud_scale binding.
+    pub(super) may_have_hud_scale: bool,
     pub(super) focus_sites: dirty::EdgeSet<u32>,
     pub(super) focus_policy_sites: Vec<u32>,
     pub(super) portal_sites: Vec<usize>,
@@ -127,6 +130,7 @@ impl NodeLifecycle {
         } = self;
         self.structure.may_have_motion |=
             node.features.has(dirty::Features::MOTION) || node.motion.is_some();
+        self.structure.may_have_hud_scale |= node.has_hud_scale();
         let id = node.node;
         match mode {
             AttachMode::Recycled => {
@@ -215,7 +219,11 @@ impl NodeLifecycle {
             invalidation: _,
             structure: _,
         } = self;
-        for (id, mode) in nodes {
+        let iter = nodes.into_iter();
+        let (lower, _) = iter.size_hint();
+        control_changes.reserve_removals(lower);
+        let has_host_children = !host_children.is_empty();
+        for (id, mode) in iter {
             ctx.store.cancel_focus_request(ctx.tree.id(), id);
             match mode {
                 RetireMode::Recycle => {
@@ -229,7 +237,8 @@ impl NodeLifecycle {
                             changes.forget_node(id);
                         }
                     }
-                    control_changes.retire_node(id, host_children.contains(&id));
+                    control_changes
+                        .retire_node(id, has_host_children && host_children.contains(&id));
                 }
                 RetireMode::FinishExit => {} // Already absent from the live controller index.
             }
@@ -239,22 +248,15 @@ impl NodeLifecycle {
                 textures.remove_node(ctx.store, id);
             }
             // A reversed exit must recognize its own presentation opening.
-            tables.remove_node(
+            if tables.remove_node(
                 id,
                 ctx.tree,
                 ctx.owner,
                 matches!(mode, RetireMode::BeginExit),
-            );
-            let pending = control_changes.pending();
-            if !pending.changed_properties.is_empty() {
-                pending.changed_properties.remove(&id);
+            ) {
+                control_changes.record_known_portal(id);
             }
-            if !pending.changed_parts.is_empty() {
-                pending.changed_parts.remove(&id);
-            }
-            if !pending.reset_sessions.is_empty() {
-                pending.reset_sessions.remove(&id);
-            }
+            control_changes.clear_pending_node_flags(id);
         }
     }
 
@@ -473,24 +475,38 @@ impl MountedBundle {
         self.bundle.lifecycle.presentation_sites = sites;
         self.remove_row_events(removed, tree, store);
         let (lifecycle, mut ctx, nodes) = self.lifecycle_parts(tree, store);
-        lifecycle
-            .control_changes
-            .pending()
-            .structure
-            .reserve_parent_changes(removed.len());
-        for &i in removed {
-            let id = nodes[i].node;
-            lifecycle.control_changes.pending().structure.record_parent(
-                id,
-                ctx.tree.parent(id),
-                None,
+        if removed.is_empty() {
+            return Ok(());
+        }
+        let mut any_exiting = false;
+        {
+            let structure = &mut lifecycle.control_changes.pending().structure;
+            structure.reserve_parent_changes(removed.len());
+            for &i in removed {
+                let id = nodes[i].node;
+                structure.record_parent(id, ctx.tree.parent(id), None);
+                any_exiting |= ctx.tree.is_exiting_snapshot(id);
+            }
+        }
+        let empty = BTreeSet::new();
+        if !any_exiting {
+            lifecycle.retire_nodes(
+                &mut ctx,
+                removed.iter().map(|&i| (nodes[i].node, RetireMode::Remove)),
+                &empty,
             );
-            let mode = if ctx.tree.is_exiting_snapshot(id) {
-                RetireMode::BeginExit
-            } else {
-                RetireMode::Remove
-            };
-            lifecycle.retire_nodes(&mut ctx, [(id, mode)], &BTreeSet::new());
+        } else {
+            let mut retiring = SmallVec::<[(NodeId, RetireMode); 16]>::with_capacity(removed.len());
+            for &i in removed {
+                let id = nodes[i].node;
+                let mode = if ctx.tree.is_exiting_snapshot(id) {
+                    RetireMode::BeginExit
+                } else {
+                    RetireMode::Remove
+                };
+                retiring.push((id, mode));
+            }
+            lifecycle.retire_nodes(&mut ctx, retiring, &empty);
         }
         Ok(())
     }
@@ -715,9 +731,12 @@ impl MountedBundle {
         store.cancel_focus_request(tree.id(), node);
         let lifecycle = &mut self.bundle.lifecycle;
         lifecycle.tables.publish_scroll_bounce(tree, node, None);
-        lifecycle
+        if lifecycle
             .tables
-            .remove_node(node, tree, &self.host.lifetime, false);
+            .remove_node(node, tree, &self.host.lifetime, false)
+        {
+            lifecycle.control_changes.record_known_portal(node);
+        }
         let pending = lifecycle.control_changes.pending();
         pending.changed_properties.remove(&node);
         pending.changed_parts.remove(&node);

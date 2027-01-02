@@ -50,13 +50,7 @@ impl BaseRuntime {
         // Keep the full public delta for host callbacks. All controller passes
         // share one sparse projection, including seat and tab reconciliation.
         let mut spawned = std::mem::take(&mut self.scratch.spawned_controls);
-        spawned.extend(
-            delta
-                .spawned
-                .iter()
-                .copied()
-                .filter(|&id| mount.is_control_candidate(id)),
-        );
+        mount.collect_spawned_control_candidates(&delta.spawned, &mut spawned);
         #[cfg(test)]
         {
             self.scratch.reconciled_spawns += delta.spawned.len();
@@ -92,19 +86,21 @@ impl BaseRuntime {
     ) {
         let instance = mount.root_instance();
         if mount.root() != NodeId::default() {
-            for &node in &delta.removed {
+            mount.for_each_removed_portal_candidate(&delta.removed, |node| {
                 self.floating.set_placement(instance, node, None);
-            }
-            for &node in spawned
-                .iter()
-                .chain(&delta.parts_changed)
-                .chain(&delta.props_changed)
-            {
-                self.floating.set_placement(
-                    instance,
-                    node,
-                    mount.controlled_portal_placement(node),
-                );
+            });
+            if mount.may_have_portal_placements() {
+                for &node in spawned
+                    .iter()
+                    .chain(&delta.parts_changed)
+                    .chain(&delta.props_changed)
+                {
+                    self.floating.set_placement(
+                        instance,
+                        node,
+                        mount.controlled_portal_placement(node),
+                    );
+                }
             }
         } else {
             self.floating.clear_placement(instance);
@@ -129,14 +125,37 @@ impl BaseRuntime {
         let mut removed = SmallVec::<[PartBinding; 8]>::new();
         let mut added = SmallVec::<[PartBinding; 8]>::new();
         self.sync_seat_scopes(tree, store, mount, delta, spawned);
-        for &node in delta.removed.iter().chain(&delta.parts_changed) {
-            if let Some(id) = self.mount_control(instance, node) {
-                let current = mounted_spec(mount, node);
-                if current.is_none_or(|spec| spec.kind != self.controls[id].spec.kind)
-                    || tree.kind(node).is_none()
-                {
-                    self.retire(tree, store, id, &mut removed);
-                    candidates.extend(live_children(mount, tree, node));
+        if let Some(mounted) = self.mount_controls.get(&instance)
+            && !mounted.ids.is_empty()
+        {
+            let sparse_removed = delta.removed.len() > 64
+                && delta.removed.len() > mounted.ids.len().saturating_mul(8);
+            let removed_controls: SmallVec<[NodeId; 8]> = if sparse_removed {
+                let mut matched: SmallVec<[NodeId; 8]> = mounted
+                    .ids
+                    .iter()
+                    .map(|&id| self.controls[id].root)
+                    .filter(|root| delta.removed.binary_search(root).is_ok())
+                    .collect();
+                matched.sort_unstable();
+                matched
+            } else {
+                SmallVec::new()
+            };
+            let removed_slice: &[NodeId] = if sparse_removed {
+                &removed_controls
+            } else {
+                &delta.removed
+            };
+            for &node in removed_slice.iter().chain(&delta.parts_changed) {
+                if let Some(id) = self.mount_control(instance, node) {
+                    let current = mounted_spec(mount, node);
+                    if current.is_none_or(|spec| spec.kind != self.controls[id].spec.kind)
+                        || tree.kind(node).is_none()
+                    {
+                        self.retire(tree, store, id, &mut removed);
+                        candidates.extend(live_children(mount, tree, node));
+                    }
                 }
             }
         }
@@ -226,7 +245,36 @@ impl BaseRuntime {
                 affected.push(id);
             }
         }
-        for node in delta.removed.iter().copied().chain(candidates) {
+        let candidate_count = mount.control_candidate_count();
+        let owner_and_candidate_count = self.owners.len() + candidate_count;
+        let sparse_removed_parts = delta.removed.len() > 64
+            && delta.removed.len() > owner_and_candidate_count.saturating_mul(8);
+        let removed_parts_nodes: SmallVec<[NodeId; 8]> = if owner_and_candidate_count == 0 {
+            SmallVec::new()
+        } else if sparse_removed_parts {
+            let mut matched: SmallVec<[NodeId; 8]> = self
+                .owners
+                .iter()
+                .filter_map(|(&node, owner)| {
+                    (self.control_owned_by(owner.control, instance)
+                        && delta.removed.binary_search(&node).is_ok())
+                    .then_some(node)
+                })
+                .collect();
+            mount.collect_spawned_control_candidates(&delta.removed, &mut matched);
+            matched.sort_unstable();
+            matched.dedup();
+            matched
+        } else {
+            SmallVec::new()
+        };
+        let removed_parts_slice: &[NodeId] =
+            if owner_and_candidate_count == 0 || sparse_removed_parts {
+                &removed_parts_nodes
+            } else {
+                &delta.removed
+            };
+        for node in removed_parts_slice.iter().copied().chain(candidates) {
             let previous = self.owners.get(&node).copied();
             if previous.is_some_and(|owner| !self.control_owned_by(owner.control, instance)) {
                 continue;
@@ -273,8 +321,23 @@ impl BaseRuntime {
             }
         }
         self.publish_parts(removed, added);
-        for node in &delta.removed {
-            self.index.authored_read_only.set(instance, *node, false);
+        if let Some(tracked) = self.index.authored_read_only.by_mount.get(&instance)
+            && !tracked.is_empty()
+        {
+            if delta.removed.len() > 64 && delta.removed.len() > tracked.len().saturating_mul(8) {
+                let matched: SmallVec<[NodeId; 8]> = tracked
+                    .iter()
+                    .copied()
+                    .filter(|node| delta.removed.binary_search(node).is_ok())
+                    .collect();
+                for node in matched {
+                    self.index.authored_read_only.set(instance, node, false);
+                }
+            } else {
+                for node in &delta.removed {
+                    self.index.authored_read_only.set(instance, *node, false);
+                }
+            }
         }
         for &node in spawned.iter().chain(&delta.props_changed) {
             // A one-way search query has no write destination. Omitted queries use
@@ -766,26 +829,33 @@ impl BaseRuntime {
                 self.settle_unavailable_hover(tree, store, id);
             }
         }
-        if !delta.dirty_parents.is_empty()
-            || !spawned.is_empty()
-            || !delta.removed.is_empty()
-            || !delta.parts_changed.is_empty()
-            || !delta.props_changed.is_empty()
-            || !delta.sessions_reset.is_empty()
+        let has_recheck_controls = self.mount_controls.get(&instance).is_some_and(|mounted| {
+            mounted.ids.iter().any(|&id| {
+                matches!(
+                    &self.controls[id].behavior,
+                    Behavior::Layers(_) | Behavior::Disclosure(_) | Behavior::Sortable(_)
+                ) || matches!(
+                    &self.controls[id].behavior,
+                    Behavior::Choices(choices) if choices.is_toggle_group()
+                ) || matches!(
+                    &self.controls[id].behavior,
+                    Behavior::Collection(collection) if collection.is_palette()
+                )
+            })
+        });
+        if has_recheck_controls
+            && (!delta.dirty_parents.is_empty()
+                || !spawned.is_empty()
+                || !delta.removed.is_empty()
+                || !delta.parts_changed.is_empty()
+                || !delta.props_changed.is_empty()
+                || !delta.sessions_reset.is_empty())
         {
             let mut layer_rechecks = SmallVec::<[ControlId; 4]>::new();
             let mut wrapped_rechecks = SmallVec::<[ControlId; 4]>::new();
             let mut group_rechecks = SmallVec::<[ControlId; 4]>::new();
-            for &node in delta
-                .dirty_parents
-                .iter()
-                .chain(spawned)
-                .chain(&delta.removed)
-                .chain(&delta.parts_changed)
-                .chain(&delta.props_changed)
-                .chain(&delta.sessions_reset)
-            {
-                for ancestor in std::iter::successors(Some(node), |&current| tree.parent(current)) {
+            let mut visit_ancestors = |start: Option<NodeId>| {
+                for ancestor in std::iter::successors(start, |&current| tree.parent(current)) {
                     let Some(owner) = self.part_owner(ancestor) else {
                         continue;
                     };
@@ -856,6 +926,28 @@ impl BaseRuntime {
                     if !queue.contains(&owner.control) {
                         queue.push(owner.control);
                     }
+                }
+            };
+            for &node in delta
+                .dirty_parents
+                .iter()
+                .chain(spawned)
+                .chain(&delta.parts_changed)
+                .chain(&delta.props_changed)
+                .chain(&delta.sessions_reset)
+            {
+                visit_ancestors(Some(node));
+            }
+            for &node in &delta.removed {
+                // Parts owned by this mount were already detached above; skip
+                // detached leaves without probing `self.owners`.
+                let start = if mount.is_live_node(node) {
+                    Some(node)
+                } else {
+                    tree.parent(node)
+                };
+                if start.is_some() {
+                    visit_ancestors(start);
                 }
             }
             for id in layer_rechecks {

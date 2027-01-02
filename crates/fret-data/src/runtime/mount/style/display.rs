@@ -317,7 +317,10 @@ pub(super) struct Constant {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum InitialProjection {
     Static,
-    DynamicSlots { text: Option<usize> },
+    DynamicSlots {
+        text: Option<usize>,
+        implicit_bg_hit: bool,
+    },
     Cascade,
 }
 
@@ -593,7 +596,15 @@ impl InitialPlan {
             _ => return None,
         };
         // Complete hit and focus policy before spawning only when no dynamic
-        // declaration can change it. Otherwise retain the uncompleted base.
+        // declaration can change it. Dynamic bg with implicit hit keeps the fast
+        // path whenever the resting base remains transparent (so both fast patch
+        // and fallback cascade start from IgnoreSelf).
+        let implicit_bg_hit = projection.hit.is_none()
+            && projection.style.pointer_filter == fret_core::PointerFilter::IgnoreSelf
+            && !projection.selectable
+            && dynamic
+                .iter()
+                .any(|&i| self.declarations[i].binding.key.builtin() == Some(Bg));
         let projection_kind = if projection.style.w
             == Some(fret_core::layout::AxisSizing::SplitLead)
             || projection.style.display_mode == fret_core::layout::DisplayMode::None
@@ -602,17 +613,13 @@ impl InitialPlan {
                 .decoration
                 .as_ref()
                 .is_some_and(|d| d.gradient.is_some())
+            || (implicit_bg_hit && projection.style.background.a > 0.0)
             || dynamic.iter().any(|&i| {
                 let d = &self.declarations[i];
                 d.capture != Capture::Plain
                     || match d.binding.key.builtin() {
                         Some(W | H) => !d.may_yield_px(&mount.bundle.program),
-                        Some(Text | Content | Opacity | Color) => false,
-                        Some(Bg) => {
-                            projection.hit.is_none()
-                                && projection.style.pointer_filter
-                                    == fret_core::PointerFilter::IgnoreSelf
-                        }
+                        Some(Text | Content | Opacity | Color | Bg) => false,
                         _ => true,
                     }
             }) {
@@ -622,7 +629,10 @@ impl InitialPlan {
             if dynamic.is_empty() {
                 InitialProjection::Static
             } else {
-                InitialProjection::DynamicSlots { text: dynamic_text }
+                InitialProjection::DynamicSlots {
+                    text: dynamic_text,
+                    implicit_bg_hit,
+                }
             }
         };
         Some(Resting {
@@ -899,17 +909,21 @@ impl MountedBundle {
         if !node.plain_display()
             || self.bundle.sandbox.is_some()
             || !self.host.mods.is_empty()
-            || self.bundle.lifecycle.attachments.sites.contains_key(&index)
-            || self
-                .bundle
-                .lifecycle
-                .structure
-                .caller_styles
-                .contains_key(&index)
+            || (!self.bundle.lifecycle.attachments.sites.is_empty()
+                && self.bundle.lifecycle.attachments.sites.contains_key(&index))
+            || (!self.bundle.lifecycle.structure.caller_styles.is_empty()
+                && self
+                    .bundle
+                    .lifecycle
+                    .structure
+                    .caller_styles
+                    .contains_key(&index))
             || self.bundle.lifecycle.queries.has_subscribers()
             || !self.bundle.virtual_windows.is_empty()
-            || tables.pseudo_previews.contains_key(&node.node)
-            || tables.transition_values.contains_key(&node.node)
+            || (!tables.pseudo_previews.is_empty()
+                && tables.pseudo_previews.contains_key(&node.node))
+            || (!tables.transition_values.is_empty()
+                && tables.transition_values.contains_key(&node.node))
             || tree.text_edit(node.node).is_some()
             || tree.animation_running(node.node)
         {
@@ -998,4 +1012,153 @@ export component Main() { col { for n in items key n.id { Label(entry: n) } } }
             expected
         );
     }
+}
+
+#[cfg(all(test, feature = "source"))]
+#[test]
+fn dynamic_bg_with_implicit_hit_uses_initial_patch_and_toggles_pointer_filter() {
+    use crate::runtime::mount::BundleMountOptions;
+    use fret_core::PointerFilter;
+    use fret_render::Color;
+
+    let transparent = Color::from_srgb8(0, 0, 0, 0);
+    let opaque = Color::from_srgb8(40, 120, 220, 255);
+
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+struct Badge { id: Int, tint: Color }
+extern readonly items: List<Badge>
+component Avatar(badge: Badge) {
+    text("A", w: 24px, h: 24px, bg: badge.tint)
+}
+export component Main() {
+    col &list {
+        for badge in items key badge.id {
+            Avatar(badge: badge)
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let encode = |rows: &[(i64, Color)]| {
+        UiValue::from(
+            rows.iter()
+                .map(|&(id, color)| UiValue::from(vec![UiValue::I64(id), UiValue::Color(color)]))
+                .collect::<Vec<_>>(),
+        )
+    };
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let items = store.path("items");
+    assert!(store.set(items, encode(&[(1, transparent), (2, opaque)])));
+    let externs = [items];
+    let options = BundleMountOptions::default()
+        .with_extern_paths(&externs)
+        .with(|o| o.capture_properties = true);
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+
+    let list = mount.named_node("list").unwrap();
+    let children = tree.children(list).to_vec();
+    assert_eq!(children.len(), 2);
+
+    let first_plan = mount.bundle.nodes[mount.node_index(children[0]).unwrap()]
+        .initial
+        .as_ref()
+        .unwrap();
+    assert!(
+        first_plan.uses_dynamic_slots(),
+        "dynamic bg with implicit hit should stay on DynamicSlots InitialPatch",
+    );
+    assert_eq!(
+        tree.style(children[0]).unwrap().pointer_filter,
+        PointerFilter::IgnoreSelf,
+    );
+    assert_eq!(
+        tree.style(children[1]).unwrap().pointer_filter,
+        PointerFilter::Pass,
+    );
+
+    // Verify exact parity with forced cascade on cold mount.
+    let mut cascade_tree = UiTree::new();
+    super::FORCE_CASCADE.set(true);
+    let cascade = bundle
+        .mount("Main", &mut cascade_tree, &mut store, options)
+        .unwrap();
+    super::FORCE_CASCADE.set(false);
+    let cascade_children = cascade_tree.children(cascade.named_node("list").unwrap());
+    assert_eq!(
+        tree.style(children[0]),
+        cascade_tree.style(cascade_children[0])
+    );
+    assert_eq!(
+        tree.style(children[1]),
+        cascade_tree.style(cascade_children[1])
+    );
+
+    // Incremental toggle between transparent and opaque must flip pointer_filter both ways.
+    assert!(store.set(items, encode(&[(1, opaque), (2, transparent)])));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(
+        tree.style(children[0]).unwrap().pointer_filter,
+        PointerFilter::Pass,
+    );
+    assert_eq!(
+        tree.style(children[1]).unwrap().pointer_filter,
+        PointerFilter::IgnoreSelf,
+    );
+
+    // Newly inserted keyed rows must also compute implicit hit cleanly via InitialPatch.
+    assert!(store.set(
+        items,
+        encode(&[(1, opaque), (2, transparent), (3, opaque), (4, transparent)])
+    ));
+    mount.flush(&mut tree, &mut store).unwrap();
+    let updated = tree.children(list);
+    assert_eq!(updated.len(), 4);
+    assert_eq!(
+        tree.style(updated[2]).unwrap().pointer_filter,
+        PointerFilter::Pass,
+    );
+    assert_eq!(
+        tree.style(updated[3]).unwrap().pointer_filter,
+        PointerFilter::IgnoreSelf,
+    );
+
+    // Negative safety check: a skin with static opaque bg overridden by inline dynamic bg
+    // must safely fall back to Cascade and still yield IgnoreSelf when inline bg is transparent.
+    let skinned = FretBundle::compile_single_module(
+        r#"@fret(1)
+skin OpaqueBase { bg: #334455 }
+extern readonly tint: Color
+export component Main() {
+    text &badge("A", skin: OpaqueBase, w: 24px, h: 24px, bg: tint)
+}
+"#,
+    )
+    .unwrap();
+    let (mut skin_tree, mut skin_store) = (UiTree::new(), DataStore::new());
+    let tint = skin_store.path("tint");
+    assert!(skin_store.set(tint, UiValue::Color(transparent)));
+    let skin_mount = skinned
+        .mount(
+            "Main",
+            &mut skin_tree,
+            &mut skin_store,
+            BundleMountOptions::default().with_extern_paths(&[tint]),
+        )
+        .unwrap();
+    let badge = skin_mount.named_node("badge").unwrap();
+    let badge_plan = skin_mount.bundle.nodes[skin_mount.node_index(badge).unwrap()]
+        .initial
+        .as_ref()
+        .unwrap();
+    assert!(!badge_plan.uses_dynamic_slots());
+    assert_eq!(
+        skin_tree.style(badge).unwrap().pointer_filter,
+        PointerFilter::IgnoreSelf,
+    );
 }

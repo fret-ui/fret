@@ -436,15 +436,23 @@ impl MountedBundle {
             }
             order.entry(parent).or_default().push(node.node);
         }
-        for node in self
-            .bundle
-            .nodes
-            .iter()
-            .filter(|node| !managed.contains(&node.node))
-        {
-            let parent = parent_of(self, node);
-            structure.record_parent(node.node, Some(parent), None);
-            order.entry(parent).or_default();
+        let survivors = plan.reopening.is_empty().then(|| {
+            let mut flags = vec![false; self.bundle.nodes.len()];
+            for &old_index in plan.previous.iter().flatten() {
+                flags[old_index] = true;
+            }
+            flags
+        });
+        for (index, node) in self.bundle.nodes.indexed() {
+            let survived = match &survivors {
+                Some(flags) => flags[index],
+                None => managed.contains(&node.node),
+            };
+            if !survived {
+                let parent = parent_of(self, node);
+                structure.record_parent(node.node, Some(parent), None);
+                order.entry(parent).or_default();
+            }
         }
         order.retain(|parent, _| *parent == self.bundle.root || managed.contains(parent));
         // Keep the original order until all tails for this parent are available.
@@ -476,7 +484,42 @@ impl MountedBundle {
         }
         // Reparenting rescues retained children of obsolete containers. Retire the
         // old scopes before using the slots reserved for their replacements.
-        retire_roots(tree, store, &plan.retiring_roots, false);
+        // Prove local ownership via removed-edge counting (matching scoped commit):
+        // every removed-to-removed edge is counted once at each end, so any excess
+        // child indicates a foreign attachment that requires the nested-mount walk.
+        let owned = self.scratch.row_exits.is_empty()
+            && plan.closing.is_empty()
+            && plan.exit_removals.is_empty()
+            && survivors.as_deref().is_some_and(|flags| {
+                let mut children = 0usize;
+                let mut internal = 0usize;
+                for (index, node) in self.bundle.nodes.indexed() {
+                    if flags[index] {
+                        continue;
+                    }
+                    children += tree.children(node.node).len();
+                    if let Some(parent) = tree.parent(node.node) {
+                        let parent_removed = if let Some(parent_index) = node.parent
+                            && self.bundle.nodes[parent_index].node == parent
+                        {
+                            !flags[parent_index]
+                        } else if parent == self.bundle.root {
+                            false
+                        } else {
+                            self.node_index(parent).is_some_and(|p| !flags[p])
+                        };
+                        if parent_removed {
+                            internal += 1;
+                        }
+                    }
+                }
+                children == internal
+                    && plan
+                        .retiring_roots
+                        .iter()
+                        .all(|&id| self.node_index(id).is_some_and(|i| !flags[i]))
+            });
+        retire_roots(tree, store, &plan.retiring_roots, owned);
         self.scratch.exit_removals.append(&mut plan.exit_removals);
         let mut reopened_motion = BTreeMap::new();
         let mut exits = std::mem::take(&mut self.scratch.row_exits);

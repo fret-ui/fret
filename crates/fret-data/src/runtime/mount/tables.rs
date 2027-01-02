@@ -34,7 +34,7 @@ macro_rules! node_tables {
         }
 
         impl MountNodeTables {
-            pub(super) fn remove_node(&mut self, node: NodeId, tree: &mut UiTree, owner: &Arc<()>, keep_portal: bool) {
+            pub(super) fn remove_node(&mut self, node: NodeId, tree: &mut UiTree, owner: &Arc<()>, keep_portal: bool) -> bool {
                 // Writers also mutate these tables directly and swap whole maps on
                 // reload. Their lengths stay authoritative across both operations.
                 $(if !self.$name.is_empty() {
@@ -43,9 +43,9 @@ macro_rules! node_tables {
                 if !self.frozen_bindings.is_empty() {
                     self.frozen_bindings.remove(&node);
                 }
-                if !keep_portal && !self.portal_bindings.is_empty() {
-                    self.portal_bindings.remove(&node);
-                }
+                let had_portal = !keep_portal
+                    && !self.portal_bindings.is_empty()
+                    && self.portal_bindings.remove(&node).is_some();
                 if !self.pseudo_previews.is_empty() {
                     self.pseudo_previews.remove(&node);
                 }
@@ -53,6 +53,7 @@ macro_rules! node_tables {
                 if !self.drag.is_empty() && let Some(config) = self.drag.remove(&node) {
                     DragConfig::default().apply(tree, node, &config, Arc::downgrade(owner));
                 }
+                had_portal
             }
 
             pub(super) fn clear_for_initial_publish(&mut self) {
@@ -112,7 +113,8 @@ impl MountNodeTables {
                 tree.set_scroll_bounce_config(node, config);
             }
             config => {
-                let had_config = self.scroll_bounces.remove(&node).is_some();
+                let had_config =
+                    !self.scroll_bounces.is_empty() && self.scroll_bounces.remove(&node).is_some();
                 if had_config || config.is_some() {
                     tree.set_scroll_bounce_config(node, default);
                 }
@@ -123,13 +125,25 @@ impl MountNodeTables {
     // The row was already projected against its new parameters. Only discard
     // state belonging to the previous occupant, keeping the new visual values.
     pub(super) fn recycle(&mut self, node: NodeId) {
-        self.pseudo_previews.remove(&node);
+        if !self.pseudo_previews.is_empty() {
+            self.pseudo_previews.remove(&node);
+        }
         self.inspected_node = self.inspected_node.filter(|id| id.node() != node);
-        self.preview_properties.remove(&node);
-        self.focus_observations.remove(&node);
-        self.frozen_bindings.remove(&node);
-        self.scroll_reveals.remove(&node);
-        self.transition_values.remove(&node);
+        if !self.preview_properties.is_empty() {
+            self.preview_properties.remove(&node);
+        }
+        if !self.focus_observations.is_empty() {
+            self.focus_observations.remove(&node);
+        }
+        if !self.frozen_bindings.is_empty() {
+            self.frozen_bindings.remove(&node);
+        }
+        if !self.scroll_reveals.is_empty() {
+            self.scroll_reveals.remove(&node);
+        }
+        if !self.transition_values.is_empty() {
+            self.transition_values.remove(&node);
+        }
     }
 
     pub(super) fn inherit_reload(

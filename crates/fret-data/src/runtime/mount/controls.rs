@@ -29,6 +29,8 @@ pub(super) struct ControlChanges {
     instance: InstanceId,
     nodes: FxHashMap<NodeId, u32>,
     candidates: FxHashSet<NodeId>,
+    known_portals: FxHashSet<NodeId>,
+    known_portals_overflow: bool,
     // Legacy shared handles can drain with &self. All publication writes use get_mut.
     pending: Mutex<Pending>,
     authored_ranks: FxHashMap<usize, usize>,
@@ -250,12 +252,18 @@ impl StructureChanges {
 
         for &(original, current) in parents.values() {
             if original != current {
-                delta.dirty_parents.extend(
-                    original
-                        .into_iter()
-                        .chain(current)
-                        .filter(|&parent| is_present(parent) && !is_spawned(parent)),
-                );
+                if let Some(parent) = original
+                    && !is_spawned(parent)
+                    && is_present(parent)
+                {
+                    delta.dirty_parents.push(parent);
+                }
+                if let Some(parent) = current
+                    && !is_spawned(parent)
+                    && is_present(parent)
+                {
+                    delta.dirty_parents.push(parent);
+                }
             }
         }
         delta
@@ -301,6 +309,8 @@ impl Default for ControlChanges {
             instance: InstanceId(next_id()),
             nodes: FxHashMap::default(),
             candidates: FxHashSet::default(),
+            known_portals: FxHashSet::default(),
+            known_portals_overflow: false,
             pending: Mutex::default(),
             authored_ranks: FxHashMap::default(),
             reorder_scratch: Vec::new(),
@@ -338,11 +348,14 @@ impl ControlChanges {
             if initial {
                 self.nodes.get(&node).is_some_and(|index| index & LIVE != 0)
             } else {
-                spawned.contains(&node) || acknowledged.contains(&node)
+                (!spawned.is_empty() && spawned.contains(&node))
+                    || (!acknowledged.is_empty() && acknowledged.contains(&node))
             }
         };
-        let present =
-            |node| (node == root || self.nodes.contains_key(&node)) && !removed.contains(&node);
+        let present = |node| {
+            (removed.is_empty() || !removed.contains(&node))
+                && (node == root || self.nodes.contains_key(&node))
+        };
         if let Some(stage) = staged.as_mut().filter(|s| s.baseline.is_some()) {
             structure.project_into(present, is_spawned, delta);
             if !structure.is_empty() {
@@ -359,16 +372,23 @@ impl ControlChanges {
         let surviving = |node: &NodeId| {
             self.nodes.get(node).is_some_and(|index| index & LIVE != 0) && !is_spawned(*node)
         };
-        delta
-            .props_changed
-            .extend(changed_properties.drain().filter(surviving));
-        delta
-            .parts_changed
-            .extend(changed_parts.drain().filter(surviving));
-        delta
-            .sessions_reset
-            .extend(reset_sessions.drain().filter(surviving));
+        if !changed_properties.is_empty() {
+            delta
+                .props_changed
+                .extend(changed_properties.drain().filter(surviving));
+        }
+        if !changed_parts.is_empty() {
+            delta
+                .parts_changed
+                .extend(changed_parts.drain().filter(surviving));
+        }
+        if !reset_sessions.is_empty() {
+            delta
+                .sessions_reset
+                .extend(reset_sessions.drain().filter(surviving));
+        }
         if initial {
+            delta.spawned.reserve(self.nodes.len());
             delta.spawned.extend(
                 self.nodes
                     .iter()
@@ -377,9 +397,11 @@ impl ControlChanges {
             spawned.clear();
             acknowledged.clear();
         } else {
+            delta.spawned.reserve(spawned.len() + acknowledged.len());
             delta.spawned.extend(spawned.drain());
             delta.spawned.extend(acknowledged.drain());
         }
+        delta.removed.reserve(removed.len());
         delta.removed.extend(removed.drain());
         for ids in [
             &mut delta.spawned,
@@ -596,6 +618,90 @@ impl MountedBundle {
             .contains(&node)
     }
 
+    /// Number of authored nodes currently participating in controller discovery.
+    #[doc(hidden)]
+    pub fn control_candidate_count(&self) -> usize {
+        self.bundle.lifecycle.control_changes.candidates.len()
+    }
+
+    /// Appends every node in `spawned` that is a live control candidate.
+    /// When `spawned` is sorted and far larger than the sparse candidate set,
+    /// intersects from the candidate side via binary search.
+    #[doc(hidden)]
+    pub fn collect_spawned_control_candidates(
+        &self,
+        spawned: &[NodeId],
+        out: &mut SmallVec<[NodeId; 8]>,
+    ) {
+        let candidates = &self.bundle.lifecycle.control_changes.candidates;
+        if candidates.is_empty() || spawned.is_empty() {
+            return;
+        }
+        if spawned.len() > 64 && spawned.len() > candidates.len().saturating_mul(8) {
+            let start = out.len();
+            for &id in candidates {
+                if spawned.binary_search(&id).is_ok() {
+                    out.push(id);
+                }
+            }
+            out[start..].sort_unstable();
+        } else {
+            out.extend(spawned.iter().copied().filter(|id| candidates.contains(id)));
+        }
+    }
+
+    /// Whether this mount has ever registered or currently holds portal placements.
+    #[doc(hidden)]
+    pub fn may_have_portal_placements(&self) -> bool {
+        let changes = &self.bundle.lifecycle.control_changes;
+        changes.known_portals_overflow
+            || !changes.known_portals.is_empty()
+            || !self.bundle.lifecycle.tables.portal_bindings.is_empty()
+    }
+
+    /// Visits removed nodes that may have registered controlled portal placements.
+    #[doc(hidden)]
+    pub fn for_each_removed_portal_candidate(
+        &self,
+        removed: &[NodeId],
+        mut visit: impl FnMut(NodeId),
+    ) {
+        if removed.is_empty() {
+            return;
+        }
+        let changes = &self.bundle.lifecycle.control_changes;
+        if changes.known_portals_overflow {
+            for &id in removed {
+                visit(id);
+            }
+            return;
+        }
+        let bindings = &self.bundle.lifecycle.tables.portal_bindings;
+        let known_count = changes.known_portals.len() + bindings.len();
+        if known_count == 0 {
+            return;
+        }
+        if removed.len() > 64 && removed.len() > known_count.saturating_mul(8) {
+            let mut matched = SmallVec::<[NodeId; 8]>::new();
+            for &id in changes.known_portals.iter().chain(bindings.keys()) {
+                if removed.binary_search(&id).is_ok() {
+                    matched.push(id);
+                }
+            }
+            matched.sort_unstable();
+            matched.dedup();
+            for id in matched {
+                visit(id);
+            }
+        } else {
+            for &id in removed {
+                if changes.known_portals.contains(&id) || bindings.contains_key(&id) {
+                    visit(id);
+                }
+            }
+        }
+    }
+
     /// Reports whether the mount currently owns an authored node for interaction.
     pub fn is_live_node(&self, node: NodeId) -> bool {
         self.live_node_index(node).is_some()
@@ -651,11 +757,12 @@ impl MountedBundle {
         }
         let changes = changes.pending();
         if live {
-            if changes.controller_removals.remove(&node) {
+            if !changes.controller_removals.is_empty() && changes.controller_removals.remove(&node)
+            {
                 changes.acknowledged.insert(node);
                 changes.changed_parts.insert(node);
                 changes.reset_sessions.insert(node);
-            } else if changes.removed.remove(&node) {
+            } else if !changes.removed.is_empty() && changes.removed.remove(&node) {
                 changes.changed_parts.insert(node);
                 changes.reset_sessions.insert(node);
             } else if changes.baseline != Baseline::Cold {
@@ -672,10 +779,12 @@ impl MountedBundle {
             .control_changes
             .nodes
             .reserve(self.bundle.nodes.live_len());
+        self.bundle.lifecycle.structure.may_have_hud_scale = false;
         self.bundle.lifecycle.structure.focus_sites.clear();
         self.bundle.lifecycle.structure.focus_policy_sites.clear();
         for (index, node) in self.bundle.nodes.indexed() {
             self.bundle.lifecycle.control_changes.attach(node, index);
+            self.bundle.lifecycle.structure.may_have_hud_scale |= node.has_hud_scale();
             if node.features.has(Features::FOCUS_REQUEST) {
                 self.bundle
                     .lifecycle
@@ -738,33 +847,78 @@ impl Pending {
         }
     }
 
+    pub(super) fn record_property_change(&mut self, node: NodeId) {
+        if self.baseline != Baseline::Cold
+            && (self.spawned.is_empty() || !self.spawned.contains(&node))
+        {
+            self.changed_properties.insert(node);
+        }
+    }
+
     fn cancel_spawn(&mut self, node: NodeId) -> bool {
-        if self.acknowledged.remove(&node) {
+        if !self.acknowledged.is_empty() && self.acknowledged.remove(&node) {
             if self.baseline == Baseline::Cold {
                 return false;
             }
             self.controller_removals.insert(node);
             return true;
         }
-        self.baseline == Baseline::Cold || self.spawned.remove(&node)
+        self.baseline == Baseline::Cold || (!self.spawned.is_empty() && self.spawned.remove(&node))
     }
 }
 
 impl ControlChanges {
-    pub(super) fn reserve_insertions(&mut self, count: usize, capture: bool) {
+    const MAX_TRACKED_PORTALS: usize = 256;
+
+    pub(super) fn record_known_portal(&mut self, node: NodeId) {
+        if self.known_portals_overflow {
+            return;
+        }
+        if self.known_portals.len() < Self::MAX_TRACKED_PORTALS {
+            self.known_portals.insert(node);
+        } else {
+            self.known_portals_overflow = true;
+            self.known_portals.clear();
+        }
+    }
+
+    pub(super) fn reserve_insertions(&mut self, count: usize, _capture: bool) {
         self.nodes.reserve(count);
         let pending = self.pending();
-        if capture {
-            pending.changed_properties.reserve(count);
-        }
         if pending.baseline != Baseline::Cold {
             pending.spawned.reserve(count);
         }
         pending.structure.reserve_parent_changes(count);
     }
 
+    pub(super) fn reserve_removals(&mut self, count: usize) {
+        let pending = self.pending();
+        if count > 1 && pending.baseline != Baseline::Cold {
+            pending.removed.reserve(count);
+        }
+    }
+
+    pub(super) fn clear_pending_node_flags(&mut self, id: NodeId) {
+        let pending = self
+            .pending
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !pending.changed_properties.is_empty() {
+            pending.changed_properties.remove(&id);
+        }
+        if !pending.changed_parts.is_empty() {
+            pending.changed_parts.remove(&id);
+        }
+        if !pending.reset_sessions.is_empty() {
+            pending.reset_sessions.remove(&id);
+        }
+    }
+
     pub(super) fn attach(&mut self, site: &super::Retained, index: usize) {
         let node = site.node;
+        if site.features.has(Features::PORTAL) {
+            self.record_known_portal(node);
+        }
         if !matches!(
             site.tag.as_str(),
             "row" | "col" | "frame" | "text" | "stack"
@@ -819,6 +973,8 @@ impl ControlChanges {
     pub(super) fn clear_index(&mut self) {
         self.nodes.clear();
         self.candidates.clear();
+        self.known_portals.clear();
+        self.known_portals_overflow = false;
         self.pending().acknowledged.clear();
         self.pending().spawned.clear();
         self.pending().structure.clear_preserving_capacity();
@@ -843,10 +999,19 @@ impl MountedBundle {
             &mut previous.bundle.lifecycle.control_changes,
         );
         let changes = &mut self.bundle.lifecycle.control_changes;
+        let candidate_changes = &mut previous.bundle.lifecycle.control_changes;
+        if candidate_changes.known_portals_overflow {
+            changes.known_portals_overflow = true;
+            changes.known_portals.clear();
+        } else if !changes.known_portals_overflow {
+            for id in candidate_changes.known_portals.drain() {
+                changes.record_known_portal(id);
+            }
+        }
         changes.authored_ranks.clear();
         let pending = changes.pending();
         pending.structure.merge(structure);
-        let candidate = previous.bundle.lifecycle.control_changes.pending();
+        let candidate = candidate_changes.pending();
         pending
             .changed_parts
             .extend(candidate.changed_parts.drain());

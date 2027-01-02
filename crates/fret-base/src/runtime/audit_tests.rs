@@ -509,3 +509,117 @@ accordion {
     assert!(store.set(panel_key, "section".into()));
     assert!(bundle.mount("Main", &mut tree, &mut store, options).is_ok());
 }
+
+#[test]
+fn sparse_control_delta_reconciles_controls_mixed_with_many_plain_display_nodes() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly page: Int
+extern readonly items: List<Int>
+extern readonly locked: Bool
+export component Main() {
+    col {
+        toggle &keep_toggle(value: false) {
+            frame &keep_trigger(focusable: true) @wire(headless::Toggle::Trigger) { text("keep") }
+        }
+        if page == 0 {
+            col {
+                toggle &page_toggle(value: false, disabled: locked) {
+                    frame &page_trigger(focusable: true) @wire(headless::Toggle::Trigger) { text("page") }
+                }
+                text_input &page_editor(value: "hello", readonly: true)
+                col &rows {
+                    for item in items key item {
+                        row {
+                            frame(w: 8px, h: 8px, bg: #336699)
+                            text(f"row-{item}")
+                        }
+                    }
+                }
+            }
+        } else {
+            col {
+                for item in items key item {
+                    row {
+                        frame(w: 8px, h: 8px, bg: #993366)
+                        text(f"alt-{item}")
+                    }
+                }
+            }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let page = store.path("page");
+    let items = store.path("items");
+    let locked = store.path("locked");
+    let many: Vec<UiValue> = (0..300).map(UiValue::I64).collect();
+    assert!(store.set(page, 0i64.into()));
+    assert!(store.set(items, UiValue::from(many)));
+    assert!(store.set(locked, false.into()));
+
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_extern_paths(&[page, items, locked])
+                .with_tags(CONTROL_TAGS)
+                .with(|o| o.capture_properties = true),
+        )
+        .unwrap();
+    let mut base = BaseRuntime::default();
+    base.attach_bundle(&mut tree, &mut store, &mount).unwrap();
+
+    // > 900 plain display nodes alongside 5 control candidates (keep_toggle/trigger, page_toggle/trigger, page_editor).
+    assert!(mount.live_nodes().count() > 900);
+    let keep_toggle = mount.named_node("keep_toggle").unwrap();
+    let page_toggle = mount.named_node("page_toggle").unwrap();
+    let page_trigger = mount.named_node("page_trigger").unwrap();
+    let page_editor = mount.named_node("page_editor").unwrap();
+    assert!(base.control(keep_toggle).is_some());
+    assert!(base.control(page_toggle).is_some());
+    assert_eq!(
+        base.part_owner(page_trigger).map(|o| o.control),
+        base.control(page_toggle),
+    );
+    assert!(base.index.authored_read_only.contains(&page_editor));
+
+    // Switch 0 -> 1: retires > 900 plain display nodes + page_toggle + page_trigger + page_editor.
+    assert!(store.set(page, 1i64.into()));
+    base.flush_bundle(&mut tree, &mut store, &mut mount)
+        .unwrap();
+    assert!(base.control(keep_toggle).is_some());
+    assert!(base.control(page_toggle).is_none());
+    assert!(base.part_owner(page_trigger).is_none());
+    assert!(!base.index.authored_read_only.contains(&page_editor));
+
+    // Switch 1 -> 0: spawns > 900 plain display nodes + fresh page_toggle + page_trigger + page_editor.
+    assert!(store.set(page, 0i64.into()));
+    base.flush_bundle(&mut tree, &mut store, &mut mount)
+        .unwrap();
+    let new_toggle = mount.named_node("page_toggle").unwrap();
+    let new_trigger = mount.named_node("page_trigger").unwrap();
+    let new_editor = mount.named_node("page_editor").unwrap();
+    assert!(base.control(keep_toggle).is_some());
+    assert!(base.control(new_toggle).is_some());
+    assert_eq!(
+        base.part_owner(new_trigger).map(|o| o.control),
+        base.control(new_toggle),
+    );
+    assert!(base.index.authored_read_only.contains(&new_editor));
+
+    // Property update on surviving control still propagates cleanly.
+    assert!(store.set(locked, true.into()));
+    base.flush_bundle(&mut tree, &mut store, &mut mount)
+        .unwrap();
+    assert!(
+        tree.pseudo_state(new_toggle)
+            .contains(fret_core::PseudoState::DISABLED)
+    );
+}
