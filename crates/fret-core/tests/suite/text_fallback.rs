@@ -912,3 +912,196 @@ fn single_line_editor_keeps_exact_vertical_geometry_across_font_fallback() {
         }
     }
 }
+
+#[test]
+fn apply_system_locale_defaults_configures_platform_cjk_and_symbol_chains() {
+    let (zh_hans_name, zh_hant_name, ja_name, ko_name, ui_name, symbol_name) =
+        if cfg!(target_os = "windows") {
+            (
+                "Microsoft YaHei UI",
+                "Microsoft JhengHei UI",
+                "Yu Gothic UI",
+                "Malgun Gothic",
+                "Segoe UI",
+                "Segoe UI Symbol",
+            )
+        } else if cfg!(target_os = "macos") {
+            (
+                "PingFang SC",
+                "PingFang TC",
+                "Hiragino Sans",
+                "Apple SD Gothic Neo",
+                "SF Pro",
+                "Apple Symbols",
+            )
+        } else {
+            (
+                "Noto Sans CJK SC",
+                "Noto Sans CJK TC",
+                "Noto Sans CJK JP",
+                "Noto Sans CJK KR",
+                "Noto Sans",
+                "Noto Sans Symbols 2",
+            )
+        };
+
+    // Calling before any fonts are registered or with invalid tags never panics.
+    let mut cache = TextLayoutCache::new();
+    for tag in ["", "   ", "???", "en-US", "zh-Hans"] {
+        cache.apply_system_locale_defaults(tag);
+        assert_eq!(cache.default_fallback_families().len(), 0);
+    }
+
+    let (_, zh_hans) = register(&mut cache, zh_hans_name, CJK);
+    let (_, zh_hant) = register(&mut cache, zh_hant_name, CJK);
+    let (_, ja) = register(&mut cache, ja_name, CJK);
+    let (_, ko) = register(&mut cache, ko_name, CJK);
+    let (_, ui) = register(&mut cache, ui_name, AHEM);
+    let (_, symbol) = register(&mut cache, symbol_name, font_test_data::LAST_RESORT_HE);
+    let (_, primary_cjk) = register(&mut cache, "Primary CJK", CJK);
+    let node = text_node();
+
+    for (tag, locale, cjk_name, cjk_face) in [
+        ("zh-Hans", CjkLocale::ZhHans, zh_hans_name, zh_hans),
+        ("zh-CN", CjkLocale::ZhHans, zh_hans_name, zh_hans),
+        ("zh-Hant", CjkLocale::ZhHant, zh_hant_name, zh_hant),
+        ("zh-TW", CjkLocale::ZhHant, zh_hant_name, zh_hant),
+        ("ja", CjkLocale::Ja, ja_name, ja),
+        ("ja-JP", CjkLocale::Ja, ja_name, ja),
+        ("ko", CjkLocale::Ko, ko_name, ko),
+        ("ko-KR", CjkLocale::Ko, ko_name, ko),
+    ] {
+        cache.apply_system_locale_defaults(tag);
+        assert_eq!(cache.fallback_families(locale).next(), Some(cjk_name));
+        assert!(
+            cache
+                .default_fallback_families()
+                .eq([cjk_name, ui_name, symbol_name]),
+            "unexpected general fallback stack for {tag:?}"
+        );
+
+        // Idempotent repeated calls must neither bump font_scope nor allocate.
+        let scope = cache.font_scope();
+        let alloc = allocation_counter::measure(|| {
+            cache.apply_system_locale_defaults(tag);
+        });
+        assert_eq!(cache.font_scope(), scope, "scope bumped on repeat {tag:?}");
+        assert_eq!(
+            alloc.bytes_total, 0,
+            "unexpected heap alloc on repeat {tag:?}"
+        );
+
+        // Default `sans-serif` resolves CJK via regional face, Latin via UI, symbols via Symbol.
+        assert_eq!(
+            faces(&mut cache, node, "▸一A★✓", "sans-serif", None),
+            [symbol, cjk_face, ui, symbol, symbol],
+            "default stack for {tag:?}"
+        );
+        // Explicit named CJK family keeps primary for Han, falls back to UI/Symbol with zero `.notdef`.
+        assert_eq!(
+            faces(&mut cache, node, "▸一A★✓", "'Primary CJK'", None),
+            [symbol, primary_cjk, ui, symbol, symbol],
+            "explicit primary stack for {tag:?}"
+        );
+    }
+
+    for tag in ["en-US", "fr-FR", "zh-Latn", "", "   ", "not a valid tag!"] {
+        cache.apply_system_locale_defaults(tag);
+        assert!(
+            cache.default_fallback_families().eq([ui_name, symbol_name]),
+            "non-CJK tag {tag:?} should install UI + symbol fallbacks only"
+        );
+        let scope = cache.font_scope();
+        let alloc = allocation_counter::measure(|| {
+            cache.apply_system_locale_defaults(tag);
+        });
+        assert_eq!(cache.font_scope(), scope);
+        assert_eq!(alloc.bytes_total, 0);
+        assert_eq!(
+            faces(&mut cache, node, "A▸★✓", "sans-serif", None),
+            [ui, symbol, symbol, symbol],
+            "non-CJK shaping for {tag:?}"
+        );
+    }
+}
+
+#[cfg(all(feature = "system-fonts", target_os = "windows"))]
+#[test]
+fn windows_system_fonts_and_locale_defaults_shape_cjk_and_ui_symbols_without_notdef() {
+    use fret_core::text::{ParagraphShapeRequest, ShapedParagraph};
+
+    let sample = "▸ 审讯 · 武将 ★ ✓";
+    let assert_zero_notdef =
+        |cache: &mut TextLayoutCache, text: &str, family: &str, label: &str| {
+            let style = TextStyle::default().with(|s| s.font_family = family.into());
+            let mut para = ShapedParagraph::default();
+            cache.shape_paragraph(&ParagraphShapeRequest::new(text, style), &mut para);
+            assert!(
+                !para.glyphs().is_empty(),
+                "{label}: expected shaped glyphs for {text:?}"
+            );
+            let notdefs: Vec<_> = para
+                .glyphs()
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| g.key.glyph_id == 0)
+                .map(|(i, g)| (i, g.key.font_id))
+                .collect();
+            assert!(
+                notdefs.is_empty(),
+                "{label}: emitted .notdef glyphs {notdefs:?} for {text:?} with family {family:?}"
+            );
+        };
+
+    // Case A: plain `with_system_fonts()` preserves primary generic heads and appends symbol tail.
+    let mut system_cache = TextLayoutCache::with_system_fonts();
+    {
+        let fonts = system_cache.font_collection_mut();
+        if let Some(segoe_ui) = fonts.family_id("Segoe UI") {
+            assert_eq!(
+                fonts.generic_families(GenericFamily::SystemUi).next(),
+                Some(segoe_ui)
+            );
+        }
+        if let Some(arial) = fonts.family_id("Arial") {
+            assert_eq!(
+                fonts.generic_families(GenericFamily::SansSerif).next(),
+                Some(arial)
+            );
+        }
+        if let Some(symbol) = fonts.family_id("Segoe UI Symbol") {
+            for generic in [
+                GenericFamily::SystemUi,
+                GenericFamily::UiSansSerif,
+                GenericFamily::SansSerif,
+            ] {
+                assert!(
+                    fonts.generic_families(generic).any(|id| id == symbol),
+                    "{generic:?} missing Segoe UI Symbol tail fallback"
+                );
+            }
+        }
+    }
+    for family in [
+        "Microsoft YaHei",
+        "Microsoft YaHei, sans-serif",
+        "sans-serif",
+        "system-ui",
+    ] {
+        assert_zero_notdef(&mut system_cache, sample, family, "with_system_fonts");
+        assert_zero_notdef(
+            &mut system_cache,
+            "▸★✓",
+            family,
+            "with_system_fonts symbols",
+        );
+    }
+
+    // Case B: `with_system_locale_defaults` across CJK and non-CJK BCP-47 tags.
+    for tag in ["zh-Hans", "zh-Hant", "ja", "ko", "en-US", ""] {
+        let mut cache = TextLayoutCache::with_system_locale_defaults(tag);
+        assert_zero_notdef(&mut cache, sample, "sans-serif", tag);
+        assert_zero_notdef(&mut cache, sample, "Microsoft YaHei", tag);
+        assert_zero_notdef(&mut cache, sample, "Microsoft YaHei, sans-serif", tag);
+    }
+}

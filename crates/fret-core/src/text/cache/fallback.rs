@@ -38,6 +38,14 @@ pub enum CjkLocale {
 }
 
 impl CjkLocale {
+    fn from_bcp47(bcp47: &str) -> Option<Self> {
+        bcp47
+            .trim()
+            .parse::<Language>()
+            .ok()
+            .and_then(Self::from_language)
+    }
+
     fn from_language(language: Language) -> Option<Self> {
         match (language.language(), language.script()) {
             ("zh", Some("Hans")) => Some(Self::ZhHans),
@@ -97,6 +105,52 @@ impl CjkLocale {
                 "Malgun Gothic",
                 "NanumGothic",
             ],
+        }
+    }
+
+    fn platform_defaults(self) -> &'static [&'static str] {
+        if cfg!(target_os = "windows") {
+            match self {
+                Self::ZhHans => &["Microsoft YaHei UI", "Microsoft YaHei", "SimHei", "SimSun"],
+                Self::ZhHant => &["Microsoft JhengHei UI", "Microsoft JhengHei", "PMingLiU"],
+                Self::Ja => &["Yu Gothic UI", "Meiryo UI", "Meiryo", "MS Gothic"],
+                Self::Ko => &["Malgun Gothic", "Gulim"],
+            }
+        } else if cfg!(target_os = "macos") {
+            match self {
+                Self::ZhHans => &["PingFang SC", "Hiragino Sans GB", "Heiti SC"],
+                Self::ZhHant => &["PingFang TC", "PingFang HK", "Heiti TC"],
+                Self::Ja => &["Hiragino Sans", "Hiragino Kaku Gothic ProN"],
+                Self::Ko => &["Apple SD Gothic Neo"],
+            }
+        } else {
+            match self {
+                Self::ZhHans => &[
+                    "Noto Sans CJK SC",
+                    "Noto Sans SC",
+                    "Source Han Sans SC",
+                    "WenQuanYi Micro Hei",
+                ],
+                Self::ZhHant => &[
+                    "Noto Sans CJK TC",
+                    "Noto Sans TC",
+                    "Source Han Sans TC",
+                    "Noto Sans CJK HK",
+                    "WenQuanYi Micro Hei",
+                ],
+                Self::Ja => &[
+                    "Noto Sans CJK JP",
+                    "Noto Sans JP",
+                    "Source Han Sans JP",
+                    "IPAexGothic",
+                ],
+                Self::Ko => &[
+                    "Noto Sans CJK KR",
+                    "Noto Sans KR",
+                    "Source Han Sans KR",
+                    "NanumGothic",
+                ],
+            }
         }
     }
 }
@@ -197,6 +251,29 @@ impl TextLayoutCache {
             .available(&[], &mut shaper.fonts.collection, shaper.font_db_rev)
             .iter()
             .map(SmolStr::as_str)
+    }
+
+    /// Configures platform-standard regional CJK and general UI, symbol, and emoji fallback
+    /// families for a BCP 47 locale tag (such as `"zh-Hans"`, `"zh-Hant"`, `"ja"`, `"ko"`,
+    /// or `"en-US"`).
+    ///
+    /// When `bcp47` maps to a [`CjkLocale`], this updates [`Self::set_fallback_families`]
+    /// for that region and sets [`Self::set_default_fallback_families`] with those regional
+    /// families ordered ahead of the platform UI, symbol, and emoji stack. Non-CJK, empty,
+    /// or invalid tags leave regional tables untouched and install only the platform UI,
+    /// symbol, and emoji stack.
+    ///
+    /// Repeated calls with an equivalent locale are idempotent and do not allocate or
+    /// advance [`Self::font_db_rev`].
+    pub fn apply_system_locale_defaults(&mut self, bcp47: &str) {
+        let mut general = SmallVec::<[&'static str; 12]>::new();
+        if let Some(locale) = CjkLocale::from_bcp47(bcp47) {
+            let regional = locale.platform_defaults();
+            self.set_fallback_families(locale, regional);
+            general.extend_from_slice(regional);
+        }
+        general.extend_from_slice(crate::text::font_db::PLATFORM_UI_SYMBOL_FALLBACKS);
+        self.set_default_fallback_families(&general);
     }
 }
 

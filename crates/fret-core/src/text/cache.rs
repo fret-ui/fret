@@ -2120,6 +2120,20 @@ impl TextLayoutCache {
         Self::from_font_database(FontDatabase::with_system_fonts())
     }
 
+    /// Loads native fonts and configures platform UI, symbol, emoji, and regional CJK
+    /// fallback families for the requested BCP 47 locale tag (such as `"zh-Hans"`,
+    /// `"zh-Hant"`, `"ja"`, `"ko"`, or `"en-US"`).
+    ///
+    /// Equivalent to calling [`Self::with_system_fonts`] followed by
+    /// [`Self::apply_system_locale_defaults`]. Non-CJK, empty, or invalid tags still
+    /// install the platform UI, symbol, and emoji fallback stack without panicking.
+    #[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
+    pub fn with_system_locale_defaults(bcp47: &str) -> Self {
+        let mut cache = Self::with_system_fonts();
+        cache.apply_system_locale_defaults(bcp47);
+        cache
+    }
+
     /// Starts with the bundled Noto Sans regular face and no OS font discovery.
     #[cfg(feature = "bundled-fonts")]
     pub fn with_bundled_fonts() -> Self {
