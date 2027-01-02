@@ -543,7 +543,13 @@ impl ViewportMetrics {
     /// [`CalcLengths`] program into logical pixels using this viewport.
     pub fn resolve_length_value(&self, value: &crate::UiValue) -> Option<f32> {
         if let Some(decoded) = CalcLengths::decode_program(value) {
-            let ops: smallvec::SmallVec<[CalcOp; 16]> = decoded.collect();
+            let mut ops = smallvec::SmallVec::<[CalcOp; 16]>::new();
+            for op in decoded {
+                if matches!(op, CalcOp::Length(Length::Percent(_))) {
+                    return None;
+                }
+                ops.push(op);
+            }
             return CalcLengths::resolve_program(&ops, *self, 0.0).filter(|px| px.is_finite());
         }
         self.resolve_length(value.length()?)

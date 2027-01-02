@@ -290,8 +290,8 @@ export component Scene() {{
             )
             .direction(direction)
             .mount();
-            let view = keyed(&ui, "studio_scroll_area_viewport");
-            let track = keyed(&ui, "studio_scroll_area_track");
+            let view = keyed(&ui, "scroll_area_viewport");
+            let track = keyed(&ui, "scroll_area_track");
             let opacity = |ui: &FretTester| ui.tree.style(track).unwrap().opacity;
             assert_eq!(visual(&ui, view).width, 180.0);
             assert_eq!(
@@ -323,10 +323,10 @@ export component Scene() {{
                     if lang == "rtl" { 0.0 } else { 172.0 }
                 );
                 assert_eq!(
-                    visual(&ui, keyed(&ui, "studio_scroll_area_horizontal_track")).y,
+                    visual(&ui, keyed(&ui, "scroll_area_horizontal_track")).y,
                     92.0
                 );
-                assert!(visual(&ui, keyed(&ui, "studio_scroll_area_thumb")).height >= 24.0);
+                assert!(visual(&ui, keyed(&ui, "scroll_area_thumb")).height >= 24.0);
             }
             let _ = ui.dispatch(PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, [-10.0, -10.0]));
             settle(&mut ui);
@@ -352,8 +352,8 @@ fn gutter_placement_reserves_track_inset_without_overlap_in_app_and_studio() {
         (
             "StudioScrollArea",
             "studio",
-            "studio_scroll_area_viewport",
-            "studio_scroll_area_track",
+            "scroll_area_viewport",
+            "scroll_area_track",
             8.0,
         ),
     ] {
@@ -406,16 +406,16 @@ export component Scene() {
 }
 "#;
     let ui = SceneBuilder::new(source, [160, 72]).mount();
-    let view = keyed(&ui, "studio_scroll_area_viewport");
+    let view = keyed(&ui, "scroll_area_viewport");
     assert!(
         ui.tree
-            .find_by_key(ui.root(), "studio_scroll_area_track")
+            .find_by_key(ui.root(), "scroll_area_track")
             .is_none()
     );
     assert!(visual(&ui, keyed(&ui, "last")).x < visual(&ui, keyed(&ui, "first")).x);
     assert_eq!(ui.tree.scroll_limit(view), [96.0, 0.0]);
     assert_eq!(
-        visual(&ui, keyed(&ui, "studio_scroll_area_horizontal_thumb")).height,
+        visual(&ui, keyed(&ui, "scroll_area_horizontal_thumb")).height,
         6.0
     );
 }
@@ -452,7 +452,7 @@ export component Scene() {
         let mut ui = SceneBuilder::new(SCENE, [520, 272])
             .direction(direction)
             .mount();
-        let view = keyed(&ui, "studio_scroll_area_viewport");
+        let view = keyed(&ui, "scroll_area_viewport");
         assert_eq!(visual(&ui, view).width, 238.0);
         wheel(&mut ui, view);
         capture(&ui, &format!("studio-scrollarea-panes-{lang}.png"));
@@ -478,16 +478,21 @@ export component Scene() {
             fret_data::SurfaceEnvironment::new(ui.viewport(), 1.0, 1.0).with_hud_scale(scale),
         );
         settle(&mut ui);
-        let vertical = visual(&ui, keyed(&ui, "studio_scroll_area_thumb"));
-        let horizontal = visual(&ui, keyed(&ui, "studio_scroll_area_horizontal_thumb"));
+        let vertical = visual(&ui, keyed(&ui, "scroll_area_thumb"));
+        let horizontal = visual(&ui, keyed(&ui, "scroll_area_horizontal_thumb"));
         assert_eq!([vertical.height, horizontal.width], [24.0 * scale; 2]);
         assert_eq!([vertical.width, horizontal.height], [6.0 * scale; 2]);
     }
 }
 
 fn drag_to_end(ui: &mut FretTester, view: NodeId, component: &str) {
-    let track = keyed(ui, "studio_scroll_area_track");
-    let thumb = keyed(ui, "studio_scroll_area_thumb");
+    let (track_key, thumb_key) = if matches!(component, "ContextMenu" | "CommandPalette") {
+        ("studio_scroll_area_track", "studio_scroll_area_thumb")
+    } else {
+        ("scroll_area_track", "scroll_area_thumb")
+    };
+    let track = keyed(ui, track_key);
+    let thumb = keyed(ui, thumb_key);
     let owner = ui.base.part_owner(track).unwrap();
     let grip = ui.base.part_owner(thumb).unwrap();
     assert_eq!(owner.control(), grip.control());
@@ -521,7 +526,7 @@ fn drag_to_end(ui: &mut FretTester, view: NodeId, component: &str) {
 }
 
 fn pane_viewport(ui: &FretTester) -> NodeId {
-    let area = keyed(ui, "studio_scroll_area");
+    let area = keyed(ui, "scroll_area");
     let state = ui.base.state(ui.base.control(area).unwrap()).unwrap();
     let view = state.part(fret_base::PartId("viewport")).unwrap();
     assert_eq!(ui.tree.parent(view), Some(area));

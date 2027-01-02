@@ -393,7 +393,7 @@ export component TabBar(
         value <=>? active,
         selection_fallback: .recent,
         lock_close_width: lock_close_width,
-        indicator_duration: is_underline && !snap ? 160 : 0,
+        indicator_duration: is_underline && !snap ? 160ms : 0ms,
         a11y_label: label,
     ) as export part bar: Skin<Paint, Typography> {
         on close(key: key) => emit self::close(key)
@@ -666,7 +666,7 @@ export component TabBar(
                                 open <=> overflow_open,
                                 side: .Bottom,
                                 align: .End,
-                                placement_gap: 4,
+                                placement_gap: 4dp,
                             ) {
                                 PopoverTrigger(attached: true) {
                                     IconButton(

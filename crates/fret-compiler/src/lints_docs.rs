@@ -741,6 +741,24 @@ impl LintRuleSpec {
                 good: "@fret(1)\nexport component Action() wraps headless::Button {\n    event activate()\n    row() @wire(headless::Button::Trigger) {\n        on press => emit self::activate()\n    }\n}",
                 fix: "Use `on press` on `headless::Button` triggers and `on change` on `headless::Toggle` / `Switch` / `Checkbox` controls instead of raw `on click`.",
             },
+            "overlay_open_change_bool" => LintExplanation {
+                rationale: "Overlay components with an `open` parameter notify callers of open-state transitions through `event open_change(Bool)`; declaring a zero-argument `event open_change()` drops the next open state and breaks controlled synchronization.",
+                bad: "@fret(1)\nexport component Modal(open: Bool = false) {\n    event open_change()\n    col {}\n}",
+                good: "@fret(1)\nexport component Modal(open: Bool = false) {\n    event open_change(Bool)\n    col {}\n}",
+                fix: "Declare `event open_change(Bool)` so callers receive the new open state.",
+            },
+            "unitless_length_or_duration_prop" => LintExplanation {
+                rationale: "Public component parameters for lengths or durations should use typed `Length` or `Duration` values instead of raw `Int`/`Number` scalars so unit conversions, accessibility text scaling, and design tokens compose safely.",
+                bad: "@fret(1)\nexport component Panel(panel_width: Int = 240, delay_ms: Int = 150) {\n    col {}\n}",
+                good: "@fret(1)\nexport component Panel(panel_width: Length = 240dp, delay_ms: Duration = 150ms) {\n    col {}\n}",
+                fix: "Use `Duration` for `*_ms`, delay, duration, and timeout parameters and `Length` for width, height, gap, margin, radius, padding, offset, and inset parameters.",
+            },
+            "directional_icon_requires_mirror_rtl" => LintExplanation {
+                rationale: "Directional icons such as arrows, chevrons, undo, and redo reverse meaning in right-to-left locales; leaving `mirror_rtl:` implicit makes RTL mirroring easy to overlook.",
+                bad: "@fret(1)\nexport component Demo() {\n    NamedIcon(name: \"chevron_right\")\n}",
+                good: "@fret(1)\nexport component Demo() {\n    NamedIcon(name: \"chevron_right\", mirror_rtl: true)\n}",
+                fix: "Pass explicit `mirror_rtl: true` (or `mirror_rtl: false` if intentionally unmirrored) on directional icon calls.",
+            },
             _ => return None,
         })
     }

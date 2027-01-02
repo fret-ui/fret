@@ -380,6 +380,7 @@ pub struct Table {
     resize_requests: HashMap<RowId, u32>,
     selected_rows: SelectionCore<RowKey>,
     selected_cells: SelectionCore<CellKey>,
+    row_marquee: marquee::RowMarqueeOverlay,
     cell_regions: cell_regions::CellRegions,
     row_count_cache: std::sync::OnceLock<usize>,
     disabled_rows: HashSet<RowKey>,
@@ -388,6 +389,8 @@ pub struct Table {
     row_selection_delta: SelectionDelta<RowKey>,
     cell_selection_delta: SelectionDelta<CellKey>,
     binding_revision: u64,
+    column_revision: u64,
+    sort_revision: u64,
     focus_revision: u64,
     geometry_revision: u64,
     direction: Direction,
@@ -434,6 +437,7 @@ impl Default for Table {
             resize_requests: HashMap::new(),
             selected_rows: SelectionCore::default(),
             selected_cells: SelectionCore::default(),
+            row_marquee: Default::default(),
             cell_regions: Default::default(),
             row_count_cache: Default::default(),
             disabled_rows: HashSet::new(),
@@ -442,6 +446,8 @@ impl Default for Table {
             row_selection_delta: SelectionDelta::default(),
             cell_selection_delta: SelectionDelta::default(),
             binding_revision: 0,
+            column_revision: 0,
+            sort_revision: 0,
             focus_revision: 0,
             geometry_revision: 0,
             direction: Direction::Ltr,
@@ -505,6 +511,10 @@ impl Table {
 
     fn invalidate_focus_requests(&mut self) {
         self.focus_revision = self.focus_revision.wrapping_add(1);
+    }
+
+    pub(crate) fn columns_changed(&mut self) {
+        self.column_revision = self.column_revision.wrapping_add(1);
     }
 
     fn geometry_changed(&mut self, changed: bool) {

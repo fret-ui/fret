@@ -3,7 +3,14 @@ import { GameTokens } from "../../tokens.fret"
 
 import { GameViewportTokens } from "../../themes/desktop.fret"
 
-import { HudFill, HudLegibleTextSkin, HudPanelSkin, HudSymbols, HudLabel } from "../primitives.fret"
+import {
+    HudFill,
+    HudLegibleTextSkin,
+    HudPanelSkin,
+    HudSymbols,
+    HudLabel,
+    hud_reduced_motion,
+} from "../primitives.fret"
 
 export struct CastTick {
     id: RowKey
@@ -71,12 +78,12 @@ keyframes cast_interrupt_shake { from { x: -3dp } 50% { x: 3dp } to { x: 0dp } }
 
 export skin CastBarPanelSkin {
     ...HudPanelSkin
-    w: clamp(0dp, 100%, 320dp)
+    w: clamp(0dp, 100%, 320dp * $GameViewportTokens.scale)
 }
 
 export skin CastBarTrackSkin {
     w: .fill
-    h: 10dp
+    h: 10dp * $GameViewportTokens.scale
     bg: $GameTokens.track
     border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
     radius: .concentric
@@ -90,6 +97,7 @@ export component CastBarRoot(
     interruptible: Bool = true,
     progress: Number = 0.0,
     compact: Bool = false,
+    slant: Angle = 0deg,
     remaining: String = "",
     interruptible_label: String = t("fret-ui-game-interruptible"),
     shielded_label: String = t("fret-ui-game-shielded"),
@@ -110,6 +118,11 @@ export component CastBarRoot(
         failed_label,
         completed_label,
     )
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     col(
         skin: CastBarPanelSkin,
         hit: .none,
@@ -118,7 +131,7 @@ export component CastBarRoot(
         a11y_label: view.label,
         ...root,
     ) as export part game_cast_bar_root: Skin<Paint> {
-        when status == .Interrupted && !.reduced_motion && !.high_contrast {
+        when status == .Interrupted && !snap && !.reduced_motion && !.high_contrast {
             @animation(
                 frames: cast_interrupt_shake,
                 track: "cast-interrupt",
@@ -132,13 +145,13 @@ export component CastBarRoot(
         provide cast_name: spell
         provide cast_state: view.description
         slot {
-            row(w: .fill, align_y: .center, gap: $GameTokens.space_sm) {
+            row(w: .fill, align_y: .center, gap: $GameTokens.space_sm * $GameViewportTokens.scale) {
                 if !compact {
                     CastBarIcon()
                 }
                 CastBarLabel(compact: compact, remaining: remaining)
             }
-            CastBarTrack(h: compact ? 4dp : 10dp)
+            CastBarTrack(slant: slant, h: (compact ? 4dp : 10dp) * $GameViewportTokens.scale)
         }
     }
 }
@@ -170,6 +183,11 @@ export(package) component CastBarFlow(
         completed_label,
     )
     let inline_track = compact && 100vh < 20rem
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     flow(
         dir: inline_track ? .row : .col,
         wrap: false,
@@ -180,7 +198,7 @@ export(package) component CastBarFlow(
         a11y_label: view.label,
         ...root,
     ) as export part game_cast_bar_root: Skin<Paint, Typography, Motion> {
-        when status == .Interrupted && !.reduced_motion && !.high_contrast {
+        when status == .Interrupted && !snap && !.reduced_motion && !.high_contrast {
             @animation(
                 frames: cast_interrupt_shake,
                 track: "cast-interrupt",
@@ -265,16 +283,42 @@ export(package) component CastBarStatus() {
     HudLabel(label: description, color: ink, aria_live: casting ? .off : .polite)
 }
 
-export component CastBarTrack(ticks: List<CastTick> = [], ...root: Props<Layout, Paint>) {
+export component CastBarTrack(
+    ticks: List<CastTick> = [],
+    slant: Angle = 0deg,
+    ...root: Props<Layout, Paint>,
+) {
     consume cast_active as casting
-    stack(skin: CastBarTrackSkin, hit: .none, a11y: .decorative, ...root)
-        as export part game_cast_bar_track: Skin<Paint> {
-        slot {
-            CastBarFill()
+    let slanted = slant != 0deg
+    stack(
+        w: .fill,
+        h: 10dp * $GameViewportTokens.scale,
+        hit: .none,
+        a11y: .decorative,
+        ...root<Layout>,
+    ) {
+        stack(
+            skin: CastBarTrackSkin,
+            w: .fill,
+            h: .fill,
+            hit: .none,
+            a11y: .decorative,
+            transform: { skew_x: slant },
+            ...root<Paint>,
+        ) as export part game_cast_bar_track: Skin<Paint> {
+            when slanted && .rtl { transform: { skew_x: -slant } }
+            slot {
+                CastBarFill()
+            }
+            if casting {
+                for tick in ticks key tick.id {
+                    CastBarTick(fraction: tick.fraction)
+                }
+            }
         }
-        if casting {
-            for tick in ticks key tick.id {
-                CastBarTick(fraction: tick.fraction)
+        if has_slot(overlay) {
+            stack(w: .fill, h: .fill, hit: .none, a11y: .decorative) {
+                slot overlay {}
             }
         }
     }
@@ -302,11 +346,12 @@ export component CastBarFill() {
 
 export component CastBarTick(fraction: Number, ...root: Props<Layout, Paint>) {
     consume cast_active as casting
+    let tick_w = 2dp * $GameViewportTokens.scale
     frame(
-        w: 2dp,
+        w: tick_w,
         h: .fill,
         anchor: .top_start,
-        offset_inline: (100% - 2dp) * fraction,
+        offset_inline: (100% - tick_w) * fraction,
         display: casting && fraction > 0.0 && fraction < 1.0 ? .auto : .none,
         bg: $GameTokens.high_contrast ? $GameTokens.ink : with_alpha($GameTokens.ink, 0.82),
         hit: .none,

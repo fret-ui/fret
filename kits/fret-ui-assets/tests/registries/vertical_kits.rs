@@ -343,7 +343,7 @@ import { DataTable } from "@fret_ui/app"
 
 export component Main() {
     col(w: 100vw, h: 100vh) {
-        DataTable(columns: [{ id: 1u64, label: "Name" }], viewport_height: 120)
+        DataTable(columns: [{ id: 1u64, label: "Name" }], viewport_height: 120dp)
     }
 }
 "#,
@@ -505,7 +505,7 @@ import { DataGrid } from "@fret_ui/app"
 extern picked: RowKey?
 
 export component Main() {
-    DataGrid(selection <=> picked, tile_width: 60, tile_height: 32, viewport_height: 96, overscan: 0, w: 94px)
+    DataGrid(selection <=> picked, tile_width: 60dp, tile_height: 32dp, viewport_height: 96dp, overscan: 0, w: 94px)
 }
 "#,
         store,

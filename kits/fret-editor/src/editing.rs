@@ -1,25 +1,124 @@
 //! Single transaction boundary for host, gesture, command and IME edits.
 use super::*;
 use ide::{EditMapping, Pending, Transition};
+fn collect_range_bytes<'a>(rope: &'a Rope, start: usize, end: usize, out: &mut Vec<&'a [u8]>) {
+    out.clear();
+    if start >= end {
+        return;
+    }
+    let lo = rope.snap_boundary_floor(start);
+    let hi = rope.snap_boundary_ceil(end);
+    let mut skip = start - lo;
+    let mut remaining = end - start;
+    if let Ok(chunks) = rope.chunks_in(lo..hi) {
+        for chunk in chunks {
+            let mut bytes = chunk.as_bytes();
+            if skip > 0 {
+                let s = skip.min(bytes.len());
+                bytes = &bytes[s..];
+                skip -= s;
+            }
+            if bytes.is_empty() {
+                continue;
+            }
+            let take = bytes.len().min(remaining);
+            out.push(&bytes[..take]);
+            remaining -= take;
+            if remaining == 0 {
+                break;
+            }
+        }
+    }
+}
+
 // If the log rolled over, recover the unchanged prefix and suffix from the two
 // persistent snapshots. The ambiguous middle is a replacement, never a guess
 // about which deleted spans might have survived.
 fn recover_mapping(old: &Rope, new: &Rope) -> ChangeDesc {
     let common = old.len_bytes().min(new.len_bytes());
-    let mut start = old
-        .chunks()
-        .flat_map(str::bytes)
-        .zip(new.chunks().flat_map(str::bytes))
-        .take_while(|(a, b)| a == b)
-        .count();
+    let mut start = 0usize;
+    {
+        let mut a_chunks = old.chunks();
+        let mut b_chunks = new.chunks();
+        let mut sa: &[u8] = &[];
+        let mut sb: &[u8] = &[];
+        loop {
+            if sa.is_empty() {
+                sa = match a_chunks.next() {
+                    Some(s) => s.as_bytes(),
+                    None => break,
+                };
+            }
+            if sb.is_empty() {
+                sb = match b_chunks.next() {
+                    Some(s) => s.as_bytes(),
+                    None => break,
+                };
+            }
+            let take = sa.len().min(sb.len());
+            if sa[..take] == sb[..take] {
+                start += take;
+                sa = &sa[take..];
+                sb = &sb[take..];
+            } else {
+                start += sa[..take]
+                    .iter()
+                    .zip(&sb[..take])
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                break;
+            }
+        }
+    }
     while !old.is_valid_cursor_boundary(start) || !new.is_valid_cursor_boundary(start) {
         start -= 1;
     }
-    let mut suffix = 0;
-    while suffix < common - start
-        && old.byte_at(old.len_bytes() - 1 - suffix) == new.byte_at(new.len_bytes() - 1 - suffix)
-    {
-        suffix += 1;
+
+    const SUFFIX_WINDOW_BYTES: usize = 16 * 1024;
+    let max_suffix = common - start;
+    let mut suffix = 0usize;
+    let mut old_chunks = Vec::new();
+    let mut new_chunks = Vec::new();
+    'suffix: while suffix < max_suffix {
+        let step = (max_suffix - suffix).min(SUFFIX_WINDOW_BYTES);
+        let old_end = old.len_bytes() - suffix;
+        let new_end = new.len_bytes() - suffix;
+        collect_range_bytes(old, old_end - step, old_end, &mut old_chunks);
+        collect_range_bytes(new, new_end - step, new_end, &mut new_chunks);
+        let mut sa: &[u8] = &[];
+        let mut sb: &[u8] = &[];
+        let mut matched_window = 0usize;
+        while matched_window < step {
+            if sa.is_empty() {
+                sa = match old_chunks.pop() {
+                    Some(bytes) => bytes,
+                    None => break 'suffix,
+                };
+            }
+            if sb.is_empty() {
+                sb = match new_chunks.pop() {
+                    Some(bytes) => bytes,
+                    None => break 'suffix,
+                };
+            }
+            let take = sa.len().min(sb.len());
+            let tail_a = &sa[sa.len() - take..];
+            let tail_b = &sb[sb.len() - take..];
+            if tail_a == tail_b {
+                matched_window += take;
+                suffix += take;
+                sa = &sa[..sa.len() - take];
+                sb = &sb[..sb.len() - take];
+            } else {
+                suffix += tail_a
+                    .iter()
+                    .rev()
+                    .zip(tail_b.iter().rev())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                break 'suffix;
+            }
+        }
     }
     while !old.is_valid_cursor_boundary(old.len_bytes() - suffix)
         || !new.is_valid_cursor_boundary(new.len_bytes() - suffix)
@@ -46,6 +145,7 @@ impl EditorView {
         self.tracked_proposals.clear();
         self.pending_cancel_proposals.clear();
         self.pending_cancel_composition = None;
+        self.pending_publish_folds = false;
         self.advance_input_session();
         self.pointer.drag_mode = DragMode::None;
         self.pointer.drag_rehit_pending = false;
@@ -535,7 +635,9 @@ impl EditorView {
             }
         };
         let shared = self.store.clone();
-        let store = shared.borrow();
+        let store = shared
+            .try_borrow()
+            .map_err(|_| TransactionError::InvalidHandle)?;
         let doc = store
             .document(self.doc)
             .ok_or(TransactionError::InvalidHandle)?;
@@ -729,7 +831,10 @@ impl EditorView {
         let exact = match outcome {
             TransactionOutcome::Committed(d)
             | TransactionOutcome::CommittedWithFollowUpError { delta: d, .. } => {
-                let store = self.store.borrow();
+                let store = self
+                    .store
+                    .try_borrow()
+                    .map_err(|_| TransactionError::InvalidHandle)?;
                 d.transaction().changes() == expected
                     && d.transaction().selection() == selection.as_ref()
                     && store
@@ -766,9 +871,11 @@ impl EditorView {
             if self.ide.pending.len() >= 64
                 && let Some((&id, _)) = self.ide.pending.first_key_value()
             {
-                self.store
-                    .borrow_mut()
-                    .settle_host_proposal(id, HostSettlementDecision::Superseded)?;
+                if let Ok(mut store) = self.store.try_borrow_mut() {
+                    store.settle_host_proposal(id, HostSettlementDecision::Superseded)?;
+                } else if !self.pending_cancel_proposals.contains(&id) {
+                    self.pending_cancel_proposals.push(id);
+                }
                 self.ide.pending.remove(&id);
             }
             self.ide.pending.insert(
@@ -882,7 +989,8 @@ impl EditorView {
             let previous_generation = view.input.selection_gen;
             let outcome = view
                 .store
-                .borrow_mut()
+                .try_borrow_mut()
+                .map_err(|_| TransactionError::InvalidHandle)?
                 .execute_command(view.key, command, time_ms)?;
             let changed = view.finish(outcome, EditMapping::History)?
                 || view.input.selection_gen != previous_generation;
@@ -1259,9 +1367,14 @@ impl EditorView {
     pub(super) fn cancel_preedit(&mut self) {
         if self.input.ime_preedit.is_some() {
             if let Some(g) = self.input.generation {
-                let mut store = self.store.borrow_mut();
-                if store.cancel_composition(self.key, g) {
-                    self.store_selection_gen = store.view(self.key).unwrap().selection_generation();
+                if let Ok(mut store) = self.store.try_borrow_mut() {
+                    if store.cancel_composition(self.key, g)
+                        && let Some(view) = store.view(self.key)
+                    {
+                        self.store_selection_gen = view.selection_generation();
+                    }
+                } else {
+                    self.pending_cancel_composition = Some(g);
                 }
             }
             self.restore_preedit();
@@ -1473,12 +1586,16 @@ impl EditorView {
         if self.has_pending_host_proposals()
             || self.input.ime_preedit.is_none()
             || self.composition_generation() != generation
-            || !self
-                .store
-                .borrow()
-                .view(self.key)
-                .is_some_and(|view| self.matches_composition(view.composition()))
         {
+            return Ok(false);
+        }
+        let matches = self
+            .store
+            .try_borrow()
+            .map_err(|_| TransactionError::InvalidHandle)?
+            .view(self.key)
+            .is_some_and(|view| self.matches_composition(view.composition()));
+        if !matches {
             return Ok(false);
         }
         // Admission must precede synchronization and policy callbacks.
@@ -1751,5 +1868,27 @@ impl fret_core::text::InputTextContext for RopeInput<'_> {
             .ok()
             .and_then(|it| it.last())
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod editing_tests {
+    use super::*;
+
+    #[test]
+    fn recover_mapping_handles_multi_chunk_prefix_and_suffix() {
+        let prefix = "alpha-prefix-line\n".repeat(1200);
+        let suffix = "omega-suffix-🦀-line\n".repeat(1200);
+        let old = Rope::from_text(&format!("{prefix}OLD_MIDDLE{suffix}"));
+        let new = Rope::from_text(&format!("{prefix}NEW_MIDDLE_TEXT{suffix}"));
+        let desc = recover_mapping(&old, &new);
+        assert_eq!(desc.length(), old.len_bytes());
+        assert_eq!(desc.new_length(), new.len_bytes());
+        let ranges: Vec<_> = desc.iter_changed_ranges().collect();
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0].old_from, prefix.len());
+        assert_eq!(ranges[0].old_to, prefix.len() + "OLD_MIDDLE".len());
+        assert_eq!(ranges[0].new_from, prefix.len());
+        assert_eq!(ranges[0].new_to, prefix.len() + "NEW_MIDDLE_TEXT".len());
     }
 }

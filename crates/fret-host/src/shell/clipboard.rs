@@ -396,9 +396,19 @@ impl ClipboardService {
                     .set_all(&representations)
                     .map_err(ClipboardError::from)
             }
-            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            #[cfg(target_os = "macos")]
             {
                 native_mime::set_all(&representations).map_err(ClipboardError::from)
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let dib_image = offer.image.as_ref().map(|image| native_mime::RgbaImage {
+                    width: image.width(),
+                    height: image.height(),
+                    rgba: image.rgba(),
+                });
+                native_mime::set_all_with_image(&representations, dib_image)
+                    .map_err(ClipboardError::from)
             }
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -493,12 +503,25 @@ impl ClipboardService {
 
     fn get_image_limited(&mut self, limit: usize) -> Result<ClipboardImage, ClipboardError> {
         #[cfg(target_os = "macos")]
-        if let Some(image) = pasteboard_png(limit, |name| {
-            native_mime::get(name, usize::MAX).map_err(ClipboardError::from)
+        if let Some(image) = pasteboard_png(limit, |name, raw_limit| {
+            native_mime::get(name, raw_limit).map_err(ClipboardError::from)
         })? {
             return Ok(image);
         }
-        // arboard reads public.tiff on macOS.
+        #[cfg(target_os = "windows")]
+        if let Some(image) = windows_png(limit, |name, raw_limit| {
+            native_mime::get(name, raw_limit).map_err(ClipboardError::from)
+        })? {
+            return Ok(image);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(image) = linux_png(limit, |name, raw_limit| {
+            self.mime.get(name, raw_limit).map_err(ClipboardError::from)
+        })? {
+            return Ok(image);
+        }
+        // arboard reads public.tiff on macOS, CF_DIBV5/CF_DIB on Windows, and
+        // standard image selections on Linux.
         let image = self.standard()?.get_image().map_err(standard_error)?;
         if image.bytes.len() > limit {
             return Err(ClipboardError::PayloadTooLarge);
@@ -667,20 +690,57 @@ use fret_platform_macos::clipboard::IMAGE_TYPES;
 #[cfg(all(not(target_os = "macos"), test))]
 const IMAGE_TYPES: [&str; 2] = ["public.png", "public.tiff"];
 
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", test))]
+fn png_raw_limit(limit: usize) -> usize {
+    limit.saturating_mul(2).max(256 * 1024)
+}
+
 #[cfg(any(target_os = "macos", test))]
 fn pasteboard_png(
     limit: usize,
-    read: impl FnOnce(&str) -> Result<Vec<u8>, ClipboardError>,
+    read: impl FnOnce(&str, usize) -> Result<Vec<u8>, ClipboardError>,
 ) -> Result<Option<ClipboardImage>, ClipboardError> {
     let [png, _tiff] = IMAGE_TYPES;
-    match read(png).and_then(|bytes| decode_png(&bytes, limit)) {
+    match read(png, png_raw_limit(limit)).and_then(|bytes| decode_png(&bytes, limit)) {
         Ok(image) => Ok(Some(image)),
         Err(ClipboardError::InvalidImage | ClipboardError::ContentUnavailable) => Ok(None),
         Err(error) => Err(error),
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "windows", test))]
+fn windows_png(
+    limit: usize,
+    mut read: impl FnMut(&str, usize) -> Result<Vec<u8>, ClipboardError>,
+) -> Result<Option<ClipboardImage>, ClipboardError> {
+    let raw_limit = png_raw_limit(limit);
+    for name in ["PNG", "image/png"] {
+        match read(name, raw_limit).and_then(|bytes| decode_png(&bytes, limit)) {
+            Ok(image) => return Ok(Some(image)),
+            Err(ClipboardError::InvalidImage | ClipboardError::ContentUnavailable) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_png(
+    limit: usize,
+    read: impl FnOnce(&str, usize) -> Result<Vec<u8>, ClipboardError>,
+) -> Result<Option<ClipboardImage>, ClipboardError> {
+    match read("image/png", png_raw_limit(limit)).and_then(|bytes| decode_png(&bytes, limit)) {
+        Ok(image) => Ok(Some(image)),
+        Err(
+            ClipboardError::InvalidImage
+            | ClipboardError::ContentUnavailable
+            | ClipboardError::Unsupported(_),
+        ) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", test))]
 fn decode_png(bytes: &[u8], limit: usize) -> Result<ClipboardImage, ClipboardError> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
@@ -803,20 +863,104 @@ mod tests {
             .with_text("fallback");
         let mut bytes = Vec::new();
         mixed.representations(&mut bytes).unwrap();
-        let read = |name: &str| {
+        let read = |name: &str, raw_limit: usize| {
             assert_eq!(name, "public.png");
+            assert_eq!(raw_limit, png_raw_limit(4));
             Ok(bytes.clone())
         };
         assert_eq!(pasteboard_png(4, read).unwrap(), Some(image));
         assert!(matches!(
-            pasteboard_png(3, read),
+            pasteboard_png(3, |name, raw_limit| {
+                assert_eq!(name, "public.png");
+                assert_eq!(raw_limit, png_raw_limit(3));
+                Ok(bytes.clone())
+            }),
+            Err(ClipboardError::PayloadTooLarge)
+        ));
+        assert!(matches!(
+            pasteboard_png(4, |_, _| Err(ClipboardError::PayloadTooLarge)),
             Err(ClipboardError::PayloadTooLarge)
         ));
         assert_eq!(
-            pasteboard_png(4, |_| Err(ClipboardError::ContentUnavailable)).unwrap(),
+            pasteboard_png(4, |_, _| Err(ClipboardError::ContentUnavailable)).unwrap(),
             None
         );
-        assert_eq!(pasteboard_png(4, |_| Ok(vec![0])).unwrap(), None);
+        assert_eq!(pasteboard_png(4, |_, _| Ok(vec![0])).unwrap(), None);
+    }
+
+    #[test]
+    fn windows_png_prefers_png_then_image_png_and_respects_budget() {
+        let image = ClipboardImage::new(1, 1, vec![42, 0, 10, 127]).unwrap();
+        let mixed = ClipboardOffer::new()
+            .with_image(image.clone())
+            .with_text("fallback");
+        let mut bytes = Vec::new();
+        mixed.representations(&mut bytes).unwrap();
+
+        let mut seen = Vec::new();
+        let found = windows_png(4, |name, raw_limit| {
+            assert_eq!(raw_limit, png_raw_limit(4));
+            seen.push(name.to_owned());
+            if name == "image/png" {
+                Ok(bytes.clone())
+            } else {
+                Err(ClipboardError::ContentUnavailable)
+            }
+        })
+        .unwrap();
+        assert_eq!(seen, ["PNG", "image/png"]);
+        assert_eq!(found, Some(image));
+        assert!(matches!(
+            windows_png(3, |_, _| Ok(bytes.clone())),
+            Err(ClipboardError::PayloadTooLarge)
+        ));
+        assert_eq!(
+            windows_png(4, |_, _| Err(ClipboardError::ContentUnavailable)).unwrap(),
+            None
+        );
+        assert_eq!(windows_png(4, |_, _| Ok(vec![0])).unwrap(), None);
+    }
+
+    #[test]
+    fn linux_png_reads_image_png_with_bounded_raw_budget() {
+        assert_eq!(png_raw_limit(4), 256 * 1024);
+        assert_eq!(png_raw_limit(1_000_000), 2_000_000);
+        assert_eq!(png_raw_limit(usize::MAX), usize::MAX);
+
+        let image = ClipboardImage::new(1, 1, vec![42, 0, 10, 127]).unwrap();
+        let mixed = ClipboardOffer::new()
+            .with_image(image.clone())
+            .with_text("fallback");
+        let mut bytes = Vec::new();
+        mixed.representations(&mut bytes).unwrap();
+
+        let found = linux_png(4, |name, raw_limit| {
+            assert_eq!(name, "image/png");
+            assert_eq!(raw_limit, png_raw_limit(4));
+            Ok(bytes.clone())
+        })
+        .unwrap();
+        assert_eq!(found, Some(image));
+        assert!(matches!(
+            linux_png(3, |_, _| Ok(bytes.clone())),
+            Err(ClipboardError::PayloadTooLarge)
+        ));
+        assert!(matches!(
+            linux_png(4, |_, _| Err(ClipboardError::PayloadTooLarge)),
+            Err(ClipboardError::PayloadTooLarge)
+        ));
+        assert_eq!(
+            linux_png(4, |_, _| Err(ClipboardError::ContentUnavailable)).unwrap(),
+            None
+        );
+        assert_eq!(
+            linux_png(4, |_, _| Err(ClipboardError::Unsupported(
+                "clipboard selection"
+            )))
+            .unwrap(),
+            None
+        );
+        assert_eq!(linux_png(4, |_, _| Ok(vec![0])).unwrap(), None);
     }
 
     #[test]

@@ -167,7 +167,7 @@ export component Scene() {
             Button(label: "Explicit", w: 160dp)
         }
         Button(label: "Block", block: true)
-        Button(label: "Hold", hold_ms: 600, min_w: 120dp)
+        Button(label: "Hold", hold_duration: 600ms, min_w: 120dp)
         row(gap: 8dp) {
             IconButton(icon: $Icons.close, a11y_label: "Remove")
             IconButton(icon: $Icons.close, size: .Xs, a11y_label: "Small")

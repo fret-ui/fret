@@ -35,6 +35,12 @@ import {
     menu_show_arrow,
 } from "./menu_shared.fret"
 
+import {
+    overlay_horizontal_inset,
+    overlay_safe_insets,
+    overlay_vertical_inset,
+} from "./overlay_shell.fret"
+
 import { PopupArrowGlyph } from "./popup_chrome.fret"
 
 export component ContextMenu(
@@ -44,9 +50,11 @@ export component ContextMenu(
     depth_label: String = t("fret-ui-app-menu-depth"),
     palette_label: String = t("fret-ui-app-command-palette"),
     label: String = t("fret-ui-app-context-menu"),
+    show_trigger: Bool = true,
     attached: Bool = false,
     placement_point: (Number, Number)? = null,
     menu_group: String? = null,
+    respect_safe_area: Bool = true,
     // Match ContextMenuRoot and existing writable Bool channels exactly.
     inout? open: Bool,
     default_open: Bool = false,
@@ -58,7 +66,9 @@ export component ContextMenu(
     event open_change(Bool)
     event dismiss()
     let is_attached = attached || has_slot()
+    let render_trigger = show_trigger && (label != "" || has_slot())
     ContextMenuRoot(
+        display: render_trigger ? .auto : .contents,
         open <=>? open,
         default_open: default_open,
         close_on_select: close_on_select,
@@ -69,11 +79,13 @@ export component ContextMenu(
     ) {
         export part root = root
         on open_change(next) => emit self::open_change(next)
-        ContextMenuTrigger(key: "menu_trigger", label: label, attached: is_attached) {
-            export part trigger = trigger
-            fill => slot
+        if render_trigger {
+            ContextMenuTrigger(key: "menu_trigger", label: label, attached: is_attached) {
+                export part trigger = trigger
+                fill => slot
+            }
         }
-        ContextMenuContent(label: label) {
+        ContextMenuContent(label: label, respect_safe_area: respect_safe_area) {
             export part content = content
             on dismiss => emit self::dismiss()
             slot items {
@@ -170,13 +182,30 @@ export component ContextMenuTrigger(
 export component ContextMenuContent(
     show_arrow: Bool? = null,
     label: String? = null,
+    respect_safe_area: Bool = true,
     pad: Length = $AppTokens.space.xs,
     ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) wraps headless::ContextMenu::Content {
     event dismiss()
     consume menu_show_arrow as inherited_show_arrow
-    col(key: "menu_content", skin: MenuPanelSkin(min_width: 9rem), a11y_label: label, ...root)
-        as export part content: Skin<Paint, Typography> {
+    let safe = overlay_safe_insets(
+        respect_safe_area,
+        $view.safe_top,
+        $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
+        $env.keyboard_inset_bottom,
+    )
+    col(
+        key: "menu_content",
+        skin: MenuPanelSkin(
+            min_width: 9rem,
+            horizontal_inset: overlay_horizontal_inset(safe),
+            vertical_inset: overlay_vertical_inset(safe),
+        ),
+        a11y_label: label,
+        ...root,
+    ) as export part content: Skin<Paint, Typography> {
         on dismiss => emit self::dismiss()
         MenuViewport(pad: pad) {
             slot
@@ -378,12 +407,18 @@ export component ContextMenuSubTrigger(
 export component ContextMenuSubContent(
     show_arrow: Bool? = null,
     label: String? = null,
+    respect_safe_area: Bool = true,
     pad: Length = $AppTokens.space.xs,
     ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) wraps headless::Menu::Content {
     event dismiss()
-    DropdownMenuContent(show_arrow: show_arrow, label: label, pad: pad, ...root)
-        as export part content = content {
+    DropdownMenuContent(
+        show_arrow: show_arrow,
+        label: label,
+        respect_safe_area: respect_safe_area,
+        pad: pad,
+        ...root,
+    ) as export part content = content {
         export part { arrow }
         on dismiss => emit self::dismiss()
         fill => slot

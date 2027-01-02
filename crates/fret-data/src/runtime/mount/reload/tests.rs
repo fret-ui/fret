@@ -8,6 +8,30 @@ mod initial;
 mod relink;
 
 #[test]
+fn vertical_text_and_projective_transform_mount() {
+    use fret_core::text::{TextOrientation, WritingMode};
+    let source = r#"@fret(1)
+export component Main() {
+    text &title("Title", writing_mode: .vertical_rl, text_orientation: .upright,
+        transform: { skew_x: -12deg, skew_y: 0.1rad, rotate_x: 5deg, rotate_y: 15deg, perspective: 600dp })
+}"#;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mount = bundle
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let id = mount.named_node("title").unwrap();
+    let style = tree.text_style(id).unwrap();
+    assert_eq!(style.writing_mode, WritingMode::VerticalRl);
+    assert_eq!(style.text_orientation, TextOrientation::Upright);
+    let t = tree.transform(id).unwrap();
+    assert_eq!(t.skew, [(-12_f64).to_radians() as f32, 0.1]);
+    assert_eq!(t.rotate_x, 5_f64.to_radians() as f32);
+    assert_eq!(t.rotate_y, 15_f64.to_radians() as f32);
+    assert_eq!(t.perspective, 600.0);
+}
+
+#[test]
 fn cold_and_staged_projection_settle_lexical_arguments_and_live_bindings() {
     let source = r#"@fret(1)
 tokens Palette as ui { amount: Ratio = 100% }

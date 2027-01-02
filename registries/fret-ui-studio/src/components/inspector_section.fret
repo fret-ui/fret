@@ -156,6 +156,7 @@ export component InspectorSection(
                 if can_reset {
                     IconButton(
                         label: t("fret-ui-studio-reset-label", args: { label: label }),
+                        tooltip: t("fret-ui-studio-reset-label", args: { label: label }),
                         icon: $Icons.reset,
                         disabled: disabled,
                     ) {

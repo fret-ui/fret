@@ -712,7 +712,7 @@ export component Scene() {
         StatDiffCard(w: 100%, label: "Shield comparison", equipped_label: "Gear", stats: [
             {id: 1u64, label: "Guard", equipped: 48, candidate: 62},
             {id: 2u64, label: "Weight", equipped: 12, candidate: 9, lower_is_better: true}])
-        HoldAction(label: "Hold to extract", hold_ms: 200, decay_rate: 1, progress: 0, ready: false) {
+        HoldAction(label: "Hold to extract", hold_duration: 200ms, decay_rate: 1, progress: 0, ready: false) {
             on press => emit extracted()
         }
         InventoryTransfer(slots: slots, wrap: false, label: "Inventory transfer") {
@@ -746,14 +746,14 @@ export component Scene() {
                 .find(|&n| ui.tree.text_content(n).is_some_and(|t| t.as_str() == label))
                 .unwrap()
         };
-        let weight = text("▼ -3.0");
+        let weight = text("▼ -3");
         assert_eq!(
             ui.tree.style(weight).unwrap().text_color,
-            ui.tree.style(text("▲ +14.0")).unwrap().text_color
+            ui.tree.style(text("▲ +14")).unwrap().text_color
         );
         assert_eq!(
             AccessKitFrame::new(&ui).node(weight).label(),
-            Some("Better, -3.0")
+            Some("Better, -3")
         );
         let slot = ui
             .tree

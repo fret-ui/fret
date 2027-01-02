@@ -330,6 +330,7 @@ impl Walk<'_> {
             );
         }
     }
+    #[allow(clippy::too_many_arguments)]
     fn readonly_inout(
         &mut self,
         node: &HirNode,
@@ -337,6 +338,7 @@ impl Walk<'_> {
         name: &str,
         expr: ExprId,
         kind: InoutKind,
+        callee: &sema::ComponentContract,
         resolver: &mut HirResolver<'_>,
     ) {
         let b = self.b;
@@ -361,6 +363,22 @@ impl Walk<'_> {
                 .is_some()
         {
             self.lint(attr, "W_READONLY_INOUT_BINDING", &format!("constant input locks `{name}`, omit it for local state or bind writable state with <=>"));
+        } else if kind == InoutKind::Relay
+            && matches!(
+                resolver.eval_const_expr(self.owner, b, expr, &BTreeMap::new(), None),
+                Some(value) if !matches!(value, V::Null)
+            )
+        {
+            let default_name = format!("default_{name}");
+            if callee.parameters.contains_key(&default_name) {
+                self.lint(
+                    attr,
+                    "W_READONLY_INOUT_BINDING",
+                    &format!(
+                        "constant input locks `{name}` into read-only mode; pass `{default_name}:` for an initial value or bind writable state with `{name} <=>`"
+                    ),
+                );
+            }
         }
     }
     fn node(
@@ -437,10 +455,21 @@ impl Walk<'_> {
                             } else if let Some(sym) =
                                 resolver.universe.resolve(self.owner.file, &tag)
                             {
-                                if let Some(kind) =
-                                    callee.and_then(|c| c.parameters.get(name)?.inout_kind)
+                                if let Some(callee_contract) = callee
+                                    && let Some(kind) = callee_contract
+                                        .parameters
+                                        .get(name)
+                                        .and_then(|param| param.inout_kind)
                                 {
-                                    self.readonly_inout(node, a, name, e, kind, resolver);
+                                    self.readonly_inout(
+                                        node,
+                                        a,
+                                        name,
+                                        e,
+                                        kind,
+                                        callee_contract,
+                                        resolver,
+                                    );
                                 }
                                 self.param_value(a, sym.owner, name, e, resolver);
                             }
@@ -842,6 +871,7 @@ impl Walk<'_> {
             return;
         }
         self.component_events();
+        self.check_overlay_open_change_bool(resolver);
         self.shadow_state();
         self.keys();
         self.hit_paths(resolver);
@@ -849,6 +879,7 @@ impl Walk<'_> {
         let b = self.b;
         for (id, p) in b.params().iter() {
             self.semantic_choice(id, p, resolver);
+            self.check_unitless_length_or_duration_prop(id, p, resolver);
             if let Some(e) = p.default
                 && let Some(name) = b.text(p.name)
             {

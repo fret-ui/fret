@@ -11,6 +11,7 @@ import {
     HudLegibleTextSkin,
     hud_fade_in,
     hud_fade_out,
+    hud_reduced_motion,
 } from "../primitives.fret"
 
 const unavailable_key: String = ""
@@ -83,7 +84,7 @@ export component RadialWheelMenu(
     stick_deadzone: Number? = null,
     start_angle: Int = -90,
     drag_through: Bool = false,
-    confirm_radius: Number? = null,
+    confirm_radius: Length? = null,
     disabled: Bool = false,
     accent_ink: Color? = null,
     cue_asset: AssetRef<Cue>? = null,
@@ -114,11 +115,15 @@ export component RadialWheelMenu(
     let hub_line = effective_size <= 180 ? 12.1 : 11.0
     let hint_line = 9.9
     let needle_length = max(0.0, radius - chip_span / 2.0 - 2.0)
-    let threshold = max(deadzone * 1.0, drag_through ? confirm_radius ?? 48.0 : 0.0)
+    let threshold = max(deadzone * 1.0, drag_through ? (confirm_radius ?? 48dp) / 1dp : 0.0)
     let aim_ink = accent_ink ?? $GameTokens.accent
     let solid = $env.prefers_reduced_transparency || $env.prefers_high_contrast || $GameTokens.high_contrast || $GameTokens.light_surface
     let suppress_glow = $GameTokens.high_contrast || $env.prefers_high_contrast || $GameTokens.light_surface
-    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     let coarse_chip_h = min(44dp, chip_span * 0.50dp)
 
     stack &wheel(

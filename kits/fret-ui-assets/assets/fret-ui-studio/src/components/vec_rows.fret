@@ -1,11 +1,23 @@
 @fret(1)
-import { KeyframeState } from "./property_row.fret"
+import { Icons } from "@fret_ui/icons"
 
-import { VectorRow } from "./vec3_row.fret"
+import { StudioTokens } from "../themes/dark.fret"
+
+import { KeyframeState, PropertyRow } from "./property_row.fret"
+
+import { ScrubAxis, ScrubEditor, ScrubField, ScrubSettings } from "./scrub_number.fret"
+
+import { ToggleButton } from "./toggle_button.fret"
 
 export struct Vec2 {
     x: Number = 0.0
     y: Number = 0.0
+}
+
+export struct Vec3 {
+    x: Number = 0.0
+    y: Number = 0.0
+    z: Number = 0.0
 }
 
 export struct Vec4 {
@@ -13,6 +25,333 @@ export struct Vec4 {
     y: Number = 0.0
     z: Number = 0.0
     w: Number = 0.0
+}
+
+component VectorAxisField(
+    axis_label: String,
+    axis: ScrubAxis,
+    inout? value: Number?,
+    inout? coordinate: Number,
+    settings: ScrubSettings,
+) {
+    let accessible_name = f"{settings.label} {axis_label}"
+
+    if is_provided(value) {
+        ScrubField(
+            value <=>? value,
+            settings: settings,
+            label: axis_label,
+            axis: axis,
+            accessible_name: accessible_name,
+            scrub_group: settings.label,
+            allow_empty: true,
+        ) {
+            export slot editor
+        }
+    } else {
+        ScrubField(
+            value <=>? coordinate,
+            settings: settings,
+            label: axis_label,
+            axis: axis,
+            accessible_name: accessible_name,
+            scrub_group: settings.label,
+            allow_empty: false,
+        ) {
+            export slot editor
+        }
+    }
+}
+
+export(package) component VectorRow(
+    label: String,
+    dimensions: Int,
+    inout? x: Number?,
+    inout? y: Number?,
+    inout? z: Number?,
+    inout? w_axis: Number?,
+    inout? x_coordinate: Number,
+    inout? y_coordinate: Number,
+    inout? z_coordinate: Number,
+    inout? w_coordinate: Number,
+    min: Number? = null,
+    max: Number? = null,
+    soft_min: Number? = min,
+    soft_max: Number? = max,
+    step: Number? = null,
+    snap_step: Number? = null,
+    precision: Int = 2,
+    drag_speed: Number = 0.01,
+    integer: Bool = false,
+    log_scale: Bool = false,
+    relative: Bool = true,
+    wheel_adjust: Bool = false,
+    wheel_focus_required: Bool = true,
+    default_value: Number? = null,
+    unit: String? = null,
+    inout proportional: Bool = state(false),
+    inout linked: Bool = state(false),
+    has_linked: Bool = false,
+    increase_label: String? = null,
+    decrease_label: String? = null,
+    show_steppers: Bool = false,
+    error: String = "",
+    invalid: Bool = false,
+    show_link: Bool = false,
+    wrap_around: Bool = false,
+    overridden: Bool = false,
+    modified: Bool = false,
+    keyframe_state: KeyframeState = .None,
+    read_only: Bool = false,
+    disabled: Bool = false,
+    reason: String = "",
+    mixed: Bool = false,
+    can_reset: Bool = false,
+    can_keyframe: Bool = false,
+    can_copy: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event toggle_proportional()
+
+    let effective_proportional = (has_linked ? linked : proportional) && !wrap_around
+    // Each joined field owns a handle, two borders and a readable numeric editor.
+    // Compare in dp. Budget two 1px borders and a 4dp inter-field gap.
+    let stepper = show_steppers ? ($env.pointer_coarse ? 44 : 20) : 0
+    let em = 16.0 * $view.text_a11y_scale
+    let axis_min = em + stepper + 2 + max(38.0, 2.25 * em)
+    let pair_min = axis_min * 2 + 4
+    let triple_min = axis_min * 3 + 8
+    let quad_min = pair_min * 2 + 4
+    let link_disabled = disabled || read_only || wrap_around
+    let high_contrast = $env.prefers_high_contrast || $StudioTokens.high_contrast
+    let settings: ScrubSettings = {
+        label: label,
+        compact: true,
+        disabled: disabled,
+        read_only: read_only,
+        reason: reason,
+        precision: precision,
+        min: min,
+        max: max,
+        soft_min: soft_min,
+        soft_max: soft_max,
+        step: step,
+        snap_step: snap_step,
+        drag_speed: drag_speed,
+        integer: integer,
+        log_scale: log_scale,
+        relative: relative,
+        wheel_adjust: wheel_adjust,
+        wheel_focus_required: wheel_focus_required,
+        default_value: default_value,
+        unit: unit,
+        proportional: effective_proportional,
+        increase_label: increase_label,
+        decrease_label: decrease_label,
+        show_steppers: show_steppers,
+        invalid: invalid || error != "",
+        wrap_around: wrap_around,
+    }
+
+    PropertyRow(
+        channels: dimensions,
+        label: label,
+        disabled: disabled,
+        read_only: read_only,
+        reason: reason,
+        mixed: mixed,
+        overridden: overridden,
+        modified: modified,
+        keyframe_state: keyframe_state,
+        can_reset: can_reset,
+        can_keyframe: can_keyframe,
+        can_copy: can_copy,
+        ...root,
+    ) as export part vector = property: Skin<Paint> {
+        export on { reset, keyframe, copy }
+        fill override_marker {
+            if show_link {
+                ToggleButton(
+                    label: t("fret-ui-studio-link-axes", args: { label: label }),
+                    icon: effective_proportional ? $Icons.lock : $Icons.unlock,
+                    checked: effective_proportional,
+                    disabled: link_disabled,
+                    opacity: link_disabled && !high_contrast ? $StudioTokens.control.disabled_opacity : ratio(
+                        1.0,
+                    ),
+                    border_style: link_disabled && high_contrast ? .dashed : .solid,
+                ) {
+                    on change(value) => {
+                        if has_linked {
+                            emit write_intent(linked, value)
+                        } else {
+                            emit write_intent(proportional, value)
+                        }
+                    }
+                    on activate => emit self::toggle_proportional()
+                }
+            }
+        }
+        fill reason {
+            text &vector_reason(
+                reason,
+                w: 1fr,
+                color: $StudioTokens.text.secondary,
+                font_size: $StudioTokens.font.xs,
+                overflow_wrap: .anywhere,
+                selectable: true,
+            )
+        }
+        fill control {
+            col(w: 1fr, gap: $StudioTokens.space.sm, direction: .ltr)
+                as export part axes: Skin<Paint> {
+                flow(
+                    w: 1fr,
+                    h: .fit,
+                    dir: .col,
+                    wrap: dimensions == 4,
+                    gap: $StudioTokens.space.sm,
+                    font_numeric: .tabular,
+                ) {
+                    // Keep the vertical sweep gesture available below three 72dp targets.
+                    when dimensions == 3 && (
+                        (triple_min <= 216 && container.w >= 216dp) || (
+                            triple_min <= 240 && container.w >= 240dp
+                        ) || (triple_min <= 304 && container.w >= 304dp) || (
+                            triple_min <= 456 && container.w >= 456dp
+                        ) || (triple_min <= 600 && container.w >= 600dp)
+                    ) { dir: .row }
+                    when dimensions != 3 && (
+                        (pair_min <= 120 && container.w >= 120dp) || (
+                            pair_min <= 168 && container.w >= 168dp
+                        ) || (pair_min <= 216 && container.w >= 216dp) || (
+                            pair_min <= 304 && container.w >= 304dp
+                        ) || (pair_min <= 456 && container.w >= 456dp)
+                    ) {
+                        dir: .row
+                        when dimensions == 4 { gap_y: $StudioTokens.space.sm }
+                    }
+                    VectorAxisField(
+                        axis_label: "X",
+                        axis: .X,
+                        value <=>? x,
+                        coordinate <=>? x_coordinate,
+                        settings: settings,
+                    ) {
+                        fill editor {
+                            ScrubEditor(
+                                label: f"{label} X",
+                                mixed: is_provided(x) && x == null,
+                                reason: reason,
+                                placeholder: settings.placeholder,
+                                compact: settings.compact,
+                                invalid: settings.invalid,
+                                read_only: settings.read_only,
+                                aria_errormessage: error != "" ? &vector_error : null,
+                                described_by: reason != "" ? &vector_reason : null,
+                            )
+                        }
+                    }
+                    VectorAxisField(
+                        axis_label: "Y",
+                        axis: .Y,
+                        value <=>? y,
+                        coordinate <=>? y_coordinate,
+                        settings: settings,
+                    ) {
+                        fill editor {
+                            ScrubEditor(
+                                label: f"{label} Y",
+                                mixed: is_provided(y) && y == null,
+                                reason: reason,
+                                placeholder: settings.placeholder,
+                                compact: settings.compact,
+                                invalid: settings.invalid,
+                                read_only: settings.read_only,
+                                aria_errormessage: error != "" ? &vector_error : null,
+                                described_by: reason != "" ? &vector_reason : null,
+                            )
+                        }
+                    }
+                    if dimensions == 4 {
+                        // Keep linked axes siblings and wrap the four fields in pairs.
+                        frame(w: 100%, h: 0dp, display: .none, hit: .none, a11y: .decorative) {
+                            when (
+                                (pair_min <= 120 && container.w >= 120dp) || (
+                                    pair_min <= 168 && container.w >= 168dp
+                                ) || (pair_min <= 216 && container.w >= 216dp) || (
+                                    pair_min <= 304 && container.w >= 304dp
+                                ) || (pair_min <= 456 && container.w >= 456dp)
+                            ) && !(
+                                (quad_min <= 240 && container.w >= 240dp) || (
+                                    quad_min <= 456 && container.w >= 456dp
+                                ) || (quad_min <= 600 && container.w >= 600dp) || (
+                                    quad_min <= 760 && container.w >= 760dp
+                                )
+                            ) { display: .auto }
+                        }
+                    }
+                    if dimensions >= 3 {
+                        VectorAxisField(
+                            axis_label: "Z",
+                            axis: .Z,
+                            value <=>? z,
+                            coordinate <=>? z_coordinate,
+                            settings: settings,
+                        ) {
+                            fill editor {
+                                ScrubEditor(
+                                    label: f"{label} Z",
+                                    mixed: is_provided(z) && z == null,
+                                    reason: reason,
+                                    placeholder: settings.placeholder,
+                                    compact: settings.compact,
+                                    invalid: settings.invalid,
+                                    read_only: settings.read_only,
+                                    aria_errormessage: error != "" ? &vector_error : null,
+                                    described_by: reason != "" ? &vector_reason : null,
+                                )
+                            }
+                        }
+                    }
+                    if dimensions == 4 {
+                        VectorAxisField(
+                            axis_label: "W",
+                            axis: .W,
+                            value <=>? w_axis,
+                            coordinate <=>? w_coordinate,
+                            settings: settings,
+                        ) {
+                            fill editor {
+                                ScrubEditor(
+                                    label: f"{label} W",
+                                    mixed: is_provided(w_axis) && w_axis == null,
+                                    reason: reason,
+                                    placeholder: settings.placeholder,
+                                    compact: settings.compact,
+                                    invalid: settings.invalid,
+                                    read_only: settings.read_only,
+                                    aria_errormessage: error != "" ? &vector_error : null,
+                                    described_by: reason != "" ? &vector_reason : null,
+                                )
+                            }
+                        }
+                    }
+                }
+                if error != "" {
+                    text &vector_error(
+                        error,
+                        w: 1fr,
+                        role: .alert,
+                        font_size: $StudioTokens.font.size_md,
+                        color: $StudioTokens.status.danger,
+                        overflow_wrap: .anywhere,
+                        selectable: true,
+                    )
+                }
+            }
+        }
+    }
 }
 
 export component Vec2Row(
@@ -101,6 +440,108 @@ export component Vec2Row(
     ) as export part vector = vector: Skin<Paint> {
         export part axes = axes: Skin<Paint>
         export on { reset, keyframe, copy, toggle_proportional }
+    }
+}
+
+export component Vec3Row(
+    label: String = t("fret-ui-studio-position"),
+    inout? value: Vec3,
+    inout? x: Number?,
+    inout? y: Number?,
+    inout? z: Number?,
+    min: Number? = null,
+    max: Number? = null,
+    soft_min: Number? = min,
+    soft_max: Number? = max,
+    step: Number? = null,
+    snap_step: Number? = null,
+    precision: Int = 2,
+    drag_speed: Number = 0.01,
+    integer: Bool = false,
+    log_scale: Bool = false,
+    relative: Bool = true,
+    wheel_adjust: Bool = false,
+    wheel_focus_required: Bool = true,
+    default_value: Number? = null,
+    unit: String? = null,
+    inout proportional: Bool = state(false),
+    inout linked: Bool = state(false),
+    increase_label: String? = null,
+    decrease_label: String? = null,
+    show_steppers: Bool = false,
+    error: String = "",
+    invalid: Bool = false,
+    show_link: Bool = false,
+    wrap_around: Bool = false,
+    overridden: Bool = false,
+    modified: Bool = false,
+    keyframe_state: KeyframeState = .None,
+    read_only: Bool = false,
+    disabled: Bool = false,
+    reason: String = "",
+    mixed: Bool = false,
+    can_reset: Bool = false,
+    can_keyframe: Bool = false,
+    can_copy: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event toggle_proportional()
+    event toggle_link()
+
+    state coordinates: Vec3 = {}
+
+    VectorRow(
+        label: label,
+        dimensions: 3,
+        x <=>? x,
+        x_coordinate <=>? value.x ?? coordinates.x,
+        y <=>? y,
+        y_coordinate <=>? value.y ?? coordinates.y,
+        z <=>? z,
+        z_coordinate <=>? value.z ?? coordinates.z,
+        min: min,
+        max: max,
+        soft_min: soft_min,
+        soft_max: soft_max,
+        step: step,
+        snap_step: snap_step,
+        precision: precision,
+        drag_speed: drag_speed,
+        integer: integer,
+        log_scale: log_scale,
+        relative: relative,
+        wheel_adjust: wheel_adjust,
+        wheel_focus_required: wheel_focus_required,
+        default_value: default_value,
+        unit: unit,
+        proportional <=>? proportional,
+        linked <=>? linked,
+        has_linked: is_provided(linked),
+        increase_label: increase_label,
+        decrease_label: decrease_label,
+        show_steppers: show_steppers,
+        error: error,
+        invalid: invalid,
+        show_link: show_link,
+        wrap_around: wrap_around,
+        overridden: overridden,
+        modified: modified,
+        keyframe_state: keyframe_state,
+        read_only: read_only,
+        disabled: disabled,
+        reason: reason,
+        mixed: mixed,
+        can_reset: can_reset,
+        can_keyframe: can_keyframe,
+        can_copy: can_copy,
+        ...root,
+    ) as export part vector = vector: Skin<Paint> {
+        export part axes = axes: Skin<Paint>
+        export on { reset, keyframe, copy }
+        on toggle_proportional => {
+            emit self::toggle_proportional()
+            emit self::toggle_link()
+        }
     }
 }
 

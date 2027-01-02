@@ -140,17 +140,16 @@ export skin SwitchThumbSkin(size: SwitchSize = .Default) {
 }
 
 export component Switch(
-    inout checked: Bool = state(false),
+    inout? checked: Bool,
+    default_checked: Bool = false,
     label: String = t("fret-ui-app-auto-save"),
     block: Bool = false,
-    aria_invalid: Bool = false,
     enter_activates: Bool = true,
     size: SwitchSize = .Default,
     invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Switch {
     event change(Bool)
-    let is_invalid = invalid || aria_invalid
     row &trigger(
         key: "switch",
         w: block ? 100% : clamp(app_target($env.pointer_coarse, 0dp), .fit, 100%),
@@ -166,12 +165,13 @@ export component Switch(
         radius: radii::radius_sm(),
         cursor: .default,
         border: { width: 1px, color: .transparent },
-        skin: SwitchTriggerSkin(invalid: is_invalid),
+        skin: SwitchTriggerSkin(invalid: invalid),
         a11y_label: label != "" ? label : null,
         ...root,
         value <=>? checked,
+        default_value: default_checked,
         enter_activates: enter_activates,
-        aria_invalid: is_invalid,
+        aria_invalid: invalid,
     ) @wire(headless::Switch::Trigger) as export part trigger: Skin<Paint, Typography> {
         on change(value: next) => emit self::change(next)
         if label != "" {

@@ -3,9 +3,11 @@ import { DateValidationMessage } from "./date_field.fret"
 
 import { AppTokens } from "../themes/light.fret"
 
+import { ControlSize, app_target, control_height } from "../themes/comfortable.fret"
+
 import { Icons } from "@fret_ui/icons"
 
-import { AppControl, AppTextSkin, action_button_height } from "./chrome.fret"
+import { AppControl, AppTextSkin } from "./chrome.fret"
 
 import { FieldLabelSkin, FieldSkin } from "./field.fret"
 
@@ -17,9 +19,9 @@ import {
     calendar_presets_extent,
 } from "./calendar.fret"
 
-import { PopupPanelSkin } from "./popup_chrome.fret"
+import { overlay_max_height, overlay_max_width, overlay_safe_insets } from "./overlay_shell.fret"
 
-import { bottom_clearance } from "./mobile_layout.fret"
+import { PopupPanelSkin } from "./popup_chrome.fret"
 
 export struct DatePickerView {
     open: Bool,
@@ -31,9 +33,9 @@ export struct DatePickerView {
     range_presets: Bool = false,
 }
 
-export skin DatePickerTriggerSkin(coarse: Bool = false) {
+export skin DatePickerTriggerSkin(coarse: Bool = false, size: ControlSize = .Md) {
     ...AppControl
-    size: max(action_button_height(coarse), 1.75rem)
+    size: max(app_target(coarse, control_height(size)), size == .Sm ? 1.5rem : 1.75rem)
     pad_x: 0dp
     pad_y: 0dp
     color: $AppTokens.text.secondary
@@ -44,8 +46,10 @@ export skin DatePickerTriggerSkin(coarse: Bool = false) {
 export component DatePicker(
     view: DatePickerView,
     calendar_view: CalendarView,
+    selected_date: String? = null,
     label: String = t("fret-ui-app-date"),
     placeholder: String = "",
+    size: ControlSize = .Md,
     disabled: Bool = false,
     trigger_label: String = t("fret-ui-app-date-open"),
     dialog_label: String = t("fret-ui-app-date-dialog"),
@@ -54,14 +58,19 @@ export component DatePicker(
 ) wraps headless::DatePicker {
     event open_change(Bool)
     event dismiss()
+    event select_date(String)
+    event navigate(Int)
     let preset_width = view.presets != null ? calendar_presets_extent() : 0dp
     let popup_inset = $AppTokens.space.sm + 3px
     let popup_width = calendar_page_width(calendar_view.visible_months) + preset_width + 2 * popup_inset
-    let safe_x = respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
-    let safe_y = respect_safe_area ? $view.safe_top + bottom_clearance(
+    let safe = overlay_safe_insets(
+        respect_safe_area,
+        $view.safe_top,
         $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
         $env.keyboard_inset_bottom,
-    ) : 0dp
+    )
     col &host(
         skin: AppTextSkin,
         w: clamp(0dp, max(352dp, 22rem), 100%),
@@ -81,7 +90,7 @@ export component DatePicker(
         row &anchor(w: 100%, gap: $AppTokens.space.xs, align_y: .center) {
             text_input &input(
                 w: 1fr,
-                skin: FieldSkin(invalid: view.invalid),
+                skin: FieldSkin(invalid: view.invalid, size: size, coarse: $env.pointer_coarse),
                 value: view.draft,
                 disabled: disabled,
                 placeholder: placeholder,
@@ -93,7 +102,7 @@ export component DatePicker(
                 direction: .ltr,
             ) as export part input: Skin<Paint, Typography>
             frame &picker_trigger(
-                skin: DatePickerTriggerSkin(coarse: $env.pointer_coarse),
+                skin: DatePickerTriggerSkin(coarse: $env.pointer_coarse, size: size),
                 hit: .opaque,
                 a11y_label: trigger_label,
                 disabled: disabled,
@@ -114,7 +123,7 @@ export component DatePicker(
         grid(
             cols: [1fr],
             rows: [1fr],
-            w: clamp(0dp, popup_width, max(0dp, 100vw - 16dp - safe_x)),
+            w: clamp(0dp, popup_width, overlay_max_width(safe, 16dp)),
             skin: PopupPanelSkin,
             pad: $AppTokens.space.sm,
             open: view.open && !disabled,
@@ -137,7 +146,7 @@ export component DatePicker(
             }
             scroll_view(
                 w: 100%,
-                h: clamp(0dp, 1fr, min(920dp, max(0dp, 100vh - 24dp - safe_y))),
+                h: clamp(0dp, 1fr, min(920dp, overlay_max_height(safe, 24dp))),
                 pad: 2px,
                 axis: .y,
                 overscroll: .contain,
@@ -152,9 +161,23 @@ export component DatePicker(
                 Calendar(
                     view: calendar_view,
                     embedded: true,
+                    disabled: disabled,
+                    selected_date: selected_date,
                     quick_presets: view.presets,
                     range_presets: view.range_presets,
-                )
+                ) {
+                    on select_date(date) => {
+                        if !disabled {
+                            emit self::select_date(date)
+                            emit self::open_change(false)
+                        }
+                    }
+                    on navigate(delta) => {
+                        if !disabled {
+                            emit self::navigate(delta)
+                        }
+                    }
+                }
                 if has_slot(footer) {
                     row(h: .fit, gap: $AppTokens.space.xs, align_y: .center)
                         as export part footer: Skin<Paint> {

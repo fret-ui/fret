@@ -175,8 +175,14 @@ impl RichEditorView {
             self.cancel_block_drag();
             return Ok(());
         }
-        if key == Enter && (self.is_composing() || self.run_reactions(ReactionTrigger::Enter)?) {
-            return Ok(());
+        if key == Enter {
+            if self.is_composing() {
+                return Ok(());
+            }
+            if self.run_reactions(ReactionTrigger::Enter)? {
+                self.ensure_caret_visible(cache);
+                return Ok(());
+            }
         }
         let previous = self.slash_trigger();
         if self.cancel_composition() {
@@ -194,11 +200,23 @@ impl RichEditorView {
         let forward = matches!(key, Right | End | Down | Delete) || key == Tab && !shift;
 
         match key {
-            Undo => return self.undo().map(drop),
-            Redo => return self.redo().map(drop),
+            Undo => {
+                if self.undo()? {
+                    self.ensure_caret_visible(cache);
+                }
+                return Ok(());
+            }
+            Redo => {
+                if self.redo()? {
+                    self.ensure_caret_visible(cache);
+                }
+                return Ok(());
+            }
             Enter => {
                 if anchor != p || n.code().is_some() || *n.kind() == Kind::TableCell {
-                    return self.insert_text("\n");
+                    self.insert_text("\n")?;
+                    self.ensure_caret_visible(cache);
+                    return Ok(());
                 }
                 if n.kind().atomic() {
                     let old = self.doc.snapshot();
@@ -207,9 +225,12 @@ impl RichEditorView {
                         doc::DocSlice::Blocks(vec![doc::Block::default()]),
                     )?;
                     self.after_change(&old, &commit, false);
+                    self.ensure_caret_visible(cache);
                     return Ok(());
                 }
-                return self.apply(Step::SplitBlock(id, p.offset(), 0));
+                self.apply(Step::SplitBlock(id, p.offset(), 0))?;
+                self.ensure_caret_visible(cache);
+                return Ok(());
             }
             Delete | Backspace => {
                 if anchor == p && !self.is_whole_document_selection([anchor, p]) {
@@ -221,7 +242,9 @@ impl RichEditorView {
                         if *n.kind() == Kind::TableCell {
                             return Ok(());
                         }
-                        return self.apply(Step::JoinBlock(a.block(), b.block()));
+                        self.apply(Step::JoinBlock(a.block(), b.block()))?;
+                        self.ensure_caret_visible(cache);
+                        return Ok(());
                     }
                     let q = if forward {
                         n.next_editable_offset(p.offset())
@@ -232,9 +255,12 @@ impl RichEditorView {
                     if key == Backspace && previous.is_some() {
                         self.refresh_slash(previous);
                     }
+                    self.ensure_caret_visible(cache);
                     return Ok(());
                 }
-                return self.delete_selection();
+                self.delete_selection()?;
+                self.ensure_caret_visible(cache);
+                return Ok(());
             }
             _ => {}
         }
@@ -433,15 +459,7 @@ impl RichEditorView {
                 return Ok(());
             }
             self.update_selection(if shift && key != Tab { anchor } else { q }, q, nav)?;
-            if let Some(index) = row(self.state(), q.block())
-                && !self
-                    .flow
-                    .items
-                    .iter()
-                    .any(|i| i.id == q.block() && i.rect.intersection(self.flow.bounds).is_some())
-            {
-                self.jump_to_row(index)
-            }
+            self.ensure_caret_visible(cache);
         }
         Ok(())
     }

@@ -142,6 +142,21 @@ component OutlinerDisclosure(expanded: Bool, compact: Bool, disabled: Bool) wrap
     }
 }
 
+// Match the outliner row height cleanly without clipping descenders or shifting row height.
+export skin StudioOutlinerRenameSkin {
+    ...StudioInputSkin
+    h: clamp(
+        max($StudioDensityTokens.density.row - 2dp, $StudioTokens.font.size_md * 1.4 + 2dp),
+        .fit,
+        60dp,
+    )
+    pad_start: $StudioTokens.space.xs
+    pad_end: $StudioTokens.space.xs
+    pad_y: 1dp
+    line_height: $StudioTokens.font.leading_snug
+    radius: $StudioTokens.radius.xs
+}
+
 // Each edit session starts from the owner's latest accepted label.
 component RenameEditor(label: String, disabled: Bool) {
     event rename(next: String)
@@ -151,7 +166,7 @@ component RenameEditor(label: String, disabled: Bool) {
     text_input &rename_input(
         autofocus: true,
         w: 1fr,
-        skin: StudioInputSkin,
+        skin: StudioOutlinerRenameSkin,
         value <=> draft using .change,
         a11y_label: t("fret-ui-studio-tree-outliner-rename"),
         disabled: disabled,
@@ -250,7 +265,7 @@ export component OutlinerRow(
             Icon(
                 glyph: icon,
                 size: $StudioTokens.control.icon_size,
-                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                color: disabled ? $StudioTokens.text.disabled : .inherit,
                 a11y: .decorative,
             )
         }
@@ -416,7 +431,7 @@ export(package) component OutlinerPoolRow(
                 w: 1fr,
                 h: 1fr,
                 anchor: .top_start,
-                skin: StudioInputSkin,
+                skin: StudioOutlinerRenameSkin,
                 a11y_label: t("fret-ui-studio-tree-outliner-rename"),
             ) @wire(headless::TreeView::Input) as export part input: Skin<Paint, Typography>
         }

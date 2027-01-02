@@ -91,7 +91,6 @@ export component Slider<T>(
     show_value: Bool = true,
     value_text: String? = null,
     invalid: Bool = false,
-    aria_invalid: Bool = false,
     range: Bool = false,
     lower_label: String = t("fret-ui-app-minimum"),
     upper_label: String = t("fret-ui-app-maximum"),
@@ -101,7 +100,6 @@ export component Slider<T>(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Slider {
     event change(T)
-    let is_invalid = invalid || aria_invalid
     let accessible_label = a11y_label ?? (label != "" ? label : t("fret-ui-app-level"))
     let vertical = orientation == .Vertical
     let coarse = $env.pointer_coarse
@@ -121,7 +119,7 @@ export component Slider<T>(
         collision: collision,
         min_steps_between_values: min_steps_between_values,
         a11y_label: accessible_label,
-        aria_invalid: is_invalid,
+        aria_invalid: invalid,
     ) {
         if label != "" || has_slot(value) || (show_value && value_text != null) {
             row(w: 100%, align_y: .center, gap: $AppTokens.space.sm, distribute: .end) {
@@ -175,22 +173,22 @@ export component Slider<T>(
                     key: "slider_thumb",
                     w: 14dp,
                     h: 14dp,
-                    skin: SliderThumbSkin(invalid: is_invalid),
+                    skin: SliderThumbSkin(invalid: invalid),
                     hit: .opaque,
                     anchor: .center,
                     a11y_label: range ? lower_label : accessible_label,
-                    aria_invalid: is_invalid,
+                    aria_invalid: invalid,
                 ) @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint>
                 if range {
                     frame(
                         key: "slider_upper_thumb",
                         w: 14dp,
                         h: 14dp,
-                        skin: SliderThumbSkin(invalid: is_invalid),
+                        skin: SliderThumbSkin(invalid: invalid),
                         hit: .opaque,
                         anchor: .center,
                         a11y_label: upper_label,
-                        aria_invalid: is_invalid,
+                        aria_invalid: invalid,
                     ) @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint>
                 }
             }
@@ -205,7 +203,6 @@ export component RangeSlider(
     step: Number = 1.0,
     orientation: LayoutOrientation = .Horizontal,
     invalid: Bool = false,
-    aria_invalid: Bool = false,
     lower_label: String = t("fret-ui-app-minimum"),
     upper_label: String = t("fret-ui-app-maximum"),
     collision: Collision = .none,
@@ -216,7 +213,6 @@ export component RangeSlider(
     large_step: Number? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    let is_invalid = invalid || aria_invalid
     Slider::<List<Number>>(
         value <=>? value,
         min: min,
@@ -224,7 +220,7 @@ export component RangeSlider(
         step: step,
         large_step: large_step,
         orientation: orientation,
-        invalid: is_invalid,
+        invalid: invalid,
         range: true,
         lower_label: lower_label,
         upper_label: upper_label,

@@ -86,7 +86,7 @@ export component Main() {{
                     open <=> popover_open,
                     side: .Bottom,
                     align: .Start,
-                    placement_gap: 6,
+                    placement_gap: 6dp,
                 ) {{
                     PopoverTrigger(key: "cmp_popover_trigger", attached: true) {{
                         Button(
@@ -150,7 +150,7 @@ export component Main() {{
                         delay: 60ms,
                         side: .Bottom,
                         align: .Center,
-                        placement_gap: 6,
+                        placement_gap: 6dp,
                     ) {{
                         HoverCardTrigger(key: "cmp_hc_trigger", attached: true) {{
                             Button(
@@ -204,7 +204,7 @@ export component Main() {{
                         delay: 60ms,
                         side: .Top,
                         align: .Center,
-                        placement_gap: 6,
+                        placement_gap: 6dp,
                     ) {{
                         TooltipTrigger(key: "cmp_tooltip_trigger", attached: true) {{
                             Button(
@@ -267,7 +267,7 @@ export component Main() {
             open <=> box_anchor_open,
             side: .Bottom,
             align: .Center,
-            placement_gap: 8,
+            placement_gap: 8dp,
         ) {
             row(w: 100%, pad_end: 100dp, align_x: .space_between, align_y: .center) {
                 PopoverTrigger(attached: true) {
@@ -321,7 +321,7 @@ export component Main() {
             open <=> attached_anchor_open,
             side: .Bottom,
             align: .Center,
-            placement_gap: 8,
+            placement_gap: 8dp,
         ) {
             row(w: 100%, pad_end: 100dp, align_x: .space_between, align_y: .center) {
                 PopoverTrigger(attached: true) {
@@ -418,7 +418,7 @@ export component Main() {
             open <=> pop_start_open,
             side: .Bottom,
             align: .Start,
-            placement_gap: 6,
+            placement_gap: 6dp,
         ) {
             PopoverTrigger(attached: true) {
                 Button(
@@ -440,7 +440,7 @@ export component Main() {
             open <=> pop_end_open,
             side: .Bottom,
             align: .End,
-            placement_gap: 6,
+            placement_gap: 6dp,
         ) {
             PopoverTrigger(attached: true) {
                 Button(
@@ -462,7 +462,7 @@ export component Main() {
             open <=> pop_right_open,
             side: .Right,
             align: .Center,
-            placement_gap: 8,
+            placement_gap: 8dp,
         ) {
             PopoverTrigger(attached: true) {
                 Button(
@@ -485,7 +485,7 @@ export component Main() {
             delay: 40ms,
             side: .Left,
             align: .Center,
-            placement_gap: 8,
+            placement_gap: 8dp,
         ) {
             HoverCardTrigger(attached: true) {
                 Button(
@@ -508,7 +508,7 @@ export component Main() {
             delay: 40ms,
             side: .Bottom,
             align: .Start,
-            placement_gap: 6,
+            placement_gap: 6dp,
         ) {
             HoverCardTrigger(attached: true) {
                 Button(
@@ -567,7 +567,7 @@ export component Main() {
             open <=> popover_open,
             side: .Bottom,
             align: .Start,
-            placement_gap: 4,
+            placement_gap: 4dp,
         ) {
             PopoverTrigger(attached: true) {
                 Button(
@@ -654,13 +654,13 @@ export component Main() {
         color: $AppTokens.text.primary,
         text_style: $AppTokens.font.body,
     ) @theme(apply: dark) {
-        TooltipProvider(delay_ms: 80, skip_delay_ms: 240.0) {
+        TooltipProvider(delay: 80ms, skip_delay: 240ms) {
             row(w: .fit, gap: 20dp, align_y: .center) {
                 TooltipRoot(
                     key: "tip_first_root",
                     side: .Top,
                     align: .Center,
-                    placement_gap: 6,
+                    placement_gap: 6dp,
                 ) {
                     TooltipTrigger(attached: true) {
                         Button(
@@ -680,7 +680,7 @@ export component Main() {
                     key: "tip_second_root",
                     side: .Top,
                     align: .Center,
-                    placement_gap: 6,
+                    placement_gap: 6dp,
                 ) {
                     TooltipTrigger(attached: true) {
                         Button(
@@ -700,7 +700,7 @@ export component Main() {
                     key: "tip_icon_root",
                     side: .Top,
                     align: .Center,
-                    placement_gap: 6,
+                    placement_gap: 6dp,
                 ) {
                     TooltipTrigger(
                         key: "tip_icon_trigger",
@@ -718,7 +718,7 @@ export component Main() {
             delay: 80ms,
             side: .Bottom,
             align: .Center,
-            placement_gap: 8,
+            placement_gap: 8dp,
         ) {
             HoverCardTrigger(attached: true) {
                 Button(

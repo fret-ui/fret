@@ -162,7 +162,7 @@ export skin SortableIndicatorSkin {
 
 /// Root coordinator for single-list and cross-container drag-and-drop sorting.
 export component SortableRoot<K>(
-    enabled: Bool = true,
+    disabled: Bool = false,
     orientation: LayoutOrientation = .Vertical,
     collision_detection: SortableCollision = .ClosestCenter,
     displacement: SortableDisplacement = .Transform,
@@ -190,7 +190,7 @@ export component SortableRoot<K>(
         skin: AppTextSkin,
         text_style: $AppTokens.font.body,
         ...root,
-        enabled: enabled,
+        enabled: !disabled,
         orientation: vertical ? .vertical : .horizontal,
         collision_detection: match collision_detection {
             .ClosestCenter => .closest_center,
@@ -253,7 +253,7 @@ export component SortableRoot<K>(
         )
         provide sortable_orientation: orientation
         provide sortable_displacement: displacement
-        provide sortable_enabled: enabled
+        provide sortable_enabled: !disabled
         slot
     }
 }

@@ -69,7 +69,7 @@ overlay_cases! {
         LayerKind::Popover,
         r#"
 frame(w: 220px) {
-    Select(label: "Profiles", options: options, value <=> chosen, max_popup_height: 112)
+    Select(label: "Profiles", options: options, value <=> chosen, max_popup_height: 112dp)
 }
 "#,
     ),
@@ -282,7 +282,10 @@ state hex: String = ""
     let layer: Layer = layers.next().expect("opened overlay");
     assert_eq!(layer.kind, kind, "{panel_key}");
     if let Some(scrollbar) = layers.next() {
-        assert_eq!(panel_key, "context_panel");
+        assert!(
+            matches!(panel_key, "context_panel" | "color-picker-panel"),
+            "unexpected scrollbar layer in {panel_key}"
+        );
         assert_eq!(scrollbar.kind, LayerKind::Persistent);
         assert_eq!(scrollbar.parent_layer, Some(layer.root));
         assert!(
@@ -461,7 +464,7 @@ fn tooltip_provider_shares_skip_delay_only_with_its_own_descendants() {
         &["TooltipProvider", "Tooltip", "Button"],
         r#"
 row(gap: 16dp) {
-    TooltipProvider(delay_ms: 80, skip_delay_ms: 120) {
+    TooltipProvider(delay: 80ms, skip_delay: 120ms) {
         Tooltip &first(message: "Save your draft", attached: true, show_arrow: true) {
             fill trigger { Button(key: "save", label: "Save") }
         }
@@ -469,7 +472,7 @@ row(gap: 16dp) {
             fill trigger { Button(key: "send", label: "Send") }
         }
     }
-    TooltipProvider(delay_ms: 80, skip_delay_ms: 120) {
+    TooltipProvider(delay: 80ms, skip_delay: 120ms) {
         Tooltip &isolated(message: "Copy the link", attached: true, show_arrow: true) {
             fill trigger { Button(key: "copy", label: "Copy") }
         }

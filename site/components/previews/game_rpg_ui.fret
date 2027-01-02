@@ -1,5 +1,4 @@
 @fret(1)
-
 import "@fret_ui/game" as game
 
 extern readonly theme_name: String = "showcase.theme"
@@ -20,13 +19,7 @@ component RpgNineSliceBar(
     let clamped = clamp(0.0, fraction, 1.0)
     col(w: 100%, gap: 3dp) {
         row(w: 100%, align_x: .space_between, align_y: .baseline, gap: 8dp) {
-            text(
-                label,
-                color: #FFF4DC,
-                font_size: 11dp,
-                font_weight: 700,
-                letter_spacing: 0.04rem,
-            )
+            text(label, color: #FFF4DC, font_size: 11dp, font_weight: 700, letter_spacing: 0.04rem)
             text(
                 readout,
                 color: #FFE4B0,
@@ -90,11 +83,7 @@ component RpgNineSliceBar(
     }
 }
 
-component RpgBevelButton(
-    label: String,
-    src: AssetRef<Image>,
-    ink: Color = #FFFBF2,
-) wraps headless::Button {
+component RpgBevelButton(label: String, src: AssetRef<Image>, ink: Color = #FFFBF2) wraps headless::Button {
     event press()
     stack &trigger(
         w: clamp(112dp, .fit, 100%),
@@ -119,14 +108,7 @@ component RpgBevelButton(
             hit: .none,
             a11y: .decorative,
         )
-        row(
-            w: .fit,
-            h: 100%,
-            pad_x: 18dp,
-            align_x: .center,
-            align_y: .center,
-            hit: .none,
-        ) {
+        row(w: .fit, h: 100%, pad_x: 18dp, align_x: .center, align_y: .center, hit: .none) {
             text(
                 label,
                 color: ink,
@@ -165,14 +147,15 @@ component RpgSkillSlot(
         }
         on press => emit self::press()
         nine_slice(
-            texture: selected
-                ? "@fret_ui/stories/assets/kenney/ui/panel_brown_corners_a.png"
-                : "@fret_ui/stories/assets/kenney/ui/panel_brown.png",
+            texture: selected ? "@fret_ui/stories/assets/kenney/ui/panel_brown_corners_a.png" : "@fret_ui/stories/assets/kenney/ui/panel_brown.png",
             w: 100%,
             h: 100%,
-            nine_slice: selected
-                ? { top: 34px, bottom: 34px, start: 34px, end: 34px }
-                : { top: 24px, bottom: 24px, start: 24px, end: 24px },
+            nine_slice: selected ? { top: 34px, bottom: 34px, start: 34px, end: 34px } : {
+                top: 24px,
+                bottom: 24px,
+                start: 24px,
+                end: 24px,
+            },
             inset_scale: 2.0,
             hit: .none,
             a11y: .decorative,
@@ -209,13 +192,7 @@ component RpgSkillSlot(
                     a11y: .decorative,
                 )
             }
-            image(
-                src: icon_src,
-                size: 28dp,
-                fit: .contain,
-                hit: .none,
-                a11y: .decorative,
-            )
+            image(src: icon_src, size: 28dp, fit: .contain, hit: .none, a11y: .decorative)
             text(
                 title,
                 color: #2D1C10,
@@ -253,9 +230,7 @@ component RpgRelicTile(
         }
         on press => emit self::press()
         nine_slice(
-            texture: selected
-                ? "@fret_ui/stories/assets/kenney/ui/panel_brown_dark.png"
-                : "@fret_ui/stories/assets/kenney/ui/panel_brown.png",
+            texture: selected ? "@fret_ui/stories/assets/kenney/ui/panel_brown_dark.png" : "@fret_ui/stories/assets/kenney/ui/panel_brown.png",
             w: 100%,
             h: 100%,
             nine_slice: { top: 24px, bottom: 24px, start: 24px, end: 24px },
@@ -263,22 +238,8 @@ component RpgRelicTile(
             hit: .none,
             a11y: .decorative,
         )
-        row(
-            w: 100%,
-            h: 100%,
-            pad_x: 12dp,
-            pad_y: 8dp,
-            gap: 10dp,
-            align_y: .center,
-            hit: .none,
-        ) {
-            image(
-                src: icon_src,
-                size: 32dp,
-                fit: .contain,
-                hit: .none,
-                a11y: .decorative,
-            )
+        row(w: 100%, h: 100%, pad_x: 12dp, pad_y: 8dp, gap: 10dp, align_y: .center, hit: .none) {
+            image(src: icon_src, size: 32dp, fit: .contain, hit: .none, a11y: .decorative)
             col(w: 1fr, gap: 2dp, hit: .none) {
                 text(
                     name,
@@ -316,18 +277,9 @@ export component Demo() {
     state hit_epoch: Int = 1
     state combat_log: String = "Aurelia ignites the Ember Throne. Choose a skill or strike."
 
-    let relic_title = selected_relic == 1u64 ? "Sunfire Greatsword"
-        : selected_relic == 2u64 ? "Bastion Kite Shield"
-        : selected_relic == 3u64 ? "Emberwoven Staff"
-        : "Sovereign's Coffer"
-    let relic_stats = selected_relic == 1u64 ? "Legendary · +84 Solar ATK · +16% Crit"
-        : selected_relic == 2u64 ? "Epic · +68 Guard · Reflects 12% Cinder"
-        : selected_relic == 3u64 ? "Rare · +52 Frost Power · -15% MP Cost"
-        : "Mythic Cache · 3 Relics · 480 Gold"
-    let relic_lore = selected_relic == 1u64 ? "Forged from a fallen star-anvil; cleaves armored plates and kindles bonus solar stacks."
-        : selected_relic == 2u64 ? "Riveted steel-oak bulwark carried by the Dawn Guard when holding the Ashbridge."
-        : selected_relic == 3u64 ? "Channels glacial focus to quench volcanic wards and restore mana on critical casts."
-        : "Sealed brass coffer claimed from the Cinder Keep vault after shattering Phase II."
+    let relic_title = selected_relic == 1u64 ? "Sunfire Greatsword" : selected_relic == 2u64 ? "Bastion Kite Shield" : selected_relic == 3u64 ? "Emberwoven Staff" : "Sovereign's Coffer"
+    let relic_stats = selected_relic == 1u64 ? "Legendary · +84 Solar ATK · +16% Crit" : selected_relic == 2u64 ? "Epic · +68 Guard · Reflects 12% Cinder" : selected_relic == 3u64 ? "Rare · +52 Frost Power · -15% MP Cost" : "Mythic Cache · 3 Relics · 480 Gold"
+    let relic_lore = selected_relic == 1u64 ? "Forged from a fallen star-anvil; cleaves armored plates and kindles bonus solar stacks." : selected_relic == 2u64 ? "Riveted steel-oak bulwark carried by the Dawn Guard when holding the Ashbridge." : selected_relic == 3u64 ? "Channels glacial focus to quench volcanic wards and restore mana on critical casts." : "Sealed brass coffer claimed from the Cinder Keep vault after shattering Phase II."
 
     let is_hc = $env.prefers_high_contrast || theme_name == "high-contrast"
     let is_parchment = !is_hc && (theme_name == "light" || theme_name == "pine" || $env.color_scheme == "light")
@@ -358,13 +310,7 @@ export component Demo() {
         ) {
         col(w: 100%, h: .fit, pad: 18dp, gap: 14dp) {
             // Live Skin Mode Switcher — toggles Kenney 9-slice RPG skin vs Flat Tactical HUD on the same combat state.
-            flow(
-                w: 100%,
-                wrap: true,
-                align_x: .space_between,
-                align_y: .center,
-                gap: 8dp,
-            ) {
+            flow(w: 100%, wrap: true, align_x: .space_between, align_y: .center, gap: 8dp) {
                 col(w: clamp(180dp, 1fr, 100%), gap: 2dp) {
                     text(
                         use_nine_slice ? "Kenney 2× Nine-Slice Fantasy RPG" : "Flat Tactical HUD (Shared State)",
@@ -687,12 +633,7 @@ export component Demo() {
                                 font_weight: 800,
                                 letter_spacing: 0.06rem,
                             )
-                            text(
-                                relic_title,
-                                color: #862B22,
-                                font_size: 12dp,
-                                font_weight: 800,
-                            )
+                            text(relic_title, color: #862B22, font_size: 12dp, font_weight: 800)
                         }
                         flow(w: 100%, wrap: true, gap: 8dp) {
                             RpgRelicTile(
@@ -799,10 +740,31 @@ export component Demo() {
                     game::SkillBar(
                         current: active_skill,
                         slots: [
-                            { id: 1u64, label: "Iron Slash", binding: "1", icon: "@fret_ui/stories/assets/kenney/iron_sword.png" },
-                            { id: 2u64, label: "Solar Strike", binding: "2", icon: "@fret_ui/stories/assets/kenney/gold_greatsword.png" },
-                            { id: 3u64, label: "Frost Nova", binding: "3", icon: "@fret_ui/stories/assets/kenney/frost_staff.png" },
-                            { id: 4u64, label: "Crimson Vial", binding: "Q", count: potions, icon: "@fret_ui/stories/assets/kenney/potion_red.png" },
+                            {
+                                id: 1u64,
+                                label: "Iron Slash",
+                                binding: "1",
+                                icon: "@fret_ui/stories/assets/kenney/iron_sword.png",
+                            },
+                            {
+                                id: 2u64,
+                                label: "Solar Strike",
+                                binding: "2",
+                                icon: "@fret_ui/stories/assets/kenney/gold_greatsword.png",
+                            },
+                            {
+                                id: 3u64,
+                                label: "Frost Nova",
+                                binding: "3",
+                                icon: "@fret_ui/stories/assets/kenney/frost_staff.png",
+                            },
+                            {
+                                id: 4u64,
+                                label: "Crimson Vial",
+                                binding: "Q",
+                                count: potions,
+                                icon: "@fret_ui/stories/assets/kenney/potion_red.png",
+                            },
                         ],
                     ) {
                         on activate(id) => {
@@ -880,10 +842,46 @@ export component Demo() {
                 game::InventoryGrid(
                     selected: selected_relic,
                     slot_views: [
-                        { item: { id: 1u64, label: "Sunfire Greatsword", quantity: 1, rarity: .Legendary }, show_rarity: true, details: relic_stats },
-                        { item: { id: 2u64, label: "Bastion Kite Shield", quantity: 1, rarity: .Epic }, show_rarity: true, details: relic_stats },
-                        { item: { id: 3u64, label: "Emberwoven Staff", quantity: 1, rarity: .Rare }, show_rarity: true, details: relic_stats },
-                        { item: { id: 4u64, label: "Sovereign's Coffer", quantity: 3, rarity: .Legendary }, show_rarity: true, details: relic_stats },
+                        {
+                            item: {
+                                id: 1u64,
+                                label: "Sunfire Greatsword",
+                                quantity: 1,
+                                rarity: .Legendary,
+                            },
+                            show_rarity: true,
+                            details: relic_stats,
+                        },
+                        {
+                            item: {
+                                id: 2u64,
+                                label: "Bastion Kite Shield",
+                                quantity: 1,
+                                rarity: .Epic,
+                            },
+                            show_rarity: true,
+                            details: relic_stats,
+                        },
+                        {
+                            item: {
+                                id: 3u64,
+                                label: "Emberwoven Staff",
+                                quantity: 1,
+                                rarity: .Rare,
+                            },
+                            show_rarity: true,
+                            details: relic_stats,
+                        },
+                        {
+                            item: {
+                                id: 4u64,
+                                label: "Sovereign's Coffer",
+                                quantity: 3,
+                                rarity: .Legendary,
+                            },
+                            show_rarity: true,
+                            details: relic_stats,
+                        },
                     ],
                     slot_states: [
                         { id: 1u64, icon: "@fret_ui/stories/assets/kenney/gold_greatsword.png" },

@@ -818,3 +818,152 @@ fn removing_the_anchor_reveals_the_latest_query_display_of_borrowed_content() {
     tree.layout(LayoutPass::new(ViewportMetrics::new([240., 120.])));
     assert_eq!(tree.effective_layout_display(content), Some(Display::None));
 }
+
+mod hover_lock {
+    use super::*;
+    use fret_core::{
+        SeatId,
+        behaviors::{MAX_TOOLTIP_STACK_DEPTH, Placement, PlacementSide},
+    };
+    const SEAT: SeatId = SeatId::PRIMARY;
+
+    fn card(tree: &mut UiTree, parent: NodeId, x: f32, delay: f32) -> (NodeId, NodeId) {
+        let trigger = box_at(tree, Some(parent), Rect::new(x, 4., 28., 20.), false);
+        let content = box_at(tree, None, Rect::new(0., 0., 108., 32.), false);
+        let mut placement = Placement::default();
+        placement.side = PlacementSide::Below;
+        tree.set_tooltip(
+            trigger,
+            Some(
+                Tooltip::new(content)
+                    .with_placement(placement)
+                    .with_dwell_seconds(0.)
+                    .with_lock_delay_seconds(Some(delay)),
+            ),
+        )
+        .unwrap();
+        (trigger, content)
+    }
+
+    fn enter(tree: &mut UiTree, root: NodeId, id: NodeId) {
+        tree.layout(LayoutPass::new(ViewportMetrics::new([600., 500.])));
+        let r = tree.visual_bounds(id).unwrap();
+        assert_eq!(hover(tree, root, [r.x + 10., r.y + 10.]).target, Some(id));
+    }
+
+    fn scene(delay: f32) -> (UiTree, NodeId, NodeId, NodeId) {
+        let mut tree = UiTree::new();
+        let root = box_at(&mut tree, None, Rect::new(0., 0., 600., 500.), false);
+        let (trigger, content) = card(&mut tree, root, 220., delay);
+        enter(&mut tree, root, trigger);
+        assert_eq!(tree.tooltip_stack_depth(root, SEAT), 1);
+        (tree, root, trigger, content)
+    }
+
+    #[test]
+    fn dwell_and_instant_lock_are_seat_scoped() {
+        for method in 0..4 {
+            let (mut tree, root, _, content) = scene(1.);
+            assert_eq!(tree.tooltip_lock_progress(root, SEAT, content), 0.);
+            assert!(!tree.lock_active_tooltip(root, SeatId(7)));
+            match method {
+                0 => {
+                    let _ = tree.tick_tooltips(root, 0.5);
+                    assert_eq!(tree.tooltip_lock_progress(root, SEAT, content), 0.5);
+                    assert!(tree.tick_tooltips(root, 0.5));
+                }
+                1 => assert!(tree.lock_active_tooltip(root, SEAT)),
+                2 => {
+                    let _ = tree.dispatch(
+                        root,
+                        InputEvent::KeyDown {
+                            stroke: KeyStroke::logical(
+                                KeyCode::Modifier,
+                                Modifiers {
+                                    alt: true,
+                                    ..Modifiers::default()
+                                },
+                            ),
+                            repeat: false,
+                        },
+                        Default::default(),
+                    );
+                }
+                _ => {
+                    for phase in [
+                        PointerPhase::Down(PointerButton::Middle),
+                        PointerPhase::Up(PointerButton::Middle),
+                    ] {
+                        mouse(&mut tree, root, phase, [230., 14.]);
+                        let _ = tree.tick_tooltips(root, 0.01);
+                    }
+                }
+            }
+            assert!(
+                tree.is_tooltip_locked(root, SEAT, content),
+                "method {method}"
+            );
+            hover(&mut tree, root, [500., 400.]);
+            assert_eq!(tree.tooltip_lock_progress(root, SEAT, content), 1.);
+            assert!(tree.clear_tooltip_stack(root, SEAT));
+            assert!(!tree.layers().contains(content));
+        }
+    }
+
+    #[test]
+    fn nested_siblings_cycle_and_tail_dismissal() {
+        let (mut tree, root, _, first) = scene(0.);
+        let (b, second) = card(&mut tree, first, 4., 0.);
+        let (other, sibling) = card(&mut tree, first, 70., 1.);
+        let (c, third) = card(&mut tree, second, 4., 0.);
+        let back = box_at(&mut tree, Some(second), Rect::new(70., 4., 28., 20.), false);
+        assert!(tree.set_tooltip(back, Some(Tooltip::new(first))).is_err());
+        enter(&mut tree, root, b);
+        assert!(!tree.can_nest_tooltip(second, back, first));
+        enter(&mut tree, root, back);
+        assert_eq!(tree.tooltip_stack_depth(root, SEAT), 2);
+        enter(&mut tree, root, c);
+        assert_eq!(tree.tooltip_stack_depth(root, SEAT), 3);
+        for (child, parent) in [(third, second), (second, first)] {
+            let layer = tree
+                .presentation_layer(tree.opening_id(child).unwrap())
+                .unwrap();
+            assert_eq!(layer.parent_layer, Some(parent));
+            assert!(layer.safe_corridor);
+        }
+        enter(&mut tree, root, other);
+        assert_eq!(tree.tooltip_stack_depth(root, SEAT), 2);
+        assert!(tree.layers().contains(sibling));
+        assert!(!tree.layers().contains(second) && !tree.layers().contains(third));
+        hover(&mut tree, root, [500., 400.]);
+        assert_eq!(tree.tooltip_stack_depth(root, SEAT), 1);
+        enter(&mut tree, root, b);
+        mouse(
+            &mut tree,
+            root,
+            PointerPhase::Down(PointerButton::Primary),
+            [500., 400.],
+        );
+        assert_eq!(tree.tooltip_stack_depth(root, SEAT), 0);
+    }
+
+    #[test]
+    fn depth_cap_and_escape_pop_one() {
+        let (mut tree, root, _, mut parent) = scene(0.);
+        for depth in 2..=MAX_TOOLTIP_STACK_DEPTH + 1 {
+            let (trigger, child) = card(&mut tree, parent, 36., 0.);
+            enter(&mut tree, root, trigger);
+            assert_eq!(
+                tree.tooltip_stack_depth(root, SEAT),
+                depth.min(MAX_TOOLTIP_STACK_DEPTH)
+            );
+            parent = child;
+        }
+        for remaining in (0..MAX_TOOLTIP_STACK_DEPTH).rev() {
+            assert!(key(&mut tree, root, KeyCode::Escape, false).consumed);
+            assert_eq!(tree.tooltip_stack_depth(root, SEAT), remaining);
+            let _ = tree.tick_tooltips(root, 1.);
+            assert_eq!(tree.tooltip_stack_depth(root, SEAT), remaining);
+        }
+    }
+}

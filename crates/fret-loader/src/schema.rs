@@ -498,6 +498,11 @@ impl_builtin_props! {
         (X, "x", Length, false, CAP_TRANSFORM, true, "Visual X translation (`x`)."),
         (Y, "y", Length, false, CAP_TRANSFORM, true, "Visual Y translation (`y`)."),
         (Rotate, "rotate", Angle, false, CAP_TRANSFORM, true, "In-plane rotation (`rotate`)."),
+        (SkewX, "skew_x", Angle, false, CAP_TRANSFORM, true, "Horizontal shear angle (`skew_x`)."),
+        (SkewY, "skew_y", Angle, false, CAP_TRANSFORM, true, "Vertical shear angle (`skew_y`)."),
+        (RotateX, "rotate_x", Angle, false, CAP_TRANSFORM, true, "Rotation about the horizontal axis (`rotate_x`)."),
+        (RotateY, "rotate_y", Angle, false, CAP_TRANSFORM, true, "Rotation about the vertical axis (`rotate_y`)."),
+        (Perspective, "perspective", NonPercentLength, false, CAP_TRANSFORM, true, "Non-percent perspective distance (`perspective`)."),
         (Scale, "scale", Number, false, CAP_TRANSFORM, true, "Uniform visual scale (`scale`)."),
         (ScaleX, "scale_x", Number, false, CAP_TRANSFORM, true, "Horizontal visual scale (`scale_x`)."),
         (ScaleY, "scale_y", Number, false, CAP_TRANSFORM, true, "Vertical visual scale (`scale_y`)."),
@@ -510,6 +515,8 @@ impl_builtin_props! {
         (FontSize, "font_size", Length, false, CAP_TYPOGRAPHY, true, "Font size (`font_size`)."),
         (FontWeight, "font_weight", Int, false, CAP_TYPOGRAPHY, true, "Font weight (`font_weight`)."),
         (LineHeight, "line_height", RatioScale, false, CAP_TYPOGRAPHY, true, "Line height (`line_height`)."),
+        (WritingMode, "writing_mode", Keyword, false, CAP_TYPOGRAPHY, true, "Flow read-only text in horizontal lines or vertical columns (`writing_mode`).", WritingModeKeyword::NAMES),
+        (TextOrientation, "text_orientation", Keyword, false, CAP_TYPOGRAPHY, true, "Keep vertical glyphs upright or turn Latin text clockwise (`text_orientation`).", TextOrientationKeyword::NAMES),
         (TextAlign, "text_align", Keyword, false, CAP_TYPOGRAPHY, true, "Text horizontal alignment (`text_align`).", TextAlignKeyword::NAMES),
         (FontStyle, "font_style", Keyword, false, CAP_TYPOGRAPHY, true, "Font slant style (`font_style`).", FontStyleKeyword::NAMES),
         (FontNumeric, "font_numeric", Keyword, false, CAP_TYPOGRAPHY, true, "Numeric glyph figures (`font_numeric`).", FontNumericKeyword::NAMES),
@@ -988,10 +995,15 @@ impl BuiltinProp {
             Self::Transform => Some(&[
                 ("origin_x", F),
                 ("origin_y", F),
+                ("perspective", L),
                 ("rotate", A),
+                ("rotate_x", A),
+                ("rotate_y", A),
                 ("scale", F),
                 ("scale_x", F),
                 ("scale_y", F),
+                ("skew_x", A),
+                ("skew_y", A),
                 ("x", L),
                 ("y", L),
             ]),
@@ -1135,6 +1147,16 @@ pub enum AnimProp {
     Pivot,
     /// Horizontal transform origin (`origin_x`).
     OriginX,
+    /// Horizontal shear angle (`skew_x`).
+    SkewX,
+    /// Vertical shear angle (`skew_y`).
+    SkewY,
+    /// Rotation about the horizontal axis (`rotate_x`).
+    RotateX,
+    /// Rotation about the vertical axis (`rotate_y`).
+    RotateY,
+    /// Non-percent perspective distance (`perspective`).
+    Perspective,
     /// Vertical transform origin (`origin_y`).
     OriginY,
 }
@@ -1157,6 +1179,11 @@ impl AnimProp {
         Self::ScaleY,
         Self::Pivot,
         Self::OriginX,
+        Self::SkewX,
+        Self::SkewY,
+        Self::RotateX,
+        Self::RotateY,
+        Self::Perspective,
         Self::OriginY,
     ];
 
@@ -1179,6 +1206,11 @@ impl AnimProp {
             Self::ScaleY => "scale_y",
             Self::Pivot => "pivot",
             Self::OriginX => "origin_x",
+            Self::SkewX => "skew_x",
+            Self::SkewY => "skew_y",
+            Self::RotateX => "rotate_x",
+            Self::RotateY => "rotate_y",
+            Self::Perspective => "perspective",
             Self::OriginY => "origin_y",
         }
     }
@@ -1202,6 +1234,11 @@ impl AnimProp {
             Self::ScaleY => b".scale_y",
             Self::Pivot => b".pivot",
             Self::OriginX => b".origin_x",
+            Self::SkewX => b".skew_x",
+            Self::SkewY => b".skew_y",
+            Self::RotateX => b".rotate_x",
+            Self::RotateY => b".rotate_y",
+            Self::Perspective => b".perspective",
             Self::OriginY => b".origin_y",
         }
     }
@@ -1225,6 +1262,11 @@ impl AnimProp {
             "scale_y" => Some(Self::ScaleY),
             "pivot" => Some(Self::Pivot),
             "origin_x" => Some(Self::OriginX),
+            "skew_x" => Some(Self::SkewX),
+            "skew_y" => Some(Self::SkewY),
+            "rotate_x" => Some(Self::RotateX),
+            "rotate_y" => Some(Self::RotateY),
+            "perspective" => Some(Self::Perspective),
             "origin_y" => Some(Self::OriginY),
             _ => None,
         }
@@ -1255,6 +1297,11 @@ impl AnimProp {
             | Self::ScaleY
             | Self::Pivot
             | Self::OriginX
+            | Self::SkewX
+            | Self::SkewY
+            | Self::RotateX
+            | Self::RotateY
+            | Self::Perspective
             | Self::OriginY => CAP_TRANSFORM,
         }
     }
@@ -1610,6 +1657,26 @@ define_keyword_enum! {
         Auto => "auto",
         /// Always create an isolated compositing group.
         Isolate => "isolate",
+    }
+}
+
+define_keyword_enum! {
+    /// Line progression for display text.
+    pub enum WritingModeKeyword {
+        /// Horizontal lines from the top.
+        HorizontalTb => "horizontal_tb",
+        /// Vertical columns from the right.
+        VerticalRl => "vertical_rl",
+    }
+}
+
+define_keyword_enum! {
+    /// Glyph orientation in vertical columns.
+    pub enum TextOrientationKeyword {
+        /// Turn Latin letters and numbers clockwise.
+        Mixed => "mixed",
+        /// Keep all glyphs upright.
+        Upright => "upright",
     }
 }
 
@@ -3899,6 +3966,8 @@ mod tests {
         check_enum!(BlendModeKeyword);
         check_enum!(MaskKeyword);
         check_enum!(IsolationKeyword);
+        check_enum!(WritingModeKeyword);
+        check_enum!(TextOrientationKeyword);
         check_enum!(TextAlignKeyword);
         check_enum!(FontStyleKeyword);
         check_enum!(FontNumericKeyword);

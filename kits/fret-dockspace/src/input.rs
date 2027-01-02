@@ -382,6 +382,15 @@ impl DockInputController {
         };
 
         let mut outcome = DockInputOutcome::default();
+        if let Some(resize) = self.keyboard {
+            if resize.seat != press.seat || resize.surface != surface.surface() {
+                return Ok((PointerRoute::Blocked, outcome));
+            }
+            let _ = dock.commit_resize()?;
+            outcome.repaint = true;
+            self.keyboard = None;
+            self.geometry = None;
+        }
         if button != PointerButton::Primary {
             return match hit {
                 SurfaceHit::Pane {
@@ -415,15 +424,6 @@ impl DockInputController {
             && !matches!(hit, SurfaceHit::Pane { .. } | SurfaceHit::PopupBackdrop)
         {
             return Ok((PointerRoute::Blocked, outcome));
-        }
-
-        if let Some(resize) = self.keyboard {
-            if resize.seat != press.seat || resize.surface != surface.surface() {
-                return Ok((PointerRoute::Blocked, outcome));
-            }
-            outcome.repaint |= dock.commit_resize()?;
-            self.keyboard = None;
-            self.geometry = None;
         }
         // Validate before raising so a stale press cannot expose its own target.
         if matches!(
@@ -839,6 +839,21 @@ impl DockInputController {
         button: impl Into<DockPress>,
         _metrics: &dyn LayoutMetrics,
     ) -> Result<DockInputOutcome, DockError> {
+        self.pointer_up_on_desktop(dock, chrome, surface, point, button, _metrics, None)
+    }
+
+    /// Commits the same release using a desktop observation supplied by a native host.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pointer_up_on_desktop(
+        &mut self,
+        dock: &mut Dockspace,
+        chrome: &mut DockChromeState,
+        surface: &SolvedSurface,
+        point: LogicalPoint,
+        button: impl Into<DockPress>,
+        _metrics: &dyn LayoutMetrics,
+        desktop: Option<DesktopDragInput>,
+    ) -> Result<DockInputOutcome, DockError> {
         let metrics = surface.pane_metrics();
         let mut outcome = DockInputOutcome::default();
         if !self.accepts_frame(dock, surface) {
@@ -938,7 +953,7 @@ impl DockInputController {
             return Ok(outcome);
         }
         if dock.is_dragging() {
-            let (modifiers, now, desktop) = self.last_drag_update.take().map_or_else(
+            let (modifiers, now, fallback_desktop) = self.last_drag_update.take().map_or_else(
                 || (DragModifiers::default(), Duration::ZERO, None),
                 |(origin, position, last)| {
                     let current = origin == surface.surface() && position == point;
@@ -950,7 +965,7 @@ impl DockInputController {
                 point,
                 modifiers,
                 sample.time.unwrap_or(now),
-                desktop,
+                desktop.or(fallback_desktop),
             );
             match dock.update_drag(&update, metrics) {
                 Ok(status) => outcome.drag_hover = Some(status.hover_state),
@@ -1102,6 +1117,9 @@ impl DockInputController {
         let mods = stroke.modifiers;
         if mods.alt || mods.ctrl || mods.meta {
             return Ok(None);
+        }
+        if chrome.has_open_popup() && stroke.key == KeyCode::Escape {
+            return self.popup_key(dock, chrome, surface, seat, &stroke.key);
         }
         if !chrome.has_open_popup()
             && self.primary_press.is_none()

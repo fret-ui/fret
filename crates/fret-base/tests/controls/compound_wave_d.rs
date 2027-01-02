@@ -1601,7 +1601,7 @@ export component Main() {
     state tw_rg: String? = "pro"
     col(w: 640px, h: 900px, gap: 8dp) {
         // 1. Omitted inout -> uncontrolled non-first defaults
-        TabsRoot::<String>(key: "u_tabs", default_selected: "b", indicator_duration: 0) {
+        TabsRoot::<String>(key: "u_tabs", default_selected: "b", indicator_duration: 0ms) {
             TabsList() {
                 TabsTrigger(key: "u_tab_a", value: "a", label: "A")
                 TabsTrigger(key: "u_tab_b", value: "b", label: "B")
@@ -1609,7 +1609,7 @@ export component Main() {
             TabsContent(key: "u_panel_a", value: "a") { text("A") }
             TabsContent(key: "u_panel_b", value: "b") { text("B") }
         }
-        AccordionRoot::<String>(key: "u_acc", default_expanded: "s2", reveal_duration: 0) {
+        AccordionRoot::<String>(key: "u_acc", default_expanded: "s2", reveal_duration: 0ms) {
             AccordionSection(value: "s1") {
                 AccordionTrigger(key: "u_acc_t1", label: "S1")
                 AccordionContent(key: "u_acc_c1") { text("C1") }
@@ -1619,7 +1619,7 @@ export component Main() {
                 AccordionContent(key: "u_acc_c2") { text("C2") }
             }
         }
-        CollapsibleRoot(key: "u_col", default_open: true, reveal_duration: 0) {
+        CollapsibleRoot(key: "u_col", default_open: true, reveal_duration: 0ms) {
             CollapsibleTrigger(key: "u_col_trig", label: "Details")
             CollapsibleContent(key: "u_col_content") { text("Open by default") }
         }
@@ -1633,7 +1633,7 @@ export component Main() {
         }
 
         // 2. Read-only `:` bindings (must resist user click mutation)
-        TabsRoot::<String>(key: "ro_tabs", selected: "b", indicator_duration: 0) {
+        TabsRoot::<String>(key: "ro_tabs", selected: "b", indicator_duration: 0ms) {
             TabsList() {
                 TabsTrigger(key: "ro_tab_a", value: "a", label: "A")
                 TabsTrigger(key: "ro_tab_b", value: "b", label: "B")
@@ -1641,13 +1641,13 @@ export component Main() {
             TabsContent(value: "a") { text("A") }
             TabsContent(value: "b") { text("B") }
         }
-        CollapsibleRoot(key: "ro_col", open: true, reveal_duration: 0) {
+        CollapsibleRoot(key: "ro_col", open: true, reveal_duration: 0ms) {
             CollapsibleTrigger(key: "ro_col_trig", label: "RO")
             CollapsibleContent(key: "ro_col_content") { text("RO") }
         }
 
         // 3. Two-way `<=>` bindings
-        TabsRoot::<String>(key: "tw_tabs", selected <=> tw_tab, indicator_duration: 0) {
+        TabsRoot::<String>(key: "tw_tabs", selected <=> tw_tab, indicator_duration: 0ms) {
             TabsList() {
                 TabsTrigger(key: "tw_tab_a", value: "a", label: "A")
                 TabsTrigger(key: "tw_tab_b", value: "b", label: "B")
@@ -1655,7 +1655,7 @@ export component Main() {
             TabsContent(value: "a") { text("A") }
             TabsContent(value: "b") { text("B") }
         }
-        AccordionRoot::<String>(key: "tw_acc", expanded <=> tw_acc, reveal_duration: 0) {
+        AccordionRoot::<String>(key: "tw_acc", expanded <=> tw_acc, reveal_duration: 0ms) {
             AccordionSection(value: "s1") {
                 AccordionTrigger(key: "tw_acc_t1", label: "S1")
                 AccordionContent(key: "tw_acc_c1") { text("C1") }
@@ -1665,7 +1665,7 @@ export component Main() {
                 AccordionContent(key: "tw_acc_c2") { text("C2") }
             }
         }
-        CollapsibleRoot(key: "tw_col", open <=> tw_col, reveal_duration: 0) {
+        CollapsibleRoot(key: "tw_col", open <=> tw_col, reveal_duration: 0ms) {
             CollapsibleTrigger(key: "tw_col_trig", label: "TW")
             CollapsibleContent(key: "tw_col_content") { text("TW") }
         }
@@ -1872,7 +1872,7 @@ action changed(String) = "tabs.changed"
 export component Main() {
     state active: String? = "t1"
     col(w: 600px, h: 420px, gap: 12px) {
-        TabsRoot::<String>(key: "ctrl_tabs_root", selected: active, indicator_duration: 0) {
+        TabsRoot::<String>(key: "ctrl_tabs_root", selected: active, indicator_duration: 0ms) {
             on change(key) => {
                 emit changed(key)
                 set active = key

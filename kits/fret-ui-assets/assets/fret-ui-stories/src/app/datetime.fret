@@ -24,7 +24,85 @@ action dismiss_date() = "datetime.story.dismiss_date"
 action choose_time(String) = "datetime.story.choose_time"
 
 // Catalog samples for previewers that have no DateTimeMount host.
-computed first_week: CalendarWeek = {
+computed sample_weekdays: List<CalendarWeekday> = [
+    { short: "Sun", full: "Sunday" },
+    { short: "Mon", full: "Monday" },
+    { short: "Tue", full: "Tuesday" },
+    { short: "Wed", full: "Wednesday" },
+    { short: "Thu", full: "Thursday" },
+    { short: "Fri", full: "Friday" },
+    { short: "Sat", full: "Saturday" },
+]
+
+computed jan_w0: CalendarWeek = {
+    key: "0",
+    cells: [
+        { date: "2026-01-01", column: 4, day: "1", label: "Thursday, January 1, 2026" },
+        { date: "2026-01-02", column: 5, day: "2", label: "Friday, January 2, 2026" },
+        { date: "2026-01-03", column: 6, day: "3", label: "Saturday, January 3, 2026" },
+    ],
+}
+
+computed jan_w1: CalendarWeek = {
+    key: "1",
+    cells: [
+        { date: "2026-01-04", column: 0, day: "4", label: "Sunday, January 4, 2026" },
+        { date: "2026-01-05", column: 1, day: "5", label: "Monday, January 5, 2026" },
+        { date: "2026-01-06", column: 2, day: "6", label: "Tuesday, January 6, 2026" },
+        { date: "2026-01-07", column: 3, day: "7", label: "Wednesday, January 7, 2026" },
+        { date: "2026-01-08", column: 4, day: "8", label: "Thursday, January 8, 2026" },
+        { date: "2026-01-09", column: 5, day: "9", label: "Friday, January 9, 2026" },
+        { date: "2026-01-10", column: 6, day: "10", label: "Saturday, January 10, 2026" },
+    ],
+}
+
+computed jan_w2: CalendarWeek = {
+    key: "2",
+    cells: [
+        { date: "2026-01-11", column: 0, day: "11", label: "Sunday, January 11, 2026" },
+        { date: "2026-01-12", column: 1, day: "12", label: "Monday, January 12, 2026" },
+        { date: "2026-01-13", column: 2, day: "13", label: "Tuesday, January 13, 2026" },
+        { date: "2026-01-14", column: 3, day: "14", label: "Wednesday, January 14, 2026" },
+        { date: "2026-01-15", column: 4, day: "15", label: "Thursday, January 15, 2026" },
+        { date: "2026-01-16", column: 5, day: "16", label: "Friday, January 16, 2026" },
+        { date: "2026-01-17", column: 6, day: "17", label: "Saturday, January 17, 2026" },
+    ],
+}
+
+computed jan_w3: CalendarWeek = {
+    key: "3",
+    cells: [
+        { date: "2026-01-18", column: 0, day: "18", label: "Sunday, January 18, 2026" },
+        { date: "2026-01-19", column: 1, day: "19", label: "Monday, January 19, 2026" },
+        { date: "2026-01-20", column: 2, day: "20", label: "Tuesday, January 20, 2026" },
+        { date: "2026-01-21", column: 3, day: "21", label: "Wednesday, January 21, 2026" },
+        { date: "2026-01-22", column: 4, day: "22", label: "Thursday, January 22, 2026" },
+        { date: "2026-01-23", column: 5, day: "23", label: "Friday, January 23, 2026" },
+        { date: "2026-01-24", column: 6, day: "24", label: "Saturday, January 24, 2026" },
+    ],
+}
+
+computed jan_w4: CalendarWeek = {
+    key: "4",
+    cells: [
+        { date: "2026-01-25", column: 0, day: "25", label: "Sunday, January 25, 2026" },
+        { date: "2026-01-26", column: 1, day: "26", label: "Monday, January 26, 2026" },
+        { date: "2026-01-27", column: 2, day: "27", label: "Tuesday, January 27, 2026" },
+        { date: "2026-01-28", column: 3, day: "28", label: "Wednesday, January 28, 2026" },
+        { date: "2026-01-29", column: 4, day: "29", label: "Thursday, January 29, 2026" },
+        { date: "2026-01-30", column: 5, day: "30", label: "Friday, January 30, 2026" },
+        { date: "2026-01-31", column: 6, day: "31", label: "Saturday, January 31, 2026" },
+    ],
+}
+
+computed month_jan_2026: CalendarView = {
+    month: "2026-01-01",
+    label: "January 2026",
+    weekdays: sample_weekdays,
+    rows: [jan_w0, jan_w1, jan_w2, jan_w3, jan_w4],
+}
+
+computed feb_w0: CalendarWeek = {
     key: "0",
     cells: [
         { date: "2026-02-01", column: 0, day: "1", label: "Sunday, February 1, 2026" },
@@ -37,7 +115,7 @@ computed first_week: CalendarWeek = {
     ],
 }
 
-computed second_week: CalendarWeek = {
+computed feb_w1: CalendarWeek = {
     key: "1",
     cells: [
         { date: "2026-02-08", column: 0, day: "8", label: "Sunday, February 8, 2026" },
@@ -52,17 +130,11 @@ computed second_week: CalendarWeek = {
         { date: "2026-02-11", column: 3, day: "11", label: "Wednesday, February 11, 2026" },
         { date: "2026-02-12", column: 4, day: "12", label: "Thursday, February 12, 2026" },
         { date: "2026-02-13", column: 5, day: "13", label: "Friday, February 13, 2026" },
-        {
-            date: "2026-02-14",
-            column: 6,
-            day: "14",
-            label: "Saturday, February 14, 2026",
-            is_selected: true,
-        },
+        { date: "2026-02-14", column: 6, day: "14", label: "Saturday, February 14, 2026" },
     ],
 }
 
-computed third_week: CalendarWeek = {
+computed feb_w2: CalendarWeek = {
     key: "2",
     cells: [
         { date: "2026-02-15", column: 0, day: "15", label: "Sunday, February 15, 2026" },
@@ -75,7 +147,7 @@ computed third_week: CalendarWeek = {
     ],
 }
 
-computed fourth_week: CalendarWeek = {
+computed feb_w3: CalendarWeek = {
     key: "3",
     cells: [
         { date: "2026-02-22", column: 0, day: "22", label: "Sunday, February 22, 2026" },
@@ -88,19 +160,174 @@ computed fourth_week: CalendarWeek = {
     ],
 }
 
-computed sample_month: CalendarView = {
+computed month_feb_2026: CalendarView = {
     month: "2026-02-01",
     label: "February 2026",
-    weekdays: [
-        { short: "Sun", full: "Sunday" },
-        { short: "Mon", full: "Monday" },
-        { short: "Tue", full: "Tuesday" },
-        { short: "Wed", full: "Wednesday" },
-        { short: "Thu", full: "Thursday" },
-        { short: "Fri", full: "Friday" },
-        { short: "Sat", full: "Saturday" },
+    weekdays: sample_weekdays,
+    rows: [feb_w0, feb_w1, feb_w2, feb_w3],
+}
+
+computed mar_w0: CalendarWeek = {
+    key: "0",
+    cells: [
+        { date: "2026-03-01", column: 0, day: "1", label: "Sunday, March 1, 2026" },
+        { date: "2026-03-02", column: 1, day: "2", label: "Monday, March 2, 2026" },
+        { date: "2026-03-03", column: 2, day: "3", label: "Tuesday, March 3, 2026" },
+        { date: "2026-03-04", column: 3, day: "4", label: "Wednesday, March 4, 2026" },
+        { date: "2026-03-05", column: 4, day: "5", label: "Thursday, March 5, 2026" },
+        { date: "2026-03-06", column: 5, day: "6", label: "Friday, March 6, 2026" },
+        { date: "2026-03-07", column: 6, day: "7", label: "Saturday, March 7, 2026" },
     ],
-    rows: [first_week, second_week, third_week, fourth_week],
+}
+
+computed mar_w1: CalendarWeek = {
+    key: "1",
+    cells: [
+        { date: "2026-03-08", column: 0, day: "8", label: "Sunday, March 8, 2026" },
+        { date: "2026-03-09", column: 1, day: "9", label: "Monday, March 9, 2026" },
+        { date: "2026-03-10", column: 2, day: "10", label: "Tuesday, March 10, 2026" },
+        { date: "2026-03-11", column: 3, day: "11", label: "Wednesday, March 11, 2026" },
+        { date: "2026-03-12", column: 4, day: "12", label: "Thursday, March 12, 2026" },
+        { date: "2026-03-13", column: 5, day: "13", label: "Friday, March 13, 2026" },
+        { date: "2026-03-14", column: 6, day: "14", label: "Saturday, March 14, 2026" },
+    ],
+}
+
+computed mar_w2: CalendarWeek = {
+    key: "2",
+    cells: [
+        { date: "2026-03-15", column: 0, day: "15", label: "Sunday, March 15, 2026" },
+        { date: "2026-03-16", column: 1, day: "16", label: "Monday, March 16, 2026" },
+        { date: "2026-03-17", column: 2, day: "17", label: "Tuesday, March 17, 2026" },
+        { date: "2026-03-18", column: 3, day: "18", label: "Wednesday, March 18, 2026" },
+        { date: "2026-03-19", column: 4, day: "19", label: "Thursday, March 19, 2026" },
+        { date: "2026-03-20", column: 5, day: "20", label: "Friday, March 20, 2026" },
+        { date: "2026-03-21", column: 6, day: "21", label: "Saturday, March 21, 2026" },
+    ],
+}
+
+computed mar_w3: CalendarWeek = {
+    key: "3",
+    cells: [
+        { date: "2026-03-22", column: 0, day: "22", label: "Sunday, March 22, 2026" },
+        { date: "2026-03-23", column: 1, day: "23", label: "Monday, March 23, 2026" },
+        { date: "2026-03-24", column: 2, day: "24", label: "Tuesday, March 24, 2026" },
+        { date: "2026-03-25", column: 3, day: "25", label: "Wednesday, March 25, 2026" },
+        { date: "2026-03-26", column: 4, day: "26", label: "Thursday, March 26, 2026" },
+        { date: "2026-03-27", column: 5, day: "27", label: "Friday, March 27, 2026" },
+        { date: "2026-03-28", column: 6, day: "28", label: "Saturday, March 28, 2026" },
+    ],
+}
+
+computed mar_w4: CalendarWeek = {
+    key: "4",
+    cells: [
+        { date: "2026-03-29", column: 0, day: "29", label: "Sunday, March 29, 2026" },
+        { date: "2026-03-30", column: 1, day: "30", label: "Monday, March 30, 2026" },
+        { date: "2026-03-31", column: 2, day: "31", label: "Tuesday, March 31, 2026" },
+    ],
+}
+
+computed month_mar_2026: CalendarView = {
+    month: "2026-03-01",
+    label: "March 2026",
+    weekdays: sample_weekdays,
+    rows: [mar_w0, mar_w1, mar_w2, mar_w3, mar_w4],
+}
+
+fn next_story_month(current: Int, delta: Int) -> Int = delta < 0 ? (current == 0 ? 2 : current - 1) : (
+    current == 2 ? 0 : current + 1
+)
+
+fn two_digit(n: Int) -> String = n < 10 ? f"0{n}" : f"{n}"
+
+fn story_day_a(date: String) -> Int = match date {
+    "2026-01-01" | "2026-02-01" | "2026-03-01" => 1,
+    "2026-01-02" | "2026-02-02" | "2026-03-02" => 2,
+    "2026-01-03" | "2026-02-03" | "2026-03-03" => 3,
+    "2026-01-04" | "2026-02-04" | "2026-03-04" => 4,
+    "2026-01-05" | "2026-02-05" | "2026-03-05" => 5,
+    "2026-01-06" | "2026-02-06" | "2026-03-06" => 6,
+    "2026-01-07" | "2026-02-07" | "2026-03-07" => 7,
+    "2026-01-08" | "2026-02-08" | "2026-03-08" => 8,
+    "2026-01-09" | "2026-02-09" | "2026-03-09" => 9,
+    "2026-01-10" | "2026-02-10" | "2026-03-10" => 10,
+    _ => 0,
+}
+
+fn story_day_b(date: String) -> Int = match date {
+    "2026-01-11" | "2026-02-11" | "2026-03-11" => 11,
+    "2026-01-12" | "2026-02-12" | "2026-03-12" => 12,
+    "2026-01-13" | "2026-02-13" | "2026-03-13" => 13,
+    "2026-01-14" | "2026-02-14" | "2026-03-14" => 14,
+    "2026-01-15" | "2026-02-15" | "2026-03-15" => 15,
+    "2026-01-16" | "2026-02-16" | "2026-03-16" => 16,
+    "2026-01-17" | "2026-02-17" | "2026-03-17" => 17,
+    "2026-01-18" | "2026-02-18" | "2026-03-18" => 18,
+    "2026-01-19" | "2026-02-19" | "2026-03-19" => 19,
+    "2026-01-20" | "2026-02-20" | "2026-03-20" => 20,
+    _ => 0,
+}
+
+fn story_day_c(date: String) -> Int = match date {
+    "2026-01-21" | "2026-02-21" | "2026-03-21" => 21,
+    "2026-01-22" | "2026-02-22" | "2026-03-22" => 22,
+    "2026-01-23" | "2026-02-23" | "2026-03-23" => 23,
+    "2026-01-24" | "2026-02-24" | "2026-03-24" => 24,
+    "2026-01-25" | "2026-02-25" | "2026-03-25" => 25,
+    "2026-01-26" | "2026-02-26" | "2026-03-26" => 26,
+    "2026-01-27" | "2026-02-27" | "2026-03-27" => 27,
+    "2026-01-28" | "2026-02-28" | "2026-03-28" => 28,
+    "2026-01-29" | "2026-03-29" => 29,
+    "2026-01-30" | "2026-03-30" => 30,
+    "2026-01-31" | "2026-03-31" => 31,
+    _ => 0,
+}
+
+fn build_story_date_field(date: String, month_num: Int, day_num: Int) -> DateFieldView = {
+    value: date,
+    separator: "-",
+    segments: [
+        { key: "year", text: "2026", value: 2026, min: 1, max: 9999, step: 1, active: true },
+        {
+            key: "month",
+            text: two_digit(month_num),
+            value: month_num,
+            min: 1,
+            max: 12,
+            step: 1,
+            active: false,
+        },
+        {
+            key: "day",
+            text: two_digit(day_num),
+            value: day_num,
+            min: 1,
+            max: month_num == 2 ? 28 : 31,
+            step: 1,
+            active: false,
+        },
+    ],
+    invalid: false,
+    error: null,
+}
+
+computed sample_slots: List<TimePickerSlot> = [
+    { time: "09:00:00", label: "09:00 AM" },
+    { time: "09:30:00", label: "09:30 AM" },
+    { time: "10:00:00", label: "10:00 AM" },
+    { time: "10:30:00", label: "10:30 AM" },
+]
+
+computed sample_time_0900: TimePickerView = {
+    value: "09:00:00",
+    text: "09:00 AM",
+    segments: [
+        { key: "hour", text: "09", value: 9, min: 1, max: 12, step: 1, active: true },
+        { key: "minute", text: "00", value: 0, min: 0, max: 59, step: 1, active: false },
+        { key: "meridiem", text: "AM", value: 0, min: 0, max: 1, step: 1, active: false },
+    ],
+    slots: sample_slots,
 }
 
 computed sample_time: TimePickerView = {
@@ -111,85 +338,214 @@ computed sample_time: TimePickerView = {
         { key: "minute", text: "30", value: 30, min: 0, max: 59, step: 1, active: false },
         { key: "meridiem", text: "AM", value: 0, min: 0, max: 1, step: 1, active: false },
     ],
-    slots: [
-        { time: "09:00:00", label: "09:00 AM" },
-        { time: "09:30:00", label: "09:30 AM" },
-        { time: "10:00:00", label: "10:00 AM" },
-        { time: "10:30:00", label: "10:30 AM" },
-    ],
+    slots: sample_slots,
 }
 
-computed sample_date_field: DateFieldView = {
-    value: "2026-02-14",
-    separator: "-",
+computed sample_time_1000: TimePickerView = {
+    value: "10:00:00",
+    text: "10:00 AM",
     segments: [
-        { key: "year", text: "2026", value: 2026, min: 1, max: 9999, step: 1, active: true },
-        { key: "month", text: "02", value: 2, min: 1, max: 12, step: 1, active: false },
-        { key: "day", text: "14", value: 14, min: 1, max: 28, step: 1, active: false },
+        { key: "hour", text: "10", value: 10, min: 1, max: 12, step: 1, active: true },
+        { key: "minute", text: "00", value: 0, min: 0, max: 59, step: 1, active: false },
+        { key: "meridiem", text: "AM", value: 0, min: 0, max: 1, step: 1, active: false },
     ],
-    invalid: false,
-    error: null,
+    slots: sample_slots,
+}
+
+computed sample_time_1030: TimePickerView = {
+    value: "10:30:00",
+    text: "10:30 AM",
+    segments: [
+        { key: "hour", text: "10", value: 10, min: 1, max: 12, step: 1, active: true },
+        { key: "minute", text: "30", value: 30, min: 0, max: 59, step: 1, active: false },
+        { key: "meridiem", text: "AM", value: 0, min: 0, max: 1, step: 1, active: false },
+    ],
+    slots: sample_slots,
 }
 
 export component Story() {
+    state selected_date: String = "2026-02-14"
+    state selected_month: Int = 2
+    state day_a: Int = 0
+    state day_b: Int = 14
+    state day_c: Int = 0
+    state month_index: Int = 1
+    state picker_open: Bool = false
+    state selected_time: String = "09:30:00"
     state show_slots: Bool = false
-    col(
+    let visible_month_num = month_index + 1
+    let selected_day = day_a + day_b + day_c
+    let live_month = month_index == 0 ? month_jan_2026 : month_index == 2 ? month_mar_2026 : month_feb_2026
+    let live_date_field = build_story_date_field(selected_date, selected_month, selected_day)
+    let live_time = selected_time == "09:00:00" ? sample_time_0900 : selected_time == "10:00:00" ? sample_time_1000 : selected_time == "10:30:00" ? sample_time_1030 : sample_time
+    scroll_view(
         w: 100%,
-        h: clamp(100vh, .fit, .unbounded),
-        pad: $AppTokens.space.xl,
-        gap: $AppTokens.space.lg,
+        h: clamp(0dp, 100vh, 100%),
+        axis: .y,
+        overscroll: .contain,
         bg: $AppTokens.surface.base,
         color: $AppTokens.text.primary,
         text_style: $AppTokens.font.body,
     ) {
-        text(
-            "Schedule a visit",
-            font_size: $AppTokens.font.size_2xl,
-            font_weight: 600,
-            role: .heading,
-        )
-        flow(wrap: true, w: 100%, gap: $AppTokens.space.xl, align_y: .start) {
-            col(w: clamp(0dp, 352dp, 100%), gap: $AppTokens.space.md) {
-                Calendar(key: "visit_calendar", view: calendar_view ?? sample_month, w: 100%)
-                DateField(view: date_field_view ?? sample_date_field, label: "Appointment date")
-            }
-            col(w: clamp(0dp, 320dp, 100%), gap: $AppTokens.space.md) {
-                DatePicker(
-                    view: date_view ?? {
-                        open: false,
-                        draft: "",
-                        invalid: false,
-                        error: null,
-                        value: null,
-                    },
-                    calendar_view: popup_view ?? sample_month,
-                    label: "Visit date",
-                    placeholder: "YYYY-MM-DD",
-                ) {
-                    on dismiss => emit dismiss_date()
-                }
-                TimePicker(
-                    view: time_view ?? sample_time,
-                    label: "Visit time",
-                    show_slots: show_slots,
-                    embedded: true,
-                ) {
-                    on select_slot(time) => emit choose_time(time)
-                }
-                Toggle(checked <=> show_slots, label: "Suggested times", variant: .Outline)
-                DateTimePicker(
-                    view: date_time_view ?? {
-                        value: "2026-02-14T09:30:00",
-                        draft: null,
-                        date: sample_date_field,
-                        time: sample_time,
-                        calendar: sample_month,
-                        invalid: false,
-                        error: null,
-                    },
-                    label: "Visit date and time",
-                    embedded: true,
+        col(w: 100%, h: .fit, pad: $AppTokens.space.xl, gap: $AppTokens.space.lg) {
+            row(
+                w: 100%,
+                distribute: .space_between,
+                align_y: .center,
+                gap: $AppTokens.space.md,
+                wrap: true,
+            ) {
+                text(
+                    "Schedule a visit",
+                    font_size: $AppTokens.font.size_2xl,
+                    font_weight: 600,
+                    role: .heading,
                 )
+                text(
+                    f"Selected: {selected_date} · {live_time.text}",
+                    role: .status,
+                    font_size: $AppTokens.font.size_sm,
+                    color: $AppTokens.text.secondary,
+                )
+            }
+            flow(wrap: true, w: 100%, gap: $AppTokens.space.xl, align_y: .start) {
+                col(w: clamp(0dp, 352dp, 100%), gap: $AppTokens.space.md) {
+                    Calendar(
+                        key: "visit_calendar",
+                        view: calendar_view ?? live_month,
+                        selected_date: calendar_view == null ? selected_date : null,
+                        w: 100%,
+                    ) {
+                        on select_date(date) => {
+                            set selected_date = date
+                            set selected_month = visible_month_num
+                            set day_a = story_day_a(date)
+                            set day_b = story_day_b(date)
+                            set day_c = story_day_c(date)
+                        }
+                        on navigate(delta) => set month_index = next_story_month(month_index, delta)
+                        fill presets {
+                            flow(w: 100%, wrap: true, gap: $AppTokens.space.xs) {
+                                Button(
+                                    label: "Today (Feb 10)",
+                                    variant: selected_date == "2026-02-10" ? .Solid : .Outline,
+                                    selected: selected_date == "2026-02-10",
+                                    size: .Sm,
+                                ) {
+                                    on activate => {
+                                        set selected_date = "2026-02-10"
+                                        set selected_month = 2
+                                        set day_a = 10
+                                        set day_b = 0
+                                        set day_c = 0
+                                        set month_index = 1
+                                    }
+                                }
+                                Button(
+                                    label: "Feb 14",
+                                    variant: selected_date == "2026-02-14" ? .Solid : .Outline,
+                                    selected: selected_date == "2026-02-14",
+                                    size: .Sm,
+                                ) {
+                                    on activate => {
+                                        set selected_date = "2026-02-14"
+                                        set selected_month = 2
+                                        set day_a = 0
+                                        set day_b = 14
+                                        set day_c = 0
+                                        set month_index = 1
+                                    }
+                                }
+                                Button(
+                                    label: "Feb 21",
+                                    variant: selected_date == "2026-02-21" ? .Solid : .Outline,
+                                    selected: selected_date == "2026-02-21",
+                                    size: .Sm,
+                                ) {
+                                    on activate => {
+                                        set selected_date = "2026-02-21"
+                                        set selected_month = 2
+                                        set day_a = 0
+                                        set day_b = 0
+                                        set day_c = 21
+                                        set month_index = 1
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    DateField(view: date_field_view ?? live_date_field, label: "Appointment date")
+                }
+                col(w: clamp(0dp, 320dp, 100%), gap: $AppTokens.space.md) {
+                    DatePicker(
+                        view: date_view ?? {
+                            open: picker_open,
+                            draft: selected_date,
+                            invalid: false,
+                            error: null,
+                            value: selected_date,
+                        },
+                        calendar_view: popup_view ?? live_month,
+                        selected_date: popup_view == null ? selected_date : null,
+                        label: "Visit date",
+                        placeholder: "YYYY-MM-DD",
+                    ) {
+                        on open_change(next) => set picker_open = next
+                        on select_date(date) => {
+                            set selected_date = date
+                            set selected_month = visible_month_num
+                            set day_a = story_day_a(date)
+                            set day_b = story_day_b(date)
+                            set day_c = story_day_c(date)
+                            set picker_open = false
+                        }
+                        on navigate(delta) => set month_index = next_story_month(month_index, delta)
+                        on dismiss => {
+                            set picker_open = false
+                            emit dismiss_date()
+                        }
+                    }
+                    TimePicker(
+                        view: time_view ?? live_time,
+                        label: "Visit time",
+                        show_slots: show_slots,
+                        embedded: true,
+                    ) {
+                        on select_slot(time) => {
+                            set selected_time = time
+                            emit choose_time(time)
+                        }
+                    }
+                    Toggle(checked <=> show_slots, label: "Suggested times", variant: .Outline)
+                    DateTimePicker(
+                        view: date_time_view ?? {
+                            value: f"{selected_date}T{selected_time}",
+                            draft: null,
+                            date: live_date_field,
+                            time: live_time,
+                            calendar: live_month,
+                            invalid: false,
+                            error: null,
+                        },
+                        selected_date: date_time_view == null ? selected_date : null,
+                        label: "Visit date and time",
+                        show_slots: show_slots,
+                        embedded: true,
+                    ) {
+                        on select_date(date) => {
+                            set selected_date = date
+                            set selected_month = visible_month_num
+                            set day_a = story_day_a(date)
+                            set day_b = story_day_b(date)
+                            set day_c = story_day_c(date)
+                        }
+                        on navigate(delta) => set month_index = next_story_month(month_index, delta)
+                        on select_slot(time) => {
+                            set selected_time = time
+                            emit choose_time(time)
+                        }
+                    }
+                }
             }
         }
     }

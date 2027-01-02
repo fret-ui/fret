@@ -352,6 +352,10 @@ impl<A: HostApp> Driver<A> {
         };
         let pixels = window.coordinates.pixels;
         if window.gpu.is_none() {
+            let size = window.window.surface_size();
+            if size.width == 0 || size.height == 0 {
+                return Ok(());
+            }
             let instance = host
                 .rendering
                 .instance
@@ -361,7 +365,6 @@ impl<A: HostApp> Driver<A> {
                 Ok(surface) => surface,
                 Err(error) => return self.recover_popup_presentation(event_loop, id, error.into()),
             };
-            let size = window.window.surface_size();
             let result =
                 WindowGpu::new_with_policy(surface, gpu, size.into(), window.swapchain_policy());
             let configured = window.surface_schedule.finish_configuration(

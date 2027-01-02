@@ -82,11 +82,9 @@ export component RadioGroup(
     enter_activates: Bool = false,
     disabled: Bool = false,
     invalid: Bool = false,
-    aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::RadioGroup {
     event change(RowKey)
-    let is_invalid = invalid || aria_invalid
     let has_label = label != ""
     col(
         key: "radio_options",
@@ -102,7 +100,7 @@ export component RadioGroup(
         activation: activation == .Manual ? .manual : .automatic,
         enter_activates: enter_activates,
         disabled: disabled,
-        aria_invalid: is_invalid,
+        aria_invalid: invalid,
     ) as export part root: Skin<Paint, Typography> {
         on change(key: next) => {
             if let key = next {
@@ -110,7 +108,7 @@ export component RadioGroup(
             }
         }
         provide radio_group_orientation: orientation
-        provide radio_group_invalid: is_invalid
+        provide radio_group_invalid: invalid
         if has_label {
             text &group_label(label, skin: RadioGroupLabelSkin)
                 as export part label: Skin<Paint, Typography>
@@ -147,12 +145,10 @@ export component RadioGroupRoot<K>(
     enter_activates: Bool = false,
     disabled: Bool = false,
     invalid: Bool = false,
-    aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::RadioGroup {
     event change(K)
     let vertical = orientation == .Vertical
-    let is_invalid = invalid || aria_invalid
     flow(
         key: "radio_options",
         dir: vertical ? .col : .row,
@@ -167,7 +163,7 @@ export component RadioGroupRoot<K>(
         activation: activation == .Manual ? .manual : .automatic,
         enter_activates: enter_activates,
         disabled: disabled,
-        aria_invalid: is_invalid,
+        aria_invalid: invalid,
         a11y_label: label,
     ) as export part root: Skin<Paint, Typography> {
         on change(key: next) => {
@@ -176,7 +172,7 @@ export component RadioGroupRoot<K>(
             }
         }
         provide radio_group_orientation: orientation
-        provide radio_group_invalid: is_invalid
+        provide radio_group_invalid: invalid
         slot
     }
 }

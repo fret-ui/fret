@@ -188,7 +188,269 @@ fn resolved_component_name(
         .map(str::to_owned)
 }
 
+const DIRECTIONAL_ICONS: &[&str] = &[
+    "arrow_left",
+    "arrow_right",
+    "chevron_left",
+    "chevron_right",
+    "chevron_double_left",
+    "chevron_double_right",
+    "chevrons_left",
+    "chevrons_right",
+    "undo",
+    "redo",
+    "arrow_back",
+    "arrow_forward",
+    "corner_up_left",
+    "corner_up_right",
+    "external_link",
+    "skip_back",
+    "skip_forward",
+    "reply",
+    "indent",
+    "outdent",
+];
+
+fn match_directional_icon_name(raw: &str) -> Option<&'static str> {
+    let trimmed = raw
+        .strip_prefix("icon://")
+        .unwrap_or(raw)
+        .rsplit('/')
+        .next()
+        .unwrap_or(raw);
+    let stem = trimmed.strip_suffix(".svg").unwrap_or(trimmed);
+    let normalized = stem.replace('-', "_");
+    DIRECTIONAL_ICONS
+        .iter()
+        .copied()
+        .find(|&name| name == normalized)
+}
+
+fn directional_icon_in_expr(
+    owner: OwnerId,
+    b: &BodyHir,
+    expr: ExprId,
+    resolver: &HirResolver<'_>,
+    depth: u8,
+) -> Option<&'static str> {
+    if depth >= 4 {
+        return None;
+    }
+    for branch in branches(b, expr) {
+        let found = match b.exprs().get(branch) {
+            Some(&HirExpr::TokenRef(segs, _)) => segs
+                .get(b.names())
+                .and_then(|names| names.last().copied())
+                .and_then(|sym| b.text(sym))
+                .and_then(match_directional_icon_name),
+            Some(&HirExpr::Path(segs)) => segs
+                .get(b.names())
+                .and_then(|names| names.last().copied())
+                .and_then(|sym| b.text(sym))
+                .and_then(match_directional_icon_name)
+                .or_else(|| {
+                    let path = sema::body_path_string(b, branch)?;
+                    let sym = resolver.universe.resolve(owner.file, &path)?;
+                    if sym.kind != ItemKind::Const {
+                        return None;
+                    }
+                    let (_, _, const_body) = resolver.universe.body(sym.owner)?;
+                    let const_expr = result(const_body, const_body.root().fields)?;
+                    directional_icon_in_expr(sym.owner, const_body, const_expr, resolver, depth + 1)
+                }),
+            Some(&HirExpr::Field { field, .. }) => {
+                b.text(field).and_then(match_directional_icon_name)
+            }
+            Some(&HirExpr::DotMember { name, .. }) => {
+                b.text(name).and_then(match_directional_icon_name)
+            }
+            Some(&HirExpr::Literal(Literal::Str(k) | Literal::RawStr(k))) => b
+                .text(k)
+                .and_then(sema::decode_literal_string)
+                .and_then(|s| match_directional_icon_name(&s)),
+            Some(&HirExpr::Ident(k)) => {
+                let Some(name) = b.text(k) else {
+                    continue;
+                };
+                if let Some(local_expr) = local_or_state_init(b, name) {
+                    directional_icon_in_expr(owner, b, local_expr, resolver, depth + 1)
+                } else if let Some(sym) = resolver.universe.resolve(owner.file, name)
+                    && sym.kind == ItemKind::Const
+                    && let Some((_, _, const_body)) = resolver.universe.body(sym.owner)
+                    && let Some(const_expr) = result(const_body, const_body.root().fields)
+                {
+                    directional_icon_in_expr(sym.owner, const_body, const_expr, resolver, depth + 1)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
 impl Walk<'_> {
+    pub(super) fn check_overlay_open_change_bool(&mut self, resolver: &mut HirResolver<'_>) {
+        let b = self.b;
+        if self.owner.local.kind != ItemKind::Component {
+            return;
+        }
+        if !b
+            .params()
+            .values()
+            .iter()
+            .any(|p| b.text(p.name) == Some("open"))
+        {
+            return;
+        }
+        let Some(item) = self.snapshot.item_id(self.owner.local) else {
+            return;
+        };
+        for (idx, span) in self.snapshot.source_map().statements(item, b) {
+            let Some(&HirStmt::Declare(Declaration::Event, eblock)) = b.stmts().get(idx) else {
+                continue;
+            };
+            let estmts = b.block(eblock).unwrap_or_default();
+            let is_open_change = estmts.iter().any(|s| match *s {
+                HirStmt::Binder(sym) | HirStmt::Label(sym) => b.text(sym) == Some("open_change"),
+                _ => false,
+            });
+            if !is_open_change {
+                continue;
+            }
+            let has_bool_payload = estmts.iter().any(|s| {
+                let HirStmt::Declare(Declaration::Payload, pblock) = *s else {
+                    return false;
+                };
+                let mut payload_types = Vec::new();
+                for ps in b.block(pblock).unwrap_or_default() {
+                    match *ps {
+                        HirStmt::Type(t) => payload_types.push(t),
+                        HirStmt::Declare(Declaration::Field, fblock) => {
+                            if let Some(t) = b.block(fblock).unwrap_or_default().iter().find_map(
+                                |fs| match *fs {
+                                    HirStmt::Type(t) => Some(t),
+                                    _ => None,
+                                },
+                            ) {
+                                payload_types.push(t);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let [t] = payload_types.as_slice() else {
+                    return false;
+                };
+                resolver
+                    .resolve_hir_type(self.owner, b, *t, &BTreeMap::new())
+                    .ok()
+                    .and_then(|ty| resolver.types.as_primitive(ty))
+                    == Some(sema::types::PrimitiveType::Bool)
+            });
+            if !has_bool_payload {
+                self.report.diagnostics.extend(Diagnostic::from_lint(
+                    self.levels,
+                    "overlay_open_change_bool",
+                    self.path,
+                    Some((span.start, span.end)),
+                    "declare `event open_change(Bool)` so callers receive the new open state",
+                ));
+            }
+        }
+    }
+
+    pub(super) fn check_unitless_length_or_duration_prop(
+        &mut self,
+        id: Handle<HirParam>,
+        p: &HirParam,
+        resolver: &mut HirResolver<'_>,
+    ) {
+        if self.owner.local.kind != ItemKind::Component || !self.public() {
+            return;
+        }
+        let b = self.b;
+        let Some(name) = b.text(p.name) else {
+            return;
+        };
+        if name == "line_height" || name.ends_with("_line_height") {
+            return;
+        }
+        let recommended = if name.ends_with("_ms")
+            || matches!(name, "delay" | "duration" | "timeout")
+            || name.ends_with("_delay")
+            || name.ends_with("_duration")
+            || name.ends_with("_timeout")
+        {
+            "Duration"
+        } else if matches!(
+            name,
+            "width" | "height" | "gap" | "margin" | "radius" | "padding" | "offset" | "inset"
+        ) || name.ends_with("_width")
+            || name.ends_with("_height")
+            || name.ends_with("_gap")
+            || name.ends_with("_margin")
+            || name.ends_with("_radius")
+            || name.ends_with("_padding")
+            || name.ends_with("_offset")
+            || name.ends_with("_inset")
+        {
+            "Length"
+        } else {
+            return;
+        };
+        let Some(t) = p.ty else {
+            return;
+        };
+        let Ok(ty) = resolver.resolve_hir_type(self.owner, b, t, &BTreeMap::new()) else {
+            return;
+        };
+        if matches!(
+            resolver.types.as_primitive(resolver.types.strip_option(ty)),
+            Some(sema::types::PrimitiveType::Int | sema::types::PrimitiveType::Number)
+        ) {
+            self.lint(
+                id,
+                "unitless_length_or_duration_prop",
+                &format!(
+                    "exported parameter `{name}` should use `{recommended}` instead of a unitless scalar"
+                ),
+            );
+        }
+    }
+
+    fn check_directional_icon_mirror_rtl(
+        &mut self,
+        id: NodeId,
+        node: &HirNode,
+        resolver: &HirResolver<'_>,
+    ) {
+        let b = self.b;
+        if sema::component::node_prop_expr(b, node, "mirror_rtl").is_some() {
+            return;
+        }
+        let icon_expr = ["glyph", "name", "icon", "src", "path"]
+            .into_iter()
+            .find_map(|key| sema::component::node_prop_expr(b, node, key))
+            .or_else(|| first_arg(b, node));
+        let Some(icon_expr) = icon_expr else {
+            return;
+        };
+        if let Some(icon_name) = directional_icon_in_expr(self.owner, b, icon_expr, resolver, 0) {
+            self.lint(
+                id,
+                "directional_icon_requires_mirror_rtl",
+                &format!(
+                    "directional icon `{icon_name}` omits `mirror_rtl:`; pass explicit `mirror_rtl: true` (or `mirror_rtl: false` if intentionally unmirrored)"
+                ),
+            );
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn component_call_contracts(
         &mut self,
@@ -219,6 +481,10 @@ impl Walk<'_> {
 
         if resolved == "TreeView" {
             self.check_tree_view_branch_expand_handler(id, node, resolver);
+        }
+
+        if matches!(resolved, "Icon" | "NamedIcon" | "icon") {
+            self.check_directional_icon_mirror_rtl(id, node, resolver);
         }
 
         if resolved.ends_with("Trigger")

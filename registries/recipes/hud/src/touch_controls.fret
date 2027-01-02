@@ -12,7 +12,7 @@ export component TouchControls(
     label: String = t("fret-ui-hud-touch-controls"),
     stick_label: String = t("fret-ui-hud-stick-move"),
     actions: List<TouchAction> = [],
-    radius: Number = 52.0,
+    radius: Length = 52dp,
     stick_x: Number = 0.0,
     stick_y: Number = 0.0,
     sprinting: Bool = false,
@@ -21,7 +21,7 @@ export component TouchControls(
 ) {
     event activate(RowKey)
 
-    let zone_radius = max(24.0, radius) * $GameViewportTokens.scale
+    let zone_radius = max(24.0, radius / 1dp) * $GameViewportTokens.scale
     let stick_radius = zone_radius * 1dp
     let travel = max(
         0.0,

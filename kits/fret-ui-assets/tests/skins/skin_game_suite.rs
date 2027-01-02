@@ -818,7 +818,7 @@ import {{ RadialWheel }} from "@fret_ui/hud_recipes"
 action chosen(String)
 export component Scene() {{
     stack(w: $view.w, h: $view.h, bg: $GameTokens.curtain) {{
-        RadialWheel(items: [{items}], short_labels: [{short_labels}], disabled_reasons: ["Requires a relay"], anchor: .center, drag_through: true, confirm_radius: 64) {{
+        RadialWheel(items: [{items}], short_labels: [{short_labels}], disabled_reasons: ["Requires a relay"], anchor: .center, drag_through: true, confirm_radius: 64dp) {{
             on select(id) => emit chosen(id)
         }}
     }}

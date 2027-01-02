@@ -122,26 +122,26 @@ export(package) component CheckboxGlyph(
 }
 
 export component Checkbox(
-    inout checked: Bool? = state(false),
+    inout? checked: Bool?,
+    default_checked: Bool? = false,
     label: String = t("fret-ui-app-show-grid"),
     disabled: Bool = false,
     invalid: Bool = false,
-    aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Checkbox {
     event change(Bool?)
-    let is_invalid = invalid || aria_invalid
     row &trigger(
         key: "checkbox",
         w: clamp(app_target($env.pointer_coarse, 0dp), .fit, 100%),
-        skin: ChoiceControlSkin(invalid: is_invalid, coarse: $env.pointer_coarse),
+        skin: ChoiceControlSkin(invalid: invalid, coarse: $env.pointer_coarse),
         a11y_label: label,
         ...root,
         value <=>? checked,
+        default_value: default_checked,
         disabled: disabled,
-        aria_invalid: is_invalid,
+        aria_invalid: invalid,
     ) @wire(headless::Checkbox::Trigger) as export part trigger: Skin<Paint, Typography> {
-        CheckboxMark(invalid: is_invalid)
+        CheckboxMark(invalid: invalid)
             @wire(headless::Checkbox::Indicator)
             as export part indicator = indicator: Skin<Paint>
             @visual_from(

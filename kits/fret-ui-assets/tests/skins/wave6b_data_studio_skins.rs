@@ -188,7 +188,7 @@ fn table_selection_stays_visible_when_hovered_without_keyboard_focus() {
             &format!(r#"import {{ DataTable, {theme} }} from "@fret_ui/app""#),
             &format!(
                 r#"
-DataTable(viewport_height: 120, rows: [{{ id: 1u64, cells: [{{ id: 1u64, label: "Readme" }}] }}])
+DataTable(viewport_height: 120dp, rows: [{{ id: 1u64, cells: [{{ id: 1u64, label: "Readme" }}] }}])
     @theme(apply: {theme})
 "#
             ),

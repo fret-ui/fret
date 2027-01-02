@@ -146,3 +146,5 @@ fret-ui-game-compare-candidate = Candidat
 fret-ui-game-compare-equip = Équiper
 fret-ui-game-compare-dismantle = Démanteler
 fret-ui-game-compare-toggle = Comparer
+fret-ui-game-glossary-locked = Verrouillé
+fret-ui-game-glossary-depth = N{ $depth }

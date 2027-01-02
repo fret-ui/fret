@@ -76,6 +76,7 @@ const MODULES: &[&str] = &[
     "components/navigation_menu.fret",
     "components/number_field.fret",
     "components/overlay_motion.fret",
+    "components/overlay_shell.fret",
     "components/page_header.fret",
     "components/pagination.fret",
     "components/password_input.fret",
@@ -258,7 +259,7 @@ export component RegistryApp(contrast: Bool = false) {
                     ButtonGroupText(label: "Action")
                     Button(label: "Apply", variant: .Solid) { override part trigger { when .focus_visible { outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus } } } }
                     ButtonGroupSeparator()
-                    HoldButton(label: "Confirm", hold_ms: 600)
+                    HoldButton(label: "Confirm", hold_duration: 600ms)
                     IconButton(icon: $Icons.settings, a11y_label: "Settings")
                 }
                 Toolbar() {
@@ -459,7 +460,7 @@ export component RegistryApp(contrast: Bool = false) {
                         DialogFooter() { DialogClose(label: "Close") }
                     }
                 }
-                ConfirmDialog(open <=> open, destructive: true, confirm_hold_ms: 600)
+                ConfirmDialog(open <=> open, destructive: true, confirm_hold: 600ms)
                 AlertDialog(open <=> open)
                 AlertDialogRoot(open <=> open) {
                     AlertDialogTrigger(label: "Remove")
@@ -718,7 +719,7 @@ export component RegistryApp(contrast: Bool = false) {
                             TableCell(label: "42 KB", numeric: true)
                         }
                     }
-                    TableViewport(viewport_height: 80) {
+                    TableViewport(viewport_height: 80dp) {
                         TableRow() { TableCell(label: "Virtual") }
                     }
                     TableFooter() {
@@ -1352,9 +1353,9 @@ component Wrapped() {
         fill prefix => slot entry
     }
 }
-export component RegistryApp(hold_ms: Int?) {
+export component RegistryApp(hold_duration: Duration?) {
     col {
-        Button(label: "Outer", hold_ms: hold_ms) {
+        Button(label: "Outer", hold_duration: hold_duration) {
             fill prefix { Button(label: "Inner prefix") }
             fill suffix { Button(label: "Inner suffix") }
         }

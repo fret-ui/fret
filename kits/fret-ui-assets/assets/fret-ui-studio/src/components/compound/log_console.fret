@@ -3,7 +3,11 @@ import { Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../../themes/dark.fret"
 
-import { StudioScrollArea, StudioScrollViewportSkin } from "../scroll_area.fret"
+import {
+    StudioCollectionScrollBar,
+    StudioScrollArea,
+    StudioScrollViewportSkin,
+} from "../scroll_area.fret"
 
 import { StudioDensityTokens, stream_height } from "../../themes/density.fret"
 
@@ -299,7 +303,7 @@ export component LogConsoleViewport(
     let levels: LogLevels = { info: info, warning: warning, error: error, success: success }
     col(w: 1fr, h: view_height, value: selected, a11y_label: t("fret-ui-studio-output"))
         as export part studio_log_console_viewport: Skin<Paint> {
-        scroll_view(
+        scroll_view &log_viewport(
             skin: StudioScrollViewportSkin,
             w: 1fr,
             h: view_height,
@@ -307,7 +311,9 @@ export component LogConsoleViewport(
             overscroll: .contain,
             bg: $StudioTokens.surface.input,
             a11y_label: t("fret-ui-studio-output"),
-        ) @wire(headless::Listbox::Content) {
+        )
+            @wire(headless::Listbox::Content)
+            @portal_host(space: .local, clip: .surface, modal: .surface) {
             if let window = virtual_rows {
                 for item in @virtual(
                     window,
@@ -440,6 +446,9 @@ export component LogConsoleViewport(
                         }
                     }
                 }
+            }
+            stack(size: 100%, hit: .passthrough) @portal(to: &log_viewport) {
+                StudioCollectionScrollBar(label: t("fret-ui-studio-output"))
             }
         }
     }

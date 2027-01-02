@@ -5,6 +5,8 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
+import { StudioCollectionScrollBar } from "./scroll_area.fret"
+
 export enum AssetGridLayout { Grid, Masonry }
 
 export struct AssetItem {
@@ -418,7 +420,7 @@ component AssetListbox<Selection>(
                 color: $StudioTokens.focus.color,
             }
         }
-        scroll_view(
+        scroll_view &assets_scroll(
             w: 1fr,
             h: view_height,
             key: "assets-scroll",
@@ -426,10 +428,16 @@ component AssetListbox<Selection>(
             overscroll: .contain,
             focusable: false,
             bg: $StudioTokens.surface.track,
-        ) @wire(headless::Listbox::Content) as export part content: Skin<Layout, Paint> {
+        )
+            @wire(headless::Listbox::Content)
+            as export part content: Skin<Layout, Paint>
+            @portal_host(space: .local, clip: .surface, modal: .surface) {
             host_slot &assets_content(w: 1fr, h: content_height, key: "assets-content")
                 as export part grid: Skin<Layout, Paint> {
                 slot
+            }
+            stack(size: 100%, hit: .passthrough) @portal(to: &assets_scroll) {
+                StudioCollectionScrollBar(label: label)
             }
         }
     }
@@ -467,14 +475,16 @@ component AssetGridViewport<Selection>(
                 }
             }
         } else {
-            scroll_view(
+            scroll_view &grid_scroll(
                 w: 1fr,
                 h: view_height,
                 axis: .y,
                 overscroll: .contain,
                 focusable: false,
                 bg: $StudioTokens.surface.track,
-            ) as export part content: Skin<Layout, Paint> {
+            )
+                as export part content: Skin<Layout, Paint>
+                @portal_host(space: .local, clip: .surface, modal: .surface) {
                 if layout == .Masonry {
                     AssetTileMasonryGrid(
                         label: label,
@@ -503,6 +513,9 @@ component AssetGridViewport<Selection>(
                             slot tiles(truncate_caption: single_line)
                         }
                     }
+                }
+                stack(size: 100%, hit: .passthrough) @portal(to: &grid_scroll) {
+                    StudioCollectionScrollBar(label: label)
                 }
             }
         }

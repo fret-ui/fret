@@ -2890,11 +2890,11 @@ records! {
         #[cfg(feature = "backend-wgpu")]
         gpu_warmup: Option<Box<gpu::GpuWarmup>>,
         #[cfg(feature = "backend-wgpu")]
+        display_handle: Option<winit::event_loop::OwnedDisplayHandle>,
+        #[cfg(feature = "backend-wgpu")]
         pipeline_cache_factory: Option<Box<gpu::PipelineCacheFactory>>,
         #[cfg(feature = "backend-wgpu")]
         resume_warmup: bool,
-        #[cfg(feature = "backend-wgpu")]
-        display_handle: Option<winit::event_loop::OwnedDisplayHandle>,
         rendering: crate::surface::SurfaceRuntime,
         on_action: Option<crate::app_host::ActionHandler>,
         builtin_materials: Option<crate::liquid_glass::LiquidGlassBackdropConfig>,
@@ -3295,11 +3295,11 @@ impl HostSession {
                 #[cfg(feature = "backend-wgpu")]
                 gpu_warmup,
                 #[cfg(feature = "backend-wgpu")]
+                display_handle: None,
+                #[cfg(feature = "backend-wgpu")]
                 pipeline_cache_factory: None,
                 #[cfg(feature = "backend-wgpu")]
                 resume_warmup: false,
-                #[cfg(feature = "backend-wgpu")]
-                display_handle: None,
                 proxy: None,
                 events: None,
                 #[cfg(feature = "backend-cpu")]
@@ -3430,6 +3430,8 @@ impl HostSession {
             self.display_handle = Some(events.owned_display_handle());
         }
         let (proxy, receiver) = HostEventProxy::channel(events.create_proxy());
+        #[cfg(target_os = "windows")]
+        self.modal_redraw.set_wake(proxy.wake.clone());
         self.proxy = Some(proxy.clone());
         self.events = Some(receiver);
         #[cfg(target_os = "linux")]

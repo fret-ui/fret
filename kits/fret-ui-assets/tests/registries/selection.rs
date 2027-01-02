@@ -39,7 +39,7 @@ extern readonly presets: List<ChoiceItem>
 export component Main() {
     col(w: 200px) @theme(apply: [select_spacing, select_density]) {
         frame(key: "active_option_bg", w: 0px, h: 0px, bg: $AppTokens.accent.subtle)
-        Select(label: "Quality", options: presets, value <=> chosen, max_popup_height: 112)
+        Select(label: "Quality", options: presets, value <=> chosen, max_popup_height: 112dp)
         button &after(key: "after", w: 80px, h: 24px, a11y_label: "After")
     }
 }

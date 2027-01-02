@@ -19,10 +19,17 @@ pub enum ReadError {
     Native(String),
 }
 
-/// Read an exact MIME or native type, checking its length before copying bytes.
+/// Read a MIME or native type (falling back to its macOS UTI alias when distinct),
+/// checking its length before copying bytes.
 pub fn get(name: &str, limit: usize) -> Result<Vec<u8>, ReadError> {
     autoreleasepool(|_| {
-        let data = NSPasteboard::generalPasteboard().dataForType(&NSString::from_str(name));
+        let board = NSPasteboard::generalPasteboard();
+        let native = native_type(name);
+        let data = board.dataForType(&NSString::from_str(name)).or_else(|| {
+            (native != name)
+                .then(|| board.dataForType(&NSString::from_str(native)))
+                .flatten()
+        });
         copy_data(data.as_deref(), limit)
     })
 }
@@ -52,9 +59,11 @@ pub fn has(mime: &str) -> bool {
         };
         let contains = |name| types.containsObject(&NSString::from_str(name));
         match mime {
-            "text/plain" | "text/html" => contains(native_type(mime)),
             "image/*" => IMAGE_TYPES.into_iter().any(contains),
-            other => contains(other),
+            other => {
+                let native = native_type(other);
+                contains(other) || (native != other && contains(native))
+            }
         }
     })
 }

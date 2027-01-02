@@ -243,6 +243,22 @@ impl Layers {
             );
         }
         let mut shared_attrs: SmallVec<[(&'static str, smol_str::SmolStr); 12]> = SmallVec::new();
+        if self.hover_kind() {
+            let locked = self.hover.lock.locked();
+            let depth = self
+                .content
+                .filter(|_| presented)
+                .map_or(0, |root| tree.tooltip_layer_depth(root));
+            shared_attrs.push((
+                "data-locked",
+                smol_str::SmolStr::new_static(if locked { "true" } else { "false" }),
+            ));
+            shared_attrs.push((
+                "data-lock-progress",
+                smol_str::format_smolstr!("{:.3}", if locked { 1.0 } else { self.hover.progress }),
+            ));
+            shared_attrs.push(("data-stack-depth", smol_str::format_smolstr!("{depth}")));
+        }
         if presented {
             shared_attrs.push(("data-presented", smol_str::SmolStr::new_static("true")));
         }

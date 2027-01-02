@@ -14,9 +14,12 @@ use super::carousel::{CAN_NEXT, CAN_PREV, Carousel, PAGE_COUNT, SPEC as CAROUSEL
 use super::collection::{
     COMBOBOX, COMMAND_PALETTE, LOCAL_CHIP_ITEMS, SELECTED_LABELS, SelectedLabels,
 };
+use super::layers::{HOVER_CARD, LOCK_PROGRESS, LOCKED, STACK_DEPTH, TOOLTIP};
 use super::menus::{RADIAL_MENU, SELECTED_INDEX, SELECTED_ITEM};
+use super::slot_transfer::{DRAGGING, SPEC as SLOT_TRANSFER};
 use super::toasts::{SLOT_TONES, TOAST_VIEWPORT};
 use super::tree_view::{TreeViewPoolMounts, TreeViewPoolReload, TreeViewPoolReloads};
+use super::typewriter::{PROGRESS, REVEALED_CHARS, REVEALING, SPEC as TYPEWRITER, Typewriter};
 use super::{BaseRuntime, ControlId, DataStore, InstanceId, UiValue};
 use crate::controls::rating::RatingDomain;
 use crate::{
@@ -68,6 +71,24 @@ impl BaseRuntime {
         }
         if control.spec.tag == COMMAND_PALETTE.tag && !control.secret {
             return self.collection(id)?.palette_output_value(name);
+        }
+        if matches!(name, LOCKED | LOCK_PROGRESS | STACK_DEPTH)
+            && !control.secret
+            && let Behavior::Layers(layers) = &control.behavior
+        {
+            return layers.retained_hover_output(name);
+        }
+        if matches!(name, REVEALED_CHARS | PROGRESS | REVEALING)
+            && !control.secret
+            && let Behavior::Typewriter(tw) = &control.behavior
+        {
+            return tw.retained_output(name);
+        }
+        if name == DRAGGING
+            && !control.secret
+            && let Behavior::SlotTransfer(st) = &control.behavior
+        {
+            return st.retained_output(name);
         }
         (control.spec.value_port()?.name() == name && !control.secret)
             .then(|| control.accepted_value().clone())
@@ -136,7 +157,10 @@ impl BaseRuntime {
                 })
                 || self
                     .carousel(id)
-                    .is_some_and(|carousel| carousel.has_meta_outputs()))
+                    .is_some_and(|carousel| carousel.has_meta_outputs())
+                || matches!(&control.behavior, Behavior::Layers(layers) if layers.hover_outputs_pending)
+                || matches!(&control.behavior, Behavior::Typewriter(tw) if tw.outputs_pending)
+                || matches!(&control.behavior, Behavior::SlotTransfer(st) if st.outputs_pending))
         {
             self.pending_value_outputs
                 .entry(instance)
@@ -166,6 +190,15 @@ impl BaseRuntime {
                         Behavior::Collection(collection) => {
                             collection.palette_outputs_pending = false;
                         }
+                        Behavior::Layers(layers) => {
+                            layers.hover_outputs_pending = false;
+                        }
+                        Behavior::Typewriter(tw) => {
+                            tw.outputs_pending = false;
+                        }
+                        Behavior::SlotTransfer(st) => {
+                            st.outputs_pending = false;
+                        }
                         Behavior::Toggle(_)
                         | Behavior::Tabs(_)
                         | Behavior::DragNumber(_)
@@ -174,10 +207,7 @@ impl BaseRuntime {
                         | Behavior::Rating(_)
                         | Behavior::Range(_)
                         | Behavior::Disclosure(_)
-                        | Behavior::Layers(_)
                         | Behavior::TreeView(_)
-                        | Behavior::Typewriter(_)
-                        | Behavior::SlotTransfer(_)
                         | Behavior::Sortable(_)
                         | Behavior::InputCapture(_) => {}
                     }
@@ -230,20 +260,49 @@ impl BaseRuntime {
         {
             collect(id);
         }
+        let mut typewriter_props_dirty: SmallVec<[ControlId; 4]> = SmallVec::new();
+        let mut cascade_closed_hover: SmallVec<[ControlId; 4]> = SmallVec::new();
         mount.visit_pending_control_bindings(
             store,
-            |node, _| {
+            |node, property| {
                 self.mount_control(instance, node).is_some_and(|id| {
+                    let tag = self.controls[id].spec.tag;
+                    if tag == TYPEWRITER.tag
+                        && matches!(property, "text" | "reduced-motion")
+                        && (mount.has_controller_output(node, REVEALED_CHARS)
+                            || mount.has_controller_output(node, PROGRESS)
+                            || mount.has_controller_output(node, REVEALING))
+                    {
+                        if !typewriter_props_dirty.contains(&id) {
+                            typewriter_props_dirty.push(id);
+                        }
+                        return true;
+                    }
                     self.controls[id].has_value_output
-                        || self.controls[id].spec.tag == COMBOBOX.tag
-                            && mount.has_controller_output(node, SELECTED_LABELS)
-                        || self.controls[id].spec.tag == CAROUSEL.tag
+                        || tag == COMBOBOX.tag && mount.has_controller_output(node, SELECTED_LABELS)
+                        || tag == CAROUSEL.tag
                             && (mount.has_controller_output(node, PAGE_COUNT)
                                 || mount.has_controller_output(node, CAN_PREV)
                                 || mount.has_controller_output(node, CAN_NEXT))
-                        || self.controls[id].spec.tag == COMMAND_PALETTE.tag
+                        || tag == COMMAND_PALETTE.tag
                             && (mount.has_controller_output(node, "open")
                                 || mount.has_controller_output(node, "query"))
+                        || matches!(
+                            &self.controls[id].behavior,
+                            Behavior::Layers(layers)
+                                if (layers.hover_kind()
+                                    && matches!(property, "open" | "lock-delay" | "lock-delay-ms")
+                                    && (mount.has_controller_output(node, LOCKED)
+                                        || mount.has_controller_output(node, LOCK_PROGRESS)
+                                        || mount.has_controller_output(node, STACK_DEPTH)))
+                                    || (property == "open"
+                                        && layers.content_node().is_some_and(|content| {
+                                            tree.layers().open_child_layers(content) > 0
+                                        }))
+                        )
+                        || tag == SLOT_TRANSFER.tag
+                            && property == "enabled"
+                            && mount.has_controller_output(node, DRAGGING)
                 })
             },
             |node| {
@@ -292,6 +351,207 @@ impl BaseRuntime {
                 && !control.port.is_secret(store)
             {
                 mount.publish_controller_output(store, control.root, SLOT_TONES, &deck.slot_tones);
+            }
+            if let Behavior::Layers(layers) = &control.behavior {
+                let want_locked =
+                    layers.hover_kind() && mount.has_controller_output(control.root, LOCKED);
+                let want_progress =
+                    layers.hover_kind() && mount.has_controller_output(control.root, LOCK_PROGRESS);
+                let want_depth =
+                    layers.hover_kind() && mount.has_controller_output(control.root, STACK_DEPTH);
+                let has_open_children = layers
+                    .content_node()
+                    .is_some_and(|content| tree.layers().open_child_layers(content) > 0);
+                if want_locked || want_progress || want_depth || has_open_children {
+                    let secret = control.secret || control.port.is_secret(store);
+                    let projected_open = mount
+                        .projected_property(tree, store, control.root, "open")
+                        .and_then(|value| value.as_bool());
+                    if want_locked || want_progress || want_depth {
+                        let (locked, progress, depth) = if secret
+                            || cascade_closed_hover.contains(&id)
+                        {
+                            (false, 0.0, 0)
+                        } else {
+                            let (mut locked, mut progress, mut depth) = layers.hover_outputs(tree);
+                            let lock_delay_zero = match mount
+                                .projected_property(tree, store, control.root, "lock-delay")
+                                .or_else(|| {
+                                    mount.projected_property(
+                                        tree,
+                                        store,
+                                        control.root,
+                                        "lock-delay-ms",
+                                    )
+                                }) {
+                                Some(value) => crate::controls::props::scalar(&value)
+                                    .is_some_and(|ms| ms.is_finite() && ms == 0.0),
+                                None => layers.lock_delay_is_zero(),
+                            };
+                            match projected_open {
+                                Some(false) => {
+                                    locked = false;
+                                    progress = 0.0;
+                                    depth = 0;
+                                }
+                                Some(true) if lock_delay_zero => {
+                                    locked = true;
+                                    progress = 1.0;
+                                    depth = depth.max(1);
+                                }
+                                _ => {}
+                            }
+                            (locked, progress, depth)
+                        };
+                        if want_locked {
+                            mount.publish_controller_output(
+                                store,
+                                control.root,
+                                LOCKED,
+                                &UiValue::Bool(locked),
+                            );
+                        }
+                        if want_progress {
+                            mount.publish_controller_output(
+                                store,
+                                control.root,
+                                LOCK_PROGRESS,
+                                &UiValue::F64(progress),
+                            );
+                        }
+                        if want_depth {
+                            mount.publish_controller_output(
+                                store,
+                                control.root,
+                                STACK_DEPTH,
+                                &UiValue::I64(depth),
+                            );
+                        }
+                    }
+                    if has_open_children
+                        && projected_open == Some(false)
+                        && let Some(parent_content) = layers.content_node()
+                    {
+                        for child_content in tree.layers_removed_with(|node| node == parent_content)
+                        {
+                            if child_content == parent_content {
+                                continue;
+                            }
+                            let Some(owner) = self.part_owner(child_content) else {
+                                continue;
+                            };
+                            let Some(child) = self.controls.get(owner.control).filter(|c| {
+                                c.mount_instance == Some(instance)
+                                    && matches!(&c.behavior, Behavior::Layers(l) if l.hover_kind())
+                            }) else {
+                                continue;
+                            };
+                            if !cascade_closed_hover.contains(&owner.control) {
+                                cascade_closed_hover.push(owner.control);
+                            }
+                            if mount.has_controller_output(child.root, LOCKED) {
+                                mount.publish_controller_output(
+                                    store,
+                                    child.root,
+                                    LOCKED,
+                                    &UiValue::Bool(false),
+                                );
+                            }
+                            if mount.has_controller_output(child.root, LOCK_PROGRESS) {
+                                mount.publish_controller_output(
+                                    store,
+                                    child.root,
+                                    LOCK_PROGRESS,
+                                    &UiValue::F64(0.0),
+                                );
+                            }
+                            if mount.has_controller_output(child.root, STACK_DEPTH) {
+                                mount.publish_controller_output(
+                                    store,
+                                    child.root,
+                                    STACK_DEPTH,
+                                    &UiValue::I64(0),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            if let Behavior::Typewriter(tw) = &control.behavior {
+                let props_dirty = typewriter_props_dirty.contains(&id);
+                if tw.outputs_pending || props_dirty {
+                    let want_chars = mount.has_controller_output(control.root, REVEALED_CHARS);
+                    let want_progress = mount.has_controller_output(control.root, PROGRESS);
+                    let want_revealing = mount.has_controller_output(control.root, REVEALING);
+                    if want_chars || want_progress || want_revealing {
+                        let secret = control.secret || control.port.is_secret(store);
+                        let (revealed, progress, revealing) = if secret {
+                            (0, 0.0, false)
+                        } else if props_dirty {
+                            let authored_text =
+                                mount.projected_property(tree, store, control.root, "text");
+                            let authored_reduced = mount
+                                .projected_property(tree, store, control.root, "reduced-motion")
+                                .and_then(|value| value.as_bool());
+                            let part_text = Typewriter::part_text(tree, control);
+                            tw.outputs_for_props(
+                                tree,
+                                authored_text.as_ref().and_then(UiValue::as_str),
+                                part_text,
+                                authored_reduced,
+                            )
+                        } else {
+                            tw.outputs(tree)
+                        };
+                        if want_chars {
+                            mount.publish_controller_output(
+                                store,
+                                control.root,
+                                REVEALED_CHARS,
+                                &UiValue::I64(revealed),
+                            );
+                        }
+                        if want_progress {
+                            mount.publish_controller_output(
+                                store,
+                                control.root,
+                                PROGRESS,
+                                &UiValue::F64(progress),
+                            );
+                        }
+                        if want_revealing {
+                            mount.publish_controller_output(
+                                store,
+                                control.root,
+                                REVEALING,
+                                &UiValue::Bool(revealing),
+                            );
+                        }
+                    }
+                }
+                continue;
+            }
+            if let Behavior::SlotTransfer(st) = &control.behavior {
+                if mount.has_controller_output(control.root, DRAGGING) {
+                    let secret = control.secret || control.port.is_secret(store);
+                    let dragging = if secret
+                        || mount
+                            .projected_property(tree, store, control.root, "enabled")
+                            .and_then(|value| value.as_bool())
+                            == Some(false)
+                    {
+                        false
+                    } else {
+                        st.is_dragging(tree, control)
+                    };
+                    mount.publish_controller_output(
+                        store,
+                        control.root,
+                        DRAGGING,
+                        &UiValue::Bool(dragging),
+                    );
+                }
+                continue;
             }
             if control.spec.tag == COMMAND_PALETTE.tag
                 && let Some(collection) = self.collection(id)
@@ -428,23 +688,24 @@ impl BaseRuntime {
                 let labels = SelectedLabels::sample(previous, &source, &value);
                 mount.publish_controller_output(store, control.root, SELECTED_LABELS, &labels);
             }
-            if carousel_meta
-                && !control.secret
-                && !control.port.is_secret(store)
-                && let Behavior::Carousel(carousel) = &control.behavior
-            {
-                let port_writable =
-                    control.port.writer_authority(store) != WriterAuthority::ReadOnly;
-                let (pages, can_prev, can_next) = carousel.scalar_outputs_for_props(
-                    control,
-                    crate::controls::props::TypedProps::new(&|key| {
-                        mount
-                            .projected_property(tree, store, control.root, key)
-                            .unwrap_or_default()
-                    }),
-                    &value,
-                    port_writable,
-                );
+            if carousel_meta && let Behavior::Carousel(carousel) = &control.behavior {
+                let secret = control.secret || control.port.is_secret(store);
+                let (pages, can_prev, can_next) = if secret {
+                    (0, false, false)
+                } else {
+                    let port_writable =
+                        control.port.writer_authority(store) != WriterAuthority::ReadOnly;
+                    carousel.scalar_outputs_for_props(
+                        control,
+                        crate::controls::props::TypedProps::new(&|key| {
+                            mount
+                                .projected_property(tree, store, control.root, key)
+                                .unwrap_or_default()
+                        }),
+                        &value,
+                        port_writable,
+                    )
+                };
                 if mount.has_controller_output(control.root, PAGE_COUNT) {
                     mount.publish_controller_output(
                         store,
@@ -574,6 +835,133 @@ impl BaseRuntime {
                 })
                 .collect();
             edits.value(SLOT_TONES, UiValue::List(tones));
+        }
+        if (spec.tag == TOOLTIP.tag || spec.tag == HOVER_CARD.tag)
+            && (candidate.has_output(LOCKED)
+                || candidate.has_output(LOCK_PROGRESS)
+                || candidate.has_output(STACK_DEPTH))
+        {
+            let secret = candidate
+                .read_binding("open")
+                .or_else(|| {
+                    candidate
+                        .write_binding("open")
+                        .map(|binding| binding.path())
+                })
+                .is_some_and(|path| {
+                    let base = store.vector_projection(path).map_or(path, |(base, _)| base);
+                    store.privacy(base) == Some(PathPrivacy::Secret)
+                });
+            let (locked, progress, depth) = if secret {
+                (false, 0.0, 0)
+            } else {
+                let (mut locked, mut progress, mut depth) = candidate
+                    .previous()
+                    .filter(|_| !candidate.resets_session())
+                    .and_then(|node| self.mount_control(instance, node))
+                    .and_then(|id| self.state(id))
+                    .filter(|control| !control.secret && !control.port.is_secret(store))
+                    .and_then(|control| match &control.behavior {
+                        Behavior::Layers(layers) => Some(layers.hover_outputs(tree)),
+                        _ => None,
+                    })
+                    .unwrap_or((false, 0.0, 0));
+                let open = candidate
+                    .property(store, "open")
+                    .and_then(|value| value.as_bool())
+                    .or_else(|| {
+                        candidate
+                            .property(store, "default-open")
+                            .and_then(|value| value.as_bool())
+                    });
+                let lock_delay_zero = candidate
+                    .property(store, "lock-delay")
+                    .or_else(|| candidate.property(store, "lock-delay-ms"))
+                    .and_then(|value| crate::controls::props::scalar(&value))
+                    .is_some_and(|ms| ms.is_finite() && ms == 0.0);
+                match open {
+                    Some(false) => {
+                        locked = false;
+                        progress = 0.0;
+                        depth = 0;
+                    }
+                    Some(true) if lock_delay_zero => {
+                        locked = true;
+                        progress = 1.0;
+                        depth = depth.max(1);
+                    }
+                    _ => {}
+                }
+                (locked, progress, depth)
+            };
+            if candidate.has_output(LOCKED) {
+                edits.value(LOCKED, UiValue::Bool(locked));
+            }
+            if candidate.has_output(LOCK_PROGRESS) {
+                edits.value(LOCK_PROGRESS, UiValue::F64(progress));
+            }
+            if candidate.has_output(STACK_DEPTH) {
+                edits.value(STACK_DEPTH, UiValue::I64(depth));
+            }
+        }
+        if spec.tag == TYPEWRITER.tag
+            && (candidate.has_output(REVEALED_CHARS)
+                || candidate.has_output(PROGRESS)
+                || candidate.has_output(REVEALING))
+        {
+            let prev_tw = candidate
+                .previous()
+                .filter(|_| !candidate.resets_session())
+                .and_then(|node| self.mount_control(instance, node))
+                .and_then(|id| self.state(id))
+                .filter(|control| !control.secret && !control.port.is_secret(store))
+                .and_then(|control| match &control.behavior {
+                    Behavior::Typewriter(tw) => Some(tw.as_ref()),
+                    _ => None,
+                });
+            let authored_text = candidate.property(store, "text");
+            let part_text = candidate
+                .bundle_parts()
+                .find(|part| part.is_part("text"))
+                .and_then(|part| part.text_content());
+            let authored_reduced =
+                candidate.property(store, "reduced-motion") == Some(UiValue::Bool(true));
+            let (revealed, progress, revealing) = Typewriter::candidate_outputs(
+                prev_tw,
+                tree,
+                authored_text.as_ref().and_then(UiValue::as_str),
+                part_text,
+                authored_reduced,
+            );
+            if candidate.has_output(REVEALED_CHARS) {
+                edits.value(REVEALED_CHARS, UiValue::I64(revealed));
+            }
+            if candidate.has_output(PROGRESS) {
+                edits.value(PROGRESS, UiValue::F64(progress));
+            }
+            if candidate.has_output(REVEALING) {
+                edits.value(REVEALING, UiValue::Bool(revealing));
+            }
+            return;
+        }
+        if spec.tag == SLOT_TRANSFER.tag && candidate.has_output(DRAGGING) {
+            let enabled = candidate
+                .property(store, "enabled")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(true);
+            let dragging = enabled
+                && candidate
+                    .previous()
+                    .filter(|_| !candidate.resets_session())
+                    .and_then(|node| self.mount_control(instance, node))
+                    .and_then(|id| self.state(id))
+                    .filter(|control| !control.secret && !control.port.is_secret(store))
+                    .is_some_and(|control| match &control.behavior {
+                        Behavior::SlotTransfer(st) => st.is_dragging(tree, control),
+                        _ => false,
+                    });
+            edits.value(DRAGGING, UiValue::Bool(dragging));
+            return;
         }
         if spec.tag == COMMAND_PALETTE.tag
             && (candidate.has_output("open") || candidate.has_output("query"))

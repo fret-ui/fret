@@ -322,7 +322,9 @@ impl Owner<'_, '_> {
             (CheckboxGroup, "change") => vec![("keys", list(row_key)?)],
             (Tabs | RadioGroup, "change") => vec![("key", selected_key)],
             (Menu | MenuItem | MenuBar | CommandPalette, "select") => vec![("key", optional_key)],
-            (SlotTransfer, "pickup" | "cancel") => vec![("key", row_key)],
+            (SlotTransfer, "pickup" | "cancel" | "quick_transfer" | "split_transfer") => {
+                vec![("key", row_key)]
+            }
             (SlotTransfer, "transfer" | "preview") => vec![("from", row_key), ("to", row_key)],
             (Sortable, "drag_start" | "cancel") => vec![
                 ("key", row_key),
@@ -337,15 +339,15 @@ impl Owner<'_, '_> {
                 ("to_index", TY_INT_ID),
                 ("edge", TY_STRING_ID),
             ],
-            (Overlay | EdgeOverlay | Menu | CommandPalette, "dismiss")
+            (Overlay | HoverOverlay | EdgeOverlay | Menu | CommandPalette, "dismiss")
             | (CommandPalette, "back")
             | (InputCapture, "cancel")
             | (Button | HoldButton, "press")
             | (Typewriter, "complete" | "advance")
             | (Form, "submit" | "reset") => vec![],
             (
-                Overlay | EdgeOverlay | Menu | Collapsible | Select | Combobox | Autocomplete
-                | CommandPalette,
+                Overlay | HoverOverlay | EdgeOverlay | Menu | Collapsible | Select | Combobox
+                | Autocomplete | CommandPalette,
                 "open_change",
             ) => vec![("open", TY_BOOL_ID)],
             (CommandPalette, "query_change") => vec![("query", TY_STRING_ID)],

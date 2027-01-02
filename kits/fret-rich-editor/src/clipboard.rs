@@ -295,6 +295,7 @@ impl RichEditorView {
             result => result?,
         };
         self.after_change(&old, &commit, false);
+        self.flow.pending_caret_reveal = true;
         Ok(source)
     }
 }

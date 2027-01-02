@@ -1612,12 +1612,12 @@ fn p32_button_a11y_forwarding_and_hold_parts() {
         }
         Button(
             label: "Purge",
-            hold_ms: 100,
+            hold_duration: 100ms,
             a11y_label: "Hold to purge",
-            aria_keyshortcuts: "Shift+Delete",
+            a11y_keyshortcuts: "Shift+Delete",
             aria_expanded: false,
             aria_current: .Step,
-            cancel_threshold: 8,
+            cancel_threshold: 8dp,
             decay_rate: 1.5,
             hold_key: "e",
         ) as part hold_surface = surface {
@@ -1686,7 +1686,7 @@ import { HoldButton } from "@fret_ui/app/core"
 action fired() = "test.fired"
 export component Scene() {
     col(w: 240dp, h: 80dp, pad: 12dp) {
-        HoldButton(label: "Confirm", hold_ms: 100) { on activate => emit fired() }
+        HoldButton(label: "Confirm", hold_duration: 100ms) { on activate => emit fired() }
     }
 }"#,
         [240, 80],
@@ -1819,7 +1819,7 @@ fn p32_search_input_standalone_and_field_invalid() {
         r#"import "@fret_ui/app/core"
         action submitted() = "form.submitted""#,
         r#"
-        SearchInput(label: "Standalone", aria_invalid: true)
+        SearchInput(label: "Standalone", invalid: true)
         Form(show_submit: true) {
             on submit => emit submitted()
             Field(label: "Wrapped", required: true) {
@@ -2095,13 +2095,13 @@ export component Scene() {
             on submit => emit form_sub()
             Input(label: "Plain")
         }
-        TextArea(label: "Bio", value <=> note, required: true, max_length: 5, height: 64) {
+        TextArea(label: "Bio", value <=> note, required: true, max_length: 5, height: 64dp) {
             on submit => emit area_sub()
         }
         PasswordInput(label: "Key", value <=> pw, read_only: true, max_length: 6, required: true)
         NumberField(label: "Count", value <=> qty, integer: true, wheel_adjust: true, wheel_focus_required: true, autofocus: true) as part num_frame = frame
         Switch(label: "NoEnter", checked <=> sw, enter_activates: false)
-        Rating(a11y_label: "Stars", aria_invalid: true) as part rating_root = root
+        Rating(a11y_label: "Stars", invalid: true) as part rating_root = root
         Skeleton(key: "skel", w: 120dp, h: 20dp)
     }
 }"#,
@@ -2249,13 +2249,13 @@ extern readonly open: Bool = "open"
 extern readonly expanded: RowKey? = "expanded"
 extern note: String = "note""#,
         r#"
-Collapsible(label: "Section", open: open, reveal_duration: 0) {
+Collapsible(label: "Section", open: open, reveal_duration: 0ms) {
     text_input(key: "child_input", value <=> note, w: 160dp, h: 32dp)
 }
 Accordion(
     items: [{ id: 1u64, label: "One" }],
     expanded: expanded,
-    reveal_duration: 0,
+    reveal_duration: 0ms,
 ) {
     fill content {
         text_input(key: "acc_input", value <=> note, w: 160dp, h: 32dp)

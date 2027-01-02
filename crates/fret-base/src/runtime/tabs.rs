@@ -1270,6 +1270,11 @@ impl BaseRuntime {
         self.sync_tooltip_truncation(tree, text);
         super::carousel::Carousel::sync_all_tracks(self, tree);
         super::sortable::Sortable::sync_all_active_layout(self, tree);
+        let active_transfers: SmallVec<[ControlId; 2]> =
+            self.active.picked_transfers.iter().copied().collect();
+        for id in active_transfers {
+            super::slot_transfer::SlotTransfer::sync_overlay_transform(self, tree, id);
+        }
         self.floating.refresh(tree);
         self.sync_overlay_anchors(tree, None);
         let locked: SmallVec<[_; 4]> = self.tabs.tab_close_width_locks.keys().copied().collect();

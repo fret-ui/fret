@@ -18,6 +18,12 @@ import {
 
 import { ShortcutBinding, ShortcutPlatform } from "./kbd.fret"
 
+import {
+    overlay_horizontal_inset,
+    overlay_safe_insets,
+    overlay_vertical_inset,
+} from "./overlay_shell.fret"
+
 import { PopupAlign, PopupSide, anchor_align, anchor_side } from "./popover.fret"
 
 import { PopupArrowGlyph } from "./popup_chrome.fret"
@@ -48,8 +54,8 @@ export component DropdownMenuRoot(
     inout? open: Bool,
     side: PopupSide = .Bottom,
     align: PopupAlign = .Start,
-    placement_gap: Int? = null,
-    placement_margin: Int = 4,
+    placement_gap: Length? = null,
+    placement_margin: Length = 4dp,
     menu_group: String? = null,
     close_on_select: Bool? = null,
     show_arrow: Bool = false,
@@ -68,10 +74,8 @@ export component DropdownMenuRoot(
         default_open: default_open,
         side: anchor_side(side),
         align: anchor_align(align),
-        placement_gap: placement_gap != null ? 1dp * (placement_gap ?? 0) : (
-            show_arrow ? null : 4dp
-        ),
-        placement_margin: 1dp * placement_margin,
+        placement_gap: placement_gap != null ? placement_gap : (show_arrow ? null : 4dp),
+        placement_margin: placement_margin,
         menu_group: menu_group,
         close_on_select: close_on_select,
         safe_corridor: safe_corridor,
@@ -151,13 +155,30 @@ export component DropdownMenuContent(
     min_width: Length = 8rem,
     show_arrow: Bool? = null,
     label: String? = null,
+    respect_safe_area: Bool = true,
     pad: Length = $AppTokens.space.xs,
     ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) wraps headless::Menu::Content {
     event dismiss()
     consume menu_show_arrow as inherited_show_arrow
-    col(key: "menu_content", skin: MenuPanelSkin(min_width: min_width), a11y_label: label, ...root)
-        as export part content: Skin<Paint, Typography> {
+    let safe = overlay_safe_insets(
+        respect_safe_area,
+        $view.safe_top,
+        $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
+        $env.keyboard_inset_bottom,
+    )
+    col(
+        key: "menu_content",
+        skin: MenuPanelSkin(
+            min_width: min_width,
+            horizontal_inset: overlay_horizontal_inset(safe),
+            vertical_inset: overlay_vertical_inset(safe),
+        ),
+        a11y_label: label,
+        ...root,
+    ) as export part content: Skin<Paint, Typography> {
         on dismiss => emit self::dismiss()
         MenuViewport(pad: pad) {
             slot
@@ -368,12 +389,19 @@ export component DropdownMenuSubTrigger(
 export component DropdownMenuSubContent(
     show_arrow: Bool? = null,
     label: String? = null,
+    respect_safe_area: Bool = true,
     pad: Length = $AppTokens.space.xs,
     ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) wraps headless::Menu::Content {
     event dismiss()
-    DropdownMenuContent(show_arrow: show_arrow, label: label, pad: pad, min_width: 6rem, ...root)
-        as export part content = content {
+    DropdownMenuContent(
+        show_arrow: show_arrow,
+        label: label,
+        respect_safe_area: respect_safe_area,
+        pad: pad,
+        min_width: 6rem,
+        ...root,
+    ) as export part content = content {
         export part { arrow }
         on dismiss => emit self::dismiss()
         fill => slot

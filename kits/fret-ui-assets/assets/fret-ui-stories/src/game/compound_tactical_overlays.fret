@@ -49,7 +49,10 @@ import {
     TurnUnit,
     PromptBinding,
     PromptDevice,
+    hud_high_contrast,
 } from "@fret_ui/game"
+
+export { hud_high_contrast as high_contrast } from "@fret_ui/game"
 
 // One fixed world palette across all three HUD treatments.
 tokens RelayMap {
@@ -138,12 +141,14 @@ const bindings: List<PromptBinding> = [
     { id: 42u64, action_label: "Deploy", keyboard: "E", gamepad: "A" },
 ]
 
+fn format_stat_value(value: Number) -> String = abs(value - round(value)) < 0.05 ? f"{round(value):.0}" : f"{value:.1}"
+
 export component Story() {
     state paused: Bool = true
     state advanced: Bool = false
     state pad: Bool = false
     let device: PromptDevice = pad ? .Gamepad : .Keyboard
-    stack(size: .fill) {
+    stack(size: .fill) @theme(apply: $env.prefers_high_contrast ? hud_high_contrast : null) {
         RelayMapBackdrop()
         row(size: .fill, gap: 2dp) {
             stack(w: 38%, h: .fill, border_end_width: 2dp, border_color: $GameTokens.outline) {
@@ -280,8 +285,12 @@ export component Story() {
                                 StatDiffCardHeading(label: "Loadout · Pulse carbine")
                                 for stat in stats key stat.id {
                                     StatDiffCardRow(stat: stat) {
-                                        StatDiffCardValue(readout: f"{stat.equipped}{stat.unit}")
-                                        StatDiffCardValue(readout: f"{stat.candidate}{stat.unit}")
+                                        StatDiffCardValue(
+                                            readout: f"{format_stat_value(stat.equipped)}{stat.unit}",
+                                        )
+                                        StatDiffCardValue(
+                                            readout: f"{format_stat_value(stat.candidate)}{stat.unit}",
+                                        )
                                         StatDiffCardDelta(stat: stat)
                                     }
                                 }

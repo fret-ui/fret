@@ -231,6 +231,7 @@ component PinGroup(
 
 component PinInputControl(
     inout? value: String,
+    default_value: String = "",
     label: String,
     invalid: Bool,
     slot_count: Int,
@@ -246,6 +247,7 @@ component PinInputControl(
     col(
         w: 100%,
         value <=>? value,
+        default_value: default_value,
         length: slot_count,
         pattern: match pattern {
             .Numeric => .numeric,
@@ -275,7 +277,7 @@ component PinInputControl(
                 font_numeric: .tabular,
                 font_size: $AppTokens.font.size_lg,
                 autofocus: autofocus,
-                ime_purpose: pattern == .Numeric ? .number : .normal,
+                ime_purpose: mask ? .password : (pattern == .Numeric ? .number : .normal),
                 input_mode: pattern == .Numeric ? .numeric : .text,
                 a11y_label: label,
                 aria_invalid: invalid,
@@ -285,7 +287,8 @@ component PinInputControl(
 }
 
 export component PinInput(
-    inout value: String = state(""),
+    inout? value: String,
+    default_value: String = "",
     label: String = t("fret-ui-app-pin"),
     description: String = "",
     error: String = "",
@@ -320,6 +323,7 @@ export component PinInput(
         fill(invalid: field_invalid) {
             PinInputControl(
                 value <=>? value,
+                default_value: default_value,
                 label: label,
                 invalid: field_invalid,
                 slot_count: slot_count,
@@ -427,7 +431,7 @@ export component SecretPinInput(
                         font_numeric: .tabular,
                         font_size: $AppTokens.font.size_lg,
                         autofocus: autofocus,
-                        ime_purpose: pattern == .Numeric ? .number : .normal,
+                        ime_purpose: .password,
                         input_mode: pattern == .Numeric ? .numeric : .text,
                         a11y_label: label,
                         aria_invalid: field_invalid,

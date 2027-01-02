@@ -1,0 +1,494 @@
+@fret(1)
+import "@fret_ui/game" as game
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+extern readonly theme_name: String = "showcase.theme"
+
+const dialogue_choices: List<game::DialogChoice> = [
+    { id: 1u64, label: "破甲突袭 · Sunder Strike", binding: "1", gamepad_binding: "A" },
+    { id: 2u64, label: "青龙护阵 · Dragon Ward", binding: "2", gamepad_binding: "B" },
+]
+
+export component Demo() {
+    state parent_tip_open: Bool = false
+    state dialogue_step: Int = 0
+    state instant_reveal: Bool = false
+    state dialogue_note: String = "Select a branch or advance the rich-text line."
+    state hp: Number = 0.72
+    state hp_ghost: Number = 0.86
+    state shield: Number = 0.28
+    state qi: Number = 0.64
+    state slot_a: String = "青龙月刃"
+    state slot_a_qty: Int = 1
+    state slot_b: String = "玄铁护盾"
+    state slot_b_qty: Int = 1
+    state slot_c: String = "回春丹"
+    state slot_c_qty: Int = 4
+    state drag_label: String = "青龙月刃"
+    state transfer_rejected: Bool = false
+    state transfer_target: RowKey? = null
+    state transfer_log: String = "Drag a slot, Shift-click to quick transfer, or Ctrl-click to split."
+    state rtl_mode: Bool = true
+
+    let active_speaker = dialogue_step == 1 ? "关羽 · 武将" : "谋士 · 墨玄"
+    let active_title = dialogue_step == 1 ? "青龙月刃" : "长坂坡前锋"
+    let active_portrait: AssetRef<Image> = dialogue_step == 1 ? "@fret_ui/stories/assets/kenney/hero_knight.png" : "@fret_ui/stories/assets/kenney/hero_mage.png"
+    let active_rich = dialogue_step == 1 ? rich(
+        [
+            span("敌军重甲已裂。施放 "),
+            span("破甲 / Sunder", color: $game::GameTokens.accent, font_weight: 700),
+            span(" 后全队暴击提升 "),
+            span("+25% 伤害", color: $game::GameTokens.signal.danger, font_weight: 700),
+            span("，即刻突围！"),
+        ],
+    ) : dialogue_step == 2 ? rich(
+        [
+            span("阵势已稳固。护盾挡御 "),
+            span("340 护甲", color: $game::GameTokens.resource.shield, font_weight: 700),
+            span("，并保 "),
+            span("真气 · Qi", color: $game::GameTokens.resource.mana, font_weight: 700),
+            span(" 用于反击。"),
+        ],
+    ) : rich(
+        [
+            span("前方坡道有重甲守军。先以 "),
+            span("破甲 / Sunder", color: $game::GameTokens.accent, font_weight: 700),
+            span(" 削弱 "),
+            span("30% 护甲", color: $game::GameTokens.signal.danger, font_weight: 700),
+            span("，再连 "),
+            span("弱甲 / Vulnerable", color: $game::GameTokens.signal.warning, font_weight: 700),
+            span(" 绝技。"),
+        ],
+    )
+
+    scroll_view(
+        w: $view.w,
+        h: $view.h,
+        axis: .y,
+        overscroll: .contain,
+        bg: $game::GameTokens.curtain,
+        color: $game::GameTokens.ink,
+    )
+        @theme(
+            apply: $env.prefers_high_contrast || theme_name == "high-contrast" ? game::hud_high_contrast : theme_name == "light" || theme_name == "pine" || $env.color_scheme == "light" ? game::hud_parchment_rpg : null,
+        ) {
+        col(w: 100%, h: .fit, pad: 20dp, gap: 16dp) {
+            grid(w: 100%, cols: [1.1fr, 0.9fr], gap: 16dp) @container(axis: .inline) {
+                when container.w < 680dp { cols: [1fr] }
+                col(w: 100%, skin: game::HudPanelSkin, pad: 14dp, gap: 12dp) {
+                    game::HudLabel(label: "Nested Hover-Lock Glossary", heading: true)
+                    text(
+                        "Hover or open the status term for 600ms to lock the card and inspect nested keywords.",
+                        w: 100%,
+                        color: $game::GameTokens.muted,
+                        font_size: $game::GameTokens.font_size.caption,
+                        overflow_wrap: .anywhere,
+                    )
+                    row(w: 100%, gap: 12dp, align_y: .center, wrap: true) {
+                        game::GlossaryTooltip &tip(
+                            title: "破甲 · Sunder",
+                            category: "STATUS EFFECT",
+                            trigger_label: "破甲 / Sunder",
+                            lock_delay: 600ms,
+                            open <=> parent_tip_open,
+                            body: rich(
+                                [
+                                    span("Reduces target armor by "),
+                                    span(
+                                        "30%",
+                                        color: $game::GameTokens.signal.danger,
+                                        font_weight: 700,
+                                    ),
+                                    span(" for 6 s and opens targets to "),
+                                    span(
+                                        "弱甲 / Vulnerable",
+                                        color: $game::GameTokens.accent,
+                                        font_weight: 700,
+                                    ),
+                                    span(" bursts."),
+                                ],
+                            ),
+                        ) {
+                            row(w: 100%, gap: 6dp, align_y: .center, wrap: true) {
+                                text(
+                                    "Related term:",
+                                    color: $game::GameTokens.muted,
+                                    font_size: $game::GameTokens.font_size.caption,
+                                )
+                                game::GlossaryTooltip(
+                                    title: "弱甲 · Vulnerable",
+                                    category: "NESTED KEYWORD",
+                                    trigger_label: "弱甲 / Vulnerable",
+                                    lock_delay: 600ms,
+                                    side: .Right,
+                                    summary: "Increases incoming physical and elemental damage by +25% for 4 s.",
+                                )
+                            }
+                            row(w: 100%, align_x: .end) {
+                                game::HudButton(label: "Close Glossary") {
+                                    on press => set parent_tip_open = false
+                                }
+                            }
+                        }
+                        game::HudButton(
+                            label: "Open Glossary",
+                            primary: true,
+                            disabled: parent_tip_open,
+                        ) {
+                            on press => set parent_tip_open = true
+                        }
+                    }
+                    text(
+                        f"Locked: {&tip.locked ? "Yes" : "No"} · Lock: {&tip.lock_progress * 100.0:.0}% · Stack depth: {&tip.stack_depth}",
+                        role: .status,
+                        color: $game::GameTokens.accent,
+                        font_size: $game::GameTokens.font_size.caption,
+                        font_numeric: .tabular,
+                    )
+                }
+
+                col(w: 100%, skin: game::HudPanelSkin, pad: 14dp, gap: 12dp) {
+                    game::HudLabel(label: "Neo-Chinese Vertical Nameplates", heading: true)
+                    text(
+                        "Vertical writing_mode: .vertical_rl with upright CJK glyphs alongside mixed chapter numbering.",
+                        w: 100%,
+                        color: $game::GameTokens.muted,
+                        font_size: $game::GameTokens.font_size.caption,
+                        overflow_wrap: .anywhere,
+                    )
+                    row(w: 100%, gap: 16dp, align_x: .center, align_y: .start, wrap: true) {
+                        game::VerticalNameplate(
+                            title: "青龙月刃",
+                            subtitle: "武将 · 关羽",
+                            seal: "武",
+                            orientation: .Upright,
+                            crisp: true,
+                        )
+                        game::VerticalNameplate(
+                            title: "三回 · 长坂坡",
+                            subtitle: "战志 · 演武",
+                            seal: "卷",
+                            orientation: .Mixed,
+                            crisp: true,
+                        )
+                    }
+                }
+            }
+
+            col(w: 100%, skin: game::HudPanelSkin, pad: 14dp, gap: 12dp) {
+                row(w: 100%, distribute: .space_between, align_y: .center, gap: 10dp, wrap: true) {
+                    game::HudLabel(label: "RichText Narrative Dialogue", heading: true, w: .fit)
+                    text(
+                        f"Reveal: {&dialogue.progress * 100.0:.0}% · {&dialogue.revealed_chars} chars · {&dialogue.is_revealing ? "Revealing" : "Complete"}",
+                        role: .status,
+                        color: $game::GameTokens.accent,
+                        font_size: $game::GameTokens.font_size.caption,
+                        font_numeric: .tabular,
+                    )
+                }
+                game::DialogueBox &dialogue(
+                    w: 100%,
+                    speaker: active_speaker,
+                    speaker_title: active_title,
+                    portrait: active_portrait,
+                    rich_line: active_rich,
+                    choices: dialogue_choices,
+                    speed: 38.0,
+                    instant: instant_reveal,
+                    respect_safe_area: false,
+                ) {
+                    on choose(id) => {
+                        set dialogue_step = id == 1u64 ? 1 : 2
+                        set instant_reveal = false
+                        set dialogue_note = id == 1u64 ? "Triggered branch: 破甲突袭 (Sunder Strike)" : "Triggered branch: 青龙护阵 (Dragon Ward)"
+                    }
+                    on advance => {
+                        set dialogue_step = (dialogue_step + 1) % 3
+                        set instant_reveal = true
+                        set dialogue_note = f"Advanced to line #{dialogue_step + 1}"
+                    }
+                }
+                row(w: 100%, gap: 8dp, align_y: .center, wrap: true) {
+                    game::HudButton(label: instant_reveal ? "Replay Typewriter" : "Skip Reveal") {
+                        on press => {
+                            set instant_reveal = !instant_reveal
+                            set dialogue_note = instant_reveal ? "Skipped typewriter reveal" : "Replaying typewriter reveal"
+                        }
+                    }
+                    game::HudButton(label: "Next Line", primary: true) {
+                        on press => {
+                            set dialogue_step = (dialogue_step + 1) % 3
+                            set instant_reveal = false
+                            set dialogue_note = f"Line #{dialogue_step + 1} active"
+                        }
+                    }
+                    text(
+                        dialogue_note,
+                        w: clamp(180dp, 1fr, .unbounded),
+                        color: $game::GameTokens.muted,
+                        font_size: $game::GameTokens.font_size.caption,
+                        overflow_wrap: .anywhere,
+                    )
+                }
+            }
+
+            grid(w: 100%, cols: [1fr, 1fr], gap: 16dp) @container(axis: .inline) {
+                when container.w < 680dp { cols: [1fr] }
+                game::InventoryGridRoot(w: 100%, label: "Warband Pack") {
+                    game::HudLabel(label: "SlotTransfer & DragOverlay", heading: true)
+                    game::InventoryGridTransfer &pack(
+                        w: 100%,
+                        label: "Warband transfer slots",
+                        drag_label: drag_label,
+                        preview_rejected: transfer_rejected,
+                        preview_target: transfer_target,
+                    ) {
+                        on pickup(id) => {
+                            set drag_label = id == 1u64 ? slot_a : id == 2u64 ? slot_b : f"{slot_c} x{slot_c_qty}"
+                            set transfer_log = f"Picked up slot #{id}"
+                        }
+                        on preview(intent) => {
+                            set transfer_target = intent.to
+                            set transfer_rejected = intent.from == intent.to
+                        }
+                        on cancel(_) => {
+                            set transfer_target = null
+                            set transfer_rejected = false
+                            set transfer_log = "Transfer cancelled"
+                        }
+                        on transfer(intent) => {
+                            if intent.from == intent.to {
+                                set transfer_log = f"Kept slot #{intent.from} in place"
+                            } else if (intent.from == 1u64 && intent.to == 2u64) || (
+                                intent.from == 2u64 && intent.to == 1u64
+                            ) {
+                                let prev_a = slot_a
+                                let prev_a_qty = slot_a_qty
+                                set slot_a = slot_b
+                                set slot_a_qty = slot_b_qty
+                                set slot_b = prev_a
+                                set slot_b_qty = prev_a_qty
+                                set transfer_log = f"Transferred slot #{intent.from} -> #{intent.to}"
+                            } else if (intent.from == 1u64 && intent.to == 3u64) || (
+                                intent.from == 3u64 && intent.to == 1u64
+                            ) {
+                                let prev_a = slot_a
+                                let prev_a_qty = slot_a_qty
+                                set slot_a = slot_c
+                                set slot_a_qty = slot_c_qty
+                                set slot_c = prev_a
+                                set slot_c_qty = prev_a_qty
+                                set transfer_log = f"Transferred slot #{intent.from} -> #{intent.to}"
+                            } else if (intent.from == 2u64 && intent.to == 3u64) || (
+                                intent.from == 3u64 && intent.to == 2u64
+                            ) {
+                                let prev_b = slot_b
+                                let prev_b_qty = slot_b_qty
+                                set slot_b = slot_c
+                                set slot_b_qty = slot_c_qty
+                                set slot_c = prev_b
+                                set slot_c_qty = prev_b_qty
+                                set transfer_log = f"Transferred slot #{intent.from} -> #{intent.to}"
+                            }
+                            set transfer_target = null
+                            set transfer_rejected = false
+                        }
+                        on quick_transfer(id) => {
+                            if id == 1u64 {
+                                let prev_a = slot_a
+                                let prev_a_qty = slot_a_qty
+                                set slot_a = slot_b
+                                set slot_a_qty = slot_b_qty
+                                set slot_b = prev_a
+                                set slot_b_qty = prev_a_qty
+                                set transfer_log = "quick_transfer: swapped slot #1 <-> #2"
+                            } else if id == 2u64 {
+                                let prev_b = slot_b
+                                let prev_b_qty = slot_b_qty
+                                set slot_b = slot_c
+                                set slot_b_qty = slot_c_qty
+                                set slot_c = prev_b
+                                set slot_c_qty = prev_b_qty
+                                set transfer_log = "quick_transfer: swapped slot #2 <-> #3"
+                            } else {
+                                let prev_c = slot_c
+                                let prev_c_qty = slot_c_qty
+                                set slot_c = slot_a
+                                set slot_c_qty = slot_a_qty
+                                set slot_a = prev_c
+                                set slot_a_qty = prev_c_qty
+                                set transfer_log = "quick_transfer: swapped slot #3 <-> #1"
+                            }
+                        }
+                        on split_transfer(id) => {
+                            if id == 1u64 {
+                                set slot_a_qty = slot_a_qty > 1 ? slot_a_qty - 1 : 2
+                                set transfer_log = f"split_transfer: {slot_a} stack now x{slot_a_qty}"
+                            } else if id == 2u64 {
+                                set slot_b_qty = slot_b_qty > 1 ? slot_b_qty - 1 : 2
+                                set transfer_log = f"split_transfer: {slot_b} stack now x{slot_b_qty}"
+                            } else {
+                                set slot_c_qty = slot_c_qty > 1 ? slot_c_qty - 1 : 4
+                                set transfer_log = f"split_transfer: {slot_c} stack now x{slot_c_qty}"
+                            }
+                        }
+                        fill drag_overlay(dragging: dragging) {
+                            text(
+                                dragging ? f"Moving: {drag_label}" : drag_label,
+                                color: $game::GameTokens.accent,
+                                font_size: $game::GameTokens.font_size.caption,
+                                font_weight: 700,
+                                a11y: .decorative,
+                            )
+                        }
+                        game::ItemSlotTransferTarget(
+                            id: 1u64,
+                            label: slot_a,
+                            rarity: .Legendary,
+                            quantity: slot_a_qty > 1 ? slot_a_qty : null,
+                            w: clamp(92dp, 1fr, 160dp),
+                        )
+                        game::ItemSlotTransferTarget(
+                            id: 2u64,
+                            label: slot_b,
+                            rarity: .Epic,
+                            quantity: slot_b_qty > 1 ? slot_b_qty : null,
+                            w: clamp(92dp, 1fr, 160dp),
+                        )
+                        game::ItemSlotTransferTarget(
+                            id: 3u64,
+                            label: slot_c,
+                            rarity: .Rare,
+                            quantity: slot_c_qty > 1 ? slot_c_qty : null,
+                            w: clamp(92dp, 1fr, 160dp),
+                        )
+                    }
+                    row(w: 100%, gap: 8dp, wrap: true) {
+                        game::HudButton(label: "Quick Transfer") {
+                            on press => {
+                                let prev_a = slot_a
+                                let prev_a_qty = slot_a_qty
+                                set slot_a = slot_b
+                                set slot_a_qty = slot_b_qty
+                                set slot_b = prev_a
+                                set slot_b_qty = prev_a_qty
+                                set transfer_log = "quick_transfer: swapped primary gear slots"
+                            }
+                        }
+                        game::HudButton(label: "Split Stack") {
+                            on press => {
+                                set slot_c_qty = slot_c_qty > 1 ? slot_c_qty - 1 : 4
+                                set transfer_log = f"split_transfer: {slot_c} stack now x{slot_c_qty}"
+                            }
+                        }
+                    }
+                    game::InventoryGridDetails(
+                        label: f"{transfer_log} · Dragging: {&pack.dragging ? "Active" : "Idle"}",
+                    )
+                }
+
+                col(w: 100%, skin: game::HudPanelSkin, pad: 14dp, gap: 12dp) {
+                    game::HudLabel(label: "Slanted Combat Vitals (-12deg)", heading: true)
+                    game::CombatVitalsRoot(w: 100%, pad: 0dp, border_width: 0dp, bg: .transparent) {
+                        game::CombatVitalsResource(
+                            label: "气血 · HP",
+                            kind: .Health,
+                            current: hp,
+                            ghost: hp_ghost,
+                            shield: shield,
+                            readout: f"{hp * 1200.0:.0} / 1200",
+                        ) {
+                            game::CombatVitalsReadout()
+                            game::CombatVitalsTrack(slant: -12deg) {
+                                game::CombatVitalsTrail()
+                                game::CombatVitalsFill()
+                            }
+                        }
+                        game::CombatVitalsResource(
+                            label: "真气 · Qi",
+                            kind: .Mana,
+                            current: qi,
+                            readout: f"{qi * 100.0:.0} / 100",
+                        ) {
+                            game::CombatVitalsReadout()
+                            game::CombatVitalsTrack(segmented: true, slant: -12deg)
+                        }
+                    }
+                    row(w: 100%, gap: 8dp, wrap: true) {
+                        game::HudButton(label: "Sunder Hit (-15%)") {
+                            on press => {
+                                set hp_ghost = hp
+                                set hp = max(0.12, hp - 0.15)
+                                set shield = max(0.0, shield - 0.12)
+                            }
+                        }
+                        game::HudButton(label: "Channel Qi") {
+                            on press => {
+                                set hp = min(1.0, hp + 0.14)
+                                set shield = min(0.55, shield + 0.15)
+                                set qi = qi < 0.9 ? min(1.0, qi + 0.18) : 0.45
+                            }
+                        }
+                    }
+                }
+            }
+
+            col(w: 100%, skin: game::HudPanelSkin, pad: 14dp, gap: 12dp) {
+                row(w: 100%, distribute: .space_between, align_y: .center, gap: 10dp, wrap: true) {
+                    game::HudLabel(label: "RTL Mirroring & CJK Specimen", heading: true, w: .fit)
+                    game::HudButton(
+                        label: rtl_mode ? "Direction: RTL (Switch to LTR)" : "Direction: LTR (Switch to RTL)",
+                        primary: true,
+                    ) {
+                        on press => set rtl_mode = !rtl_mode
+                    }
+                }
+                col(
+                    w: 100%,
+                    pad: 12dp,
+                    gap: 10dp,
+                    direction: rtl_mode ? .rtl : .ltr,
+                    bg: $game::GameTokens.band,
+                    border: {
+                        width: $game::GameTokens.outline_width,
+                        color: $game::GameTokens.outline,
+                    },
+                    radius: $game::GameTokens.radius,
+                ) {
+                    row(w: 100%, gap: 10dp, align_y: .center, wrap: true) {
+                        Icon(
+                            glyph: $Icons.arrow_right,
+                            size: 16dp,
+                            color: $game::GameTokens.accent,
+                            mirror_rtl: true,
+                            a11y: .decorative,
+                        )
+                        text(
+                            "破甲追击 · Sunder Tracker · BiDi HUD Flow",
+                            w: clamp(160dp, 1fr, .unbounded),
+                            font_weight: 600,
+                            overflow_wrap: .anywhere,
+                        )
+                        Icon(
+                            glyph: $Icons.chevron_right,
+                            size: 16dp,
+                            color: $game::GameTokens.muted,
+                            mirror_rtl: true,
+                            a11y: .decorative,
+                        )
+                    }
+                    game::CombatVitalsResource(
+                        label: "战线推进 · Frontline Advance",
+                        kind: .Stamina,
+                        current: 0.68,
+                        readout: "68%",
+                    ) {
+                        game::CombatVitalsReadout()
+                        game::CombatVitalsTrack(slant: -12deg)
+                    }
+                }
+            }
+        }
+    }
+}

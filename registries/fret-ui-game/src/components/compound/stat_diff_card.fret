@@ -14,6 +14,20 @@ export struct StatDiff {
     lower_is_better: Bool = false
 }
 
+fn quantize_stat_number(value: Number) -> Number {
+    let quantized = round(value * 100.0) / 100.0
+    abs(quantized) < 0.0005 ? 0.0 : quantized
+}
+
+fn format_stat_number(value: Number) -> String {
+    let clean = quantize_stat_number(value)
+    let whole = round(clean)
+    let tenths = round(clean * 10.0)
+    abs(clean - whole) < 0.005 ? f"{abs(whole) < 0.5 ? 0.0 : whole:.0}" : abs(clean * 10.0 - tenths) < 0.05 ? f"{abs(
+        tenths,
+    ) < 0.5 ? 0.0 : clean:.1}" : f"{clean:.2}"
+}
+
 // Single source of truth for the 4-column track geometry shared by Header and Row.
 component StatDiffColumns(...root: Props<Layout, Paint, Typography, A11y>) {
     grid(
@@ -127,8 +141,8 @@ export component StatDiffCardRow(stat: StatDiff, ...root: Props<Layout, Paint, T
             overflow_wrap: .anywhere,
         )
         slot {
-            StatDiffCardValue(readout: f"{stat.equipped}{stat.unit}")
-            StatDiffCardValue(readout: f"{stat.candidate}{stat.unit}")
+            StatDiffCardValue(readout: f"{format_stat_number(stat.equipped)}{stat.unit}")
+            StatDiffCardValue(readout: f"{format_stat_number(stat.candidate)}{stat.unit}")
             slot delta {
                 StatDiffCardDelta(stat: stat)
             }
@@ -172,12 +186,13 @@ export component StatDiffCardDelta(
 ) {
     consume stat_panel as on_panel
     consume prefer_low as lower_is_better
-    let raw_delta = stat.candidate - stat.equipped
-    let delta = abs(raw_delta) < 0.05 ? 0.0 : raw_delta
+    let equipped = quantize_stat_number(stat.equipped)
+    let candidate = quantize_stat_number(stat.candidate)
+    let delta = quantize_stat_number(candidate - equipped)
     let prefer_lower = lower_is_better || stat.lower_is_better
     let improvement = prefer_lower ? -delta : delta
     let sign = delta > 0.0 ? "+" : ""
-    let change = f"{sign}{delta:.1}{stat.unit}"
+    let change = f"{sign}{format_stat_number(delta)}{stat.unit}"
     let cue = delta == 0.0 ? "" : delta > 0.0 ? "▲ " : "▼ "
     let meaning = improvement == 0.0 ? unchanged_label : improvement > 0.0 ? better_label : worse_label
     let ink = improvement == 0.0 ? $GameTokens.muted : improvement > 0.0 ? $GameTokens.resource.health : $GameTokens.signal.danger

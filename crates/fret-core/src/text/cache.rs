@@ -9,6 +9,7 @@ mod overlay_paint;
 mod prompts;
 mod run_paint;
 mod short;
+mod vertical;
 pub use fallback::CjkLocale;
 
 use std::{
@@ -56,7 +57,7 @@ use super::{
     FontVariationSettings, LineHeight, RegisteredFontFace, ResolvedTextStyle, RichSpan,
     RichSpanHit, RichText, RichToken, SemanticTextRun, TextBlock, TextBoxTrim, TextContent,
     TextDecorationLine, TextDirection, TextLayout, TextModifierUnit, TextOverflow,
-    TextPresentation, TextStyle, TextVerticalAlign, VisibleCharsMode,
+    TextPresentation, TextStyle, TextVerticalAlign, VisibleCharsMode, WritingMode,
     bidi::BidiMap,
     font_db::{copy_blob, single_face},
     geometry::{DisplayMap, EditGeometry, MaskMap, PreparedTextGeometry},
@@ -265,6 +266,7 @@ records! {
     struct CachedTextLayout {
         run_revision:u64, font_rev: Option<u64>, text: String,
         private_fingerprint: Option<(usize, u64, u64)>, style: TextStyle, layout: Arc<TextLayout>,
+        columns: Option<Box<vertical::Columns>>,
         numeric: Option<NumericLine>, canonical_width: Option<f32>,
         presentation: TextPresentation, map: Option<Arc<DisplayMap>>, line_x: [f32; 2],
         explicit_isolates: bool,
@@ -366,6 +368,9 @@ impl CachedTextLayout {
     }
 
     fn height(&self) -> f32 {
+        if let Some(columns) = &self.columns {
+            return columns.size[1];
+        }
         self.numeric.map_or_else(
             || self.layout.height() / self.layout.scale(),
             |line| line.height,
@@ -443,6 +448,12 @@ impl CachedTextLayout {
     }
 
     fn block(&self, editing: bool) -> TextBlock {
+        if self.columns.is_some() {
+            return TextBlock {
+                height: self.height(),
+                top_trim: 0.,
+            };
+        }
         if let Some(line) = self.numeric {
             return line
                 .measured
@@ -473,6 +484,9 @@ impl CachedTextLayout {
         snap: Option<PixelSnap>,
         editing: bool,
     ) -> [f32; 2] {
+        if let Some(columns) = &self.columns {
+            return [content.x + content.width - columns.size[0], content.y];
+        }
         let block = if align == TextVerticalAlign::Top
             && self.cap_trim.is_none()
             && self.editor_line(&self.layout).is_none()
@@ -599,7 +613,13 @@ impl CachedTextLayout {
             .filter(|_| !editing)
             .map(TextLayout::width);
         let width = self.line_width.flatten().map(f32::from_bits);
-        display_lines(
+        let vertical = self
+            .columns
+            .as_deref()
+            .zip(self.rich.as_deref())
+            .into_iter()
+            .flat_map(move |(columns, rich)| columns.boxes(rich, reveal));
+        let horizontal = display_lines(
             &self.layout,
             (&self.text, self.map.as_deref()),
             limit,
@@ -627,7 +647,14 @@ impl CachedTextLayout {
                     ),
                 ))
             })
-        })
+        });
+        vertical.chain(
+            self.columns
+                .is_none()
+                .then_some(horizontal)
+                .into_iter()
+                .flatten(),
+        )
     }
 
     fn estimated_bytes(&self) -> usize {
@@ -650,6 +677,7 @@ impl CachedTextLayout {
             .saturating_mul(1 + usize::from(self.probe.is_some()))
             .saturating_add(
                 self.text.capacity()
+                    + self.columns.as_ref().map_or(0, |c| c.bytes())
                     + self.glyphs.capacity() * size_of::<PositionedGlyph>()
                     + self.runs.capacity() * size_of::<GlyphRunPaint>()
                     + self.paint_spans.allocated_bytes()
@@ -1285,7 +1313,9 @@ impl TextShaper {
         } else {
             full_text
         };
-        let plain_public = (usage.shared || usage.numeric_width.is_some())
+        let vertical = style.writing_mode == WritingMode::VerticalRl;
+        let plain_public = !vertical
+            && (usage.shared || usage.numeric_width.is_some())
             && rich.is_none()
             && presentation.reveal_allowed();
         let numeric_width = usage.numeric_width.filter(|_| {
@@ -1296,8 +1326,10 @@ impl TextShaper {
         });
         // Check editability before shaping_key drops it. Public and private
         // occupants of the same retained node must not reuse one another's Arc.
-        let shareable =
-            usage.shared && rich.is_none() && presentation == TextPresentation::default();
+        let shareable = !vertical
+            && usage.shared
+            && rich.is_none()
+            && presentation == TextPresentation::default();
         let presentation = presentation.shaping_key();
         let private_fingerprint = presentation
             .revealed
@@ -1401,6 +1433,7 @@ impl TextShaper {
             text.clone_into(&mut entry.text);
         }
         entry.style = style.to_cached();
+        entry.columns = None;
         entry.content_widths = None;
         entry.intrinsic_sizes = [None; 2];
         entry.line_width = None;
@@ -1503,6 +1536,9 @@ impl TextShaper {
             style,
             scale,
         );
+        if vertical {
+            layout.break_all_lines(None);
+        }
         entry.layout_bytes = entry.layout_bytes.max(layout_bytes(layout));
         let admit_shape = short.is_some()
             && usage
@@ -1851,6 +1887,16 @@ impl TextShaper {
     }
 
     fn measure(&mut self, entry: &mut CachedTextLayout, available: AvailableSpace) -> MeasuredText {
+        if entry.style.writing_mode == WritingMode::VerticalRl {
+            return self.columns(
+                entry,
+                match available {
+                    AvailableSpace::Definite(h) => Some(h),
+                    AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
+                },
+                None,
+            );
+        }
         let single_line_ellipsis = !entry.presentation.single_line
             && !entry.style().wraps()
             && is_single_line_ellipsis(entry.style());
@@ -2540,6 +2586,10 @@ impl TextLayoutCache {
             ),
             || self.trees.get(&key.0)?.isolates.get(&key.1),
         );
+        if entry.style.writing_mode == WritingMode::VerticalRl {
+            self.shaper.columns(entry, Some(bounds.height), None);
+            return Some((self.entries.finish(key), bounds));
+        }
         let width = entry.width_key(Some(bounds.width), entry.layout.scale());
         self.shaper.reflow(entry, width);
         if prepare_ellipsis
@@ -2819,6 +2869,14 @@ impl TextLayoutCache {
         let (entry, _) = self.geometry(tree, id, false)?;
         let metrics = (!entry.presentation.is_masked()).then(|| {
             let layout = &entry.layout;
+            if let Some(columns) = &entry.columns {
+                return FullTextMetrics {
+                    size: columns.full_size,
+                    lines: columns.full_lines(),
+                    max_lines: entry.style.max_lines.map(|n| n.get() as usize),
+                    overflow: entry.style.text_overflow,
+                };
+            }
             let (width, height, lines) = entry.numeric.map_or_else(
                 || {
                     let lines = layout.len();
@@ -2972,12 +3030,16 @@ impl TextLayoutCache {
         self.geometry(tree, id, true)
             .filter(|(entry, _)| entry.rich.is_some())
             .into_iter()
-            .flat_map(move |(entry, _)| {
+            .flat_map(move |(entry, bounds)| {
+                let left = entry
+                    .columns
+                    .as_ref()
+                    .map_or(0., |columns| bounds.width - columns.size[0]);
                 let preserve_text = entry.preserve_lines(has_edit, presentation.editable);
                 let top_trim = entry.block(preserve_text).top_trim;
                 entry
                     .inline_rects(preserve_text, reveal)
-                    .map(move |(slot, rect)| (slot, rect.translated([0.0, -top_trim])))
+                    .map(move |(slot, rect)| (slot, rect.translated([left, -top_trim])))
             })
     }
 
@@ -3015,6 +3077,15 @@ impl TextLayoutCache {
                     return None;
                 }
             }
+            let reveal = after_shape_limit(style, presentation, &entry.text);
+            if let Some(columns) = &entry.columns {
+                return columns.link_at(
+                    rich,
+                    [point[0] - origin_x, point[1] - origin_y],
+                    [origin_x - outer.x, origin_y - outer.y],
+                    reveal,
+                );
+            }
             let scale = entry.layout.scale();
             let [x, y] = [(point[0] - origin_x) * scale, (point[1] - origin_y) * scale];
             let marker = (!keep_full)
@@ -3022,7 +3093,6 @@ impl TextLayoutCache {
                 .flatten();
             let limit = entry.style.max_lines.filter(|_| !keep_full);
             let width = entry.line_width.flatten().map(f32::from_bits);
-            let reveal = after_shape_limit(style, presentation, &entry.text);
             for (line, cut) in display_lines(
                 &entry.layout,
                 (&entry.text, entry.map.as_deref()),
@@ -3121,13 +3191,18 @@ impl TextLayoutCache {
             let mut variations = FontVariationSettings::new();
             let (style, scale) = display_shaping_style(style, false).normalized(scale, &mut variations);
             let available = max_width.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite);
-            let width = entry.width_key(max_width, entry.scale());
+            let width = if style.writing_mode == WritingMode::VerticalRl {
+                vertical::height_key(max_width)
+            } else {
+                entry.width_key(max_width, entry.scale())
+            };
             (entry.glyph_key == Some((width, false)) && entry.rich.is_none()
                 && entry.presentation == TextPresentation::default()
                 && entry.numeric.is_none_or(|line| line.fits(style, available))
                 && entry.matches(text, None, style, scale, self.shaper.font_db_rev)).then_some(&entry.glyphs)
         };
-        /// Returns the visual-order glyphs for a node at `max_width` in logical pixels.
+        /// Returns visual-order glyphs for the given inline extent in logical pixels.
+        /// For vertical display text, `max_width` is the available column height.
         ///
         /// Each [`PositionedGlyph`]'s `(x, y)` is the **pen/baseline origin** in logical y-down pixels
         /// relative to the text node's top-left corner (matching `parley::GlyphRun::positioned_glyphs`).
@@ -3141,6 +3216,7 @@ impl TextLayoutCache {
         ) -> bool = {
             let Some(TextContent::Plain(value)) = tree.shaping_text_content(id) else { return true; };
             let (bounds, style) = tree.text_layout_inputs_at(id, outer, root_font_size);
+            if style.writing_mode == WritingMode::VerticalRl { return true; }
             let y = bounds.y + offset[1];
             let margin = 2.0 * style.font_size.max(DEFAULT_ROOT_FONT_SIZE)
                 + style.shadow.map_or(0.0, |shadow| shadow.offset[1].abs().max(0.0))
@@ -3186,6 +3262,7 @@ impl TextLayoutCache {
     }
 
     /// Measures a Taffy probe in logical pixels at `scale` physical pixels per logical pixel.
+    /// For vertical text, pass the inline constraint (available height) as `available_width`.
     pub fn measure_intrinsic<'a>(
         &mut self,
         key: (TreeId, NodeId),
@@ -3256,7 +3333,7 @@ impl TextLayoutCache {
         scale: f32,
         layout_leaf: bool,
     ) -> Option<MeasuredText> {
-        if self.measured.budget() == 0 {
+        if style.writing_mode == WritingMode::VerticalRl || self.measured.budget() == 0 {
             return None;
         }
         let isolates = self
@@ -3712,11 +3789,15 @@ impl TextLayoutCache {
                 }
             },
         );
-        let scale = entry.scale();
         let modifier_unit = style
             .text_modifier_range
             .map(|modifier| modifier.unit)
             .filter(|_| !presentation.is_private());
+        if entry.style.writing_mode == WritingMode::VerticalRl {
+            self.shaper.columns(entry, max_width, modifier_unit);
+            return entries.finish(key);
+        }
+        let scale = entry.scale();
         let width = entry.width_key(max_width, scale);
         let preserve_text = entry
             .preserve_lines(purpose == ShapePurpose::Edit, presentation.editable)
@@ -4010,7 +4091,16 @@ impl TextLayoutCache {
             (tree.id(), id),
             content,
             style,
-            (Some(bounds.width), scale),
+            (
+                Some(
+                    if style.writing_mode == WritingMode::VerticalRl && !presentation.editable {
+                        bounds.height
+                    } else {
+                        bounds.width
+                    },
+                ),
+                scale,
+            ),
             presentation,
             (
                 if edit.is_some() {
@@ -4026,6 +4116,7 @@ impl TextLayoutCache {
             text_clip_axes(tree, id, visible, (style, presentation), entry);
         if edit.is_none()
             && axes == [false; 2]
+            && entry.columns.is_none()
             && entry.runs.is_empty()
             && reveal.is_none()
             && style.inline_token_paints.is_empty()
@@ -4424,6 +4515,14 @@ fn text_clip_axes(
     entry: &CachedTextLayout,
 ) -> ([bool; 2], bool, bool) {
     let mut axes = tree.styles.clip_axes(id);
+    if let Some(columns) = &entry.columns {
+        if columns.size[0] > bounds.width + LAYOUT_WIDTH_FLOAT_TOLERANCE
+            || columns.size[1] > bounds.height + LAYOUT_WIDTH_FLOAT_TOLERANCE
+        {
+            axes = [true; 2];
+        }
+        return (axes, true, false);
+    }
     let editor_line = entry.editor_line(&entry.layout);
     let scale = entry.scale();
     let full_width = entry
@@ -4490,6 +4589,10 @@ fn paint_entry_glyphs_and_marks(
     fill: fret_render::Color,
     reveal: Option<usize>,
 ) {
+    if let Some(columns) = &entry.columns {
+        columns.paint(out, entry, glyph_paint, fill, reveal);
+        return;
+    }
     if entry.runs.is_empty() {
         for (range, _) in visible_glyphs(entry, 0..entry.glyphs.len(), reveal) {
             glyph_paint.paint(out, &entry.glyphs, range, fill);

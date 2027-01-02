@@ -8,7 +8,7 @@ use std::{
 
 use fret_loader::{
     NULLABLE_TYPE_BIT, OP_LOAD_CONTEXT, OP_LOAD_PARAM, OP_LOAD_STATE, TY_BOOL_ID, TY_INT_ID,
-    TY_NUMBER_ID, TY_STRING_ID, type_assignable_to_slot,
+    TY_NUMBER_ID, TY_RATIO_ID, TY_STRING_ID, type_assignable_to_slot,
 };
 use smallvec::SmallVec;
 use smol_str::SmolStr;
@@ -203,6 +203,8 @@ impl Native {
             .and_then(|value| mount.native_output_value(ty, &value))
             .unwrap_or(match ty {
                 TY_BOOL_ID => UiValue::Bool(false),
+                TY_INT_ID => UiValue::I64(0),
+                TY_NUMBER_ID | TY_RATIO_ID => UiValue::F64(0.0),
                 TY_STRING_ID => UiValue::from(""),
                 _ => UiValue::Null,
             })
@@ -879,6 +881,7 @@ fn validate_native_output(
         "Bool" => TY_BOOL_ID,
         "Int" => TY_INT_ID,
         "Number" => TY_NUMBER_ID,
+        "Ratio" => TY_RATIO_ID,
         "String" => TY_STRING_ID,
         "List<String>"
             if mount.bundle.program.nominal_kind(ty)
@@ -1491,7 +1494,7 @@ impl MountedBundle {
 
     fn native_output_value(&self, ty: u16, value: &UiValue) -> Option<UiValue> {
         let value = match ty & !NULLABLE_TYPE_BIT {
-            TY_NUMBER_ID if *value != UiValue::Null => UiValue::F64(value.as_f64()?),
+            TY_NUMBER_ID | TY_RATIO_ID if *value != UiValue::Null => UiValue::F64(value.as_f64()?),
             TY_INT_ID if *value != UiValue::Null => UiValue::I64(value.as_i64()?),
             _ => value.clone(),
         };

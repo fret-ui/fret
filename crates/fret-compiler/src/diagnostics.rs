@@ -452,6 +452,24 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         summary: "wrapped headless Button/Toggle/Checkbox/Switch handles `on click` instead of keyboard-accessible `on press` / `on change`",
     },
     LintRuleSpec {
+        name: "overlay_open_change_bool",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Warn,
+        summary: "a component with an `open` parameter declares `event open_change()` with no Bool payload",
+    },
+    LintRuleSpec {
+        name: "unitless_length_or_duration_prop",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Warn,
+        summary: "an exported component parameter uses unitless Int or Number for a duration or length",
+    },
+    LintRuleSpec {
+        name: "directional_icon_requires_mirror_rtl",
+        group: LintGroup::Rtl,
+        default_level: LintLevel::Warn,
+        summary: "a directional icon omits explicit `mirror_rtl:` handling",
+    },
+    LintRuleSpec {
         name: "int_to_number_precision_loss",
         group: LintGroup::Craft,
         default_level: LintLevel::Warn,

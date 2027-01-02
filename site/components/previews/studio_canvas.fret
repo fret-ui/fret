@@ -1,5 +1,4 @@
 @fret(1)
-
 import "@fret_ui/studio" as studio
 
 extern readonly theme_name: String = "showcase.theme"
@@ -30,20 +29,17 @@ export component Demo() {
     )
         @theme(
             apply: [
-                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_high_contrast
-                    : theme_name == "pine" ? studio::slate_dark
-                    : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_light
-                    : studio::studio_dark,
-                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_app_high_contrast
-                    : theme_name == "pine" ? studio::studio_app_slate_dark
-                    : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_app_light
-                    : studio::studio_app_dark,
-                density_name == "compact" ? studio::compact
-                    : density_name == "comfortable" ? studio::studio_comfortable
-                    : studio::studio_standard,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_high_contrast : theme_name == "pine" ? studio::slate_dark : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_light : studio::studio_dark,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_app_high_contrast : theme_name == "pine" ? studio::studio_app_slate_dark : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_app_light : studio::studio_app_dark,
+                density_name == "compact" ? studio::compact : density_name == "comfortable" ? studio::studio_comfortable : studio::studio_standard,
             ],
         ) {
-        col(w: 100%, h: .fit, pad: $studio::StudioTokens.space.xl, gap: $studio::StudioTokens.space.lg) {
+        col(
+            w: 100%,
+            h: .fit,
+            pad: $studio::StudioTokens.space.xl,
+            gap: $studio::StudioTokens.space.lg,
+        ) {
             studio::NodeGraph(
                 title: "PBR Shader Graph",
                 h: 200dp,

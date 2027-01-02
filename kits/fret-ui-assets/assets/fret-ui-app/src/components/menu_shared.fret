@@ -112,12 +112,13 @@ export skin MenuEntrySkin(
 export skin MenuPanelSkin(
     min_width: Length = 8rem,
     translucent: Bool = false,
-    bottom_inset: Length = 0dp,
+    horizontal_inset: Length = 0dp,
+    vertical_inset: Length = 0dp,
 ) {
     ...PopupPanelSkin(menu: true, translucent: translucent)
-    let available = max(0dp, 100vw - 16dp)
+    let available = max(0dp, 100vw - 16dp - horizontal_inset)
     w: clamp(min(min_width, available), .fit, available)
-    h: clamp(0dp, .fit, min(30rem, max(0dp, 100vh - 24dp - bottom_inset)))
+    h: clamp(0dp, .fit, min(30rem, max(0dp, 100vh - 24dp - vertical_inset)))
     pad: 0dp
 }
 
@@ -745,8 +746,8 @@ export(package) component DropdownMenuShell<O>(
     inout? open: O,
     side: PopupSide = .Bottom,
     align: PopupAlign = .Start,
-    placement_gap: Int? = null,
-    placement_margin: Int = 4,
+    placement_gap: Length? = null,
+    placement_margin: Length = 4dp,
     menu_group: String? = null,
     close_on_select: Bool? = null,
     show_arrow: Bool = false,
@@ -765,10 +766,8 @@ export(package) component DropdownMenuShell<O>(
         default_open: default_open,
         side: anchor_side(side),
         align: anchor_align(align),
-        placement_gap: placement_gap != null ? 1dp * (placement_gap ?? 0) : (
-            show_arrow ? null : 4dp
-        ),
-        placement_margin: 1dp * placement_margin,
+        placement_gap: placement_gap != null ? placement_gap : (show_arrow ? null : 4dp),
+        placement_margin: placement_margin,
         menu_group: menu_group,
         close_on_select: close_on_select,
         safe_corridor: safe_corridor,

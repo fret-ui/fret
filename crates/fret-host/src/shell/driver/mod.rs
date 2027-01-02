@@ -2220,6 +2220,8 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
         #[cfg(target_os = "macos")]
         let _menu_scope = fret_platform_macos::MacOsPopup::defer_tracking();
+        #[cfg(target_os = "windows")]
+        self.session.modal_redraw.dispatch_due();
         self.drain_host_events(event_loop);
         #[cfg(target_os = "macos")]
         if let Some(menus) = &self.session.macos_menus {

@@ -26,7 +26,7 @@ import { light } from "@fret_ui/app/themes"
 import { DataGrid } from "@fret_ui/app"
 
 export component Main() {
-    DataGrid(viewport_height: 72, tile_width: 42, tile_height: 24, w: 300px) {
+    DataGrid(viewport_height: 72dp, tile_width: 42dp, tile_height: 24dp, w: 300px) {
         fill header {
             text("Assets")
         }

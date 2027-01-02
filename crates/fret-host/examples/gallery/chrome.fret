@@ -154,7 +154,7 @@ export component ShowcaseBar(view: String) {
                     Kbd(label: chrome_palette_shortcut ?? "Ctrl+Shift+P")
                 }
             }
-            PopoverRoot(open <=> customizer_open, side: .Bottom, align: .End, placement_gap: 6) {
+            PopoverRoot(open <=> customizer_open, side: .Bottom, align: .End, placement_gap: 6dp) {
                 PopoverTrigger(
                     label: "Customize",
                     size: .Sm,

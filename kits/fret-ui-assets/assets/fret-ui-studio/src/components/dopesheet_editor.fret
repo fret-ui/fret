@@ -9,6 +9,8 @@ import { StudioCanvas } from "./canvas_editors.fret"
 
 import { IconButton, StudioSelectionSkin } from "./icon_button.fret"
 
+import { StudioCollectionScrollBar } from "./scroll_area.fret"
+
 import { StudioTrackStateSkin } from "./timeline_editor_tracks.fret"
 
 export enum DopesheetViewMode { DopeSheet, Curves, Split }
@@ -269,13 +271,15 @@ export component DopesheetEditor(
         ...root,
     ) @container(axis: .inline) as export part editor: Skin<Paint> {
         when .high_contrast { border_color: $StudioTokens.border.strong }
-        scroll_view(
+        scroll_view &transport_scroll(
             w: 1fr,
             h: bar_height,
             axis: .y,
             overscroll: .contain,
             skin: StudioDopesheetToolbarSkin(bottom: false),
-        ) as export part transport: Skin<Paint> {
+        )
+            as export part transport: Skin<Paint>
+            @portal_host(space: .local, clip: .surface, modal: .surface) {
             when container.w < 800dp { h: max(64dp, 2rem + 12dp) }
             flow(
                 w: 1fr,
@@ -380,6 +384,9 @@ export component DopesheetEditor(
                     }
                 }
             }
+            stack(size: 100%, hit: .passthrough) @portal(to: &transport_scroll) {
+                StudioCollectionScrollBar(label: t("fret-ui-studio-timeline-view"))
+            }
         }
         row(w: 1fr, h: 1fr) {
             col(
@@ -409,13 +416,13 @@ export component DopesheetEditor(
                         color: $StudioTokens.text.secondary,
                     )
                 }
-                scroll_view(
+                scroll_view &headers_scroll(
                     key: "ds_headers",
                     w: 1fr,
                     h: clamp(0dp, sheet_height, 100% - ruler_height),
                     axis: .x,
                     a11y_label: t("fret-ui-studio-animation-tracks"),
-                ) {
+                ) @portal_host(space: .local, clip: .surface, modal: .surface) {
                     let row_action_size = studio_target($env.pointer_coarse, 22dp)
                     stack(
                         w: max(100%, track_width - $StudioTokens.border.divider_width),
@@ -516,6 +523,12 @@ export component DopesheetEditor(
                             }
                         }
                     }
+                    stack(size: 100%, hit: .passthrough) @portal(to: &headers_scroll) {
+                        StudioCollectionScrollBar(
+                            label: t("fret-ui-studio-animation-tracks"),
+                            orientation: .horizontal,
+                        )
+                    }
                 }
             }
             StudioCanvas(
@@ -537,13 +550,15 @@ export component DopesheetEditor(
                 }
             }
         }
-        scroll_view(
+        scroll_view &inspector_scroll(
             w: 1fr,
             h: bar_height,
             axis: .y,
             overscroll: .contain,
             skin: StudioDopesheetToolbarSkin(bottom: true),
-        ) as export part inspector: Skin<Paint> {
+        )
+            as export part inspector: Skin<Paint>
+            @portal_host(space: .local, clip: .surface, modal: .surface) {
             when container.w < 680dp { h: max(64dp, 2.5rem + 8dp) }
             flow(
                 w: 1fr,
@@ -627,6 +642,9 @@ export component DopesheetEditor(
                         }
                     }
                 }
+            }
+            stack(size: 100%, hit: .passthrough) @portal(to: &inspector_scroll) {
+                StudioCollectionScrollBar(label: t("fret-ui-studio-inspector"))
             }
         }
     }

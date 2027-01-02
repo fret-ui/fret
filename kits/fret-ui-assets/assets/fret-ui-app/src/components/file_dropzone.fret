@@ -147,7 +147,7 @@ export component FileDropzone(
             ),
             aria_errormessage: error != "" ? &dropzone_error : null,
         ) as export part target: Skin<Paint> {
-            on press => emit self::browse()
+            on click => emit self::browse()
             on drop => emit self::drop()
             col(w: 100%, align_x: .center, gap: 0.5rem, hit: .none) {
                 if show_icon {

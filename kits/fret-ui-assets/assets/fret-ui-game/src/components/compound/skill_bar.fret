@@ -9,6 +9,7 @@ import {
     HudLegibleTextSkin,
     HudSymbols,
     HudTypography,
+    hud_reduced_motion,
 } from "../primitives.fret"
 
 import {
@@ -212,7 +213,11 @@ export component SkillSlot(
     let scale = $GameViewportTokens.scale
     let coarse = $env.pointer_coarse
     let cd = clamp(0.0, cooldown, 1.0)
-    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
+    let snap = hud_reduced_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+        $GameTokens.high_contrast,
+    )
     let resolved_glyph = prompt_glyph(device, binding ?? "", gamepad_binding ?? (binding ?? ""))
     let quantity = charges != null && max_charges != null ? t(
         "fret-ui-game-skill-charges",
@@ -230,7 +235,7 @@ export component SkillSlot(
     col &trigger(
         skin: SkillSlotSkin(resource_shortage: activation.reason == ActivationReason::Resource),
         hit_slop: coarse ? 4dp : 0dp,
-        h: max(68dp * scale, 4.25rem + 8dp),
+        h: max(68dp * scale, (4.25rem + 8dp) * scale),
         w: clamp(72dp * scale, .fit, 180dp * scale),
         gap: 0dp,
         pad: 0dp,
@@ -265,9 +270,9 @@ export component SkillSlot(
                     }
                 }
             }
-            col(w: 100%, h: 100%, pad: $GameTokens.space_sm, hit: .none) {
+            col(w: 100%, h: 100%, pad: $GameTokens.space_sm * scale, hit: .none) {
                 slot face(activation: activation, selected: selected) {
-                    col(w: .fill, h: .fill, gap: 2dp, pad_bottom: 4dp) {
+                    col(w: .fill, h: .fill, gap: 2dp * scale, pad_bottom: 4dp * scale) {
                         row(
                             w: .fill,
                             h: 1.15rem * scale,
@@ -338,17 +343,17 @@ export component SkillSlot(
                         }
                         row(
                             w: .fill,
-                            h: 1.05rem,
+                            h: 1.05rem * scale,
                             align_x: .space_between,
                             align_y: .center,
-                            gap: $GameTokens.space_xs,
+                            gap: $GameTokens.space_xs * scale,
                         ) {
                             text(
                                 activation.badge,
                                 key: "slot-status",
                                 skin: HudLegibleTextSkin(heavy: false),
                                 w: 1fr,
-                                font_size: $GameTokens.font_size.caption,
+                                font_size: $GameTokens.font_size.caption * scale,
                                 line_height: $GameTokens.leading_none,
                                 font_weight: 600,
                                 color: activation.enabled ? activation_ink(activation.reason) : mix_color(
@@ -366,7 +371,7 @@ export component SkillSlot(
                                     skin: HudLegibleTextSkin(heavy: false),
                                     direction: .ltr,
                                     font_numeric: .tabular,
-                                    font_size: $GameTokens.font_size.caption,
+                                    font_size: $GameTokens.font_size.caption * scale,
                                     line_height: $GameTokens.leading_none,
                                     font_weight: 700,
                                     truncate: true,
@@ -407,7 +412,7 @@ export component SkillSlot(
                 display: cd > 0.0 ? .auto : .none,
                 anchor: .bottom_start,
                 w: .fill,
-                h: 3dp,
+                h: 3dp * scale,
                 bg: $GameTokens.track,
                 radius: .concentric,
                 corner_smoothing: $GameTokens.radius_smoothing,
@@ -422,10 +427,10 @@ export component SkillSlot(
                     if charge_now > 0 && charge_now < charge_max && recharge > 0.0 {
                         stack(
                             key: "slot-recharge",
-                            offset_block: -4dp,
+                            offset_block: -4dp * scale,
                             anchor: .bottom_start,
                             w: .fill,
-                            h: 2dp,
+                            h: 2dp * scale,
                             bg: $GameTokens.track,
                             radius: .concentric,
                             corner_smoothing: $GameTokens.radius_smoothing,

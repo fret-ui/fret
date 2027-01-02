@@ -574,8 +574,8 @@ export component Scene() {{
     state range: List<Number> = [25.0, 75.0]
     col(key: "surface", w: 100%, h: 100%, pad: 16dp, gap: 10dp, bg: $AppTokens.surface.raised, color: $AppTokens.status.danger)
         @theme(apply: {theme}) {{
-        Slider(value <=> level, aria_invalid: true, test_id: "single")
-        RangeSlider(value <=> range, aria_invalid: true, test_id: "range")
+        Slider(value <=> level, invalid: true, test_id: "single")
+        RangeSlider(value <=> range, invalid: true, test_id: "range")
     }}
 }}
 "#

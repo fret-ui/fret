@@ -344,6 +344,8 @@ export function formatFrameTime(sample) {
   return ms < 10 ? `${ms.toFixed(2)} ms` : `${ms.toFixed(1)} ms`;
 }
 
+const CJK_RE = /[\u3000-\u9FFF\uF900-\uFAFF]/;
+
 export class PlayerView {
   static async load(mode, onSample = () => {}, onProgress = null) {
     if (!hasWasm) return null;
@@ -381,6 +383,9 @@ export class PlayerView {
     this.activeFrameCount = 0;
     this.lastActiveFrameMs = null;
     this.pointers = new Map();
+    this.cjkFontPromise = null;
+    this.cjkFontLoaded = false;
+    this.lastSource = null;
     this.toggle.addEventListener('pointerdown', (event) => event.preventDefault());
     this.toggle.addEventListener('click', (event) => {
       const opt = event.target?.closest?.('[data-opt]')?.dataset.opt;
@@ -393,6 +398,31 @@ export class PlayerView {
     this.measure();
   }
 
+  async ensureCjkFont(source) {
+    if (
+      this.cjkFontLoaded ||
+      !source ||
+      !CJK_RE.test(source) ||
+      typeof this.player.register_font !== 'function'
+    ) {
+      return false;
+    }
+    if (!this.cjkFontPromise) {
+      const cjkUrl = new URL('../demos/three-kingdoms/fonts/NotoSansSC-Menu.ttf', import.meta.url);
+      this.cjkFontPromise = readAsset(cjkUrl, 'arrayBuffer')
+        .then((buf) => {
+          this.player.register_font(new Uint8Array(buf));
+          this.cjkFontLoaded = true;
+          return true;
+        })
+        .catch(() => {
+          this.cjkFontPromise = null;
+          return false;
+        });
+    }
+    return this.cjkFontPromise;
+  }
+
   loadFresh(source) {
     this.player.reset?.();
     this.lastSampleAt = -Infinity;
@@ -403,6 +433,14 @@ export class PlayerView {
   }
 
   loadSource(source) {
+    this.lastSource = source;
+    if (!this.cjkFontLoaded && CJK_RE.test(source)) {
+      this.ensureCjkFont(source).then((registered) => {
+        if (registered && this.lastSource === source) {
+          this.player.reload(source);
+        }
+      });
+    }
     this.measure();
     const result = this.player.reload(source);
     if (!result.diagnostics.length) {

@@ -2,15 +2,15 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque, btree_map::Entry};
 use std::rc::{Rc, Weak};
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::Ime::{
-    CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT, COMPOSITIONFORM, CPS_CANCEL, CPS_COMPLETE,
-    GCS_COMPATTR, GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR, HIMC, IACE_DEFAULT,
-    IME_COMPOSITION_STRING, ISC_SHOWUICOMPOSITIONWINDOW, ImmAssociateContextEx,
-    ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME, ImmReleaseContext,
-    ImmSetCandidateWindow, ImmSetCompositionWindow, NI_COMPOSITIONSTR,
+    CANDIDATEFORM, CFS_EXCLUDE, CFS_POINT, COMPOSITIONFORM, CPS_CANCEL, CPS_COMPLETE, GCS_COMPATTR,
+    GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR, HIMC, IACE_DEFAULT, IME_COMPOSITION_STRING,
+    ISC_SHOWUICOMPOSITIONWINDOW, ImmAssociateContextEx, ImmGetCompositionStringW, ImmGetContext,
+    ImmNotifyIME, ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow,
+    NI_COMPOSITIONSTR,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -55,7 +55,7 @@ struct WindowState {
     activation: Cell<Activation>,
     composition: Cell<Composition>,
     composition_revision: Cell<u64>,
-    caret: Cell<Option<POINT>>,
+    caret: Cell<Option<PhysicalRect>>,
     positioning: Cell<bool>,
     stamp: Cell<super::Stamp>,
     events: RefCell<VecDeque<(super::Stamp, Win32ImeEvent)>>,
@@ -108,7 +108,7 @@ impl Imm32 {
         if matches!(activation, Activation::Enabling | Activation::Disabling) {
             return false;
         }
-        state.caret.set(area.map(caret_point));
+        state.caret.set(area);
         if activation == Activation::Inactive {
             state.activation.set(Activation::Enabling);
             // SAFETY: This live HWND belongs to this thread. IACE_DEFAULT associates
@@ -184,7 +184,7 @@ impl Imm32 {
         if self.state.activation.get() != Activation::Active {
             return false;
         }
-        self.state.caret.set(area.map(caret_point));
+        self.state.caret.set(area);
         if area.is_none() {
             return true;
         }
@@ -224,24 +224,22 @@ impl WindowState {
     }
 
     fn position_caret(&self) -> bool {
-        let Some(point) = self.caret.get() else {
+        let Some(area) = self.caret.get() else {
             return false;
         };
         if self.positioning.replace(true) {
             return false;
         }
-        let positioned = self
-            .context()
-            .is_some_and(|context| context.position(point));
+        let positioned = self.context().is_some_and(|context| context.position(area));
         self.positioning.set(false);
-        positioned && self.can_position(point)
+        positioned && self.can_position(area)
     }
 
-    fn can_position(&self, point: POINT) -> bool {
+    fn can_position(&self, area: PhysicalRect) -> bool {
         matches!(
             self.activation.get(),
             Activation::Enabling | Activation::Active
-        ) && self.caret.get() == Some(point)
+        ) && self.caret.get() == Some(area)
     }
 
     fn context(&self) -> Option<Context<'_>> {
@@ -319,11 +317,12 @@ impl WindowState {
         flags: u32,
         read: impl FnOnce(u64, bool) -> Option<(Option<String>, Option<Win32ImeEvent>)>,
     ) {
-        if self.composition.get() == Composition::Idle {
-            return;
-        }
-        let revision = self.advance_composition();
+        let was_idle = self.composition.get() == Composition::Idle;
         if flags == 0 {
+            if was_idle {
+                return;
+            }
+            self.advance_composition();
             self.enqueue([Win32ImeEvent::Preedit {
                 text: String::new(),
                 selection_utf16: None,
@@ -331,7 +330,19 @@ impl WindowState {
             }]);
             return;
         }
-        let refresh = flags & (GCS_COMPSTR.0 | GCS_CURSORPOS.0 | GCS_COMPATTR.0) != 0;
+        let has_result = flags & GCS_RESULTSTR.0 != 0;
+        let has_comp = flags & GCS_COMPSTR.0 != 0;
+        // Direct commits (Win+. Emoji, Win+H Voice, CJK punctuation) and some IMEs
+        // deliver WM_IME_COMPOSITION without a preceding WM_IME_STARTCOMPOSITION.
+        if was_idle && !has_result && !has_comp {
+            return;
+        }
+        let revision = self.advance_composition();
+        let refresh = if was_idle {
+            has_comp
+        } else {
+            flags & (GCS_COMPSTR.0 | GCS_CURSORPOS.0 | GCS_COMPATTR.0) != 0
+        };
         let Some((result, preedit)) = read(revision, refresh) else {
             return;
         };
@@ -341,7 +352,7 @@ impl WindowState {
         }
         if preedit.is_some() {
             self.composition.set(Composition::Preedit);
-        } else if result.is_some() {
+        } else if result.is_some() && !was_idle {
             self.composition.set(Composition::Started);
         }
         // Google Japanese Input and ATOK can commit and start the next preedit together.
@@ -387,61 +398,60 @@ unsafe extern "system" fn subclass_proc(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
-    if matches!(
-        message,
-        WM_NCDESTROY
-            | WM_IME_STARTCOMPOSITION
-            | WM_IME_COMPOSITION
-            | WM_IME_ENDCOMPOSITION
-            | WM_IME_SETCONTEXT
-            | WM_IME_CHAR
-    ) && let Some(state) = SUBCLASSES
-        .try_with(|subclasses| {
-            subclasses
-                .borrow()
-                .get(&hwnd.0.addr())
-                .and_then(Weak::upgrade)
-        })
-        .ok()
-        .flatten()
-    {
-        if message == WM_NCDESTROY {
-            state.remove_subclass();
-        } else if state.activation.get() != Activation::Inactive {
-            // winit gates IME events on capabilities set via its own IME request API.
-            // IMM32 owns composition and leaves the native candidate UI available.
-            match message {
-                WM_IME_STARTCOMPOSITION => state.start_composition(),
-                WM_IME_COMPOSITION => {
-                    state.update_composition(lparam.0 as u32);
+    crate::ffi_guard::catch_ffi_unwind(LRESULT(0), || {
+        if matches!(
+            message,
+            WM_NCDESTROY
+                | WM_IME_STARTCOMPOSITION
+                | WM_IME_COMPOSITION
+                | WM_IME_ENDCOMPOSITION
+                | WM_IME_SETCONTEXT
+                | WM_IME_CHAR
+        ) && let Some(state) = SUBCLASSES
+            .try_with(|subclasses| {
+                subclasses
+                    .borrow()
+                    .get(&hwnd.0.addr())
+                    .and_then(Weak::upgrade)
+            })
+            .ok()
+            .flatten()
+        {
+            if message == WM_NCDESTROY {
+                state.remove_subclass();
+            } else if message == WM_IME_SETCONTEXT {
+                // Keep the floating OS composition window suppressed whenever the
+                // subclass is attached (including initial focus before activation),
+                // while leaving native candidate UI flags intact.
+                lparam.0 &= !(ISC_SHOWUICOMPOSITIONWINDOW as isize);
+            } else if state.activation.get() != Activation::Inactive {
+                // winit gates IME events on capabilities set via its own IME request API.
+                // IMM32 owns composition and leaves the native candidate UI available.
+                match message {
+                    WM_IME_STARTCOMPOSITION => state.start_composition(),
+                    WM_IME_COMPOSITION => {
+                        state.update_composition(lparam.0 as u32);
+                        return LRESULT(0);
+                    }
+                    WM_IME_ENDCOMPOSITION => state.end_composition(),
+                    // DefWindowProc would translate this into WM_CHAR after our commit.
+                    WM_IME_CHAR => return LRESULT(0),
+                    _ => {}
+                }
+                if state.hwnd.get().is_none() {
                     return LRESULT(0);
                 }
-                WM_IME_ENDCOMPOSITION => state.end_composition(),
-                WM_IME_SETCONTEXT => lparam.0 &= !(ISC_SHOWUICOMPOSITIONWINDOW as isize),
-                // DefWindowProc would translate this into WM_CHAR after our commit.
-                WM_IME_CHAR => return LRESULT(0),
-                _ => {}
-            }
-            if state.hwnd.get().is_none() {
-                return LRESULT(0);
             }
         }
-    }
-    // SAFETY: The subclass helper invoked this callback with these message arguments.
-    // During WM_NCDESTROY it still permits forwarding after removing the subclass.
-    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+        // SAFETY: The subclass helper invoked this callback with these message arguments.
+        // During WM_NCDESTROY it still permits forwarding after removing the subclass.
+        unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+    })
 }
 
 fn has_focus(hwnd: HWND) -> bool {
     // SAFETY: GetFocus takes no arguments and returns this UI thread's focused window.
     unsafe { GetFocus() == hwnd }
-}
-
-fn caret_point(area: PhysicalRect) -> POINT {
-    POINT {
-        x: area.left,
-        y: area.top.midpoint(area.bottom),
-    }
 }
 
 struct Context<'a> {
@@ -451,24 +461,36 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
-    fn position(&self, point: POINT) -> bool {
-        if !self.window.can_position(point) {
+    fn position(&self, area: PhysicalRect) -> bool {
+        if !self.window.can_position(area) {
             return false;
         }
+        let left = area.left.min(area.right);
+        let right = area.left.max(area.right);
+        let top = area.top.min(area.bottom);
+        let bottom = area.top.max(area.bottom);
+        let point = POINT { x: left, y: bottom };
+        let exclude = RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
         let composition = COMPOSITIONFORM {
             dwStyle: CFS_POINT,
             ptCurrentPos: point,
             ..Default::default()
         };
         let candidate = CANDIDATEFORM {
-            dwStyle: CFS_CANDIDATEPOS,
+            dwIndex: 0,
+            dwStyle: CFS_EXCLUDE,
             ptCurrentPos: point,
-            ..Default::default()
+            rcArea: exclude,
         };
         // SAFETY: The HIMC was borrowed from the live HWND, and IMM reads a complete
         // COMPOSITIONFORM for the duration of this call.
         let composition_set = unsafe { ImmSetCompositionWindow(self.himc, &composition) };
-        if !self.window.can_position(point) {
+        if !self.window.can_position(area) {
             return false;
         }
         // SAFETY: The HWND survived the first call, the HIMC is still borrowed,
@@ -675,11 +697,18 @@ mod tests {
                 assert!(ImmGetCompositionWindow(context.himc, &mut composition).as_bool());
                 assert!(ImmGetCandidateWindow(context.himc, 0, &mut candidate).as_bool());
             }
-            let expected = POINT { x: 5, y: 12 };
+            let expected_point = POINT { x: 5, y: 17 };
+            let expected_rect = RECT {
+                left: 5,
+                top: 7,
+                right: 6,
+                bottom: 17,
+            };
             assert_eq!(composition.dwStyle, CFS_POINT);
-            assert_eq!(composition.ptCurrentPos, expected);
-            assert_eq!(candidate.dwStyle, CFS_CANDIDATEPOS);
-            assert_eq!(candidate.ptCurrentPos, expected);
+            assert_eq!(composition.ptCurrentPos, expected_point);
+            assert_eq!(candidate.dwStyle, CFS_EXCLUDE);
+            assert_eq!(candidate.ptCurrentPos, expected_point);
+            assert_eq!(candidate.rcArea, expected_rect);
         }
         window.send(WM_IME_STARTCOMPOSITION, WPARAM(0), LPARAM(0));
         assert_eq!(
@@ -714,6 +743,59 @@ mod tests {
         // adapter left a registration for this callback and ID.
         let removed = unsafe { RemoveWindowSubclass(window.0, Some(subclass_proc), SUBCLASS_ID) };
         assert!(!removed.as_bool());
+    }
+
+    #[test]
+    fn direct_commit_and_preedit_while_idle_are_not_swallowed() {
+        let window = TestWindow::new();
+        let ime = Imm32::new(window.0).unwrap();
+        assert!(ime.enable(None));
+        assert!(ime.state.composition.get() == Composition::Idle);
+
+        // Direct commit (e.g. Win+. Emoji, Win+H Voice, CJK punctuation) without STARTCOMPOSITION.
+        ime.state.read_composition(GCS_RESULTSTR.0, |_, refresh| {
+            assert!(!refresh);
+            Some((Some("🎉".into()), None))
+        });
+        assert_eq!(ime.pop_event(), Some(Win32ImeEvent::Commit("🎉".into())));
+        assert!(ime.state.composition.get() == Composition::Idle);
+
+        // Cursor-only updates while Idle are ignored.
+        ime.state
+            .read_composition(GCS_CURSORPOS.0, |_, _| panic!("idle cursor-only ignored"));
+        assert_eq!(ime.pop_event(), None);
+
+        // Preedit arriving without STARTCOMPOSITION transitions cleanly into Preedit.
+        let preedit = Win32ImeEvent::Preedit {
+            text: "ni".into(),
+            selection_utf16: Some([2, 2]),
+            clauses: Vec::new(),
+        };
+        ime.state.read_composition(GCS_COMPSTR.0, |_, refresh| {
+            assert!(refresh);
+            Some((None, Some(preedit.clone())))
+        });
+        assert_eq!(ime.pop_event(), Some(preedit));
+        assert!(ime.state.composition.get() == Composition::Preedit);
+    }
+
+    #[test]
+    fn setcontext_strips_composition_window_while_subclass_attached() {
+        use windows::Win32::UI::Input::Ime::ISC_SHOWUICANDIDATEWINDOW;
+        let window = TestWindow::new();
+        let ime = Imm32::new(window.0).expect("subclass attaches");
+        let flags = (ISC_SHOWUICOMPOSITIONWINDOW | ISC_SHOWUICANDIDATEWINDOW) as isize;
+        // Even while Inactive, the attached subclass strips ISC_SHOWUICOMPOSITIONWINDOW
+        // while keeping native candidate UI flags intact.
+        assert_eq!(
+            window.send(WM_IME_SETCONTEXT, WPARAM(1), LPARAM(flags)),
+            LRESULT(ISC_SHOWUICANDIDATEWINDOW as isize)
+        );
+        assert!(ime.enable(None));
+        assert_eq!(
+            window.send(WM_IME_SETCONTEXT, WPARAM(1), LPARAM(flags)),
+            LRESULT(ISC_SHOWUICANDIDATEWINDOW as isize)
+        );
     }
 
     #[test]
@@ -792,6 +874,7 @@ mod tests {
                 // SAFETY: The callback is dispatching on the test window's owning thread.
                 LRESULT(unsafe { DestroyWindow(hwnd) }.is_ok() as isize)
             }
+            WM_IME_SETCONTEXT => LRESULT(lparam.0),
             WM_IME_CHAR | WM_IME_COMPOSITION | WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION => {
                 FORWARDED
             }

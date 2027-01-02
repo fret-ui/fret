@@ -1,8 +1,15 @@
 @fret(1)
-
 import "@fret_ui/app" as app
 
-import { dark, light, pine_light, high_contrast, compact, regular, comfortable } from "@fret_ui/app/themes"
+import {
+    dark,
+    light,
+    pine_light,
+    high_contrast,
+    compact,
+    regular,
+    comfortable,
+} from "@fret_ui/app/themes"
 
 import { Icons } from "@fret_ui/icons"
 
@@ -34,13 +41,8 @@ export component Demo() {
     )
         @theme(
             apply: [
-                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
-                    : theme_name == "pine" ? pine_light
-                    : theme_name == "light" || $env.color_scheme == "light" ? light
-                    : dark,
-                density_name == "compact" ? compact
-                    : density_name == "comfortable" ? comfortable
-                    : regular,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast : theme_name == "pine" ? pine_light : theme_name == "light" || $env.color_scheme == "light" ? light : dark,
+                density_name == "compact" ? compact : density_name == "comfortable" ? comfortable : regular,
             ],
         ) {
         app::TooltipProvider() {
@@ -93,7 +95,11 @@ export component Demo() {
                                 set status_text = "Cancelled deletion"
                             }
                         }
-                        app::SheetRoot(open <=> sheet_open, active_snap_point <=> sheet_snap, side: .End) {
+                        app::SheetRoot(
+                            open <=> sheet_open,
+                            active_snap_point <=> sheet_snap,
+                            side: .End,
+                        ) {
                             app::SheetTrigger(label: "Open Inspector Sheet")
                             app::SheetContent(close_label: "Close inspector") {
                                 app::SheetHeader() {
@@ -117,11 +123,7 @@ export component Demo() {
                                     on activate => set action_sheet_open = true
                                 }
                             }
-                            on select(id) => set status_text = id == 1u64
-                                ? "Picked: Duplicate workspace"
-                                : id == 2u64
-                                    ? "Picked: Export .fretpak bundle"
-                                    : "Picked: Archive permanently"
+                            on select(id) => set status_text = id == 1u64 ? "Picked: Duplicate workspace" : id == 2u64 ? "Picked: Export .fretpak bundle" : "Picked: Archive permanently"
                         }
                     }
                 }

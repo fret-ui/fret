@@ -190,7 +190,7 @@ export component Tabs(
     default_selected: RowKey? = null,
     disabled: Bool = false,
     label: String = t("fret-ui-app-tabs"),
-    indicator_duration: Int = 160,
+    indicator_duration: Duration = 160ms,
     indicator_space: IndicatorSpace = .layout,
     activation: ActivationMode = .Automatic,
     orientation: LayoutOrientation = .Horizontal,
@@ -261,7 +261,7 @@ export component TabsRoot<K>(
     inout? selected: K?,
     default_selected: K? = null,
     label: String = t("fret-ui-app-tabs"),
-    indicator_duration: Int = 160,
+    indicator_duration: Duration = 160ms,
     indicator_space: IndicatorSpace = .layout,
     activation: ActivationMode = .Automatic,
     orientation: LayoutOrientation = .Horizontal,
@@ -298,7 +298,7 @@ export component TabsRoot<K>(
         },
         selection_fallback: match selection_fallback { .Adjacent => .adjacent, .Recent => .recent },
         indicator_space: indicator_space,
-        indicator_duration: underline && !snap ? indicator_duration : 0,
+        indicator_duration: underline && !snap ? indicator_duration : 0ms,
         disabled: disabled,
         a11y_label: label,
     ) as export part root: Skin<Paint> {
@@ -311,7 +311,7 @@ export component TabsRoot<K>(
         provide tabs_variant: variant
         provide tabs_orientation: orientation
         provide tabs_close_prefix: close_prefix
-        provide tabs_glide: snap ? 0ms : 1ms * clamp(0, indicator_duration, 60000)
+        provide tabs_glide: snap ? 0ms : indicator_duration
         slot
     }
 }

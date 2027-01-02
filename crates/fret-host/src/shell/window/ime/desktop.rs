@@ -196,6 +196,7 @@ impl crate::ImePublication {
         let mut ranges = vec![b..b, a.min(b)..a.max(b)];
         if let Some(m) = mark {
             let start = m.range().start - base;
+            ranges.push(start..start);
             ranges.push(start..m.range().end - base);
             ranges.extend(
                 m.clauses()

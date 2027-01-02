@@ -19,6 +19,8 @@ export import "./components/death_recap.fret"
 
 export import "./components/dialogue_box.fret"
 
+export import "./components/glossary_card.fret"
+
 export import "./components/hud_safe_frame.fret"
 
 export import "./components/inventory_grid.fret"
@@ -60,6 +62,8 @@ export import "./components/toast_queue.fret"
 export import "./components/transition_curtain.fret"
 
 export import "./components/turn_timeline.fret"
+
+export import "./components/vertical_nameplate.fret"
 
 export import "./components/world_marker_pin.fret"
 

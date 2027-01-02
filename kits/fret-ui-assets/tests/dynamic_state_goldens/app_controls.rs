@@ -130,14 +130,14 @@ export component Scene() {
     state segment: RowKey? = 1u64
     state gain: Number = 60
     col(w: 100%, h: 100%, pad: $AppTokens.space.lg, gap: $AppTokens.space.md, bg: $AppTokens.surface.base) {
-        Switch(checked <=> writing, label: "Write", aria_invalid: true)
-        Toggle(checked <=> pinned, label: "Pin", aria_invalid: true)
+        Switch(checked <=> writing, label: "Write", invalid: true)
+        Toggle(checked <=> pinned, label: "Pin", invalid: true)
         SegmentedControl(
             items: [{ id: 1u64, label: "Summary" }],
             selected <=> segment,
-            aria_invalid: true,
+            invalid: true,
         )
-        Slider(value <=> gain, label: "Gain", aria_invalid: true)
+        Slider(value <=> gain, label: "Gain", invalid: true)
     }
 }
 "#;

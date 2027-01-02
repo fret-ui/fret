@@ -22,6 +22,84 @@ fn seconds_to_ns(seconds: f32) -> u64 {
     (f64::from(finite(seconds).max(0.0)) * 1e9).ceil() as u64
 }
 
+/// Maximum chain length, including the root.
+pub const MAX_TOOLTIP_STACK_DEPTH: usize = 8;
+
+/// Clock-driven lock shared by native and controller-managed hover presentations.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TooltipLock {
+    locked: bool,
+    lock_started_ns: Option<u64>,
+    lock_deadline_ns: Option<u64>,
+}
+
+impl TooltipLock {
+    /// Whether the card survives hover departure.
+    pub fn locked(self) -> bool {
+        self.locked
+    }
+
+    /// Pending transition in the owner's monotonic clock.
+    pub fn deadline_ns(self) -> Option<u64> {
+        self.lock_deadline_ns
+    }
+
+    /// Locks immediately and cancels the pending wake.
+    pub fn lock(&mut self) -> bool {
+        let changed = !self.locked;
+        *self = Self {
+            locked: true,
+            ..Self::default()
+        };
+        changed
+    }
+
+    /// Samples continuous hover. A gap preserves the card but restarts dwell.
+    pub fn sample(&mut self, now: u64, delay: Option<Duration>, hovered: bool) {
+        let Some(delay) = delay else {
+            *self = Self::default();
+            return;
+        };
+        if self.locked {
+            return;
+        }
+        if delay.is_zero()
+            || self
+                .lock_deadline_ns
+                .is_some_and(|end| hovered && now >= end)
+        {
+            self.lock();
+        } else if !hovered {
+            *self = Self::default();
+        } else if self.lock_started_ns.is_none() {
+            self.lock_started_ns = Some(now);
+            self.lock_deadline_ns =
+                Some(now.saturating_add(delay.as_nanos().try_into().unwrap_or(u64::MAX)));
+        }
+    }
+
+    /// Moves a pending dwell to a new clock origin.
+    pub fn rebase(&mut self, old: u64, now: u64) {
+        if let (Some(start), Some(end)) = (self.lock_started_ns, self.lock_deadline_ns) {
+            self.lock_started_ns = Some(now.saturating_sub(old.saturating_sub(start)));
+            self.lock_deadline_ns = Some(now.saturating_add(end.saturating_sub(old)));
+        }
+    }
+
+    /// Fraction of the dwell completed at the supplied sample.
+    pub fn progress(self, now: u64) -> f32 {
+        if self.locked {
+            return 1.0;
+        }
+        match (self.lock_started_ns, self.lock_deadline_ns) {
+            (Some(start), Some(end)) => (now.saturating_sub(start) as f64
+                / end.saturating_sub(start).max(1) as f64)
+                .min(1.0) as f32,
+            _ => 0.0,
+        }
+    }
+}
+
 /// A retained content subtree and its hover timing in seconds and logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tooltip {
@@ -30,6 +108,7 @@ pub struct Tooltip {
     pub(crate) jitter: f32,
     pub(crate) placement: Placement,
     pub(crate) interactive: bool,
+    lock_delay_seconds: Option<f32>,
 }
 
 impl Tooltip {
@@ -56,6 +135,23 @@ impl Tooltip {
     /// Lets pointer input reach the tooltip and preserves hover during travel from the anchor.
     pub const fn interactive(&self) -> bool {
         self.interactive
+    }
+
+    /// Optional dwell after opening. Zero locks on presentation.
+    pub const fn lock_delay_seconds(&self) -> Option<f32> {
+        self.lock_delay_seconds
+    }
+
+    /// Enables hover lock, including Alt and middle click. Invalid delays disable it.
+    #[must_use]
+    pub fn with_lock_delay_seconds(mut self, delay: Option<f32>) -> Self {
+        self.lock_delay_seconds = delay.filter(|s| s.is_finite() && *s >= 0.0);
+        self
+    }
+
+    fn lock_delay(self) -> Option<Duration> {
+        self.lock_delay_seconds
+            .map(|s| Duration::from_nanos(seconds_to_ns(s)))
     }
 
     /// Sets the hover delay in seconds for a cold tooltip.
@@ -93,6 +189,7 @@ impl Tooltip {
             dwell_seconds: 0.45,
             jitter: 5.0,
             interactive: false,
+            lock_delay_seconds: None,
             placement: Placement {
                 gap: 8.0,
                 margin: 4.0,
@@ -115,8 +212,8 @@ impl Provider {
             layer.anchor = Some(anchor);
             layer.placement_target = Some(PlacementTarget::Anchor(anchor));
             layer.placement = Some(spec.placement);
-            layer.occlude = spec.interactive;
-            layer.safe_corridor = spec.interactive;
+            layer.occlude = spec.interactive || spec.lock_delay_seconds.is_some();
+            layer.safe_corridor = layer.occlude;
             layer.hide_when_detached = true;
             layer.hide_on_close = true;
         })
@@ -157,6 +254,7 @@ struct Shown {
     content: NodeId,
     owner: TooltipOwner,
     trigger: Trigger,
+    lock: TooltipLock,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,18 +285,8 @@ struct Resting {
 #[derive(Debug, Clone, Copy)]
 enum TooltipPhase {
     Resting(Resting),
-    Waiting {
-        dwell: Dwell,
-        warm: Option<Warm>,
-    },
-    Opening {
-        attempt: Attempt,
-        fallback: Resting,
-    },
-    Shown {
-        tip: Shown,
-        suppressed: Option<Hover>,
-    },
+    Waiting { dwell: Dwell, warm: Option<Warm> },
+    Opening { attempt: Attempt, fallback: Resting },
 }
 
 impl Default for TooltipPhase {
@@ -215,17 +303,6 @@ impl TooltipPhase {
                 warm,
                 suppressed: None,
             },
-            Self::Shown { suppressed, .. } => Resting {
-                warm: None,
-                suppressed,
-            },
-        }
-    }
-
-    fn shown(self) -> Option<Shown> {
-        match self {
-            Self::Shown { tip, .. } => Some(tip),
-            _ => None,
         }
     }
 
@@ -250,6 +327,7 @@ struct HoverCandidate {
     mount: Option<NodeId>,
     jitter: f32,
     deadline_ns: u64,
+    allow_warm: bool,
 }
 
 impl HoverCandidate {
@@ -303,10 +381,18 @@ enum TooltipEffect {
     },
 }
 
-fn step(seq: &mut Seq, state: &mut TooltipPhase, event: TooltipEvent) -> Effects<TooltipEffect> {
+fn step(
+    seq: &mut Seq,
+    state: &mut TooltipPhase,
+    stack: &mut SmallVec<[Shown; 4]>,
+    event: TooltipEvent,
+) -> Effects<TooltipEffect> {
     let mut effects = Effects::None;
-    let close = |effects: &mut Effects<_>| {
-        if let Some(tip) = state.shown() {
+    // Only an unlocked tail participates in ordinary hover transfer.
+    let shown = stack.last().copied().filter(|tip| !tip.lock.locked());
+    let close = |stack: &mut SmallVec<[Shown; 4]>, effects: &mut Effects<_>| {
+        if let Some(tip) = shown {
+            stack.pop();
             effects.push(TooltipEffect::Close(tip));
         }
     };
@@ -326,12 +412,13 @@ fn step(seq: &mut Seq, state: &mut TooltipPhase, event: TooltipEvent) -> Effects
             now,
             transfer,
         } => {
-            close(&mut effects);
+            close(stack, &mut effects);
             let mut rest = rest(now, transfer);
             if let Some(candidate) = candidate {
                 let hover = candidate.hover;
                 let same = |previous: Hover| previous.within_jitter(hover, candidate.jitter);
-                let warm = rest.warm.is_some_and(|warm| warm.mount == candidate.mount);
+                let warm = candidate.allow_warm
+                    && rest.warm.is_some_and(|warm| warm.mount == candidate.mount);
                 if rest.suppressed.is_some_and(same) {
                     TooltipPhase::Resting(rest)
                 } else if let Some(dwell) = state.dwell().filter(|dwell| same(dwell.hover)) {
@@ -372,7 +459,8 @@ fn step(seq: &mut Seq, state: &mut TooltipPhase, event: TooltipEvent) -> Effects
                     && now >= dwell.deadline_ns
                     && dwell.hover.within_jitter(candidate.hover, candidate.jitter)
             }) {
-                let warm = rest.warm.is_some_and(|warm| warm.mount == candidate.mount);
+                let warm = candidate.allow_warm
+                    && rest.warm.is_some_and(|warm| warm.mount == candidate.mount);
                 open(candidate.request(warm), rest, &mut effects)
             } else {
                 *state
@@ -386,21 +474,20 @@ fn step(seq: &mut Seq, state: &mut TooltipPhase, event: TooltipEvent) -> Effects
             now,
         } => {
             let rest = rest(now, transfer);
-            if let Some(mut tip) = state
-                .shown()
-                .filter(|tip| tip.anchor == anchor && tip.owner.mount == owner.mount)
-            {
+            if let Some(tip) = stack.last_mut().filter(|tip| {
+                !tip.lock.locked() && tip.anchor == anchor && tip.owner.mount == owner.mount
+            }) {
                 if tip.owner != owner || !matches!(tip.trigger, Trigger::Focus) {
                     tip.trigger = Trigger::Focus;
                     tip.owner = owner;
-                    effects.push(TooltipEffect::Transfer(tip));
+                    effects.push(TooltipEffect::Transfer(*tip));
                 }
-                TooltipPhase::Shown {
-                    tip,
+                TooltipPhase::Resting(Resting {
+                    warm: None,
                     suppressed: rest.suppressed,
-                }
+                })
             } else {
-                close(&mut effects);
+                close(stack, &mut effects);
                 if let Some(request) = request {
                     open(request, rest, &mut effects)
                 } else {
@@ -409,45 +496,44 @@ fn step(seq: &mut Seq, state: &mut TooltipPhase, event: TooltipEvent) -> Effects
             }
         }
         TooltipEvent::Semantic { request, reuse } => {
-            if let Some(mut tip) = state.shown().filter(|_| reuse) {
+            if let Some(tip) = stack.last_mut().filter(|_| reuse) {
                 tip.trigger = Trigger::Semantic;
-                TooltipPhase::Shown {
-                    tip,
-                    suppressed: None,
-                }
+                TooltipPhase::default()
             } else {
-                close(&mut effects);
+                close(stack, &mut effects);
                 open(request, Resting::default(), &mut effects)
             }
         }
         TooltipEvent::Dismiss(suppressed) => {
-            close(&mut effects);
+            close(stack, &mut effects);
             TooltipPhase::Resting(Resting {
                 suppressed,
                 warm: None,
             })
         }
         TooltipEvent::Closed(content) => {
-            if state.shown().is_some_and(|tip| tip.content == content) {
+            if let Some(index) = stack.iter().position(|tip| tip.content == content) {
+                stack.truncate(index);
                 TooltipPhase::Resting(state.rest())
             } else {
                 *state
             }
         }
         TooltipEvent::Forget(anchor) => {
+            let truncated = if let Some(index) = stack.iter().position(|tip| tip.anchor == anchor) {
+                stack.truncate(index);
+                true
+            } else {
+                false
+            };
             let mut rest = state.rest();
             rest.suppressed = rest.suppressed.filter(|hover| hover.anchor != anchor);
             match *state {
-                TooltipPhase::Waiting { dwell, .. } if dwell.hover.anchor == anchor => {
+                TooltipPhase::Waiting { dwell, .. }
+                    if truncated || dwell.hover.anchor == anchor =>
+                {
                     TooltipPhase::Resting(rest)
                 }
-                TooltipPhase::Shown { tip, .. } if tip.anchor == anchor => {
-                    TooltipPhase::Resting(rest)
-                }
-                TooltipPhase::Shown { tip, .. } => TooltipPhase::Shown {
-                    tip,
-                    suppressed: rest.suppressed,
-                },
                 TooltipPhase::Resting(_) => TooltipPhase::Resting(rest),
                 TooltipPhase::Waiting { .. } | TooltipPhase::Opening { .. } => *state,
             }
@@ -464,10 +550,15 @@ fn step(seq: &mut Seq, state: &mut TooltipPhase, event: TooltipEvent) -> Effects
                 attempt: expected,
                 fallback,
             } if expected == attempt => {
-                tip.map_or(TooltipPhase::Resting(fallback), |tip| TooltipPhase::Shown {
-                    tip,
-                    suppressed: fallback.suppressed,
-                })
+                if let Some(tip) = tip {
+                    stack.push(tip);
+                    TooltipPhase::Resting(Resting {
+                        warm: None,
+                        suppressed: fallback.suppressed,
+                    })
+                } else {
+                    TooltipPhase::Resting(fallback)
+                }
             }
             _ => *state,
         },
@@ -478,6 +569,8 @@ fn step(seq: &mut Seq, state: &mut TooltipPhase, event: TooltipEvent) -> Effects
 #[derive(Debug, Default)]
 struct SurfaceTooltips {
     phase: TooltipPhase,
+    stack: SmallVec<[Shown; 4]>,
+    press: Option<(InputDeviceId, PointerId)>,
     timer: Option<MountTimer>,
     suppressed_focus: SmallVec<[NodeId; 2]>,
     elapsed_ns: u64,
@@ -492,20 +585,25 @@ impl SurfaceTooltips {
                 suppressed: None
             })
         ) && self.suppressed_focus.is_empty()
+            && self.stack.is_empty()
     }
 
     fn shown(&self) -> Option<Shown> {
-        self.phase.shown()
+        self.stack.last().copied()
+    }
+
+    fn has_locked_parent(&self) -> bool {
+        self.stack.first().is_some_and(|tip| tip.lock.locked())
     }
 
     fn tracked_focus(&self) -> Option<NodeId> {
         let shown = self.shown()?;
-        matches!(shown.trigger, Trigger::Focus).then_some(shown.anchor)
+        (!shown.lock.locked() && matches!(shown.trigger, Trigger::Focus)).then_some(shown.anchor)
     }
 
     fn step(&mut self, seq: &mut Seq, event: TooltipEvent) -> Effects<TooltipEffect> {
         let attempt = self.phase.dwell().map(|dwell| dwell.attempt);
-        let effects = step(seq, &mut self.phase, event);
+        let effects = step(seq, &mut self.phase, &mut self.stack, event);
         if self.phase.dwell().map(|dwell| dwell.attempt) != attempt {
             self.timer = None;
         }
@@ -531,6 +629,9 @@ impl TooltipState {
 
     pub(crate) fn rebase_clock(&mut self, now: u64) {
         for surface in self.surfaces.values_mut() {
+            if let Some(tip) = surface.stack.last_mut() {
+                tip.lock.rebase(surface.elapsed_ns, now);
+            }
             let rebase =
                 |deadline: u64| now.saturating_add(deadline.saturating_sub(surface.elapsed_ns));
             let warm = match &mut surface.phase {
@@ -541,7 +642,6 @@ impl TooltipState {
                 TooltipPhase::Resting(rest) | TooltipPhase::Opening { fallback: rest, .. } => {
                     &mut rest.warm
                 }
-                TooltipPhase::Shown { .. } => continue,
             };
             *warm = warm
                 .filter(|warm| warm.until > surface.elapsed_ns)
@@ -554,6 +654,122 @@ impl TooltipState {
 }
 
 impl UiTree {
+    pub(super) fn tooltip_layers(&self, content: NodeId) -> impl Iterator<Item = Layer> + '_ {
+        std::iter::successors(self.layers().layer(content), |layer| {
+            self.layers().layer(layer.parent_layer?)
+        })
+        .take_while(|layer| matches!(layer.kind, LayerKind::Tooltip | LayerKind::HoverCard))
+        .take(MAX_TOOLTIP_STACK_DEPTH)
+    }
+
+    /// One-based depth of an open tooltip or hover card, including portaled parents.
+    pub fn tooltip_layer_depth(&self, content: NodeId) -> usize {
+        self.tooltip_layers(content).count()
+    }
+
+    /// Checks depth and repeated nodes before replacing the parent's current child.
+    pub fn can_nest_tooltip(&self, parent: NodeId, anchor: NodeId, content: NodeId) -> bool {
+        let mut depth = 0;
+        for layer in self.tooltip_layers(parent) {
+            depth += 1;
+            if depth >= MAX_TOOLTIP_STACK_DEPTH
+                || [anchor, content]
+                    .iter()
+                    .any(|&node| layer.root == node || layer.anchor == Some(node))
+            {
+                return false;
+            }
+        }
+        depth > 0 && anchor != content
+    }
+
+    fn tooltip_surface(&self, root: NodeId, seat: SeatId) -> Option<&SurfaceTooltips> {
+        self.tooltips.surfaces.get(&root).filter(|s| {
+            s.stack
+                .last()
+                .is_some_and(|tip| tip.owner.seat == self.seat_stamp(seat))
+        })
+    }
+
+    /// Number of visible cards owned by this seat.
+    pub fn tooltip_stack_depth(&self, surface: NodeId, seat: SeatId) -> usize {
+        self.tooltip_surface(surface, seat)
+            .map_or(0, |s| s.stack.len())
+    }
+
+    /// Returns zero for an absent card or a card without lock support.
+    pub fn tooltip_lock_progress(&self, surface: NodeId, seat: SeatId, content: NodeId) -> f32 {
+        self.tooltip_surface(surface, seat)
+            .and_then(|s| {
+                s.stack
+                    .iter()
+                    .find(|tip| tip.content == content)
+                    .map(|tip| {
+                        tip.lock
+                            .progress(self.frame_monotonic_ns.unwrap_or(s.elapsed_ns))
+                    })
+            })
+            .unwrap_or_default()
+    }
+
+    /// Whether the given card stays open on hover departure.
+    pub fn is_tooltip_locked(&self, surface: NodeId, seat: SeatId, content: NodeId) -> bool {
+        self.tooltip_surface(surface, seat).is_some_and(|s| {
+            s.stack
+                .iter()
+                .any(|tip| tip.content == content && tip.lock.locked())
+        })
+    }
+
+    /// Locks the current card if its provider opted in.
+    pub fn lock_active_tooltip(&mut self, surface: NodeId, seat: SeatId) -> bool {
+        let stamp = self.seat_stamp(seat);
+        let providers = &self.tooltips.providers;
+        self.tooltips
+            .surfaces
+            .get_mut(&surface)
+            .and_then(|s| s.stack.last_mut())
+            .is_some_and(|tip| {
+                tip.owner.seat == stamp
+                    && providers
+                        .get(&tip.anchor)
+                        .is_some_and(|provider| provider.spec.lock_delay_seconds.is_some())
+                    && tip.lock.lock()
+            })
+    }
+
+    /// Closes only the top card and suppresses re-opening under a stationary pointer.
+    pub fn pop_tooltip(&mut self, surface: NodeId, seat: SeatId) -> bool {
+        let depth = self.tooltip_stack_depth(surface, seat);
+        if depth == 0 {
+            return false;
+        }
+        self.dismiss_tooltip_tail(surface, None, depth - 1);
+        true
+    }
+
+    /// Dismisses the entire chain for this seat.
+    pub fn clear_tooltip_stack(&mut self, surface: NodeId, seat: SeatId) -> bool {
+        if self.tooltip_surface(surface, seat).is_none() {
+            return false;
+        }
+        self.cancel_tooltip(surface);
+        true
+    }
+
+    fn truncate_tooltips(
+        &mut self,
+        root: NodeId,
+        surface: &mut SurfaceTooltips,
+        keep: usize,
+    ) -> bool {
+        let mut changed = false;
+        for tip in surface.stack.drain(keep..).rev() {
+            changed |= self.close_tooltip(root, tip);
+        }
+        changed
+    }
+
     /// Registers retained tooltip content for a trigger. The manager controls its display.
     /// Triggers on the same surface share a warm window for hover transfers.
     pub fn set_tooltip(&mut self, anchor: NodeId, spec: Option<Tooltip>) -> Result<(), TreeError> {
@@ -658,15 +874,36 @@ impl UiTree {
     ) {
         if let Some(provider) = self.tooltips.providers.remove(&anchor) {
             self.tooltips.anchors.remove(&provider.spec.content);
-            if let Some(root) = self.layers.surface(provider.spec.content)
-                && let Some(shown) = self
-                    .tooltips
-                    .surfaces
-                    .get(&root)
-                    .and_then(SurfaceTooltips::shown)
-                && shown.anchor == anchor
-            {
-                self.close_tooltip(root, shown);
+            let stack_tail = self
+                .layers
+                .surface(provider.spec.content)
+                .and_then(|root| {
+                    let s = self.tooltips.surfaces.get(&root)?;
+                    let index = s.stack.iter().position(|tip| tip.anchor == anchor)?;
+                    Some((
+                        root,
+                        s.stack[index..]
+                            .iter()
+                            .copied()
+                            .collect::<SmallVec<[Shown; 4]>>(),
+                    ))
+                })
+                .or_else(|| {
+                    self.tooltips.surfaces.iter().find_map(|(&root, s)| {
+                        let index = s.stack.iter().position(|tip| tip.anchor == anchor)?;
+                        Some((
+                            root,
+                            s.stack[index..]
+                                .iter()
+                                .copied()
+                                .collect::<SmallVec<[Shown; 4]>>(),
+                        ))
+                    })
+                });
+            if let Some((root, to_close)) = stack_tail {
+                for shown in to_close.into_iter().rev() {
+                    self.close_tooltip(root, shown);
+                }
             }
             let content = provider.spec.content;
             if retained != Some(content) && removing != content {
@@ -732,12 +969,23 @@ impl UiTree {
             }
         };
         let shown = surface.and_then(SurfaceTooltips::shown);
-        if !shown.is_some_and(|shown| {
-            matches!(shown.trigger, Trigger::Semantic) || self.tooltip_contains_focus(root, shown)
-        }) && let Some(anchor) = self
-            .tooltip_focus_candidates(root)
-            .map(|(anchor, _)| anchor)
-            .find(|anchor| surface.is_none_or(|surface| !surface.suppressed_focus.contains(anchor)))
+        if let Some(tip) = shown
+            && let Some(end) = tip.lock.deadline_ns()
+            && let Some(surface) = surface
+        {
+            return Some((Some(tip.anchor), deadline_in_host_clock(surface, end)));
+        }
+        if !surface.is_some_and(SurfaceTooltips::has_locked_parent)
+            && !shown.is_some_and(|shown| {
+                matches!(shown.trigger, Trigger::Semantic)
+                    || self.tooltip_contains_focus(root, shown)
+            })
+            && let Some(anchor) = self
+                .tooltip_focus_candidates(root)
+                .map(|(anchor, _)| anchor)
+                .find(|anchor| {
+                    surface.is_none_or(|surface| !surface.suppressed_focus.contains(anchor))
+                })
             && surface.and_then(SurfaceTooltips::tracked_focus) != Some(anchor)
             && (shown.is_some_and(|shown| shown.anchor == anchor)
                 || self.can_open_focus_tooltip(anchor, shown))
@@ -810,6 +1058,7 @@ impl UiTree {
             self.tooltips.providers.contains_key(&id)
                 && self.can_interact_for_seat(root, seat, id, Interaction::Pointer)
         })?;
+        let provider = *self.tooltips.providers.get(&anchor)?;
         Some((
             Hover {
                 anchor,
@@ -818,7 +1067,7 @@ impl UiTree {
                 seat: self.seat_stamp(self.pointer_device_seat(device)),
                 origin,
             },
-            self.tooltips.providers[&anchor],
+            provider,
         ))
     }
 
@@ -845,7 +1094,11 @@ impl UiTree {
 
     fn tooltip_contains_focus(&self, root: NodeId, shown: Shown) -> bool {
         self.window_has_focus(root)
-            && self.tooltips.providers[&shown.anchor].spec.interactive
+            && self
+                .tooltips
+                .providers
+                .get(&shown.anchor)
+                .is_some_and(|provider| provider.spec.interactive)
             && self.focused_seats().any(|(seat, focus)| {
                 self.focus_surface(seat) == Some(root) && self.is_within(focus, shown.content)
             })
@@ -862,11 +1115,14 @@ impl UiTree {
     }
 
     pub(crate) fn retire_tooltip_surface(&mut self, root: NodeId) -> bool {
-        self.tooltips
-            .surfaces
-            .remove(&root)
-            .and_then(|surface| surface.shown())
-            .is_some_and(|shown| self.close_tooltip(root, shown))
+        let Some(surface) = self.tooltips.surfaces.remove(&root) else {
+            return false;
+        };
+        let mut changed = false;
+        for shown in surface.stack.into_iter().rev() {
+            changed |= self.close_tooltip(root, shown);
+        }
+        changed
     }
 
     pub(crate) fn tooltip_layer_closed(&mut self, root: NodeId, content: NodeId) {
@@ -905,24 +1161,18 @@ impl UiTree {
                     }
                 },
                 TooltipEffect::Open { attempt, request } => {
-                    let OpenRequest {
-                        anchor,
-                        trigger,
-                        seat,
-                    } = request;
+                    let before_len = surface.stack.len();
                     let tip = self
                         .tooltips
                         .providers
-                        .get(&anchor)
+                        .get(&request.anchor)
                         .copied()
-                        .and_then(|provider| {
-                            self.open_tooltip(root, anchor, provider, trigger, seat)
-                        });
+                        .and_then(|provider| self.open_tooltip(root, surface, provider, request));
                     surface.step(
                         &mut self.tooltips.attempts,
                         TooltipEvent::Opened(attempt, tip),
                     );
-                    changed |= tip.is_some();
+                    changed |= tip.is_some() || surface.stack.len() != before_len;
                 }
             }
         }
@@ -941,7 +1191,9 @@ impl UiTree {
     }
 
     fn can_open_focus_tooltip(&self, anchor: NodeId, shown: Option<Shown>) -> bool {
-        let provider = self.tooltips.providers[&anchor];
+        let Some(provider) = self.tooltips.providers.get(&anchor).copied() else {
+            return false;
+        };
         (!self.layers().contains(provider.spec.content)
             || shown.is_some_and(|tip| tip.content == provider.spec.content))
             && self
@@ -963,20 +1215,46 @@ impl UiTree {
     fn open_tooltip(
         &mut self,
         root: NodeId,
-        anchor: NodeId,
+        surface: &mut SurfaceTooltips,
         provider: Provider,
-        trigger: Trigger,
-        seat: SeatId,
+        request: OpenRequest,
     ) -> Option<Shown> {
+        let OpenRequest {
+            anchor,
+            trigger,
+            seat,
+        } = request;
         let spec = provider.spec;
+        let mut layer = provider.layer(anchor);
+        let truncate_to = if !surface.stack.is_empty() {
+            let owner = self.tooltip_owner(anchor, seat);
+            let index = surface.stack.iter().rposition(|tip| {
+                tip.lock.locked() && tip.owner == owner && self.is_within(anchor, tip.content)
+            })?;
+            let parent = surface.stack[index];
+            if !self.can_nest_tooltip(parent.content, anchor, spec.content) {
+                return None;
+            }
+            layer.parent_layer = Some(parent.content);
+            layer.safe_corridor = true;
+            Some(index + 1)
+        } else {
+            None
+        };
         if self.layers().contains(spec.content)
             || self.visible_anchor_bounds(root, anchor).is_none()
         {
             return None;
         }
+        if let Some(keep) = truncate_to
+            && surface.stack.len() > keep
+        {
+            self.truncate_tooltips(root, surface, keep);
+        }
         if self
             .open_presentation(
-                crate::behaviors::OpenPresentation::surface(root, provider.layer(anchor))
+                crate::behaviors::OpenPresentation::surface(root, layer)
+                    .with_parent_opening(layer.parent_layer.and_then(|id| self.opening_id(id)))
                     .with_seat(self.capture_presentation_seat(seat)),
             )
             .is_err()
@@ -990,7 +1268,14 @@ impl UiTree {
             "data-instant",
             matches!(trigger, Trigger::Hover { warm: true, .. }).then_some("group"),
         );
+        let mut lock = TooltipLock::default();
+        lock.sample(
+            self.frame_monotonic_ns.unwrap_or(surface.elapsed_ns),
+            spec.lock_delay(),
+            matches!(trigger, Trigger::Hover { .. }),
+        );
         Some(Shown {
+            lock,
             anchor,
             content: spec.content,
             owner: self.tooltip_owner(anchor, seat),
@@ -1002,12 +1287,23 @@ impl UiTree {
         if !self.has_tooltip(anchor) {
             return false;
         }
+        let seat = self.current_input_seat().unwrap_or(SeatId::PRIMARY);
+        let owner = self.tooltip_owner(anchor, seat);
+        if self.tooltips.surfaces.get(&root).is_some_and(|surface| {
+            surface.has_locked_parent()
+                && surface
+                    .shown()
+                    .is_some_and(|tip| tip.owner.seat != owner.seat)
+        }) {
+            return false;
+        }
         let mut surface = self.tooltips.surfaces.remove(&root).unwrap_or_default();
         let reuse = surface.shown().is_some_and(|tip| {
-            tip.anchor == anchor
-                && tip.owner == self.tooltip_owner(anchor, SeatId::PRIMARY)
-                && self.tooltip_is_open(root, tip)
+            tip.anchor == anchor && tip.owner == owner && self.tooltip_is_open(root, tip)
         });
+        if !reuse {
+            self.truncate_tooltips(root, &mut surface, 0);
+        }
         surface.suppressed_focus.clear();
         surface.elapsed_ns = 0;
         self.apply_tooltip_event(
@@ -1017,7 +1313,7 @@ impl UiTree {
                 request: OpenRequest {
                     anchor,
                     trigger: Trigger::Semantic,
-                    seat: SeatId::PRIMARY,
+                    seat,
                 },
                 reuse,
             },
@@ -1029,14 +1325,22 @@ impl UiTree {
     }
 
     pub(crate) fn hide_semantic_tooltip(&mut self, root: NodeId, anchor: NodeId) -> bool {
-        if !self
+        let Some(shown) = self
             .tooltips
             .surfaces
             .get(&root)
             .and_then(SurfaceTooltips::shown)
-            .is_some_and(|tip| tip.anchor == anchor)
-        {
+            .filter(|tip| tip.anchor == anchor)
+        else {
             return false;
+        };
+        if self
+            .tooltips
+            .surfaces
+            .get(&root)
+            .is_some_and(SurfaceTooltips::has_locked_parent)
+        {
+            return self.pop_tooltip(root, shown.owner.seat.seat);
         }
         let suppressed_hover = self
             .tooltip_candidate(root)
@@ -1075,10 +1379,7 @@ impl UiTree {
                         target.and_then(|node| self.tooltip_mount(node)) == Some(owner)
                     })
             });
-        if opened {
-            self.cancel_tooltip(root);
-        }
-        opened
+        opened && self.pop_tooltip(root, seat)
     }
 
     pub(crate) fn cancel_tooltip(&mut self, root: NodeId) {
@@ -1115,34 +1416,53 @@ impl UiTree {
     }
 
     pub(crate) fn interactive_tooltip_contains_press(
-        &self,
+        &mut self,
         root: NodeId,
         device: InputDeviceId,
         pointer: PointerId,
         seat: SeatId,
         target: Option<NodeId>,
     ) -> bool {
-        let stamp = self.seat_stamp(seat);
-        self.tooltips
-            .surfaces
-            .get(&root)
-            .and_then(SurfaceTooltips::shown)
-            .is_some_and(|shown| {
-                shown.owner.seat == stamp
-                    && self.pointer_device_seat(device) == seat
-                    && match shown.trigger {
-                        Trigger::Hover { sample, .. } => {
-                            (sample.device, sample.pointer, sample.seat) == (device, pointer, stamp)
-                        }
-                        _ => true,
-                    }
-                    && self.tooltips.providers[&shown.anchor].spec.interactive
-                    && self.tooltip_is_open(root, shown)
-                    && (target.is_some_and(|target| self.is_within(target, shown.content))
-                        || self
-                            .pointer_hit_in_for_device(root, device, pointer)
-                            .is_some_and(|hit| self.is_within(hit, shown.content)))
-            })
+        let Some(surface) = self.tooltip_surface(root, seat) else {
+            return false;
+        };
+        let middle_press = self.is_active_middle_press_for_device(root, device, pointer);
+        let hit = self.pointer_hit_in_for_device(root, device, pointer);
+        let inside = |node| {
+            [target, hit]
+                .into_iter()
+                .flatten()
+                .any(|id| self.is_within(id, node))
+        };
+        for tip in surface.stack.iter().rev() {
+            let Some(spec) = self.tooltips.providers.get(&tip.anchor).map(|p| p.spec) else {
+                continue;
+            };
+            if self.pointer_device_seat(device) != seat || !self.tooltip_is_open(root, *tip) {
+                continue;
+            }
+            if matches!(tip.trigger, Trigger::Hover {sample,..} if (sample.device,sample.pointer) != (device,pointer))
+            {
+                continue;
+            }
+            if middle_press
+                && spec.lock_delay_seconds.is_some()
+                && (inside(tip.anchor) || inside(tip.content))
+            {
+                // Core confirms a middle click on release, after checking travel and liveness.
+                if let Some(surface) = self.tooltips.surfaces.get_mut(&root) {
+                    surface.press = Some((device, pointer));
+                }
+                return true;
+            }
+            if (spec.interactive || spec.lock_delay_seconds.is_some()) && inside(tip.content) {
+                return true;
+            }
+        }
+        if surface.has_locked_parent() {
+            return self.clear_tooltip_stack(root, seat);
+        }
+        false
     }
 
     pub(crate) fn cancel_tooltip_for_target(
@@ -1166,11 +1486,40 @@ impl UiTree {
         {
             return;
         }
+        if let Some(surface) = self.tooltip_surface(root, seat) {
+            if self.input_modifiers_for_seat(root, seat).alt
+                && surface.shown().is_some_and(|tip| {
+                    tip.lock.deadline_ns().is_some() || self.tooltip_hovered(root, tip)
+                })
+                && self.lock_active_tooltip(root, seat)
+            {
+                return;
+            }
+            if let Some(surface) = self.tooltip_surface(root, seat) {
+                if surface.shown().is_some_and(|tip| tip.lock.locked()) {
+                    // Escape has already popped its target. Generic key cleanup must spare locked cards.
+                    return;
+                }
+                if surface.has_locked_parent() {
+                    let keep = surface
+                        .stack
+                        .iter()
+                        .rposition(|tip| tip.lock.locked())
+                        .map_or(0, |index| index + 1);
+                    self.dismiss_tooltip_tail(root, new_focus, keep);
+                    return;
+                }
+            }
+        }
         self.cancel_tooltip_except_focus(root, new_focus);
     }
 
     /// Dismisses the old tooltip while allowing a new keyboard focus target to show its own.
     pub(crate) fn cancel_tooltip_except_focus(&mut self, root: NodeId, new_focus: Option<NodeId>) {
+        self.dismiss_tooltip_tail(root, new_focus, 0);
+    }
+
+    fn dismiss_tooltip_tail(&mut self, root: NodeId, new_focus: Option<NodeId>, keep: usize) {
         if self.tooltips.providers.is_empty() {
             return;
         }
@@ -1190,6 +1539,10 @@ impl UiTree {
             .map(|(anchor, _)| anchor)
             .filter(|&anchor| Some(anchor) != new_anchor)
             .collect();
+        if surface.stack.len() > keep {
+            surface.press = None;
+        }
+        self.truncate_tooltips(root, &mut surface, keep);
         surface.elapsed_ns = 0;
         self.apply_tooltip_event(root, &mut surface, TooltipEvent::Dismiss(suppressed_hover));
         self.note(root, Caps::INPUT);
@@ -1208,10 +1561,49 @@ impl UiTree {
         surface.elapsed_ns = before.saturating_add(seconds_to_ns(dt));
         let now = self.frame_monotonic_ns.unwrap_or(surface.elapsed_ns);
         let dwell_start = self.frame_monotonic_ns.unwrap_or(before);
-        let changed = self.tick_surface_tooltip(root, now, dwell_start, &mut surface);
+        let mut changed = false;
+        if let Some((device, pointer)) = surface.press {
+            if self.current_input_seat().is_some()
+                && let Some(hit) = self.take_middle_click_for_device(root, device, pointer)
+            {
+                surface.press = None;
+                if let Some(tip) = surface.stack.last_mut()
+                    && self
+                        .tooltips
+                        .providers
+                        .get(&tip.anchor)
+                        .is_some_and(|provider| provider.spec.lock_delay_seconds.is_some())
+                    && (self.is_within(hit, tip.anchor) || self.is_within(hit, tip.content))
+                {
+                    changed |= tip.lock.lock();
+                }
+            } else if !self.has_pending_middle_press_for_device(root, device, pointer) {
+                surface.press = None;
+            }
+        }
+        if let Some(tip) = surface.stack.last_mut()
+            && !tip.lock.locked()
+            && let Some(delay) = self
+                .tooltips
+                .providers
+                .get(&tip.anchor)
+                .and_then(|provider| provider.spec.lock_delay())
+        {
+            tip.lock
+                .sample(now, Some(delay), self.tooltip_hovered(root, *tip));
+            changed |= tip.lock.locked();
+        }
+        changed |= self.tick_surface_tooltip(root, now, dwell_start, &mut surface);
         self.note(root, Caps::INPUT);
         self.tooltips.store(root, surface);
         changed
+    }
+
+    fn tooltip_hovered(&self, root: NodeId, tip: Shown) -> bool {
+        self.hovered_trigger(root, |id, seat| {
+            self.seat_stamp(seat) == tip.owner.seat && (id == tip.anchor || id == tip.content)
+        })
+        .is_some()
     }
 
     fn tick_surface_tooltip(
@@ -1229,7 +1621,41 @@ impl UiTree {
                 TooltipEvent::Closed(tip.content),
             );
         }
-        let shown = surface.shown();
+        let mut hover = self.tooltip_candidate(root);
+        let nested = surface.has_locked_parent();
+        let mut hit_locked_ancestor_anchor = false;
+        let mut replacing_locked_sibling = false;
+        if nested {
+            let child = hover.and_then(|(sample, provider)| {
+                let index = surface.stack.iter().rposition(|tip| {
+                    tip.lock.locked()
+                        && tip.owner.seat == sample.seat
+                        && self.is_within(sample.anchor, tip.content)
+                })?;
+                let keep = index + 1;
+                if !self.can_nest_tooltip(
+                    surface.stack[index].content,
+                    sample.anchor,
+                    provider.spec.content,
+                ) {
+                    return None;
+                }
+                Some((keep, sample))
+            });
+            if let Some((keep, sample)) = child {
+                if let Some(existing) = surface.stack.get(keep) {
+                    if existing.anchor == sample.anchor && existing.lock.locked() {
+                        hit_locked_ancestor_anchor = true;
+                        hover = None;
+                    } else if existing.anchor != sample.anchor && existing.lock.locked() {
+                        replacing_locked_sibling = true;
+                    }
+                }
+            } else {
+                hover = None;
+            }
+        }
+        let shown = surface.shown().filter(|tip| !tip.lock.locked());
         if let Some(tip) = shown
             && matches!(tip.trigger, Trigger::Semantic)
         {
@@ -1251,7 +1677,7 @@ impl UiTree {
         let focus = self
             .tooltip_focus_candidates(root)
             .find(|(id, _)| !surface.suppressed_focus.contains(id));
-        if let Some((anchor, seat)) = focus {
+        if !nested && let Some((anchor, seat)) = focus {
             let open = self
                 .can_open_focus_tooltip(anchor, shown)
                 .then_some(OpenRequest {
@@ -1272,15 +1698,22 @@ impl UiTree {
             );
         }
 
-        let hover = self.tooltip_candidate(root);
         if let Some(tip) = shown
             && (match tip.trigger {
                 Trigger::Hover { sample, .. } => {
                     hover.is_some_and(|(hover, _)| sample.same_trigger(hover))
-                        || self.tooltip_bridge_contains(root, tip, sample, hover.is_none())
+                        || self.tooltip_bridge_contains(
+                            root,
+                            tip,
+                            sample,
+                            hover.is_none() && !hit_locked_ancestor_anchor,
+                        )
                 }
                 _ => {
-                    self.tooltips.providers[&tip.anchor].spec.interactive
+                    self.tooltips
+                        .providers
+                        .get(&tip.anchor)
+                        .is_some_and(|provider| provider.spec.interactive)
                         && self
                             .hovered_trigger(root, |node, seat| {
                                 tip.owner.seat == self.seat_stamp(seat)
@@ -1297,6 +1730,7 @@ impl UiTree {
             mount: self.mount_scope(hover.anchor),
             jitter: finite(provider.spec.jitter).max(0.0),
             deadline_ns: dwell_start.saturating_add(seconds_to_ns(provider.spec.dwell_seconds)),
+            allow_warm: !replacing_locked_sibling,
         });
         let event = match (surface.phase.dwell(), candidate) {
             (Some(dwell), Some(candidate))
@@ -1338,7 +1772,10 @@ impl UiTree {
         {
             return false;
         }
-        let interactive = self.tooltips.providers[&shown.anchor].spec.interactive;
+        let Some(spec) = self.tooltips.providers.get(&shown.anchor).map(|p| p.spec) else {
+            return false;
+        };
+        let interactive = spec.interactive || spec.lock_delay_seconds.is_some();
         if interactive
             && self
                 .pointer_hit_in_for_device(root, device, pointer)
@@ -1373,10 +1810,10 @@ impl UiTree {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     #[test]
     fn restarted_dwell_rejects_the_previous_attempt() {
-        use super::*;
         let mut tree = UiTree::new();
         let anchor = tree.spawn(crate::NodeKind::Box, Default::default());
         let sample = Hover {
@@ -1394,19 +1831,23 @@ mod tests {
             mount: None,
             jitter: 1.0,
             deadline_ns: 10,
+            allow_warm: true,
         };
         let mut seq = Seq::default();
         let mut state = TooltipPhase::default();
+        let mut stack = SmallVec::new();
         let wait = |x| TooltipEvent::Hover {
             candidate: Some(candidate(x)),
             now: 0,
             transfer: None,
         };
-        let Effects::One(TooltipEffect::Reserve(old)) = step(&mut seq, &mut state, wait(0.0))
+        let Effects::One(TooltipEffect::Reserve(old)) =
+            step(&mut seq, &mut state, &mut stack, wait(0.0))
         else {
             panic!("expected first dwell")
         };
-        let Effects::One(TooltipEffect::Reserve(new)) = step(&mut seq, &mut state, wait(4.0))
+        let Effects::One(TooltipEffect::Reserve(new)) =
+            step(&mut seq, &mut state, &mut stack, wait(4.0))
         else {
             panic!("expected replacement dwell")
         };
@@ -1416,11 +1857,11 @@ mod tests {
             candidate: candidate(4.0),
         };
         assert!(matches!(
-            step(&mut seq, &mut state, due(old.attempt)),
+            step(&mut seq, &mut state, &mut stack, due(old.attempt)),
             Effects::None
         ));
         assert!(matches!(
-            step(&mut seq, &mut state, due(new.attempt)),
+            step(&mut seq, &mut state, &mut stack, due(new.attempt)),
             Effects::One(TooltipEffect::Open { .. })
         ));
         assert!(matches!(state, TooltipPhase::Opening { .. }));
@@ -1461,5 +1902,274 @@ mod tests {
         assert!(tree.remove_subtree(root));
         assert!(tree.tooltips.providers.is_empty());
         assert!(tree.tooltips.anchors.is_empty());
+    }
+
+    fn test_box(tree: &mut UiTree, parent: Option<NodeId>, rect: fret_render::Rect) -> NodeId {
+        use crate::layout::{Length, Position};
+        let id = tree.spawn(
+            crate::NodeKind::Box,
+            crate::NodeStyle::default().with(|style| {
+                style.width = Length::Px(rect.width);
+                style.height = Length::Px(rect.height);
+                if parent.is_some() {
+                    style.position = Position::Absolute;
+                    style.inset.start = Length::Px(rect.x);
+                    style.inset.top = Length::Px(rect.y);
+                }
+            }),
+        );
+        if let Some(parent) = parent {
+            tree.append_child(parent, id).unwrap();
+        }
+        tree.node_mut(id).unwrap().set_bounds(rect).unwrap();
+        id
+    }
+
+    fn test_card(
+        tree: &mut UiTree,
+        parent: NodeId,
+        x: f32,
+        dwell: f32,
+        lock_delay: f32,
+    ) -> (NodeId, NodeId) {
+        let trigger = test_box(tree, Some(parent), fret_render::Rect::new(x, 4., 28., 20.));
+        let content = test_box(tree, None, fret_render::Rect::new(0., 0., 108., 32.));
+        let placement = Placement {
+            side: super::super::PlacementSide::Below,
+            ..Placement::default()
+        };
+        tree.set_tooltip(
+            trigger,
+            Some(
+                Tooltip::new(content)
+                    .with_placement(placement)
+                    .with_dwell_seconds(dwell)
+                    .with_lock_delay_seconds(Some(lock_delay)),
+            ),
+        )
+        .unwrap();
+        (trigger, content)
+    }
+
+    fn test_mouse(
+        tree: &mut UiTree,
+        root: NodeId,
+        phase: crate::input::PointerPhase,
+        point: [f32; 2],
+    ) -> crate::InputResponse {
+        tree.dispatch(root, phase.at(PointerId::Mouse, point), Default::default())
+    }
+
+    fn test_enter(tree: &mut UiTree, root: NodeId, id: NodeId) -> [f32; 2] {
+        tree.layout(crate::layout::LayoutPass::new(
+            crate::layout::ViewportMetrics::new([600., 500.]),
+        ));
+        let rect = tree.visual_bounds(id).unwrap();
+        let point = [rect.x + 10., rect.y + 10.];
+        assert_eq!(
+            test_mouse(
+                tree,
+                root,
+                crate::input::PointerPhase::Move([8.0, 0.0]),
+                point,
+            )
+            .target,
+            Some(id)
+        );
+        point
+    }
+
+    #[test]
+    fn forgetting_exiting_tooltip_anchor_truncates_stack_without_panicking() {
+        use super::super::{Animation, KeyframeTrack, MotionProperty};
+        let mut tree = UiTree::new();
+        let root = test_box(&mut tree, None, fret_render::Rect::new(0., 0., 600., 500.));
+        let (a, first) = test_card(&mut tree, root, 120., 0., 0.);
+        let (b, second) = test_card(&mut tree, first, 4., 0., 0.);
+        let (keep, keep_content) = test_card(&mut tree, root, 320., 0., 1.);
+        let animation = std::sync::Arc::new(Animation {
+            tracks: vec![
+                KeyframeTrack::new(
+                    MotionProperty::Opacity,
+                    vec![(0.0, 1.0.into()), (0.2, 0.0.into())],
+                )
+                .unwrap(),
+            ],
+            ..Animation::default()
+        });
+        tree.set_exit_animation(first, Some(animation));
+
+        test_enter(&mut tree, root, a);
+        test_enter(&mut tree, root, b);
+        assert_eq!(tree.tooltip_stack_depth(root, SeatId::PRIMARY), 2);
+
+        // Removing `a` while `first` has an exit animation must close descendant `second`,
+        // truncate `surface.stack`, and leave zero dangling provider lookups.
+        tree.set_tooltip(a, None).unwrap();
+        assert_eq!(tree.tooltip_stack_depth(root, SeatId::PRIMARY), 0);
+        assert!(!tree.layers().contains(second));
+        assert!(!tree.lock_active_tooltip(root, SeatId::PRIMARY));
+        let _ = tree.tick_tooltips(root, 0.01);
+        test_enter(&mut tree, root, keep);
+        assert_eq!(tree.tooltip_stack_depth(root, SeatId::PRIMARY), 1);
+        assert!(tree.layers().contains(keep_content));
+
+        // Direct state-machine check: Forget(anchor) truncates stack at the matching entry
+        // and cancels any pending Waiting dwell.
+        let mut seq = Seq::default();
+        let mut state = TooltipPhase::Waiting {
+            dwell: Dwell {
+                attempt: seq.issue(),
+                hover: Hover {
+                    anchor: b,
+                    device: InputDeviceId::DEFAULT,
+                    pointer: PointerId::Mouse,
+                    seat: tree.seat_stamp(SeatId::PRIMARY),
+                    origin: [0.0; 2],
+                },
+                deadline_ns: 100,
+            },
+            warm: None,
+        };
+        let owner = TooltipOwner {
+            seat: tree.seat_stamp(SeatId::PRIMARY),
+            mount: None,
+        };
+        let mut stack = SmallVec::from_slice(&[
+            Shown {
+                anchor: keep,
+                content: keep_content,
+                owner,
+                trigger: Trigger::Focus,
+                lock: TooltipLock::default(),
+            },
+            Shown {
+                anchor: a,
+                content: first,
+                owner,
+                trigger: Trigger::Focus,
+                lock: TooltipLock::default(),
+            },
+            Shown {
+                anchor: b,
+                content: second,
+                owner,
+                trigger: Trigger::Focus,
+                lock: TooltipLock::default(),
+            },
+        ]);
+        let _ = step(&mut seq, &mut state, &mut stack, TooltipEvent::Forget(a));
+        assert_eq!(stack.len(), 1);
+        assert_eq!(stack[0].anchor, keep);
+        assert!(state.dwell().is_none());
+    }
+
+    #[test]
+    fn middle_click_lock_survives_micro_move_and_primary_click_dismisses() {
+        let mut tree = UiTree::new();
+        let root = test_box(&mut tree, None, fret_render::Rect::new(0., 0., 600., 500.));
+        let (a, content_a) = test_card(&mut tree, root, 120., 0., 1.);
+        let (b, content_b) = test_card(&mut tree, root, 260., 0., 1.);
+
+        let point = test_enter(&mut tree, root, a);
+        assert_eq!(tree.tooltip_stack_depth(root, SeatId::PRIMARY), 1);
+        assert!(!tree.is_tooltip_locked(root, SeatId::PRIMARY, content_a));
+
+        test_mouse(
+            &mut tree,
+            root,
+            crate::input::PointerPhase::Down(crate::PointerButton::Middle),
+            point,
+        );
+        // A 1px jitter move before release must not consume or clear the pending middle press.
+        let jitter = [point[0] + 1.0, point[1]];
+        test_mouse(
+            &mut tree,
+            root,
+            crate::input::PointerPhase::Move([1.0, 0.0]),
+            jitter,
+        );
+        assert!(!tree.is_tooltip_locked(root, SeatId::PRIMARY, content_a));
+        test_mouse(
+            &mut tree,
+            root,
+            crate::input::PointerPhase::Up(crate::PointerButton::Middle),
+            jitter,
+        );
+        assert!(tree.is_tooltip_locked(root, SeatId::PRIMARY, content_a));
+        assert!(tree.clear_tooltip_stack(root, SeatId::PRIMARY));
+
+        // Primary click on a lockable anchor must still dismiss the tooltip cleanly.
+        let point_b = test_enter(&mut tree, root, b);
+        assert!(tree.layers().contains(content_b));
+        test_mouse(
+            &mut tree,
+            root,
+            crate::input::PointerPhase::Down(crate::PointerButton::Primary),
+            point_b,
+        );
+        assert_eq!(tree.tooltip_stack_depth(root, SeatId::PRIMARY), 0);
+        assert!(!tree.layers().contains(content_b));
+    }
+
+    #[test]
+    fn hovering_locked_ancestor_cancels_waiting_descendant_and_sibling_graze_preserves_locked() {
+        let mut tree = UiTree::new();
+        let root = test_box(&mut tree, None, fret_render::Rect::new(0., 0., 600., 500.));
+        let (a, first) = test_card(&mut tree, root, 220., 0., 0.);
+        let (b, second) = test_card(&mut tree, first, 4., 0., 0.);
+        let (other, sibling) = test_card(&mut tree, first, 70., 0.5, 1.);
+        let (c, third) = test_card(&mut tree, second, 4., 0.5, 1.);
+
+        tree.sample_frame_time(1_000_000_000);
+        test_enter(&mut tree, root, a);
+        test_enter(&mut tree, root, b);
+        assert_eq!(tree.tooltip_stack_depth(root, SeatId::PRIMARY), 2);
+
+        // Start waiting dwell on C inside locked B, then hover back to B's anchor in A.
+        test_enter(&mut tree, root, c);
+        assert_eq!(tree.tooltip_stack_depth(root, SeatId::PRIMARY), 2);
+        assert_eq!(
+            tree.tooltip_wake(root, 1_000_000_000),
+            Some((Some(c), 1_500_000_000))
+        );
+        test_enter(&mut tree, root, b);
+        let _ = tree.tick_animations(0.0);
+        assert_eq!(tree.tooltip_stack_depth(root, SeatId::PRIMARY), 2);
+        assert_eq!(tree.tooltip_wake(root, 1_000_000_000), None);
+
+        // Open unlocked C, then hover back to B's anchor in A: unlocked C must dismiss.
+        test_enter(&mut tree, root, c);
+        tree.sample_frame_time(1_500_000_000);
+        assert!(tree.tick_tooltips(root, 0.0));
+        assert_eq!(tree.tooltip_stack_depth(root, SeatId::PRIMARY), 3);
+        assert!(!tree.is_tooltip_locked(root, SeatId::PRIMARY, third));
+        test_enter(&mut tree, root, b);
+        assert_eq!(tree.tooltip_stack_depth(root, SeatId::PRIMARY), 2);
+        assert!(!tree.layers().contains(third));
+        assert!(tree.layers().contains(second));
+
+        // Grazing sibling `other` before its 0.5s dwell expires must preserve locked B.
+        tree.sample_frame_time(2_000_000_000);
+        test_enter(&mut tree, root, other);
+        assert!(tree.layers().contains(second));
+        assert!(!tree.layers().contains(sibling));
+        test_mouse(
+            &mut tree,
+            root,
+            crate::input::PointerPhase::Move([8.0, 0.0]),
+            [500., 400.],
+        );
+        assert!(tree.layers().contains(second));
+        assert_eq!(tree.tooltip_stack_depth(root, SeatId::PRIMARY), 2);
+
+        // Completing `other`'s dwell truncates locked B and opens `sibling`.
+        tree.sample_frame_time(2_500_000_000);
+        test_enter(&mut tree, root, other);
+        tree.sample_frame_time(3_000_000_000);
+        assert!(tree.tick_tooltips(root, 0.0));
+        assert_eq!(tree.tooltip_stack_depth(root, SeatId::PRIMARY), 2);
+        assert!(tree.layers().contains(sibling));
+        assert!(!tree.layers().contains(second));
     }
 }

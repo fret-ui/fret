@@ -2,7 +2,11 @@
 @fret(1)
 @story("hud.mission")
 
+import { GameTokens, hud_high_contrast } from "@fret_ui/game"
+
 import "@fret_ui/hud_recipes" as hud
+
+export { hud_high_contrast as high_contrast } from "@fret_ui/game"
 
 tokens MissionStoryTokens {
     background: Color = #131c2b
@@ -39,8 +43,14 @@ export component Story() {
         w: 100%,
         h: clamp(0dp, 100vh, 100%),
         axis: .y,
-        bg: $MissionStoryTokens.background,
-    ) {
+        bg: $GameTokens.curtain,
+    )
+        @theme(
+            apply: [
+                $env.prefers_high_contrast ? hud_high_contrast : null,
+                $env.prefers_high_contrast ? hud::accessible : null,
+            ],
+        ) {
         flow(dir: .row, wrap: true, w: 100%, h: .fit, pad: 20dp, gap: 16dp, align_y: .start) {
             col(w: clamp(320dp, 1fr, 560dp), gap: 14dp) {
                 hud::Hotbar(slots: loadout, current: 1u64) {

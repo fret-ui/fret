@@ -2,8 +2,19 @@
 @fret(1)
 @story("studio.gallery")
 
+import { studio_high_contrast } from "@fret_ui/studio"
+
 import { Gallery } from "@fret_ui/studio/gallery"
 
+export {
+    studio_dark as dark,
+    studio_light as light,
+    studio_high_contrast as high_contrast,
+} from "@fret_ui/studio"
+
 export component Story() {
-    Gallery(w: 100%, h: 100vh)
+    scroll_view(w: 100%, h: clamp(0dp, 100vh, 100%), axis: .y, overscroll: .contain)
+        @theme(apply: $env.prefers_high_contrast ? studio_high_contrast : null) {
+        Gallery(w: 100%, h: max(820dp, 100vh))
+    }
 }

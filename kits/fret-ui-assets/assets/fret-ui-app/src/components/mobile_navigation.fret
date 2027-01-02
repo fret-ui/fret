@@ -86,26 +86,35 @@ export skin BottomNavItemSkin {
     color: $AppTokens.text.secondary
     cursor: .default
     @transition(prop: .color, duration: $AppTokens.motion.fast, curve: .ease_out)
+    @transition(prop: .bg, duration: $AppTokens.motion.fast, curve: .ease_out)
     when .selected || .active {
         color: $AppTokens.text.primary
     }
     when .pressed {
+        bg: $AppTokens.surface.pressed
         color: $AppTokens.text.primary
     }
-    else when .hover && !.selected {
+    else when .hover {
+        bg: $AppTokens.surface.hover
         color: $AppTokens.text.primary
     }
     when .disabled {
         color: $AppTokens.text.disabled
         cursor: .default
         @transition(prop: .color, duration: motion_instant, curve: .linear)
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
+    }
+    when .high_contrast {
+        when .hover && !.pressed && !.disabled { border_color: $AppTokens.border.strong }
+        when .pressed && !.disabled { border_color: $AppTokens.border.focus }
     }
     when .reduced_motion || .high_contrast {
         @transition(prop: .color, duration: motion_instant, curve: .linear)
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
     }
 }
 
-skin NavPillIndicatorSkin(w_extent: Length = 64dp, h_extent: Length = 32dp) {
+skin NavPillIndicatorSkin(w_extent: Length = 100%, h_extent: Length = 32dp) {
     w: w_extent
     h: h_extent
     anchor: .center
@@ -162,10 +171,10 @@ skin NavIconDefaultSkin {
     when .selected { display: .none }
 }
 
-skin NavIconSelectedSkin {
+skin NavIconSelectedSkin(use_indicator: Bool = true) {
     display: .none
     when .selected { display: .auto }
-    when .high_contrast && .selected { color: brand::solid_ink() }
+    when use_indicator && .high_contrast && .selected && !.disabled { color: brand::solid_ink() }
 }
 
 export skin NavigationRailSkin(translucent: Bool = false) {
@@ -202,24 +211,31 @@ export skin NavigationRailItemSkin(extended: Bool = false) {
     color: $AppTokens.text.secondary
     cursor: .default
     @transition(prop: .color, duration: $AppTokens.motion.fast, curve: .ease_out)
+    @transition(prop: .bg, duration: $AppTokens.motion.fast, curve: .ease_out)
     when .selected || .active {
         color: $AppTokens.text.primary
     }
     when .pressed {
+        bg: $AppTokens.surface.pressed
         color: $AppTokens.text.primary
-        when extended { bg: $AppTokens.surface.pressed }
     }
-    else when .hover && !.selected {
+    else when .hover {
+        bg: $AppTokens.surface.hover
         color: $AppTokens.text.primary
-        when extended { bg: $AppTokens.surface.hover }
     }
     when .disabled {
         color: $AppTokens.text.disabled
         cursor: .default
         @transition(prop: .color, duration: motion_instant, curve: .linear)
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
+    }
+    when .high_contrast {
+        when .hover && !.pressed && !.disabled { border_color: $AppTokens.border.strong }
+        when .pressed && !.disabled { border_color: $AppTokens.border.focus }
     }
     when .reduced_motion || .high_contrast {
         @transition(prop: .color, duration: motion_instant, curve: .linear)
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
     }
 }
 
@@ -266,7 +282,7 @@ export component BottomNavBar<K>(
         default_value: default_selected,
         orientation: .horizontal,
         activation: .automatic,
-        indicator_duration: 0,
+        indicator_duration: 0ms,
         disabled: disabled,
         a11y_label: label,
     ) as export part root: Skin<Layout, Paint, Typography> {
@@ -338,9 +354,15 @@ export component BottomNavItem<K>(
         hit: .opaque,
         a11y_label: label,
     ) as export part tab: Skin<Paint, Typography> {
-        stack(w: 64dp, h: 32dp, align_x: .center, align_y: .center, a11y: .decorative) {
+        stack(
+            w: clamp(44dp, 100%, 64dp),
+            h: 32dp,
+            align_x: .center,
+            align_y: .center,
+            a11y: .decorative,
+        ) {
             if use_indicator {
-                frame(key: "bottom_nav_pill", skin: NavPillIndicatorSkin(w_extent: 64dp))
+                frame(key: "bottom_nav_pill", skin: NavPillIndicatorSkin(w_extent: 100%))
                     @visual_from(&nav_item, .selected, .disabled)
                     @flip(
                         key: "bottom_nav_pill",
@@ -370,20 +392,22 @@ export component BottomNavItem<K>(
                             skin: NavIconDefaultSkin,
                             anchor: .center,
                             a11y: .decorative,
-                        ) @visual_from(&nav_item, .selected)
+                        ) @visual_from(&nav_item, .selected, .disabled)
                         Icon(
                             glyph: active_glyph,
                             size: 20dp,
                             color: .inherit,
-                            skin: NavIconSelectedSkin,
+                            skin: NavIconSelectedSkin(use_indicator: use_indicator),
                             anchor: .center,
                             a11y: .decorative,
-                        ) @visual_from(&nav_item, .selected)
+                        ) @visual_from(&nav_item, .selected, .disabled)
                     }
                 } else {
                     Icon(glyph: icon, size: 20dp, color: .inherit, a11y: .decorative)
-                        @visual_from(&nav_item, .selected) {
-                        when .high_contrast && .selected { color: brand::solid_ink() }
+                        @visual_from(&nav_item, .selected, .disabled) {
+                        when use_indicator && .high_contrast && .selected && !.disabled {
+                            color: brand::solid_ink()
+                        }
                     }
                 }
             }
@@ -472,7 +496,7 @@ export component NavigationRail<K>(
         default_value: default_selected,
         orientation: .vertical,
         activation: .automatic,
-        indicator_duration: 0,
+        indicator_duration: 0ms,
         disabled: disabled,
         a11y_label: label,
     ) as export part root: Skin<Layout, Paint, Typography> {
@@ -485,13 +509,14 @@ export component NavigationRail<K>(
                 emit self::change(key)
             }
         }
-        // Top leading band (56dp tall — aligned flush with adjacent NavBar).
+        // Top leading band (56dp baseline — grows cleanly at 2x text scale).
         if leading_at_top && has_leading {
             row(
                 key: "nav_rail_header",
                 w: 100%,
-                h: 56dp,
+                h: clamp(56dp, .fit, .unbounded),
                 pad_x: is_extended ? 12dp : 0dp,
+                pad_y: 4dp,
                 align_x: is_extended ? .start : .center,
                 align_y: .center,
                 gap: $AppTokens.space.sm,
@@ -732,20 +757,22 @@ export component NavigationRailItem<K>(
                             skin: NavIconDefaultSkin,
                             anchor: .center,
                             a11y: .decorative,
-                        ) @visual_from(&rail_item, .selected)
+                        ) @visual_from(&rail_item, .selected, .disabled)
                         Icon(
                             glyph: active_glyph,
                             size: 20dp,
                             color: .inherit,
-                            skin: NavIconSelectedSkin,
+                            skin: NavIconSelectedSkin(use_indicator: use_indicator),
                             anchor: .center,
                             a11y: .decorative,
-                        ) @visual_from(&rail_item, .selected)
+                        ) @visual_from(&rail_item, .selected, .disabled)
                     }
                 } else {
                     Icon(glyph: icon, size: 20dp, color: .inherit, a11y: .decorative)
-                        @visual_from(&rail_item, .selected) {
-                        when .high_contrast && .selected { color: brand::solid_ink() }
+                        @visual_from(&rail_item, .selected, .disabled) {
+                        when use_indicator && .high_contrast && .selected && !.disabled {
+                            color: brand::solid_ink()
+                        }
                     }
                 }
                 text(
@@ -758,9 +785,11 @@ export component NavigationRailItem<K>(
                     truncate: true,
                     a11y: .decorative,
                 )
-                    @visual_from(&rail_item, .selected)
+                    @visual_from(&rail_item, .selected, .disabled)
                     as export part label: Skin<Paint, Typography> {
-                    when .high_contrast && .selected { color: brand::solid_ink() }
+                    when use_indicator && .high_contrast && .selected && !.disabled {
+                        color: brand::solid_ink()
+                    }
                 }
                 if badge != "" {
                     Badge(label: badge, size: .Sm, variant: .Secondary)
@@ -823,20 +852,22 @@ export component NavigationRailItem<K>(
                                     skin: NavIconDefaultSkin,
                                     anchor: .center,
                                     a11y: .decorative,
-                                ) @visual_from(&rail_item, .selected)
+                                ) @visual_from(&rail_item, .selected, .disabled)
                                 Icon(
                                     glyph: active_glyph,
                                     size: 20dp,
                                     color: .inherit,
-                                    skin: NavIconSelectedSkin,
+                                    skin: NavIconSelectedSkin(use_indicator: use_indicator),
                                     anchor: .center,
                                     a11y: .decorative,
-                                ) @visual_from(&rail_item, .selected)
+                                ) @visual_from(&rail_item, .selected, .disabled)
                             }
                         } else {
                             Icon(glyph: icon, size: 20dp, color: .inherit, a11y: .decorative)
-                                @visual_from(&rail_item, .selected) {
-                                when .high_contrast && .selected { color: brand::solid_ink() }
+                                @visual_from(&rail_item, .selected, .disabled) {
+                                when use_indicator && .high_contrast && .selected && !.disabled {
+                                    color: brand::solid_ink()
+                                }
                             }
                         }
                     }

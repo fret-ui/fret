@@ -1,5 +1,4 @@
 @fret(1)
-
 import "@fret_ui/game" as game
 
 extern readonly theme_name: String = "showcase.theme"
@@ -28,9 +27,7 @@ export component Demo() {
         color: $game::GameTokens.ink,
     )
         @theme(
-            apply: $env.prefers_high_contrast || theme_name == "high-contrast" ? game::hud_high_contrast
-                : theme_name == "light" || theme_name == "pine" || $env.color_scheme == "light" ? game::hud_parchment_rpg
-                : null,
+            apply: $env.prefers_high_contrast || theme_name == "high-contrast" ? game::hud_high_contrast : theme_name == "light" || theme_name == "pine" || $env.color_scheme == "light" ? game::hud_parchment_rpg : null,
         ) {
         col(w: 100%, h: .fit, pad: 20dp, gap: 16dp) {
             game::ObjectiveBanner(
@@ -46,7 +43,10 @@ export component Demo() {
                     size: 52dp,
                     radius: $game::GameTokens.radius,
                     bg: $game::GameTokens.panel,
-                    border: { width: $game::GameTokens.outline_width, color: $game::GameTokens.outline },
+                    border: {
+                        width: $game::GameTokens.outline_width,
+                        color: $game::GameTokens.outline,
+                    },
                     pad: 6dp,
                 ) {
                     image(
@@ -77,7 +77,10 @@ export component Demo() {
                         size: 48dp,
                         radius: $game::GameTokens.radius,
                         bg: $game::GameTokens.band,
-                        border: { width: $game::GameTokens.outline_width, color: $game::GameTokens.outline },
+                        border: {
+                            width: $game::GameTokens.outline_width,
+                            color: $game::GameTokens.outline,
+                        },
                         pad: 4dp,
                     ) {
                         image(

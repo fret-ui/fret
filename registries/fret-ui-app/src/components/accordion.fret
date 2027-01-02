@@ -93,7 +93,7 @@ export component Accordion<T>(
     items: List<AccordionItem>,
     inout? expanded: T?,
     default_expanded: T? = null,
-    reveal_duration: Int = 200,
+    reveal_duration: Duration = 200ms,
     multiple: Bool = false,
     collapsible: Bool = true,
     heading_level: Int = 3,
@@ -135,7 +135,7 @@ export component Collapsible(
     label: String = t("fret-ui-app-details"),
     inout? open: Bool,
     default_open: Bool = false,
-    reveal_duration: Int = 200,
+    reveal_duration: Duration = 200ms,
     atomic_change: Bool = false,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
@@ -168,7 +168,7 @@ context accordion_section_disabled: Bool = false
 export component AccordionRoot<T>(
     inout? expanded: T?,
     default_expanded: T? = null,
-    reveal_duration: Int = 200,
+    reveal_duration: Duration = 200ms,
     multiple: Bool = false,
     collapsible: Bool = true,
     heading_level: Int = 3,
@@ -188,7 +188,7 @@ export component AccordionRoot<T>(
         collapsible: collapsible,
         heading_level: heading_level,
         disabled: disabled,
-        reveal_duration: $env.prefers_reduced_motion || $env.prefers_high_contrast || $AppTokens.contrast.high ? 0 : reveal_duration,
+        reveal_duration: $env.prefers_reduced_motion || $env.prefers_high_contrast || $AppTokens.contrast.high ? 0ms : reveal_duration,
     ) @item_group as export part root: Skin<Paint> {
         on change(value) => {
             emit self::change(value)
@@ -316,7 +316,7 @@ context collapsible_disabled: Bool = false
 export component CollapsibleRoot(
     inout? open: Bool,
     default_open: Bool? = null,
-    reveal_duration: Int = 200,
+    reveal_duration: Duration = 200ms,
     atomic_change: Bool = false,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
@@ -330,7 +330,7 @@ export component CollapsibleRoot(
         default_open: default_open ?? false,
         atomic_change: atomic_change,
         disabled: disabled,
-        reveal_duration: $env.prefers_reduced_motion || $env.prefers_high_contrast || $AppTokens.contrast.high ? 0 : reveal_duration,
+        reveal_duration: $env.prefers_reduced_motion || $env.prefers_high_contrast || $AppTokens.contrast.high ? 0ms : reveal_duration,
     ) as export part root: Skin<Paint> {
         on open_change(open: next) => emit self::open_change(next)
         provide collapsible_disabled: disabled

@@ -300,7 +300,7 @@ export component Scene() {{
                 ButtonGroup(key: "bg_h_mixed", label: "Horizontal mixed") {{
                     Button(key: "h_save", label: "Save", variant: .Solid)
                     Button(label: "Draft", variant: .Outline)
-                    HoldButton(key: "h_hold", label: "Hold", variant: .Outline, hold_ms: 400)
+                    HoldButton(key: "h_hold", label: "Hold", variant: .Outline, hold_duration: 400ms)
                 }}
                 ButtonGroup(key: "bg_h_disabled", label: "Horizontal disabled", disabled: true) {{
                     Button(label: "Cut", variant: .Outline, disabled: true)
@@ -480,7 +480,7 @@ export component Scene() {{
                 ButtonGroup(key: "bg_solid_focus", label: "Solid focus") {{
                     Button(key: "solid_first", label: "Primary", variant: .Solid)
                     Button(key: "solid_mid", label: "Secondary", variant: .Outline)
-                    HoldButton(key: "hold_last", label: "Hold", variant: .Solid, hold_ms: 400)
+                    HoldButton(key: "hold_last", label: "Hold", variant: .Solid, hold_duration: 400ms)
                 }}
                 ButtonGroup(key: "bg_item_disabled", label: "Per-item disabled") {{
                     Button(key: "item_dis_first", label: "Locked", variant: .Outline, disabled: true)

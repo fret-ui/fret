@@ -1,7 +1,7 @@
 @fret(1)
 import "../themes/radius.fret" as radii
 
-import { app_target } from "../themes/comfortable.fret"
+import { ControlSize, control_action_size } from "../themes/comfortable.fret"
 
 import { AppTokens } from "../themes/light.fret"
 
@@ -29,13 +29,14 @@ component NumberEditor(
     wheel_adjust: Bool = false,
     wheel_focus_required: Bool = false,
     autofocus: Bool = false,
+    size: ControlSize = .Md,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::DragNumber {
     event change(Number?)
     row(
         key: "number_frame",
         w: 100%,
-        skin: FieldSkin(invalid: invalid),
+        skin: FieldSkin(invalid: invalid, size: size, coarse: $env.pointer_coarse),
         pad_x: $AppTokens.space.xs,
         // The border and inset together leave 24dp for the steppers at 32dp.
         pad_y: $AppTokens.space.xs - 1px,
@@ -60,7 +61,7 @@ component NumberEditor(
         slot prefix
         row(
             key: "number_decrease",
-            skin: NumberStepSkin(coarse: $env.pointer_coarse),
+            skin: NumberStepSkin(coarse: $env.pointer_coarse, size: size),
             hit: .opaque,
             a11y_label: t("fret-ui-app-number-field-decrease", args: { label: label }),
         ) @wire(headless::DragNumber::Decrease) as export part decrease: Skin<Paint> {
@@ -82,7 +83,7 @@ component NumberEditor(
         }
         row(
             key: "number_increase",
-            skin: NumberStepSkin(coarse: $env.pointer_coarse),
+            skin: NumberStepSkin(coarse: $env.pointer_coarse, size: size),
             hit: .opaque,
             a11y_label: t("fret-ui-app-number-field-increase", args: { label: label }),
         ) @wire(headless::DragNumber::Increase) as export part increase: Skin<Paint> {
@@ -92,9 +93,9 @@ component NumberEditor(
     }
 }
 
-export skin NumberStepSkin(coarse: Bool = false) {
+export skin NumberStepSkin(coarse: Bool = false, size: ControlSize = .Md) {
     ...FocusOutlineSkin
-    size: max(app_target(coarse, 24dp), 1.5rem)
+    size: max(control_action_size(size, coarse), size == .Sm ? 1.25rem : 1.5rem)
     align_x: .center
     align_y: .center
     radius: radii::radius_sm()
@@ -137,6 +138,7 @@ export component NumberField(
     wheel_adjust: Bool = false,
     wheel_focus_required: Bool = false,
     autofocus: Bool = false,
+    size: ControlSize = .Md,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     Field &number_field(
@@ -165,6 +167,7 @@ export component NumberField(
                 wheel_adjust: wheel_adjust,
                 wheel_focus_required: wheel_focus_required,
                 autofocus: autofocus,
+                size: size,
                 label: label,
                 invalid: field_invalid,
                 disabled: disabled,

@@ -47,6 +47,16 @@ impl FeatureRange {
         {
             settings.push(FontFeature::new(Tag::new(&TABULAR_NUMS), 1));
         }
+        if style.writing_mode == crate::text::WritingMode::VerticalRl {
+            for tag in [*b"vert", *b"vrt2"] {
+                if tag == *b"vrt2" && style.text_orientation != crate::text::TextOrientation::Mixed
+                {
+                    continue;
+                }
+                settings.retain(|f| f.tag != Tag::new(&tag));
+                settings.push(FontFeature::new(Tag::new(&tag), 1));
+            }
+        }
         let scoped = settings
             .iter()
             .any(|feature| family_local(feature.tag.to_bytes()));

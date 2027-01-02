@@ -6,6 +6,8 @@ import "@fret_ui/game" as game
 
 import { GameTokens, HudTypography } from "@fret_ui/game"
 
+export { hud_high_contrast as high_contrast } from "@fret_ui/game"
+
 tokens Emberwatch {
     sky: Color = #162439
     mist: Color = #947A79
@@ -99,137 +101,145 @@ export component RaidHud(active: List<game::AuraEffect> = effects) {
     state used: Bool = false
     state rejected: Bool = false
     state preview_cell: RowKey? = null
-    stack(w: 100vw, h: clamp(0dp, 100vh, 100%), skin: HudTypography) {
-        PassAtDusk()
-        stack(w: 90%, h: 90%, anchor: .center) {
-            game::PartyFrameRoot(anchor: .top_start, members: party, key: "squad") {
-                fill member(member: ally) {
-                    game::PartyFrameMember(member: ally) {
-                        row(w: .fill, gap: $GameTokens.space_xs) {
-                            game::PartyFrameName()
-                            game::PartyFrameBadges()
+    scroll_view(w: 100%, h: clamp(0dp, 100vh, 100%), axis: .y, overscroll: .contain)
+        @theme(apply: $env.prefers_high_contrast ? game::hud_high_contrast : null) {
+        stack(w: 100%, h: max(720dp, 100vh), skin: HudTypography) {
+            PassAtDusk()
+            stack(w: 90%, h: 90%, anchor: .center) {
+                game::PartyFrameRoot(anchor: .top_start, members: party, key: "squad") {
+                    fill member(member: ally) {
+                        game::PartyFrameMember(member: ally) {
+                            row(w: .fill, gap: $GameTokens.space_xs) {
+                                game::PartyFrameName()
+                                game::PartyFrameBadges()
+                            }
+                            game::PartyFrameVitals(key: ally.name)
                         }
-                        game::PartyFrameVitals(key: ally.name)
                     }
                 }
-            }
-            game::AuraStripRoot(key: "effects", anchor: .top_end, effects: active) {
-                fill badge(effect: aura) {
-                    game::AuraStripBadge(effect: aura, key: aura.label) {
-                        game::AuraStripIcon()
-                        text(aura.label, hit: .none)
-                        game::AuraStripStacks()
-                        game::AuraStripTimer(duration: 10.0)
+                game::AuraStripRoot(key: "effects", anchor: .top_end, effects: active) {
+                    fill badge(effect: aura) {
+                        game::AuraStripBadge(effect: aura, key: aura.label) {
+                            game::AuraStripIcon()
+                            text(aura.label, hit: .none)
+                            game::AuraStripStacks()
+                            game::AuraStripTimer(duration: 10s)
+                        }
+                    }
+                    fill {
+                        game::AuraStripOverflow(count: 2)
                     }
                 }
-                fill {
-                    game::AuraStripOverflow(count: 2)
-                }
-            }
-            game::CombatVitalsRoot(anchor: .bottom_start, w: 25vw) {
-                game::CombatVitalsResource(
-                    label: "Kael",
-                    current: 0.6,
-                    ghost: 0.8,
-                    shield: 0.35,
-                    readout: "720 / 1200",
-                ) {
-                    game::CombatVitalsReadout(key: "health-copy")
-                    game::CombatVitalsTrack(key: "health-track") {
-                        game::CombatVitalsTrail()
-                        game::CombatVitalsFill()
-                    }
-                }
-                game::CombatVitalsResource(kind: .Mana, current: 0.72, readout: "72 / 100") {
-                    game::CombatVitalsReadout()
-                    game::CombatVitalsTrack(segmented: true, h: 9dp)
-                }
-            }
-            game::CastBarRoot(anchor: .bottom, w: 24vw, spell: "Solar lance", progress: 0.625) {
-                row(w: .fill, gap: $GameTokens.space_sm) {
-                    game::CastBarIcon()
-                    game::CastBarLabel(remaining: "1.5 s", key: "cast-copy")
-                }
-                game::CastBarTrack(key: "cast-track") {
-                    game::CastBarFill()
-                    for tick in channel key tick.id {
-                        game::CastBarTick(fraction: tick.fraction)
-                    }
-                }
-            }
-            game::InventoryGridRoot(key: "satchel", anchor: .bottom_end, w: 25vw) {
-                game::InventoryGridCells() {
-                    game::ItemSlotRoot(
-                        key: "tonic",
-                        w: 1fr,
-                        label: "Tonic",
-                        selected: used,
-                        rarity: .Legendary,
-                        quantity: used ? 2 : 3,
+                game::CombatVitalsRoot(anchor: .bottom_start, w: 25vw) {
+                    game::CombatVitalsResource(
+                        label: "Kael",
+                        current: 0.6,
+                        ghost: 0.8,
+                        shield: 0.35,
+                        readout: "720 / 1200",
                     ) {
-                        on activate => set used = !used
-                        game::ItemSlotFace() {
-                            game::ItemSlotArt()
-                            game::ItemSlotRarity(key: "tonic-rarity", rarity: .Legendary)
-                            game::ItemSlotQuantity(count: used ? 2 : 3)
+                        game::CombatVitalsReadout(key: "health-copy")
+                        game::CombatVitalsTrack(key: "health-track") {
+                            game::CombatVitalsTrail()
+                            game::CombatVitalsFill()
                         }
                     }
-                    game::ItemSlotRoot(
-                        w: 1fr,
-                        label: "Flare",
-                        rarity: .Epic,
-                        cooldown: 0.6,
-                        queued: true,
-                    ) {
-                        game::ItemSlotFace(key: "flare-face") {
-                            game::ItemSlotArt()
-                            game::ItemSlotRarity(rarity: .Epic)
-                            game::ItemSlotCooldown(key: "flare-cooldown")
-                            game::ItemSlotOverlay()
+                    game::CombatVitalsResource(kind: .Mana, current: 0.72, readout: "72 / 100") {
+                        game::CombatVitalsReadout()
+                        game::CombatVitalsTrack(segmented: true, h: 9dp)
+                    }
+                }
+                game::CastBarRoot(anchor: .bottom, w: 24vw, spell: "Solar lance", progress: 0.625) {
+                    row(w: .fill, gap: $GameTokens.space_sm) {
+                        game::CastBarIcon()
+                        game::CastBarLabel(remaining: "1.5 s", key: "cast-copy")
+                    }
+                    game::CastBarTrack(key: "cast-track") {
+                        game::CastBarFill()
+                        for tick in channel key tick.id {
+                            game::CastBarTick(fraction: tick.fraction)
                         }
                     }
                 }
-                game::InventoryGridDetails(
-                    label: rejected ? "Sealed · cannot drop" : picked ? "Choose a free slot" : "Pack · Drag to move",
-                )
-                game::InventoryGridTransfer(
-                    key: "pack",
-                    preview_rejected: rejected,
-                    preview_target: preview_cell,
-                ) {
-                    on pickup(_) => set picked = true
-                    on preview(intent) => {
-                        set preview_cell = intent.to;
-                        set rejected = intent.from == 3u64 || intent.to == 3u64
-                    }
-                    on cancel(_) => {
-                        set picked = false;
-                        set preview_cell = null;
-                        set rejected = false
-                    }
-                    on transfer(intent) => {
-                        set swapped = intent.from != 3u64 && intent.to != 3u64 ? !swapped : swapped;
-                        set picked = false;
-                        set preview_cell = null;
-                        set rejected = false
-                    }
-                    game::ItemSlotTransferTarget(
-                        id: 1u64,
-                        key: "blade",
-                        label: swapped ? "Rune" : "Blade",
-                        w: 1fr,
-                    ) {
-                        game::ItemSlotFace() {
-                            game::ItemSlotArt()
+                game::InventoryGridRoot(key: "satchel", anchor: .bottom_end, w: 25vw) {
+                    game::InventoryGridCells() {
+                        game::ItemSlotRoot(
+                            key: "tonic",
+                            w: 1fr,
+                            label: "Tonic",
+                            selected: used,
+                            rarity: .Legendary,
+                            quantity: used ? 2 : 3,
+                        ) {
+                            on activate => set used = !used
+                            game::ItemSlotFace() {
+                                game::ItemSlotArt()
+                                game::ItemSlotRarity(key: "tonic-rarity", rarity: .Legendary)
+                                game::ItemSlotQuantity(count: used ? 2 : 3)
+                            }
+                        }
+                        game::ItemSlotRoot(
+                            w: 1fr,
+                            label: "Flare",
+                            rarity: .Epic,
+                            cooldown: 0.6,
+                            queued: true,
+                        ) {
+                            game::ItemSlotFace(key: "flare-face") {
+                                game::ItemSlotArt()
+                                game::ItemSlotRarity(rarity: .Epic)
+                                game::ItemSlotCooldown(key: "flare-cooldown")
+                                game::ItemSlotOverlay()
+                            }
                         }
                     }
-                    game::ItemSlotTransferTarget(
-                        id: 2u64,
-                        key: "rune",
-                        label: swapped ? "Blade" : "Rune",
-                        w: 1fr,
+                    game::InventoryGridDetails(
+                        label: rejected ? "Sealed · cannot drop" : picked ? "Choose a free slot" : "Pack · Drag to move",
                     )
-                    game::ItemSlotTransferTarget(id: 3u64, key: "sealed", label: "Sealed", w: 1fr)
+                    game::InventoryGridTransfer(
+                        key: "pack",
+                        preview_rejected: rejected,
+                        preview_target: preview_cell,
+                    ) {
+                        on pickup(_) => set picked = true
+                        on preview(intent) => {
+                            set preview_cell = intent.to;
+                            set rejected = intent.from == 3u64 || intent.to == 3u64
+                        }
+                        on cancel(_) => {
+                            set picked = false;
+                            set preview_cell = null;
+                            set rejected = false
+                        }
+                        on transfer(intent) => {
+                            set swapped = intent.from != 3u64 && intent.to != 3u64 ? !swapped : swapped;
+                            set picked = false;
+                            set preview_cell = null;
+                            set rejected = false
+                        }
+                        game::ItemSlotTransferTarget(
+                            id: 1u64,
+                            key: "blade",
+                            label: swapped ? "Rune" : "Blade",
+                            w: 1fr,
+                        ) {
+                            game::ItemSlotFace() {
+                                game::ItemSlotArt()
+                            }
+                        }
+                        game::ItemSlotTransferTarget(
+                            id: 2u64,
+                            key: "rune",
+                            label: swapped ? "Blade" : "Rune",
+                            w: 1fr,
+                        )
+                        game::ItemSlotTransferTarget(
+                            id: 3u64,
+                            key: "sealed",
+                            label: "Sealed",
+                            w: 1fr,
+                        )
+                    }
                 }
             }
         }

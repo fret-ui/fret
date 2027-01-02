@@ -48,24 +48,13 @@ pub fn cancel_thread_timer(id: usize) -> bool {
     take_timer(id).is_some()
 }
 
-fn drop_panic_payload(payload: Box<dyn std::any::Any + Send>) {
-    // Guard against custom panic payloads whose Drop impl panics again at the extern "system" boundary.
-    if let Err(secondary) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        drop(payload);
-    })) {
-        std::mem::forget(secondary);
-    }
-}
-
 extern "system" fn timer_elapsed(_: HWND, _: co::WM, id: usize, _: u32) {
     // Pop first. Both invocation and destruction may cancel another timer.
-    if let Some(callback) = take_timer(id)
-        && let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+    if let Some(callback) = take_timer(id) {
+        crate::ffi_guard::catch_ffi_unwind((), move || {
             callback(id);
             drop(callback);
-        }))
-    {
-        drop_panic_payload(payload);
+        });
     }
 }
 

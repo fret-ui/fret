@@ -1,4 +1,6 @@
 @fret(1)
+import { GameViewportTokens } from "../../themes/desktop.fret"
+
 import { HudPanelSkin, CombatVitalsResource } from "../primitives.fret"
 
 export {
@@ -10,8 +12,12 @@ export {
 } from "../primitives.fret"
 
 export component CombatVitalsRoot(...root: Props<Layout, Paint, Typography, A11y>) {
-    col(skin: HudPanelSkin, w: clamp(0dp, 100%, 320dp), hit: .none, ...root)
-        as export part game_combat_vitals_root: Skin<Paint> {
+    col(
+        skin: HudPanelSkin,
+        w: clamp(0dp, 100%, 320dp * $GameViewportTokens.scale),
+        hit: .none,
+        ...root,
+    ) as export part game_combat_vitals_root: Skin<Paint> {
         slot {
             CombatVitalsResource()
         }

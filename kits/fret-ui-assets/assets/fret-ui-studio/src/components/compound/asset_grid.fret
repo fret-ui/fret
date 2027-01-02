@@ -9,6 +9,8 @@ import {
 
 import { StudioTokens } from "../../themes/dark.fret"
 
+import { StudioCollectionScrollBar } from "../scroll_area.fret"
+
 import {
     studio_grid_option,
     AssetTileRoot,
@@ -136,14 +138,17 @@ component AssetGridMasonryList<Selection>(
                 color: $StudioTokens.focus.color,
             }
         }
-        scroll_view(
+        scroll_view &masonry_scroll(
             w: 1fr,
             h: view_height,
             axis: .y,
             overscroll: .contain,
             focusable: false,
             bg: $StudioTokens.surface.track,
-        ) @wire(headless::Listbox::Content) as export part content: Skin<Paint> {
+        )
+            @wire(headless::Listbox::Content)
+            as export part content: Skin<Paint>
+            @portal_host(space: .local, clip: .surface, modal: .surface) {
             grid_lanes(
                 w: 1fr,
                 h: .fit,
@@ -185,6 +190,9 @@ component AssetGridMasonryList<Selection>(
                     }
                 }
             }
+            stack(size: 100%, hit: .passthrough) @portal(to: &masonry_scroll) {
+                StudioCollectionScrollBar(label: label)
+            }
         }
     }
 }
@@ -215,14 +223,17 @@ export(package) component AssetGridList<Selection>(
                 color: $StudioTokens.focus.color,
             }
         }
-        scroll_view(
+        scroll_view &grid_list_scroll(
             w: 1fr,
             h: view_height,
             axis: .y,
             overscroll: .contain,
             focusable: false,
             bg: $StudioTokens.surface.track,
-        ) @wire(headless::Listbox::Content) as export part content: Skin<Paint> {
+        )
+            @wire(headless::Listbox::Content)
+            as export part content: Skin<Paint>
+            @portal_host(space: .local, clip: .surface, modal: .surface) {
             flow(
                 w: 1fr,
                 h: .fit,
@@ -264,6 +275,9 @@ export(package) component AssetGridList<Selection>(
                     }
                 }
             }
+            stack(size: 100%, hit: .passthrough) @portal(to: &grid_list_scroll) {
+                StudioCollectionScrollBar(label: label)
+            }
         }
     }
 }
@@ -292,7 +306,7 @@ component AssetListbox<Selection>(
                 color: $StudioTokens.focus.color,
             }
         }
-        scroll_view(
+        scroll_view &assets_scroll(
             w: 1fr,
             h: view_height,
             key: "assets-scroll",
@@ -300,10 +314,16 @@ component AssetListbox<Selection>(
             overscroll: .contain,
             focusable: false,
             bg: $StudioTokens.surface.track,
-        ) @wire(headless::Listbox::Content) as export part content: Skin<Paint> {
+        )
+            @wire(headless::Listbox::Content)
+            as export part content: Skin<Paint>
+            @portal_host(space: .local, clip: .surface, modal: .surface) {
             host_slot &assets_content(w: 1fr, h: content_height, key: "assets-content")
                 as export part studio_asset_grid_grid: Skin<Paint> {
                 slot
+            }
+            stack(size: 100%, hit: .passthrough) @portal(to: &assets_scroll) {
+                StudioCollectionScrollBar(label: label)
             }
         }
     }
@@ -374,14 +394,16 @@ component AssetGridViewport<Selection>(
                 fill empty => slot empty
             }
         } else {
-            scroll_view(
+            scroll_view &host_grid_scroll(
                 w: 1fr,
                 h: view_height,
                 axis: .y,
                 overscroll: .contain,
                 focusable: false,
                 bg: $StudioTokens.surface.track,
-            ) as export part studio_asset_grid_viewport: Skin<Paint> {
+            )
+                as export part studio_asset_grid_viewport: Skin<Paint>
+                @portal_host(space: .local, clip: .surface, modal: .surface) {
                 if layout == .Masonry {
                     AssetTileMasonryGrid(
                         assets: assets,
@@ -410,6 +432,9 @@ component AssetGridViewport<Selection>(
                         fill => slot tiles
                         fill empty => slot empty
                     }
+                }
+                stack(size: 100%, hit: .passthrough) @portal(to: &host_grid_scroll) {
+                    StudioCollectionScrollBar(label: label)
                 }
             }
         }
@@ -537,7 +562,7 @@ export component AssetGridRoot(
 }
 
 export component AssetGridScroller(view_height: Size = 168dp, ...root: Props<Layout, Paint, A11y>) {
-    scroll_view(
+    scroll_view &scroller_view(
         w: 1fr,
         h: view_height,
         axis: .y,
@@ -546,8 +571,13 @@ export component AssetGridScroller(view_height: Size = 168dp, ...root: Props<Lay
         border: { width: $StudioTokens.border.hairline_width, color: $StudioTokens.border.hairline },
         radius: $StudioTokens.radius.md,
         ...root,
-    ) as export part studio_asset_grid_scroller: Skin<Paint> {
+    )
+        as export part studio_asset_grid_scroller: Skin<Paint>
+        @portal_host(space: .local, clip: .surface, modal: .surface) {
         slot
+        stack(size: 100%, hit: .passthrough) @portal(to: &scroller_view) {
+            StudioCollectionScrollBar(label: t("fret-ui-studio-assets"))
+        }
     }
 }
 

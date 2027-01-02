@@ -1,7 +1,48 @@
 @fret(1)
-import { AppTokens } from "@fret_ui/app/core"
+import { AppDensityTokens, AppTokens } from "@fret_ui/app/core"
 
 import { StudioTokens } from "./dark.fret"
+
+import { StudioDensityTokens } from "./density.fret"
+
+// Compact Studio density bridge so @fret_ui/app primitives match 24–28dp DCC control sizing.
+export theme studio_app_density for AppDensityTokens {
+    control {
+        height = $StudioDensityTokens.density.row
+        height_xs = 22dp
+        height_sm = 24dp
+        height_md = $StudioDensityTokens.density.row
+        height_lg = 30dp
+        height_xl = 34dp
+        row_height = $StudioDensityTokens.density.row
+        menu_row_height = $StudioDensityTokens.density.row
+        segment_height = $StudioDensityTokens.density.status
+        tab_height = $StudioDensityTokens.density.chrome
+        pad_x = $StudioTokens.space.md
+        pad_y = $StudioTokens.space.xs
+        tray_pad = 2dp
+        tray_gap = 0dp
+    }
+}
+
+export theme studio_app_compact for AppDensityTokens extends studio_app_density {
+    control {
+        height = 24dp
+        height_xs = 20dp
+        height_sm = 22dp
+        height_md = 24dp
+        height_lg = 28dp
+        height_xl = 32dp
+        row_height = 24dp
+        menu_row_height = 24dp
+        segment_height = 22dp
+        tab_height = 24dp
+        pad_x = 4dp
+        pad_y = 1dp
+        tray_pad = 2dp
+        tray_gap = 0dp
+    }
+}
 
 // Theme expressions are evaluated against schema defaults. Palette variants
 // override the source colors below. App aliases follow those overrides.
@@ -16,10 +57,10 @@ export theme studio_app_dark for AppTokens {
         hover = $StudioTokens.surface.hover
         pressed = $StudioTokens.surface.pressed
         track = $StudioTokens.surface.track
-        placeholder = #A8A8A8
+        placeholder = #ACACB6
     }
     slider {
-        track = #929292
+        track = #94949E
     }
     text {
         primary = $StudioTokens.text.primary
@@ -46,12 +87,16 @@ export theme studio_app_dark for AppTokens {
     }
     border {
         subtle = $StudioTokens.border.subtle
-        default = #929292
+        default = #94949E
+        ring = $StudioTokens.border.subtle
+        input = $StudioTokens.border.field_edge
+        outline = $StudioTokens.border.control
         tab_active = #484852
-        strong = #A8A8A8
+        strong = #ACACB6
         focus = $StudioTokens.border.focus
     }
     focus {
+        ring_color = $StudioTokens.focus.color
         halo_width = $StudioTokens.focus.width
         halo_alpha = 1.0
         button_offset = $StudioTokens.focus.offset
@@ -162,26 +207,26 @@ export theme studio_app_slate_dark for AppTokens extends studio_app_dark {
 
 export theme studio_app_light for AppTokens extends studio_app_dark {
     surface {
-        base = #F4F4F5
-        raised = #FAFAFA
-        elevated = #FFFFFF
-        tab_tray = #E4E4E7
+        base = #EAECEF
+        raised = #F4F5F7
+        elevated = #F9FAFB
+        tab_tray = #E2E4E9
         tab_active = #FFFFFF
         overlay = #FFFFFF
-        input = #FFFFFF
-        hover = #E4E4E7
-        pressed = #D4D4D8
-        track = #E4E4E7
-        placeholder = #545460
+        input = #EFF1F4
+        hover = #E4E6EB
+        pressed = #D4D6DC
+        track = #E6E8EC
+        placeholder = #4D4D57
     }
     slider {
-        track = #666672
+        track = #5C5C68
     }
     text {
-        primary = #1B1B1E
-        secondary = #52525B
-        muted = #54545D
-        disabled = #63636E
+        primary = #18181B
+        secondary = #4A4A54
+        muted = #4D4D57
+        disabled = #5E5E68
         on_accent = #FFFFFF
     }
     accent {
@@ -192,16 +237,22 @@ export theme studio_app_light for AppTokens extends studio_app_dark {
         selection_mark = #194AA7
     }
     border {
-        subtle = #D4D4DB
-        default = #666672
-        tab_active = #C8C8D0
-        strong = #545460
+        subtle = #D8DBE2
+        default = #5C5C68
+        ring = #D8DBE2
+        input = #989EA9
+        outline = #A4AAB6
+        tab_active = #A4AAB6
+        strong = #4D4D57
         focus = #2563EB
+    }
+    focus {
+        ring_color = #2563EB
     }
     status {
         info = #194AA7
         info_tint = #DFEAF8
-        success = #166534
+        success = #12662F
         success_tint = #E4F0E5
         warning = #7D3509
         warning_tint = #F4ECDD
@@ -237,10 +288,10 @@ export theme studio_app_high_contrast for AppTokens extends studio_app_dark @hig
         raised = #111114
         elevated = #18181D
         tab_active = $AppTokens.accent.primary
-        overlay = #141418
+        overlay = #222228
         input = #0A0A0D
         hover = #2A2A2E
-        pressed = #14141A
+        pressed = #26262E
         track = #08080A
         placeholder = #DCDCE8
     }

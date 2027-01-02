@@ -734,7 +734,7 @@ export component PIE() {
     let background = |ui: &FretTester, id| ui.tree.style(id).unwrap().background;
     let game_panel = Color::from_hex("#0C0D10E0").unwrap();
     let game_backing = Color::from_linear(game_panel.r, game_panel.g, game_panel.b, 0.98);
-    let studio_dark = Color::from_hex("#141416").unwrap();
+    let studio_dark = Color::from_hex("#141417").unwrap();
     let color_close = |actual: Color, expected: Color| {
         (actual.r - expected.r).abs() <= 1e-5
             && (actual.g - expected.g).abs() <= 1e-5
@@ -756,7 +756,7 @@ export component PIE() {
     set(&mut ui.store, "dark_palette", false);
     publish_environment(&mut ui, environment);
     pump(&mut ui);
-    assert_eq!(background(&ui, studio), Color::from_hex("#F4F4F5").unwrap());
+    assert_eq!(background(&ui, studio), Color::from_hex("#EAECEF").unwrap());
     assert!(color_close(background(&ui, game), game_backing));
     assert!(color_close(background(&ui, swatch), game_panel));
 

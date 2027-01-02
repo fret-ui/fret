@@ -629,8 +629,8 @@ component GalleryCollections(hosted_collections: Bool) {
                 DataTable(
                     variant: .Default,
                     show_header: false,
-                    row_height: 32,
-                    viewport_height: 96,
+                    row_height: 32dp,
+                    viewport_height: 96dp,
                     columns: export_columns ?? default_columns,
                     rows: hosted_collections ? null : export_page == 2 ? older_export_rows ?? older_exports : export_rows ?? default_exports,
                     selected: export_page == 1 ? 1 : 3,
@@ -641,9 +641,9 @@ component GalleryCollections(hosted_collections: Bool) {
                 CardFrame(title: "Preview assets", show_footer: false) {
                     DataGrid(
                         embedded: true,
-                        tile_width: 120,
-                        tile_height: 72,
-                        viewport_height: 148,
+                        tile_width: 120dp,
+                        tile_height: 72dp,
+                        viewport_height: 148dp,
                         show_header: false,
                     ) {
                         fill tile {
@@ -690,7 +690,7 @@ component GalleryCommandPalette() {
         open: palette_visible ?? false,
         items: default_commands,
         matches: palette_results,
-        results_height: 160,
+        results_height: 160dp,
         show_close: true,
         trigger_label: "Commands",
         w: .fit,

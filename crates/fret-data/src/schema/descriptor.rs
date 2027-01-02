@@ -1296,6 +1296,7 @@ fn builtin_kind(kind: &str) -> bool {
                 | "Scalar"
                 | "Size"
                 | "TrackSize"
+                | "Ratio"
                 | "Duration"
                 | "Angle"
                 | "Asset"

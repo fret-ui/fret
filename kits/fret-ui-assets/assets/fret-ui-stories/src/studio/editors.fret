@@ -23,27 +23,52 @@ const scene: List<studio::OutlinerItem> = [
     { id: 2u64, label: "HeroMesh", indent: 12dp },
 ]
 
+const scene_collapsed: List<studio::OutlinerItem> = [
+    { id: 1u64, label: "Scene", branch: true, expanded: false },
+]
+
 export component Story() {
     state picker_open: Bool = false
     state color_open: Bool = false
+    state tint_open: Bool = false
     state picker_hex: String = ""
     state tint_hex: String = "#789E42"
-    state query: String = ""
+    state tint_color: Color = $EditorSwatches.fern
+    state asset_query: String = ""
+    state outliner_query: String = ""
     state scale_linked: Bool = true
     state scale: studio::Vec3 = { x: 1.0, y: 1.0, z: 1.0 }
+    state asset_ref: String = "Hero.mesh"
+    state asset_status: studio::ReferenceFieldStatus = .Missing
+    state entity_ref: String = "Camera rig"
+    state playing: Bool = false
+    state loop_enabled: Bool = false
+    state snap_enabled: Bool = true
+    state dopesheet_mode: studio::DopesheetViewMode = .DopeSheet
+    state selected_track: String = "2:0"
+    state outliner_selection: List<RowKey> = [2u64]
+    state scene_expanded: Bool = true
+    state inspector_pinned: Bool = false
+    state editor_status: String = "Ready"
     scroll_view(
         w: 100%,
-        h: 100vh,
+        h: clamp(0dp, 100vh, 100%),
         axis: .y,
         overscroll: .contain,
         bg: $studio::StudioTokens.surface.frame,
-    ) {
-        col(w: 1fr, h: .fit, pad: 16dp, gap: 10dp, bg: $studio::StudioTokens.surface.frame) {
-            flow(w: 1fr, wrap: true, gap: 10dp, align_y: .center) {
+    ) @theme(apply: $env.prefers_high_contrast ? studio::studio_high_contrast : null) {
+        col(w: 100%, h: .fit, pad: 16dp, gap: 10dp, bg: $studio::StudioTokens.surface.frame) {
+            text(
+                f"Editor status: {editor_status}",
+                role: .status,
+                font_size: $studio::StudioTokens.font.size_sm,
+                color: $studio::StudioTokens.text.secondary,
+            )
+            flow(w: 100%, wrap: true, gap: 10dp, align_y: .center) {
                 studio::AssetPickerPopover(
                     w: clamp(0dp, 280dp, 100%),
                     open <=> picker_open,
-                    query <=> query,
+                    query <=> asset_query,
                     placeholder: "Find an asset",
                     empty: true,
                 ) {
@@ -54,7 +79,15 @@ export component Story() {
                     w: clamp(0dp, 240dp, 100%),
                     open <=> color_open,
                     hex <=> picker_hex,
-                )
+                ) {
+                    on open => set color_open = true
+                    on dismiss => set color_open = false
+                    on commit(next) => {
+                        set tint_color = next
+                        set color_open = false
+                        set editor_status = "Committed popover color"
+                    }
+                }
             }
             studio::AssetPickerRow()
             studio::ColorPickerPalette(
@@ -89,13 +122,35 @@ export component Story() {
                         },
                     ],
                 },
-            )
+            ) {
+                on save_swatch => set editor_status = "Saved active swatch"
+                on saved_swatch(next) => {
+                    set tint_color = next
+                    set editor_status = "Applied saved swatch"
+                }
+                on recent_swatch(next) => {
+                    set tint_color = next
+                    set editor_status = "Applied recent swatch"
+                }
+            }
             studio::WorkbenchColorPicker(
-                color: $EditorSwatches.fern,
+                color: tint_color,
                 label: "Tint",
+                open <=> tint_open,
                 hex <=> tint_hex,
-                read_only: true,
-            )
+            ) {
+                on open(_) => set tint_open = true
+                on dismiss => set tint_open = false
+                on choose(next) => {
+                    set tint_color = next
+                    set editor_status = "Picked workbench swatch"
+                }
+                on commit(next) => {
+                    set tint_color = next
+                    set tint_open = false
+                    set editor_status = "Committed workbench tint"
+                }
+            }
             studio::PropertyGroup(label: "Transform") {
                 studio::Vec3Row(
                     label: "Scale",
@@ -119,26 +174,82 @@ export component Story() {
                 }
             }
             studio::PropertyGroup(label: "Material")
-            row(w: 1fr, gap: 8dp) {
-                studio::AssetReferenceField(status: .Missing, reference: "Hero.mesh")
+            flow(w: 100%, wrap: true, gap: 8dp) {
+                studio::AssetReferenceField(
+                    w: clamp(220dp, 1fr, .unbounded),
+                    status: asset_status,
+                    reference: asset_ref,
+                ) {
+                    on pick => {
+                        set asset_ref = "Hero_LOD0.mesh"
+                        set asset_status = .Assigned
+                        set editor_status = "Assigned Hero_LOD0.mesh"
+                    }
+                    on locate => {
+                        set asset_ref = "Hero.mesh"
+                        set asset_status = .Assigned
+                        set editor_status = "Located Hero.mesh"
+                    }
+                    on clear => {
+                        set asset_ref = ""
+                        set asset_status = .Empty
+                        set editor_status = "Cleared asset reference"
+                    }
+                }
                 studio::EntityReferenceField(
-                    reference: "Camera rig",
+                    w: clamp(220dp, 1fr, .unbounded),
+                    reference: entity_ref,
                     subtitle: "World / Cameras",
                     can_reveal: true,
-                )
+                ) {
+                    on pick => {
+                        set entity_ref = "Main camera"
+                        set editor_status = "Assigned Main camera"
+                    }
+                    on clear => {
+                        set entity_ref = ""
+                        set editor_status = "Cleared entity reference"
+                    }
+                    on reveal => set editor_status = f"Revealed {entity_ref}"
+                }
             }
             studio::DopesheetEditor(
                 h: 224dp,
-                playhead_readout: "00:00:01.250",
+                playhead_readout: playing ? "00:00:01.500" : "00:00:01.250",
+                playing: playing,
+                loop_enabled: loop_enabled,
+                snap_enabled: snap_enabled,
+                mode: dopesheet_mode,
                 tracks: [
-                    { id: "1:0", name: "Camera", kind: "group" },
-                    { id: "2:0", name: "Tilt", kind: "curve", depth: 1, selected: true },
+                    { id: "1:0", name: "Camera", kind: "group", selected: selected_track == "1:0" },
+                    {
+                        id: "2:0",
+                        name: "Tilt",
+                        kind: "curve",
+                        depth: 1,
+                        selected: selected_track == "2:0",
+                    },
                 ],
             ) {
+                on play_pause => {
+                    set playing = !playing
+                    set editor_status = playing ? "Playing animation" : "Paused animation"
+                }
+                on stop => {
+                    set playing = false
+                    set editor_status = "Stopped animation"
+                }
+                on loop_change(next) => set loop_enabled = next
+                on snap_change(next) => set snap_enabled = next
+                on mode_change(next) => set dopesheet_mode = next
+                on select_track(id) => {
+                    set selected_track = id
+                    set editor_status = f"Selected track {id}"
+                }
                 fill canvas {
                     frame(w: 1fr, h: 1fr, bg: $studio::StudioTokens.surface.input) {
                         text(
-                            "Animation canvas",
+                            playing ? "Playing animation canvas" : "Animation canvas",
                             anchor: .center,
                             color: $studio::StudioTokens.text.secondary,
                         )
@@ -148,6 +259,7 @@ export component Story() {
             studio::PropertyInspector(h: 156dp)
             studio::WorkbenchInspector(
                 h: 156dp,
+                pinned: inspector_pinned,
                 model: {
                     targets: [2u64],
                     groups: [
@@ -160,10 +272,33 @@ export component Story() {
                         },
                     ],
                 },
-            )
+            ) {
+                on filter(next) => set editor_status = next == "" ? "Cleared inspector filter" : f"Filtered inspector: {next}"
+                on pin => {
+                    set inspector_pinned = !inspector_pinned
+                    set editor_status = inspector_pinned ? "Pinned inspector" : "Unpinned inspector"
+                }
+                on toggle_section(id, expanded) => {
+                    set editor_status = expanded ? f"Expanded section {id}" : f"Collapsed section {id}"
+                }
+            }
             studio::PreviewInspector()
             studio::PreviewAssetRow()
-            studio::WorkbenchOutliner(mode: .Inline, items: scene, query <=> query)
+            studio::WorkbenchOutliner(
+                mode: .Inline,
+                items: scene_expanded ? scene : scene_collapsed,
+                query <=> outliner_query,
+                selection <=> outliner_selection,
+            ) {
+                on select(keys) => {
+                    set outliner_selection = keys
+                    set editor_status = "Updated outliner selection"
+                }
+                on expand(_) => {
+                    set scene_expanded = !scene_expanded
+                    set editor_status = scene_expanded ? "Expanded Scene branch" : "Collapsed Scene branch"
+                }
+            }
             SceneRows()
             studio::DataTable(
                 label: "Scene stats",

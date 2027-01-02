@@ -24,65 +24,67 @@ export component Story() {
     state enabled: Bool = false
     state score: Number = 3.5
     state range: List<Number> = [25.0, 75.0]
-    col(
+    scroll_view(
         w: 100%,
-        h: clamp(100vh, .fit, .unbounded),
-        pad: 20dp,
-        gap: 12dp,
+        h: clamp(0dp, 100vh, 100%),
+        axis: .y,
+        overscroll: .contain,
         bg: $app::AppTokens.surface.base,
         color: $app::AppTokens.text.primary,
         text_style: $app::AppTokens.font.body,
     ) {
-        app::Input(label: "Project name", value <=> name)
-        app::InputGroup(prefix_text: "Workspace") {
-            text_input(
-                w: 1fr,
-                value <=> workspace_name using .change,
-                a11y_label: "Workspace name",
-                placeholder: "Project name",
+        col(w: 100%, h: .fit, pad: 20dp, gap: 12dp) {
+            app::Input(label: "Project name", value <=> name)
+            app::InputGroup(prefix_text: "Workspace") {
+                text_input(
+                    w: 1fr,
+                    value <=> workspace_name using .change,
+                    a11y_label: "Workspace name",
+                    placeholder: "Project name",
+                )
+            }
+            app::Autocomplete(items: choices, value <=> workspace, label: "Workspace")
+            app::CheckboxGroup(items: choices, selected <=> checked)
+            app::RangeSlider(value <=> range)
+            app::Rating(value <=> score, allow_half: true, allow_clear: true)
+            app::Stepper(
+                steps: [{ id: 1u64, label: "Atlas" }, { id: 2u64, label: "Orion" }],
+                current: current_step,
+            ) {
+                on request_step(step) => set current_step = step
+            }
+            app::Toggle(checked <=> enabled, label: "Show guides", variant: .Outline)
+            app::ToggleGroup::<List<RowKey>>(
+                items: choices,
+                selected <=> selected,
+                variant: .Outline,
+                multiple: true,
             )
-        }
-        app::Autocomplete(items: choices, value <=> workspace, label: "Workspace")
-        app::CheckboxGroup(items: choices, selected <=> checked)
-        app::RangeSlider(value <=> range)
-        app::Rating(value <=> score, allow_half: true, allow_clear: true)
-        app::Stepper(
-            steps: [{ id: 1u64, label: "Atlas" }, { id: 2u64, label: "Orion" }],
-            current: current_step,
-        ) {
-            on request_step(step) => set current_step = step
-        }
-        app::Toggle(checked <=> enabled, label: "Show guides", variant: .Outline)
-        app::ToggleGroup::<List<RowKey>>(
-            items: choices,
-            selected <=> selected,
-            variant: .Outline,
-            multiple: true,
-        )
-        app::ButtonGroup(attached: true) {
-            app::Button &save_button(label: "Save") {
-                override part caption {
-                    font_weight: 600
+            app::ButtonGroup(attached: true) {
+                app::Button &save_button(label: "Save") {
+                    override part caption {
+                        font_weight: 600
+                    }
+                    on activate => emit save()
                 }
-                on activate => emit save()
-            }
-            app::Button(label: "Preview", variant: .Outline) {
-                override part caption {
-                    truncate: true
+                app::Button(label: "Preview", variant: .Outline) {
+                    override part caption {
+                        truncate: true
+                    }
                 }
             }
-        }
-        app::IconButton(icon: $Icons.close, a11y_label: "Reset controls", variant: .Outline) {
-            on activate => {
-                set name = "Atlas"
-                set workspace_name = ""
-                set workspace = 1u64
-                set current_step = 1u64
-                set checked = [1u64]
-                set selected = [1u64]
-                set enabled = false
-                set score = 3.5
-                set range = [25.0, 75.0]
+            app::IconButton(icon: $Icons.close, a11y_label: "Reset controls", variant: .Outline) {
+                on activate => {
+                    set name = "Atlas"
+                    set workspace_name = ""
+                    set workspace = 1u64
+                    set current_step = 1u64
+                    set checked = [1u64]
+                    set selected = [1u64]
+                    set enabled = false
+                    set score = 3.5
+                    set range = [25.0, 75.0]
+                }
             }
         }
     }

@@ -177,7 +177,7 @@ impl<'a> ExprChecker<'a> {
         use Controller::*;
         matches!(
             (ctrl, event),
-            (Overlay | EdgeOverlay, "dismiss")
+            (Overlay | HoverOverlay | EdgeOverlay, "dismiss")
                 | (Button | HoldButton, "press")
                 | (Typewriter, "advance" | "complete")
                 | (Form, "submit")
@@ -189,7 +189,15 @@ impl<'a> ExprChecker<'a> {
                 )
                 | (Tabs, "close")
                 | (TreeView, "activate" | "rename" | "drop")
-                | (SlotTransfer, "pickup" | "cancel" | "transfer")
+                | (
+                    SlotTransfer,
+                    "pickup"
+                        | "cancel"
+                        | "transfer"
+                        | "preview"
+                        | "quick_transfer"
+                        | "split_transfer",
+                )
                 | (Sortable, "drag_over" | "reorder")
         )
     }

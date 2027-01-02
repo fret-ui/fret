@@ -507,9 +507,9 @@ state choices: List<RowKey> = [1u64]
             }
             Toggle(checked <=> checked)
             Switch(checked <=> checked)
-            Checkbox(checked: false, aria_invalid: true)
-            CheckboxGroup(items: [{ id: 1u64, label: "Group choice" }], selected <=> choices, aria_invalid: true)
-            RadioGroup(items: [{ id: 1u64, label: "Radio choice" }], selected <=> selected, aria_invalid: true)
+            Checkbox(checked: false, invalid: true)
+            CheckboxGroup(items: [{ id: 1u64, label: "Group choice" }], selected <=> choices, invalid: true)
+            RadioGroup(items: [{ id: 1u64, label: "Radio choice" }], selected <=> selected, invalid: true)
             SegmentedControl(items: [{ id: 2u64, label: "Segment choice" }])
             Slider(value <=> value)
             "#,

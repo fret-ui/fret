@@ -134,9 +134,11 @@ impl Behavior {
                 }
                 Behavior::Typewriter(_) => typewriter::Typewriter::sync_timer(runtime, tree, id),
                 Behavior::Sortable(_) => runtime.sync_sortable(tree, id),
+                Behavior::SlotTransfer(_) => {
+                    slot_transfer::SlotTransfer::sync_overlay_transform(runtime, tree, id)
+                }
                 Behavior::Form(_)
                 | Behavior::InputCapture(_)
-                | Behavior::SlotTransfer(_)
                 | Behavior::Rating(_)
                 | Behavior::Toggle(_)
                 | Behavior::DragNumber(_) => {}

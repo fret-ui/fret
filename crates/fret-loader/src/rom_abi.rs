@@ -1901,6 +1901,11 @@ impl crate::schema::AnimProp {
             | Self::ScaleY
             | Self::Pivot
             | Self::OriginX
+            | Self::SkewX
+            | Self::SkewY
+            | Self::RotateX
+            | Self::RotateY
+            | Self::Perspective
             | Self::OriginY => true,
         }
     }

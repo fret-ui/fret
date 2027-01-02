@@ -120,7 +120,8 @@ pub(super) struct Flow {
     pub geometry_gen: u64,
     published_scroll: f64,
     published_leaves: Vec<(Id, Rect, u64)>,
-    published_selection: Option<[Point; 2]>,
+    pub(super) published_selection: Option<[Point; 2]>,
+    pub pending_caret_reveal: bool,
     pending_updates: usize,
     pending_queries: usize,
     pub prepared: Option<(u64, u64)>,
@@ -152,6 +153,7 @@ impl Flow {
             published_scroll: 0.,
             published_leaves: Vec::new(),
             published_selection: None,
+            pending_caret_reveal: false,
             pending_updates: 0,
             pending_queries: 0,
             prepared: None,
@@ -488,6 +490,7 @@ impl RichEditorView {
     /// Scroll to an absolute pixel position.
     pub fn set_scroll(&mut self, y: f64) {
         if y.is_finite() {
+            self.flow.pending_caret_reveal = false;
             self.flow.anchor = None;
             self.flow.scroll = y.clamp(0., self.scroll_limit())
         }
@@ -497,6 +500,7 @@ impl RichEditorView {
         if !dy.is_finite() {
             return;
         }
+        self.flow.pending_caret_reveal = false;
         if let Some((_, offset)) = &mut self.flow.anchor {
             *offset += dy;
             self.flow.scroll += dy;
@@ -506,11 +510,86 @@ impl RichEditorView {
     }
     /// Align a virtual row with the top of the viewport.
     pub fn jump_to_row(&mut self, index: usize) {
+        self.flow.pending_caret_reveal = false;
         self.set_scroll(
             self.flow
                 .extents
                 .line_offset(index.min(self.state().visible_row_count() as usize)),
         )
+    }
+    /// Scroll just enough to bring the active caret inside the viewport, converging
+    /// across unmeasured wrapped rows in a small bounded loop.
+    pub fn ensure_caret_visible(&mut self, cache: &mut TextLayoutCache) {
+        self.flow.pending_caret_reveal = false;
+        let bounds = self.flow.bounds;
+        if bounds.width <= 0. || bounds.height <= 0. {
+            return;
+        }
+        let Some(sel) = self.selection else {
+            return;
+        };
+        let display_sel = self.ime.display_selection(self.state(), sel);
+        let focus = display_sel[1];
+        let Some(index) = row(self.state(), focus.block()) else {
+            return;
+        };
+        if !self.layout_current() {
+            self.reprepare_geometry(bounds, cache);
+        } else if self.flow.published_selection != Some(display_sel) {
+            self.prepare_selection();
+        }
+        for _ in 0..4 {
+            let caret = self.flow.caret.or_else(|| {
+                let slot = self.pool.slots.iter_mut().find(|s| s.id == focus.block())?;
+                slot.view.primary_caret_rect(cache)
+            });
+            let Some(caret) = caret else {
+                let row_top = self.flow.row_offset(index);
+                if row_top < self.flow.scroll {
+                    self.prepare_at_row(index, 0., cache);
+                } else {
+                    let row_bottom = self.flow.row_offset(index + 1);
+                    let target = (row_bottom - f64::from(bounds.height)).max(0.);
+                    self.set_scroll(target);
+                    self.reprepare_geometry(bounds, cache);
+                    if !self.flow.items.iter().any(|i| i.id == focus.block()) {
+                        self.prepare_at_row(index, 0., cache);
+                    }
+                }
+                continue;
+            };
+            let top = bounds.y;
+            let bottom = bounds.y + bounds.height;
+            let delta = if caret.y < top {
+                caret.y - top
+            } else if caret.y + caret.height > bottom {
+                if caret.height > bounds.height {
+                    caret.y - top
+                } else {
+                    caret.y + caret.height - bottom
+                }
+            } else {
+                break;
+            };
+            if delta.abs() < 0.5 {
+                break;
+            }
+            let prev = self.flow.scroll;
+            self.set_scroll(prev + f64::from(delta));
+            if (self.flow.scroll - prev).abs() < 0.5 {
+                if delta > 0. && self.flow.scroll == self.scroll_limit() {
+                    let row_offset =
+                        (self.flow.scroll - self.flow.row_offset(index) + f64::from(delta)).max(0.);
+                    self.prepare_at_row(index, row_offset, cache);
+                    if (self.flow.scroll - prev).abs() < 0.5 {
+                        break;
+                    }
+                    continue;
+                }
+                break;
+            }
+            self.reprepare_geometry(bounds, cache);
+        }
     }
     // Navigation needs a specific row even when the estimated document tail
     // would clamp a normal scroll above an unmeasured tall predecessor.
@@ -685,7 +764,10 @@ impl RichEditorView {
             f.published_selection = selection;
         }
         f.published_scroll = f.scroll;
-        f.stats
+        if self.flow.pending_caret_reveal && bounds.width > 0. && bounds.height > 0. {
+            self.ensure_caret_visible(cache);
+        }
+        self.flow.stats
     }
     fn measure_row(
         &mut self,
@@ -1038,5 +1120,71 @@ mod tests {
         v.undo().unwrap();
         v.prepare_frame(all, &mut c);
         assert!(heights(&v)[11] > initial[11]);
+    }
+    #[test]
+    fn ensure_caret_visible_reveals_wrapped_paragraph_caret_on_typing_and_navigation() {
+        let mut c = TextLayoutCache::with_bundled_fonts();
+        let long = "wrapping paragraph words ".repeat(40);
+        let d = RichDocument::new(
+            doc::DocumentId(std::num::NonZeroU64::MIN),
+            Default::default(),
+            vec![
+                Block::new(Kind::Paragraph, &long),
+                Block::new(Kind::Paragraph, &long),
+            ],
+        )
+        .unwrap();
+        let mut v = RichEditorView::new(d, Default::default(), Default::default());
+        let bounds = Rect::new(0., 0., 220., 100.);
+        v.prepare_frame(bounds, &mut c);
+
+        let first_id = v.state().editable_at(0).unwrap().id();
+        let first_end = v.state().block_by_id(first_id).unwrap().end();
+        v.set_selection(
+            Point::new(first_id, first_end),
+            Point::new(first_id, first_end),
+        )
+        .unwrap();
+        v.insert_text(" tail words that stay visible").unwrap();
+        v.prepare_frame(bounds, &mut c);
+
+        assert!(v.scroll_y() > 0.);
+        let caret = v.flow.caret.expect("caret visible after typing");
+        assert!(caret.y >= bounds.y - 0.5);
+        assert!(caret.y + caret.height <= bounds.y + bounds.height + 0.5);
+
+        let second_id = v.state().editable_at(1).unwrap().id();
+        v.set_selection(Point::new(second_id, 0), Point::new(second_id, 0))
+            .unwrap();
+        v.set_scroll(0.);
+        v.prepare_frame(bounds, &mut c);
+        v.key(RichKey::Right, false, &mut c).unwrap();
+        let caret = v.flow.caret.expect("caret visible after navigation");
+        assert!(caret.y >= bounds.y - 0.5);
+        assert!(caret.y + caret.height <= bounds.y + bounds.height + 0.5);
+    }
+    #[test]
+    fn set_focused_propagates_to_mounted_code_slots() {
+        let mut c = TextLayoutCache::with_bundled_fonts();
+        let d = RichDocument::new(
+            doc::DocumentId(std::num::NonZeroU64::MIN),
+            Default::default(),
+            vec![Block::new(
+                Kind::CodeBlock {
+                    language: "rs".into(),
+                },
+                "fn main() {}\n",
+            )],
+        )
+        .unwrap();
+        let mut v = RichEditorView::new(d, Default::default(), Default::default());
+        let code_id = v.state().editable_at(0).unwrap().id();
+        assert!(matches!(v.promote(code_id), PromotionOutcome::Mounted(_)));
+        v.prepare_frame(Rect::new(0., 0., 300., 200.), &mut c);
+        assert!(v.mounted(code_id).unwrap().is_focused());
+        v.set_focused(false);
+        assert!(!v.mounted(code_id).unwrap().is_focused());
+        v.set_focused(true);
+        assert!(v.mounted(code_id).unwrap().is_focused());
     }
 }

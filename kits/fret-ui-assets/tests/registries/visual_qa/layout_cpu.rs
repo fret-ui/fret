@@ -247,7 +247,7 @@ scroll_view &outer(key: "outer", w: 240px, h: 192px, axis: .y, overscroll: .prop
     col() {
         frame(h: 112px)
         frame(w: 200px, h: 80px) {
-            ScrollArea(w: 200px, h: 80px, overscroll: "contain") {
+            ScrollArea(w: 200px, h: 80px, overscroll: .Contain) {
                 fill { frame(w: 200px, h: 240px, bg: $AppTokens.surface.elevated) }
             }
         }

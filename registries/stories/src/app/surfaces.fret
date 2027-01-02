@@ -91,7 +91,8 @@ component FeedbackSamples() {
             app::SparkBar(value: 85.0, label: "GPU allocator", tone: .Warning)
         }
         app::CardFrame() {
-            grid(w: 100%, cols: [1fr, 1fr], gap: 12dp) {
+            grid(w: 100%, cols: [1fr, 1fr], gap: 12dp) @container(axis: .inline) {
+                when container.w < 420dp { cols: [1fr] }
                 app::MetricTile(
                     label: "Monthly payment",
                     value: "USD 2038",
@@ -279,7 +280,8 @@ export component RenderingPrimitives() {
         font_size: $study.body_size,
     ) {
         text("Rendering primitives", font_size: $study.heading_size, font_weight: 700)
-        grid(w: .fill, cols: [1fr, 1fr], gap: 12px) {
+        grid(w: .fill, cols: [1fr, 1fr], gap: 12px) @container(axis: .inline) {
+            when container.w < 520dp { cols: [1fr] }
             col(skin: StudyPanel) {
                 text("Waterline mask", font_weight: 600)
                 stack(

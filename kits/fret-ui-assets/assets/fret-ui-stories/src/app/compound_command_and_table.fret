@@ -6,25 +6,26 @@ import "@fret_ui/app" as app
 
 import { Icons } from "@fret_ui/icons"
 
-import { light, dark, high_contrast } from "./support/themes/index.fret"
-
 export import "./support/themes/index.fret"
 
 export component Story() {
     state last_command: String = "Ready"
     state sort_asc: Bool = true
     state selected_row: String = "inv-002"
-    stack(
+    state promoted_channel: String = "v0.1.0-rc1"
+    scroll_view(
         w: 100%,
-        h: clamp(820dp, 100vh, .unbounded),
+        h: clamp(0dp, 100vh, 100%),
+        axis: .y,
+        overscroll: .contain,
         bg: $app::AppTokens.surface.base,
         color: $app::AppTokens.text.primary,
         text_style: $app::AppTokens.font.body,
     ) {
         provide app::active_chord_prefix: "Primary+K"
         col(w: 100%, h: .fit, pad: 20dp, gap: 16dp) {
-            row(w: 100%, align_y: .center, distribute: .space_between, gap: 12dp) {
-                col(w: 1fr, gap: 4dp, overflow_wrap: .anywhere) {
+            row(w: 100%, align_y: .center, distribute: .space_between, gap: 12dp, wrap: true) {
+                col(w: clamp(220dp, 1fr, .unbounded), gap: 4dp, overflow_wrap: .anywhere) {
                     text(
                         "Card, Command & Table Primitives",
                         font_size: $app::AppTokens.font.size_xl,
@@ -45,7 +46,8 @@ export component Story() {
                     }
                 }
             }
-            grid(w: 100%, cols: [1fr, 1fr], gap: 16dp) {
+            grid(w: 100%, cols: [1fr, 1fr], gap: 16dp) @container(axis: .inline) {
+                when container.w < 720dp { cols: [1fr] }
                 col(w: 100%, gap: 16dp) {
                     app::CardRoot(key: "command_table_card_default") {
                         app::CardHeader(bordered: true) {
@@ -62,7 +64,7 @@ export component Story() {
                         app::CardContent() {
                             row(w: 100%, distribute: .space_between, align_y: .center) {
                                 text("Target channel", color: $app::AppTokens.text.secondary)
-                                text("v0.1.0-rc1", font_weight: 500)
+                                text(promoted_channel, font_weight: 500)
                             }
                             row(w: 100%, distribute: .space_between, align_y: .center) {
                                 text("GPU parity", color: $app::AppTokens.text.secondary)
@@ -70,8 +72,15 @@ export component Story() {
                             }
                         }
                         app::CardFooter(bordered: true) {
-                            app::Button(label: "Inspect", variant: .Outline, size: .Sm)
-                            app::Button(label: "Promote", variant: .Solid, size: .Sm)
+                            app::Button(label: "Inspect", variant: .Outline, size: .Sm) {
+                                on activate => set last_command = f"Inspecting {selected_row}"
+                            }
+                            app::Button(label: "Promote", variant: .Solid, size: .Sm) {
+                                on activate => {
+                                    set promoted_channel = promoted_channel == "v0.1.0-rc1" ? "v0.1.0-stable" : "v0.1.0-rc1"
+                                    set last_command = f"Promoted to {promoted_channel}"
+                                }
+                            }
                         }
                     }
                     WorkspaceCommands() {
@@ -97,7 +106,7 @@ export component Story() {
                                 label: "Recent invoices",
                             ) {
                                 app::TableHeader() {
-                                    app::TableRow(row_height: 40) {
+                                    app::TableRow(row_height: 40dp) {
                                         app::TableHead(
                                             key: "th_invoice",
                                             label: "Invoice",
@@ -121,12 +130,26 @@ export component Story() {
                                     }
                                 }
                                 app::TableBody() {
+                                    let first_id = sort_asc ? "inv-001" : "inv-003"
+                                    let third_id = sort_asc ? "inv-003" : "inv-001"
                                     app::TableRow(
-                                        key: "row_inv_001",
-                                        selected: selected_row == "inv-001",
-                                        item_key: "inv-001",
+                                        key: first_id,
+                                        selected: selected_row == first_id,
+                                        item_key: first_id,
                                     ) {
-                                        app::TableCell(label: sort_asc ? "INV-001" : "INV-003")
+                                        app::TableCell() {
+                                            app::Button(
+                                                label: sort_asc ? "INV-001" : "INV-003",
+                                                variant: .Ghost,
+                                                size: .Xs,
+                                                pad_x: 4dp,
+                                            ) {
+                                                on activate => {
+                                                    set selected_row = first_id
+                                                    set last_command = sort_asc ? "Selected INV-001" : "Selected INV-003"
+                                                }
+                                            }
+                                        }
                                         app::TableCell(label: sort_asc ? "Paid" : "Pending")
                                         app::TableCell(
                                             label: sort_asc ? "$250.00" : "$420.00",
@@ -134,20 +157,44 @@ export component Story() {
                                         )
                                     }
                                     app::TableRow(
-                                        key: "row_inv_002",
+                                        key: "inv-002",
                                         selected: selected_row == "inv-002",
                                         item_key: "inv-002",
                                     ) {
-                                        app::TableCell(label: "INV-002")
+                                        app::TableCell() {
+                                            app::Button(
+                                                label: "INV-002",
+                                                variant: .Ghost,
+                                                size: .Xs,
+                                                pad_x: 4dp,
+                                            ) {
+                                                on activate => {
+                                                    set selected_row = "inv-002"
+                                                    set last_command = "Selected INV-002"
+                                                }
+                                            }
+                                        }
                                         app::TableCell(label: "Verified")
                                         app::TableCell(label: "$180.00", numeric: true)
                                     }
                                     app::TableRow(
-                                        key: "row_inv_003",
-                                        selected: selected_row == "inv-003",
-                                        item_key: "inv-003",
+                                        key: third_id,
+                                        selected: selected_row == third_id,
+                                        item_key: third_id,
                                     ) {
-                                        app::TableCell(label: sort_asc ? "INV-003" : "INV-001")
+                                        app::TableCell() {
+                                            app::Button(
+                                                label: sort_asc ? "INV-003" : "INV-001",
+                                                variant: .Ghost,
+                                                size: .Xs,
+                                                pad_x: 4dp,
+                                            ) {
+                                                on activate => {
+                                                    set selected_row = third_id
+                                                    set last_command = sort_asc ? "Selected INV-003" : "Selected INV-001"
+                                                }
+                                            }
+                                        }
                                         app::TableCell(label: sort_asc ? "Pending" : "Paid")
                                         app::TableCell(
                                             label: sort_asc ? "$420.00" : "$250.00",
@@ -156,7 +203,7 @@ export component Story() {
                                     }
                                 }
                                 app::TableFooter() {
-                                    app::TableRow(row_height: 36) {
+                                    app::TableRow(row_height: 36dp) {
                                         app::TableCell(label: "Total")
                                         app::TableCell(label: "3 entries")
                                         app::TableCell(label: "$850.00", numeric: true)
@@ -173,7 +220,7 @@ export component Story() {
                         label: "Virtualized bundle stream",
                     ) {
                         app::TableHeader() {
-                            app::TableRow(row_height: 36) {
+                            app::TableRow(row_height: 36dp) {
                                 app::TableHead(
                                     label: "Artifact",
                                     resizable: true,
@@ -182,18 +229,18 @@ export component Story() {
                                 app::TableHead(label: "Budget", numeric: true, column_key: "budget")
                             }
                         }
-                        app::TableViewport(viewport_height: 76, row_height: 32dp) {
-                            app::TableRow(row_height: 32) {
+                        app::TableViewport(viewport_height: 76dp, row_height: 32dp) {
+                            app::TableRow(row_height: 32dp) {
                                 app::TableCell(label: "fret-ui-app.fretpak")
                                 app::TableCell(label: "0 B steady", numeric: true)
                             }
-                            app::TableRow(row_height: 32) {
+                            app::TableRow(row_height: 32dp) {
                                 app::TableCell(label: "fret-table.gridloom")
                                 app::TableCell(label: "100k rows", numeric: true)
                             }
                         }
                         app::TableFooter() {
-                            app::TableRow(row_height: 34) {
+                            app::TableRow(row_height: 34dp) {
                                 app::TableCell(label: "TableViewport")
                                 app::TableCell(label: "gridloom-core v0.3", numeric: true)
                             }

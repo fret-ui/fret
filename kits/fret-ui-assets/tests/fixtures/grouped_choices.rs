@@ -46,9 +46,9 @@ export component Scene() {
         bg: $AppTokens.surface.base, color: $AppTokens.text.primary, text_style: $AppTokens.font.body)
         @theme(apply: THEME) {
         Select(w: 272dp, label: "Export format", groups: formats, value <=> format,
-            open <=> show_formats, max_popup_height: 310)
+            open <=> show_formats, max_popup_height: 310dp)
         Combobox(w: 272dp, label: "Project", placeholder: "Choose a project", search_label: "Filter projects",
-            groups: projects, value <=> project, creatable: true, results_height: 310 TEMPLATE) {
+            groups: projects, value <=> project, creatable: true, results_height: 310dp TEMPLATE) {
             on create(query) => emit create_project(query)
         }
     }

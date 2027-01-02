@@ -1,5 +1,4 @@
 @fret(1)
-
 import "@fret_ui/studio" as studio
 
 extern readonly theme_name: String = "showcase.theme"
@@ -15,9 +14,9 @@ tokens ColorSampleSwatches {
 }
 
 fn stop_hex(id: u64, reversed: Bool) -> String {
-    let eff = reversed
-        ? (id == 1u64 ? 4u64 : id == 2u64 ? 3u64 : id == 3u64 ? 2u64 : id == 4u64 ? 1u64 : 5u64)
-        : id
+    let eff = reversed ? (
+        id == 1u64 ? 4u64 : id == 2u64 ? 3u64 : id == 3u64 ? 2u64 : id == 4u64 ? 1u64 : 5u64
+    ) : id
     match eff {
         1u64 => "#111827",
         2u64 => "#3B82F6",
@@ -34,9 +33,24 @@ export component Demo() {
     state wb_color: Color = $ColorSampleSwatches.cobalt
     state wb_swatches: studio::ColorPickerSwatches = {
         saved: [
-            { id: 1u64, color: $ColorSampleSwatches.cobalt, display: $ColorSampleSwatches.cobalt, label: "Cobalt" },
-            { id: 2u64, color: $ColorSampleSwatches.emerald, display: $ColorSampleSwatches.emerald, label: "Emerald" },
-            { id: 3u64, color: $ColorSampleSwatches.amber, display: $ColorSampleSwatches.amber, label: "Amber" },
+            {
+                id: 1u64,
+                color: $ColorSampleSwatches.cobalt,
+                display: $ColorSampleSwatches.cobalt,
+                label: "Cobalt",
+            },
+            {
+                id: 2u64,
+                color: $ColorSampleSwatches.emerald,
+                display: $ColorSampleSwatches.emerald,
+                label: "Emerald",
+            },
+            {
+                id: 3u64,
+                color: $ColorSampleSwatches.amber,
+                display: $ColorSampleSwatches.amber,
+                label: "Amber",
+            },
         ],
     }
     state interpolation: studio::GradientInterpolation = .Oklab
@@ -59,14 +73,18 @@ export component Demo() {
     let s2: studio::GradientStop = { id: 2u64, position: p2, color: c2, label: "Midtone" }
     let s3: studio::GradientStop = { id: 3u64, position: p3, color: c3, label: "Rim" }
     let s4: studio::GradientStop = { id: 4u64, position: p4, color: c4, label: "Highlight" }
-    let s5: studio::GradientStop = { id: 5u64, position: p5, color: $ColorSampleSwatches.emerald, label: "Accent" }
-    let stops: List<studio::GradientStop> = has_extra && has_rim
-        ? [s1, s2, s5, s3, s4]
-        : has_extra
-            ? [s1, s2, s5, s4]
-            : has_rim
-                ? [s1, s2, s3, s4]
-                : [s1, s2, s4]
+    let s5: studio::GradientStop = {
+        id: 5u64,
+        position: p5,
+        color: $ColorSampleSwatches.emerald,
+        label: "Accent",
+    }
+    let stops: List<studio::GradientStop> = has_extra && has_rim ? [s1, s2, s5, s3, s4] : has_extra ? [
+        s1,
+        s2,
+        s5,
+        s4,
+    ] : has_rim ? [s1, s2, s3, s4] : [s1, s2, s4]
     let active_hex = stop_hex(selected_stop, reversed)
 
     scroll_view(
@@ -79,20 +97,17 @@ export component Demo() {
     )
         @theme(
             apply: [
-                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_high_contrast
-                    : theme_name == "pine" ? studio::slate_dark
-                    : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_light
-                    : studio::studio_dark,
-                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_app_high_contrast
-                    : theme_name == "pine" ? studio::studio_app_slate_dark
-                    : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_app_light
-                    : studio::studio_app_dark,
-                density_name == "compact" ? studio::compact
-                    : density_name == "comfortable" ? studio::studio_comfortable
-                    : studio::studio_standard,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_high_contrast : theme_name == "pine" ? studio::slate_dark : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_light : studio::studio_dark,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? studio::studio_app_high_contrast : theme_name == "pine" ? studio::studio_app_slate_dark : theme_name == "light" || $env.color_scheme == "light" ? studio::studio_app_light : studio::studio_app_dark,
+                density_name == "compact" ? studio::compact : density_name == "comfortable" ? studio::studio_comfortable : studio::studio_standard,
             ],
         ) {
-        col(w: 100%, h: .fit, pad: $studio::StudioTokens.space.xl, gap: $studio::StudioTokens.space.lg) {
+        col(
+            w: 100%,
+            h: .fit,
+            pad: $studio::StudioTokens.space.xl,
+            gap: $studio::StudioTokens.space.lg,
+        ) {
             flow(w: 100%, wrap: true, gap: $studio::StudioTokens.space.md, align_y: .center) {
                 studio::ColorPickerPopover(
                     w: clamp(0dp, 240dp, 100%),
@@ -176,10 +191,7 @@ export component Demo() {
                     }
                 }
             }
-            studio::CurveRampPreview(
-                label: "Easing Curve",
-                preset <=> curve_preset,
-            )
+            studio::CurveRampPreview(label: "Easing Curve", preset <=> curve_preset)
         }
     }
 }

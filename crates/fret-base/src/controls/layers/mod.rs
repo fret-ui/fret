@@ -15,7 +15,7 @@ use fret_core::{
     PointerId, PseudoState as P, SeatId, TransactionId, UiTree, ValueSmoother,
     behaviors::{
         DragSpring, Interaction, LayerKind, Placement, PlacementAlign, PlacementSide,
-        tooltip::DEFAULT_SKIP_DELAY,
+        tooltip::{DEFAULT_SKIP_DELAY, TooltipLock},
     },
     layout::{AxisSizing, EdgeInsets, Length},
     semantics::{SemanticsFlags as Flags, SemanticsRole as Role},
@@ -52,6 +52,13 @@ const SAFE_ACTION: PartId = PartId("safe_action");
 const CLOSE: PartId = PartId("close");
 const AUTHORED_CLOSE: PartId = PartId("authored_close");
 const POPOVER_ANCHOR: PartId = PartId("popover_anchor");
+
+pub(in crate::runtime) const LOCKED: &str = "locked";
+pub(in crate::runtime) const LOCK_PROGRESS: &str = "lock_progress";
+pub(in crate::runtime) const STACK_DEPTH: &str = "stack_depth";
+const HOVER_OUT_LOCKED: u8 = 1 << 0;
+const HOVER_OUT_LOCK_PROGRESS: u8 = 1 << 1;
+const HOVER_OUT_STACK_DEPTH: u8 = 1 << 2;
 
 pub(in crate::runtime) fn is_layer_close_part(part: PartId) -> bool {
     matches!(part, CLOSE | SAFE_ACTION | AUTHORED_CLOSE)
@@ -108,6 +115,18 @@ const ATTRS: &[&str] = &[
     "data-nested-depth",
     "data-nested-swiping",
 ];
+const HOVER_ATTRS: &[&str] = &{
+    let mut attrs = [""; ATTRS.len() + 3];
+    let mut i = 0;
+    while i < ATTRS.len() {
+        attrs[i] = ATTRS[i];
+        i += 1;
+    }
+    attrs[i] = "data-locked";
+    attrs[i + 1] = "data-lock-progress";
+    attrs[i + 2] = "data-stack-depth";
+    attrs
+};
 const PROPERTIES: &[PropSpec] = &[
     value_props(OPEN)[0],
     value_props(OPEN)[1],
@@ -390,7 +409,10 @@ pub(crate) const DRAWER: ControlSpec = ControlSpec {
     ..SHEET
 };
 pub(crate) const POPOVER: ControlSpec = ControlSpec {
-    metadata: HOVER_METADATA,
+    metadata: crate::spec::TagMetadata {
+        reset: crate::spec::TagMetadata::RESETTABLE.reset,
+        ..OVERLAY_METADATA
+    },
     ..overlay_spec(
         "popover",
         ControlKind::Popover,
@@ -399,33 +421,64 @@ pub(crate) const POPOVER: ControlSpec = ControlSpec {
         DIALOG_PROJECTIONS,
     )
 };
+const HOVER_PROPERTIES: &[PropSpec] = &{
+    let mut props = [PropSpec::new("lock-delay-ms", PropType::Scalar); PROPERTIES.len() + 1];
+    let mut i = 0;
+    while i < PROPERTIES.len() {
+        props[i] = PROPERTIES[i];
+        i += 1;
+    }
+    props
+};
 const HOVER_METADATA: crate::spec::TagMetadata = crate::spec::TagMetadata {
     reset: crate::spec::TagMetadata::RESETTABLE.reset,
+    coercions: &[
+        OVERLAY_METADATA.coercions[0],
+        PropertyCoercionSpec::new(
+            "lock-delay",
+            "lock-delay-ms",
+            PropertyCoercion::DurationToMs,
+        ),
+    ],
     ..OVERLAY_METADATA
 };
 pub(crate) const TOOLTIP: ControlSpec = ControlSpec {
     metadata: HOVER_METADATA,
+    visual_outputs: HOVER_ATTRS,
+    properties: HOVER_PROPERTIES,
     ..overlay_spec(
         "tooltip",
         ControlKind::Tooltip,
         &TOOLTIP_PARTS,
         &schema_parts(TOOLTIP_PARTS),
         &[
-            ROOT,
-            DISMISS,
-            project(Some(TRIGGER), Role::Auto, P::empty(), ATTRS),
-            project(Some(CONTENT), Role::Tooltip, P::OPEN, ATTRS),
+            project(None, Role::Box, P::OPEN.union(P::INVALID), HOVER_ATTRS),
+            project(Some(CLOSE), Role::Button, P::empty(), HOVER_ATTRS),
+            project(Some(TRIGGER), Role::Auto, P::empty(), HOVER_ATTRS),
+            project(Some(CONTENT), Role::Tooltip, P::OPEN, HOVER_ATTRS),
         ],
     )
 };
 pub(crate) const HOVER_CARD: ControlSpec = ControlSpec {
     metadata: HOVER_METADATA,
+    visual_outputs: HOVER_ATTRS,
+    properties: HOVER_PROPERTIES,
     ..overlay_spec(
         "hover_card",
         ControlKind::HoverCard,
         &HOVER_CARD_PARTS,
         &schema_parts(HOVER_CARD_PARTS),
-        DIALOG_PROJECTIONS,
+        &[
+            project(None, Role::Box, P::OPEN.union(P::INVALID), HOVER_ATTRS),
+            project(Some(TRIGGER), Role::Button, P::OPEN, HOVER_ATTRS),
+            project(Some(CLOSE), Role::Button, P::empty(), HOVER_ATTRS),
+            project(
+                Some(CONTENT),
+                Role::Dialog,
+                P::OPEN.union(P::INVALID),
+                HOVER_ATTRS,
+            ),
+        ],
     )
 };
 
@@ -782,6 +835,7 @@ pub(crate) struct Layers {
     sloppy_outside_press: bool,
     follow_cursor: bool,
     interactive: bool,
+    authored_interactive: Option<bool>,
     truncation: Option<Truncation>,
     delegate_open: bool,
     delegate_close: bool,
@@ -789,6 +843,7 @@ pub(crate) struct Layers {
     trigger_wrapper: bool,
     wrapped_trigger: Option<OccupantId>,
     delay: Duration,
+    lock_delay: Option<Duration>,
     close_delay: Duration,
     modal: bool,
     auto_focus: bool,
@@ -813,6 +868,9 @@ pub(crate) struct Layers {
     swipe: Option<Swipe>,
     touch_target: Option<NodeId>,
     recovery: Option<DragSpring>,
+    hover_output_mask: u8,
+    pub(in crate::runtime) hover_outputs_pending: bool,
+    cached_hover_outputs: Option<(bool, f64, i64)>,
 }
 
 impl Layers {
@@ -849,6 +907,7 @@ impl Layers {
             sloppy_outside_press: false,
             follow_cursor: false,
             interactive: false,
+            authored_interactive: None,
             truncation: None,
             delegate_open: false,
             delegate_close: false,
@@ -856,6 +915,7 @@ impl Layers {
             trigger_wrapper: false,
             wrapped_trigger: None,
             delay: PATIENT_CLICK,
+            lock_delay: None,
             close_delay: Duration::ZERO,
             modal: true,
             auto_focus: true,
@@ -880,9 +940,116 @@ impl Layers {
             swipe: None,
             touch_target: None,
             recovery: None,
+            hover_output_mask: 0,
+            hover_outputs_pending: false,
+            cached_hover_outputs: None,
         };
         layers.configure(TypedProps::new(&|_: &str| UiValue::Null));
         layers
+    }
+
+    fn set_lock_delay(&mut self, delay: Option<Duration>) {
+        self.interactive = self.kind != ControlKind::Tooltip
+            || self.authored_interactive.unwrap_or(delay.is_some());
+        if self.lock_delay != delay {
+            self.lock_delay = delay;
+            self.hover.lock = TooltipLock::default();
+        }
+    }
+
+    pub(in crate::runtime) fn set_hover_output_mask(
+        &mut self,
+        locked: bool,
+        lock_progress: bool,
+        stack_depth: bool,
+    ) {
+        let next = (u8::from(locked) * HOVER_OUT_LOCKED)
+            | (u8::from(lock_progress) * HOVER_OUT_LOCK_PROGRESS)
+            | (u8::from(stack_depth) * HOVER_OUT_STACK_DEPTH);
+        let added = (next & !self.hover_output_mask) != 0;
+        self.hover_output_mask = next;
+        if added {
+            self.hover_outputs_pending = true;
+            self.cached_hover_outputs = None;
+        }
+        if next == 0 {
+            self.hover_outputs_pending = false;
+            self.cached_hover_outputs = None;
+        }
+    }
+
+    pub(in crate::runtime) fn has_hover_outputs(&self) -> bool {
+        self.hover_kind() && self.hover_output_mask != 0
+    }
+
+    pub(in crate::runtime) fn content_node(&self) -> Option<NodeId> {
+        self.content
+    }
+
+    pub(in crate::runtime) fn lock_delay_is_zero(&self) -> bool {
+        self.lock_delay.is_some_and(|delay| delay.is_zero())
+    }
+
+    pub(in crate::runtime) fn hover_outputs(&self, tree: &UiTree) -> (bool, f64, i64) {
+        if !self.hover_kind() || !self.presented(tree) {
+            return (false, 0.0, 0);
+        }
+        let locked = self.hover.lock.locked();
+        let raw_progress = if locked {
+            1.0
+        } else {
+            f64::from(self.hover.progress)
+        };
+        let progress = if raw_progress.is_finite() {
+            raw_progress.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let depth = self
+            .content
+            .map_or(0, |root| tree.tooltip_layer_depth(root));
+        (locked, progress, i64::try_from(depth).unwrap_or(i64::MAX))
+    }
+
+    pub(in crate::runtime) fn mark_hover_outputs_if_changed(&mut self, tree: &UiTree) -> bool {
+        if !self.has_hover_outputs() {
+            return false;
+        }
+        let next = self.hover_outputs(tree);
+        let prev = self.cached_hover_outputs.replace(next);
+        let changed = match prev {
+            None => true,
+            Some((prev_locked, prev_progress, prev_depth)) => {
+                ((self.hover_output_mask & HOVER_OUT_LOCKED) != 0 && prev_locked != next.0)
+                    || ((self.hover_output_mask & HOVER_OUT_LOCK_PROGRESS) != 0
+                        && prev_progress.to_bits() != next.1.to_bits())
+                    || ((self.hover_output_mask & HOVER_OUT_STACK_DEPTH) != 0
+                        && prev_depth != next.2)
+            }
+        };
+        if changed {
+            self.hover_outputs_pending = true;
+        }
+        changed
+    }
+
+    pub(in crate::runtime) fn retained_hover_output(&self, name: &str) -> Option<UiValue> {
+        if !self.hover_kind() {
+            return None;
+        }
+        let (locked, progress, depth) = self.cached_hover_outputs.unwrap_or((false, 0.0, 0));
+        match name {
+            LOCKED if (self.hover_output_mask & HOVER_OUT_LOCKED) != 0 => {
+                Some(UiValue::Bool(locked))
+            }
+            LOCK_PROGRESS if (self.hover_output_mask & HOVER_OUT_LOCK_PROGRESS) != 0 => {
+                Some(UiValue::F64(progress))
+            }
+            STACK_DEPTH if (self.hover_output_mask & HOVER_OUT_STACK_DEPTH) != 0 => {
+                Some(UiValue::I64(depth))
+            }
+            _ => None,
+        }
     }
 
     pub fn configure(&mut self, prop: TypedProps<'_>) {
@@ -902,7 +1069,8 @@ impl Layers {
         self.dismiss_blur = !self.modal() && prop.bool("dismiss-on-blur", !non_modal_edge);
         self.dismiss_wheel = prop.bool("dismiss-on-wheel", false);
         self.sloppy_outside_press = prop.bool("sloppy-outside-press", false);
-        self.interactive = self.kind != ControlKind::Tooltip || prop.bool("interactive", false);
+        self.authored_interactive = prop.opt_bool("interactive");
+        self.set_lock_delay(prop.duration_ms("lock-delay-ms"));
         if self.kind == ControlKind::Tooltip && prop.bool("only-when-truncated", false) {
             self.truncation.get_or_insert_with(Truncation::default);
         } else if self.truncation.take().is_some() && self.hover.focus.is_some() {
@@ -1061,6 +1229,35 @@ impl BaseRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hover_lock_duration_is_optional_for_both_controllers() {
+        for spec in [TOOLTIP, HOVER_CARD] {
+            assert!(
+                spec.metadata
+                    .coercions
+                    .iter()
+                    .any(|c| c.property() == "lock-delay"
+                        && c.runtime() == "lock-delay-ms"
+                        && c.conversion() == PropertyCoercion::DurationToMs)
+            );
+            let mut layers = Layers::new(spec.kind);
+            for (value, delay) in [
+                (UiValue::F64(125.), Some(Duration::from_millis(125))),
+                (UiValue::F64(0.), Some(Duration::ZERO)),
+                (UiValue::Null, None),
+            ] {
+                layers.configure(TypedProps::new(&|name| {
+                    if name == "lock-delay-ms" {
+                        value.clone()
+                    } else {
+                        UiValue::Null
+                    }
+                }));
+                assert_eq!(layers.lock_delay, delay);
+            }
+        }
+    }
 
     #[test]
     fn hover_delay_uses_the_default_for_invalid_milliseconds() {

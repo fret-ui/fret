@@ -420,9 +420,10 @@ component Header(inout sidebar_collapsed: Bool) {
         frame(w: 1px, h: 16dp, bg: $AppTokens.border.subtle, a11y: .decorative)
         text(workspace, skin: Muted, pad_start: 6dp, selectable: false)
         Icon(
-            glyph: rtl ? $Icons.chevron_left : $Icons.chevron_right,
+            glyph: $Icons.chevron_right,
             size: 13dp,
             color: $AppTokens.text.muted,
+            mirror_rtl: true,
             a11y: .decorative,
         )
         text(page, font_size: $AppTokens.font.size_sm, font_weight: 560, selectable: false)
@@ -489,7 +490,7 @@ component Header(inout sidebar_collapsed: Bool) {
             trigger_label: "Commands",
             title: "Workspace commands",
             placement_inset: 64dp,
-            results_height: 360,
+            results_height: 360dp,
         ) {
             fill trigger {
                 Icon(

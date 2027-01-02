@@ -7,6 +7,8 @@ import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
 import { StudioIconButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
 
+import { StudioCollectionScrollBar } from "./scroll_area.fret"
+
 import { SplitHandleSkin } from "./split_panel.fret"
 
 import { TimelinePointerTarget, TimelineRuler } from "./timeline_editor_tracks.fret"
@@ -310,14 +312,17 @@ export component TimelineEditor(
     ) as export part timeline: Skin<Paint> {
         when .high_contrast { border_color: $StudioTokens.border.strong }
         // Keep the view switcher last in tab order so Tab enters the chosen editor.
-        scroll_view(
+        scroll_view &transport_scroll(
             w: 1fr,
             h: .fit,
             axis: .x,
             focusable: false,
             overscroll: .contain,
             skin: StudioTimelineTransportSkin,
-        ) @container(axis: .inline) as export part transport: Skin<Paint> {
+        )
+            @container(axis: .inline)
+            as export part transport: Skin<Paint>
+            @portal_host(space: .local, clip: .surface, modal: .surface) {
             grid(
                 w: .fit,
                 cols: [.fit, .fit, .fit],
@@ -423,6 +428,9 @@ export component TimelineEditor(
                         on change(next) => emit self::mode_change(next)
                     }
                 }
+            }
+            stack(size: 100%, hit: .passthrough) @portal(to: &transport_scroll) {
+                StudioCollectionScrollBar(label: view_label, orientation: .horizontal)
             }
         }
         if mode == "Split" {

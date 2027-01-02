@@ -823,7 +823,7 @@ impl UiTree {
                         .is_none_or(|owner| owner.seat == seat))
         };
         let layers = || self.dismissal_layers(surface).filter(eligible);
-        layers()
+        let candidate = layers()
             .rfind(|layer| {
                 layer.kind.paint_rank() == 0
                     && (target.is_none_or(|node| self.layer_focus_contains(*layer, node))
@@ -838,7 +838,25 @@ impl UiTree {
                         && (layer.kind.paint_rank() > 0
                             || self.presentation_seat(layer.root).is_none())
                 })
+            })?;
+        // Paint rank puts hover cards before managed tooltips in cancel routing.
+        // Within one hover chain, Escape belongs to the deepest open child.
+        if candidate.kind == LayerKind::HoverCard
+            && self.layers.open_child_layers(candidate.root) > 0
+            && let Some(child) = layers().rfind(|layer| {
+                layer.kind == LayerKind::Tooltip
+                    && layer.managed_dismissal
+                    && self
+                        .presentation_seat(layer.root)
+                        .is_some_and(|owner| owner.seat == seat)
+                    && self
+                        .tooltip_layers(layer.root)
+                        .any(|ancestor| ancestor.root == candidate.root)
             })
+        {
+            return Some(child);
+        }
+        Some(candidate)
     }
 
     /// Supplies the opener for the next presentation of a retained layer, including authored layers.

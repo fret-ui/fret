@@ -27,6 +27,8 @@ import { AppNavItem, BottomNavBar, NavLabelBehavior } from "./mobile_navigation.
 
 import { InteractiveSurfaceMotionSkin, PopupMotionSkin } from "./overlay_motion.fret"
 
+import { overlay_max_height, overlay_max_width, overlay_safe_insets } from "./overlay_shell.fret"
+
 import { PageHeader } from "./page_header.fret"
 
 import { PopupSurfaceSkin } from "./popup_chrome.fret"
@@ -38,9 +40,9 @@ export enum AppShellVariant { Default, Inset }
 /// Orientation of primary and secondary panes inside [`AdaptiveLayout`] and [`AppShell`].
 export enum AdaptiveBodyOrientation { Horizontal, Vertical }
 
-fn rail_button_width(coarse: Bool) -> Length = coarse ? 48dp : 36dp
+export(package) fn rail_button_width(coarse: Bool) -> Length = coarse ? 48dp : 36dp
 
-fn rail_pane_width(coarse: Bool) -> Length = coarse ? 60dp : 48dp
+export(package) fn rail_pane_width(coarse: Bool) -> Length = coarse ? 60dp : 48dp
 
 export skin AppShellCanvasSkin(inset: Bool) {
     when inset {
@@ -126,15 +128,25 @@ export skin AppShellCategoryPillSkin(current: Bool, coarse: Bool) {
     }
 }
 
-component AdaptiveNavHint(label: String, collapsed: Bool, rail_expanded: Bool = false) wraps headless::Tooltip {
+export(package) component NavRailHint(
+    label: String,
+    only_when_truncated: Bool = false,
+    delay: Duration = $AppTokens.motion.slow,
+) wraps headless::Tooltip {
+    let safe = overlay_safe_insets(
+        true,
+        $view.safe_top,
+        $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
+        $env.keyboard_inset_bottom,
+    )
     col(
         w: 100%,
         h: .fit,
         trigger_wrapper: true,
-        only_when_truncated: ($view.w >= $AppBreakpoints.expanded && !collapsed) || (
-            $view.w < $AppBreakpoints.expanded && rail_expanded
-        ),
-        delay: $AppTokens.motion.slow,
+        only_when_truncated: only_when_truncated,
+        delay: delay,
         placement: .end,
     ) {
         row(w: 100%, h: .fit, hit: .passthrough) @wire(headless::Tooltip::Trigger) {
@@ -142,8 +154,43 @@ component AdaptiveNavHint(label: String, collapsed: Bool, rail_expanded: Bool = 
         }
         text(
             label,
-            w: clamp(0dp, .fit, min(240dp, max(0dp, 100vw - 16dp))),
-            h: clamp(0dp, .fit, max(0dp, 100vh - 16dp)),
+            w: clamp(0dp, .fit, min(240dp, overlay_max_width(safe, 16dp))),
+            h: clamp(0dp, .fit, overlay_max_height(safe, 16dp)),
+            skin: [PopupSurfaceSkin(inverted: true), PopupMotionSkin],
+            pad_x: $AppTokens.space.sm,
+            pad_y: $AppTokens.space.xs,
+            overflow_wrap: .anywhere,
+            hit: .none,
+        ) @wire(headless::Tooltip::Content)
+    }
+}
+
+component AdaptiveNavHint(label: String, collapsed: Bool, rail_expanded: Bool = false) wraps headless::Tooltip {
+    let safe = overlay_safe_insets(
+        true,
+        $view.safe_top,
+        $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
+        $env.keyboard_inset_bottom,
+    )
+    col(
+        w: 100%,
+        h: .fit,
+        trigger_wrapper: true,
+        only_when_truncated: false,
+        delay: $AppTokens.motion.slow,
+        placement: .end,
+    ) {
+        when !collapsed && container.w >= $AppBreakpoints.expanded { only_when_truncated: true }
+        when rail_expanded && container.w < $AppBreakpoints.expanded { only_when_truncated: true }
+        row(w: 100%, h: .fit, hit: .passthrough) @wire(headless::Tooltip::Trigger) {
+            slot
+        }
+        text(
+            label,
+            w: clamp(0dp, .fit, min(240dp, overlay_max_width(safe, 16dp))),
+            h: clamp(0dp, .fit, overlay_max_height(safe, 16dp)),
             skin: [PopupSurfaceSkin(inverted: true), PopupMotionSkin],
             pad_x: $AppTokens.space.sm,
             pad_y: $AppTokens.space.xs,
@@ -470,70 +517,43 @@ export component AdaptiveLayout(
                 slot top_navigation
             }
             stack(w: 100%, h: 1fr, overflow: .clip) {
-                if horizontal_split {
-                    row(w: 100%, h: 100%, align_y: .stretch, overflow: .clip) {
-                        col(
-                            key: "adaptive_body",
-                            w: split_active ? primary_pct : 100%,
-                            h: 100%,
-                            role: .main,
-                            overflow: .clip,
-                        ) as export part body: Skin<Layout, Paint> {
-                            slot
-                        }
-                        if split_active {
-                            if body_divider {
-                                frame(
-                                    w: 1px,
-                                    h: 100%,
-                                    bg: $AppTokens.border.subtle,
-                                    a11y: .decorative,
-                                ) {
-                                    when .high_contrast { bg: $AppTokens.border.strong }
-                                }
-                            }
-                            col(
-                                key: "adaptive_secondary_body",
-                                w: 1fr,
-                                h: 100%,
-                                role: .region,
-                                overflow: .clip,
-                            ) as export part secondary_body: Skin<Layout, Paint> {
-                                slot secondary_body
-                            }
-                        }
+                flow(
+                    dir: horizontal_split ? .row : .col,
+                    wrap: false,
+                    w: 100%,
+                    h: 100%,
+                    align_x: horizontal_split ? .start : .stretch,
+                    align_y: horizontal_split ? .stretch : .start,
+                    overflow: .clip,
+                ) {
+                    col(
+                        key: "adaptive_body",
+                        w: horizontal_split ? (split_active ? primary_pct : 100%) : 100%,
+                        h: horizontal_split ? 100% : (split_active ? primary_pct : 100%),
+                        role: .main,
+                        overflow: .clip,
+                    ) as export part body: Skin<Layout, Paint> {
+                        slot
                     }
-                } else {
-                    col(w: 100%, h: 100%, overflow: .clip) {
-                        col(
-                            key: "adaptive_body",
-                            w: 100%,
-                            h: split_active ? primary_pct : 100%,
-                            role: .main,
-                            overflow: .clip,
-                        ) as export part body: Skin<Layout, Paint> {
-                            slot
+                    if split_active {
+                        if body_divider {
+                            frame(
+                                w: horizontal_split ? 1px : 100%,
+                                h: horizontal_split ? 100% : 1px,
+                                bg: $AppTokens.border.subtle,
+                                a11y: .decorative,
+                            ) {
+                                when .high_contrast { bg: $AppTokens.border.strong }
+                            }
                         }
-                        if split_active {
-                            if body_divider {
-                                frame(
-                                    w: 100%,
-                                    h: 1px,
-                                    bg: $AppTokens.border.subtle,
-                                    a11y: .decorative,
-                                ) {
-                                    when .high_contrast { bg: $AppTokens.border.strong }
-                                }
-                            }
-                            col(
-                                key: "adaptive_secondary_body",
-                                w: 100%,
-                                h: 1fr,
-                                role: .region,
-                                overflow: .clip,
-                            ) as export part secondary_body: Skin<Layout, Paint> {
-                                slot secondary_body
-                            }
+                        col(
+                            key: "adaptive_secondary_body",
+                            w: horizontal_split ? 1fr : 100%,
+                            h: horizontal_split ? 100% : 1fr,
+                            role: .region,
+                            overflow: .clip,
+                        ) as export part secondary_body: Skin<Layout, Paint> {
+                            slot secondary_body
                         }
                     }
                 }
@@ -912,6 +932,7 @@ export component AppShell(
                                     icon: primary_action_icon ?? $Icons.edit,
                                     variant: primary_action_variant,
                                     floating: true,
+                                    respect_safe_area: false,
                                 ) {
                                     on activate => emit self::primary_action()
                                 }

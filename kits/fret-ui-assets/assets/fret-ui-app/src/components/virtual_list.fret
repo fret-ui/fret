@@ -6,6 +6,7 @@ import { AppTokens } from "../themes/light.fret"
 import {
     ScrollBounce,
     ScrollOrientation,
+    ScrollOverscroll,
     ScrollThumbSkin,
     ScrollTrackSkin,
     ScrollViewportSkin,
@@ -41,7 +42,7 @@ export component VirtualList<T>(
     loading: Bool = false,
     empty_label: String = t("fret-ui-app-no-options"),
     loading_label: String = t("fret-ui-app-loading"),
-    overscroll: String = "contain",
+    overscroll: ScrollOverscroll = .Contain,
     scroll_bounce: ScrollBounce? = null,
     pad: Length = 0dp,
     ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
@@ -71,7 +72,7 @@ export component VirtualList<T>(
             h: 100%,
             pad: pad,
             axis: horizontal ? .x : .y,
-            overscroll: overscroll == "contain" ? .contain : .propagate,
+            overscroll: match overscroll { .Contain | .None => .contain, .Auto => .propagate },
             scroll_bounce: scroll_bounce,
             a11y_label: label,
         ) @wire(headless::ScrollArea::Viewport) as export part viewport: Skin<Layout, Paint> {

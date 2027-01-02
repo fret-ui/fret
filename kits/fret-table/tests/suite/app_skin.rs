@@ -990,7 +990,7 @@ export component Main() {{
                 row(role: .row) {{ text("Inner", role: .columnheader, item_key: "name", key: "inner_name") }}
             }}
             TableBody(key: "body") {{
-                if !hide {{ TableViewport(key: "viewport", viewport_height: 80, {viewport_props}) }}
+                if !hide {{ TableViewport(key: "viewport", viewport_height: 80dp, {viewport_props}) }}
             }}
             TableFooter(key: "footer") {{ TableRow {{ TableHead(key: "total", label: "Total", column_key: "name") }} }}
         }}
@@ -1186,8 +1186,8 @@ fn compound_table_sort_button_owns_focus_and_all_activation_paths_across_remount
 fn compound_viewport_inherits_density_and_restores_scaled_grip_width() {
     for (root, viewport, height) in [
         ("", "", 36.),
-        ("row_height: 56", "", 56.),
-        ("row_height: 56", "row_height: 48dp", 48.),
+        ("row_height: 56dp", "", 56.),
+        ("row_height: 56dp", "row_height: 48dp", 48.),
     ] {
         let (mut ui, mut tables) = compound_table(root, viewport);
         let id = keyed(&ui, "viewport");

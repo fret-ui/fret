@@ -29,8 +29,9 @@ pub mod test_support;
 pub mod vello_layer;
 
 pub use atlas::{
-    FrameGlyphBudget, GlyphAtlasBudget, GlyphAtlasPressure, GlyphPriority, SharedGlyphCache,
-    StaticGlyphEntry, StaticGlyphPageDesc, StaticPageHandle, StaticPageSource,
+    AdmissionLimits, FrameGlyphBudget, GlyphAtlasBudget, GlyphAtlasPressure, GlyphPinHandle,
+    GlyphPriority, SharedGlyphCache, StaticGlyphEntry, StaticGlyphPageDesc, StaticPageHandle,
+    StaticPageSource, TextRenderPolicy,
 };
 pub use batch::BatchBreak;
 pub use fret_render::{AlphaMode, BatchBreakCounts, BatchBreakReason, ColorTransfer};

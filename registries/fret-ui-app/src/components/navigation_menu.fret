@@ -11,9 +11,14 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { AppTextSkin, FocusSkin, selection_wash } from "./chrome.fret"
 
-import { bottom_clearance } from "./mobile_layout.fret"
+import { InstantPressMotionSkin } from "./overlay_motion.fret"
 
-import { InstantPressMotionSkin, frosted_surface } from "./overlay_motion.fret"
+import {
+    overlay_frosted,
+    overlay_max_height,
+    overlay_max_width,
+    overlay_safe_insets,
+} from "./overlay_shell.fret"
 
 import { PopupAlign, PopupSide, anchor_align, anchor_side } from "./popover.fret"
 
@@ -81,7 +86,7 @@ export skin NavigationMenuTriggerSkin(coarse: Bool = false, active: Bool = false
         color: $AppTokens.text.primary
     }
     when .high_contrast {
-        color: $AppTokens.text.primary
+        when !.disabled { color: $AppTokens.text.primary }
         when active || .open { border_color: $AppTokens.border.strong }
         when .hover && !.pressed { border_color: $AppTokens.border.default }
     }
@@ -138,7 +143,7 @@ export skin NavigationMenuLinkSkin(
         color: $AppTokens.text.primary
     }
     when .high_contrast {
-        color: $AppTokens.text.primary
+        when !.disabled { color: $AppTokens.text.primary }
         when active { border_color: brand::solid_selection() }
         when .hover && !.pressed { border_color: $AppTokens.border.strong }
     }
@@ -160,8 +165,12 @@ export skin NavigationMenuIndicatorSkin {
     bg: selection_wash()
     a11y: .decorative
     hit: .none
+    when .pressed {
+        bg: $AppTokens.surface.pressed
+    }
     when .high_contrast {
         bg: $AppTokens.surface.hover
+        when .pressed { bg: $AppTokens.surface.pressed }
     }
 }
 
@@ -244,14 +253,14 @@ export component NavigationMenuItem(
     active: Bool = false,
     side: PopupSide = .Bottom,
     align: PopupAlign = .Start,
-    placement_gap: Int = 6,
-    placement_margin: Int = 4,
+    placement_gap: Length = 6dp,
+    placement_margin: Length = 4dp,
     delay: Duration? = null,
     close_delay: Duration = $AppTokens.motion.fast,
     warm_group: String? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    event open_change()
+    event open_change(Bool)
     consume nav_menu_warm_group as inherited_group
     consume nav_menu_delay as inherited_delay
     col(key: "navigation_menu_item", w: .fit, role: .listitem, ...root)
@@ -267,14 +276,14 @@ export component NavigationMenuItem(
             warm_group: warm_group ?? inherited_group,
             side: anchor_side(side),
             align: anchor_align(align),
-            placement_gap: 1dp * placement_gap,
-            placement_margin: 1dp * placement_margin,
+            placement_gap: placement_gap,
+            placement_margin: placement_margin,
             safe_corridor: true,
             trigger_wrapper: false,
         ) {
             provide nav_menu_item_open: &card.open
             provide nav_menu_item_active: active
-            on open_change => emit self::open_change()
+            on open_change(open: next) => emit self::open_change(next)
             slot
         }
     }
@@ -306,7 +315,7 @@ export component NavigationMenuTrigger(
         ...root,
     ) as export part trigger: Skin<Paint, Typography> {
         if show_indicator && (resolved_active || is_open) {
-            NavigationMenuIndicator(active: true) {
+            NavigationMenuIndicator(active: true) @visual_from(&trigger, .pressed, .hover) {
                 export part indicator = indicator
             }
         }
@@ -333,7 +342,7 @@ export component NavigationMenuTrigger(
                 Icon(
                     glyph: $Icons.chevron_down,
                     size: 14dp,
-                    color: $AppTokens.text.muted,
+                    color: .inherit,
                     anchor: .center,
                     a11y: .decorative,
                 )
@@ -353,20 +362,23 @@ export component NavigationMenuContent(
 ) wraps headless::HoverCard::Content {
     event dismiss()
     consume nav_menu_translucent as inherited_translucent
-    let frosted = frosted_surface(
+    let frosted = overlay_frosted(
         translucent ?? inherited_translucent,
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
     )
-    let safe_x = respect_safe_area ? $view.safe_start + $view.safe_end : 0dp
-    let safe_y = respect_safe_area ? $view.safe_top + bottom_clearance(
+    let safe = overlay_safe_insets(
+        respect_safe_area,
+        $view.safe_top,
         $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
         $env.keyboard_inset_bottom,
-    ) : 0dp
+    )
     col(
         key: "navigation_menu_content",
-        w: clamp(min_width, .fit, min(max_width, max(0dp, 100vw - 16dp - safe_x))),
-        h: clamp(0dp, .fit, min(420dp, max(0dp, 100vh - 16dp - safe_y))),
+        w: clamp(min_width, .fit, min(max_width, overlay_max_width(safe, 16dp))),
+        h: clamp(0dp, .fit, min(420dp, overlay_max_height(safe, 16dp))),
         skin: NavigationMenuContentSkin(translucent: frosted),
         ...root,
     ) as export part content: Skin<Paint, Typography> {
@@ -417,7 +429,7 @@ export component NavigationMenuLink(
             }
         }
         if inline && active {
-            NavigationMenuIndicator(active: true)
+            NavigationMenuIndicator(active: true) @visual_from(&link, .pressed, .hover)
         }
         row(
             w: inline ? .fit : 100%,
@@ -432,7 +444,7 @@ export component NavigationMenuLink(
                 Icon(
                     glyph: glyph,
                     size: 16dp,
-                    color: active ? $AppTokens.text.primary : $AppTokens.text.muted,
+                    color: .inherit,
                     margin_top: description != "" ? 2dp : 0dp,
                     a11y: .decorative,
                 )

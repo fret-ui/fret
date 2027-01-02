@@ -110,7 +110,7 @@ export component Scene() {
                 virtualized: true,
                 variable_height: true,
                 rich_adapter: rich_options,
-                max_popup_height: 360,
+                max_popup_height: 360dp,
             )
         }
         col(w: 1fr, h: 100%) {
@@ -124,7 +124,7 @@ export component Scene() {
                 virtualized: true,
                 variable_height: true,
                 adapter: commands,
-                results_height: 340,
+                results_height: 340dp,
             )
         }
     }

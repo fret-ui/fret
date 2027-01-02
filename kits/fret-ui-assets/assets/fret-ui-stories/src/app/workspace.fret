@@ -73,14 +73,18 @@ skin RenderQualityOptionSkin {
 }
 
 export component Story() {
-    col(
+    scroll_view(
         w: 100%,
-        h: clamp(100vh, .fit, .unbounded),
+        h: clamp(0dp, 100vh, 100%),
+        axis: .y,
+        overscroll: .contain,
         bg: $app::AppTokens.surface.base,
         color: $app::AppTokens.text.primary,
         text_style: $app::AppTokens.font.body,
     ) {
-        WorkspacePage()
+        col(w: 100%, h: .fit) {
+            WorkspacePage()
+        }
     }
 }
 

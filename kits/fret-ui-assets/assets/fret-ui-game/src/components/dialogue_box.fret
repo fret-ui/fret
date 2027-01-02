@@ -35,9 +35,12 @@ export component DialogueBox(
     event complete()
     event advance()
     event choose(RowKey)
+    out revealed_chars: Int = &tw.revealed_chars
+    out progress: Ratio = &tw.progress
+    out is_revealing: Bool = &tw.is_revealing
 
     DialogueBoxHost(respect_safe_area: respect_safe_area, ...root) {
-        DialogueTypewriterRoot(
+        DialogueTypewriterRoot &tw(
             w: .fill,
             speaker: speaker,
             speaker_title: speaker_title,
@@ -69,6 +72,7 @@ export component DialogueBox(
             export part portrait = game_dialogue_portrait: Skin<Paint>
             export part speaker = game_dialogue_speaker: Skin<Paint, Typography>
             export part text = game_dialogue_text: Skin<Paint, Typography>
+            export part progress = game_dialogue_progress: Skin<Paint>
             export part choice = game_dialogue_choice: Skin<Paint, Typography, Motion>
             export part advance = game_dialogue_advance: Skin<Paint, Typography, Motion>
         }

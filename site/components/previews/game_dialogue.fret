@@ -1,12 +1,25 @@
 @fret(1)
-
 import "@fret_ui/game" as game
 
 extern readonly theme_name: String = "showcase.theme"
 
 const compass_marks: List<game::CompassMark> = [
-    { id: 1u64, glyph: "Sanctum", angle: -18deg, distance: "120m", elevation: .Above, faction: .Friendly },
-    { id: 2u64, glyph: "Aurelia", angle: 28deg, distance: "42m", elevation: .Level, faction: .Enemy },
+    {
+        id: 1u64,
+        glyph: "Sanctum",
+        angle: -18deg,
+        distance: "120m",
+        elevation: .Above,
+        faction: .Friendly,
+    },
+    {
+        id: 2u64,
+        glyph: "Aurelia",
+        angle: 28deg,
+        distance: "42m",
+        elevation: .Level,
+        faction: .Enemy,
+    },
     { id: 3u64, glyph: "Camp", angle: 74deg, distance: "240m", elevation: .Below, faction: .Squad },
 ]
 
@@ -32,8 +45,18 @@ export component Demo() {
             collapsed: q1_collapsed,
             tracked: tracked_quest == 1u64,
             objectives: [
-                { id: 11u64, label: "Speak with Archmage Lyra", completed: true, count_text: "1 / 1" },
-                { id: 12u64, label: "Ignite the ward braziers", count_text: "2 / 3", progress: 0.66 },
+                {
+                    id: 11u64,
+                    label: "Speak with Archmage Lyra",
+                    completed: true,
+                    count_text: "1 / 1",
+                },
+                {
+                    id: 12u64,
+                    label: "Ignite the ward braziers",
+                    count_text: "2 / 3",
+                    progress: 0.66,
+                },
                 { id: 13u64, label: "Claim the Sunforged Relic", count_text: "0 / 1" },
             ],
         },
@@ -43,7 +66,12 @@ export component Demo() {
             collapsed: q2_collapsed,
             tracked: tracked_quest == 2u64,
             objectives: [
-                { id: 21u64, label: "Gather Frost Lotus petals", count_text: "4 / 6", progress: 0.66 },
+                {
+                    id: 21u64,
+                    label: "Gather Frost Lotus petals",
+                    count_text: "4 / 6",
+                    progress: 0.66,
+                },
             ],
         },
     ]
@@ -56,9 +84,7 @@ export component Demo() {
         color: $game::GameTokens.ink,
     )
         @theme(
-            apply: $env.prefers_high_contrast || theme_name == "high-contrast" ? game::hud_high_contrast
-                : theme_name == "light" || theme_name == "pine" || $env.color_scheme == "light" ? game::hud_parchment_rpg
-                : null,
+            apply: $env.prefers_high_contrast || theme_name == "high-contrast" ? game::hud_high_contrast : theme_name == "light" || theme_name == "pine" || $env.color_scheme == "light" ? game::hud_parchment_rpg : null,
         ) {
         col(w: 100%, h: .fit, pad: 20dp, gap: 16dp) {
             game::CompassBar(
@@ -68,11 +94,7 @@ export component Demo() {
                 marks: compass_marks,
                 respect_safe_area: false,
             )
-            game::QuestTracker(
-                quests: live_quests,
-                show_track: true,
-                respect_safe_area: false,
-            ) {
+            game::QuestTracker(quests: live_quests, show_track: true, respect_safe_area: false) {
                 on toggle(id) => {
                     if id == 1u64 {
                         set q1_collapsed = !q1_collapsed
@@ -87,9 +109,7 @@ export component Demo() {
             game::DialogueBox(
                 speaker: speaker_idx == 0 ? "Archmage Lyra" : "Cleric Sera",
                 speaker_title: speaker_idx == 0 ? "Keeper of the Spire" : "Sunward Healer",
-                portrait: speaker_idx == 0
-                    ? "@fret_ui/stories/assets/kenney/hero_mage.png"
-                    : "@fret_ui/stories/assets/kenney/hero_cleric.png",
+                portrait: speaker_idx == 0 ? "@fret_ui/stories/assets/kenney/hero_mage.png" : "@fret_ui/stories/assets/kenney/hero_cleric.png",
                 line: dialogue_line,
                 choices: dialogue_choices,
                 speed: 45.0,
@@ -113,11 +133,7 @@ export component Demo() {
                     set dialogue_step = next_step
                     set instant_reveal = true
                     set speaker_idx = next_step == 1 ? 1 : 0
-                    set dialogue_line = next_step == 0
-                        ? "The spire's outer wards falter at dusk. Choose our approach before the Sovereign rallies her vanguard."
-                        : next_step == 1
-                            ? "Our lanterns are lit. Keep close to the wardline once the iron gate drops."
-                            : "Look to the compass — Aurelia's guards patrol the upper causeway 42 meters ahead."
+                    set dialogue_line = next_step == 0 ? "The spire's outer wards falter at dusk. Choose our approach before the Sovereign rallies her vanguard." : next_step == 1 ? "Our lanterns are lit. Keep close to the wardline once the iron gate drops." : "Look to the compass — Aurelia's guards patrol the upper causeway 42 meters ahead."
                 }
             }
         }

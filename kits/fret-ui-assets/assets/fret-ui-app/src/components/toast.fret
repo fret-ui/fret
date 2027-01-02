@@ -15,7 +15,9 @@ import { Button } from "./button.fret"
 
 import { Kbd, ShortcutBinding, shortcut_keys } from "./kbd.fret"
 
-import { ElevatedSurfaceBaseSkin, frosted_surface } from "./overlay_motion.fret"
+import { ElevatedSurfaceBaseSkin } from "./overlay_motion.fret"
+
+import { overlay_frosted, overlay_safe_insets } from "./overlay_shell.fret"
 
 import { Spinner } from "./progress.fret"
 
@@ -116,7 +118,7 @@ export(package) component ToastCard(
     translucent: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ToastViewport::Item {
-    let frosted = frosted_surface(
+    let frosted = overlay_frosted(
         translucent,
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
@@ -173,16 +175,24 @@ export component ToastViewport(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ToastViewport {
     event expanded_change(Bool)
+    let safe = overlay_safe_insets(
+        respect_safe_area,
+        $view.safe_top,
+        $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
+        $env.keyboard_inset_bottom,
+    )
     grid &toast_deck(
         key: "toast_viewport",
         w: clamp(0dp, 356dp, 100%),
         cols: [1fr],
         rows: [.fit, .fit, .fit, .fit],
         gap: $AppTokens.space.xs,
-        margin_top: respect_safe_area ? $view.safe_top : 0dp,
-        margin_bottom: respect_safe_area ? max($view.safe_bottom, $env.keyboard_inset_bottom) : 0dp,
-        margin_start: respect_safe_area ? $view.safe_start : 0dp,
-        margin_end: respect_safe_area ? $view.safe_end : 0dp,
+        margin_top: safe.top,
+        margin_bottom: safe.bottom,
+        margin_start: safe.start,
+        margin_end: safe.end,
         ...root,
         anchor: match placement {
             .TopStart => .top_start,
@@ -229,8 +239,16 @@ component ToastHost(
     respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
+    let safe = overlay_safe_insets(
+        respect_safe_area,
+        $view.safe_top,
+        $view.safe_bottom,
+        $view.safe_start,
+        $view.safe_end,
+        $env.keyboard_inset_bottom,
+    )
     // Floating notifications live entirely in the portal and reserve no inline space.
-    col &host(w: 100%, h: floating ? 0dp : .fit, ...root)
+    col &host(w: 100%, display: floating ? .contents : .auto, ...root)
         as export part root: Skin<Paint>
         @portal_host(space: .local, clip: .surface, modal: .surface) {
         if open {
@@ -247,12 +265,10 @@ component ToastHost(
                 stack(
                     w: 100vw,
                     h: 100vh,
-                    pad_top: $AppTokens.space.lg + (respect_safe_area ? $view.safe_top : 0dp),
-                    pad_bottom: $AppTokens.space.lg + (
-                        respect_safe_area ? max($view.safe_bottom, $env.keyboard_inset_bottom) : 0dp
-                    ),
-                    pad_start: $AppTokens.space.lg + (respect_safe_area ? $view.safe_start : 0dp),
-                    pad_end: $AppTokens.space.lg + (respect_safe_area ? $view.safe_end : 0dp),
+                    pad_top: $AppTokens.space.lg + safe.top,
+                    pad_bottom: $AppTokens.space.lg + safe.bottom,
+                    pad_start: $AppTokens.space.lg + safe.start,
+                    pad_end: $AppTokens.space.lg + safe.end,
                     hit: .passthrough,
                 )
                     @portal(to: &host)
@@ -300,7 +316,7 @@ export component Toast(
     let floating = presentation == .Floating
     let has_description = message != "" || has_slot(body)
     let has_actions = has_slot(actions)
-    let frosted = frosted_surface(
+    let frosted = overlay_frosted(
         translucent,
         $env.prefers_reduced_transparency,
         $env.prefers_high_contrast,
@@ -431,7 +447,7 @@ export component UndoToast(
                 variant: .Outline,
                 size: .Xs,
                 loading: loading,
-                aria_keyshortcuts: binding != null ? shortcut_keys(keys) : shortcut,
+                a11y_keyshortcuts: binding != null ? shortcut_keys(keys) : shortcut,
             ) {
                 on activate => emit self::undo()
                 fill suffix when binding != null || shortcut != null {

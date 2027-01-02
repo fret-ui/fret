@@ -439,7 +439,7 @@ export component Story() {
             fill cell(row: r, col: c) { text(f"{r}/{c}", selectable: false) }
         }
         VirtualList::<String>(adapter: null, label: "Dynamic virtual rows", empty: true, w: 120px, h: 80px)
-        TooltipProvider(delay_ms: 80, skip_delay_ms: 220) {
+        TooltipProvider(delay: 80ms, skip_delay: 220ms) {
             Tooltip(trigger_label: "Draft help", message: "Save an editable draft", show_arrow: true)
             Tooltip(trigger_label: "Final help", message: "Export a final copy", show_arrow: true)
         }
@@ -547,7 +547,7 @@ export component Story() {
                 }
             }
         }
-        AccordionRoot::<String>(expanded <=> acc_open, reveal_duration: 0) {
+        AccordionRoot::<String>(expanded <=> acc_open, reveal_duration: 0ms) {
             AccordionSection &acc_section(value: "a") {
                 AccordionTrigger &acc_trigger(label: "Details")
                 AccordionContent &acc_content() {
@@ -555,7 +555,7 @@ export component Story() {
                 }
             }
         }
-        Collapsible &collapsible(open <=> col_open, reveal_duration: 0, label: "More") {
+        Collapsible &collapsible(open <=> col_open, reveal_duration: 0ms, label: "More") {
             text("Collapsible body", selectable: false)
         }
         ConfirmDialog &confirm_dialog(open <=> overlay_open)

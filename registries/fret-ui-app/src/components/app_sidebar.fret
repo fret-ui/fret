@@ -1,21 +1,19 @@
 @fret(1)
-import "../themes/radius.fret" as radii
-
-import "../themes/accent.fret" as brand
-
 import { Icon, Icons } from "@fret_ui/icons"
 
 import { AppTokens } from "../themes/light.fret"
 
 import { app_target } from "../themes/comfortable.fret"
 
+import {
+    AppShellCanvasSkin,
+    AppShellNavItemSkin,
+    NavRailHint,
+    rail_button_width,
+    rail_pane_width,
+} from "./adaptive_shell.fret"
+
 import { ResizableHandle } from "./resizable.fret"
-
-import { SolidFocusSkin } from "./chrome.fret"
-
-import { InteractiveSurfaceMotionSkin, PopupMotionSkin } from "./overlay_motion.fret"
-
-import { PopupSurfaceSkin } from "./popup_chrome.fret"
 
 export enum AppSidebarVariant { Default, Inset }
 
@@ -28,51 +26,16 @@ export struct AppSidebarItem {
 
 context sidebar_motion: Duration = 0ms
 
-fn rail_button_width(coarse: Bool) -> Length = coarse ? 48dp : 36dp
-
 skin SidebarLabelSkin {
     text_align: .start
 }
 
 export skin SidebarCanvasSkin(inset: Bool) {
-    when inset {
-        bg: $AppTokens.surface.raised
-        radius: radii::radius_xl()
-        corner_smoothing: radii::radius_smoothing()
-        border: { width: 1px, color: $AppTokens.border.ring }
-        when .high_contrast { border_color: $AppTokens.border.strong }
-    }
+    ...AppShellCanvasSkin(inset: inset)
 }
 
 export skin SidebarButtonSkin(current: Bool, coarse: Bool) {
-    h: clamp(app_target(coarse, 32dp), .fit, .unbounded)
-    // Keep the glyph centered in the rail after the surface padding and button border.
-    pad_start: max(0dp, rail_button_width(coarse) * 0.5 - 1px - 0.5rem)
-    pad_end: $AppTokens.space.sm
-    pad_y: 0.25rem
-    cursor: .default
-    gap: $AppTokens.space.sm
-    ...InteractiveSurfaceMotionSkin
-    ...SolidFocusSkin(inset: true)
-    radius: radii::radius_md()
-    corner_smoothing: radii::radius_smoothing()
-    border: { width: 1px, color: .transparent }
-    color: $AppTokens.text.primary
-    font_size: $AppTokens.font.size_md
-    line_height: $AppTokens.font.line_height
-    when current {
-        bg: $AppTokens.surface.hover
-        border_color: $AppTokens.border.subtle
-        font_weight: 500
-        when .high_contrast {
-            border_color: brand::solid_selection()
-            when .hover { border_color: brand::solid_selection_hover() }
-            when !.pressed { bg: $AppTokens.accent.selection_subtle }
-        }
-    }
-    when .pressed { bg: $AppTokens.surface.pressed }
-    else when .hover && !current { bg: $AppTokens.surface.hover }
-    when .disabled { color: $AppTokens.text.disabled }
+    ...AppShellNavItemSkin(current: current, coarse: coarse)
 }
 
 component SidebarLabel(label: String, compact: Bool, title: Bool = false) {
@@ -124,28 +87,9 @@ component SidebarButton(
     }
 }
 
-component SidebarHint(label: String, collapsed: Bool) wraps headless::Tooltip {
-    col(
-        w: 100%,
-        h: .fit,
-        trigger_wrapper: true,
-        only_when_truncated: !collapsed,
-        delay: 500ms,
-        placement: .end,
-    ) {
-        row(w: 100%, h: .fit, hit: .passthrough) @wire(headless::Tooltip::Trigger) {
-            slot
-        }
-        text(
-            label,
-            w: clamp(0dp, .fit, min(240dp, max(0dp, 100vw - 16dp))),
-            h: clamp(0dp, .fit, max(0dp, 100vh - 16dp)),
-            skin: [PopupSurfaceSkin(inverted: true), PopupMotionSkin],
-            pad_x: $AppTokens.space.sm,
-            pad_y: $AppTokens.space.xs,
-            overflow_wrap: .anywhere,
-            hit: .none,
-        ) @wire(headless::Tooltip::Content)
+component SidebarHint(label: String, collapsed: Bool) {
+    NavRailHint(label: label, only_when_truncated: !collapsed, delay: 500ms) {
+        slot
     }
 }
 
@@ -156,19 +100,22 @@ export component AppSidebar(
     active: RowKey? = null,
     label: String = t("fret-ui-app-sidebar-navigation"),
     inout collapsed: Bool = state(false),
-    inout expanded_width: Number = state(240.0),
+    inout? expanded_width: Length,
+    default_expanded_width: Length = 240dp,
     reveal_duration: Duration = $AppTokens.motion.spring_snappy_response,
-    min_width: Number = 168.0,
-    max_width: Number = 360.0,
-    reset_width: Number = 240.0,
+    min_width: Length = 168dp,
+    max_width: Length = 360dp,
+    reset_width: Length = 240dp,
     variant: AppSidebarVariant = .Default,
     respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::SplitPane {
     event navigate(RowKey)
+    state local_expanded_width: Number = default_expanded_width / 1dp
+    let resolved_expanded_width = is_provided(expanded_width) ? expanded_width / 1dp : local_expanded_width
     let duration = $env.prefers_reduced_motion || $env.prefers_high_contrast || $AppTokens.contrast.high ? 0ms : reveal_duration
     let inset = variant == .Inset
-    let rail_width = ($env.pointer_coarse ? 60.0 : 48.0) * $view.hud_scale
+    let rail_width = rail_pane_width($env.pointer_coarse) * $view.hud_scale
     let safe_top = respect_safe_area ? $view.safe_top : 0dp
     let safe_bottom = respect_safe_area ? $view.safe_bottom : 0dp
     let safe_start = respect_safe_area ? $view.safe_start : 0dp
@@ -179,13 +126,21 @@ export component AppSidebar(
         orientation: .horizontal,
         value_unit: .pixels,
         reveal_duration: duration,
-        value <=>? expanded_width,
+        value: resolved_expanded_width,
+        default_value: default_expanded_width / 1dp,
         reset_size: reset_width,
         step: 8.0,
         min_first: collapsed ? rail_width : min_width,
         max_first: collapsed ? rail_width : max_width,
         min_second: collapsed ? 0dp : 128dp,
     ) as export part root: Skin<Paint> {
+        on change(value: next) => {
+            if is_provided(expanded_width) {
+                emit write_intent(expanded_width, next * 1dp)
+            } else {
+                set local_expanded_width = next
+            }
+        }
         provide sidebar_motion: duration
         when inset { bg: $AppTokens.surface.base }
         col(
@@ -348,7 +303,7 @@ export component Sidebar(
     consume sidebar_motion as duration
     let collapsed = collapsible == .Icon && ctx_collapsed
     let inset = variant == .Inset
-    let rail_width = $env.pointer_coarse ? 60dp : 48dp
+    let rail_width = rail_pane_width($env.pointer_coarse)
     let hidden = collapsible == .Offcanvas && ctx_collapsed
     let resolved_w = width ?? ctx_width
     let safe_top = respect_safe_area ? $view.safe_top : 0dp

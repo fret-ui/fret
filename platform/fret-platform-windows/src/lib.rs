@@ -6,6 +6,8 @@ pub mod clipboard;
 mod dib;
 #[cfg(target_os = "windows")]
 pub mod environment;
+#[cfg(any(target_os = "windows", test))]
+mod ffi_guard;
 #[cfg(target_os = "windows")]
 pub mod file_dialog;
 #[cfg(target_os = "windows")]

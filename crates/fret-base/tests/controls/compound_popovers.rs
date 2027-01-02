@@ -1138,12 +1138,12 @@ export component Main() {
 fn tooltip_display_contents_warm_group_describedby_popover_suppression_and_truncation() {
     // Part A: TooltipProvider warm-group skip-delay + aria-describedby onto wrapped Button.
     let warm_source = r#"@fret(1)
-context tooltip_delay: Int = 500
-context tooltip_skip_delay: Number = 300.0
-component TooltipProvider(delay_ms: Int = 500, skip_delay_ms: Number = 300.0) {
+context tooltip_delay: Duration = 500ms
+context tooltip_skip_delay: Duration = 300ms
+component TooltipProvider(delay: Duration = 500ms, skip_delay: Duration = 300ms) {
     col(display: .contents) {
-        provide tooltip_delay: delay_ms
-        provide tooltip_skip_delay: skip_delay_ms
+        provide tooltip_delay: delay
+        provide tooltip_skip_delay: skip_delay
         slot
     }
 }
@@ -1157,8 +1157,8 @@ component WarmTip(tip_key: String, btn_key: String, panel_key: String, label: St
     consume tooltip_skip_delay as inherited_skip_delay
     col(
         key: tip_key,
-        delay: 1ms * inherited_delay,
-        skip_delay_ms: inherited_skip_delay,
+        delay: inherited_delay,
+        skip_delay_ms: inherited_skip_delay / 1ms,
     ) {
         col(display: .contents) @wire(headless::Tooltip::Trigger) as export part trigger {
             ActionBtn(key_name: btn_key, label: label)
@@ -1170,7 +1170,7 @@ component WarmTip(tip_key: String, btn_key: String, panel_key: String, label: St
 }
 export component Main() {
     row(w: 480px, h: 360px, pad: 24px, gap: 24px) {
-        TooltipProvider(delay_ms: 80, skip_delay_ms: 300.0) {
+        TooltipProvider(delay: 80ms, skip_delay: 300ms) {
             WarmTip(tip_key: "tip1", btn_key: "btn1", panel_key: "panel1", label: "First")
             WarmTip(tip_key: "tip2", btn_key: "btn2", panel_key: "panel2", label: "Second")
         }

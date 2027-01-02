@@ -3530,3 +3530,535 @@ export component GoodBoth() wraps headless::Button {
     );
     clean(&good_both);
 }
+
+#[test]
+fn overlay_open_change_bool_lint_requires_bool_payload_when_open_param_exists() {
+    // Positive: regular `open` parameter with zero-arg `event open_change()`.
+    let bad_regular = package(
+        "app",
+        r#"
+export component Modal(open: Bool = false) {
+    event open_change()
+    col {}
+}
+"#,
+    );
+    warns(
+        &bad_regular,
+        "overlay_open_change_bool",
+        "event open_change(Bool)",
+    );
+
+    // Positive: `inout? open` parameter with zero-arg `event open_change()`.
+    let bad_relay = package(
+        "app",
+        r#"
+export component Drawer(inout? open: Bool, default_open: Bool = false) {
+    event open_change()
+    col {}
+}
+"#,
+    );
+    warns(
+        &bad_relay,
+        "overlay_open_change_bool",
+        "event open_change(Bool)",
+    );
+
+    // Positive: `inout open = state(false)` parameter with zero-arg `event open_change()`.
+    let bad_local = package(
+        "app",
+        r#"
+export component Popover(inout open: Bool = state(false)) {
+    event open_change()
+    col {}
+}
+"#,
+    );
+    warns(
+        &bad_local,
+        "overlay_open_change_bool",
+        "event open_change(Bool)",
+    );
+
+    // Positive: non-Bool payload `event open_change(String)` and `event open_change(open: String)` warn too.
+    let bad_string = package(
+        "app",
+        r#"
+export component Modal(open: Bool = false) {
+    event open_change(String)
+    col {}
+}
+"#,
+    );
+    warns(
+        &bad_string,
+        "overlay_open_change_bool",
+        "event open_change(Bool)",
+    );
+
+    let bad_named_string = package(
+        "app",
+        r#"
+export component Modal(open: Bool = false) {
+    event open_change(open: String)
+    col {}
+}
+"#,
+    );
+    warns(
+        &bad_named_string,
+        "overlay_open_change_bool",
+        "event open_change(Bool)",
+    );
+
+    // Negative: `event open_change(Bool)` carries the new open state.
+    let good_typed = package(
+        "app",
+        r#"
+export component Modal(open: Bool = false) {
+    event open_change(Bool)
+    col {}
+}
+"#,
+    );
+    clean(&good_typed);
+
+    // Negative: named Bool payload `event open_change(open: Bool)`.
+    let good_named = package(
+        "app",
+        r#"
+export component Modal(open: Bool = false) {
+    event open_change(open: Bool)
+    col {}
+}
+"#,
+    );
+    clean(&good_named);
+
+    // Negative: component without an `open` parameter is exempt.
+    let good_unrelated = package(
+        "app",
+        r#"
+export component NotAnOverlay(visible: Bool = false) {
+    event open_change()
+    col {}
+}
+"#,
+    );
+    clean(&good_unrelated);
+}
+
+#[test]
+fn unitless_length_or_duration_prop_lint_flags_raw_scalars_and_allows_counts() {
+    // Positive: exported `*_ms`, `delay`, `duration`, `timeout` (and `*_delay`, `*_duration`, `*_timeout`) recommend `Duration`.
+    for (decl, name) in [
+        ("delay_ms: Int = 200", "delay_ms"),
+        ("delay: Int = 150", "delay"),
+        ("open_delay: Number = 200.0", "open_delay"),
+        ("duration: Number? = null", "duration"),
+        ("reveal_duration: Int = 200", "reveal_duration"),
+        ("timeout: Int = 3000", "timeout"),
+        ("idle_timeout: Number = 5000.0", "idle_timeout"),
+    ] {
+        let out = package(
+            "app",
+            &format!("export component Tooltip({decl}) {{ col {{}} }}\n"),
+        );
+        warns(&out, "unitless_length_or_duration_prop", "Duration");
+        warns(&out, "unitless_length_or_duration_prop", name);
+    }
+
+    // Positive: exported length names/suffixes as `Int` or `Number`.
+    for (decl, name) in [
+        ("panel_width: Int = 240", "panel_width"),
+        ("width: Number = 120.0", "width"),
+        ("height: Int = 48", "height"),
+        ("item_height: Number? = null", "item_height"),
+        ("gap: Number = 8.0", "gap"),
+        ("item_gap: Int = 8", "item_gap"),
+        ("margin: Int = 12", "margin"),
+        ("outer_margin: Number = 12.0", "outer_margin"),
+        ("radius: Number = 6.0", "radius"),
+        ("card_radius: Int = 6", "card_radius"),
+        ("padding: Int = 16", "padding"),
+        ("inner_padding: Number = 12.0", "inner_padding"),
+        ("offset: Int = 4", "offset"),
+        ("scroll_offset: Number = 8.0", "scroll_offset"),
+        ("inset: Int = 6", "inset"),
+        ("edge_inset: Number = 10.0", "edge_inset"),
+    ] {
+        let out = package(
+            "app",
+            &format!("export component Panel({decl}) {{ col {{}} }}\n"),
+        );
+        warns(&out, "unitless_length_or_duration_prop", "Length");
+        warns(&out, "unitless_length_or_duration_prop", name);
+    }
+
+    // Negative: typed `Duration` and `Length` parameters and unitless typographic `line_height` are clean.
+    let good_typed = package(
+        "app",
+        r#"
+export component Panel(
+    delay_ms: Duration = 200ms,
+    reveal_duration: Duration = 200ms,
+    panel_width: Length = 240dp,
+    height: Length = 48dp,
+    gap: Length = 8dp,
+    item_gap: Length = 8dp,
+    outer_margin: Length = 12dp,
+    card_radius: Length = 6dp,
+    padding: Length = 16dp,
+    offset: Length = 4dp,
+    inset: Length = 6dp,
+    line_height: Number = 1.4,
+    heading_line_height: Number = 1.2,
+) {
+    col {}
+}
+"#,
+    );
+    clean(&good_typed);
+
+    // Negative: allowlisted count/index/size names are clean.
+    let good_counts = package(
+        "app",
+        r#"
+export component Grid(
+    max_file_size: Int = 1024,
+    min_lines: Int = 1,
+    max_lines: Int = 10,
+    page_count: Int = 5,
+    tab_index: Int = 0,
+    z_index: Int = 10,
+    col_span: Int = 2,
+    row_span: Int = 1,
+    heading_level: Int = 2,
+    columns: Int = 4,
+    rows: Int = 3,
+) {
+    col {}
+}
+"#,
+    );
+    clean(&good_counts);
+
+    // Negative: private (non-export) component is exempt.
+    let good_private = package(
+        "app",
+        r#"
+component Internal(delay_ms: Int = 100, panel_width: Int = 200) {
+    col {}
+}
+export component Main() { Internal() }
+"#,
+    );
+    clean(&good_private);
+}
+
+#[test]
+fn directional_icon_requires_mirror_rtl_lint_flags_omitted_mirror_rtl() {
+    let stub = r#"
+tokens Icons {
+    arrow_left: String = "arrow_left"
+    chevron_right: String = "chevron_right"
+    search: String = "search"
+    chevron_down: String = "chevron_down"
+}
+export component Icon(glyph: String = "", mirror_rtl: Bool = false) {
+    icon(path: glyph, mirror_rtl: mirror_rtl)
+}
+export component NamedIcon(name: String = "", mirror_rtl: Bool = false) {
+    icon(path: name, mirror_rtl: mirror_rtl)
+}
+"#;
+
+    // Positive: Icon with directional token without `mirror_rtl:`.
+    let bad_token = package(
+        "app",
+        &format!("{stub}\nexport component Main() {{ Icon(glyph: $Icons.arrow_left) }}\n"),
+    );
+    warns(
+        &bad_token,
+        "directional_icon_requires_mirror_rtl",
+        "mirror_rtl: true",
+    );
+
+    // Positive: NamedIcon with directional string literal without `mirror_rtl:`.
+    let bad_named = package(
+        "app",
+        &format!("{stub}\nexport component Main() {{ NamedIcon(name: \"undo\") }}\n"),
+    );
+    warns(
+        &bad_named,
+        "directional_icon_requires_mirror_rtl",
+        "mirror_rtl: true",
+    );
+
+    // Positive: primitive `icon` with directional path without `mirror_rtl:`.
+    let bad_primitive = package(
+        "app",
+        &format!(
+            "{stub}\nexport component Main() {{ icon(path: \"icon://chevron_double_right\") }}\n"
+        ),
+    );
+    warns(
+        &bad_primitive,
+        "directional_icon_requires_mirror_rtl",
+        "mirror_rtl: true",
+    );
+
+    // Positive: hyphenated names, expanded directional icons, and local `let` / top-level `const` indirection.
+    for (extra, call) in [
+        ("", "NamedIcon(name: \"arrow-left\")"),
+        ("", "NamedIcon(name: \"external-link\")"),
+        ("", "NamedIcon(name: \"chevrons_left\")"),
+        ("", "NamedIcon(name: \"chevrons-right\")"),
+        ("", "NamedIcon(name: \"skip_back\")"),
+        ("", "NamedIcon(name: \"skip-forward\")"),
+        ("", "NamedIcon(name: \"reply\")"),
+        ("", "NamedIcon(name: \"indent\")"),
+        ("", "NamedIcon(name: \"outdent\")"),
+        (
+            "const back_icon: String = \"arrow-back\"\n",
+            "NamedIcon(name: back_icon)",
+        ),
+        ("", "let nav = \"external_link\"; NamedIcon(name: nav)"),
+    ] {
+        let out = package(
+            "app",
+            &format!("{stub}\n{extra}export component Main() {{ {call} }}\n"),
+        );
+        warns(
+            &out,
+            "directional_icon_requires_mirror_rtl",
+            "mirror_rtl: true",
+        );
+    }
+
+    // Negative: explicit `mirror_rtl: true` and `mirror_rtl: false` both pass.
+    let good_explicit = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             export component Main() {{\n\
+                 col {{\n\
+                     Icon(glyph: $Icons.chevron_right, mirror_rtl: true)\n\
+                     NamedIcon(name: \"redo\", mirror_rtl: false)\n\
+                     icon(path: \"icon://corner_up_left\", mirror_rtl: true)\n\
+                 }}\n\
+             }}\n"
+        ),
+    );
+    clean(&good_explicit);
+
+    // Negative: non-directional icons do not require `mirror_rtl:`.
+    let good_non_directional = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             export component Main() {{\n\
+                 col {{\n\
+                     Icon(glyph: $Icons.search)\n\
+                     Icon(glyph: $Icons.chevron_down)\n\
+                     NamedIcon(name: \"check\")\n\
+                 }}\n\
+             }}\n"
+        ),
+    );
+    clean(&good_non_directional);
+}
+
+#[test]
+fn readonly_inout_binding_flags_literal_on_optional_relay_with_default_param() {
+    let stub = r#"
+export component Disclosure(
+    inout? open: Bool,
+    default_open: Bool = false,
+) {
+    col {}
+}
+export component RelayOnly(inout? open: Bool) {
+    col {}
+}
+"#;
+
+    // Positive: passing `open: true` literal to `inout? open` when `default_open` exists.
+    let bad_literal = package(
+        "app",
+        &format!("{stub}\nexport component Main() {{ Disclosure(open: true) }}\n"),
+    );
+    warns(&bad_literal, "W_READONLY_INOUT_BINDING", "default_open:");
+
+    // Negative: omitting `open` leaves the control uncontrolled cleanly.
+    let good_omitted = package(
+        "app",
+        &format!("{stub}\nexport component Main() {{ Disclosure() }}\n"),
+    );
+    clean(&good_omitted);
+
+    // Negative: passing `default_open: true` is clean.
+    let good_default = package(
+        "app",
+        &format!("{stub}\nexport component Main() {{ Disclosure(default_open: true) }}\n"),
+    );
+    clean(&good_default);
+
+    // Negative: two-way binding `open <=> is_open` is clean.
+    let good_two_way = package(
+        "app",
+        &format!(
+            "{stub}\n\
+             export component Main() {{\n\
+                 state is_open: Bool = false\n\
+                 Disclosure(open <=> is_open)\n\
+             }}\n"
+        ),
+    );
+    clean(&good_two_way);
+
+    // Negative: `inout? open` without a corresponding `default_open` parameter does not warn on literal.
+    let good_no_default_param = package(
+        "app",
+        &format!("{stub}\nexport component Main() {{ RelayOnly(open: true) }}\n"),
+    );
+    clean(&good_no_default_param);
+
+    // Positive: `const`, `!false`, `.dot` enums, and `[...]` list literals also warn on `inout?` relays with `default_<x>`.
+    let extended_stub = r#"
+export enum Mode { Auto, Manual }
+export component Flagged(inout? open: Bool, default_open: Bool = false) { col {} }
+export component Picker(inout? mode: Mode, default_mode: Mode = .Auto) { col {} }
+export component MultiSelect(inout? selected: List<Int>, default_selected: List<Int> = []) { col {} }
+export component NullablePick(inout? value: Int?, default_value: Int? = null) { col {} }
+const always_open: Bool = true
+"#;
+    for call in [
+        "Flagged(open: always_open)",
+        "Flagged(open: !false)",
+        "Picker(mode: .Manual)",
+        "MultiSelect(selected: [1, 2])",
+    ] {
+        let out = package(
+            "app",
+            &format!("{extended_stub}\nexport component Main() {{ {call} }}\n"),
+        );
+        warns(&out, "W_READONLY_INOUT_BINDING", "default_");
+    }
+
+    // Negative: explicit `null` on nullable `inout?` relay does not warn.
+    let good_null = package(
+        "app",
+        &format!("{extended_stub}\nexport component Main() {{ NullablePick(value: null) }}\n"),
+    );
+    clean(&good_null);
+}
+
+#[test]
+fn dead_press_on_primitive_catches_bare_button_and_exempts_button_controller() {
+    let package_with_lint = |source: &str| {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(
+            "ui/fret.toml",
+            "[package]\nname = 'ui'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/ui.fret'\n[lints]\ndead_press_on_primitive = 'warn'\n",
+        );
+        fs.insert_text("ui/src/ui.fret", format!("@fret(1)\n{source}"));
+        compile_package(&fs, "ui", None, &CompileOptions::default())
+    };
+
+    // Positive: bare primitive `button` with `on press` warns.
+    let bad = package_with_lint(
+        r#"
+action fire()
+export component Main() {
+    button(a11y_label: "Fire") {
+        on press => emit fire()
+    }
+}
+"#,
+    );
+    warns(&bad, "dead_press_on_primitive", "does not emit press");
+
+    // Negative: bare primitive `button` with `on click` is clean.
+    let good_click = package_with_lint(
+        r#"
+action fire()
+export component Main() {
+    button(a11y_label: "Fire") {
+        on click => emit fire()
+    }
+}
+"#,
+    );
+    clean(&good_click);
+
+    // Negative: `button` as root of `wraps headless::Button` / `wraps headless::HoldButton` is exempt.
+    for controller in ["Button", "HoldButton"] {
+        let trigger_child = if controller == "HoldButton" {
+            "row @wire(headless::HoldButton::Trigger)"
+        } else {
+            ""
+        };
+        let good_wrapped = package_with_lint(&format!(
+            r#"
+action fire()
+export component WrappedButton() wraps headless::{controller} {{
+    button(a11y_label: "Fire") {{
+        on press => emit fire()
+        {trigger_child}
+    }}
+}}
+"#
+        ));
+        clean(&good_wrapped);
+    }
+
+    // Negative: `button` wired as `@wire(headless::Button::Trigger)` / `@wire(headless::HoldButton::Trigger)` is exempt.
+    for controller in ["Button", "HoldButton"] {
+        let good_wired = package_with_lint(&format!(
+            r#"
+action fire()
+export component WiredButton() wraps headless::{controller} {{
+    col(a11y_label: "Fire") {{
+        button(a11y_label: "Fire") @wire(headless::{controller}::Trigger) {{
+            on press => emit fire()
+        }}
+    }}
+}}
+"#
+        ));
+        clean(&good_wired);
+    }
+}
+
+#[test]
+fn slot_transfer_accepts_preview_quick_transfer_and_split_transfer_handlers() {
+    let source = r#"
+export component Inventory() wraps headless::SlotTransfer {
+    event picked(RowKey)
+    event moved(from: RowKey, to: RowKey)
+    event previewed(from: RowKey, to: RowKey)
+    event quick_moved(RowKey)
+    event split_moved(RowKey)
+    row {
+        on pickup(source) => emit self::picked(source)
+        on transfer(source, destination) => emit self::moved(source, destination)
+        on preview(source, destination) => emit self::previewed(source, destination)
+        on quick_transfer(source) => emit self::quick_moved(source)
+        on split_transfer(source) => emit self::split_moved(source)
+        on cancel(source) => emit self::picked(source)
+        row(item_key: 1u64) @wire(headless::SlotTransfer::Slot) as part slot
+    }
+}
+export component Main() {
+    event ping()
+    Inventory() {
+        on preview => emit self::ping()
+        on quick_transfer => emit self::ping()
+        on split_transfer => emit self::ping()
+    }
+}
+"#;
+    clean(&package("app", source));
+}

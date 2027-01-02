@@ -9,7 +9,7 @@ import { StudioPopupSkin, studio_popup_enter, studio_popup_exit } from "./asset_
 
 import { StudioButtonSkin, StudioIconButtonSkin } from "./icon_button.fret"
 
-import { StudioScrollViewportSkin } from "./scroll_area.fret"
+import { StudioCollectionScrollBar, StudioScrollViewportSkin } from "./scroll_area.fret"
 
 import { ScrubField, StudioInputSkin } from "./scrub_number.fret"
 
@@ -409,7 +409,7 @@ export(package) component PickerButton(
         aria_pressed: selected,
         disabled: disabled,
     ) as export part action: Skin<Paint> {
-        on press => emit self::activate()
+        on click => emit self::activate()
         text(label, color: .inherit, line_height: $StudioTokens.font.leading_snug)
     }
 }
@@ -423,7 +423,7 @@ component SwatchButton(swatch: ColorPickerSwatch, disabled: Bool) {
         a11y_label: swatch.label,
         disabled: disabled,
     ) as export part swatch: Skin<Paint> {
-        on press => emit self::choose(swatch.color)
+        on click => emit self::choose(swatch.color)
         stack(size: .fill, hit: .none, a11y: .decorative) {
             AlphaCheckerboard(square: true)
             frame(size: .fill, bg: swatch.display, hit: .none, a11y: .decorative) {}
@@ -659,7 +659,12 @@ export(package) component AlphaRamp(color: Color) {
     }
 }
 
-component PickerHueSlider(hue_label: String = t("fret-ui-studio-hue"), hue: Number, disabled: Bool) wraps headless::Slider {
+component PickerHueSlider(
+    hue_label: String = t("fret-ui-studio-hue"),
+    hue: Number,
+    perceptual: Bool = false,
+    disabled: Bool,
+) wraps headless::Slider {
     event change(value: Number)
 
     stack(
@@ -671,7 +676,7 @@ component PickerHueSlider(hue_label: String = t("fret-ui-studio-hue"), hue: Numb
         step: 1.0 / 3.6,
         disabled: disabled,
     ) {
-        frame(skin: StudioColorStripSkin, bg: hue_ramp())
+        frame(skin: StudioColorStripSkin, bg: perceptual ? perceptual_hue_ramp() : hue_ramp())
             @wire(headless::Slider::Track)
             as export part track: Skin<Paint> {}
         frame(
@@ -810,7 +815,7 @@ export component ColorPickerPopover(
                 }
             }
         }
-        scroll_view(
+        scroll_view &color_panel(
             w: clamp(0dp, 288dp, max(0dp, 100vw - 16dp)),
             h: clamp(0px, .fit, 432dp),
             axis: .y,
@@ -824,6 +829,7 @@ export component ColorPickerPopover(
         )
             @wire(headless::Popover::Content)
             as export part content: Skin<Paint>
+            @portal_host(space: .local, clip: .surface, modal: .surface)
             @animation(
                 frames: studio_popup_enter,
                 duration: enter_duration,
@@ -888,7 +894,17 @@ export component ColorPickerPopover(
                             radius: .parent_radius,
                             bg: linear_gradient(
                                 0deg,
-                                [($StudioTokens.picker.marker_light, 0.0), (view.plane_color, 1.0)],
+                                [
+                                    (
+                                        view.plane_mode == 1.0 ? mix_color(
+                                            $StudioTokens.picker.marker_light,
+                                            $StudioTokens.picker.marker_dark,
+                                            0.5,
+                                        ) : $StudioTokens.picker.marker_light,
+                                        0.0,
+                                    ),
+                                    (view.plane_color, 1.0),
+                                ],
                             ),
                             hit: .none,
                             a11y: .decorative,
@@ -897,7 +913,15 @@ export component ColorPickerPopover(
                             w: 1fr,
                             h: 1fr,
                             radius: .parent_radius,
-                            bg: linear_gradient(
+                            bg: view.plane_mode == 1.0 ? linear_gradient(
+                                90deg,
+                                [
+                                    ($StudioTokens.picker.marker_light, 0.0),
+                                    (with_alpha($StudioTokens.picker.marker_light, 0.0), 0.5),
+                                    (with_alpha($StudioTokens.picker.marker_dark, 0.0), 0.5),
+                                    ($StudioTokens.picker.marker_dark, 1.0),
+                                ],
+                            ) : linear_gradient(
                                 90deg,
                                 [
                                     (with_alpha($StudioTokens.picker.marker_dark, 0.0), 0.0),
@@ -929,14 +953,19 @@ export component ColorPickerPopover(
                         frame(
                             skin: StudioColorStripSkin,
                             display: has_projection ? .auto : .none,
-                            bg: hue_ramp(),
+                            bg: view.plane_mode == 1.0 ? perceptual_hue_ramp() : hue_ramp(),
                             focusable: !locked,
                             hit: locked ? .none : .opaque,
                             a11y_label: hue_label,
                             aria_valuetext: f"{round(view.hue):.0}°",
                         ) as export part hue_track: Skin<Paint> {}
                         if !has_projection {
-                            PickerHueSlider(hue_label: hue_label, hue: view.hue, disabled: locked) {
+                            PickerHueSlider(
+                                hue_label: hue_label,
+                                hue: view.hue,
+                                perceptual: view.plane_mode == 1.0,
+                                disabled: locked,
+                            ) {
                                 on change(value) => emit self::channel_change(.Hue, value * 3.6)
                             }
                         }
@@ -1216,6 +1245,9 @@ export component ColorPickerPopover(
                         }
                     }
                 }
+            }
+            stack(size: 100%, hit: .passthrough) @portal(to: &color_panel) {
+                StudioCollectionScrollBar(label: label)
             }
         }
     }

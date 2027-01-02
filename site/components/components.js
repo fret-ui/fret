@@ -20,13 +20,14 @@ const encoder = new TextEncoder();
 const FRET_KEYWORDS = new Set([
   'import', 'export', 'from', 'as', 'component', 'wraps', 'tokens', 'theme', 'for',
   'skin', 'state', 'computed', 'const', 'let', 'fn', 'struct', 'enum', 'event',
-  'action', 'extern', 'readonly', 'inout', 'slot', 'fill', 'part', 'override',
+  'action', 'extern', 'readonly', 'inout', 'out', 'slot', 'fill', 'part', 'override',
   'on', 'emit', 'set', 'when', 'else', 'if', 'match', 'in', 'using', 'key',
   'keyframes', 'context',
 ]);
 const FRET_TAGS = new Set([
   'col', 'row', 'stack', 'frame', 'flow', 'grid', 'text', 'text_input', 'image',
-  'nine_slice', 'scroll_view', 'canvas', 'spacer', 'portal',
+  'scroll_view', 'canvas', 'spacer', 'portal', 'nine_slice', 'rich_text', 'icon',
+  'button',
 ]);
 const FRET_TYPES = new Set([
   'String', 'Bool', 'Int', 'Number', 'Color', 'Length', 'Duration', 'Ratio',
@@ -229,7 +230,7 @@ async function main() {
   syncWidthButtons();
 
   // Preferences (Theme, Density, RTL, Text Scale)
-  const syncUrl = () => {
+  const syncUrl = (push = false) => {
     const url = new URL(location.href);
     const state = syncTheme ? syncTheme.state() : {theme: 'dark', rtl: false, scale: 1, density: 'regular'};
     if (inDirectory) {
@@ -245,7 +246,11 @@ async function main() {
     if (state.rtl) url.searchParams.set('dir', 'rtl');
     if (state.scale !== 1) url.searchParams.set('scale', String(state.scale));
     if (activeWidth) url.searchParams.set('width', String(activeWidth));
-    history.replaceState(null, '', url);
+    if (push && url.href !== location.href) {
+      history.pushState(null, '', url);
+    } else {
+      history.replaceState(null, '', url);
+    }
   };
 
   let syncTheme;
@@ -350,6 +355,8 @@ async function main() {
 
     const loadedView = await playerTask;
     if (gen !== loadGen || !loadedView || inDirectory) return;
+    await loadedView.ensureCjkFont?.(src);
+    if (gen !== loadGen || inDirectory) return;
     resizeStage();
     const res = loadedView.loadFresh ? loadedView.loadFresh(src) : loadedView.loadSource(src);
     if (res.diagnostics.length) {
@@ -760,14 +767,14 @@ async function main() {
   // Navigation State Transitions
   // -------------------------------------------------------------------------
 
-  const showDirectory = () => {
+  const showDirectory = ({push = true} = {}) => {
     inDirectory = true;
     directoryView.hidden = false;
     componentView.hidden = true;
     tocAside.hidden = true;
     document.title = 'All Components · Fret';
     renderSidebar();
-    syncUrl();
+    syncUrl(push);
     window.scrollTo({top: 0, behavior: 'instant'});
   };
 
@@ -797,7 +804,7 @@ async function main() {
     }
   };
 
-  const selectComponent = (id) => {
+  const selectComponent = (id, {push = true} = {}) => {
     const comp = CATALOG.find((c) => c.id === id) || CATALOG[0];
     inDirectory = false;
     activeComp = comp;
@@ -830,7 +837,7 @@ async function main() {
     renderToc(comp);
     renderPager(comp);
     renderSidebar();
-    syncUrl();
+    syncUrl(push);
     mountCurrentPreview(comp);
     window.scrollTo({top: 0, behavior: 'instant'});
   };
@@ -840,16 +847,44 @@ async function main() {
     showDirectory();
     setDrawerOpen(false);
   });
-  byId('crumb-all')?.addEventListener('click', showDirectory);
+  byId('crumb-all')?.addEventListener('click', () => showDirectory());
 
-  for (const tab of kitTabs) {
-    tab.addEventListener('click', () => {
-      activeKit = tab.dataset.kitFilter;
-      for (const t of kitTabs) t.setAttribute('aria-selected', String(t === tab));
-      renderSidebar();
+  const selectKitTab = (tab, {focus = false} = {}) => {
+    activeKit = tab.dataset.kitFilter;
+    for (const t of kitTabs) {
+      const selected = t === tab;
+      t.setAttribute('aria-selected', String(selected));
+      t.tabIndex = selected ? 0 : -1;
+    }
+    renderSidebar();
+    if (focus) tab.focus();
+  };
+
+  kitTabs.forEach((tab, idx) => {
+    tab.tabIndex = tab.getAttribute('aria-selected') === 'true' ? 0 : -1;
+    tab.addEventListener('click', () => selectKitTab(tab));
+    tab.addEventListener('keydown', (event) => {
+      const next = {
+        ArrowLeft: (idx - 1 + kitTabs.length) % kitTabs.length,
+        ArrowRight: (idx + 1) % kitTabs.length,
+        Home: 0,
+        End: kitTabs.length - 1,
+      }[event.key];
+      if (next == null) return;
+      event.preventDefault();
+      selectKitTab(kitTabs[next], {focus: true});
     });
-  }
+  });
   searchInput.addEventListener('input', renderSidebar);
+
+  window.addEventListener('popstate', () => {
+    const nextParams = new URLSearchParams(location.search);
+    if (nextParams.get('view') === 'all') {
+      showDirectory({push: false});
+    } else {
+      selectComponent(nextParams.get('c') || CATALOG[0].id, {push: false});
+    }
+  });
 
   // Initial render
   byId('sidebar-total-count').textContent = String(CATALOG.length);
@@ -858,10 +893,10 @@ async function main() {
   await apiRefPromise;
 
   if (inDirectory) {
-    showDirectory();
+    showDirectory({push: false});
   } else {
     const requested = params.get('c');
-    selectComponent(requested || CATALOG[0].id);
+    selectComponent(requested || CATALOG[0].id, {push: false});
   }
 }
 

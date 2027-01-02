@@ -54,6 +54,7 @@ export(package) fn level_ink(level: LogSeverity) -> Color {
 export skin StudioLogTimeSkin {
     font_family: $StudioTokens.font.mono
     font_numeric: .tabular
+    text_render_mode: .pixel_crisp
     direction: .ltr
 }
 
@@ -121,6 +122,7 @@ export skin StudioLogStackTraceSkin {
     direction: .ltr
     font_family: $StudioTokens.font.mono
     font_size: $StudioTokens.font.size_sm
+    text_render_mode: .pixel_crisp
     line_height: $StudioTokens.font.line_height
     color: $StudioTokens.text.secondary
     bg: $StudioTokens.surface.input

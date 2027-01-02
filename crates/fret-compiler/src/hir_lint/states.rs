@@ -60,6 +60,19 @@ impl Walk<'_> {
                 props.get("mirror_rtl").map(|v| v.1),
             );
         }
+        let button_root = matches!(
+            self.wrapped_controller,
+            Some(RootController::Native(
+                Controller::Button | Controller::HoldButton
+            ))
+        ) && is_root(b, id);
+        let wired_button_trigger =
+            sema::component::structure::node_wire(b, node).is_some_and(|wire| {
+                matches!(
+                    wire.controller_spec().map(|c| c.name),
+                    Some("Button" | "HoldButton")
+                ) && wire.spec().is_some_and(|r| r.name == "trigger")
+            });
         if matches!(
             tag,
             "row"
@@ -72,12 +85,8 @@ impl Walk<'_> {
                 | "box"
                 | "text"
                 | "icon"
-        ) && !(matches!(
-            self.wrapped_controller,
-            Some(RootController::Native(
-                Controller::Button | Controller::HoldButton
-            ))
-        ) && (is_root(b, id) || wire_role(b, node) == Some("trigger")))
+                | "button"
+        ) && !(button_root || wired_button_trigger)
             && let Some(item) = self.snapshot.item_id(self.owner.local)
         {
             for stmt in b.block(node.children).unwrap_or_default() {

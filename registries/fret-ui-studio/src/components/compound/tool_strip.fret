@@ -9,7 +9,7 @@ import {
 
 import { StudioTokens } from "../../themes/dark.fret"
 
-import { ShortcutBinding } from "@fret_ui/app/core"
+import { ShortcutBinding, TooltipProvider } from "@fret_ui/app"
 
 context strip_vertical: Bool = false
 
@@ -55,48 +55,52 @@ export component ToolStripRoot(
         provide strip_active: active_key
         provide strip_compact: compact
         provide strip_joined: false
-        slot {
-            flow(
-                w: vertical ? .fit : (overflow ? clamp(0dp, .fit, 1fr) : 1fr),
-                h: .fit,
-                dir: vertical ? .col : .row,
-                wrap: false,
-                gap: joined ? 0dp : $StudioTokens.space.sm,
-            ) @item_group {
-                when overflow && priority_count == 0 { when container.w < 320dp { display: .none } }
-                for item, index in tools key item.id {
-                    row(w: .fit) @state_scope(studio_tool_slot) {
-                        when overflow && index >= priority_count {
-                            when container.w < 320dp { display: .none }
-                        }
-                        ToolGroupItem(
-                            item: item,
-                            icon_name: index < len(icon_names) ? icon_names[index] : null,
-                            binding: index < len(bindings) ? bindings[index] : {},
-                            selected: tool_selected(item, exclusive, active_key),
-                            exclusive: exclusive,
-                            compact: compact,
-                            vertical: vertical,
-                            separator_before: separator_before,
-                            first: index == 0,
-                            joined: joined,
-                        ) @wire(headless::Toolbar::Item) {
-                            on activate => emit self::activate(item.id)
+        TooltipProvider(delay: $StudioTokens.motion.tooltip_delay) {
+            slot {
+                flow(
+                    w: vertical ? .fit : (overflow ? clamp(0dp, .fit, 1fr) : 1fr),
+                    h: .fit,
+                    dir: vertical ? .col : .row,
+                    wrap: false,
+                    gap: joined ? 0dp : $StudioTokens.space.sm,
+                ) @item_group {
+                    when overflow && priority_count == 0 {
+                        when container.w < 320dp { display: .none }
+                    }
+                    for item, index in tools key item.id {
+                        row(w: .fit) @state_scope(studio_tool_slot) {
+                            when overflow && index >= priority_count {
+                                when container.w < 320dp { display: .none }
+                            }
+                            ToolGroupItem(
+                                item: item,
+                                icon_name: index < len(icon_names) ? icon_names[index] : null,
+                                binding: index < len(bindings) ? bindings[index] : {},
+                                selected: tool_selected(item, exclusive, active_key),
+                                exclusive: exclusive,
+                                compact: compact,
+                                vertical: vertical,
+                                separator_before: separator_before,
+                                first: index == 0,
+                                joined: joined,
+                            ) @wire(headless::Toolbar::Item) {
+                                on activate => emit self::activate(item.id)
+                            }
                         }
                     }
                 }
-            }
-            if overflow {
-                row(w: .fit) {
-                    when container.w >= 320dp { display: .none }
-                    ToolStripOverflow(
-                        tools: tools,
-                        icon_names: icon_names,
-                        bindings: bindings,
-                        first: priority_count,
-                        label: overflow_label,
-                    ) {
-                        on activate(key) => emit self::activate(key)
+                if overflow {
+                    row(w: .fit) {
+                        when container.w >= 320dp { display: .none }
+                        ToolStripOverflow(
+                            tools: tools,
+                            icon_names: icon_names,
+                            bindings: bindings,
+                            first: priority_count,
+                            label: overflow_label,
+                        ) {
+                            on activate(key) => emit self::activate(key)
+                        }
                     }
                 }
             }

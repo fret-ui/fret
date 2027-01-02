@@ -31,22 +31,32 @@ impl<'a> RowSelection<'a> {
 
     /// Includes retained explicit keys and resolves lazy selection against live rows.
     pub fn contains(self, key: &str) -> bool {
-        self.0.selected_rows.contains(key) && (!self.is_all_except() || self.0.row_selectable(key))
+        (self.0.selected_rows.contains(key)
+            && (!self.is_all_except() || self.0.row_selectable(key)))
+            || self.0.is_row_selected(key)
     }
 
     /// Iterates explicit keys or the live projection for lazy selection.
     pub fn iter(self) -> impl Iterator<Item = &'a RowKey> {
-        self.0.selected_rows.iter().chain(
-            self.is_all_except()
-                .then_some(self.0)
-                .into_iter()
-                .flat_map(Table::selected_row_keys),
-        )
+        let marquee_extra = (!self.is_all_except() && !self.0.row_marquee.is_empty())
+            .then_some(self.0)
+            .into_iter()
+            .flat_map(Table::marquee_only_row_keys);
+        self.0
+            .selected_rows
+            .iter()
+            .chain(
+                self.is_all_except()
+                    .then_some(self.0)
+                    .into_iter()
+                    .flat_map(Table::selected_row_keys),
+            )
+            .chain(marquee_extra)
     }
 
     /// Counts retained explicit keys or selected rows in the current lazy projection.
     pub fn len(self) -> usize {
-        if self.is_all_except() {
+        if self.is_all_except() || !self.0.row_marquee.is_empty() {
             self.0.selected_row_count()
         } else {
             self.0.selected_rows.len()
@@ -63,6 +73,7 @@ impl Table {
     /// Sets row and cell cardinality independently, clearing each model whose mode changes.
     pub fn set_selection_mode(&mut self, rows: SelectionMode, cells: SelectionMode) {
         if self.selected_rows.mode() != rows {
+            self.row_marquee.clear();
             self.row_count_cache.take();
             self.selected_rows = SelectionCore::new(rows);
         }
@@ -93,7 +104,11 @@ impl Table {
 
     /// Tests whether a selectable data row in the prepared projection is selected.
     pub fn is_row_selected(&self, key: &str) -> bool {
-        self.selected_rows.contains(key) && self.row_selectable(key)
+        let Some(rank) = self.data_index(key) else {
+            return false;
+        };
+        !self.disabled_rows.contains(key)
+            && (self.selected_rows.contains(key) || self.row_marquee.contains(rank, key))
     }
 
     /// Whether newly projected selectable rows default to selected.
@@ -102,8 +117,32 @@ impl Table {
     }
 
     fn selected_row_keys(&self) -> impl Iterator<Item = &RowKey> {
-        data_keys(&self.projected_rows)
-            .filter(|key| self.selected_rows.contains(*key) && !self.disabled_rows.contains(*key))
+        self.projected_rows
+            .iter()
+            .enumerate()
+            .filter_map(|(rank, row)| {
+                let crate::TableRowKey::Data(key) = &row.key else {
+                    return None;
+                };
+                (!self.disabled_rows.contains(key)
+                    && (self.selected_rows.contains(key) || self.row_marquee.contains(rank, key)))
+                .then_some(key)
+            })
+    }
+
+    fn marquee_only_row_keys(&self) -> impl Iterator<Item = &RowKey> {
+        self.projected_rows
+            .iter()
+            .enumerate()
+            .filter_map(|(rank, row)| {
+                let crate::TableRowKey::Data(key) = &row.key else {
+                    return None;
+                };
+                (!self.disabled_rows.contains(key)
+                    && !self.selected_rows.contains(key)
+                    && self.row_marquee.contains(rank, key))
+                .then_some(key)
+            })
     }
 
     /// Yields selected data keys in prepared presentation order, including offscreen rows.
@@ -119,26 +158,67 @@ impl Table {
     }
 
     fn count_selectable_rows(&self) -> usize {
-        let Some(exceptions) = self.selected_rows.exceptions() else {
+        if let Some(exceptions) = self.selected_rows.exceptions() {
+            // Requested grouping can change before the next projection refresh;
+            // count only data rows from the same projection that `selected_rows()` iterates.
+            let projected = self.projected_data_count;
+            let disabled = self
+                .disabled_rows
+                .iter()
+                .filter(|key| self.data_index(key).is_some())
+                .count();
+            let excluded = exceptions
+                .iter()
+                .filter(|key| {
+                    self.data_index(key).is_some_and(|rank| {
+                        !self.disabled_rows.contains(*key) && !self.row_marquee.contains(rank, key)
+                    })
+                })
+                .count();
+            return projected - disabled - excluded;
+        }
+        if self.row_marquee.is_empty() {
             return self
                 .selected_rows
                 .iter()
                 .filter(|key| self.row_selectable(key))
                 .count();
-        };
-        // Requested grouping can change before the next projection refresh;
-        // count only data rows from the same projection that `selected_rows()` iterates.
-        let projected = self.projected_data_count;
-        let disabled = self
-            .disabled_rows
-            .iter()
-            .filter(|key| self.data_index(key).is_some())
-            .count();
-        let excluded = exceptions
-            .iter()
-            .filter(|key| self.row_selectable(key))
-            .count();
-        projected - disabled - excluded
+        }
+        if self.projected_data_count == self.projected_rows.len()
+            && let Some((range, denied)) = self.row_marquee.single_projected()
+        {
+            let end = range.end.min(self.projected_rows.len());
+            let start = range.start.min(end);
+            let span = start..end;
+            let mut count = span.len();
+            for key in &self.disabled_rows {
+                if self
+                    .data_index(key)
+                    .is_some_and(|rank| span.contains(&rank))
+                {
+                    count -= 1;
+                }
+            }
+            for key in denied {
+                if !self.disabled_rows.contains(key)
+                    && self
+                        .data_index(key)
+                        .is_some_and(|rank| span.contains(&rank))
+                {
+                    count -= 1;
+                }
+            }
+            for key in self.selected_rows.iter() {
+                if let Some(rank) = self.data_index(key)
+                    && !self.disabled_rows.contains(key)
+                    && (!span.contains(&rank) || denied.contains(key))
+                {
+                    count += 1;
+                }
+            }
+            return count;
+        }
+        self.selected_row_keys().count()
     }
 
     /// The stable cell from which this seat extends a range.
@@ -165,6 +245,7 @@ impl Table {
         if self.selected_rows.mode() != SelectionMode::Multiple {
             return false;
         }
+        self.row_marquee.clear();
         self.row_count_cache.take();
         self.selected_rows.select_all_except();
         if self
@@ -226,6 +307,34 @@ impl Table {
         if !topology.eligibility(key).is_selectable() {
             return false;
         }
+        if op == SelectionOp::Toggle
+            && self.selected_rows.mode() == SelectionMode::Multiple
+            && !self.row_marquee.is_empty()
+        {
+            let key = key.clone();
+            if let Some(rank) = self.data_index(&key)
+                && self.row_marquee.contains(rank, &key)
+            {
+                self.row_count_cache.take();
+                self.selected_rows
+                    .remove(&key, &mut self.row_selection_delta);
+                self.row_marquee.exclude(&key, rank);
+                self.selected_rows
+                    .set_cursor(seat, SeatSelectionCursor::new(Some(key.clone()), Some(key)));
+                self.row_selection_delta.clear();
+                return true;
+            }
+        }
+        if op == SelectionOp::Replace {
+            self.row_marquee.clear();
+        }
+        let key = self.raw.get(row).map(|row| &row.key).unwrap();
+        let topology = row_topology(
+            &self.projected_rows,
+            &self.raw,
+            self.engine.prepared(),
+            |key| eligible(&self.disabled_rows, key),
+        );
         self.row_count_cache.take();
         self.selected_rows
             .select(seat, key, op, &topology, &mut self.row_selection_delta);
@@ -355,6 +464,7 @@ impl Table {
 
     /// Clears row and cell selections, seat cursors, and pending previews.
     pub fn clear_selection(&mut self) {
+        self.row_marquee.clear();
         self.cell_regions.clear();
         self.row_count_cache.take();
         self.selected_rows.clear(&mut self.row_selection_delta);
@@ -364,6 +474,7 @@ impl Table {
     }
 
     pub(crate) fn retain_selected_cells(&mut self, previous: Option<CellOrder>) {
+        self.row_marquee.retain(&self.raw);
         self.cell_regions.retain(&self.raw, &self.columns);
         self.row_count_cache.take();
         self.disabled_rows.retain(|key| self.raw.get(key).is_some());

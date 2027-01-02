@@ -322,7 +322,7 @@ export component Scene() {
                     trigger_label: "Open commands",
                     title: "Workspace commands",
                     show_close: true,
-                    results_height: 180,
+                    results_height: 180dp,
                     items: [
                         { id: 1u64, label: "Open tasks", detail: "Operations workbench" },
                         { id: 2u64, label: "Edit selected task", detail: "Update assignment" },
@@ -450,8 +450,8 @@ export component Scene() {
                         label: "Work items",
                         adapter: task_rows,
                         selected: selected,
-                        row_height: 36,
-                        viewport_height: compact ? 324 : 432,
+                        row_height: 36dp,
+                        viewport_height: compact ? 324dp : 432dp,
                         scroll_axis: .Vertical,
                         show_header: false,
                     ) {

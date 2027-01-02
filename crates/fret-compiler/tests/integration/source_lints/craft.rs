@@ -429,6 +429,16 @@ fn primitive_press_checks_the_event_owner_not_just_the_enclosing_component() {
     check_rule(
         rule,
         "action choose()\nexport component App() { button { on press => emit choose() } }",
+        1,
+    );
+    check_rule(
+        rule,
+        "action choose()\nexport component App() { button { on click => emit choose() } }",
+        0,
+    );
+    check_rule(
+        rule,
+        "action choose()\nexport component App() wraps headless::Button { button { on press => emit choose() } }",
         0,
     );
     check_rule(

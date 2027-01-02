@@ -567,94 +567,118 @@ impl HostSession {
         self.rendering.recovery_observer = None;
         self.release_gpu(lost.is_none());
 
-        let (instance, surfaces, mut gpu) = match &mut self.rendering.gpu_ownership {
-            ownership @ GpuOwnership::Owned(_) => {
-                let windows = &self.windows;
-                let (instance, surfaces, gpu, _) = acquire_owned_gpu(
-                    OwnedGpuRequest {
-                        ownership,
-                        display: self.display_handle.clone(),
-                        reused_primary: None,
-                        skip_primary_hw: false,
-                        prefer_hardware: false,
-                        observer: None,
-                    },
-                    |instance| {
-                        windows
-                            .iter()
-                            .filter(|(_, window)| !window.retiring)
-                            .map(|(&id, window)| {
-                                crate::surface::create_surface(instance, Arc::clone(&window.window))
-                                    .map(|surface| {
-                                        (
-                                            id,
-                                            window.window.surface_size(),
-                                            surface,
-                                            window.swapchain_policy(),
-                                        )
-                                    })
-                                    .map_err(HostError::from)
-                            })
-                            .collect::<Result<Vec<_>, _>>()
-                    },
-                    |surfaces| surfaces.first().map(|(_, _, surface, _)| surface),
-                )?;
-                (instance, surfaces, gpu)
-            }
-            GpuOwnership::External {
-                requirements,
-                startup,
-            } => {
-                if let Some(lost) = lost {
-                    let config = app
-                        .recover_shared_gpu(lost)
-                        .ok_or_else(|| gpu_error("engine replacement GPU is unavailable"))?;
-                    *startup = Some(Box::new(config));
+        let collect_surfaces = |instance: &wgpu::Instance,
+                                windows: &std::collections::HashMap<
+            crate::HostWindowId,
+            crate::shell::window::NativeWindow,
+        >|
+         -> Result<
+            (
+                Vec<(
+                    crate::HostWindowId,
+                    winit::dpi::PhysicalSize<u32>,
+                    wgpu::Surface<'static>,
+                    crate::shell::window::SwapchainPolicy,
+                )>,
+                Vec<(crate::HostWindowId, HostError)>,
+            ),
+            HostError,
+        > {
+            let mut active_ids: Vec<_> = windows
+                .iter()
+                .filter(|(_, window)| !window.retiring)
+                .map(|(&id, _)| id)
+                .collect();
+            active_ids.sort_unstable();
+            let mut surfaces = Vec::with_capacity(active_ids.len());
+            let mut secondary_errors = Vec::new();
+            for id in active_ids {
+                let Some(window) = windows.get(&id) else {
+                    continue;
+                };
+                let size = window.window.surface_size();
+                if size.width == 0 || size.height == 0 {
+                    continue;
                 }
-                let config = startup
-                    .as_ref()
-                    .ok_or_else(|| gpu_error("engine resume GPU is unavailable"))?;
-                self.rendering.recovery_observer = Some(Arc::clone(&config.errors));
-                config.requirements().validate(&config.device)?;
-                requirements.validate(&config.device)?;
-                if config.errors.is_lost() {
-                    return Err(gpu_error("engine replacement device is already lost"));
+                match crate::surface::create_surface(instance, Arc::clone(&window.window)) {
+                    Ok(surface) => surfaces.push((id, size, surface, window.swapchain_policy())),
+                    Err(error) if id == crate::HostWindowId::PRIMARY => {
+                        return Err(HostError::from(error));
+                    }
+                    Err(error) => {
+                        secondary_errors.push((id, HostError::from(error)));
+                    }
                 }
-                let instance = config.instance.clone();
-                let surfaces = self
-                    .windows
-                    .iter()
-                    .filter(|(_, window)| !window.retiring)
-                    .map(|(&id, window)| {
-                        crate::surface::create_surface(&instance, Arc::clone(&window.window))
-                            .map(|surface| {
-                                (
-                                    id,
-                                    window.window.surface_size(),
-                                    surface,
-                                    window.swapchain_policy(),
-                                )
-                            })
-                            .map_err(HostError::from)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let gpu = SharedGpuContext::from_shared(config)?
-                    .ok_or_else(|| gpu_error("engine replacement device is already lost"))?;
-                (instance, surfaces, gpu)
             }
+            Ok((surfaces, secondary_errors))
         };
+
+        let (instance, (surfaces, mut secondary_errors), mut gpu) =
+            match &mut self.rendering.gpu_ownership {
+                ownership @ GpuOwnership::Owned(_) => {
+                    let windows = &self.windows;
+                    let (instance, collected, gpu, _) = acquire_owned_gpu(
+                        OwnedGpuRequest {
+                            ownership,
+                            display: self.display_handle.clone(),
+                            reused_primary: None,
+                            skip_primary_hw: false,
+                            prefer_hardware: false,
+                            observer: None,
+                        },
+                        |instance| collect_surfaces(instance, windows),
+                        |(surfaces, _)| surfaces.first().map(|(_, _, surface, _)| surface),
+                    )?;
+                    (instance, collected, gpu)
+                }
+                GpuOwnership::External {
+                    requirements,
+                    startup,
+                } => {
+                    if let Some(lost) = lost {
+                        let config = app
+                            .recover_shared_gpu(lost)
+                            .ok_or_else(|| gpu_error("engine replacement GPU is unavailable"))?;
+                        *startup = Some(Box::new(config));
+                    }
+                    let config = startup
+                        .as_ref()
+                        .ok_or_else(|| gpu_error("engine resume GPU is unavailable"))?;
+                    self.rendering.recovery_observer = Some(Arc::clone(&config.errors));
+                    config.requirements().validate(&config.device)?;
+                    requirements.validate(&config.device)?;
+                    if config.errors.is_lost() {
+                        return Err(gpu_error("engine replacement device is already lost"));
+                    }
+                    let instance = config.instance.clone();
+                    let collected = collect_surfaces(&instance, &self.windows)?;
+                    let gpu = SharedGpuContext::from_shared(config)?
+                        .ok_or_else(|| gpu_error("engine replacement device is already lost"))?;
+                    (instance, collected, gpu)
+                }
+            };
         self.rendering.recovery_observer = Some(Arc::clone(&gpu.errors));
         if let Some(create) = &self.pipeline_cache_factory {
             gpu.install_pipeline_cache(create);
         }
-        let windows = surfaces
-            .into_iter()
-            .map(|(id, size, surface, policy)| {
-                let graphics = WindowGpu::new_with_policy(surface, &gpu, size.into(), policy)?
-                    .ok_or_else(|| gpu_error("replacement GPU lost while configuring windows"))?;
-                Ok((id, size, graphics))
-            })
-            .collect::<Result<Vec<_>, HostError>>()?;
+        let mut windows = Vec::with_capacity(surfaces.len());
+        for (id, size, surface, policy) in surfaces {
+            match WindowGpu::new_with_policy(surface, &gpu, size.into(), policy) {
+                Ok(Some(graphics)) => windows.push((id, size, graphics)),
+                Ok(None) => {
+                    return Err(gpu_error("replacement GPU lost while configuring windows"));
+                }
+                Err(error) => {
+                    if gpu.errors.is_lost() {
+                        return Err(gpu_error("replacement GPU lost while configuring windows"));
+                    }
+                    if id == crate::HostWindowId::PRIMARY {
+                        return Err(HostError::from(error));
+                    }
+                    secondary_errors.push((id, HostError::from(error)));
+                }
+            }
+        }
         if gpu.errors.is_lost() {
             return Err(gpu_error("replacement GPU lost before recovery completed"));
         }
@@ -686,6 +710,9 @@ impl HostSession {
             ui.pane.redraw();
         }
         self.rendering.recovery_observer = None;
+        for (id, error) in secondary_errors {
+            app.on_error(id, &error.to_string());
+        }
         Ok(())
     }
 }

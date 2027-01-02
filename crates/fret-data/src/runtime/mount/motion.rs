@@ -78,6 +78,11 @@ const fn lanes(prop: AnimProp) -> &'static [MotionProperty] {
         AnimProp::X => &[P::TranslateX],
         AnimProp::Y => &[P::TranslateY],
         AnimProp::Rotate => &[P::Rotation],
+        AnimProp::SkewX => &[P::SkewX],
+        AnimProp::SkewY => &[P::SkewY],
+        AnimProp::RotateX => &[P::RotateX],
+        AnimProp::RotateY => &[P::RotateY],
+        AnimProp::Perspective => &[P::Perspective],
         AnimProp::Scale => &[P::ScaleX, P::ScaleY],
         AnimProp::ScaleX => &[P::ScaleX],
         AnimProp::ScaleY => &[P::ScaleY],
@@ -1043,7 +1048,20 @@ fn sample(
         P::TranslateY => units
             .with_basis(fret_core::layout::PercentBasis::Height)
             .value_pixels(value)?,
-        P::TranslateZ | P::Perspective => units.value_pixels(value)?,
+        P::TranslateZ => units.value_pixels(value)?,
+        P::Perspective => {
+            // Host lengths can arrive after the compiler's non-percent proof.
+            use fret_core::layout::{CalcOp, Length};
+            style::with_relative_program(value, units.density, |ops| {
+                if ops
+                    .iter()
+                    .any(|op| matches!(op, CalcOp::Length(Length::Percent(_))))
+                {
+                    return None;
+                }
+                units.value_pixels(value)
+            })?
+        }
         P::OriginX => style::number(value.field(0).unwrap_or(value))?,
         P::OriginY => style::number(value.field(1).unwrap_or(value))?,
         _ => style::number(value)?,
@@ -1056,8 +1074,11 @@ fn sample(
             -16.0 * units.density.surface_dp,
             16.0 * units.density.surface_dp,
         ),
-        P::Rotation if is_mod => n.clamp(-15.0f32.to_radians(), 15.0f32.to_radians()),
+        P::Rotation | P::RotateX | P::RotateY | P::SkewX | P::SkewY if is_mod => {
+            n.clamp(-15.0f32.to_radians(), 15.0f32.to_radians())
+        }
         P::ScaleX | P::ScaleY if is_mod => n.clamp(0.5, 1.5),
+        P::Perspective if is_mod && n > 0.0 => n.max(100.0 * units.density.surface_dp),
         P::OriginX | P::OriginY | P::Opacity => n.clamp(0.0, 1.0),
         _ => n,
     };

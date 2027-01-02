@@ -11,7 +11,7 @@ import { IconButton, StudioAction, StudioIconButtonSkin } from "../icon_button.f
 
 import { StudioInputSkin } from "../scrub_number.fret"
 
-import { StudioScrollViewportSkin } from "../scroll_area.fret"
+import { StudioCollectionScrollBar, StudioScrollViewportSkin } from "../scroll_area.fret"
 
 import { ToggleButton } from "../toggle_button.fret"
 
@@ -366,16 +366,21 @@ export component CodeEditorBody() {
 }
 
 export component CodeEditorViewport(...root: Props<Layout, Paint, A11y>) {
-    scroll_view(
+    scroll_view &code_viewport(
         w: 1fr,
         h: 1fr,
         axis: .y,
         overscroll: .contain,
         skin: StudioScrollViewportSkin,
         ...root,
-    ) as export part editor_viewport: Skin<Paint> {
+    )
+        as export part editor_viewport: Skin<Paint>
+        @portal_host(space: .local, clip: .surface, modal: .surface) {
         col(w: 1fr, h: .fit, pad_y: $StudioTokens.space.sm) {
             slot
+        }
+        stack(size: 100%, hit: .passthrough) @portal(to: &code_viewport) {
+            StudioCollectionScrollBar(label: t("fret-ui-studio-editor-surface"))
         }
     }
 }
@@ -439,6 +444,7 @@ export component CodeEditorFoldToggle(inout folded: Bool = state(false)) wraps h
         Icon(
             glyph: folded ? $Icons.chevron_right : $Icons.chevron_down,
             size: $StudioTokens.control.icon_size,
+            mirror_rtl: true,
             a11y: .decorative,
         )
     }

@@ -1,7 +1,11 @@
 @fret(1)
 import { NamedIcon } from "@fret_ui/icons"
 
+import { AppDensityTokens, AppTokens, MenubarRoot } from "@fret_ui/app/core"
+
 import { StudioTokens } from "../../themes/dark.fret"
+
+import { StudioDensityTokens } from "../../themes/density.fret"
 
 import {
     MenuItem,
@@ -20,6 +24,8 @@ import { ContextMenuAction, MenuPopupSurface } from "./context_menu.fret"
 
 context bar_group: String = "studio_menu_bar"
 
+context bar_safe_corridor: Bool = true
+
 export component MenuBarRoot(
     label: String = t("fret-ui-studio-main-menu"),
     icon_name: String? = null,
@@ -29,20 +35,25 @@ export component MenuBarRoot(
     plugin_menus: List<PluginMenu> = [],
     depth_label: String = t("fret-ui-studio-menu-depth"),
     palette_label: String = t("fret-ui-studio-command-palette"),
+    safe_corridor: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
-) wraps headless::MenuBar {
+) {
     event select(key: RowKey)
     event fallback(key: RowKey)
     event check(request: MenuCheckRequest)
 
-    flow(
-        skin: StudioMenuBarSkin,
-        wrap: true,
-        align_y: .center,
-        ...root,
-        value: 0u64,
-        a11y_label: label,
-    ) as export part studio_menu_bar_root: Skin<Paint> {
+    MenubarRoot(label: label, safe_corridor: safe_corridor, skin: StudioMenuBarSkin, ...root)
+        @theme(
+            patch: {
+                $AppTokens.surface.raised: $StudioTokens.surface.frame,
+                $AppTokens.border.default: $StudioTokens.border.subtle,
+                $AppTokens.border.strong: $StudioTokens.border.strong,
+                $AppTokens.text.primary: $StudioTokens.text.primary,
+                $AppTokens.font.ui: $StudioTokens.font.ui,
+                $AppDensityTokens.control.height: $StudioDensityTokens.density.chrome,
+            },
+        )
+        as export part studio_menu_bar_root = root: Skin<Paint> {
         on select(key) => {
             if let k = key {
                 if len(menus) == 0 && len(plugin_menus) == 0 {
@@ -50,47 +61,59 @@ export component MenuBarRoot(
                 }
             }
         }
-        if let name = icon_name {
-            NamedIcon(
-                name: name,
-                size: $StudioTokens.control.icon_size,
-                color: $StudioTokens.text.primary,
-                a11y: .decorative,
-            )
-        }
-        provide bar_group: group
-        if has_slot() {
-            slot
-        }
-        for item, index in menus key item.id {
-            let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
-            MenuFlyout(
-                item: menu_trigger(item),
-                presentation: presentation,
-                menu_group: group,
-                items: item.items,
-                presentations: presentation.children,
-                close_on_select: item.close_on_select,
-            ) @wire(headless::MenuBar::Entry) {
-                on select(key) => emit self::select(key)
-                on check(request) => emit self::check(request)
+        flow(
+            w: 1fr,
+            h: .fit,
+            dir: .row,
+            wrap: true,
+            align_y: .center,
+            gap: $StudioTokens.space.xs,
+        ) {
+            if let name = icon_name {
+                NamedIcon(
+                    name: name,
+                    size: $StudioTokens.control.icon_size,
+                    color: $StudioTokens.text.primary,
+                    a11y: .decorative,
+                )
             }
-        }
-        for item in plugin_menus key item.id {
-            MenuFlyout(
-                item: plugin_option(item),
-                menu_group: group,
-                plugin_menus: item.items,
-                depth_label: depth_label,
-                palette_label: palette_label,
-            ) @wire(headless::MenuBar::Entry) {
-                on select(key) => emit self::select(key)
-                on fallback(key) => emit self::fallback(key)
+            provide bar_group: group
+            provide bar_safe_corridor: safe_corridor
+            if has_slot() {
+                slot
             }
-        }
-        if has_slot(trailing) {
-            row(w: flex_fit(1), align_x: .end, align_y: .center, gap: $StudioTokens.space.sm) {
-                slot trailing
+            for item, index in menus key item.id {
+                let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
+                MenuFlyout(
+                    item: menu_trigger(item),
+                    presentation: presentation,
+                    menu_group: group,
+                    items: item.items,
+                    presentations: presentation.children,
+                    close_on_select: item.close_on_select,
+                    safe_corridor: safe_corridor,
+                ) @wire(headless::MenuBar::Entry) {
+                    on select(key) => emit self::select(key)
+                    on check(request) => emit self::check(request)
+                }
+            }
+            for item in plugin_menus key item.id {
+                MenuFlyout(
+                    item: plugin_option(item),
+                    menu_group: group,
+                    plugin_menus: item.items,
+                    depth_label: depth_label,
+                    palette_label: palette_label,
+                    safe_corridor: safe_corridor,
+                ) @wire(headless::MenuBar::Entry) {
+                    on select(key) => emit self::select(key)
+                    on fallback(key) => emit self::fallback(key)
+                }
+            }
+            if has_slot(trailing) {
+                row(w: flex_fit(1), align_x: .end, align_y: .center, gap: $StudioTokens.space.sm) {
+                    slot trailing
+                }
             }
         }
     }
@@ -101,12 +124,14 @@ export component MenuBarMenu(
     default_open: Bool = false,
     disabled: Bool = false,
     close_on_select: Bool? = null,
+    safe_corridor: Bool? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event open_change(Bool)
     event dismiss()
     event select(RowKey)
     consume bar_group as group
+    consume bar_safe_corridor as inherited_corridor
     menu(
         w: .fit,
         ...root,
@@ -116,6 +141,7 @@ export component MenuBarMenu(
         default_open: default_open,
         disabled: disabled,
         close_on_select: close_on_select,
+        safe_corridor: safe_corridor ?? inherited_corridor,
     ) @wire(headless::MenuBar::Entry) as export part entry: Skin<Paint> {
         on open_change(open: next) => emit self::open_change(next)
         on dismiss => emit self::dismiss()

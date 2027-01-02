@@ -79,6 +79,38 @@ fn wayland_plain_aliases(formats: &[(&str, &[u8])]) -> bool {
         .is_some_and(|(mime, _)| *mime == "text/plain")
 }
 
+const X11_PLAIN_TEXT_ALIASES: [&str; 3] = [
+    "UTF8_STRING",
+    "text/plain;charset=utf-8",
+    "text/plain;charset=UTF-8",
+];
+
+pub(crate) fn expand_x11_targets<'a>(
+    formats: &[(&'a str, &'a [u8])],
+) -> Vec<(&'a str, std::sync::Arc<[u8]>)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut expanded = Vec::with_capacity(formats.len());
+    let mut plain_payload: Option<std::sync::Arc<[u8]>> = None;
+    for &(mime, bytes) in formats {
+        if !seen.insert(mime) {
+            continue;
+        }
+        let shared: std::sync::Arc<[u8]> = std::sync::Arc::from(bytes);
+        if mime == "text/plain" {
+            plain_payload = Some(std::sync::Arc::clone(&shared));
+        }
+        expanded.push((mime, shared));
+    }
+    if let Some(payload) = plain_payload {
+        for alias in X11_PLAIN_TEXT_ALIASES {
+            if seen.insert(alias) {
+                expanded.push((alias, std::sync::Arc::clone(&payload)));
+            }
+        }
+    }
+    expanded
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,5 +182,57 @@ mod tests {
             validate_mime_name(&"a".repeat(70_000)),
             Err(ReadError::PayloadTooLarge)
         );
+    }
+
+    #[test]
+    fn x11_plain_text_offer_expands_utf8_aliases_without_duplicates() {
+        let expanded =
+            expand_x11_targets(&[("text/plain", b"hello"), ("text/html", b"<b>hello</b>")]);
+        let names: Vec<_> = expanded.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            [
+                "text/plain",
+                "text/html",
+                "UTF8_STRING",
+                "text/plain;charset=utf-8",
+                "text/plain;charset=UTF-8",
+            ]
+        );
+        let plain = &expanded[0].1;
+        for (_, payload) in &expanded[2..] {
+            assert!(std::sync::Arc::ptr_eq(plain, payload));
+        }
+
+        // Caller-provided aliases are preserved and never duplicated.
+        let with_existing = expand_x11_targets(&[
+            ("text/plain", b"a"),
+            ("UTF8_STRING", b"custom"),
+            ("text/plain", b"ignored"),
+        ]);
+        let names: Vec<_> = with_existing.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            [
+                "text/plain",
+                "UTF8_STRING",
+                "text/plain;charset=utf-8",
+                "text/plain;charset=UTF-8",
+            ]
+        );
+        assert_eq!(with_existing[1].1.as_ref(), b"custom");
+        assert!(std::sync::Arc::ptr_eq(
+            &with_existing[0].1,
+            &with_existing[2].1
+        ));
+        assert!(std::sync::Arc::ptr_eq(
+            &with_existing[0].1,
+            &with_existing[3].1
+        ));
+
+        // Non-plain offers do not synthesize UTF-8 text aliases.
+        let non_plain = expand_x11_targets(&[("text/html", b"<p>x</p>"), ("image/png", b"png")]);
+        let names: Vec<_> = non_plain.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, ["text/html", "image/png"]);
     }
 }

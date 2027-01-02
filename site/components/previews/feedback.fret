@@ -1,8 +1,15 @@
 @fret(1)
-
 import "@fret_ui/app" as app
 
-import { dark, light, pine_light, high_contrast, compact, regular, comfortable } from "@fret_ui/app/themes"
+import {
+    dark,
+    light,
+    pine_light,
+    high_contrast,
+    compact,
+    regular,
+    comfortable,
+} from "@fret_ui/app/themes"
 
 import { Icons } from "@fret_ui/icons"
 
@@ -26,13 +33,8 @@ export component Demo() {
     )
         @theme(
             apply: [
-                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
-                    : theme_name == "pine" ? pine_light
-                    : theme_name == "light" || $env.color_scheme == "light" ? light
-                    : dark,
-                density_name == "compact" ? compact
-                    : density_name == "comfortable" ? comfortable
-                    : regular,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast : theme_name == "pine" ? pine_light : theme_name == "light" || $env.color_scheme == "light" ? light : dark,
+                density_name == "compact" ? compact : density_name == "comfortable" ? comfortable : regular,
             ],
         ) {
         col(w: 100%, h: .fit, pad: $app::AppTokens.space.xl, gap: $app::AppTokens.space.lg) {
@@ -47,11 +49,21 @@ export component Demo() {
                         app::Badge(label: "WebGPU", tone: .Info)
                         app::Badge(label: "Beta", tone: .Warning)
                         app::Badge(label: "Deprecated", tone: .Danger)
-                        app::StatusIndicator(tone: .Success, label: "Live", show_label: true, pulse: true)
+                        app::StatusIndicator(
+                            tone: .Success,
+                            label: "Live",
+                            show_label: true,
+                            pulse: true,
+                        )
                     }
                     flow(w: 100%, wrap: true, gap: $app::AppTokens.space.sm, align_y: .center) {
                         app::Chip(label: "Active", kind: .Filter, selected <=> filter_active)
-                        app::Chip(label: "GPU Only", kind: .Filter, selected <=> filter_gpu, icon: $Icons.sliders)
+                        app::Chip(
+                            label: "GPU Only",
+                            kind: .Filter,
+                            selected <=> filter_gpu,
+                            icon: $Icons.sliders,
+                        )
                         app::Chip(
                             label: show_skeleton ? "Hide Skeleton" : "Show Skeleton",
                             kind: .Filter,

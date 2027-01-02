@@ -153,6 +153,7 @@ impl Walk<'_> {
                     self.wrapped_controller,
                     Some(RootController::Native(
                         Controller::Overlay
+                            | Controller::HoverOverlay
                             | Controller::Menu
                             | Controller::Select
                             | Controller::Combobox

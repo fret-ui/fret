@@ -147,7 +147,7 @@ fn datatable_keeps_its_fixed_header_in_the_same_semantic_table_as_its_rows() {
         r#"import "@fret_ui/app"
         extern readonly columns: List<DataTableColumn> = "host.columns"
         extern readonly rows: List<DataTableRow> = "host.rows""#,
-        r#"DataTable(label: "Exports", columns: columns, rows: rows, viewport_height: 48)"#,
+        r#"DataTable(label: "Exports", columns: columns, rows: rows, viewport_height: 48dp)"#,
         store,
     );
     tester.pump(Duration::ZERO).unwrap();
@@ -195,7 +195,7 @@ fn datatable_publishes_the_virtual_row_count_on_the_table_with_the_fixed_header(
         "light",
         r#"import "@fret_ui/app"
         extern readonly columns: List<DataTableColumn> = "host.columns""#,
-        r#"DataTable(label: "Exports", columns: columns, viewport_height: 30)"#,
+        r#"DataTable(label: "Exports", columns: columns, viewport_height: 30dp)"#,
         store,
     );
     let mut tables = Tables::default();
@@ -252,7 +252,7 @@ fn hosted_table_rows_match_text_scale_and_reveal_the_last_row() {
             "app",
             "light",
             "data_table_viewport",
-            "DataTable(viewport_height: 120)",
+            "DataTable(viewport_height: 120dp)",
             // The 30dp DataTable default exceeds the regular 28dp row minimum.
             [30.0, 47.2],
         ),

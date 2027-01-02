@@ -1608,7 +1608,7 @@ import { HoldAction } from "@fret_ui/hud_recipes"
 import { hud_high_contrast } from "@fret_ui/game"
 action confirmed()
 export component Scene() {
-    HoldAction(label: "Extract", hold_ms: 200) @theme(apply: hud_high_contrast) {
+    HoldAction(label: "Extract", hold_duration: 200ms) @theme(apply: hud_high_contrast) {
         on press => emit confirmed()
     }
 }"#;
@@ -1662,7 +1662,7 @@ import { HoldAction } from "@fret_ui/hud_recipes"
 extern readonly title: String
 action confirmed()
 export component Scene() {
-    HoldAction(label: title, hold_ms: 200) { on press => emit confirmed() }
+    HoldAction(label: title, hold_duration: 200ms) { on press => emit confirmed() }
 }"#;
     let mut store = DataStore::new();
     let title = store.path("title");

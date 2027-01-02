@@ -51,7 +51,7 @@ export component Scene() {
     col(w: 100%, h: 100%, pad: $GameTokens.space_lg, gap: $GameTokens.space_lg, bg: $GameTokens.curtain) {
         row(gap: $GameTokens.space_lg, align_y: .start) {
             col(w: $GameTokens.menu_width, gap: $GameTokens.space_md) {
-                HoldAction(label: "Hold to extract", hold_ms: 300, progress: hold_progress, ready: hold_ready) {
+                HoldAction(label: "Hold to extract", hold_duration: 300ms, progress: hold_progress, ready: hold_ready) {
                     on press => emit extract()
                 }
                 Hotbar(slots: [

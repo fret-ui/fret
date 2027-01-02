@@ -9,6 +9,8 @@ import { StudioButtonSkin, StudioIconButtonSkin } from "../icon_button.fret"
 
 import { StudioInputSkin } from "../scrub_number.fret"
 
+import { StudioCollectionScrollBar } from "../scroll_area.fret"
+
 import { studio_glass, studio_instant_motion } from "../studio_surface.fret"
 
 import {
@@ -188,7 +190,7 @@ export component ColorPickerPopoverRoot(
                 }
             }
         }
-        scroll_view(
+        scroll_view &color_panel(
             w: panel_width,
             h: clamp(0px, .fit, 624dp),
             axis: .y,
@@ -201,6 +203,7 @@ export component ColorPickerPopoverRoot(
             a11y_label: label,
         )
             @wire(headless::Popover::Content)
+            @portal_host(space: .local, clip: .surface, modal: .surface)
             @animation(
                 frames: studio_popup_enter,
                 duration: enter_duration,
@@ -310,6 +313,9 @@ export component ColorPickerPopoverRoot(
                         }
                     }
                 }
+            }
+            stack(size: 100%, hit: .passthrough) @portal(to: &color_panel) {
+                StudioCollectionScrollBar(label: label)
             }
         }
     }
@@ -610,7 +616,7 @@ export component ColorPickerPopoverChannels(
         stack(w: 1fr, h: 12dp, direction: .ltr) {
             frame(
                 skin: StudioColorStripSkin,
-                bg: wide.active ? perceptual_hue_ramp() : hue_ramp(),
+                bg: wide.active || view.plane_mode == 1.0 ? perceptual_hue_ramp() : hue_ramp(),
                 focusable: !locked,
                 hit: locked ? .none : .opaque,
                 a11y_label: hue_label,

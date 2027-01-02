@@ -70,118 +70,70 @@ export component Story() {
     state drag_free_page: Int = 1
     state vertical_page: Int = 1
     state gallery_page: Int = 1
-    col(
+    scroll_view(
         w: 100%,
-        h: clamp(100vh, .fit, .unbounded),
-        pad: 20dp,
-        gap: 16dp,
+        h: clamp(0dp, 100vh, 100%),
+        axis: .y,
+        overscroll: .contain,
         bg: $app::AppTokens.surface.base,
         color: $app::AppTokens.text.primary,
         text_style: $app::AppTokens.font.body,
     ) {
-        grid(w: 100%, cols: [1fr, 1fr], gap: 16dp) {
-            app::Card(
-                title: "Centered Loop & Peeking",
-                description: "Seamless infinite loop with align: .center, autoplay toggle, and active pill dots.",
-                show_footer: false,
-            ) {
-                app::CarouselRoot(
-                    page <=> loop_page,
-                    align: .center,
-                    wrap: true,
-                    autoplay: 3500.0,
-                    stop_on_interaction: true,
-                    gap: 12dp,
-                    label: "Centered looping showcase",
+        col(w: 100%, h: .fit, pad: 20dp, gap: 16dp) {
+            grid(w: 100%, cols: [1fr, 1fr], gap: 16dp) @container(axis: .inline) {
+                when container.w < 680dp { cols: [1fr] }
+                app::Card(
+                    title: "Centered Loop & Peeking",
+                    description: "Seamless infinite loop with align: .center, autoplay toggle, and active pill dots.",
+                    show_footer: false,
                 ) {
-                    app::CarouselContent() {
-                        for slide in demo_slides key slide.id {
-                            app::CarouselItem(w: 72%, label: slide.title) {
-                                DemoCard(slide: slide)
-                            }
-                        }
-                    }
-                    row(w: 100%, distribute: .space_between, align_y: .center, gap: 8dp) {
-                        row(gap: 8dp, align_y: .center) {
-                            app::CarouselPrevious()
-                            app::CarouselNext()
-                            app::CarouselStatus()
-                        }
-                        row(gap: 8dp, align_y: .center) {
-                            app::CarouselDots() {
-                                for slide in demo_slides key slide.id {
-                                    app::CarouselDot(label: slide.title)
+                    app::CarouselRoot(
+                        page <=> loop_page,
+                        align: .center,
+                        wrap: true,
+                        autoplay: 3500.0,
+                        stop_on_interaction: true,
+                        gap: 12dp,
+                        label: "Centered looping showcase",
+                    ) {
+                        app::CarouselContent() {
+                            for slide in demo_slides key slide.id {
+                                app::CarouselItem(w: 72%, label: slide.title) {
+                                    DemoCard(slide: slide)
                                 }
                             }
-                            app::CarouselAutoplayToggle()
                         }
-                    }
-                }
-            }
-            app::Card(
-                title: "Drag-Free Momentum Strip",
-                description: "Multi-slide view with drag_free coasting and rubber-band overscroll.",
-                show_footer: false,
-            ) {
-                app::CarouselRoot(
-                    page <=> drag_free_page,
-                    slides_per_page: 2,
-                    slides_per_move: 1,
-                    drag_free: true,
-                    contain_scroll: true,
-                    gap: 12dp,
-                    label: "Drag-free feature cards",
-                ) {
-                    app::CarouselContent() {
-                        for slide in demo_slides key slide.id {
-                            app::CarouselItem(label: slide.title) {
-                                DemoCard(slide: slide)
+                        row(w: 100%, distribute: .space_between, align_y: .center, gap: 8dp) {
+                            row(gap: 8dp, align_y: .center) {
+                                app::CarouselPrevious()
+                                app::CarouselNext()
+                                app::CarouselStatus()
+                            }
+                            row(gap: 8dp, align_y: .center) {
+                                app::CarouselDots() {
+                                    for slide in demo_slides key slide.id {
+                                        app::CarouselDot(label: slide.title)
+                                    }
+                                }
+                                app::CarouselAutoplayToggle()
                             }
                         }
                     }
-                    row(w: 100%, distribute: .space_between, align_y: .center, gap: 8dp) {
-                        row(gap: 8dp, align_y: .center) {
-                            app::CarouselPrevious()
-                            app::CarouselNext()
-                        }
-                        app::CarouselStatus()
-                    }
                 }
-            }
-            app::Card(
-                title: "Vertical Carousel",
-                description: "Vertical track orientation with translated Y motion and clipping viewport.",
-                show_footer: false,
-            ) {
-                app::CarouselRoot(
-                    page <=> vertical_page,
-                    orientation: .vertical,
-                    gap: 12dp,
-                    label: "Vertical release notes",
+                app::Card(
+                    title: "Drag-Free Momentum Strip",
+                    description: "Multi-slide view with drag_free coasting and rubber-band overscroll.",
+                    show_footer: false,
                 ) {
-                    app::CarouselContent(h: clamp(160dp, 11rem, .unbounded)) {
-                        for slide in demo_slides key slide.id {
-                            app::CarouselItem(label: slide.title) {
-                                DemoCard(slide: slide)
-                            }
-                        }
-                    }
-                    row(w: 100%, distribute: .space_between, align_y: .center, gap: 8dp) {
-                        row(gap: 8dp, align_y: .center) {
-                            app::CarouselPrevious()
-                            app::CarouselNext()
-                        }
-                        app::CarouselStatus()
-                    }
-                }
-            }
-            app::Card(
-                title: "Main + Synchronized Thumbnails",
-                description: "Two CarouselRoot instances synchronized natively over one shared state page.",
-                show_footer: false,
-            ) {
-                col(w: 100%, gap: 12dp) {
-                    app::CarouselRoot(page <=> gallery_page, gap: 12dp, label: "Primary preview") {
+                    app::CarouselRoot(
+                        page <=> drag_free_page,
+                        slides_per_page: 2,
+                        slides_per_move: 1,
+                        drag_free: true,
+                        contain_scroll: true,
+                        gap: 12dp,
+                        label: "Drag-free feature cards",
+                    ) {
                         app::CarouselContent() {
                             for slide in demo_slides key slide.id {
                                 app::CarouselItem(label: slide.title) {
@@ -197,28 +149,83 @@ export component Story() {
                             app::CarouselStatus()
                         }
                     }
+                }
+                app::Card(
+                    title: "Vertical Carousel",
+                    description: "Vertical track orientation with translated Y motion and clipping viewport.",
+                    show_footer: false,
+                ) {
                     app::CarouselRoot(
-                        page <=> gallery_page,
-                        contain_scroll: true,
-                        drag_free: true,
-                        gap: 8dp,
-                        label: "Preview thumbnails",
+                        page <=> vertical_page,
+                        orientation: .vertical,
+                        gap: 12dp,
+                        label: "Vertical release notes",
                     ) {
-                        app::CarouselContent() {
+                        app::CarouselContent(h: clamp(160dp, 11rem, .unbounded)) {
                             for slide in demo_slides key slide.id {
-                                app::CarouselThumb(label: slide.title) {
-                                    col(
-                                        w: 100%,
-                                        pad: $app::AppTokens.space.xs,
-                                        radius: $app::AppTokens.radius.sm,
-                                        bg: $app::AppTokens.surface.elevated,
-                                        align_x: .center,
-                                    ) {
-                                        text(
-                                            slide.tag,
-                                            font_size: $app::AppTokens.font.size_xs,
-                                            font_weight: 600,
-                                        )
+                                app::CarouselItem(label: slide.title) {
+                                    DemoCard(slide: slide)
+                                }
+                            }
+                        }
+                        row(w: 100%, distribute: .space_between, align_y: .center, gap: 8dp) {
+                            row(gap: 8dp, align_y: .center) {
+                                app::CarouselPrevious()
+                                app::CarouselNext()
+                            }
+                            app::CarouselStatus()
+                        }
+                    }
+                }
+                app::Card(
+                    title: "Main + Synchronized Thumbnails",
+                    description: "Two CarouselRoot instances synchronized natively over one shared state page.",
+                    show_footer: false,
+                ) {
+                    col(w: 100%, gap: 12dp) {
+                        app::CarouselRoot(
+                            page <=> gallery_page,
+                            gap: 12dp,
+                            label: "Primary preview",
+                        ) {
+                            app::CarouselContent() {
+                                for slide in demo_slides key slide.id {
+                                    app::CarouselItem(label: slide.title) {
+                                        DemoCard(slide: slide)
+                                    }
+                                }
+                            }
+                            row(w: 100%, distribute: .space_between, align_y: .center, gap: 8dp) {
+                                row(gap: 8dp, align_y: .center) {
+                                    app::CarouselPrevious()
+                                    app::CarouselNext()
+                                }
+                                app::CarouselStatus()
+                            }
+                        }
+                        app::CarouselRoot(
+                            page <=> gallery_page,
+                            contain_scroll: true,
+                            drag_free: true,
+                            gap: 8dp,
+                            label: "Preview thumbnails",
+                        ) {
+                            app::CarouselContent() {
+                                for slide in demo_slides key slide.id {
+                                    app::CarouselThumb(label: slide.title) {
+                                        col(
+                                            w: 100%,
+                                            pad: $app::AppTokens.space.xs,
+                                            radius: $app::AppTokens.radius.sm,
+                                            bg: $app::AppTokens.surface.elevated,
+                                            align_x: .center,
+                                        ) {
+                                            text(
+                                                slide.tag,
+                                                font_size: $app::AppTokens.font.size_xs,
+                                                font_weight: 600,
+                                            )
+                                        }
                                     }
                                 }
                             }

@@ -2,12 +2,21 @@
 @fret(1)
 @story("game.pause-menu")
 
-import { GameTokens, HudButton, ObjectiveBanner, PauseMenuShell } from "@fret_ui/game"
+import {
+    GameTokens,
+    HudButton,
+    ObjectiveBanner,
+    PauseMenuShell,
+    hud_high_contrast,
+} from "@fret_ui/game"
+
+export { hud_high_contrast as high_contrast } from "@fret_ui/game"
 
 export component Story() {
     state paused: Bool = true
     state guides: Bool = true
-    row(w: 100%, h: 100vh, align_y: .stretch) {
+    row(w: 100%, h: 100vh, align_y: .stretch)
+        @theme(apply: $env.prefers_high_contrast ? hud_high_contrast : null) {
         stack(
             key: "play-pane",
             w: clamp(0dp, 50%, 320dp),

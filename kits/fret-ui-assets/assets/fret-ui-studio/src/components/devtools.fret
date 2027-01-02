@@ -23,6 +23,8 @@ import { LogConsole, LogEntry } from "./log_console.fret"
 
 import { StudioInputSkin } from "./scrub_number.fret"
 
+import { StudioCollectionScrollBar } from "./scroll_area.fret"
+
 import { StatusBar } from "./status_bar.fret"
 
 struct EventFilterCommand {
@@ -474,10 +476,18 @@ export component DevTools(
                 export part tabs = strip: Skin<Paint>
                 on change(key) => emit self::select_view(key)
                 fill tools {
-                    IconButton(label: t("fret-ui-studio-pick-element"), icon: $Icons.search) {
+                    IconButton(
+                        label: t("fret-ui-studio-pick-element"),
+                        tooltip: t("fret-ui-studio-pick-element"),
+                        icon: $Icons.search,
+                    ) {
                         on activate => emit self::pick()
                     }
-                    IconButton(label: t("fret-ui-studio-close-devtools"), icon: $Icons.close) {
+                    IconButton(
+                        label: t("fret-ui-studio-close-devtools"),
+                        tooltip: t("fret-ui-studio-close-devtools"),
+                        icon: $Icons.close,
+                    ) {
                         on activate => emit self::close()
                     }
                 }
@@ -564,13 +574,13 @@ export component DevTools(
                             }
                         }
                     }
-                    scroll_view(
+                    scroll_view &elements_scroll(
                         w: 1fr,
                         h: clamp(44dp, 1fr, .unbounded),
                         axis: .y,
                         overscroll: .contain,
                         skin: StudioDevToolsViewportSkin,
-                    ) {
+                    ) @portal_host(space: .local, clip: .surface, modal: .surface) {
                         if let window = elements_adapter {
                             for node in @virtual(
                                 window,
@@ -606,6 +616,9 @@ export component DevTools(
                                     }
                                 }
                             }
+                        }
+                        stack(size: 100%, hit: .passthrough) @portal(to: &elements_scroll) {
+                            StudioCollectionScrollBar(label: t("fret-ui-studio-elements"))
                         }
                     }
                     if len(accessibility) > 0 {
@@ -672,13 +685,13 @@ export component DevTools(
                             }
                         }
                     }
-                    scroll_view(
+                    scroll_view &store_scroll(
                         w: 1fr,
                         h: clamp(44dp, 1fr, .unbounded),
                         axis: .y,
                         overscroll: .contain,
                         skin: StudioDevToolsViewportSkin,
-                    ) {
+                    ) @portal_host(space: .local, clip: .surface, modal: .surface) {
                         if let window = store_paths_adapter {
                             for path in @virtual(
                                 window,
@@ -696,6 +709,9 @@ export component DevTools(
                                     on select(key) => emit self::select_path(key)
                                 }
                             }
+                        }
+                        stack(size: 100%, hit: .passthrough) @portal(to: &store_scroll) {
+                            StudioCollectionScrollBar(label: t("fret-ui-studio-store"))
                         }
                     }
                     if let path = store_selected {

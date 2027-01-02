@@ -58,7 +58,7 @@ pub const CONTROLLER_ROLE_COUNTS: [u8; CANONICAL_CONTROLLER_COUNT as usize] = [
     6,  // 43: TreeView
     9,  // 44: Carousel
     4,  // 45: Typewriter
-    1,  // 46: SlotTransfer
+    2,  // 46: SlotTransfer
     5,  // 47: Sortable
     2,  // 48: InputCapture
     2,  // 49: Rating

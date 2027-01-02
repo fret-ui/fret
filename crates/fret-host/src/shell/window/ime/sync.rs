@@ -1,5 +1,13 @@
 //! Caret geometry, target handoff and IME enable and disable retries.
 
+#[cfg(any(
+    test,
+    all(
+        not(target_os = "windows"),
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    )
+))]
+use super::super::window_seam::ImeEnableOutcome;
 use super::*;
 
 #[cfg(any(
@@ -39,6 +47,7 @@ impl ImeCache {
         target: Option<ImeTarget>,
         query: Option<ImeQuery>,
         mapping: impl Into<dispatch::WinitGeometry>,
+        enable: impl FnMut([f64; 4]) -> ImeEnableOutcome,
         mut send: impl FnMut(ImeUpdate) -> bool,
     ) {
         let target = target.filter(|_| {
@@ -53,7 +62,7 @@ impl ImeCache {
             }
             self.target = target;
         }
-        self.sync_for_window(query, mapping, send);
+        self.sync_for_window(query, mapping, enable, send);
     }
 
     #[cfg(any(
@@ -67,11 +76,12 @@ impl ImeCache {
         &mut self,
         query: Option<ImeQuery>,
         mapping: impl Into<dispatch::WinitGeometry>,
+        enable: impl FnMut([f64; 4]) -> ImeEnableOutcome,
         send: impl FnMut(ImeUpdate) -> bool,
     ) {
         let dispatch::WinitGeometry { mapping, pane } = mapping.into();
         let query = query.map(|query| dispatch::winit_cursor_query(query, mapping, pane));
-        self.sync(query, mapping.dpi(), send);
+        self.sync(query, mapping.dpi(), enable, send);
     }
 
     #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
@@ -94,6 +104,7 @@ impl ImeCache {
         &mut self,
         query: Option<ImeQuery>,
         dpi: f32,
+        mut enable: impl FnMut([f64; 4]) -> ImeEnableOutcome,
         mut send: impl FnMut(ImeUpdate) -> bool,
     ) {
         let Some(query) = query.filter(|query| query.purpose() != ImePurpose::Password) else {
@@ -117,13 +128,22 @@ impl ImeCache {
             dpi,
         };
         if self.handoff.reenable_pending() || !self.handoff.is_enabled() {
-            if send(ImeUpdate::Enable(area.window_logical())) {
-                self.enable_retry_at = None;
-                self.handoff.enabled_for(self.target);
-                self.last_sent_ime_area = Some(area);
-                self.surrounding = None;
-            } else {
-                self.enable_retry_at = Some(Instant::now() + PLATFORM_RETRY_DELAY);
+            match enable(area.window_logical()) {
+                ImeEnableOutcome::EnabledPendingAck => {
+                    self.enable_retry_at = None;
+                    self.handoff.enabled_for(self.target);
+                    self.last_sent_ime_area = Some(area);
+                    self.surrounding = None;
+                }
+                ImeEnableOutcome::AlreadyActive => {
+                    self.enable_retry_at = None;
+                    self.handoff.activate_for(self.target);
+                    self.last_sent_ime_area = Some(area);
+                    self.surrounding = None;
+                }
+                ImeEnableOutcome::Failed => {
+                    self.enable_retry_at = Some(Instant::now() + PLATFORM_RETRY_DELAY);
+                }
             }
         } else if self
             .last_sent_ime_area
@@ -352,7 +372,13 @@ impl ImeCache {
         self.settle_linux(active, target, query, mapping, platform);
         #[cfg(not(target_os = "linux"))]
         {
-            self.sync_target(target, query, mapping, |update| platform.ime_update(update));
+            self.sync_target(
+                target,
+                query,
+                mapping,
+                |area| platform.ime_enable(area),
+                |update| platform.ime_update(update),
+            );
             self.occupant = active.and_then(|(_, ui)| ui.tree.occupant_id(self.target?.owner.node));
             if platform.supports_surrounding_text()
                 && let Some((surface, ui)) = active

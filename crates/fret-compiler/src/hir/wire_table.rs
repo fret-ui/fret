@@ -463,6 +463,7 @@ catalog! {
     },
     46 SlotTransfer "slot_transfer" {
         1 Slot "slot" ZeroOrMore, Descendant, Primary, [], true;
+        2 DragOverlay "drag_overlay" ZeroOrOne, Descendant, Primary, [], true;
     },
     47 Sortable "sortable" {
         1 SortableList "sortable_list" ZeroOrMore, Descendant, Primary, [], true;

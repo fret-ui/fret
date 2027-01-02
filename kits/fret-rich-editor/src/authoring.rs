@@ -384,27 +384,41 @@ impl RichEditorView {
             return;
         };
         let Some(inline) = n.inline() else { return };
-        let text;
-        let before = match inline.storage() {
-            doc::BlockText::Compact(t) => &t[..p.offset()],
+        const SLASH_WINDOW_BYTES: usize = 256;
+        let mut scratch = String::new();
+        let (window_base, before) = match inline.storage() {
+            doc::BlockText::Compact(t) => (0usize, &t[..p.offset()]),
             doc::BlockText::Rope(rope) => {
-                let Ok(prefix) = rope.slice(0..p.offset()) else {
+                let end = p.offset();
+                let start = rope.snap_boundary_floor(end.saturating_sub(SLASH_WINDOW_BYTES));
+                let Ok(slice) = rope.slice(start..end) else {
                     return;
                 };
-                text = prefix.to_string();
-                &text
+                if let Some(s) = slice.as_str() {
+                    (start, s)
+                } else {
+                    scratch.reserve(slice.len_bytes());
+                    slice.append_to(&mut scratch);
+                    (start, scratch.as_str())
+                }
             }
         };
-        let Some(start) = before.rfind('/') else {
+        let Some(rel_start) = before.rfind('/') else {
             return;
         };
-        let query = &before[start + 1..];
-        if before[..start]
-            .chars()
-            .next_back()
-            .is_some_and(|c| !c.is_whitespace())
-            || query.contains(char::is_whitespace)
-        {
+        let start = window_base + rel_start;
+        let query = &before[rel_start + 1..];
+        let prev_char = if rel_start > 0 {
+            before[..rel_start].chars().next_back()
+        } else if window_base > 0 {
+            match inline.storage() {
+                doc::BlockText::Rope(rope) => rope.char_before(window_base),
+                doc::BlockText::Compact(_) => None,
+            }
+        } else {
+            None
+        };
+        if prev_char.is_some_and(|c| !c.is_whitespace()) || query.contains(char::is_whitespace) {
             return;
         }
         let key = query.to_lowercase();

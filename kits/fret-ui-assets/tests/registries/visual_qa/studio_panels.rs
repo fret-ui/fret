@@ -807,16 +807,15 @@ export component Scene() {
     assert_eq!(samples.len(), 47);
     assert_eq!(parts(&ui, "threshold").count(), 2);
     assert_eq!(parts(&ui, "span").count(), 5);
-    // Hidden tooltips are absent from the visible finder snapshot.
+    // Hidden tooltip is absent from the visible finder snapshot.
     let tooltips = ui
         .tree
         .node_ids()
         .filter(|&node| ui.tree.key(node) == Some("frame_sample_tooltip"))
         .collect::<Vec<_>>();
-    assert_eq!(tooltips.len(), samples.len());
-    for &tooltip in &tooltips {
-        assert_eq!(ui.tree.style(tooltip).unwrap().opacity, 0.0);
-    }
+    assert_eq!(tooltips.len(), 1);
+    let tooltip = tooltips[0];
+    assert_eq!(ui.tree.style(tooltip).unwrap().opacity, 0.0);
     for sample in [samples[16], samples[17]] {
         ui.hover(&Finder::Id(sample), true).unwrap();
         settle(&mut ui);
@@ -827,16 +826,11 @@ export component Scene() {
             .label
             .as_deref()
             .unwrap();
-        let mut visible = 0;
-        for &tooltip in &tooltips {
-            let matches_sample = matches!(ui.tree.text_content(tooltip), Some(fret_core::text::TextContent::Plain(text)) if text == caption);
-            assert_eq!(
-                ui.tree.style(tooltip).unwrap().opacity,
-                if matches_sample { 1.0 } else { 0.0 }
-            );
-            visible += usize::from(matches_sample);
-        }
-        assert_eq!(visible, 1, "{caption}");
+        assert_eq!(ui.tree.style(tooltip).unwrap().opacity, 1.0, "{caption}");
+        assert!(
+            matches!(ui.tree.text_content(tooltip), Some(fret_core::text::TextContent::Plain(text)) if text == caption),
+            "{caption}"
+        );
     }
     workspace_capture(&ui, "profiler");
     assert!(graph.zoom_by(2.));

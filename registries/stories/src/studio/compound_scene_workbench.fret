@@ -253,343 +253,367 @@ export component Story() {
     state material: Bool = true
     state confirm_close: Bool = false
     state notice: String = "Orbital rig"
-    col(
+    scroll_view(
         w: 100%,
         h: clamp(0dp, 100vh, 100%),
+        axis: .y,
+        overscroll: .contain,
         bg: $studio::StudioTokens.surface.frame,
         color: $studio::StudioTokens.text.primary,
         text_style: $studio::StudioTokens.font.body,
-    ) {
-        if $view.w < 480dp {
-            Inspector()
-        } else {
-            studio::MenuBarRoot() {
-                studio::MenuBarMenu() {
-                    studio::MenuBarTrigger(item_key: 1u64, label: "File")
-                    studio::MenuBarContent() {
-                        studio::MenuBarItem(
-                            item_key: 11u64,
-                            label: "Save scene",
-                            shortcut: studio::primary_shortcut("S", false),
-                        ) {
-                            on select(_) => set notice = "Saved"
-                        }
-                        studio::MenuBarItem(
-                            item_key: 12u64,
-                            label: "Export selection",
-                            shortcut: studio::format_shortcut("E", false, true, false, true),
-                        ) {
-                            on select(_) => set notice = "Exported"
-                        }
-                    }
-                }
-                studio::MenuBarMenu() {
-                    studio::MenuBarTrigger(item_key: 2u64, label: "View")
-                    studio::MenuBarContent() {
-                        studio::MenuBarItem(item_key: 21u64, label: "Toggle orbits") {
-                            on select(_) => set guides = !guides
+    ) @theme(apply: $env.prefers_high_contrast ? studio::studio_high_contrast : null) {
+        col(w: 100%, h: max(720dp, 100vh)) {
+            if $view.w < 480dp {
+                Inspector()
+            } else {
+                studio::MenuBarRoot() {
+                    studio::MenuBarMenu() {
+                        studio::MenuBarTrigger(item_key: 1u64, label: "File")
+                        studio::MenuBarContent() {
+                            studio::MenuBarItem(
+                                item_key: 11u64,
+                                label: "Save scene",
+                                shortcut: studio::primary_shortcut("S", false),
+                            ) {
+                                on select(_) => set notice = "Saved"
+                            }
+                            studio::MenuBarItem(
+                                item_key: 12u64,
+                                label: "Export selection",
+                                shortcut: studio::format_shortcut("E", false, true, false, true),
+                            ) {
+                                on select(_) => set notice = "Exported"
+                            }
                         }
                     }
+                    studio::MenuBarMenu() {
+                        studio::MenuBarTrigger(item_key: 2u64, label: "View")
+                        studio::MenuBarContent() {
+                            studio::MenuBarItem(item_key: 21u64, label: "Toggle orbits") {
+                                on select(_) => set guides = !guides
+                            }
+                        }
+                    }
+                    text(
+                        "Orbital study    /    Scene 04",
+                        pad_start: 24dp,
+                        color: $studio::StudioTokens.text.secondary,
+                    )
                 }
-                text(
-                    "Orbital study    /    Scene 04",
-                    pad_start: 24dp,
-                    color: $studio::StudioTokens.text.secondary,
-                )
-            }
-            row(w: 1fr, h: 1fr, gap: 1px, bg: $studio::StudioTokens.border.separator) {
-                col(
-                    w: 44dp,
-                    h: 1fr,
-                    pad_y: 8dp,
-                    align_x: .center,
-                    bg: $studio::StudioTokens.surface.frame,
-                ) {
-                    studio::ToolStripRoot(
-                        vertical: true,
-                        compact: true,
-                        exclusive: true,
-                        active_key: tool,
-                        w: 36dp,
+                row(w: 1fr, h: 1fr, gap: 1px, bg: $studio::StudioTokens.border.separator) {
+                    col(
+                        w: 44dp,
+                        h: 1fr,
+                        pad_y: 8dp,
+                        align_x: .center,
+                        bg: $studio::StudioTokens.surface.frame,
                     ) {
-                        studio::ToolStripGroup() {
-                            studio::ToolStripItem(
-                                item: {
-                                    id: 1u64,
-                                    label: "Select",
-                                    icon: $Icons.select,
-                                    shortcut: null,
-                                    checked: null,
-                                },
-                            ) {
-                                on activate(key) => set tool = key
-                            }
-                            studio::ToolStripItem(
-                                item: {
-                                    id: 2u64,
-                                    label: "Move",
-                                    icon: $Icons.move_tool,
-                                    shortcut: null,
-                                    checked: null,
-                                },
-                            ) {
-                                on activate(key) => set tool = key
-                            }
-                            studio::ToolStripItem(
-                                item: {
-                                    id: 3u64,
-                                    label: "Rotate",
-                                    icon: $Icons.rotate_tool,
-                                    shortcut: null,
-                                    checked: null,
-                                },
-                            ) {
-                                on activate(key) => set tool = key
-                            }
-                            studio::ToolStripItem(
-                                item: {
-                                    id: 4u64,
-                                    label: "Scale",
-                                    icon: $Icons.scale_tool,
-                                    shortcut: null,
-                                    checked: null,
-                                },
-                            ) {
-                                on activate(key) => set tool = key
-                            }
-                            studio::ToolStripItem(
-                                item: {
-                                    id: 5u64,
-                                    label: "Lighting",
-                                    icon: $Icons.light,
-                                    shortcut: null,
-                                    checked: null,
-                                },
-                            ) {
-                                on activate(key) => set tool = key
-                            }
-                            studio::ToolStripItem(
-                                item: {
-                                    id: 6u64,
-                                    label: "Material",
-                                    icon: $Icons.material,
-                                    shortcut: null,
-                                    checked: null,
-                                },
-                            ) {
-                                on activate(key) => set tool = key
-                            }
-                        }
-                        studio::ToolStripDivider()
-                        studio::ToolStripOverflow(
-                            tools: [
-                                {
-                                    id: 8u64,
-                                    label: "Camera",
-                                    icon: $Icons.camera,
-                                    shortcut: null,
-                                    checked: null,
-                                },
-                            ],
+                        studio::ToolStripRoot(
+                            vertical: true,
+                            compact: true,
+                            exclusive: true,
+                            active_key: tool,
+                            w: 36dp,
                         ) {
-                            on activate(key) => set tool = key
+                            studio::ToolStripGroup() {
+                                studio::ToolStripItem(
+                                    item: {
+                                        id: 1u64,
+                                        label: "Select",
+                                        icon: $Icons.select,
+                                        shortcut: null,
+                                        checked: null,
+                                    },
+                                ) {
+                                    on activate(key) => set tool = key
+                                }
+                                studio::ToolStripItem(
+                                    item: {
+                                        id: 2u64,
+                                        label: "Move",
+                                        icon: $Icons.move_tool,
+                                        shortcut: null,
+                                        checked: null,
+                                    },
+                                ) {
+                                    on activate(key) => set tool = key
+                                }
+                                studio::ToolStripItem(
+                                    item: {
+                                        id: 3u64,
+                                        label: "Rotate",
+                                        icon: $Icons.rotate_tool,
+                                        shortcut: null,
+                                        checked: null,
+                                    },
+                                ) {
+                                    on activate(key) => set tool = key
+                                }
+                                studio::ToolStripItem(
+                                    item: {
+                                        id: 4u64,
+                                        label: "Scale",
+                                        icon: $Icons.scale_tool,
+                                        shortcut: null,
+                                        checked: null,
+                                    },
+                                ) {
+                                    on activate(key) => set tool = key
+                                }
+                                studio::ToolStripItem(
+                                    item: {
+                                        id: 5u64,
+                                        label: "Lighting",
+                                        icon: $Icons.light,
+                                        shortcut: null,
+                                        checked: null,
+                                    },
+                                ) {
+                                    on activate(key) => set tool = key
+                                }
+                                studio::ToolStripItem(
+                                    item: {
+                                        id: 6u64,
+                                        label: "Material",
+                                        icon: $Icons.material,
+                                        shortcut: null,
+                                        checked: null,
+                                    },
+                                ) {
+                                    on activate(key) => set tool = key
+                                }
+                            }
+                            studio::ToolStripDivider()
+                            studio::ToolStripOverflow(
+                                tools: [
+                                    {
+                                        id: 8u64,
+                                        label: "Camera",
+                                        icon: $Icons.camera,
+                                        shortcut: null,
+                                        checked: null,
+                                    },
+                                ],
+                            ) {
+                                on activate(key) => set tool = key
+                            }
                         }
                     }
-                }
-                col(w: 248dp, h: 1fr, bg: $studio::StudioTokens.surface.panel) {
-                    studio::ContextMenuPopupRoot(w: 1fr, h: 1fr) {
-                        fill target {
-                            studio::ContextMenuTarget(label: "Scene objects", w: 1fr, h: 1fr) {
-                                studio::TreeOutlinerRoot(
-                                    mode: .Inline,
-                                    label: "Scene hierarchy",
-                                    h: 1fr,
-                                    view_height: 1fr,
-                                    selection <=> selection,
-                                ) {
-                                    for obj in objects key obj.id {
-                                        if obj.branch || obj.id == 9u64 || (
-                                            obj.id < 6u64 ? rig_open : lights_open
-                                        ) {
-                                            studio::TreeOutlinerEntry(
-                                                item: {
-                                                    id: obj.id,
-                                                    label: obj.label,
-                                                    glyph: obj.glyph,
-                                                    branch: obj.branch,
-                                                    indent: obj.indent,
-                                                    expanded: obj.id == 1u64 ? rig_open : lights_open,
-                                                },
+                    col(w: 248dp, h: 1fr, bg: $studio::StudioTokens.surface.panel) {
+                        studio::ContextMenuPopupRoot(w: 1fr, h: 1fr) {
+                            fill target {
+                                studio::ContextMenuTarget(label: "Scene objects", w: 1fr, h: 1fr) {
+                                    studio::TreeOutlinerRoot(
+                                        mode: .Inline,
+                                        label: "Scene hierarchy",
+                                        h: 1fr,
+                                        view_height: 1fr,
+                                        selection <=> selection,
+                                    ) {
+                                        for obj in objects key obj.id {
+                                            if obj.branch || obj.id == 9u64 || (
+                                                obj.id < 6u64 ? rig_open : lights_open
                                             ) {
-                                                on expand(key: k, expanded: next) => {
-                                                    if k == 1u64 {
-                                                        set rig_open = next
-                                                    } else {
-                                                        set lights_open = next
+                                                studio::TreeOutlinerEntry(
+                                                    item: {
+                                                        id: obj.id,
+                                                        label: obj.label,
+                                                        glyph: obj.glyph,
+                                                        branch: obj.branch,
+                                                        indent: obj.indent,
+                                                        expanded: obj.id == 1u64 ? rig_open : lights_open,
+                                                    },
+                                                ) {
+                                                    on expand(key: k, expanded: next) => {
+                                                        if k == 1u64 {
+                                                            set rig_open = next
+                                                        } else {
+                                                            set lights_open = next
+                                                        }
                                                     }
-                                                }
-                                                studio::TreeOutlinerColumns(pad_end: 8dp) {
-                                                    text(
-                                                        obj.branch ? "Group" : (
-                                                            obj.id == 9u64 ? "50 mm" : "3D"
-                                                        ),
-                                                        color: $studio::StudioTokens.high_contrast ? $studio::StudioTokens.text.secondary : $studio::StudioTokens.text.muted,
-                                                        font_numeric: .tabular,
-                                                    )
-                                                }
-                                                studio::TreeOutlinerAccessories(pad_end: 6dp) {
-                                                    icon(
-                                                        $Icons.eye,
-                                                        size: 14dp,
-                                                        color: $studio::StudioTokens.text.secondary,
-                                                        a11y: .decorative,
-                                                    )
+                                                    studio::TreeOutlinerColumns(pad_end: 8dp) {
+                                                        text(
+                                                            obj.branch ? "Group" : (
+                                                                obj.id == 9u64 ? "50 mm" : "3D"
+                                                            ),
+                                                            color: $studio::StudioTokens.high_contrast ? $studio::StudioTokens.text.secondary : $studio::StudioTokens.text.muted,
+                                                            font_numeric: .tabular,
+                                                        )
+                                                    }
+                                                    studio::TreeOutlinerAccessories(pad_end: 6dp) {
+                                                        icon(
+                                                            $Icons.eye,
+                                                            size: 14dp,
+                                                            color: $studio::StudioTokens.text.secondary,
+                                                            a11y: .decorative,
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
                             }
-                        }
-                        fill {
-                            studio::ContextMenuPopupContent() {
-                                studio::ContextMenuAction(item_key: 31u64, label: "Frame selection")
-                                    @wire(headless::ContextMenu::Entry) {
-                                    on select(_) => set notice = "Framed"
-                                }
-                                studio::ContextMenuCheck(
-                                    item_key: 32u64,
-                                    label: "Show orbits",
-                                    checked <=> guides,
-                                ) @wire(headless::ContextMenu::Entry)
-                                studio::ContextMenuSubmenu(item_key: 33u64, label: "Shading") {
-                                    fill content {
-                                        studio::MenuBarContent() {
-                                            studio::ContextMenuRadio(
-                                                item_key: 34u64,
-                                                label: "Solid",
-                                                group: "shade",
-                                                default_checked: true,
-                                            ) @wire(headless::Menu::Entry)
-                                            studio::ContextMenuRadio(
-                                                item_key: 35u64,
-                                                label: "Wireframe",
-                                                group: "shade",
-                                            ) @wire(headless::Menu::Entry)
+                            fill {
+                                studio::ContextMenuPopupContent() {
+                                    studio::ContextMenuAction(
+                                        item_key: 31u64,
+                                        label: "Frame selection",
+                                    ) @wire(headless::ContextMenu::Entry) {
+                                        on select(_) => set notice = "Framed"
+                                    }
+                                    studio::ContextMenuCheck(
+                                        item_key: 32u64,
+                                        label: "Show orbits",
+                                        checked <=> guides,
+                                    ) @wire(headless::ContextMenu::Entry)
+                                    studio::ContextMenuSubmenu(item_key: 33u64, label: "Shading") {
+                                        fill content {
+                                            studio::MenuBarContent() {
+                                                studio::ContextMenuRadio(
+                                                    item_key: 34u64,
+                                                    label: "Solid",
+                                                    group: "shade",
+                                                    default_checked: true,
+                                                ) @wire(headless::Menu::Entry)
+                                                studio::ContextMenuRadio(
+                                                    item_key: 35u64,
+                                                    label: "Wireframe",
+                                                    group: "shade",
+                                                ) @wire(headless::Menu::Entry)
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                }
-                col(w: 1fr, h: 1fr, bg: $studio::StudioTokens.surface.frame) {
-                    studio::DockTabBarRoot(active <=> active, h: 1fr) {
-                        on close(key) => {
-                            if key == 2u64 {
-                                set confirm_close = true
+                    col(w: 1fr, h: 1fr, bg: $studio::StudioTokens.surface.frame) {
+                        studio::DockTabBarRoot(active <=> active, h: 1fr) {
+                            on close(key) => {
+                                if key == 2u64 {
+                                    set confirm_close = true
+                                }
                             }
-                        }
-                        fill strip {
-                            studio::DockTabBarStrip() {
-                                studio::DockTabBarTab(value: 1u64, label: "Scene", pinned: true)
-                                if material {
-                                    studio::DockTabBarTab(
-                                        value: 2u64,
-                                        label: "Material",
-                                        closable: true,
-                                        dirty: true,
-                                    ) {
-                                        fill close {
-                                            studio::DockTabBarClose(value: 2u64, label: "Material")
+                            fill strip {
+                                studio::DockTabBarStrip() {
+                                    studio::DockTabBarTab(value: 1u64, label: "Scene", pinned: true)
+                                    if material {
+                                        studio::DockTabBarTab(
+                                            value: 2u64,
+                                            label: "Material",
+                                            closable: true,
+                                            dirty: true,
+                                        ) {
+                                            fill close {
+                                                studio::DockTabBarClose(
+                                                    value: 2u64,
+                                                    label: "Material",
+                                                )
+                                            }
                                         }
                                     }
+                                    studio::DockTabBarTab(value: 3u64, label: "Camera 01")
                                 }
-                                studio::DockTabBarTab(value: 3u64, label: "Camera 01")
                             }
-                        }
-                        fill tools {
-                            studio::DockTabBarTools() {
-                                if confirm_close {
-                                    text("Discard material changes?")
+                            fill tools {
+                                studio::DockTabBarTools() {
+                                    if confirm_close {
+                                        text("Discard material changes?")
+                                        studio::IconButton(
+                                            label: "Discard and close",
+                                            icon: $Icons.check,
+                                        ) {
+                                            on activate => {
+                                                set material = false
+                                                set confirm_close = false
+                                            }
+                                        }
+                                        studio::IconButton(
+                                            label: "Keep editing",
+                                            icon: $Icons.close,
+                                        ) {
+                                            on activate => set confirm_close = false
+                                        }
+                                    }
                                     studio::IconButton(
-                                        label: "Discard and close",
-                                        icon: $Icons.check,
+                                        label: "Toggle orbit guides",
+                                        icon: $Icons.layers,
                                     ) {
-                                        on activate => {
-                                            set material = false
-                                            set confirm_close = false
-                                        }
-                                    }
-                                    studio::IconButton(label: "Keep editing", icon: $Icons.close) {
-                                        on activate => set confirm_close = false
+                                        on activate => set guides = !guides
                                     }
                                 }
-                                studio::IconButton(
-                                    label: "Toggle orbit guides",
-                                    icon: $Icons.layers,
-                                ) {
-                                    on activate => set guides = !guides
+                            }
+                            fill {
+                                studio::DockTabBarPanel(value: 1u64) {
+                                    Viewport(show_orbits: guides)
+                                }
+                                if material {
+                                    studio::DockTabBarPanel(value: 2u64) {
+                                        Parameter(label: "Emission", initial: 0.72)
+                                    }
+                                }
+                                studio::DockTabBarPanel(value: 3u64) {
+                                    Viewport(show_orbits: false)
                                 }
                             }
                         }
-                        fill {
-                            studio::DockTabBarPanel(value: 1u64) {
-                                Viewport(show_orbits: guides)
-                            }
-                            if material {
-                                studio::DockTabBarPanel(value: 2u64) {
-                                    Parameter(label: "Emission", initial: 0.72)
-                                }
-                            }
-                            studio::DockTabBarPanel(value: 3u64) {
-                                Viewport(show_orbits: false)
-                            }
-                        }
+                        studio::TimelineEditor(
+                            h: 174dp,
+                            playhead: 1.75,
+                            fps: 24.0,
+                            snap_enabled: true,
+                            selection_count: 1,
+                            rows: [
+                                {
+                                    id: "rig",
+                                    label: "Orbital rig",
+                                    top: 0dp,
+                                    height: 24dp,
+                                    group: true,
+                                },
+                                {
+                                    id: "angle",
+                                    label: "Rotation",
+                                    top: 24dp,
+                                    height: 24dp,
+                                    child: true,
+                                    selected: true,
+                                },
+                                {
+                                    id: "orbit",
+                                    label: "Radius",
+                                    top: 48dp,
+                                    height: 24dp,
+                                    child: true,
+                                },
+                            ],
+                            ruler: [
+                                { id: "0", x: 0dp, major: true, label: "00:00:00" },
+                                { id: "24", x: 80dp, major: true, label: "00:01:00" },
+                                { id: "48", x: 160dp, major: true, label: "00:02:00" },
+                                { id: "72", x: 240dp, major: true, label: "00:03:00" },
+                                { id: "96", x: 320dp, major: true, label: "00:04:00" },
+                                { id: "120", x: 400dp, major: true, label: "00:05:00" },
+                            ],
+                        )
                     }
-                    studio::TimelineEditor(
-                        h: 174dp,
-                        playhead: 1.75,
-                        fps: 24.0,
-                        snap_enabled: true,
-                        selection_count: 1,
-                        rows: [
-                            { id: "rig", label: "Orbital rig", top: 0dp, height: 24dp, group: true },
-                            {
-                                id: "angle",
-                                label: "Rotation",
-                                top: 24dp,
-                                height: 24dp,
-                                child: true,
-                                selected: true,
-                            },
-                            { id: "orbit", label: "Radius", top: 48dp, height: 24dp, child: true },
-                        ],
-                        ruler: [
-                            { id: "0", x: 0dp, major: true, label: "00:00:00" },
-                            { id: "24", x: 80dp, major: true, label: "00:01:00" },
-                            { id: "48", x: 160dp, major: true, label: "00:02:00" },
-                            { id: "72", x: 240dp, major: true, label: "00:03:00" },
-                            { id: "96", x: 320dp, major: true, label: "00:04:00" },
-                            { id: "120", x: 400dp, major: true, label: "00:05:00" },
-                        ],
-                    )
+                    col(w: 352dp, h: 1fr) {
+                        Inspector()
+                    }
                 }
-                col(w: 352dp, h: 1fr) {
-                    Inspector()
+                row(
+                    w: 1fr,
+                    h: 26dp,
+                    align_y: .center,
+                    pad_x: 12dp,
+                    gap: 18dp,
+                    border_top_width: 1px,
+                    border_color: $studio::StudioTokens.border.separator,
+                ) {
+                    text(notice, w: 1fr, truncate: true)
+                    text("9 objects     /     24 fps     /     1920 × 1080", direction: .ltr)
                 }
-            }
-            row(
-                w: 1fr,
-                h: 26dp,
-                align_y: .center,
-                pad_x: 12dp,
-                gap: 18dp,
-                border_top_width: 1px,
-                border_color: $studio::StudioTokens.border.separator,
-            ) {
-                text(notice, w: 1fr, truncate: true)
-                text("9 objects     /     24 fps     /     1920 × 1080", direction: .ltr)
             }
         }
     }

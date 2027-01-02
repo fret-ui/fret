@@ -67,7 +67,7 @@ pub use selection::{
 
 pub(crate) use focus::FocusState;
 pub(crate) use motion::MotionState;
-pub use tooltip::Tooltip;
+pub use tooltip::{MAX_TOOLTIP_STACK_DEPTH, Tooltip, TooltipLock};
 
 /// Host-configurable overscroll resistance and rebound parameters.
 #[non_exhaustive]

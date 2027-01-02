@@ -378,6 +378,13 @@ impl<'a> ControllerCandidate<'a> {
         self.bundle.tree().key(self.id)
     }
 
+    pub fn text_content(&self) -> Option<&'a str> {
+        self.bundle
+            .tree()
+            .text_content(self.id)
+            .map(fret_core::text::TextContent::as_str)
+    }
+
     pub fn is_part(&self, part: &str) -> bool {
         self.part() == Some(part)
     }

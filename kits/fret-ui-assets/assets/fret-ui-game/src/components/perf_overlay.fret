@@ -31,7 +31,7 @@ component PerfMetric(label: String, readout: String) {
 
 export component PerfOverlay(
     fps: Number = 0.0,
-    frame_ms: Number = 0.0,
+    frame_time: Duration = 0ms,
     draw_calls: Int = 0,
     memory_mib: Number = 0.0,
     label: String = t("fret-ui-game-frame-telemetry"),
@@ -65,7 +65,7 @@ export component PerfOverlay(
             )
         } else {
             PerfMetric(label: fps_label, readout: f"{max(0.0, fps):.0}")
-            PerfMetric(label: frame_label, readout: f"{max(0.0, frame_ms):.1}")
+            PerfMetric(label: frame_label, readout: f"{max(0.0, frame_time / 1ms):.1}")
             PerfMetric(label: draws_label, readout: f"{max(0, draw_calls)}")
             PerfMetric(label: memory_label, readout: f"{max(0.0, memory_mib):.1}")
         }

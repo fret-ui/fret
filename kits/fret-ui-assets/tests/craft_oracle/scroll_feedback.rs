@@ -682,14 +682,19 @@ export component Scene() {
     }
 }
 "#, [320, 480]).store(store).mount();
+    let scroll_viewports: Vec<_> = ui
+        .tree
+        .node_ids()
+        .filter(|&node| ui.tree.key(node) == Some("scroll_area_viewport"))
+        .collect();
+    assert_eq!(scroll_viewports.len(), 2);
     let viewports = [
-        "scroll_area_viewport",
-        "studio_scroll_area_viewport",
-        "resizing",
-        "hud-chat-log",
-        "tabs_list",
-    ]
-    .map(|key| keyed(&ui, key));
+        scroll_viewports[0],
+        scroll_viewports[1],
+        keyed(&ui, "resizing"),
+        keyed(&ui, "hud-chat-log"),
+        keyed(&ui, "tabs_list"),
+    ];
     for override_bounce in [false, true, false] {
         let _ = ui.store.set(override_path, override_bounce.into());
         ui.pump(Duration::ZERO).unwrap();
@@ -705,7 +710,7 @@ export component Scene() {
             .children(chrome)
             .iter()
             .copied()
-            .find(|&node| ui.tree.key(node) == Some("studio_scroll_area_track"))
+            .find(|&node| ui.tree.key(node) == Some("scroll_area_track"))
             .unwrap();
         assert!(
             ui.tree.scroll_limit(viewport)[1] > 0.0,
@@ -763,8 +768,8 @@ export component Scene() {
             r#"ScrollArea(size: 240dp, visibility: .always) { frame(h: 600dp) }"#,
         ),
         (
-            "studio_scroll_area_viewport",
-            "studio_scroll_area_viewport",
+            "scroll_area_viewport",
+            "scroll_area_viewport",
             "StudioScrollArea(size: 240dp, visibility: .always) { frame(h: 600dp) }",
         ),
         (

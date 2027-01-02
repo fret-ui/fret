@@ -982,6 +982,7 @@ impl TextInputTarget for RichEditorView {
                 self.ime.generation += 1;
                 self.tokens.changed_selection();
                 self.refresh_window();
+                self.flow.pending_caret_reveal = true;
             }
             CancelComposition { .. } => {
                 self.cancel_composition();
@@ -1083,6 +1084,7 @@ impl TextInputTarget for RichEditorView {
                     .map_err(|_| Error::InvalidBoundary)?
                     .publish();
                 self.after_change(&old, &commit, false);
+                self.flow.pending_caret_reveal = true;
             }
             _ => return Err(Error::Rejected),
         }

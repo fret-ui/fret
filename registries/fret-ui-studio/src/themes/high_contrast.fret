@@ -15,10 +15,10 @@ export theme studio_high_contrast for StudioTokens @high_contrast {
         section = #18181D
         control = #1F1F26
         hover = #2A2A2E
-        pressed = #14141A
-        overlay = #141418
-        overlay_frosted = #141418
-        viewport_hud = #141418
+        pressed = #26262E
+        overlay = #222228
+        overlay_frosted = #222228
+        viewport_hud = #222228
         selected_secondary = #16333D
     }
     text {

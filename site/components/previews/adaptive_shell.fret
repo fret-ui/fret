@@ -1,8 +1,15 @@
 @fret(1)
-
 import "@fret_ui/app" as app
 
-import { dark, light, pine_light, high_contrast, compact, regular, comfortable } from "@fret_ui/app/themes"
+import {
+    dark,
+    light,
+    pine_light,
+    high_contrast,
+    compact,
+    regular,
+    comfortable,
+} from "@fret_ui/app/themes"
 
 import { Icons } from "@fret_ui/icons"
 
@@ -13,7 +20,14 @@ extern readonly density_name: String = "showcase.density"
 const destinations: List<app::AppNavItem> = [
     { id: 1u64, label: "Home", icon: $Icons.home, section: "Workspace" },
     { id: 2u64, label: "Inbox", icon: $Icons.info, badge_count: 6, section: "Workspace" },
-    { id: 3u64, label: "Files", icon: $Icons.folder, selected_icon: $Icons.folder_open, badge_dot: true, section: "Library" },
+    {
+        id: 3u64,
+        label: "Files",
+        icon: $Icons.folder,
+        selected_icon: $Icons.folder_open,
+        badge_dot: true,
+        section: "Library",
+    },
     { id: 4u64, label: "Settings", icon: $Icons.settings, section: "Library" },
 ]
 
@@ -27,10 +41,7 @@ export component Demo() {
         .Expanded => "Expanded (Extended Rail)",
         _ => "Large (Full Sidebar)",
     }
-    let section_name = selected_nav == 2u64 ? "Inbox"
-        : selected_nav == 3u64 ? "Files"
-        : selected_nav == 4u64 ? "Settings"
-        : "Home"
+    let section_name = selected_nav == 2u64 ? "Inbox" : selected_nav == 3u64 ? "Files" : selected_nav == 4u64 ? "Settings" : "Home"
     col(
         w: $view.w,
         h: $view.h,
@@ -40,13 +51,8 @@ export component Demo() {
     )
         @theme(
             apply: [
-                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast
-                    : theme_name == "pine" ? pine_light
-                    : theme_name == "light" || $env.color_scheme == "light" ? light
-                    : dark,
-                density_name == "compact" ? compact
-                    : density_name == "comfortable" ? comfortable
-                    : regular,
+                $env.prefers_high_contrast || theme_name == "high-contrast" ? high_contrast : theme_name == "pine" ? pine_light : theme_name == "light" || $env.color_scheme == "light" ? light : dark,
+                density_name == "compact" ? compact : density_name == "comfortable" ? comfortable : regular,
             ],
         ) {
         app::AppShell(
@@ -59,13 +65,21 @@ export component Demo() {
             variant: .Inset,
         ) {
             scroll_view(w: 100%, h: 1fr, axis: .y) {
-                col(w: 100%, h: .fit, pad: $app::AppTokens.space.lg, gap: $app::AppTokens.space.md) {
-                    row(w: 100%, distribute: .space_between, align_y: .center, wrap: true, gap: $app::AppTokens.space.sm) {
+                col(
+                    w: 100%,
+                    h: .fit,
+                    pad: $app::AppTokens.space.lg,
+                    gap: $app::AppTokens.space.md,
+                ) {
+                    row(
+                        w: 100%,
+                        distribute: .space_between,
+                        align_y: .center,
+                        wrap: true,
+                        gap: $app::AppTokens.space.sm,
+                    ) {
                         text(
-                            selected_nav == 2u64 ? "Inbox"
-                                : selected_nav == 3u64 ? "Files"
-                                : selected_nav == 4u64 ? "Settings"
-                                : "Home",
+                            selected_nav == 2u64 ? "Inbox" : selected_nav == 3u64 ? "Files" : selected_nav == 4u64 ? "Settings" : "Home",
                             font_size: $app::AppTokens.font.size_xl,
                             font_weight: 600,
                         )

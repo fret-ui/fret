@@ -525,6 +525,26 @@ macro_rules! text_styles {
     (@value $field:expr) => { $field };
 }
 
+/// Line progression for display text. Editors always use horizontal lines.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WritingMode {
+    /// Horizontal lines from top to bottom.
+    #[default]
+    HorizontalTb,
+    /// Top-to-bottom columns from right to left.
+    VerticalRl,
+}
+
+/// Cluster orientation inside vertical columns.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextOrientation {
+    /// Rotate Latin letters and ASCII numbers clockwise. Keep other clusters upright.
+    #[default]
+    Mixed,
+    /// Keep every cluster upright.
+    Upright,
+}
+
 text_styles! {
     style, size, value, 'a;
     /// CSS font-family list, in fallback order.
@@ -542,6 +562,12 @@ text_styles! {
     font_style: FontStyle = FontStyle::Normal; "font-style" => style::font_style(value)?,
     /// Width ratio, where 1.0 is normal.
     font_width: f32 = 1.0; "font-width" => typography::font_width(value)?,
+    /// Flow direction for read-only text.
+    writing_mode: WritingMode = WritingMode::HorizontalTb; "writing-mode" =>
+        parse_enum!(value, WritingMode, "horizontal-tb" => HorizontalTb, "vertical-rl" => VerticalRl),
+    /// Glyph orientation inside vertical columns.
+    text_orientation: TextOrientation = TextOrientation::Mixed; "text-orientation" =>
+        parse_enum!(value, TextOrientation, "mixed" => Mixed, "upright" => Upright),
     /// Native font metrics by default. A numeric property specifies logical pixels.
     line_height: LineHeight = LineHeight::NORMAL; "line-height" => typography::line_height(value)?,
     /// Extra space between characters, in logical pixels. Negative values tighten spacing.

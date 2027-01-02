@@ -1,8 +1,14 @@
 @fret(1)
-import { GameTokens, GameViewportTokens, HudActionSurfaceSkin, hud_backing } from "@fret_ui/game"
+import {
+    GameTokens,
+    GameViewportTokens,
+    HudActionSurfaceSkin,
+    InventoryGridTransfer,
+    hud_backing,
+} from "@fret_ui/game"
 
 export struct TransferSlotItem {
-    id: RowKey;
+    id: RowKey
     label: String
 }
 
@@ -16,7 +22,7 @@ export struct TransferCellView {
 }
 
 export struct TransferIntent {
-    from: RowKey;
+    from: RowKey
     to: RowKey
 }
 
@@ -75,12 +81,14 @@ export skin TransferSlotSkin(
         border_style: .dashed
         when .high_contrast { bg: $GameTokens.panel }
     }
-    when .focus_visible {
-        outline: { width: $GameTokens.focus_width, color: $GameTokens.accent, offset: 2dp }
-    }
 }
 
-component TransferCell(view: TransferCellView, cell_width: Size, cell_height: Size, enabled: Bool) {
+export component TransferCell(
+    view: TransferCellView,
+    cell_width: Size,
+    cell_height: Size,
+    enabled: Bool,
+) wraps headless::SlotTransfer::Slot {
     col(
         w: cell_width,
         h: cell_height,
@@ -121,26 +129,39 @@ export component InventoryTransfer(
     preview_rejected: Bool = false,
     preview_target: RowKey? = null,
     drop_rejected: Bool = false,
-    ...root: Props<Layout, Paint, Typography, A11y>,
-) wraps headless::SlotTransfer {
+    drag_label: String = "",
+    gap: Length = $GameTokens.space_sm * $GameViewportTokens.scale,
+    ...root: Props<Layout - gap, Paint, Typography, A11y>,
+) {
     event transfer(TransferIntent)
     event preview(TransferIntent)
     event pickup(RowKey)
     event cancel(RowKey)
+    event quick_transfer(RowKey)
+    event split_transfer(RowKey)
+    out dragging: Bool = &transfer.dragging
 
-    flow &transfer(
+    InventoryGridTransfer &transfer(
         w: clamp(0px, 1fr, 100%),
-        dir: .row,
+        label: label,
         enabled: enabled,
         wrap: wrap,
         preview_rejected: preview_rejected,
         preview_target: preview_target,
         drop_rejected: drop_rejected,
-        gap: $GameTokens.space_sm * $GameViewportTokens.scale,
-        role: .grid,
-        a11y_label: label,
+        drag_label: drag_label,
+        gap: gap,
         ...root,
-    ) as export part root: Skin<Paint> {
+    ) as export part root = game_inventory_grid_transfer: Skin<Paint> {
+        on transfer(intent) => emit self::transfer({ from: intent.from, to: intent.to })
+        on preview(intent) => emit self::preview({ from: intent.from, to: intent.to })
+        on pickup(key) => emit self::pickup(key)
+        on cancel(key) => emit self::cancel(key)
+        on quick_transfer(key) => emit self::quick_transfer(key)
+        on split_transfer(key) => emit self::split_transfer(key)
+        export part drag_overlay = drag_overlay: Skin<Paint, Typography, Motion>
+        export slot drag_overlay
+
         // The game host reads this non-visual copy on accessibility delivery.
         // Keep it outside the keyed cells so a locale switch updates it once.
         frame(key: "transfer-picked", display: .none, a11y_label: t("fret-ui-hud-transfer-picked"))
@@ -167,9 +188,7 @@ export component InventoryTransfer(
                     cell_width: cell_width,
                     cell_height: cell_height,
                     enabled: enabled,
-                )
-                    @wire(headless::SlotTransfer::Slot)
-                    as export part slot = slot: Skin<Paint, Typography, Motion> {
+                ) as export part slot = slot: Skin<Paint, Typography, Motion> {
                     export slot face
                 }
             }
@@ -180,9 +199,7 @@ export component InventoryTransfer(
                     cell_width: cell_width,
                     cell_height: cell_height,
                     enabled: enabled,
-                )
-                    @wire(headless::SlotTransfer::Slot)
-                    as export part slot = slot: Skin<Paint, Typography, Motion> {
+                ) as export part slot = slot: Skin<Paint, Typography, Motion> {
                     export slot face
                 }
             }

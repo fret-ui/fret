@@ -1,3 +1,4 @@
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use font_test_data::{AHEM, NOTOSERIF_AUTOHINT_SHAPING, NOTOSERIFHEBREW_AUTOHINT_METRICS};
@@ -8,10 +9,11 @@ use fret_core::layout::{
 use fret_core::paint::{PaintCache, extract_draw_list};
 use fret_core::semantics::{ControlSemantics, SemanticsNode, SemanticsRole as Role};
 use fret_core::text::{
-    InlineBox, RichText, TextEditConfig, TextLayoutCache, TextStyle, VerticalAlign,
+    Alignment, InlineBox, LineHeight, RichText, TextEditConfig, TextLayoutCache, TextModifierRange,
+    TextModifierUnit, TextOrientation, TextSpan, TextStyle, VerticalAlign, WritingMode,
 };
 use fret_core::{NodeId, NodeKind, NodeStyle, UiTree, UiValue};
-use fret_render::{DrawCmd, DrawList};
+use fret_render::{DrawCmd, DrawList, GlyphRunSource};
 
 fn font_cache(bytes: &[u8]) -> TextLayoutCache {
     let mut cache = TextLayoutCache::new();
@@ -1971,4 +1973,599 @@ fn exiting_tab_label_freezes_optical_trim_and_vertical_alignment_across_semantic
         (thawed_baseline - before_baseline).abs() > 1.0,
         "thawed label with cleared Tab role should return to untrimmed baseline (before={before_baseline}, thawed={thawed_baseline})"
     );
+}
+
+fn vertical_style() -> TextStyle {
+    TextStyle::default().with(|s| {
+        s.writing_mode = WritingMode::VerticalRl;
+        s.text_orientation = TextOrientation::Upright;
+        s.line_height = LineHeight::Absolute(20.0);
+    })
+}
+
+#[test]
+fn vertical_columns_wrap_at_height_and_mandatory_breaks_without_reshaping() {
+    let mut cache = font_cache(AHEM);
+    let mut tree = UiTree::new();
+    let key = (tree.id(), text_node(&mut tree, "", 100.0));
+    let style = vertical_style();
+    let style = style.resolve(Direction::Ltr, None, 16.0);
+    let text = "日本語\n天地";
+    let size = cache.measure_intrinsic(key, text, style, AvailableSpace::Definite(32.), 1.5);
+    assert_eq!(size, (60., 32.));
+    let glyphs = cache.shape_glyph_runs(key, text, style, Some(32.), 1.5);
+    assert_eq!(glyphs.len(), 5);
+    assert_eq!(glyphs[0].x, glyphs[1].x);
+    assert_eq!(glyphs[0].y + 16., glyphs[1].y);
+    assert_eq!(glyphs[0].x - 20., glyphs[2].x);
+    assert_eq!(glyphs[2].x - 20., glyphs[3].x);
+    assert_eq!(glyphs[3].y, glyphs[0].y);
+    assert!(
+        glyphs
+            .iter()
+            .all(|g| (0.0..=size.0).contains(&g.x) && (0.0..=size.1).contains(&g.y))
+    );
+    let shapes = cache.shape_count();
+    let allocations = allocation_counter::measure(|| {
+        for _ in 0..8 {
+            assert_eq!(
+                cache.measure_intrinsic(key, text, style, AvailableSpace::Definite(32.), 1.5),
+                size
+            );
+            assert_eq!(
+                cache
+                    .shape_glyph_runs(key, text, style, Some(32.), 1.5)
+                    .len(),
+                5
+            );
+        }
+    });
+    assert_eq!(allocations.count_total, 0);
+    assert_eq!(
+        cache.measure_intrinsic(key, text, style, AvailableSpace::MaxContent, 1.5),
+        (40., 48.)
+    );
+    assert_eq!(cache.shape_count(), shapes);
+}
+
+#[test]
+fn vertical_rich_boxes_and_glyphs_share_alignment_and_column_centers() {
+    let mut cache = font_cache(AHEM);
+    let mut tree = UiTree::new();
+    let rich = RichText::new("A\u{fffc}A".into()).with_inline_boxes(vec![InlineBox {
+        id: 42,
+        index: 1,
+        width: 10.,
+        height: 12.,
+        baseline: None,
+        vertical_align: VerticalAlign::default(),
+    }]);
+    let id = tree.spawn(
+        NodeKind::RichText(Arc::new(rich)),
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(40.);
+            s.height = Length::Px(40.);
+        }),
+    );
+    for (alignment, offset) in [
+        (Alignment::Start, 0.),
+        (Alignment::Center, 6.),
+        (Alignment::End, 12.),
+    ] {
+        tree.node_mut(id)
+            .unwrap()
+            .set_text_style(Some(vertical_style().with(|s| s.alignment = alignment)))
+            .unwrap();
+        solve(&mut tree, &mut cache);
+        assert_eq!(
+            cache.full_text_metrics(&tree, id).unwrap().size(),
+            [40., 28.]
+        );
+        let mut draw = DrawList::new();
+        extract_draw_list(&tree, id, &mut cache, &mut PaintCache::new(), 1., &mut draw);
+        let glyphs = draw.glyphs();
+        assert_eq!(glyphs.len(), 2);
+        assert_eq!(glyphs[0].x - glyphs[1].x, 20.);
+        assert!((glyphs[0].y - 12.8 - offset).abs() < 0.01);
+        let boxes: Vec<_> = cache.inline_boxes(&tree, id).collect();
+        assert_eq!(
+            boxes,
+            [(42, fret_render::Rect::new(25., 16. + offset, 10., 12.))]
+        );
+    }
+}
+
+#[test]
+fn vertical_mixed_turns_latin_and_digits_and_editors_use_horizontal_lines() {
+    let mut cache = font_cache(AHEM);
+    let mut tree = UiTree::new();
+    let id = text_node(&mut tree, "A1日", 100.);
+    for (orientation, rotations) in [(TextOrientation::Upright, 0), (TextOrientation::Mixed, 2)] {
+        tree.node_mut(id)
+            .unwrap()
+            .set_text_style(Some(
+                vertical_style().with(|s| s.text_orientation = orientation),
+            ))
+            .unwrap();
+        solve(&mut tree, &mut cache);
+        let mut draw = DrawList::new();
+        extract_draw_list(&tree, id, &mut cache, &mut PaintCache::new(), 1., &mut draw);
+        assert_eq!(
+            draw.commands()
+                .iter()
+                .filter(|cmd| matches!(cmd, DrawCmd::PushTransform(_)))
+                .count(),
+            rotations
+        );
+        assert_eq!(draw.glyphs().len(), 3);
+        assert!(draw.glyphs().windows(2).all(|g| g[0].y < g[1].y));
+    }
+    tree.set_text_input(id, Some(TextEditConfig::default()));
+    solve(&mut tree, &mut cache);
+    let mut draw = DrawList::new();
+    extract_draw_list(&tree, id, &mut cache, &mut PaintCache::new(), 1., &mut draw);
+    assert_eq!(draw.glyphs().len(), 3);
+    assert!(
+        draw.glyphs()
+            .windows(2)
+            .all(|g| g[0].x < g[1].x && g[0].y == g[1].y)
+    );
+}
+
+#[test]
+fn vertical_alternates_are_requested_per_orientation() {
+    for (feature, upright_count) in [(b"vert", 1), (b"vrt2", 3)] {
+        let mut font = NOTOSERIF_AUTOHINT_SHAPING.to_vec();
+        let tag = font.windows(4).position(|bytes| bytes == b"liga").unwrap();
+        font[tag..tag + 4].copy_from_slice(feature);
+        let mut cache = font_cache(&font);
+        let mut tree = UiTree::new();
+        let key = (tree.id(), text_node(&mut tree, "ffi", 80.));
+        for (orientation, count) in [
+            (TextOrientation::Upright, upright_count),
+            (TextOrientation::Mixed, 1),
+        ] {
+            let style = vertical_style().with(|s| s.text_orientation = orientation);
+            assert_eq!(
+                cache
+                    .shape_glyph_runs(
+                        key,
+                        "ffi",
+                        style.resolve(Direction::Ltr, None, 16.),
+                        None,
+                        1.
+                    )
+                    .len(),
+                count
+            );
+        }
+    }
+}
+
+#[test]
+fn vertical_leaf_uses_available_height_for_intrinsic_width_and_paint() {
+    let mut cache = font_cache(AHEM);
+    let mut tree = UiTree::new();
+    let node = tree.spawn(
+        NodeKind::Text("春夏秋冬".into()),
+        NodeStyle::default().with(|s| s.height = Length::Px(32.)),
+    );
+    tree.node_mut(node)
+        .unwrap()
+        .set_text_style(Some(vertical_style()))
+        .unwrap();
+    solve(&mut tree, &mut cache);
+    let bounds = tree.bounds(node).unwrap();
+    assert_eq!([bounds.width, bounds.height], [40., 32.]);
+    let mut draw = DrawList::new();
+    extract_draw_list(
+        &tree,
+        node,
+        &mut cache,
+        &mut PaintCache::new(),
+        1.,
+        &mut draw,
+    );
+    let glyphs = draw.glyphs();
+    assert_eq!(glyphs.len(), 4);
+    assert!(glyphs.iter().all(|g| bounds.contains(g.x, g.y)));
+    assert!(glyphs[0].x > glyphs[2].x && glyphs[0].y < glyphs[1].y);
+}
+
+#[test]
+fn vertical_rich_text_link_at_hits_multi_column_upright_and_mixed_and_respects_reveal() {
+    for orientation in [TextOrientation::Upright, TextOrientation::Mixed] {
+        let mut cache = font_cache(AHEM);
+        let mut tree = UiTree::new();
+        let rich = RichText::new("AB\nCD".into()).with_spans(vec![
+            TextSpan::new(0..2)
+                .with_underline(true)
+                .with_link_id(Some("col-right".into())),
+            TextSpan::new(3..5).with_link_id(Some("col-left".into())),
+        ]);
+        let id = tree.spawn(
+            NodeKind::RichText(Arc::new(rich)),
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(80.);
+                s.height = Length::Px(60.);
+                s.padding.left = Some(Length::Px(6.));
+                s.padding.right = Some(Length::Px(4.));
+                s.padding.top = Length::Px(5.);
+            }),
+        );
+        tree.node_mut(id)
+            .unwrap()
+            .set_text_style(Some(
+                vertical_style().with(|s| s.text_orientation = orientation),
+            ))
+            .unwrap();
+        solve(&mut tree, &mut cache);
+
+        // Content box spans x = 6..76 (width 70), y = 5..60.
+        // Two 20px columns sit right-aligned inside content: col 0 at x = 56..76, col 1 at x = 36..56.
+        let right_hit = tree
+            .hit_test_rich_span(id, [66.0, 13.0], &mut cache)
+            .expect("expected right column link hit");
+        assert_eq!(right_hit.span().link_id().as_str(), "col-right");
+        assert_eq!(
+            right_hit.bounds(),
+            fret_render::Rect::new(56.0, 5.0, 20.0, 16.0)
+        );
+        assert_eq!(
+            tree.text_link_at(id, [66.0, 25.0], &mut cache).as_deref(),
+            Some("col-right")
+        );
+
+        let left_hit = tree
+            .hit_test_rich_span(id, [46.0, 13.0], &mut cache)
+            .expect("expected left column link hit");
+        assert_eq!(left_hit.span().link_id().as_str(), "col-left");
+        assert_eq!(
+            left_hit.bounds(),
+            fret_render::Rect::new(36.0, 5.0, 20.0, 16.0)
+        );
+
+        // Outside displayed columns must miss.
+        assert_eq!(tree.text_link_at(id, [10.0, 13.0], &mut cache), None);
+        assert_eq!(tree.text_link_at(id, [66.0, 50.0], &mut cache), None);
+
+        // Span underline emits vertical sideline marks along the right edge of column 0.
+        let mut draw = DrawList::new();
+        extract_draw_list(&tree, id, &mut cache, &mut PaintCache::new(), 1., &mut draw);
+        let sidelines: Vec<_> = draw
+            .commands()
+            .iter()
+            .filter_map(|cmd| match *cmd {
+                DrawCmd::SdfQuad { bounds, .. } => Some(bounds),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sidelines.len(), 2);
+        assert!(sidelines.iter().all(|r| r.height == 16.0 && r.width <= 2.0));
+        assert!(
+            sidelines
+                .iter()
+                .all(|r| (r.x + r.width - 76.0).abs() < 0.01)
+        );
+
+        // Hiding column 1 via reveal suppresses hits on unrevealed links.
+        assert!(
+            tree.node_mut(id)
+                .unwrap()
+                .apply_property("visible-chars", &UiValue::I64(2))
+        );
+        assert_eq!(
+            tree.text_link_at(id, [66.0, 13.0], &mut cache).as_deref(),
+            Some("col-right")
+        );
+        assert_eq!(tree.text_link_at(id, [46.0, 13.0], &mut cache), None);
+    }
+}
+
+#[test]
+fn vertical_min_content_stays_single_column_per_explicit_line() {
+    let mut cache = font_cache(AHEM);
+    let mut tree = UiTree::new();
+    let base = vertical_style();
+    let style = base.resolve(Direction::Ltr, None, 16.0);
+
+    let single = (tree.id(), text_node(&mut tree, "", 100.0));
+    assert_eq!(
+        cache.measure_intrinsic(
+            single,
+            "春夏秋冬春夏",
+            style,
+            AvailableSpace::MinContent,
+            1.0
+        ),
+        (20.0, 96.0)
+    );
+    assert_eq!(
+        cache.measure_intrinsic(
+            single,
+            "春夏秋冬春夏",
+            style,
+            AvailableSpace::MaxContent,
+            1.0
+        ),
+        (20.0, 96.0)
+    );
+
+    let multi = (tree.id(), text_node(&mut tree, "", 100.0));
+    assert_eq!(
+        cache.measure_intrinsic(
+            multi,
+            "日本語\n天地",
+            style,
+            AvailableSpace::MinContent,
+            1.0
+        ),
+        (40.0, 48.0)
+    );
+}
+
+#[test]
+fn vertical_mixed_sideways_uses_proportional_advance_and_shared_rotated_baseline() {
+    let mut cache = font_cache(ttf_noto_sans::REGULAR);
+    let mut tree = UiTree::new();
+    let mixed = vertical_style().with(|s| s.text_orientation = TextOrientation::Mixed);
+    let resolved = mixed.resolve(Direction::Ltr, None, 16.0);
+
+    let narrow_key = (tree.id(), text_node(&mut tree, "", 100.0));
+    let wide_key = (tree.id(), text_node(&mut tree, "", 100.0));
+    let (_, narrow_h) =
+        cache.measure_intrinsic(narrow_key, "ii", resolved, AvailableSpace::MaxContent, 1.0);
+    let (_, wide_h) =
+        cache.measure_intrinsic(wide_key, "MM", resolved, AvailableSpace::MaxContent, 1.0);
+    assert!(
+        narrow_h < wide_h * 0.6,
+        "sideways 'ii' should be much shorter along Y than 'MM' (narrow={narrow_h}, wide={wide_h})"
+    );
+
+    let id = tree.spawn(
+        NodeKind::Text("pgi".into()),
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(40.0);
+            s.height = Length::Px(80.0);
+        }),
+    );
+    tree.node_mut(id)
+        .unwrap()
+        .set_text_style(Some(mixed))
+        .unwrap();
+    solve(&mut tree, &mut cache);
+    let mut draw = DrawList::new();
+    extract_draw_list(
+        &tree,
+        id,
+        &mut cache,
+        &mut PaintCache::new(),
+        1.0,
+        &mut draw,
+    );
+
+    let mut active_transform: Option<[[f32; 4]; 4]> = None;
+    let mut rotated_origins = Vec::new();
+    for cmd in draw.commands() {
+        match *cmd {
+            DrawCmd::PushTransform(tid) => {
+                active_transform = draw.transform(tid).copied();
+            }
+            DrawCmd::PopTransform => {
+                active_transform = None;
+            }
+            DrawCmd::GlyphRun {
+                source: GlyphRunSource::Text { start, count },
+                ..
+            } => {
+                let m = active_transform.expect("mixed Latin glyphs should be rotated sideways");
+                for g in &draw.glyphs()[start as usize..(start + count) as usize] {
+                    let rx = m[0][0] * g.x + m[1][0] * g.y + m[3][0];
+                    let ry = m[0][1] * g.x + m[1][1] * g.y + m[3][1];
+                    rotated_origins.push([rx, ry]);
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(rotated_origins.len(), 3);
+    let baseline_x = rotated_origins[0][0];
+    assert!(
+        rotated_origins
+            .iter()
+            .all(|[x, _]| (*x - baseline_x).abs() < 1e-3),
+        "all sideways glyphs must share one rotated baseline X: {rotated_origins:?}"
+    );
+    assert!(
+        rotated_origins
+            .windows(2)
+            .all(|pair| pair[0][1] < pair[1][1]),
+        "sideways glyphs must advance monotonically down the column: {rotated_origins:?}"
+    );
+}
+
+#[test]
+fn vertical_wide_inline_box_expands_column_width_without_negative_x_or_overlap() {
+    let mut cache = font_cache(AHEM);
+    let mut tree = UiTree::new();
+    let rich = RichText::new("A\u{fffc}\nB".into()).with_inline_boxes(vec![InlineBox {
+        id: 7,
+        index: 1,
+        width: 48.0,
+        height: 12.0,
+        baseline: None,
+        vertical_align: VerticalAlign::default(),
+    }]);
+    let id = tree.spawn(
+        NodeKind::RichText(Arc::new(rich)),
+        NodeStyle::default().with(|s| s.height = Length::Px(40.0)),
+    );
+    tree.node_mut(id)
+        .unwrap()
+        .set_text_style(Some(vertical_style()))
+        .unwrap();
+    solve(&mut tree, &mut cache);
+
+    let bounds = tree.bounds(id).unwrap();
+    assert_eq!([bounds.width, bounds.height], [68.0, 40.0]);
+    let boxes: Vec<_> = cache.inline_boxes(&tree, id).collect();
+    assert_eq!(boxes, [(7, fret_render::Rect::new(20.0, 16.0, 48.0, 12.0))]);
+
+    let mut draw = DrawList::new();
+    extract_draw_list(
+        &tree,
+        id,
+        &mut cache,
+        &mut PaintCache::new(),
+        1.0,
+        &mut draw,
+    );
+    let glyphs = draw.glyphs();
+    assert_eq!(glyphs.len(), 2);
+    // Column 0 center is x = 44.0 (20..68); column 1 center is x = 10.0 (0..20).
+    // Ahem glyph origin is centered -8px from column center -> 36.0 and 2.0.
+    assert!((glyphs[0].x - 36.0).abs() < 0.01);
+    assert!((glyphs[1].x - 2.0).abs() < 0.01);
+
+    // Single-column wide inline box must never produce negative X.
+    let single_rich = RichText::new("A\u{fffc}".into()).with_inline_boxes(vec![InlineBox {
+        id: 8,
+        index: 1,
+        width: 48.0,
+        height: 12.0,
+        baseline: None,
+        vertical_align: VerticalAlign::default(),
+    }]);
+    let single_id = tree.spawn(
+        NodeKind::RichText(Arc::new(single_rich)),
+        NodeStyle::default().with(|s| s.height = Length::Px(40.0)),
+    );
+    tree.node_mut(single_id)
+        .unwrap()
+        .set_text_style(Some(vertical_style()))
+        .unwrap();
+    solve(&mut tree, &mut cache);
+    assert_eq!(tree.bounds(single_id).unwrap().width, 48.0);
+    let single_boxes: Vec<_> = cache.inline_boxes(&tree, single_id).collect();
+    assert_eq!(
+        single_boxes,
+        [(8, fret_render::Rect::new(0.0, 16.0, 48.0, 12.0))]
+    );
+}
+
+#[test]
+fn vertical_max_lines_caps_displayed_columns_while_preserving_full_metrics() {
+    let mut cache = font_cache(AHEM);
+    let mut tree = UiTree::new();
+    let text = "A\u{fffc}\nB\u{fffc}";
+    let first_box = text.find('\u{fffc}').unwrap();
+    let b_pos = text.find('B').unwrap();
+    let second_box = text.rfind('\u{fffc}').unwrap();
+    let rich = RichText::new(text.into())
+        .with_spans(vec![
+            TextSpan::new(0..1).with_link_id(Some("col-0".into())),
+            TextSpan::new(b_pos..b_pos + 1).with_link_id(Some("col-1".into())),
+        ])
+        .with_inline_boxes(vec![
+            InlineBox {
+                id: 1,
+                index: first_box,
+                width: 10.0,
+                height: 10.0,
+                baseline: None,
+                vertical_align: VerticalAlign::default(),
+            },
+            InlineBox {
+                id: 2,
+                index: second_box,
+                width: 10.0,
+                height: 10.0,
+                baseline: None,
+                vertical_align: VerticalAlign::default(),
+            },
+        ]);
+    let id = tree.spawn(
+        NodeKind::RichText(Arc::new(rich)),
+        NodeStyle::default().with(|s| s.height = Length::Px(40.0)),
+    );
+    tree.node_mut(id)
+        .unwrap()
+        .set_text_style(Some(vertical_style().with(|s| {
+            s.max_lines = NonZeroU32::new(1);
+        })))
+        .unwrap();
+    solve(&mut tree, &mut cache);
+
+    let bounds = tree.bounds(id).unwrap();
+    assert_eq!([bounds.width, bounds.height], [20.0, 40.0]);
+    let metrics = cache.full_text_metrics(&tree, id).unwrap();
+    assert_eq!(metrics.lines(), 2);
+    assert_eq!(metrics.size(), [40.0, 26.0]);
+
+    let mut draw = DrawList::new();
+    extract_draw_list(
+        &tree,
+        id,
+        &mut cache,
+        &mut PaintCache::new(),
+        1.0,
+        &mut draw,
+    );
+    assert_eq!(draw.glyphs().len(), 1);
+
+    let boxes: Vec<_> = cache.inline_boxes(&tree, id).collect();
+    assert_eq!(boxes, [(1, fret_render::Rect::new(5.0, 16.0, 10.0, 10.0))]);
+
+    assert_eq!(
+        tree.text_link_at(id, [10.0, 8.0], &mut cache).as_deref(),
+        Some("col-0")
+    );
+    assert_eq!(tree.text_link_at(id, [-10.0, 8.0], &mut cache), None);
+}
+
+#[test]
+fn vertical_modifier_range_distributes_positions_across_cells() {
+    let mut cache = font_cache(AHEM);
+    let mut tree = UiTree::new();
+    let id = tree.spawn(
+        NodeKind::Text("ABCD".into()),
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(20.0);
+            s.height = Length::Px(80.0);
+        }),
+    );
+    tree.node_mut(id)
+        .unwrap()
+        .set_text_style(Some(vertical_style().with(|s| {
+            s.text_modifier_range = Some(TextModifierRange::new(
+                0.0,
+                1.0,
+                0.0,
+                0.5,
+                TextModifierUnit::Char,
+            ));
+        })))
+        .unwrap();
+    solve(&mut tree, &mut cache);
+    let mut draw = DrawList::new();
+    extract_draw_list(
+        &tree,
+        id,
+        &mut cache,
+        &mut PaintCache::new(),
+        1.0,
+        &mut draw,
+    );
+
+    let alphas: Vec<f32> = draw
+        .commands()
+        .iter()
+        .filter_map(|cmd| match *cmd {
+            DrawCmd::GlyphRun { source, .. } => draw.glyph_modulations(source),
+            _ => None,
+        })
+        .flatten()
+        .map(|m| m.color_scale[3])
+        .collect();
+    assert_eq!(alphas, vec![1.0, 1.0, 0.0, 0.0]);
 }

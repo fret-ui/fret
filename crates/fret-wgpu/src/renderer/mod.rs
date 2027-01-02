@@ -463,6 +463,14 @@ pub enum RenderError {
     /// Only public text may be prewarmed.
     #[error("private and sandbox text cannot be prewarmed")]
     RestrictedGlyphPrewarm,
+    /// The shared cache cannot reserve this many distinct dynamic pages.
+    #[error("glyph pin request would hold {requested} pages, limit is {limit}")]
+    GlyphPinLimitExceeded {
+        /// Total pages across all handles including this request.
+        requested: usize,
+        /// Effective ceiling after reserving transient atlas capacity.
+        limit: usize,
+    },
     /// The pipeline cache was created by another renderer.
     #[error("pipeline cache belongs to a different renderer")]
     ForeignPipelineCache,
@@ -802,6 +810,7 @@ struct PrepareSignature {
     draw_list: DrawListCacheKey,
     mode: DistanceFieldMode,
     text_mode: fret_render::TextRenderMode,
+    text_policy: crate::TextRenderPolicy,
     paint_payloads: Option<PaintPayloadCacheKey>,
     logical_size: (f32, f32),
     scale: f32,
@@ -1204,6 +1213,7 @@ pub struct WgpuUiRenderer {
     layer_pipelines: FxHashMap<(PassTargetKey, BlendMode, bool), LayerBlendPipelines>,
     backdrop_pipelines: Option<Box<BackdropPipelines>>,
     admission_limits: GpuAdmissionLimits,
+    text_policy: crate::TextRenderPolicy,
     faces: warmup::Faces<'static>,
     #[cfg(test)]
     collections: usize,
@@ -1326,6 +1336,7 @@ impl WgpuUiRenderer {
             layer_pipelines: FxHashMap::default(),
             backdrop_pipelines: None,
             admission_limits: GpuAdmissionLimits::default(),
+            text_policy: Default::default(),
             faces: Default::default(),
             #[cfg(test)]
             collections: 0,
@@ -1354,6 +1365,16 @@ impl WgpuUiRenderer {
     /// A rejected preparation leaves the last admitted pass available for recording.
     pub fn set_gpu_admission_limits(&mut self, limits: GpuAdmissionLimits) {
         self.admission_limits = limits;
+    }
+
+    /// Sets shared warmup admission for future requests. Live leases remain valid.
+    pub fn set_admission_limits(&mut self, limits: crate::AdmissionLimits) {
+        self.atlas.lock().admission = limits;
+    }
+
+    /// Sets the raster policy for subsequent prepares and warmups on this renderer.
+    pub fn set_text_render_policy(&mut self, policy: crate::TextRenderPolicy) {
+        self.text_policy = policy.normalized();
     }
 
     /// Creates a pipeline cache bound to this renderer's device.

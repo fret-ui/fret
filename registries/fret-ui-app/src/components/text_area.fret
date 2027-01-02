@@ -18,7 +18,8 @@ export skin TextAreaEditorSkin {
 struct TextAreaOptions {
     label: String
     placeholder: String
-    height: Int
+    default_value: String
+    height: Length
     disabled: Bool
     read_only: Bool
     invalid: Bool
@@ -32,7 +33,7 @@ component TextAreaFrame(inout? value: String, options: TextAreaOptions) {
     frame(
         key: "text_area_frame",
         w: 100%,
-        h: max(options.height * 1dp, 4.5rem),
+        h: max(options.height, 4.5rem),
         skin: TextAreaFrameSkin(invalid: options.invalid),
         focus_mode: .click,
         forward_focus: &editor,
@@ -44,6 +45,7 @@ component TextAreaFrame(inout? value: String, options: TextAreaOptions) {
             key: "text_area",
             skin: TextAreaEditorSkin,
             value <=>? value,
+            default_value: options.default_value,
             placeholder: options.placeholder,
             a11y_label: options.label,
             disabled: options.disabled,
@@ -61,12 +63,13 @@ component TextAreaFrame(inout? value: String, options: TextAreaOptions) {
 }
 
 export component TextArea(
-    inout value: String = state(""),
+    inout? value: String,
+    default_value: String = "",
     label: String = t("fret-ui-app-notes"),
     placeholder: String = "",
     description: String = "",
     error: String = "",
-    height: Int = 104,
+    height: Length = 104dp,
     commit: String = "change",
     disabled: Bool = false,
     read_only: Bool = false,
@@ -94,6 +97,7 @@ export component TextArea(
             let options: TextAreaOptions = {
                 label: label,
                 placeholder: placeholder,
+                default_value: default_value,
                 height: height,
                 disabled: disabled,
                 read_only: read_only,

@@ -535,7 +535,7 @@ impl ExprChecker<'_> {
         let int = self.prim(P::Int);
         let u64_ty = self.prim(P::U64);
         match (ctrl, event) {
-            (Overlay | EdgeOverlay, "dismiss")
+            (Overlay | HoverOverlay | EdgeOverlay, "dismiss")
             | (Button | HoldButton, "press")
             | (Typewriter, "advance" | "complete")
             | (Form, "submit") => Some(vec![]),
@@ -617,14 +617,16 @@ impl ExprChecker<'_> {
                     )
                 }
             }
-            (Tabs, "close") | (TreeView, "activate") | (SlotTransfer, "pickup" | "cancel") => {
+            (Tabs, "close")
+            | (TreeView, "activate")
+            | (SlotTransfer, "pickup" | "cancel" | "quick_transfer" | "split_transfer") => {
                 one("key", item?)
             }
             (TreeView, "rename") => Some(vec![
                 (Some("key".into()), item?),
                 (Some("label".into()), text),
             ]),
-            (SlotTransfer, "transfer") => Some(vec![
+            (SlotTransfer, "transfer" | "preview") => Some(vec![
                 (Some("from".into()), item?),
                 (Some("to".into()), item?),
             ]),

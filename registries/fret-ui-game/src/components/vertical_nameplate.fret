@@ -1,0 +1,138 @@
+@fret(1)
+import { GameTokens, hud_backing } from "../tokens.fret"
+
+import { GameViewportTokens } from "../themes/desktop.fret"
+
+import { HudPanelSkin, HudTypography } from "./primitives.fret"
+
+export enum VerticalOrientation { Upright, Mixed }
+
+export skin VerticalNameplateSkin(accent_edge: Bool = true) {
+    ...HudPanelSkin
+    pad_x: $GameTokens.space_sm * $GameViewportTokens.scale
+    pad_y: $GameTokens.space_md * $GameViewportTokens.scale
+    gap: $GameTokens.space_xs * $GameViewportTokens.scale
+    bg: hud_backing($GameTokens.panel)
+    border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
+    when accent_edge {
+        border_top_width: $GameTokens.track_height
+        border_top_color: $GameTokens.accent
+    }
+    when .high_contrast {
+        bg: $GameTokens.curtain
+        border_color: $GameTokens.accent
+        bg_clip: .border_box
+    }
+}
+
+export skin VerticalNameplateTextSkin(
+    orientation: VerticalOrientation = .Upright,
+    crisp: Bool = true,
+) {
+    ...HudTypography
+    writing_mode: .vertical_rl
+    match orientation {
+        .Upright => {
+            text_orientation: .upright
+        },
+        .Mixed => {
+            text_orientation: .mixed
+        },
+    }
+    text_render_mode: .auto
+    when crisp { text_render_mode: .pixel_crisp }
+}
+
+skin VerticalSealSkin {
+    pad_x: $GameTokens.space_xs * $GameViewportTokens.scale
+    pad_y: $GameTokens.space_xs * $GameViewportTokens.scale
+    bg: $GameTokens.high_contrast ? $GameTokens.accent : with_alpha($GameTokens.signal.danger, 0.16)
+    border: {
+        width: $GameTokens.outline_width,
+        color: $GameTokens.high_contrast ? $GameTokens.accent : $GameTokens.signal.danger,
+    }
+    radius: $GameTokens.marker_radius
+    corner_smoothing: 0.0
+    when .high_contrast {
+        bg: $GameTokens.accent
+        border_color: $GameTokens.accent
+    }
+}
+
+/// Vertical RPG character nameplate, seal sidebar, or scroll title using `writing_mode: .vertical_rl`.
+export component VerticalNameplate(
+    title: String,
+    subtitle: String = "",
+    seal: String = "",
+    orientation: VerticalOrientation = .Upright,
+    crisp: Bool = true,
+    accent_edge: Bool = true,
+    max_height: Length = 320dp * $GameViewportTokens.scale,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    let scale = $GameViewportTokens.scale
+    let spoken = subtitle != "" ? f"{title}, {subtitle}" : title
+    col &nameplate(
+        skin: VerticalNameplateSkin(accent_edge: accent_edge),
+        w: .fit,
+        h: clamp(0dp, .fit, max_height),
+        align_x: .center,
+        hit: .none,
+        role: .group,
+        a11y_label: spoken,
+        ...root,
+    ) as export part root: Skin<Paint, Typography> {
+        row(
+            w: .fit,
+            h: clamp(0dp, .fit, 1fr),
+            align_y: .start,
+            gap: $GameTokens.space_xs * scale,
+            hit: .none,
+        ) {
+            if subtitle != "" {
+                text(
+                    subtitle,
+                    skin: VerticalNameplateTextSkin(orientation: orientation, crisp: crisp),
+                    font_size: $GameTokens.font_size.caption * scale,
+                    font_weight: 500,
+                    line_height: $GameTokens.leading_snug,
+                    color: $GameTokens.muted,
+                    a11y: .decorative,
+                ) as export part subtitle: Skin<Paint, Typography>
+            }
+            text(
+                title,
+                skin: VerticalNameplateTextSkin(orientation: orientation, crisp: crisp),
+                role: .heading,
+                heading_level: 2,
+                font_size: $GameTokens.title_size * scale,
+                font_weight: 700,
+                line_height: $GameTokens.leading_tight,
+                letter_spacing: $GameTokens.tracking_wide,
+                color: $GameTokens.ink,
+            ) as export part title: Skin<Paint, Typography>
+        }
+        if seal != "" {
+            frame(
+                skin: VerticalSealSkin,
+                align_x: .center,
+                align_y: .center,
+                hit: .none,
+                a11y: .decorative,
+            ) as export part seal: Skin<Paint, Typography> {
+                text(
+                    seal,
+                    skin: VerticalNameplateTextSkin(orientation: .Upright, crisp: crisp),
+                    font_size: $GameTokens.font_size.caption * scale,
+                    font_weight: 700,
+                    line_height: $GameTokens.leading_none,
+                    color: $GameTokens.high_contrast ? $GameTokens.curtain : $GameTokens.signal.danger,
+                    a11y: .decorative,
+                ) {
+                    when .high_contrast { color: $GameTokens.curtain }
+                }
+            }
+        }
+        slot {}
+    }
+}

@@ -9,6 +9,8 @@ import { IconButton, StudioButtonSkin } from "../icon_button.fret"
 
 import { StudioInputSkin } from "../scrub_number.fret"
 
+import { StudioCollectionScrollBar } from "../scroll_area.fret"
+
 import { studio_glass, studio_instant_motion } from "../studio_surface.fret"
 
 import {
@@ -48,16 +50,21 @@ component AssetPickerResults(
                 color: $StudioTokens.focus.color,
             }
         }
-        scroll_view(
+        scroll_view &tree_results_view(
             w: 1fr,
             h: clamp(32dp, .fit, 168dp),
             axis: .y,
             overscroll: .contain,
             focusable: false,
-        ) as export part studio_asset_picker_popover_viewport: Skin<Paint> {
+        )
+            as export part studio_asset_picker_popover_viewport: Skin<Paint>
+            @portal_host(space: .local, clip: .surface, modal: .surface) {
             host_slot &asset_picker_content(w: 1fr, h: .fit, key: "asset-picker-content")
                 @wire(headless::TreeView::Content) {
                 slot
+            }
+            stack(size: 100%, hit: .passthrough) @portal(to: &tree_results_view) {
+                StudioCollectionScrollBar(label: matches_label)
             }
         }
     }
@@ -79,7 +86,6 @@ component InlinePickerResults(
         key: "studio_asset_picker_list",
         display: hidden ? .none : .auto,
         disabled: disabled,
-        autofocus: !disabled,
         value: selected,
         a11y_label: matches_label,
     ) {
@@ -95,13 +101,15 @@ component InlinePickerResults(
                 color: $StudioTokens.focus.color,
             }
         }
-        scroll_view(
+        scroll_view &inline_results_view(
             w: 1fr,
             h: adapter != null ? 168dp : clamp(32dp, .fit, 168dp),
             axis: .y,
             overscroll: .contain,
             focusable: false,
-        ) @wire(headless::Listbox::Content) {
+        )
+            @wire(headless::Listbox::Content)
+            @portal_host(space: .local, clip: .surface, modal: .surface) {
             if adapter != null {
                 text(
                     t("fret-ui-studio-no-matching-assets"),
@@ -130,6 +138,9 @@ component InlinePickerResults(
                 col(w: 1fr, h: .fit) {
                     slot
                 }
+            }
+            stack(size: 100%, hit: .passthrough) @portal(to: &inline_results_view) {
+                StudioCollectionScrollBar(label: matches_label)
             }
         }
     }
@@ -233,7 +244,7 @@ export component AssetPickerPopoverRoot(
                     query <=>? query,
                     label: label,
                     search_label: search_label,
-                    autofocus: host_tree || is_empty,
+                    autofocus: true,
                     disabled: disabled,
                     can_clear: can_clear,
                 ) {

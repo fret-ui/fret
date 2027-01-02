@@ -365,6 +365,118 @@ export component Main() {
     compiler_catalog(source, [radial]).unwrap();
 }
 
+#[test]
+fn hover_lock_typewriter_and_slot_transfer_outputs_are_read_only_in_the_control_catalog() {
+    let catalog = builtin_descriptor_catalog().unwrap();
+
+    // Dialog must NOT expose hover-lock outputs (only tooltip and hover_card do).
+    let dialog = catalog.get("fret-base", "dialog").unwrap();
+    for key in ["locked", "lock_progress", "stack_depth"] {
+        assert!(dialog.value_output(key).is_none(), "dialog.{key}");
+    }
+    let bad_dialog = r#"@fret(1)
+export component Main() {
+    out locked: Bool = &dlg.locked
+    dialog &dlg {
+        frame @wire(headless::Dialog::Content) as part content
+    }
+}"#;
+    assert!(parse_blueprint(bad_dialog).is_err());
+
+    for (tag, wire_prefix) in [("tooltip", "Tooltip"), ("hover_card", "HoverCard")] {
+        let desc = catalog.get("fret-base", tag).unwrap();
+        for (key, expected_kind) in [
+            ("locked", "Bool"),
+            ("lock_progress", "Ratio"),
+            ("stack_depth", "Int"),
+        ] {
+            let output = desc.value_output(key).unwrap();
+            assert_eq!(output.kind(), expected_kind, "{tag}.{key}");
+            assert_eq!(output.source(), "root", "{tag}.{key}");
+            assert!(desc.effective_property(key).is_none(), "{tag}.{key}");
+        }
+        let source = format!(
+            r#"@fret(1)
+export component Main() {{
+    out locked: Bool = &tip.locked
+    out progress: Ratio = &tip.lock_progress
+    out depth: Int = &tip.stack_depth
+    {tag} &tip {{
+        frame @wire(headless::{wire_prefix}::Trigger) as part trigger
+        frame @wire(headless::{wire_prefix}::Content) as part content
+    }}
+}}"#
+        );
+        parse_blueprint(&source).unwrap();
+        compiler_catalog(&source, [desc]).unwrap();
+        assert!(
+            compiler_catalog(
+                &source.replace("out progress: Ratio", "out progress: Bool"),
+                [desc]
+            )
+            .is_err()
+        );
+        assert!(
+            compiler_catalog(&source.replace("&tip {", "&tip(locked: true) {"), [desc]).is_err()
+        );
+    }
+
+    let typewriter = catalog.get("fret-base", "typewriter").unwrap();
+    for (key, expected_kind) in [
+        ("revealed_chars", "Int"),
+        ("progress", "Ratio"),
+        ("revealing", "Bool"),
+    ] {
+        let output = typewriter.value_output(key).unwrap();
+        assert_eq!(output.kind(), expected_kind, "typewriter.{key}");
+        assert_eq!(output.source(), "root", "typewriter.{key}");
+        assert!(
+            typewriter.effective_property(key).is_none(),
+            "typewriter.{key}"
+        );
+    }
+    let tw_source = r#"@fret(1)
+export component Main() {
+    out chars: Int = &tw.revealed_chars
+    out progress: Ratio = &tw.progress
+    out revealing: Bool = &tw.revealing
+    typewriter &tw(text: "Hello") {
+        text("") @wire(headless::Typewriter::Text) as part text
+    }
+}"#;
+    parse_blueprint(tw_source).unwrap();
+    compiler_catalog(tw_source, [typewriter]).unwrap();
+    assert!(
+        compiler_catalog(
+            &tw_source.replace("out progress: Ratio", "out progress: String"),
+            [typewriter]
+        )
+        .is_err()
+    );
+
+    let slot_transfer = catalog.get("fret-base", "slot_transfer").unwrap();
+    let dragging = slot_transfer.value_output("dragging").unwrap();
+    assert_eq!(dragging.kind(), "Bool");
+    assert_eq!(dragging.source(), "root");
+    assert!(slot_transfer.effective_property("dragging").is_none());
+    let st_source = r#"@fret(1)
+export component Main() {
+    out dragging: Bool = &st.dragging
+    slot_transfer &st {
+        row(item_key: "a") @wire(headless::SlotTransfer::Slot) as part slot
+    }
+}"#;
+    parse_blueprint(st_source).unwrap();
+    compiler_catalog(st_source, [slot_transfer]).unwrap();
+    assert!(
+        compiler_catalog(
+            &st_source.replace("out dragging: Bool", "out dragging: Int"),
+            [slot_transfer]
+        )
+        .is_err()
+    );
+}
+
 const FAMILIES: &str = r#"@fret(1)
 action pressed()
 export component Main() {
@@ -896,14 +1008,14 @@ fn controller_schema_matches_runtime() {
     }
     assert_eq!(
         CONTROLLERS.iter().map(|c| c.roles.len()).sum::<usize>(),
-        226
+        227
     );
     // Pin root and part projection order, semantics, pseudo-state bits and output keys.
     let mut bytes = Vec::new();
     for spec in CONTROL_SPECS.iter() {
         bytes.extend_from_slice(format!("{:?}", spec.projections).as_bytes());
     }
-    assert_eq!(fret_compiler::blake3_64(&bytes), 13122017399297711443);
+    assert_eq!(fret_compiler::blake3_64(&bytes), 12996223178520590741);
     for (c, r) in [(0, 0), (1, 0), (0, 1), (30, 1), (255, 1), (26, 7)] {
         assert!(WireRole::from_ids(c, r).is_none());
     }

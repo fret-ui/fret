@@ -823,3 +823,55 @@ fn floating_splitter_uses_presented_title_and_container_chrome() {
     }
     assert_eq!(original.layout(), solve(&dock, 40.).layout());
 }
+
+#[test]
+fn non_primary_pointer_down_commits_keyboard_splitter_and_escape_dismisses_popup() {
+    for button in [PointerButton::Secondary, PointerButton::Middle] {
+        let mut dock = three_panes();
+        let mut chrome = DockChromeState::new();
+        let mut input = DockInputController::new();
+        let frame = constrained_frame(&dock, 1120., LayoutDirection::Ltr, 280.);
+        input
+            .handle_key(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                SeatId::PRIMARY,
+                &KeyCode::Function(6),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(input.focused_splitter().is_some());
+        assert!(dock.is_resizing());
+
+        let (_, outcome) = input
+            .pointer_down(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                LogicalPoint::new(20., 60.).unwrap(),
+                button,
+                PointerClearance::Unobstructed,
+                &DefaultMetrics,
+            )
+            .unwrap();
+        assert!(outcome.repaint);
+        assert_eq!(input.focused_splitter(), None);
+        assert!(!dock.is_resizing());
+
+        let (&tabs_node, strip) = frame.strips().iter().next().unwrap();
+        chrome.open_popup(tabs_node, strip.header_bounds);
+        assert!(chrome.has_open_popup());
+        let dismissed = input
+            .handle_stroke(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                SeatId::PRIMARY,
+                &fret_core::KeyStroke::logical(KeyCode::Escape, Default::default()),
+            )
+            .unwrap();
+        assert!(dismissed.is_some_and(|o| o.repaint));
+        assert!(!chrome.has_open_popup());
+    }
+}

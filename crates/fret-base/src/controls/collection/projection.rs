@@ -13,6 +13,21 @@ use crate::{
 
 use super::*;
 
+const LISTBOX_TABLE_PROJECTION: [crate::ProjectionSpec; 1] = [project(
+    None,
+    Role::Table,
+    P::INVALID.union(P::READ_ONLY),
+    STATUS,
+)];
+const LISTBOX_GROUP_PROJECTION: [crate::ProjectionSpec; 1] = [project(
+    None,
+    Role::Group,
+    P::INVALID.union(P::READ_ONLY),
+    STATUS,
+)];
+const LISTBOX_ROW_PROJECTION: [crate::ProjectionSpec; 1] =
+    [project(Some(OPTION), Role::Row, P::SELECTED, ROW_STATUS)];
+
 fn authored_hidden(tree: &UiTree, node: NodeId) -> bool {
     tree.layout_display(node) == Some(fret_core::layout::Display::None)
         || tree
@@ -598,7 +613,33 @@ impl Collection {
             root.semantics.multiselectable = self.multiple;
             root.semantics.actions = activatable(control.writable() && active.is_some());
         }
-        projector.project(tree, control.spec, control.root, None, root);
+        if self.kind == ControlKind::Listbox {
+            match tree.authored_semantics(control.root).map(|s| s.role) {
+                Some(Role::Table) => {
+                    projector.project_rules(
+                        tree,
+                        control.root,
+                        &LISTBOX_TABLE_PROJECTION,
+                        None,
+                        root,
+                    );
+                }
+                Some(Role::Group) => {
+                    projector.project_rules(
+                        tree,
+                        control.root,
+                        &LISTBOX_GROUP_PROJECTION,
+                        None,
+                        root,
+                    );
+                }
+                _ => {
+                    projector.project(tree, control.spec, control.root, None, root);
+                }
+            }
+        } else {
+            projector.project(tree, control.spec, control.root, None, root);
+        }
 
         let frozen_input = self.parts.input.filter(|&input| {
             self.exiting
@@ -903,7 +944,21 @@ impl Collection {
                 projector.project(tree, control.spec, node, Some(part), ink);
             }
         }
-        projector.project(tree, control.spec, row.node, Some(OPTION), projection);
+        if self.kind == ControlKind::Listbox
+            && tree
+                .authored_semantics(row.node)
+                .is_some_and(|semantics| semantics.role == Role::Row)
+        {
+            projector.project_rules(
+                tree,
+                row.node,
+                &LISTBOX_ROW_PROJECTION,
+                Some(OPTION),
+                projection,
+            );
+        } else {
+            projector.project(tree, control.spec, row.node, Some(OPTION), projection);
+        }
     }
 
     fn project_command_row(
