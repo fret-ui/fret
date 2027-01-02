@@ -272,6 +272,61 @@ fn tab_close_button_locks_remaining_geometry_until_pointer_leave() {
 }
 
 #[test]
+fn tab_middle_click_locks_remaining_geometry_until_pointer_leave() {
+    let header_only_tabs = TABS
+        .replace(
+            r#"row(key: "one", item_key: "one", align_x: .end, w: 1fr) @wire(headless::Tabs::Tab) as export part tab {
+                    row(key: "close-one", w: 22px, h: 30px, a11y_label: "Close one") @wire(headless::Tabs::Close) as export part close
+                }"#,
+            r#"row(key: "one", item_key: "one", closable: true, w: 1fr, h: 30px) @wire(headless::Tabs::Tab) as export part tab"#,
+        )
+        .replace(
+            r#"row(key: "two", item_key: "two", align_x: .end, w: 1fr) @wire(headless::Tabs::Tab) as export part tab {
+                    row(key: "close-two", w: 22px, h: 30px, a11y_label: "Close two") @wire(headless::Tabs::Close) as export part close
+                }"#,
+            r#"row(key: "two", item_key: "two", closable: true, w: 1fr, h: 30px) @wire(headless::Tabs::Tab) as export part tab"#,
+        );
+    for source in [TABS, header_only_tabs.as_str()] {
+        let mut scene = Scene::new(
+            source,
+            &[
+                ("first", true.into()),
+                ("second", true.into()),
+                ("wider", false.into()),
+            ],
+        );
+        let one_width = scene.bounds("one").width;
+        let three_width = scene.bounds("three").width;
+        let hit = scene.point("one");
+        let pointer = PointerId::Mouse;
+        scene.input(PointerPhase::Down(PointerButton::Middle).at(pointer, hit));
+        assert!(
+            scene
+                .input(PointerPhase::Up(PointerButton::Middle).at(pointer, hit))
+                .consumed
+        );
+        assert_tab_closed(&mut scene, "one");
+        scene.set("first", false.into());
+        assert_eq!(scene.bounds("two").width, one_width);
+        assert_eq!(scene.bounds("three").width, three_width);
+
+        // Rapid second middle-click at the exact same coordinate closes the shifted tab.
+        scene.input(PointerPhase::Down(PointerButton::Middle).at(pointer, hit));
+        assert!(
+            scene
+                .input(PointerPhase::Up(PointerButton::Middle).at(pointer, hit))
+                .consumed
+        );
+        assert_tab_closed(&mut scene, "two");
+        scene.set("second", false.into());
+        assert_eq!(scene.bounds("three").width, three_width);
+
+        scene.leave();
+        assert_eq!(scene.bounds("three").width, 310.0);
+    }
+}
+
+#[test]
 fn tab_close_width_lock_waits_for_the_mouse_that_closed_the_tab() {
     let mut scene = tabs();
     let width = scene.bounds("three").width;
