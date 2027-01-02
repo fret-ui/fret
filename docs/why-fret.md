@@ -118,9 +118,10 @@ Optional `fret-cpu` rasterizes the same `DrawList` into caller-owned pixel buffe
 GPU driver. It redraws up to three dirty rectangles per `DamageRegion`. The warmed 800 × 600
 single-node move measured **73.7 µs median** over 64 samples with zero heap allocations. That
 timing includes the node update, draw extraction and software rasterization.
-With `backend-cpu`, `fret-host` presents through `softbuffer` on desktop. In the browser,
-`HostBackend::Auto` tries WebGPU and falls back to Canvas2D if initialization fails. 3D
-`RenderSlot` interleaving and custom WGSL use `fret-wgpu`.
+`fret-host` enables both `backend-wgpu` and `backend-cpu` by default: `HostBackend::Auto`
+prefers WGPU and falls back to CPU (`IOSurface`, Win32 DIB, X11 MIT-SHM, or `softbuffer`
+on desktop; Canvas2D in the browser). Select `fret`'s `host-cpu` feature for a CPU-only
+build with zero `wgpu`/`naga` dependency. 3D `RenderSlot` interleaving and custom WGSL use `fret-wgpu`.
 [CPU damage test](../crates/fret-cpu/tests/damage.rs) |
 [CPU renderer](../crates/fret-cpu/README.md) | [Host backend selection](../crates/fret-host/README.md#software-rendering)
 
@@ -130,7 +131,7 @@ Run from the repository root. The editor command uses an offscreen `wgpu` adapte
 
 ```bash
 cargo test --release -p fret-host --test phantom_hud warmed_frame_has_no_heap_allocations -- --nocapture
-cargo run --release -p fret-host --example editor -- --headless
+cargo run --release -p fret-host --features dev --example editor -- --headless
 cargo test --release -p fret-cpu --test damage warmed_incremental_frame_allocates_nothing -- --nocapture
 ```
 

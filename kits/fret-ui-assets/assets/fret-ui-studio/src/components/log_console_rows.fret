@@ -58,11 +58,7 @@ export skin StudioLogTimeSkin {
 }
 
 export skin StudioLogSeveritySkin(level: LogSeverity = .Info) {
-    color: match level {
-        .Info => $StudioTokens.text.muted,
-        .Success => mix_color($StudioTokens.status.success, $StudioTokens.text.secondary, 0.35),
-        _ => level_ink(level),
-    }
+    color: match level { .Info => $StudioTokens.text.muted, _ => level_ink(level) }
     bg: match level {
         .Info => .transparent,
         .Warning => $StudioTokens.status.warning_tint,
@@ -148,12 +144,12 @@ export component LogRow(
     single_line: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
-    let meta_width = max(64dp, 4rem)
+    let meta_width = clamp(44dp, 3.5rem, 64dp)
     col(w: 1fr, pad_x: $StudioTokens.space.sm, ...root) as export part entry: Skin<Paint> {
         flow(w: 1fr, dir: .row, wrap: !single_line, align_y: .start, gap: $StudioTokens.space.md)
             @container(axis: .inline) {
             row(
-                w: clamp(0dp, max(64dp, 6.25rem), 100%),
+                w: clamp(48dp, 4.75rem, 84dp),
                 h: clamp(max(stream_height($env.pointer_coarse), 1.4rem), .fit, .unbounded),
                 align_y: .center,
             ) {

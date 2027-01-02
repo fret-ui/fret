@@ -42,18 +42,18 @@ WEB_NATIVE_COMMANDS = {
     "water_tracker": "cargo run -p fret-host --example water_tracker",
     "node-graph": "cargo run -p fret-host --example node_graph",
     "rich-editor": "cargo run -p fret-host --example rich_document",
-    "studio": "cargo run -p fret-host --example editor",
+    "studio": "cargo run -p fret-host --features dev --example editor",
     "three-kingdoms": "cargo run -p fret-host --example three_kingdoms_menu",
     "streaming_ui": "cargo run -p fret-host --example streaming_ui",
     "phantom-hud": "cargo run -p fret-host --example phantom_hud",
     "sandbox": "cargo run -p fret-wgpu --example embedded_3d_sandbox",
-    "gallery": "cargo run -p fret-host --example gallery",
+    "gallery": "cargo run -p fret-host --features dev --example gallery",
 }
 STARTERS = {
     "hello_counter": "cargo run -p fret --example hello_counter --features base,source,host",
     "settings-starter": "cargo run --manifest-path examples/settings-starter/Cargo.toml",
-    "editor": "cargo run -p fret-host --example editor",
-    "live_hud": "cargo run -p fret-host --example live_hud",
+    "editor": "cargo run -p fret-host --features dev --example editor",
+    "live_hud": "cargo run -p fret-host --features dev --example live_hud",
 }
 REQUIRED_FILES = (
     "index.html",

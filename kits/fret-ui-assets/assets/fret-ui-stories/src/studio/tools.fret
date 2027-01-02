@@ -110,15 +110,35 @@ export component Story() {
             }
         }
         text(f"Last action: {selection}", role: .status, selectable: true)
-        studio::SplitPanel(h: 140dp) {
+        studio::SplitPanel(h: 148dp) {
             fill first {
                 studio::CanvasEditors(framed: false)
             }
             fill second {
-                text("Preview", font_size: $studio::StudioTokens.font.size_sm)
+                col(
+                    w: 1fr,
+                    h: 1fr,
+                    pad: $studio::StudioTokens.space.md,
+                    bg: $studio::StudioTokens.surface.viewport,
+                    align_x: .center,
+                    align_y: .center,
+                ) {
+                    text(
+                        "Preview",
+                        font_size: $studio::StudioTokens.font.size_sm,
+                        color: $studio::StudioTokens.text.secondary,
+                    )
+                }
             }
         }
-        studio::DevTools(h: 160dp)
+        studio::DevTools(
+            h: 236dp,
+            elements: [
+                { id: 1u64, label: "WorkspaceRoot", branch: true, expanded: true },
+                { id: 2u64, label: "ViewportPane", indent: 12dp, selected: true },
+                { id: 3u64, label: "InspectorDock", indent: 12dp },
+            ],
+        )
         studio::DevToolsElement()
         studio::StudioScrollArea(label: "Activity", h: 48dp, visibility: .always) {
             fill {

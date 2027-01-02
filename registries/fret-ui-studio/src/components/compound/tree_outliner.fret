@@ -155,10 +155,11 @@ export component TreeOutlinerRoot(
                 stack(w: 1fr, h: 100%) {
                     frame(
                         anchor: .top_start,
-                        size: 0dp,
+                        size: 1px,
+                        display: show_guides ? .auto : .none,
                         hit: .none,
                         a11y: .decorative,
-                        opacity: show_guides ? 1.0 : 0.0,
+                        opacity: 0.0,
                     ) @wire(headless::TreeView::Indent) {}
                     scroll_view &rows(
                         skin: StudioOutlinerViewportSkin,
@@ -185,8 +186,11 @@ export component TreeOutlinerRoot(
                                 }
                             }
                         } else {
-                            host_slot(w: 1fr, h: .fit, key: "outliner-content")
-                                @wire(headless::TreeView::Content)
+                            host_slot(
+                                w: 1fr,
+                                h: clamp(1dp, .fit, .unbounded),
+                                key: "outliner-content",
+                            ) @wire(headless::TreeView::Content)
                         }
                         if !suspended {
                             stack(size: 100%, hit: .passthrough) @portal(to: &rows) {

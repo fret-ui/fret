@@ -5,8 +5,13 @@ import {
     HudFocusSkin,
     HudLabel,
     HudPanelSkin,
+    HudSafeBand,
+    HudSafeEdgeInsetSkin,
     hud_fade_in,
     hud_fade_out,
+    hud_safe_applied,
+    hud_surface_bg,
+    hud_surface_blur,
 } from "@fret_ui/game"
 
 skin SeatModalEnterMotionSkin {
@@ -42,6 +47,7 @@ export component SeatModalHost(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     event dismiss()
+    consume hud_safe_applied as safe_applied
     let opaque_scrim = reduced_transparency || $env.prefers_reduced_transparency
 
     stack &pane(w: .fill, h: .fill, hit: .passthrough, ...root)
@@ -54,10 +60,8 @@ export component SeatModalHost(
                 w: .fill,
                 h: .fill,
                 anchor: .center,
-                pad: $GameTokens.space_sm * $GameViewportTokens.scale,
-                align_x: .center,
-                align_y: .center,
                 bg: opaque_scrim ? $GameTokens.curtain : $GameTokens.scrim,
+                backdrop_blur: hud_surface_blur($GameTokens.scrim_blur, opaque_scrim),
                 hit: .opaque,
                 layer: .modal,
                 typography_boundary: .reset,
@@ -70,30 +74,57 @@ export component SeatModalHost(
                 a11y_label: title,
             ) @portal(to: &pane) as export part modal: Skin<Paint, Motion> {
                 on dismiss => emit self::dismiss()
-                scroll_view &dialog(
-                    axis: .y,
-                    overscroll: .contain,
-                    w: clamp(0dp, 100%, $GameTokens.menu_width * $GameViewportTokens.scale),
-                    h: clamp(0dp, .fit, 100%),
-                    skin: [HudPanelSkin, HudFocusSkin, SeatModalEnterMotionSkin],
-                    pad: 0dp,
-                    gap: 0dp,
-                ) @focus(remember: true) as export part dialog: Skin<Paint, Typography, Motion> {
+                col(
+                    size: .fill,
+                    skin: HudSafeEdgeInsetSkin(
+                        top: true,
+                        bottom: true,
+                        start: true,
+                        end: true,
+                        band: .Action,
+                        respect: !safe_applied,
+                    ),
+                ) {
                     col(
-                        w: .fill,
-                        h: .fit,
-                        pad: $GameTokens.space_md * $GameViewportTokens.scale,
-                        gap: $GameTokens.space_sm * $GameViewportTokens.scale,
+                        size: .fill,
+                        pad: $GameTokens.space_sm * $GameViewportTokens.scale,
+                        align_x: .center,
+                        align_y: .center,
                     ) {
-                        HudLabel(
-                            label: title,
-                            heading: true,
-                            role: .heading,
-                            heading_level: 2,
-                            line_height: $GameTokens.leading_snug,
-                            letter_spacing: $GameTokens.tracking_tight,
+                        scroll_view &dialog(
+                            axis: .y,
+                            overscroll: .contain,
+                            w: clamp(0dp, 100%, $GameTokens.menu_width * $GameViewportTokens.scale),
+                            h: clamp(0dp, .fit, 100%),
+                            skin: [HudPanelSkin, HudFocusSkin, SeatModalEnterMotionSkin],
+                            bg: hud_surface_bg(
+                                $GameTokens.panel_translucent,
+                                $GameTokens.curtain,
+                                opaque_scrim,
+                            ),
+                            backdrop_blur: hud_surface_blur($GameTokens.panel_blur, opaque_scrim),
+                            pad: 0dp,
+                            gap: 0dp,
                         )
-                        slot modal {}
+                            @focus(remember: true)
+                            as export part dialog: Skin<Paint, Typography, Motion> {
+                            col(
+                                w: .fill,
+                                h: .fit,
+                                pad: $GameTokens.space_md * $GameViewportTokens.scale,
+                                gap: $GameTokens.space_sm * $GameViewportTokens.scale,
+                            ) {
+                                HudLabel(
+                                    label: title,
+                                    heading: true,
+                                    role: .heading,
+                                    heading_level: 2,
+                                    line_height: $GameTokens.leading_snug,
+                                    letter_spacing: $GameTokens.tracking_tight,
+                                )
+                                slot modal {}
+                            }
+                        }
                     }
                 }
             }

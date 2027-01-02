@@ -103,13 +103,13 @@ export(package) component VectorRow(
 
     let effective_proportional = (has_linked ? linked : proportional) && !wrap_around
     // Each joined field owns a handle, two borders and a readable numeric editor.
-    // Compare in dp. Budget two 1px borders and a 2px inter-field gap.
+    // Compare in dp. Budget two 1px borders and a 4dp inter-field gap.
     let stepper = show_steppers ? ($env.pointer_coarse ? 44 : 22) : 0
     let em = 16.0 * $view.text_a11y_scale
     let axis_min = em + stepper + 2 + max(38.0, 2.25 * em)
-    let pair_min = axis_min * 2 + 2
-    let triple_min = axis_min * 3 + 4
-    let quad_min = pair_min * 2 + 2
+    let pair_min = axis_min * 2 + 4
+    let triple_min = axis_min * 3 + 8
+    let quad_min = pair_min * 2 + 4
     let link_disabled = disabled || read_only || wrap_around
     let high_contrast = $env.prefers_high_contrast || $StudioTokens.high_contrast
     let settings: ScrubSettings = {
@@ -191,14 +191,14 @@ export(package) component VectorRow(
             )
         }
         fill control {
-            col(w: 1fr, gap: $StudioTokens.space.xs, direction: .ltr)
+            col(w: 1fr, gap: $StudioTokens.space.sm, direction: .ltr)
                 as export part axes: Skin<Paint> {
                 flow(
                     w: 1fr,
                     h: .fit,
                     dir: .col,
                     wrap: dimensions == 4,
-                    gap: $StudioTokens.space.xs,
+                    gap: $StudioTokens.space.sm,
                     font_numeric: .tabular,
                 ) {
                     // Keep the vertical sweep gesture available below three 72dp targets.
@@ -217,7 +217,7 @@ export(package) component VectorRow(
                         ) || (pair_min <= 456 && container.w >= 456dp)
                     ) {
                         dir: .row
-                        when dimensions == 4 { gap_y: $StudioTokens.space.xs / 2 }
+                        when dimensions == 4 { gap_y: $StudioTokens.space.sm }
                     }
                     VectorAxisField(
                         axis_label: "X",

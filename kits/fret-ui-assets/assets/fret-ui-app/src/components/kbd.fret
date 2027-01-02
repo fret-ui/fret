@@ -145,9 +145,13 @@ skin KbdSkin(inverted: Bool = false, active: Bool = false) {
             }
         },
         (false, true) => {
-            bg: brand::solid_primary()
-            border_color: brand::solid_primary()
-            color: brand::solid_ink()
+            bg: mix_color(
+                $AppTokens.surface.elevated,
+                brand::solid_primary(),
+                $AppTokens.surface.dark ? 0.14 : 0.08,
+            )
+            border_color: $AppTokens.border.focus
+            color: $AppTokens.text.primary
             when .high_contrast {
                 bg: brand::solid_primary()
                 border_color: brand::solid_primary()

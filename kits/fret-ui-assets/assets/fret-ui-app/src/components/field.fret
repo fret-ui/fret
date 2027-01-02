@@ -13,6 +13,8 @@ export enum FieldMessageMode { Auto, Reserve, ReplaceHint }
 
 export(package) context form_message_mode: FieldMessageMode? = null
 
+export(package) context form_aligned_labels: Bool = false
+
 export(package) skin EditorInk {
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
@@ -137,16 +139,21 @@ export component Field(
 ) wraps headless::Field {
     event change(String)
     consume form_message_mode as inherited_mode
+    consume form_aligned_labels as aligned_labels
     let resolved_mode = message_mode ?? inherited_mode ?? .Auto
     let has_error = error != ""
     let is_invalid = invalid || has_error
     let show_runtime_error = !invalid || has_error || has_slot(error) || required || resolved_mode == .Reserve
     let replace_hint = resolved_mode == .ReplaceHint
     let hide_hint = replace_hint && has_error
-    col &field(
+    flow &field(
         key: "field",
+        dir: aligned_labels ? .row : .col,
+        wrap: false,
         w: 100%,
+        align_y: aligned_labels ? .start : .stretch,
         skin: FieldRootSkin,
+        gap: aligned_labels ? $AppTokens.space.md : $AppTokens.space.sm,
         aria_invalid: is_invalid,
         ...root,
         a11y_label: label,
@@ -160,8 +167,13 @@ export component Field(
             has_error ? &field_error : null
         ),
         aria_errormessage: has_error ? &field_error : null,
-    ) as export part root: Skin<Layout, Paint, Typography> {
+    ) @container(axis: .inline) as export part root: Skin<Layout, Paint, Typography> {
         on change(value: next) => emit self::change(next)
+        when aligned_labels && container.w < 360dp {
+            dir: .col
+            align_y: .stretch
+            gap: $AppTokens.space.sm
+        }
         when is_invalid { aria_invalid: true }
         when .invalid {
             aria_errormessage: &field_error
@@ -171,65 +183,75 @@ export component Field(
             text &field_label(
                 label,
                 key: "field_label",
+                w: aligned_labels ? .split_lead : 100%,
+                pad_top: aligned_labels ? 0.375rem : 0dp,
                 skin: FieldLabelSkin(invalid: is_invalid),
                 overflow_wrap: .anywhere,
             )
                 @wire(headless::Field::Label)
                 as export part label: Skin<Paint, Typography>
-                @visual_from(&field, .invalid, .disabled)
-        }
-        col(w: 100%, display: has_slot() ? .auto : .none)
-            @wire(headless::Field::Input)
-            as export part input: Skin<Paint> {
-            slot(invalid: is_invalid)
-        }
-        if description != "" {
-            text &field_hint(
-                description,
-                key: "field_hint",
-                display: hide_hint ? .none : .auto,
-                skin: FieldDescriptionSkin,
-                overflow_wrap: .anywhere,
-                selectable: true,
-            )
-                as export part description: Skin<Paint, Typography>
                 @visual_from(&field, .invalid, .disabled) {
-                when replace_hint && .invalid { display: .none }
+                when aligned_labels && container.w < 360dp {
+                    w: 100%
+                    pad_top: 0dp
+                }
             }
         }
-        col(w: 100%, display: resolved_mode == .Reserve || has_error ? .auto : .none)
-            @visual_from(&field, .invalid) {
-            when show_runtime_error && .invalid { display: .auto }
-            // Reserve the slot's layout space even when custom feedback spans multiple lines.
-            col &field_error(
-                key: "field_error",
-                w: 100%,
-                h: clamp(1.375rem, .fit, .unbounded),
-                skin: FieldErrorSkin,
-                role: .alert,
-                a11y_label: error,
-                opacity: has_error ? 1.0 : 0.0,
-                hit: has_error ? .auto : .none,
-                aria_hidden: !has_error,
-            )
-                @wire(headless::Field::Error)
-                as export part error: Skin<Paint, Typography>
-                @visual_from(&field, .invalid) {
-                when .invalid {
-                    opacity: 1.0
-                    hit: .auto
-                    aria_hidden: false
+        col(w: aligned_labels ? 1fr : 100%, gap: $AppTokens.space.sm) {
+            when aligned_labels && container.w < 360dp { w: 100% }
+            col(w: 100%, display: has_slot() ? .auto : .none)
+                @wire(headless::Field::Input)
+                as export part input: Skin<Paint> {
+                slot(invalid: is_invalid)
+            }
+            if description != "" {
+                text &field_hint(
+                    description,
+                    key: "field_hint",
+                    display: hide_hint ? .none : .auto,
+                    skin: FieldDescriptionSkin,
+                    overflow_wrap: .anywhere,
+                    selectable: true,
+                )
+                    as export part description: Skin<Paint, Typography>
+                    @visual_from(&field, .invalid, .disabled) {
+                    when replace_hint && .invalid { display: .none }
                 }
-                slot error {
-                    text(
-                        error,
-                        key: description == "" ? "field_hint" : "field_error_text",
-                        w: 100%,
-                        overflow_wrap: .anywhere,
-                        selectable: true,
-                    )
-                        @wire(headless::Field::ErrorText)
-                        as export part error_text: Skin<Paint, Typography>
+            }
+            col(w: 100%, display: resolved_mode == .Reserve || has_error ? .auto : .none)
+                @visual_from(&field, .invalid) {
+                when show_runtime_error && .invalid { display: .auto }
+                // Reserve the slot's layout space even when custom feedback spans multiple lines.
+                col &field_error(
+                    key: "field_error",
+                    w: 100%,
+                    h: clamp(1.375rem, .fit, .unbounded),
+                    skin: FieldErrorSkin,
+                    role: .alert,
+                    a11y_label: error,
+                    opacity: has_error ? 1.0 : 0.0,
+                    hit: has_error ? .auto : .none,
+                    aria_hidden: !has_error,
+                )
+                    @wire(headless::Field::Error)
+                    as export part error: Skin<Paint, Typography>
+                    @visual_from(&field, .invalid) {
+                    when .invalid {
+                        opacity: 1.0
+                        hit: .auto
+                        aria_hidden: false
+                    }
+                    slot error {
+                        text(
+                            error,
+                            key: description == "" ? "field_hint" : "field_error_text",
+                            w: 100%,
+                            overflow_wrap: .anywhere,
+                            selectable: true,
+                        )
+                            @wire(headless::Field::ErrorText)
+                            as export part error_text: Skin<Paint, Typography>
+                    }
                 }
             }
         }

@@ -126,7 +126,7 @@ export component Story() {
                     }
                     app::CollapsibleRoot(open <=> details_open) {
                         row(w: 100%, distribute: .space_between, align_y: .center) {
-                            text("Release artifacts (3 files)", font_weight: 500)
+                            text("Release artifacts (2 files)", font_weight: 500)
                             app::CollapsibleTrigger(attached: true) {
                                 app::Button(
                                     label: details_open ? "Hide files" : "Show files",

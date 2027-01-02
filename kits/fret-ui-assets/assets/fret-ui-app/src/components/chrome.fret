@@ -7,6 +7,60 @@ import { AppTokens } from "../themes/light.fret"
 
 import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
+import { LayoutOrientation } from "./separator.fret"
+
+export(package) context attached_buttons: Bool = false
+
+export(package) context attached_button_orientation: LayoutOrientation? = null
+
+export(package) context attached_button_radius: Length? = null
+
+/// Single-variant `@item_group` horizontal strip skin (runtime params only = 1 LUT entry).
+export(package) skin JoinedHorizontalSkin(
+    seam_width: Length = 0px,
+    seam_color: Color = #00000000,
+    hc_seam_color: Color = #00000000,
+    outer_radius: Length = radii::radius_lg(),
+) {
+    radius: 0dp
+    corner_smoothing: radii::radius_smoothing()
+    when .first_item { radius_start: outer_radius }
+    when .last_item { radius_end: outer_radius }
+    when !.first_item {
+        border_start_width: seam_width
+        when !.selected {
+            border_start_color: seam_color
+            when .high_contrast { border_start_color: hc_seam_color }
+        }
+    }
+    when .hover { z_index: 1 }
+    when .focus_visible_within { z_index: 10 }
+    when .disabled && .focus_visible_within { z_index: 10 }
+}
+
+/// Single-variant `@item_group` vertical strip skin (runtime params only = 1 LUT entry).
+export(package) skin JoinedVerticalSkin(
+    seam_width: Length = 0px,
+    seam_color: Color = #00000000,
+    hc_seam_color: Color = #00000000,
+    outer_radius: Length = radii::radius_lg(),
+) {
+    radius: 0dp
+    corner_smoothing: radii::radius_smoothing()
+    when .first_item { radius_top: outer_radius }
+    when .last_item { radius_bottom: outer_radius }
+    when !.first_item {
+        border_top_width: seam_width
+        when !.selected {
+            border_top_color: seam_color
+            when .high_contrast { border_top_color: hc_seam_color }
+        }
+    }
+    when .hover { z_index: 1 }
+    when .focus_visible_within { z_index: 10 }
+    when .disabled && .focus_visible_within { z_index: 10 }
+}
+
 export(package) fn action_button_height(coarse: Bool) -> Length = app_target(
     coarse,
     $AppDensityTokens.control.height,

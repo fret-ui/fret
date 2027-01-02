@@ -61,22 +61,33 @@ fallbacks available to other applications. For external drops, probe
 `UiTree::accepts_external_mime` before reading the payload. File delivery still
 checks the live target, paths, and size policy.
 
-## Software rendering
+## Feature flags and rendering backends
 
-Enable `fret-host` with `default-features = false` and `features = ["backend-cpu", "system-fonts"]`
-for a software-only build. `HostConfig` defaults to `HostBackend::Auto`. With one backend enabled,
-`Auto` selects that backend. With both enabled, it prefers hardware WGPU and falls back to software
-at startup. With neither enabled, starting a native session returns `HostError::BackendUnavailable`.
-The default feature set enables `backend-wgpu`.
-`HostSession::with_gpu` uses the application's GPU and device recovery hooks.
+`fret-host`'s default feature set is `["backend-wgpu", "backend-cpu", "complex-scripts", "system-fonts"]`:
+it ships production-clean (no `.fret` parser/compiler, `notify`, or `fret-devtools`) while honoring
+`HostConfig`'s default `HostBackend::Auto` (prefer hardware WGPU and fall back to CPU at startup
+when no GPU adapter is available).
+
+- Enable `dev` (or individually `hot-reload`, `devtools`, `source`) during development for
+  file-watched `.fret` reloading and the F12 Visual UI Inspector.
+- Use `default-features = false` with `features = ["backend-cpu", "complex-scripts", "system-fonts"]`
+  (or `fret = { features = ["host-cpu"] }`) for a CPU-only build with zero `wgpu`/`naga` dependency.
+- Use `default-features = false` with `features = ["backend-wgpu", "complex-scripts", "system-fonts"]`
+  (or `fret = { features = ["host-wgpu"] }`) for a GPU-only build without the software fallback.
+- With neither backend enabled, starting a native session returns `HostError::BackendUnavailable`.
+  `HostSession::with_gpu` uses the application's GPU and device recovery hooks.
+
+## Software rendering
 
 Use `HostApp::before_cpu_frame` to update software resources through
 `SharedCpuContext::renderer_mut()`, and `HostApp::cpu_presented` to read software
 frame statistics. Mutating the shared renderer refreshes each window on its next frame.
 Include affected surfaces in `FrameRequests::siblings` to schedule those frames.
 
-Desktop software windows use softbuffer and present opaque RGB. Translucent pixels are
-composited over black. In the browser, await `BrowserPresenter::new(canvas, HostBackend::Auto)`
+Desktop software windows present through native persistent buffers (`IOSurface` on macOS,
+Win32 DIB on Windows, X11 MIT-SHM on Linux) with automatic `softbuffer` fallback on Wayland or
+constrained displays, presenting opaque RGB (translucent pixels are composited over black). In
+the browser, await `BrowserPresenter::new(canvas, HostBackend::Auto)`
 before acquiring a rendering context for the canvas. Enable `backend-wgpu` for WebGPU or
 `backend-cpu` for Canvas2D. With both features enabled, `Auto` tries WebGPU and falls back
 to Canvas2D. Select `HostBackend::Cpu` to start directly in Canvas2D. The application drives

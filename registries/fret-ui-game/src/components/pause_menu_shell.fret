@@ -42,6 +42,7 @@ export component PauseMenuShell(
             PauseMenuSurface(
                 content_pad_x: $GameTokens.space_md * $GameViewportTokens.scale,
                 content_pad_y: $GameTokens.space_sm * $GameViewportTokens.scale,
+                reduced_transparency: reduced_transparency,
                 line_height: $GameTokens.leading_snug,
             ) as export part panel = game_pause_menu_shell_panel {
                 PauseMenuShellTitle()

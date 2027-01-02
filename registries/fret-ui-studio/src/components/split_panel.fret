@@ -21,9 +21,10 @@ export skin SplitHandleSkin(vertical: Bool = false) {
         )
     }
     when .focus_visible {
+        // Keep the focus ring visible when a split ancestor clips outward overflow.
         outline: {
             width: $StudioTokens.focus.width,
-            offset: $StudioTokens.focus.offset,
+            offset: -1px,
             color: $StudioTokens.focus.color,
         }
     }
@@ -31,7 +32,9 @@ export skin SplitHandleSkin(vertical: Bool = false) {
         border_color: $StudioTokens.border.subtle
         cursor: .default
     }
-    when .reduced_motion { @transition(prop: .border_color, duration: 0ms, curve: .linear) }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+    }
 }
 
 export component SplitPanel(
@@ -76,6 +79,7 @@ export component SplitPanel(
         stack &handle(
             w: vertical ? 1fr : $StudioTokens.border.divider_width,
             h: vertical ? $StudioTokens.border.divider_width : 1fr,
+            z_index: 1,
             hit_slop: handle_hit_slop,
             opacity: quiet_handle ? 0.0 : 1.0,
             a11y_label: label,

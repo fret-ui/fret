@@ -3,7 +3,7 @@ import { StudioTokens } from "../../themes/dark.fret"
 
 import { StudioDensityTokens, studio_target } from "../../themes/density.fret"
 
-import { Icons } from "@fret_ui/icons"
+import { Icon, Icons } from "@fret_ui/icons"
 
 import {
     studio_aligned_labels,
@@ -38,12 +38,9 @@ export component PropertyRowRoot(
     read_only: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
-    consume studio_label_ratio as ratio
-    col(
-        skin: [InspectorSurfaceSkin, StudioPropertyRowSkin],
-        ...root,
-        split_scope: { ratio: ratio, min: 72dp, max: 220dp, min_field: 96dp, leaf_min: 0dp },
-    )
+    consume studio_aligned_labels as aligned
+    let standalone: Size = clamp(72dp, 38%, 220dp)
+    col(skin: [InspectorSurfaceSkin, StudioPropertyRowSkin], ...root)
         @state_scope(property_row)
         as export part studio_property_row_root: Skin<Paint>
         @container(axis: .inline) {
@@ -65,10 +62,21 @@ export component PropertyRowRoot(
                 slot actions
             }
         }
-        col &detail(w: 1fr, display: reason != "" || has_slot(reason) ? .auto : .none) {
-            slot reason {
-                if reason != "" {
-                    PropertyRowReason()
+        row &detail(
+            w: 1fr,
+            gap: $StudioTokens.space.sm,
+            pad_top: 2dp,
+            pad_bottom: $StudioTokens.space.sm,
+            display: reason != "" || has_slot(reason) ? .auto : .none,
+        ) {
+            frame(w: aligned ? .split_lead : standalone, h: 1px, hit: .none, a11y: .decorative) {
+                when container.w < 300dp { display: .none }
+            }
+            col(w: 1fr) {
+                slot reason {
+                    if reason != "" {
+                        PropertyRowReason()
+                    }
                 }
             }
         }
@@ -105,7 +113,9 @@ export component PropertyRowMarker() {
     consume property_overridden as overridden
     frame(
         w: 2px,
-        h: $StudioDensityTokens.density.row,
+        h: $StudioDensityTokens.density.row - 6dp,
+        radius: $StudioTokens.radius.full,
+        corner_smoothing: 0.0,
         bg: overridden ? $StudioTokens.override.bar : .transparent,
         hit: .none,
         a11y: .decorative,
@@ -151,10 +161,24 @@ export component PropertyRowActions(
         opacity: show_actions ? 1.0 : 0.0,
         ...root,
     ) as export part studio_property_row_actions: Skin<Paint> {
+        @transition(prop: .opacity, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+        when .reduced_motion || .high_contrast {
+            @transition(prop: .opacity, duration: 0ms, curve: .linear)
+        }
         when scope::property_row.hover || scope::property_row.focus_within || scope::property_row.selected || scope::property_row.active || .hover || .focus_within {
             opacity: 1.0
         }
         slot {
+            if read_only {
+                row(w: extent, h: extent, align_x: .center, align_y: .center) {
+                    Icon(
+                        glyph: $Icons.lock,
+                        size: 13dp,
+                        color: $StudioTokens.text.muted,
+                        a11y_label: t("fret-ui-studio-read-only"),
+                    )
+                }
+            }
             PropertyActionButton(
                 mark: keyframe_state,
                 field_name: label,
@@ -165,12 +189,12 @@ export component PropertyRowActions(
             ) {
                 on activate => emit self::keyframe()
             }
-            if can_reset && overridden {
+            if can_reset && overridden && !read_only {
                 PropertyActionButton(
                     label: t("fret-ui-studio-reset-label", args: { label: label }),
                     icon: $Icons.reset,
                     icon_color: $StudioTokens.override.bar,
-                    disabled: read_only || disabled,
+                    disabled: disabled,
                 ) {
                     on activate => emit self::reset()
                 }
@@ -184,8 +208,8 @@ export component PropertyRowReason(...root: Props<Layout, Paint, Typography>) {
     text(
         reason,
         w: 1fr,
-        pad_start: $StudioTokens.space.sm,
         font_size: $StudioTokens.font.xs,
+        line_height: $StudioTokens.font.leading_snug,
         color: $StudioTokens.text.secondary,
         overflow_wrap: .anywhere,
         selectable: true,

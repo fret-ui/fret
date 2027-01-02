@@ -13,8 +13,13 @@ import {
 export { studio_dark as dark } from "@fret_ui/studio"
 
 skin InspectorInputSkin {
-    h: clamp($StudioDensityTokens.density.input, .fit, 64dp)
+    h: clamp(
+        max($StudioDensityTokens.density.input, $StudioTokens.font.size_md * 1.4 + 8dp),
+        .fit,
+        64dp,
+    )
     pad_x: $StudioTokens.space.sm
+    pad_y: $StudioTokens.control.padding_y
     bg: $StudioTokens.surface.input
     color: $StudioTokens.text.primary
     text_style: $StudioTokens.font.body

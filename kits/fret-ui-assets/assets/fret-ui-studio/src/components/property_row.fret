@@ -37,6 +37,7 @@ export(package) skin InspectorSurfaceSkin {
 
 export(package) skin PropertyLabelSkin(modified: Bool = false, disabled: Bool = false) {
     color: $StudioTokens.text.secondary
+    line_height: $StudioTokens.font.leading_snug
     when modified { color: $StudioTokens.text.primary }
     when disabled || .disabled { color: $StudioTokens.text.disabled }
 }
@@ -75,6 +76,7 @@ export component PropertyGroup(
         w: 1fr,
         h: .fit,
         gap: $StudioTokens.space.xs,
+        pad_end: $StudioTokens.space.sm,
         skin: InspectorSurfaceSkin,
         ...root,
         split_scope: { ratio: label_ratio, min: 72dp, max: 220dp, min_field: 96dp, leaf_min: 0dp },
@@ -106,7 +108,7 @@ export(package) component PropertyEditor(...root: Props<Layout, Paint, A11y>) wr
     }
 }
 
-component KeyframeDiamond(label: String, mark: KeyframeState) {
+component KeyframeDiamond(label: String, mark: KeyframeState, disabled: Bool = false) {
     let caption = match mark {
         .Keyed => t("fret-ui-studio-keyed"),
         .Animated => t("fret-ui-studio-animated"),
@@ -118,8 +120,9 @@ component KeyframeDiamond(label: String, mark: KeyframeState) {
         w: 9dp,
         h: 9dp,
         transform: { rotate: 45deg },
-        bg: mark == .Keyed ? keyframe_ink(mark) : .transparent,
+        bg: mark == .Keyed || mark == .Driven ? keyframe_ink(mark) : .transparent,
         border: { width: 1.5dp, color: keyframe_ink(mark) },
+        opacity: disabled ? $StudioTokens.control.disabled_opacity : 1.0,
         hit: .none,
         a11y_role: .status,
         a11y_label: f"{label}: {caption}",
@@ -148,8 +151,8 @@ export(package) component PropertyActionButton(
         disabled: disabled,
     ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
-        if mark == .Keyed || mark == .Animated {
-            KeyframeDiamond(label: field_name, mark: mark)
+        if mark == .Keyed || mark == .Animated || mark == .Driven {
+            KeyframeDiamond(label: field_name, mark: mark, disabled: disabled)
         } else {
             Icon(
                 glyph: icon,
@@ -189,16 +192,16 @@ export component PropertyRow(
     consume studio_label_ratio as ratio
 
     let standalone_label_width: Size = clamp(72dp, 38%, 220dp)
-    let show_reset = overridden && can_reset
+    let show_reset = overridden && can_reset && !read_only
     let keyed = keyframe_state != .None
     let action_extent = studio_target($env.pointer_coarse, $StudioDensityTokens.density.row) + $StudioTokens.space.sm
-    let has_mark = can_keyframe || keyframe_state == .Keyed || keyframe_state == .Animated
+    let has_mark = can_keyframe || keyframe_state == .Keyed || keyframe_state == .Animated || keyframe_state == .Driven
     let revealed_extent = (show_reset ? action_extent : 0dp) + (has_mark ? action_extent : 0dp) + (
         read_only ? action_extent : 0dp
     )
     let field_min = max(72dp, 4.5rem) + revealed_extent + $StudioTokens.space.sm
     let accessory_min = field_min + min(220dp, max(72dp, field_min * ratio / max(0.1, 1.0 - ratio)))
-    let action_budget = channels == 3 ? action_extent * 3 : revealed_extent
+    let action_budget = revealed_extent
     // Round the required inline space up to a static container query band.
     let editor_min = max(216dp, 180dp * $view.text_a11y_scale) + action_budget + $StudioTokens.space.sm
     let inline_min = editor_min + min(220dp, max(72dp, editor_min * ratio / max(0.1, 1.0 - ratio)))
@@ -286,6 +289,14 @@ export component PropertyRow(
                     hit: .passthrough,
                     opacity: show_actions ? 1.0 : 0.0,
                 ) @visual_from(&property, .hover, .focused, .selected, .active) {
+                    @transition(
+                        prop: .opacity,
+                        duration: $StudioTokens.motion.hover_duration,
+                        curve: .ease_out,
+                    )
+                    when .reduced_motion || .high_contrast {
+                        @transition(prop: .opacity, duration: 0ms, curve: .linear)
+                    }
                     when channels == 3 { anchor: .top_end }
                     when channels != 3 {
                         when container.w < 224dp || (container.w < 280dp && accessory_min > 224dp) || (
@@ -346,42 +357,41 @@ export component PropertyRow(
                         ) as export part keyframe = trigger: Skin<Paint> {
                             on activate => emit self::keyframe()
                         }
-                    } else if keyframe_state == .Keyed || keyframe_state == .Animated {
+                    } else if keyframe_state == .Keyed || keyframe_state == .Animated || keyframe_state == .Driven {
                         row(w: action_extent - $StudioTokens.space.sm, align_x: .center) {
-                            KeyframeDiamond(label: label, mark: keyframe_state)
+                            KeyframeDiamond(
+                                label: label,
+                                mark: keyframe_state,
+                                disabled: disabled || read_only,
+                            )
                         }
                     }
                 }
             }
         }
-        if mixed || reason != "" || keyframe_state == .Driven {
+        if mixed || reason != "" {
             row(
                 w: 1fr,
                 gap: $StudioTokens.space.sm,
+                pad_top: 2dp,
+                pad_bottom: $StudioTokens.space.sm,
                 align_y: .center,
                 color: $StudioTokens.text.secondary,
             ) {
+                frame(
+                    w: aligned ? .split_lead : standalone_label_width,
+                    h: 1px,
+                    hit: .none,
+                    a11y: .decorative,
+                ) {}
                 if mixed {
                     text(
                         t("fret-ui-studio-mixed"),
                         key: "mixed",
                         color: $StudioTokens.status.warning,
+                        line_height: $StudioTokens.font.leading_snug,
                         a11y_role: .status,
                         a11y_label: f"{label}: {mixed_label}",
-                    )
-                }
-                if keyframe_state == .Driven {
-                    let status = match keyframe_state {
-                        .Keyed => t("fret-ui-studio-keyed"),
-                        .Animated => t("fret-ui-studio-animated"),
-                        .Driven => t("fret-ui-studio-driven"),
-                        .None => "",
-                    }
-                    text(
-                        status,
-                        color: keyframe_ink(keyframe_state),
-                        a11y_role: .status,
-                        a11y_label: f"{label}: {status}",
                     )
                 }
                 if reason != "" {
@@ -391,6 +401,7 @@ export component PropertyRow(
                             w: 1fr,
                             color: $StudioTokens.text.secondary,
                             font_size: $StudioTokens.font.xs,
+                            line_height: $StudioTokens.font.leading_snug,
                             overflow_wrap: .anywhere,
                             selectable: true,
                         ) as export part reason: Skin<Paint, Typography>

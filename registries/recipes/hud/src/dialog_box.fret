@@ -5,9 +5,10 @@ import {
     HudButton,
     HudLabel,
     HudPanelSkin,
-    hud_backing,
     hud_fade_in,
     hud_fade_out,
+    hud_surface_bg,
+    hud_surface_blur,
 } from "@fret_ui/game"
 
 import { click_ink } from "./cue_profiles.fret"
@@ -38,14 +39,14 @@ export component DialogBox(
     event advance()
     event cancel()
     let has_actions = len(choices) > 0 || show_advance || show_cancel || has_slot(actions)
+    let solid = $env.prefers_reduced_transparency
 
     col &dialog_box(
         skin: HudPanelSkin,
         typography_boundary: .reset,
         w: clamp(0dp, 100%, 560dp * $GameViewportTokens.scale),
-        bg: $env.prefers_reduced_transparency || $GameTokens.high_contrast ? $GameTokens.curtain : hud_backing(
-            $GameTokens.panel,
-        ),
+        bg: hud_surface_bg($GameTokens.panel_translucent, $GameTokens.curtain, solid),
+        backdrop_blur: hud_surface_blur($GameTokens.panel_blur, solid),
         role: .group,
         a11y_label: label,
         ...root,
@@ -146,21 +147,13 @@ export component DialogBox(
                         if show_advance {
                             HudButton(
                                 label: advance_label,
+                                primary: true,
                                 w: clamp(96dp * $GameViewportTokens.scale, .fit, .unbounded),
                                 pad_x: $GameTokens.space_md * $GameViewportTokens.scale,
-                                font_weight: 600,
                                 line_height: $GameTokens.leading_snug,
-                                border: {
-                                    width: $GameTokens.outline_width,
-                                    color: $GameTokens.high_contrast ? $GameTokens.accent : mix_color(
-                                        $GameTokens.outline,
-                                        $GameTokens.accent,
-                                        0.5,
-                                    ),
-                                },
                                 cue_asset: feedback?.asset,
                                 cue_haptic: feedback?.haptic ?? .light,
-                                color: cue == HudCueProfile::Click ? click_ink() : $GameTokens.ink,
+                                color: cue == HudCueProfile::Click ? click_ink() : $GameTokens.high_contrast ? $GameTokens.curtain : $GameTokens.ink,
                             ) as export part advance = trigger: Skin<Paint, Typography, Motion> {
                                 on press => emit self::advance()
                             }

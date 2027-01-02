@@ -50,6 +50,7 @@ export component Story() {
             divider(w: 100%, h: 1px, bg: $app::AppTokens.border.subtle)
             app::ContextMenu(
                 label: "Project actions",
+                attached: true,
                 items: [
                     { id: 2u64, label: "Save draft" },
                     { id: 3u64, label: "Export" },

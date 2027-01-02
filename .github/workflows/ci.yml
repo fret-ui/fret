@@ -129,9 +129,14 @@ jobs:
         run: |
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo clippy --locked -p fret-wgpu --all-targets --features vello -- -D warnings
-          cargo clippy --locked -p fret-host --all-targets --features vello -- -D warnings
+          cargo clippy --locked -p fret-host --all-targets --features dev -- -D warnings
+          cargo clippy --locked -p fret-host --all-targets --features vello,dev -- -D warnings
           cargo clippy --locked -p fret-core --features complex-scripts -- -D warnings
-          cargo clippy --locked -p fret-host --features complex-scripts -- -D warnings
+          cargo clippy --locked -p fret-host --no-default-features --features backend-cpu --lib -- -D warnings
+          cargo clippy --locked -p fret-host --no-default-features --features backend-wgpu --lib -- -D warnings
+          cargo clippy --locked -p fret --no-default-features --features host-cpu --lib -- -D warnings
+          cargo clippy --locked -p fret --no-default-features --features host-wgpu --lib -- -D warnings
+          cargo clippy --locked -p fret --no-default-features --features host --lib -- -D warnings
           cargo clippy --locked --manifest-path kits/Cargo.toml --workspace --all-targets -- -D warnings
           cargo clippy --locked --manifest-path editors/tree-sitter-fret/Cargo.toml --all-targets -- -D warnings
           cargo check --locked --manifest-path kits/Cargo.toml -p fret-editor-treesitter --no-default-features
@@ -234,6 +239,9 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: |
           cargo check --locked --target wasm32-unknown-unknown -p fret-host
+          cargo check --locked --target wasm32-unknown-unknown -p fret-host --no-default-features --features backend-cpu
+          cargo check --locked --target wasm32-unknown-unknown -p fret-host --no-default-features --features backend-wgpu
+          cargo check --locked --target wasm32-unknown-unknown -p fret --no-default-features --features host-cpu
           cargo doc --locked --target wasm32-unknown-unknown -p fret-host --no-deps
 
       - name: Check and lint all web player targets
@@ -345,6 +353,7 @@ jobs:
       - name: Run core CPU tests (default + complex-scripts)
         run: |
           cargo nextest run --locked --profile ci -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-a11y -p fret-driver -p fret-host -p fret-platform-windows -p fret-platform-macos -p fret-platform-linux
+          cargo nextest run --locked --profile ci -p fret-host --features dev
           if [[ "${{ runner.os }}" == "Linux" ]]; then
             cargo nextest run --locked --profile ci -p fret-core --features complex-scripts
             cargo nextest run --locked --profile ci -p fret-data --no-default-features --lib --test binary
@@ -371,7 +380,7 @@ jobs:
           cargo test "${args[@]}" --manifest-path kits/Cargo.toml -p fret-editor --test live_editor_surface editor_fits_one_mib_stack
           cargo test "${args[@]}" -p fret-compiler --test integration compiler_ratchets::adversarial_nesting_fits_one_mib_stack
           cargo test "${args[@]}" -p fret-compiler --test integration compiler_ratchets::compiler_does_not_depend_on_stack_outlining
-          cargo test "${args[@]}" -p fret-host --example editor workbench_and_deep_blueprint_fit_a_one_mib_stack
+          cargo test "${args[@]}" -p fret-host --features devtools --example editor workbench_and_deep_blueprint_fit_a_one_mib_stack
           cargo test "${args[@]}" -p fret-data --features hot-reload --test suite deep_blueprint::
 
       - name: Run fret-wgpu lib tests, api_stability & compile GPU integration tests

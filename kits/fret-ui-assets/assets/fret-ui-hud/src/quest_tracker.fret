@@ -4,10 +4,13 @@ import {
     GameViewportTokens,
     HudActionSkin,
     HudButton,
+    HudFocusSkin,
     HudLabel,
     HudPanelSkin,
     HudProgress,
+    HudTypography,
     hud_backing,
+    hud_safe_applied,
 } from "@fret_ui/game"
 
 import { click_ink } from "./cue_profiles.fret"
@@ -27,6 +30,36 @@ export struct Quest {
     collapsed: Bool = false
     tracked: Bool = false
     objectives: List<QuestObjective> = []
+}
+
+skin QuestHeaderSkin {
+    ...HudTypography
+    ...HudFocusSkin
+    h: clamp(32dp * $GameViewportTokens.scale, .fit, .unbounded)
+    pad_x: $GameTokens.space_xs * $GameViewportTokens.scale
+    pad_y: $GameTokens.space_xs * $GameViewportTokens.scale
+    bg: .transparent
+    border: { width: $GameTokens.outline_width, color: .transparent }
+    border_bottom_color: $GameTokens.high_contrast ? $GameTokens.outline : with_alpha(
+        $GameTokens.outline,
+        0.55,
+    )
+    radius: .concentric
+    corner_smoothing: $GameTokens.radius_smoothing
+    cursor: .default
+    @transition(prop: .bg, duration: $GameTokens.motion.fast, curve: .ease_out)
+    @transition(prop: .border_color, duration: $GameTokens.motion.fast, curve: .ease_out)
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .bg, duration: $GameTokens.motion.instant, curve: .linear)
+        @transition(prop: .border_color, duration: $GameTokens.motion.instant, curve: .linear)
+    }
+    when .hover {
+        when !.pressed { bg: $GameTokens.local_row }
+    }
+    when .pressed {
+        bg: $GameTokens.pressed_fill
+        @transition(prop: .bg, duration: $GameTokens.motion.instant, curve: .linear)
+    }
 }
 
 skin QuestChevronSkin(collapsed: Bool = false) {
@@ -122,14 +155,21 @@ export component QuestTracker(
     completion_announcement: String = "",
     cue: HudCueProfile? = null,
     feedback: HudFeedback? = null,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     event toggle(RowKey)
     event track(RowKey)
 
+    consume hud_safe_applied as safe_applied
     let scale = $GameViewportTokens.scale
+    let apply_safe = respect_safe_area && !safe_applied
+    let safe_top = apply_safe ? $view.safe_top + $GameViewportTokens.title_inset * 100vh : 0dp
+    let safe_end = apply_safe ? ($view.is_rtl ? $view.safe_start : $view.safe_end) + $GameViewportTokens.title_inset * 100vw : 0dp
     col &quest_tracker(
         w: clamp(0dp, 100%, 360dp * scale),
+        margin_top: safe_top,
+        margin_end: safe_end,
         skin: HudPanelSkin,
         bg: hud_backing($GameTokens.panel),
         role: .group,
@@ -164,8 +204,8 @@ export component QuestTracker(
                 row(w: .fill, wrap: true, align_y: .center, gap: $GameTokens.space_xs * scale) {
                     HudButton(
                         label: quest.label,
+                        skin: QuestHeaderSkin,
                         w: show_track ? clamp(120dp * scale, 1fr, 100%) : .fill,
-                        pad_y: 0.375rem * scale,
                         align_x: .start,
                         gap: $GameTokens.space_sm * scale,
                         aria_expanded: !quest.collapsed,

@@ -1,7 +1,9 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppTextSkin, ValidatedAppControl } from "./chrome.fret"
+import { AppTextSkin } from "./chrome.fret"
+
+import { ButtonSize, ButtonVariant, TriggerButtonShell } from "./button.fret"
 
 import { DropdownMenuContent, DropdownMenuSub } from "./dropdown_menu.fret"
 
@@ -120,7 +122,7 @@ export component ContextMenuRoot(
     event dismiss()
     col &context_menu(
         key: "context_menu",
-        w: .fit,
+        w: 100%,
         skin: AppTextSkin,
         ...root,
         open <=>? open,
@@ -145,24 +147,22 @@ export component ContextMenuRoot(
 
 export component ContextMenuTrigger(
     label: String = t("fret-ui-app-context-menu"),
+    variant: ButtonVariant = .Outline,
+    size: ButtonSize = .Md,
     attached: Bool = false,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ContextMenu::Trigger {
-    row(
+    TriggerButtonShell(
         key: "context_menu_trigger",
-        skin: ValidatedAppControl(coarse: $env.pointer_coarse),
-        cursor: .default,
-        display: attached ? .contents : .auto,
-        a11y_label: attached ? null : label,
+        label: label,
+        variant: variant,
+        size: size,
+        attached: attached,
         disabled: disabled,
         ...root,
-    ) as export part trigger: Skin<Paint, Typography> {
-        slot {
-            if !attached {
-                text(label)
-            }
-        }
+    ) as export part trigger = trigger {
+        fill => slot
     }
 }
 

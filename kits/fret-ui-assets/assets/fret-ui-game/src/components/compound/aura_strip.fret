@@ -16,7 +16,10 @@ export skin AuraBadgeSkin(
     let ink = expiring ? $GameTokens.signal.warning : expired ? $GameTokens.muted : polarity == .Debuff ? $GameTokens.signal.danger : $GameTokens.resource.health
     bg: expired ? $GameTokens.track : hud_backing($GameTokens.panel)
     bg_clip: .padding_box
-    border: { width: $GameTokens.outline_width, color: .transparent }
+    border: {
+        width: $GameTokens.outline_width,
+        color: mix_color($GameTokens.outline, ink, 0.35),
+    }
     color: expired ? $GameTokens.muted : polarity == .Debuff ? $GameTokens.signal.danger : $GameTokens.ink
     border_style: expired ? .dashed : .solid
     radius: $GameTokens.radius
@@ -153,9 +156,16 @@ export(package) component AuraBadgeSurface(
     let announced = max(0.0, accessible_seconds ?? remaining)
     let time_hint = effect.remaining_seconds == null ? "" : f", {announced:.1} {seconds_label}"
     let status_hint = status == "" ? "" : f", {status}"
+    let snap = $env.prefers_reduced_motion || $env.prefers_high_contrast || $GameTokens.high_contrast
     // Clear the timer lane before the returning badge reaches full opacity.
     frame(w: compact ? .fill : .fit, h: .fit, hit: .none, ...root)
-        @flip(duration: 60ms, curve: .ease_in) {
+        @flip(
+            duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.spring_snappy_response,
+            curve: .spring(
+                $GameTokens.motion.spring_snappy_response,
+                $GameTokens.motion.spring_snappy_damping,
+            ),
+        ) {
         row(
             w: compact ? 100% : .fit,
             h: .fit,
@@ -172,14 +182,14 @@ export(package) component AuraBadgeSurface(
         )
             @animation(
                 frames: badge_in,
-                duration: $GameTokens.motion.fast,
+                duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.fast,
                 track: "badge.enter",
-                curve: .ease_in,
+                curve: .ease_out,
                 phase: .enter,
             )
             @animation(
                 frames: badge_out,
-                duration: $GameTokens.motion.fast,
+                duration: snap ? $GameTokens.motion.instant : $GameTokens.motion.fast,
                 track: "badge.exit",
                 curve: .ease_out,
                 phase: .exit,
@@ -221,8 +231,8 @@ export component AuraStripStacks(...root: Props<Layout, Paint, Typography>) {
     text(
         f"×{count}",
         pad_x: $GameTokens.space_xs,
-        bg: $GameTokens.curtain,
-        radius: $GameTokens.radius / 2,
+        bg: $GameTokens.local_row,
+        radius: .concentric,
         corner_smoothing: $GameTokens.radius_smoothing,
         display: count > 1 ? .auto : .none,
         direction: .ltr,
@@ -270,6 +280,8 @@ export component AuraStripTimer(
     )
     col(
         w: caption == null ? 3rem : .fit,
+        pad_top: caption == null ? 4dp : 0dp,
+        gap: caption == null ? 1dp : 0dp,
         hit: .none,
         display: seconds == null ? .none : .auto,
         ...root,
@@ -313,17 +325,29 @@ export component AuraStripTimer(
                 a11y: .decorative,
             ) as export part game_aura_strip_countdown: Skin<Paint, Typography>
         }
-        frame(
-            key: "aura-sweep",
+        stack(
             display: caption == null ? .auto : .none,
             w: .fill,
             h: 3dp,
-            bg: ink,
+            bg: $GameTokens.track,
+            radius: .concentric,
+            corner_smoothing: $GameTokens.radius_smoothing,
+            overflow: .clip,
             hit: .none,
             a11y: .decorative,
-            transform: { scale_x: fraction, pivot: (0.0, 0.5) },
-        ) as export part game_aura_strip_sweep: Skin<Paint, Motion> {
-            when .rtl { transform: { pivot: (1.0, 0.5) } }
+        ) {
+            frame(
+                key: "aura-sweep",
+                w: .fill,
+                h: .fill,
+                anchor: .top_start,
+                bg: ink,
+                hit: .none,
+                a11y: .decorative,
+                transform: { scale_x: fraction, pivot: (0.0, 0.5) },
+            ) as export part game_aura_strip_sweep: Skin<Paint, Motion> {
+                when .rtl { transform: { pivot: (1.0, 0.5) } }
+            }
         }
     }
 }

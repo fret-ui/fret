@@ -5,5 +5,5 @@
 import { Gallery } from "@fret_ui/studio/gallery"
 
 export component Story() {
-    Gallery(w: 100%, h: 720dp)
+    Gallery(w: 100%, h: 100vh)
 }

@@ -363,7 +363,9 @@ export component CollapsibleTrigger(
             }
         }
         if !attached && show_chevron {
-            DisclosureIndicator(glyph_key: "collapsible_mark")
+            DisclosureIndicator(glyph_key: "collapsible_mark") {
+                export part indicator = indicator
+            }
         }
     }
 }

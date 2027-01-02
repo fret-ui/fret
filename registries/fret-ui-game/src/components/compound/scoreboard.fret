@@ -135,7 +135,8 @@ export component ScoreboardTeamSection(
                 $GameTokens.outline,
                 0.55,
             ),
-            radius_top: $GameTokens.radius / 2,
+            radius: .concentric,
+            radius_bottom: 0dp,
             corner_smoothing: $GameTokens.radius_smoothing,
             pad_x: $GameTokens.space_sm,
             pad_y: $GameTokens.space_xs,
@@ -221,16 +222,16 @@ export component ScoreboardCell(
     consume board_header as header
     consume board_local_row as local_row
     let wide: Size = match column {
-        .Rank => clamp(2.25rem, $GameTokens.rank_width * $GameViewportTokens.scale, 19%),
+        .Rank => clamp(2.25rem, 40dp * $GameViewportTokens.scale, 15%),
         .Callsign => 1fr,
-        .Record => clamp(4.5rem, $GameTokens.kda_width * $GameViewportTokens.scale, 35%),
-        .Ping => clamp(3.5rem, $GameTokens.ping_width * $GameViewportTokens.scale, 32%),
+        .Record => clamp(4.25rem, 76dp * $GameViewportTokens.scale, 28%),
+        .Ping => clamp(3.75rem, 64dp * $GameViewportTokens.scale, 24%),
     }
     let narrow: Size = match column {
-        .Rank => 30%,
-        .Callsign => 70% - $GameTokens.space_sm,
-        .Record => 65%,
-        .Ping => 35% - $GameTokens.space_sm,
+        .Rank => 2.25rem,
+        .Callsign => 1fr,
+        .Record => 55%,
+        .Ping => 45% - $GameTokens.space_sm,
     }
     text(
         label,
@@ -249,7 +250,13 @@ export component ScoreboardCell(
     ) as export part game_scoreboard_cell: Skin<Paint, Typography> {
         when !header && column == .Callsign { max_lines: 1 }
         when !header && column != .Callsign { direction: .ltr }
-        when container.w < 440dp { w: narrow }
-        when $view.text_a11y_scale > 1.25 { w: narrow }
+        when container.w < 290dp {
+            w: narrow
+            when column == .Rank { text_align: .start }
+        }
+        when $view.text_a11y_scale > 1.25 {
+            w: narrow
+            when column == .Rank { text_align: .start }
+        }
     }
 }

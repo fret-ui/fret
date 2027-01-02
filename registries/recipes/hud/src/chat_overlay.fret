@@ -34,7 +34,7 @@ export skin ChatInputSkin {
     bg: $GameTokens.curtain
     bg_clip: .padding_box
     border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
-    radius: $GameTokens.radius / 2
+    radius: .concentric
     corner_smoothing: $GameTokens.radius_smoothing
     @transition(prop: .border_color, duration: $GameTokens.motion.fast, curve: .ease_out)
     when .high_contrast { bg_clip: .border_box }
@@ -166,7 +166,7 @@ export component ChatOverlay(
                                 ) {
                                     if entry.author != "" {
                                         HudLabel(
-                                            label: entry.author,
+                                            label: f"{entry.author}:",
                                             w: clamp(0dp, .fit, 36%),
                                             color: $GameTokens.faction.friendly,
                                             font_weight: 700,

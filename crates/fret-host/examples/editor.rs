@@ -1,4 +1,4 @@
-//! Run with `cargo run --release -p fret-host --example editor`.
+//! Run with `cargo run --release -p fret-host --features dev --example editor`.
 //! Use `--headless` for offscreen scrolling and frame timing, `--smoke` for automatic contained docking, or `--smoke-drag` to float and redock with a mouse.
 //! Release headless runs enforce the outliner's 8.33 ms budget. In debug, pass `--enforce-budget`.
 

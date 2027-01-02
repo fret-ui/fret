@@ -2485,7 +2485,7 @@ class BoundaryReportTests(unittest.TestCase):
                 target = command[command.index("--target") + 1]
                 return trees.get((root, target, edges), trees.get((root, target), f"0 {root} v1.0.0\n"))
 
-            if manifest in {"crates/fret-host/Cargo.toml", "crates/fret-driver/Cargo.toml"}:
+            if manifest in {"crates/fret-host/Cargo.toml", "crates/fret-driver/Cargo.toml", "crates/fret/Cargo.toml"}:
                 manifest = "Cargo.toml"
             elif Path(manifest).is_absolute() and "backend-cpu" in command:
                 manifest = "examples/settings-starter/Cargo.toml"
@@ -2496,7 +2496,11 @@ class BoundaryReportTests(unittest.TestCase):
             packages = [package(name, manifest) for name in members]
             result = {"packages": packages, "workspace_members": list(members)}
             if "--no-deps" not in command:
-                edges = resolved.get((manifest, "backend-cpu"), {}) if "--no-default-features" in command else resolved.get(manifest, {})
+                if "--no-default-features" in command:
+                    feature = command[command.index("--features") + 1]
+                    edges = resolved.get((manifest, feature), {})
+                else:
+                    edges = resolved.get(manifest, {})
                 names = set(edges) | {dep["pkg"] for deps in edges.values() for dep in deps}
                 packages.extend(package(name, manifest) for name in sorted(names - members.keys()))
                 result["resolve"] = {"nodes": [
@@ -3369,12 +3373,27 @@ class BoundaryReportTests(unittest.TestCase):
             (command[command.index("--manifest-path") + 1], command[command.index("--package") + 1])
             for command in normal
         }, {
-            *(('Cargo.toml', root) for root in ('fret-data', 'fret-base', 'fret-driver', 'fret-devtools', 'fret-inspector')),
+            *(('Cargo.toml', root) for root in ('fret-data', 'fret-base', 'fret-driver', 'fret-devtools', 'fret-inspector', 'fret-host')),
             *(('kits/Cargo.toml', root) for root in ('fret-fluent', 'fret-dockspace', 'fret-dopesheet', 'fret-grid', 'fret-table',
                                                   'fret-datetime', 'fret-editor', 'fret-rich-editor', 'fret-game', 'fret-graph', 'fret-timeline',
                                                   'fret-ui-assets')),
             ("ffi/fret-ffi/Cargo.toml", "fret-ffi"),
         })
+
+    def test_host_default_features_reject_dev_only_and_compiler_dependencies(self):
+        target = "x86_64-unknown-linux-gnu"
+        for dep, kind in (("notify", "dev-only"), ("fret-devtools", "dev-only"), ("fret-compiler", "compiler")):
+            with self.subTest(dep=dep):
+                tree = f"0 fret-host v0.1.0\n1 {dep} v0.1.0\n"
+                status, _, stderr, _ = self.report(trees={
+                    ("fret-host", "all", "normal"): tree,
+                    ("fret-host", target, "normal"): tree,
+                })
+                self.assertEqual(status, 1)
+                self.assertIn(
+                    f"Cargo.toml: {kind} leakage in default normal dependencies for {target}: fret-host -> {dep}",
+                    stderr,
+                )
 
     def test_compiler_leakage_ignores_edges_on_mutually_exclusive_platforms(self):
         status, _, stderr, commands = self.report(trees={
@@ -3492,13 +3511,15 @@ class BoundaryReportTests(unittest.TestCase):
         starter = "examples/settings-starter/Cargo.toml"
         status, _, stderr, commands = self.report(resolved={
             ("Cargo.toml", "backend-cpu"): {"fret-host": [self.edge("wgpu-core", "build")]},
+            ("Cargo.toml", "host-cpu"): {"fret": [self.edge("fret-devtools")]},
             (starter, "backend-cpu"): {"fret-settings-starter": [self.edge("naga")]},
         })
         self.assertEqual(status, 1)
         self.assertIn("fret-host -> wgpu-core", stderr)
+        self.assertIn("fret -> fret-devtools", stderr)
         self.assertIn("fret-settings-starter -> naga", stderr)
         queries = [command for command in commands if command[1] == "metadata" and "--no-default-features" in command]
-        self.assertEqual(len(queries), 3 * len(check_boundaries.CI_TARGETS))
+        self.assertEqual(len(queries), 4 * len(check_boundaries.CI_TARGETS))
         self.assertTrue(all("--filter-platform" in command for command in queries))
 
     def test_minimal_closure_ignores_dev_edges_and_allows_platform_support(self):

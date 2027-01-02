@@ -349,7 +349,28 @@ export component CanvasEditors(
                     },
                 ) as export part curve = canvas: Skin<Paint> {
                     fill overlay {
-                        slot curve_overlay
+                        slot curve_overlay {
+                            stack(w: 1fr, h: 1fr, pad: 4dp, hit: .none, a11y: .decorative) {
+                                icon(
+                                    path: "M0 25H300 M0 50H300 M0 75H300 M75 0V100 M150 0V100 M225 0V100",
+                                    view_box: (0.0, 0.0, 300.0, 100.0),
+                                    w: 100%,
+                                    h: 100%,
+                                    stroke_width: 1dp,
+                                    color: $StudioTokens.border.hairline,
+                                    a11y: .decorative,
+                                )
+                                icon(
+                                    path: "M12 86 C96 86 128 18 288 14",
+                                    view_box: (0.0, 0.0, 300.0, 100.0),
+                                    w: 100%,
+                                    h: 100%,
+                                    stroke_width: 2dp,
+                                    color: $StudioTokens.accent.text,
+                                    a11y: .decorative,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -496,7 +517,36 @@ export component CanvasEditors(
                     },
                 ) as export part gradient = canvas: Skin<Paint> {
                     fill overlay {
-                        slot gradient_overlay
+                        slot gradient_overlay {
+                            col(
+                                w: 1fr,
+                                h: 1fr,
+                                pad: 6dp,
+                                distribute: .center,
+                                hit: .none,
+                                a11y: .decorative,
+                            ) {
+                                frame(
+                                    w: 1fr,
+                                    h: 24dp,
+                                    radius: $StudioTokens.radius.sm,
+                                    bg: linear_gradient(
+                                        0deg,
+                                        [
+                                            ($StudioTokens.surface.frame, 0.0),
+                                            ($StudioTokens.accent.primary, 0.5),
+                                            ($StudioTokens.keyframe.keyed, 1.0),
+                                        ],
+                                    ),
+                                    border: {
+                                        width: $StudioTokens.border.hairline_width,
+                                        color: $StudioTokens.border.subtle,
+                                    },
+                                    hit: .none,
+                                    a11y: .decorative,
+                                ) {}
+                            }
+                        }
                     }
                 }
             }

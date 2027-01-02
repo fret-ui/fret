@@ -19,10 +19,14 @@ skin PartyMemberSkin(critical: Bool, targeted: Bool) {
     bg: $GameTokens.band
     bg_clip: .padding_box
     border: { width: $GameTokens.outline_width, color: .transparent }
-    radius: $GameTokens.radius / 2
+    radius: .concentric
     corner_smoothing: $GameTokens.radius_smoothing
+    @transition(prop: .border_color, duration: $GameTokens.motion.fast, curve: .ease_out)
     when critical { border_color: $GameTokens.signal.danger }
     else when targeted { border_color: $GameTokens.accent }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .border_color, duration: $GameTokens.motion.instant, curve: .linear)
+    }
     when .high_contrast {
         bg_clip: .border_box
         when !critical && !targeted { border_color: $GameTokens.outline }

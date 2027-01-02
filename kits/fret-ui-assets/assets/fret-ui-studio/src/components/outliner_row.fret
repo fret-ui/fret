@@ -269,6 +269,7 @@ export component OutlinerRow(
                     display: editing ? .none : .auto,
                     truncate: true,
                     max_lines: 1,
+                    line_height: $StudioTokens.font.leading_snug,
                     color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
                 ) as export part label: Skin<Paint, Typography>
             } else {
@@ -297,21 +298,23 @@ export component OutlinerRow(
                 }
             }
         }
-        slot accessories
-        if has_slot(lock_action) {
-            OutlinerAccessoryReveal(
-                always: lock_visible,
-                persistent: $env.pointer_coarse || $env.prefers_high_contrast,
-            ) {
-                slot lock_action
+        row(w: .fit, gap: $StudioTokens.space.xs, align_y: .center) {
+            slot accessories
+            if has_slot(lock_action) {
+                OutlinerAccessoryReveal(
+                    always: lock_visible,
+                    persistent: $env.pointer_coarse || $env.prefers_high_contrast,
+                ) {
+                    slot lock_action
+                }
             }
-        }
-        if has_slot(layer_action) {
-            OutlinerAccessoryReveal(
-                always: layer_visible,
-                persistent: $env.pointer_coarse || $env.prefers_high_contrast,
-            ) {
-                slot layer_action
+            if has_slot(layer_action) {
+                OutlinerAccessoryReveal(
+                    always: layer_visible,
+                    persistent: $env.pointer_coarse || $env.prefers_high_contrast,
+                ) {
+                    slot layer_action
+                }
             }
         }
     }
@@ -414,18 +417,20 @@ export(package) component OutlinerPoolRow(
                 a11y_label: t("fret-ui-studio-tree-outliner-rename"),
             ) @wire(headless::TreeView::Input) as export part input: Skin<Paint, Typography>
         }
-        slot accessories
-        OutlinerAccessoryReveal(
-            always: lock_visible,
-            persistent: $env.pointer_coarse || $env.prefers_high_contrast,
-        ) {
-            slot lock_action
-        }
-        OutlinerAccessoryReveal(
-            always: layer_visible,
-            persistent: $env.pointer_coarse || $env.prefers_high_contrast,
-        ) {
-            slot layer_action
+        row(w: .fit, gap: $StudioTokens.space.xs, align_y: .center) {
+            slot accessories
+            OutlinerAccessoryReveal(
+                always: lock_visible,
+                persistent: $env.pointer_coarse || $env.prefers_high_contrast,
+            ) {
+                slot lock_action
+            }
+            OutlinerAccessoryReveal(
+                always: layer_visible,
+                persistent: $env.pointer_coarse || $env.prefers_high_contrast,
+            ) {
+                slot layer_action
+            }
         }
     }
 }

@@ -260,7 +260,7 @@ export component AssetGridRoot(
     assets: List<AssetItem> = [],
     tile_width: Length = 112dp,
     tile_height: Length = 74dp,
-    view_height: Size = 156dp,
+    view_height: Size = 168dp,
     multiple: Bool = false,
     host_pool: Bool = false,
     virtualized: Bool = false,
@@ -372,13 +372,15 @@ export component AssetGridRoot(
     }
 }
 
-export component AssetGridScroller(view_height: Size = 156dp, ...root: Props<Layout, Paint, A11y>) {
+export component AssetGridScroller(view_height: Size = 168dp, ...root: Props<Layout, Paint, A11y>) {
     scroll_view(
         w: 1fr,
         h: view_height,
         axis: .y,
         overscroll: .contain,
         bg: $StudioTokens.surface.track,
+        border: { width: $StudioTokens.border.hairline_width, color: $StudioTokens.border.hairline },
+        radius: $StudioTokens.radius.md,
         ...root,
     ) as export part studio_asset_grid_scroller: Skin<Paint> {
         slot

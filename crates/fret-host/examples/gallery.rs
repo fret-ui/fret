@@ -4,7 +4,7 @@
 //! plus Dual-Registry same-window coexistence with live Dark/Light/High-Contrast and LTR/RTL switching.
 //!
 //! Run from the repository root:
-//! `cargo run --release -p fret-host --example gallery`
+//! `cargo run --release -p fret-host --features dev --example gallery`
 //! Pass `--capture-dir <dir>` for twelve 1440×860 GPU captures of the hosted App pages.
 //! Pass `--headless` to verify all three views offscreen without opening a window.
 //! Pass `--watch` to reload Gallery and App .fret edits in the running window.

@@ -162,17 +162,12 @@ component SheetToggle(label: String, inout checked: Bool = state(false), disable
     event change(checked: Bool)
     row(
         w: .fit,
-        skin: StudioSelectionSkin(selected: checked),
-        bg_clip: .padding_box,
+        skin: SheetActionButtonSkin(active: checked),
         align_y: .center,
         value <=>? checked,
         disabled: disabled,
         a11y_label: label,
     ) @wire(headless::Toggle::Trigger) {
-        when .high_contrast {
-            bg_clip: .border_box
-            border_color: $StudioTokens.border.strong
-        }
         on change(next) => emit self::change(next)
         text(
             label,

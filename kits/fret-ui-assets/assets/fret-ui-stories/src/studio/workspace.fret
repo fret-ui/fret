@@ -60,6 +60,26 @@ const assets: List<studio::AssetItem> = [
     { id: 6u64, label: "Stage", kind_label: "Mesh" },
 ]
 
+const fallback_objects: List<studio::OutlinerItem> = [
+    { id: 1u64, label: "Lighting study", branch: true, expanded: true, glyph: $Icons.scene },
+    { id: 2u64, label: "Camera Rig", indent: 12dp, selected: true, glyph: $Icons.camera },
+    { id: 3u64, label: "Key Light", indent: 12dp, glyph: $Icons.light },
+    { id: 4u64, label: "Stage", indent: 12dp, glyph: $Icons.mesh },
+]
+
+const fallback_tools: List<studio::ToolItem> = [
+    { id: 1u64, label: "Select", icon: $Icons.select, shortcut: "Q", checked: null },
+    { id: 2u64, label: "Move", icon: $Icons.move_tool, shortcut: "W", checked: null },
+    { id: 3u64, label: "Rotate", icon: $Icons.rotate_tool, shortcut: "E", checked: null },
+    { id: 4u64, label: "Scale", icon: $Icons.scale_tool, shortcut: "R", checked: null },
+]
+
+const fallback_logs: List<studio::LogEntry> = [
+    { id: 1u64, time: "10:14:02", level: .Info, message: "Loaded lighting study scene" },
+    { id: 2u64, time: "10:14:03", level: .Success, message: "Compiled camera rig bindings" },
+    { id: 3u64, time: "10:14:04", level: .Info, message: "Viewport synchronized at 120 FPS" },
+]
+
 const default_exposure: Number = 0.8
 
 skin WorkspaceTitleSkin {
@@ -163,7 +183,12 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                 }
             }
         }
-        studio::ToolStrip &scene_tools(tools: tool_items ?? [], active_key: active_tool ?? 3u64) {
+        studio::ToolStrip &scene_tools(
+            tools: tool_items ?? fallback_tools,
+            active_key: active_tool ?? 3u64,
+            exclusive: true,
+            pad_x: $studio::StudioTokens.space.sm,
+        ) {
             on activate(key) => emit fret_ui_studio_tools_activate(key)
             fill trailing {
                 Icon(
@@ -184,8 +209,10 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
             col &assets_column(w: 216dp, h: 100%, gap: $studio::StudioTokens.space.sm) {
                 studio::TreeOutliner &scene_objects(
                     label: "Scene objects",
+                    mode: .Inline,
+                    items: fallback_objects,
                     selection <=> outliner_selection,
-                    view_height: short_view ? 2.375rem : 96dp,
+                    view_height: short_view ? 2.375rem : 112dp,
                 ) as part outliner = outliner
                 studio::AssetGrid &asset_library(
                     label: "Asset library",
@@ -265,6 +292,7 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                             reset_ratio: 0.38,
                             min_first: 80.0,
                             min_second: 160.0,
+                            quiet_handle: true,
                             handle_hit_slop: 5dp,
                             h: 8dp,
                             bg: $studio::StudioTokens.surface.panel,
@@ -404,7 +432,7 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
         studio::LogConsole &scene_log(
             label: "Diagnostics",
             count: log_count ?? "003",
-            rows: log_entries ?? [],
+            rows: log_entries ?? fallback_logs,
             compact: true,
             view_height: max(24dp, 1.4rem) * (short_view && studio_tab == 2u64 ? 2 : 3),
             filters: false,

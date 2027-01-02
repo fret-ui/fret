@@ -86,7 +86,7 @@ export component InventorySlotCard(
         queue_ready_label: queue_ready_label,
         queued_label: queued_label,
         cooldown_label: cooldown_label,
-        h: (details != "" ? 6.5rem + 48dp : 5rem + 44dp) * $GameViewportTokens.scale,
+        h: (details != "" ? 6.5rem + 32dp : 5.5rem + 16dp) * $GameViewportTokens.scale,
         pad: $GameTokens.space_sm * $GameViewportTokens.scale,
         w: clamp(0dp, max(152dp, 9rem) * $GameViewportTokens.scale, 100%),
         align_y: details == "" ? .center : .start,
@@ -145,7 +145,7 @@ export component InventoryGrid(
 ) {
     event activate(RowKey)
 
-    let card_width = max(56dp, 4.5rem) * $GameViewportTokens.scale
+    let card_width = max(88dp, 5.75rem) * $GameViewportTokens.scale
     let gap = $GameTokens.space_sm * $GameViewportTokens.scale
     InventoryGridRoot(
         label: label,

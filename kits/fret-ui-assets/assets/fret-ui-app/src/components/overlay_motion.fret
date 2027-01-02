@@ -22,6 +22,12 @@ export(package) fn modal_scrim(high: Bool, reduced: Bool) -> ModalScrim = {
     blur: high || reduced || $AppTokens.contrast.high ? 0px : $AppTokens.overlay.blur,
 }
 
+export(package) fn frosted_surface(
+    translucent: Bool,
+    reduced_transparency: Bool,
+    high_contrast: Bool,
+) -> Bool = translucent && !reduced_transparency && !high_contrast && !$AppTokens.contrast.high
+
 export(package) skin InstantPressMotionSkin {
     when .pressed {
         @transition(prop: .bg, duration: motion_instant, curve: .linear)
@@ -32,12 +38,16 @@ export(package) skin InstantPressMotionSkin {
 }
 
 export(package) skin InteractiveSurfaceMotionSkin {
-    @transition(prop: .bg, duration: $AppTokens.motion.fast, curve: .ease_out)
+    @transition(
+        prop: .bg,
+        duration: $env.prefers_reduced_motion || $env.prefers_high_contrast ? motion_instant : $AppTokens.motion.fast,
+        curve: .ease_out,
+    )
     ...InstantPressMotionSkin
 }
 
 // Safe to forward through Props that grant layout, paint and typography only.
-export(package) skin OverlaySurfaceSkin {
+export(package) skin OverlaySurfaceSkin(translucent: Bool = false) {
     typography_boundary: .reset
     bg: $AppTokens.surface.overlay
     color: $AppTokens.text.primary
@@ -46,11 +56,22 @@ export(package) skin OverlaySurfaceSkin {
     radius: radii::radius_lg()
     corner_smoothing: radii::radius_smoothing()
     pad: $AppTokens.space.md
+    when translucent {
+        bg: with_alpha($AppTokens.surface.overlay, $AppTokens.overlay.frosted_alpha)
+        backdrop_blur: $AppTokens.overlay.surface_blur
+        when .high_contrast {
+            bg: $AppTokens.surface.overlay
+            backdrop_blur: 0px
+        }
+    }
 }
 
 // Toast surfaces supply their own status border in every contrast mode.
-export(package) skin ElevatedSurfaceBaseSkin(elevation: OverlayElevation = .Popup) {
-    ...OverlaySurfaceSkin
+export(package) skin ElevatedSurfaceBaseSkin(
+    elevation: OverlayElevation = .Popup,
+    translucent: Bool = false,
+) {
+    ...OverlaySurfaceSkin(translucent: translucent)
     match elevation {
         .Popup => {
             box_shadow: [
@@ -71,8 +92,8 @@ export(package) skin ElevatedSurfaceBaseSkin(elevation: OverlayElevation = .Popu
     when .high_contrast { box_shadow: null }
 }
 
-export skin ElevatedSurfaceSkin(elevation: OverlayElevation = .Popup) {
-    ...ElevatedSurfaceBaseSkin(elevation: elevation)
+export skin ElevatedSurfaceSkin(elevation: OverlayElevation = .Popup, translucent: Bool = false) {
+    ...ElevatedSurfaceBaseSkin(elevation: elevation, translucent: translucent)
     when .high_contrast { border_color: $AppTokens.border.strong }
 }
 
@@ -80,6 +101,8 @@ export skin OverlayTitleSkin {
     color: $AppTokens.text.primary
     font_size: $AppTokens.font.size_md
     font_weight: 500
+    line_height: $AppTokens.font.leading_snug
+    letter_spacing: $AppTokens.font.tracking_tight
 }
 
 export(package) skin DialogTitleSkin {
@@ -124,7 +147,7 @@ export skin PopupMotionSkin(menu: Bool = false, combo: Bool = false, tooltip: Bo
             frames: popup_exit,
             duration: tooltip ? $AppTokens.motion.tooltip_exit : $AppTokens.motion.popup_exit,
             track: "popup.exit",
-            curve: .cubic_bezier(0.4, 0.0, 1.0, 1.0),
+            curve: .cubic_bezier(0.23, 1.0, 0.32, 1.0),
             phase: .exit,
         )
     }
@@ -143,7 +166,7 @@ export skin ModalMotionSkin {
             frames: modal_exit,
             duration: $AppTokens.motion.modal_exit,
             track: "modal.exit",
-            curve: .cubic_bezier(0.4, 0.0, 1.0, 1.0),
+            curve: .cubic_bezier(0.23, 1.0, 0.32, 1.0),
             phase: .exit,
         )
     }

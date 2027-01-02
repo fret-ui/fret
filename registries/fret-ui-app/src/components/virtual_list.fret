@@ -48,7 +48,7 @@ export component VirtualList<T>(
 ) wraps headless::ScrollArea {
     // A virtual window has one axis. Keep .Both on the vertical list path.
     let horizontal = orientation == .Horizontal
-    let min_thumb_length = 18dp
+    let min_thumb_length = 24dp
     let thumb_hit_slop = $env.pointer_coarse ? 19dp : 8dp
     // Keep the thumb clear of the 2dp inset focus outline even with square corners.
     let track_end_pad = radii::radius_md() == 0dp ? 2dp : $AppTokens.space.xs

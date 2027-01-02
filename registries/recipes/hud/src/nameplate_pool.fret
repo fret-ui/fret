@@ -136,7 +136,9 @@ export component NameplatePool(
                 }
                 VitalBar(
                     backing: false,
-                    label: health_label,
+                    label: "",
+                    a11y_label: f"{plate.name}, {health_label}",
+                    hostile: plate.hostile,
                     current: plate.health,
                     ghost: plate.health,
                     shield: plate.shield,

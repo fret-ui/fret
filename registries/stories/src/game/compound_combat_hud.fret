@@ -44,6 +44,7 @@ component PassAtDusk() {
     stack(
         size: .fill,
         direction: .ltr,
+        overflow: .clip,
         hit: .none,
         a11y: .decorative,
         bg: linear_gradient(
@@ -65,26 +66,21 @@ component PassAtDusk() {
             bg: $Emberwatch.beacon,
         )
         frame(
-            w: 72%,
-            h: 48%,
-            anchor: .bottom_start,
-            offset_inline: -15vw,
-            offset_block: 4vh,
-            transform: { rotate: 16deg },
-            bg: $Emberwatch.ridge,
-        )
-        frame(
-            w: 72%,
-            h: 58%,
-            anchor: .bottom_end,
-            offset_inline: 14vw,
-            offset_block: 9vh,
-            transform: { rotate: -21deg },
-            bg: $Emberwatch.ridge,
+            w: 100%,
+            h: 44%,
+            anchor: .bottom,
+            bg: linear_gradient(
+                90deg,
+                [
+                    (with_alpha($Emberwatch.ridge, 0.0), 0.0),
+                    ($Emberwatch.ridge, 0.32),
+                    ($Emberwatch.shade, 1.0),
+                ],
+            ),
         )
         frame(
             w: 100%,
-            h: 38%,
+            h: 34%,
             anchor: .bottom,
             bg: linear_gradient(90deg, [($Emberwatch.ridge, 0.0), ($Emberwatch.shade, 1.0)]),
         )
@@ -194,7 +190,7 @@ export component RaidHud(active: List<game::AuraEffect> = effects) {
                     }
                 }
                 game::InventoryGridDetails(
-                    label: rejected ? "Sealed · cannot drop" : picked ? "Choose a free slot" : "Pack   /   Drag to move",
+                    label: rejected ? "Sealed · cannot drop" : picked ? "Choose a free slot" : "Pack · Drag to move",
                 )
                 game::InventoryGridTransfer(
                     key: "pack",

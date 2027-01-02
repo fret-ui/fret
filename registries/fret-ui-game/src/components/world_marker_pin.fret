@@ -23,9 +23,7 @@ export component WorldMarkerPin(
     ) as export part root = game_world_marker_pin_root: Skin<Paint, Typography, Motion> {
         export part distance = game_world_marker_pin_distance: Skin<Paint, Typography>
         fill glyph {
-            if offscreen {
-                WorldMarkerPinGlyph()
-            }
+            WorldMarkerPinGlyph()
         }
     }
 }

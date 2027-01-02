@@ -5,6 +5,10 @@ import { StudioTokens } from "../../themes/dark.fret"
 
 import { IconButton } from "../icon_button.fret"
 
+import { studio_aligned_labels, studio_label_ratio } from "../property_row.fret"
+
+import { studio_instant_motion } from "../studio_surface.fret"
+
 import {
     DisclosureSkin,
     InspectorChevron,
@@ -26,12 +30,12 @@ export component InspectorSectionRoot(
     inout? expanded: Bool,
     can_reset: Bool = false,
     disabled: Bool = false,
-    reveal_duration: Duration = 0ms,
+    reveal_duration: Duration = 120ms,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Collapsible {
     event toggle(expanded: Bool)
     event reset()
-    let duration = $env.prefers_reduced_motion || $env.prefers_high_contrast || $StudioTokens.high_contrast ? 0ms : reveal_duration
+    let duration = studio_instant_motion($env.prefers_reduced_motion, $env.prefers_high_contrast) ? 0ms : reveal_duration
     let has_trailing = has_slot(tools) || can_reset
     col(
         skin: StudioInspectorSectionSkin,
@@ -115,8 +119,20 @@ export component InspectorSectionTools(...root: Props<Layout, Paint, A11y>) {
     }
 }
 
-export component InspectorSectionContent(...root: Props<Layout, Paint, A11y>) wraps headless::Collapsible::Content {
-    col(w: 1fr, gap: $StudioTokens.space.xs, ...root) as export part content: Skin<Paint, Motion> {
+export component InspectorSectionContent(
+    label_ratio: Ratio = 0.38,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::Collapsible::Content {
+    col(
+        w: 1fr,
+        gap: $StudioTokens.space.xs,
+        pad_x: $StudioTokens.space.sm,
+        pad_y: $StudioTokens.space.sm,
+        ...root,
+        split_scope: { ratio: label_ratio, min: 72dp, max: 220dp, min_field: 96dp, leaf_min: 0dp },
+    ) as export part content: Skin<Paint, Motion> {
+        provide studio_aligned_labels: true
+        provide studio_label_ratio: label_ratio
         slot
     }
 }

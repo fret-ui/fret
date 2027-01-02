@@ -20,8 +20,14 @@ export tokens GameTokens as hud {
         spring_bouncy_response: Duration = 288ms
         spring_bouncy_damping: Number = 0.75
         press_scale: Number = 0.96
+        trail_catchup: Duration = 340ms
+        hit_flash: Duration = 180ms
+        ready_pulse: Duration = 260ms
     }
     panel: Color = #0C0D10E0
+    panel_translucent: Color = #0C0D10C8
+    scrim_blur: Length = 10dp
+    panel_blur: Length = 8dp
     band: Color = #14161BE8
     local_row: Color = #20232B
     track: Color = #252830
@@ -29,13 +35,13 @@ export tokens GameTokens as hud {
     ink: Color = #F4F4F5
     muted: Color = #B4B8C0
     scrim: Color = #050609B8
-    progress_outline: Color = #B8BEC9
+    progress_outline: Color = #4A505E
     outline: Color = #3F434D
     hover_outline: Color = #C6CBD3
     pressed_fill: Color = #383C45
     accent: Color = #FFE6AE
     focus_fill: Color = #FFE6AE1C
-    damage_ghost: Color = #CF4D34
+    damage_ghost: Color = #F2D2A9
     halo: Color = #050609F0
     outline_width: Length = 1px
     radius: Length = 4dp
@@ -45,7 +51,7 @@ export tokens GameTokens as hud {
     halo_blur: Length = 2dp
     focus_width: Length = 2px
     high_contrast: Bool = false
-    disabled_opacity: Ratio = 1.0
+    disabled_opacity: Ratio = 0.62
     font: String = "Inter, Noto Sans, system-ui, sans-serif"
     label_size: Length = 0.875rem
     title_size: Length = 1.25rem
@@ -118,4 +124,12 @@ export tokens GameTokens as hud {
 // locally while keeping the lighter panel and band available for the bezel.
 export fn hud_backing(surface: Color) -> Color {
     $GameTokens.high_contrast ? surface : with_alpha(surface, 0.98)
+}
+
+export fn hud_surface_blur(blur: Length, reduced_transparency: Bool = false) -> Length {
+    $GameTokens.high_contrast || reduced_transparency ? 0dp : blur
+}
+
+export fn hud_surface_bg(translucent: Color, solid: Color, reduced_transparency: Bool = false) -> Color {
+    $GameTokens.high_contrast || reduced_transparency ? solid : translucent
 }

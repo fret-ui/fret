@@ -46,6 +46,9 @@ WASM_CHECKS = (
     (*CHECK, *KITS, *WASM, "-p", "fret-editor-lsp", "--features", "editor-view"),
     (*CHECK, *KITS, *WASM, "-p", "fret-game", "--features", "graph"),
     (*CHECK, *WASM, "-p", "fret-host"),
+    (*CHECK, *WASM, "-p", "fret-host", "--no-default-features", "--features", "backend-cpu"),
+    (*CHECK, *WASM, "-p", "fret-host", "--no-default-features", "--features", "backend-wgpu"),
+    (*CHECK, *WASM, "-p", "fret", "--no-default-features", "--features", "host-cpu"),
     (*CHECK, "--manifest-path", "site/wasm-demos/Cargo.toml", *WASM, "--all-targets"),
 )
 
@@ -55,9 +58,14 @@ LINT_CHECKS = (
       for target in ((), WASM) for mode in RICH_MODES),
     (*CLIPPY, "--workspace", "--all-targets", *DENY_WARNINGS),
     (*CLIPPY, "-p", "fret-wgpu", "--all-targets", "--features", "vello", *DENY_WARNINGS),
-    (*CLIPPY, "-p", "fret-host", "--all-targets", "--features", "vello", *DENY_WARNINGS),
+    (*CLIPPY, "-p", "fret-host", "--all-targets", "--features", "dev", *DENY_WARNINGS),
+    (*CLIPPY, "-p", "fret-host", "--all-targets", "--features", "vello,dev", *DENY_WARNINGS),
     (*CLIPPY, "-p", "fret-core", "--features", "complex-scripts", *DENY_WARNINGS),
-    (*CLIPPY, "-p", "fret-host", "--features", "complex-scripts", *DENY_WARNINGS),
+    (*CLIPPY, "-p", "fret-host", "--no-default-features", "--features", "backend-cpu", "--lib", *DENY_WARNINGS),
+    (*CLIPPY, "-p", "fret-host", "--no-default-features", "--features", "backend-wgpu", "--lib", *DENY_WARNINGS),
+    (*CLIPPY, "-p", "fret", "--no-default-features", "--features", "host-cpu", "--lib", *DENY_WARNINGS),
+    (*CLIPPY, "-p", "fret", "--no-default-features", "--features", "host-wgpu", "--lib", *DENY_WARNINGS),
+    (*CLIPPY, "-p", "fret", "--no-default-features", "--features", "host", "--lib", *DENY_WARNINGS),
     (*CLIPPY, *KITS, "--workspace", "--all-targets", *DENY_WARNINGS),
     (*CLIPPY, *FUZZ, "--all-targets", *DENY_WARNINGS),
     (*CLIPPY, "--manifest-path", "site/wasm-demos/Cargo.toml", *WASM, "--all-targets", *DENY_WARNINGS),
@@ -223,6 +231,7 @@ def native_checks() -> tuple[tuple[str, ...], ...]:
     suites = runner if nextest else (*runner, "--tests")
     return (
         (*suites, "--workspace", "--exclude", "fret-wgpu"),
+        (*suites, "-p", "fret-host", "--features", "dev"),
         (*suites, "-p", "fret-core", "--features", "complex-scripts"),
         (*runner, "-p", "fret-wgpu", "--lib"),
         (*TEST, "--doc", "--workspace"),

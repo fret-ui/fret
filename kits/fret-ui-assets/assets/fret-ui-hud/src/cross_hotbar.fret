@@ -1,5 +1,6 @@
 @fret(1)
 import {
+    ActivationReason,
     GameTokens,
     PromptDevice,
     prompt_glyph,
@@ -19,6 +20,7 @@ export struct CrossHotbarAction {
     id: RowKey
     label: String
     cooldown: Number = 0.0
+    cooldown_text: String? = null
     disabled: Bool = false
     insufficient_resource: Bool = false
 }
@@ -61,7 +63,7 @@ skin CrossFaceSlotSkin {
     pad: $GameTokens.space_xs
     gap: 2dp
     align_x: .center
-    h: clamp(54dp * $GameViewportTokens.scale, .fit, .unbounded)
+    h: clamp(64dp * $GameViewportTokens.scale, .fit, .unbounded)
 }
 
 fn cross_activation(
@@ -106,7 +108,8 @@ component FaceSlotButton(
     event activate(RowKey)
     let cooldown = clamp(0.0, ability?.cooldown ?? 0.0, 1.0)
     let label = ability?.label ?? empty_label
-    let status = ability != null ? activation.badge : ""
+    let short_cd = ability?.cooldown_text ?? t("fret-ui-hud-slot-cooldown-short")
+    let status = ability == null ? "" : activation.reason == ActivationReason::Cooldown ? short_cd : activation.badge
     let description = activation.label == "" ? "" : f", {activation.label}"
     col &trigger(
         skin: CrossFaceSlotSkin,
@@ -115,15 +118,22 @@ component FaceSlotButton(
         role: .button,
         disabled: !activation.enabled,
     ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography, Motion> {
-        when container.w < 285dp { h: clamp(44dp * $GameViewportTokens.scale, .fit, .unbounded) }
+        when container.w < 285dp { h: clamp(52dp * $GameViewportTokens.scale, .fit, .unbounded) }
         on press => {
             if activation.enabled {
                 emit self::activate(ability?.id ?? 0u64)
             }
         }
-        col(w: .fill, h: .fit, hit: .none) as export part slot: Skin<Paint, Typography, Motion> {
+        stack(w: .fill, h: .fit, hit: .none) as export part slot: Skin<Paint, Typography, Motion> {
             slot face(item: ability, activation: activation, selected: selected) {
-                col(w: .fill, h: .fit, gap: 2dp, align_x: .center, align_y: .center) {
+                col(
+                    w: .fill,
+                    h: .fit,
+                    gap: 2dp,
+                    pad_bottom: 6dp,
+                    align_x: .center,
+                    align_y: .center,
+                ) {
                     slot content(item: ability) {
                         if let picture = (extra?.icon_ready ?? false) ? extra?.icon : null {
                             image(
@@ -137,11 +147,12 @@ component FaceSlotButton(
                         } else {
                             row(
                                 key: "slot-glyph",
-                                w: clamp(1.1rem * $GameViewportTokens.scale, .fit, 100%),
-                                h: clamp(1.1rem * $GameViewportTokens.scale, .fit, .unbounded),
-                                pad_x: $GameTokens.space_xs,
+                                w: clamp(1.45rem * $GameViewportTokens.scale, .fit, 100%),
+                                h: 1.45rem * $GameViewportTokens.scale,
+                                pad_x: 3dp,
                                 align_x: .center,
                                 align_y: .center,
+                                direction: .ltr,
                                 bg: hud_backing($GameTokens.curtain),
                                 border: {
                                     width: $GameTokens.outline_width,
@@ -153,6 +164,7 @@ component FaceSlotButton(
                                 font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
                                 line_height: $GameTokens.leading_none,
                                 font_weight: 700,
+                                font_numeric: .tabular,
                             ) as export part binding: Skin<Paint, Typography> {
                                 text(glyph, text_align: .center, truncate: true, a11y: .decorative)
                             }
@@ -166,7 +178,7 @@ component FaceSlotButton(
                         line_height: $GameTokens.leading_tight,
                         color: activation.enabled ? $GameTokens.ink : $GameTokens.muted,
                     ) as export part label: Skin<Paint, Typography>
-                    frame(w: .fill, h: clamp(0.75rem, .fit, .unbounded), align_y: .center) {
+                    frame(w: .fill, h: clamp(0.85rem, .fit, .unbounded), align_y: .center) {
                         text(
                             status,
                             key: "slot-status",
@@ -205,15 +217,16 @@ component FaceSlotButton(
                             }
                         }
                     }
-                    if cooldown > 0.0 {
-                        HudProgress(
-                            label: cooldown_label,
-                            progress: cooldown,
-                            ink: $GameTokens.signal.warning,
-                            h: 3dp,
-                        ) as export part cooldown: Skin<Paint>
-                    }
                 }
+            }
+            if cooldown > 0.0 {
+                HudProgress(
+                    label: cooldown_label,
+                    progress: cooldown,
+                    ink: $GameTokens.signal.warning,
+                    anchor: .bottom,
+                    h: 3dp,
+                ) as export part cooldown = track: Skin<Paint>
             }
         }
     }
@@ -420,7 +433,7 @@ export component CrossHotbar(
                 },
             ]
             col(
-                w: 190dp * $GameViewportTokens.scale,
+                w: 224dp * $GameViewportTokens.scale,
                 pad: $GameTokens.space_sm,
                 gap: $GameTokens.space_xs,
                 bg: current ? $GameTokens.local_row : hud_backing($GameTokens.panel),
@@ -437,7 +450,7 @@ export component CrossHotbar(
             ) {
                 when .high_contrast { bg_clip: .border_box }
                 // Below the widest bank (TV), cap the preferred width to the local flow.
-                when container.w < 285dp { w: clamp(0dp, 190dp * $GameViewportTokens.scale, 100%) }
+                when container.w < 285dp { w: clamp(0dp, 224dp * $GameViewportTokens.scale, 100%) }
                 HudLabel(
                     label: title,
                     direction: device == PromptDevice::Touch && $view.is_rtl ? .rtl : .ltr,
@@ -448,17 +461,17 @@ export component CrossHotbar(
                     w: .fill,
                     cols: [minmax(0dp, 1fr), minmax(0dp, 1fr), minmax(0dp, 1fr)],
                     rows: [
-                        minmax(54dp * $GameViewportTokens.scale, .fit),
-                        minmax(54dp * $GameViewportTokens.scale, .fit),
-                        minmax(54dp * $GameViewportTokens.scale, .fit),
+                        minmax(64dp * $GameViewportTokens.scale, .fit),
+                        minmax(64dp * $GameViewportTokens.scale, .fit),
+                        minmax(64dp * $GameViewportTokens.scale, .fit),
                     ],
                     gap: $GameTokens.space_xs * $GameViewportTokens.scale,
                 ) {
                     when container.w < 285dp {
                         rows: [
-                            minmax(44dp * $GameViewportTokens.scale, .fit),
-                            minmax(44dp * $GameViewportTokens.scale, .fit),
-                            minmax(44dp * $GameViewportTokens.scale, .fit),
+                            minmax(52dp * $GameViewportTokens.scale, .fit),
+                            minmax(52dp * $GameViewportTokens.scale, .fit),
+                            minmax(52dp * $GameViewportTokens.scale, .fit),
                         ]
                     }
                     for cell in faces key cell.key {

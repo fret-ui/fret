@@ -5,6 +5,8 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
+import { studio_instant_motion } from "./studio_surface.fret"
+
 export enum DockReorderEdge { Before, After }
 
 export struct DockTab {
@@ -65,11 +67,11 @@ export skin DockTabSkin(group_focused: Bool = true) {
         color: $StudioTokens.text.primary
         border_end_color: $StudioTokens.border.subtle
     }
-    when .reduced_motion { @transition(prop: .bg, duration: 0ms, curve: .linear) }
+    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
 }
 
 export skin DockCloseSkin {
-    radius: $StudioTokens.radius.xs
+    radius: .concentric
     when .pressed { bg: $StudioTokens.accent.active }
     else when .hover { bg: $StudioTokens.accent.subtle }
     when .focus_visible {
@@ -105,7 +107,10 @@ export component DockTabBar(
 
     let persistent_close = show_dirty_close || $env.pointer_coarse || $StudioDensityTokens.density.input >= 40dp
     let close_width = $StudioDensityTokens.density.input + (persistent_close ? 10dp : 0dp)
-    let instant_motion = $env.prefers_reduced_motion || $env.prefers_high_contrast || $StudioTokens.high_contrast
+    let instant_motion = studio_instant_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+    )
 
     col &tabs(
         w: 1fr,
@@ -132,160 +137,184 @@ export component DockTabBar(
                 focusable: false,
                 key: "dock_strip",
             ) as export part viewport: Skin<Paint> {
-                row(w: .fit, h: 100%, a11y_label: label)
+                stack(w: .fit, h: 100%, a11y_label: label)
                     @wire(headless::Tabs::Strip)
                     as export part strip: Skin<Paint> {
-                    for tab, index in tabs key tab.id {
-                        stack &dock_tab(
-                            w: clamp(48dp, .fit, 240dp),
-                            h: 1fr,
-                            skin: DockTabSkin(group_focused: group_focused),
-                            item_key: tab.id,
-                            dirty: tab.dirty,
-                            closable: tab.closable,
-                            disabled: tab.disabled,
-                            a11y_label: tab.dirty ? f"{tab.label}, {unsaved_label}" : tab.label,
-                        )
-                            @state_scope(dock_tab)
-                            @flip(
-                                duration: instant_motion ? 0ms : $StudioTokens.motion.spring_snappy_response,
-                                curve: .spring(
-                                    $StudioTokens.motion.spring_snappy_response,
-                                    $StudioTokens.motion.spring_snappy_damping,
-                                ),
-                            )
-                            @wire(headless::Tabs::Tab)
-                            as export part tab: Skin<Paint> {
-                            when container.w < 320dp { w: 134dp }
-                            when container.w < 276dp { w: 124dp }
-                            when container.w < 240dp { w: clamp(48dp, .fit, 168dp) }
-                            row(
-                                w: clamp(0dp, .fit, 240dp),
-                                overflow: .clip,
+                    row(w: .fit, h: 100%) {
+                        for tab, index in tabs key tab.id {
+                            stack &dock_tab(
+                                w: clamp(48dp, .fit, 240dp),
                                 h: 1fr,
-                                align_y: .center,
-                                pad_x: $StudioTokens.space.lg,
-                                gap: $StudioTokens.space.sm,
+                                skin: DockTabSkin(group_focused: group_focused),
+                                item_key: tab.id,
+                                dirty: tab.dirty,
+                                closable: tab.closable,
+                                disabled: tab.disabled,
+                                a11y_label: tab.dirty ? f"{tab.label}, {unsaved_label}" : tab.label,
                             )
-                                @animation(
-                                    frames: dock_tab_exit,
-                                    duration: instant_motion ? 0ms : $StudioTokens.motion.hover_duration,
-                                    track: "dock_tab.exit",
-                                    curve: .ease_out,
-                                    phase: .exit,
-                                ) {
-                                when container.w < 320dp { w: 100%; pad_x: $StudioTokens.space.sm }
-                                when container.w < 240dp {
-                                    w: clamp(0dp, .fit, 168dp)
-                                    pad_x: $StudioTokens.space.sm
-                                }
-                                if index < len(pinned) && pinned[index] {
-                                    Icon(
-                                        glyph: $Icons.pin,
-                                        size: $StudioTokens.control.icon_size_small,
-                                        color: tab.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
-                                        a11y: .decorative,
-                                    )
-                                } else if let name = index < len(icon_names) ? icon_names[index] : null {
-                                    NamedIcon(
-                                        name: name,
-                                        color: tab.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
-                                        a11y: .decorative,
-                                    )
-                                }
-                                text(
-                                    tab.label,
-                                    w: flex_fit(1),
-                                    overflow: .clip,
-                                    font_weight: 500,
-                                    line_height: $StudioTokens.font.leading_snug,
-                                    max_lines: 1,
-                                    truncate: true,
+                                @state_scope(dock_tab)
+                                @flip(
+                                    duration: instant_motion ? 0ms : $StudioTokens.motion.spring_snappy_response,
+                                    curve: .spring(
+                                        $StudioTokens.motion.spring_snappy_response,
+                                        $StudioTokens.motion.spring_snappy_damping,
+                                    ),
                                 )
-                                // Reserve the indicator space even when the document is clean.
-                                stack(
-                                    w: tab.closable ? close_width : 6dp,
-                                    h: tab.closable ? $StudioDensityTokens.density.input : 6dp,
-                                ) {
-                                    if tab.dirty {
-                                        frame(
-                                            size: 6dp,
-                                            anchor: persistent_close && tab.closable ? .start : .center,
-                                            key: "dirty",
-                                            skin: DockDirtyDotSkin,
-                                            item_key: tab.id,
-                                            hit: .none,
+                                @wire(headless::Tabs::Tab)
+                                as export part tab: Skin<Paint> {
+                                when container.w < 320dp { w: 134dp }
+                                when container.w < 276dp { w: 124dp }
+                                when container.w < 240dp { w: clamp(48dp, .fit, 168dp) }
+                                row(
+                                    w: clamp(0dp, .fit, 240dp),
+                                    overflow: .clip,
+                                    h: 1fr,
+                                    align_y: .center,
+                                    pad_x: $StudioTokens.space.lg,
+                                    gap: $StudioTokens.space.sm,
+                                )
+                                    @animation(
+                                        frames: dock_tab_exit,
+                                        duration: instant_motion ? 0ms : $StudioTokens.motion.hover_duration,
+                                        track: "dock_tab.exit",
+                                        curve: .ease_out,
+                                        phase: .exit,
+                                    ) {
+                                    when container.w < 320dp {
+                                        w: 100%;
+                                        pad_x: $StudioTokens.space.sm
+                                    }
+                                    when container.w < 240dp {
+                                        w: clamp(0dp, .fit, 168dp)
+                                        pad_x: $StudioTokens.space.sm
+                                    }
+                                    if index < len(pinned) && pinned[index] {
+                                        Icon(
+                                            glyph: $Icons.pin,
+                                            size: $StudioTokens.control.icon_size_small,
+                                            color: tab.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
                                             a11y: .decorative,
                                         )
-                                            @wire(headless::Tabs::DirtyIndicator)
-                                            as export part dirty_indicator: Skin<Paint> {
-                                            when scope::dock_tab.hover || scope::dock_tab.focused || scope::dock_tab.focus_within {
-                                                display: tab.closable && !persistent_close ? .none : .auto
+                                    } else if let name = index < len(icon_names) ? icon_names[index] : null {
+                                        NamedIcon(
+                                            name: name,
+                                            color: tab.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                                            a11y: .decorative,
+                                        )
+                                    }
+                                    text(
+                                        tab.label,
+                                        w: flex_fit(1),
+                                        overflow: .clip,
+                                        font_weight: 500,
+                                        line_height: $StudioTokens.font.leading_snug,
+                                        max_lines: 1,
+                                        truncate: true,
+                                    )
+                                    // Reserve the indicator space even when the document is clean.
+                                    stack(
+                                        w: tab.closable ? close_width : 6dp,
+                                        h: tab.closable ? $StudioDensityTokens.density.input : 6dp,
+                                    ) {
+                                        if tab.dirty {
+                                            frame(
+                                                size: 6dp,
+                                                anchor: persistent_close && tab.closable ? .start : .center,
+                                                key: "dirty",
+                                                skin: DockDirtyDotSkin,
+                                                item_key: tab.id,
+                                                hit: .none,
+                                                a11y: .decorative,
+                                            )
+                                                @wire(headless::Tabs::DirtyIndicator)
+                                                as export part dirty_indicator: Skin<Paint> {
+                                                when scope::dock_tab.hover || scope::dock_tab.focused || scope::dock_tab.focus_within {
+                                                    display: tab.closable && !persistent_close ? .none : .auto
+                                                }
                                             }
                                         }
-                                    }
-                                    if tab.closable {
-                                        frame(
-                                            size: $StudioDensityTokens.density.input,
-                                            anchor: .end,
-                                            opacity: persistent_close ? 1.0 : 0.65,
-                                            display: tab.dirty && !persistent_close ? .none : .auto,
-                                        ) {
-                                            @transition(
-                                                prop: .opacity,
-                                                duration: $StudioTokens.motion.hover_duration,
-                                                curve: .ease_out,
-                                            )
-                                            when .high_contrast { opacity: 1.0 }
-                                            when .reduced_motion {
+                                        if tab.closable {
+                                            frame(
+                                                size: $StudioDensityTokens.density.input,
+                                                anchor: .end,
+                                                opacity: persistent_close ? 1.0 : 0.65,
+                                                display: tab.dirty && !persistent_close ? .none : .auto,
+                                            ) {
                                                 @transition(
                                                     prop: .opacity,
-                                                    duration: 0ms,
-                                                    curve: .linear,
+                                                    duration: $StudioTokens.motion.hover_duration,
+                                                    curve: .ease_out,
                                                 )
-                                            }
-                                            when scope::dock_tab.hover || scope::dock_tab.focused || scope::dock_tab.focus_within {
-                                                display: .auto
-                                                opacity: 1.0
-                                            }
-                                            frame(
-                                                size: .fill,
-                                                key: "close",
-                                                align_x: .center,
-                                                align_y: .center,
-                                                skin: DockCloseSkin,
-                                                item_key: tab.id,
-                                                disabled: tab.disabled,
-                                                a11y_label: tab.close_label ?? t(
-                                                    "fret-ui-studio-close-label",
-                                                    args: { label: tab.label },
-                                                ),
-                                            )
-                                                @wire(headless::Tabs::Close)
-                                                as export part close: Skin<Paint> {
-                                                Icon(
-                                                    glyph: $Icons.close,
-                                                    size: $StudioTokens.control.icon_size,
-                                                    color: tab.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
-                                                    a11y: .decorative,
+                                                when .high_contrast { opacity: 1.0 }
+                                                when .reduced_motion || .high_contrast {
+                                                    @transition(
+                                                        prop: .opacity,
+                                                        duration: 0ms,
+                                                        curve: .linear,
+                                                    )
+                                                }
+                                                when scope::dock_tab.hover || scope::dock_tab.focused || scope::dock_tab.focus_within {
+                                                    display: .auto
+                                                    opacity: 1.0
+                                                }
+                                                frame(
+                                                    size: .fill,
+                                                    key: "close",
+                                                    align_x: .center,
+                                                    align_y: .center,
+                                                    skin: DockCloseSkin,
+                                                    item_key: tab.id,
+                                                    disabled: tab.disabled,
+                                                    a11y_label: tab.close_label ?? t(
+                                                        "fret-ui-studio-close-label",
+                                                        args: { label: tab.label },
+                                                    ),
                                                 )
+                                                    @wire(headless::Tabs::Close)
+                                                    as export part close: Skin<Paint> {
+                                                    Icon(
+                                                        glyph: $Icons.close,
+                                                        size: $StudioTokens.control.icon_size,
+                                                        color: tab.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                                                        a11y: .decorative,
+                                                    )
+                                                }
                                             }
                                         }
                                     }
                                 }
-                            }
-                            if tab.reorder_target != null && !tab.disabled {
-                                frame(
-                                    w: 2px,
-                                    h: 1fr,
-                                    anchor: tab.reorder_target == .Before ? .top_start : .top_end,
-                                    bg: $StudioTokens.accent.text,
-                                    hit: .none,
-                                    a11y: .decorative,
-                                ) {}
+                                if tab.reorder_target != null && !tab.disabled {
+                                    frame(
+                                        w: 2px,
+                                        h: 1fr,
+                                        anchor: tab.reorder_target == .Before ? .top_start : .top_end,
+                                        bg: $StudioTokens.accent.text,
+                                        hit: .none,
+                                        a11y: .decorative,
+                                    ) {}
+                                }
                             }
                         }
                     }
+                    frame(
+                        key: "dock_tab_indicator",
+                        w: 0dp,
+                        h: 2px,
+                        anchor: .bottom_start,
+                        bg: group_focused ? $StudioTokens.accent.text : $StudioTokens.border.strong,
+                        corner_smoothing: 0.0,
+                        hit: .none,
+                        a11y: .decorative,
+                    )
+                        @wire(headless::Tabs::Indicator)
+                        @flip(
+                            duration: instant_motion ? 0ms : $StudioTokens.motion.popup_enter,
+                            curve: .spring(
+                                $StudioTokens.motion.spring_snappy_response,
+                                $StudioTokens.motion.spring_snappy_damping,
+                            ),
+                            mode: .redraw,
+                        ) {}
                 }
             }
             if has_slot(tools) {

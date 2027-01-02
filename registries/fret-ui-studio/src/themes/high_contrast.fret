@@ -17,6 +17,8 @@ export theme studio_high_contrast for StudioTokens @high_contrast {
         hover = #2A2A2E
         pressed = #14141A
         overlay = #141418
+        overlay_frosted = #141418
+        viewport_hud = #141418
         selected_secondary = #16333D
     }
     text {
@@ -70,6 +72,10 @@ export theme studio_high_contrast for StudioTokens @high_contrast {
     }
     rim {
         highlight = #FFFFFF29
+    }
+    overlay {
+        blur = 0dp
+        viewport_blur = 0dp
     }
     elevation {
         control = "0 0 0 #00000000"

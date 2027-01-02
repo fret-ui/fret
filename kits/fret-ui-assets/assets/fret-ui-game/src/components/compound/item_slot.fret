@@ -338,9 +338,11 @@ export component ItemSlotRarity(
         frame(
             key: "rarity-strip",
             w: .fill,
-            h: stripe_only ? 2dp : 3dp,
+            h: stripe_only ? 3dp : 3dp,
             anchor: stripe_only ? .bottom : .top,
             bg: ink,
+            radius: .concentric,
+            corner_smoothing: $GameTokens.radius_smoothing,
             hit: .none,
             a11y: .decorative,
         ) as export part game_item_slot_rarity: Skin<Paint>
@@ -348,7 +350,7 @@ export component ItemSlotRarity(
             rarity_symbol(rarity),
             display: stripe_only ? .none : .auto,
             anchor: .top_start,
-            margin_top: 4dp,
+            margin_top: 6dp,
             font_family: $HudSymbols.font,
             color: ink,
             hit: .none,
@@ -405,23 +407,37 @@ component ItemSlotQuantityText(count: Int, ...root: Props<Layout, Paint, Typogra
 }
 
 export component ItemSlotQuantity(count: Int, ...root: Props<Layout, Paint, Typography>) {
-    ItemSlotQuantityText(count: count, anchor: .top_end, margin_top: 4dp, ...root)
+    ItemSlotQuantityText(count: count, anchor: .top_end, margin_top: 6dp, ...root)
         as export part game_item_slot_quantity = game_item_slot_quantity: Skin<Paint, Typography>
 }
 
 export component ItemSlotCooldown(fraction: Number? = null, ...root: Props<Layout, Paint>) {
     consume item_fraction as cooldown
-    frame(
+    let amount = clamp(0.0, fraction ?? cooldown, 1.0)
+    stack(
         w: .fill,
         h: 4dp,
         anchor: .bottom,
-        bg: $GameTokens.signal.warning,
+        display: amount > 0.0 ? .auto : .none,
+        bg: $GameTokens.track,
+        radius: .concentric,
+        corner_smoothing: $GameTokens.radius_smoothing,
+        overflow: .clip,
         hit: .none,
         a11y: .decorative,
-        transform: { scale_x: clamp(0.0, fraction ?? cooldown, 1.0), pivot: (0.0, 0.5) },
         ...root,
-    ) as export part game_item_slot_cooldown: Skin<Paint, Motion> {
-        when .rtl { transform: { pivot: (1.0, 0.5) } }
+    ) {
+        frame(
+            w: .fill,
+            h: .fill,
+            anchor: .top_start,
+            bg: $GameTokens.signal.warning,
+            hit: .none,
+            a11y: .decorative,
+            transform: { scale_x: amount, pivot: (0.0, 0.5) },
+        ) as export part game_item_slot_cooldown: Skin<Paint, Motion> {
+            when .rtl { transform: { pivot: (1.0, 0.5) } }
+        }
     }
 }
 
@@ -432,9 +448,12 @@ export component ItemSlotOverlay(...root: Props<Layout, Paint, Typography>) {
         w: .fill,
         h: .fit,
         anchor: .bottom,
-        margin_bottom: 9dp,
+        margin_bottom: 7dp,
         align_x: .center,
         color: ink,
+        font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
+        line_height: $GameTokens.leading_tight,
+        font_weight: 600,
         hit: .none,
         a11y: .decorative,
         ...root,

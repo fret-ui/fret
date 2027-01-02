@@ -69,7 +69,7 @@ export skin ProgressFillSkin(fill_color: Color = brand::slider_fill()) {
     @transition(
         prop: .scale_x,
         duration: $AppTokens.motion.slide,
-        curve: .cubic_bezier(0.4, 0.0, 0.2, 1.0),
+        curve: .cubic_bezier(0.23, 1.0, 0.32, 1.0),
     )
     when .reduced_motion || .high_contrast {
         @transition(prop: .scale_x, duration: motion_instant, curve: .linear)
@@ -393,7 +393,7 @@ export component Meter(
     let hi = clamp(lo, high, upper)
     let target = clamp(lower, optimum ?? (lower + upper) * 0.5, upper)
     let distance = abs(meter_zone(reading, lo, hi) - meter_zone(target, lo, hi))
-    let ink = distance == 0 ? $AppTokens.status.success : distance == 1 ? $AppTokens.status.warning : $AppTokens.status.danger
+    let ink = distance == 0 ? $AppTokens.status.success : distance == 1 ? $AppTokens.status.warning_fill : $AppTokens.status.danger
     col &meter(
         w: 100%,
         gap: $AppTokens.space.xs,
@@ -465,7 +465,7 @@ export component SparkBar(
         .Neutral => $AppTokens.accent.primary,
         .Accent => $AppTokens.contrast.high ? $AppTokens.accent.selection : brand::slider_fill(),
         .Success => $AppTokens.status.success,
-        .Warning => $AppTokens.status.warning,
+        .Warning => $AppTokens.status.warning_fill,
         .Danger => $AppTokens.status.danger,
     }
     row(
@@ -517,7 +517,7 @@ export component CapacityMeter(
 ) {
     let fraction = normalized_fraction(value, 0.0, max)
     let reading = value_text ?? f"{fraction * 100.0:.0}%"
-    let ink = fraction >= danger_at ? $AppTokens.status.danger : fraction >= warn_at ? $AppTokens.status.warning : $AppTokens.status.success
+    let ink = fraction >= danger_at ? $AppTokens.status.danger : fraction >= warn_at ? $AppTokens.status.warning_fill : $AppTokens.status.success
     col(
         w: 100%,
         gap: $AppTokens.space.xs,

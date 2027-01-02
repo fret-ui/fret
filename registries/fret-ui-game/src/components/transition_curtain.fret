@@ -3,6 +3,8 @@ import { GameTokens } from "../tokens.fret"
 
 import { GameViewportTokens } from "../themes/desktop.fret"
 
+import { HudSafeBand, HudSafeEdgeInsetSkin, hud_safe_applied } from "./hud_safe_frame.fret"
+
 import { HudLabel, HudTypography, hud_fade_out } from "./primitives.fret"
 
 keyframes cover_scene { from { opacity: 0.0 } to { opacity: 1.0 } }
@@ -30,8 +32,10 @@ export component TransitionCurtain(
     label: String = t("fret-ui-game-loading"),
     tip: String = "",
     loading_text: String? = null,
+    respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
+    consume hud_safe_applied as safe_applied
     let measure = min(
         $GameTokens.banner_width * $GameViewportTokens.scale,
         32rem * $GameViewportTokens.scale,
@@ -57,79 +61,98 @@ export component TransitionCurtain(
                     key: "game-curtain",
                     skin: [HudTypography, CurtainMotionSkin],
                     size: .fill,
-                    pad: $GameTokens.space_lg * $GameViewportTokens.scale,
-                    gap: $GameTokens.space_md * $GameViewportTokens.scale,
-                    align_x: .center,
-                    align_y: .center,
                     bg: $GameTokens.curtain,
                     role: .group,
                     a11y_label: label,
                     aria_busy: true,
                 ) as export part cover: Skin<Paint, Typography, Motion> {
-                    slot loading {
+                    col(
+                        size: .fill,
+                        skin: HudSafeEdgeInsetSkin(
+                            top: true,
+                            bottom: true,
+                            start: true,
+                            end: true,
+                            band: .Title,
+                            respect: respect_safe_area && !safe_applied,
+                        ),
+                    ) {
                         col(
-                            w: clamp(0dp, 100%, measure),
-                            gap: max($GameTokens.space_md * $GameViewportTokens.scale, 0.75rem),
+                            size: .fill,
+                            pad: $GameTokens.space_lg * $GameViewportTokens.scale,
+                            gap: $GameTokens.space_md * $GameViewportTokens.scale,
                             align_x: .center,
+                            align_y: .center,
                         ) {
-                            text(
-                                loading_text ?? label,
-                                key: "game-curtain-loading",
-                                w: .fill,
-                                color: $GameTokens.ink,
-                                font_size: $GameTokens.title_size * $GameViewportTokens.scale,
-                                line_height: $GameTokens.line_height,
-                                letter_spacing: $GameTokens.tracking_tight,
-                                font_weight: 600,
-                                text_align: .center,
-                                overflow_wrap: .anywhere,
-                            )
-                            row(
-                                gap: $GameTokens.space_xs,
-                                align_x: .center,
-                                align_y: .center,
-                                hit: .none,
-                                a11y: .decorative,
-                            ) {
-                                frame(
-                                    w: 16dp * $GameViewportTokens.scale,
-                                    h: 2dp,
-                                    bg: $GameTokens.outline,
-                                    radius: $GameTokens.round_radius,
-                                    corner_smoothing: 0.0,
-                                    hit: .none,
-                                    a11y: .decorative,
-                                )
-                                frame(
-                                    w: 32dp * $GameViewportTokens.scale,
-                                    h: 2dp,
-                                    bg: $GameTokens.accent,
-                                    radius: $GameTokens.round_radius,
-                                    corner_smoothing: 0.0,
-                                    hit: .none,
-                                    a11y: .decorative,
-                                )
-                                frame(
-                                    w: 16dp * $GameViewportTokens.scale,
-                                    h: 2dp,
-                                    bg: $GameTokens.outline,
-                                    radius: $GameTokens.round_radius,
-                                    corner_smoothing: 0.0,
-                                    hit: .none,
-                                    a11y: .decorative,
+                            slot loading {
+                                col(
+                                    w: clamp(0dp, 100%, measure),
+                                    gap: max(
+                                        $GameTokens.space_md * $GameViewportTokens.scale,
+                                        0.75rem,
+                                    ),
+                                    align_x: .center,
+                                ) {
+                                    text(
+                                        loading_text ?? label,
+                                        key: "game-curtain-loading",
+                                        w: .fill,
+                                        color: $GameTokens.ink,
+                                        font_size: $GameTokens.title_size * $GameViewportTokens.scale,
+                                        line_height: $GameTokens.line_height,
+                                        letter_spacing: $GameTokens.tracking_tight,
+                                        font_weight: 600,
+                                        text_align: .center,
+                                        overflow_wrap: .anywhere,
+                                    )
+                                    row(
+                                        gap: $GameTokens.space_xs,
+                                        align_x: .center,
+                                        align_y: .center,
+                                        hit: .none,
+                                        a11y: .decorative,
+                                    ) {
+                                        frame(
+                                            w: 16dp * $GameViewportTokens.scale,
+                                            h: 2dp,
+                                            bg: $GameTokens.outline,
+                                            radius: $GameTokens.round_radius,
+                                            corner_smoothing: 0.0,
+                                            hit: .none,
+                                            a11y: .decorative,
+                                        )
+                                        frame(
+                                            w: 32dp * $GameViewportTokens.scale,
+                                            h: 2dp,
+                                            bg: $GameTokens.accent,
+                                            radius: $GameTokens.round_radius,
+                                            corner_smoothing: 0.0,
+                                            hit: .none,
+                                            a11y: .decorative,
+                                        )
+                                        frame(
+                                            w: 16dp * $GameViewportTokens.scale,
+                                            h: 2dp,
+                                            bg: $GameTokens.outline,
+                                            radius: $GameTokens.round_radius,
+                                            corner_smoothing: 0.0,
+                                            hit: .none,
+                                            a11y: .decorative,
+                                        )
+                                    }
+                                }
+                            }
+                            if tip != "" {
+                                HudLabel(
+                                    label: tip,
+                                    w: clamp(0dp, 100%, measure),
+                                    color: $GameTokens.muted,
+                                    line_height: $GameTokens.leading_relaxed,
+                                    text_align: .center,
+                                    truncate: false,
                                 )
                             }
                         }
-                    }
-                    if tip != "" {
-                        HudLabel(
-                            label: tip,
-                            w: clamp(0dp, 100%, measure),
-                            color: $GameTokens.muted,
-                            line_height: $GameTokens.leading_relaxed,
-                            text_align: .center,
-                            truncate: false,
-                        )
                     }
                 }
             }

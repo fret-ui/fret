@@ -502,7 +502,7 @@ export component DevTools(
                     flow(
                         w: 1fr,
                         wrap: true,
-                        gap: $StudioTokens.space.xs,
+                        gap: $StudioTokens.space.sm,
                         a11y_label: overlays_label,
                     ) {
                         if let controlled = overlays {
@@ -528,7 +528,7 @@ export component DevTools(
                     flow(
                         w: 1fr,
                         wrap: true,
-                        gap: $StudioTokens.space.xs,
+                        gap: $StudioTokens.space.sm,
                         a11y_label: states_label,
                     ) {
                         if let controlled = previews {

@@ -47,12 +47,13 @@ component FeedbackSamples() {
             }
             app::KbdSequence(strokes: ["Primary+K", "Primary+S"], active_prefix: "Primary+K")
         }
-        app::ButtonGroup(attached: true) {
+        app::ButtonGroup(attached: true, size: .Sm) {
             app::ButtonGroupText(label: "Branch")
             app::ButtonGroupSeparator()
             app::Button(label: "main", variant: .Outline, size: .Sm)
         }
         app::Carousel(
+            bare: false,
             page <=> page,
             slides_per_page: 2,
             slides_per_move: 1,

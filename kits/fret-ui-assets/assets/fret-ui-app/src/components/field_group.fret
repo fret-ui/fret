@@ -5,7 +5,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
 
-import { FieldMessageMode, form_message_mode } from "./field.fret"
+import { FieldMessageMode, form_aligned_labels, form_message_mode } from "./field.fret"
 
 export skin FieldGroupSkin {
     gap: $AppTokens.space.lg
@@ -29,12 +29,18 @@ export component FieldGroup(
     heading_level: Int? = 2,
     description: String = "",
     message_mode: FieldMessageMode? = null,
+    aligned_labels: Bool? = null,
+    label_split: Ratio = 0.34,
+    label_min_width: Length = 120dp,
+    label_max_width: Length = 240dp,
     hint: String = "",
     error: String = "",
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     consume form_message_mode as inherited_mode
+    consume form_aligned_labels as inherited_aligned
     let mode = message_mode ?? inherited_mode
+    let aligned = aligned_labels ?? inherited_aligned
     let has_copy = title != "" || description != ""
     let has_action = has_slot(header_action)
     let has_error = error != ""
@@ -48,6 +54,7 @@ export component FieldGroup(
         ...root,
     ) as export part root: Skin<Layout, Paint> {
         provide form_message_mode: mode
+        provide form_aligned_labels: aligned
         if has_copy || has_action {
             flow(
                 w: 100%,
@@ -65,6 +72,8 @@ export component FieldGroup(
                                 w: 100%,
                                 font_size: $AppTokens.font.size_lg,
                                 font_weight: 500,
+                                line_height: $AppTokens.font.leading_snug,
+                                letter_spacing: $AppTokens.font.tracking_tight,
                                 role: .heading,
                                 heading_level: heading_level,
                                 overflow_wrap: .anywhere,
@@ -94,8 +103,17 @@ export component FieldGroup(
                 }
             }
         }
-        col(w: 100%, gap: $AppTokens.space.lg + $AppTokens.space.xs)
-            as export part body: Skin<Layout, Paint> {
+        col(
+            w: 100%,
+            gap: $AppTokens.space.lg + $AppTokens.space.xs,
+            split_scope: {
+                ratio: label_split,
+                min: label_min_width,
+                max: label_max_width,
+                min_field: 140dp,
+                leaf_min: 0dp,
+            },
+        ) as export part body: Skin<Layout, Paint> {
             slot
         }
         if hint != "" && (!has_error || mode != .ReplaceHint) {

@@ -5,10 +5,11 @@ import { AppTokens } from "../themes/light.fret"
 
 import { ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
 
-export(package) skin PopupSurfaceSkin(inverted: Bool = false) {
-    ...ElevatedSurfaceSkin
+export(package) skin PopupSurfaceSkin(inverted: Bool = false, translucent: Bool = false) {
+    ...ElevatedSurfaceSkin(translucent: translucent)
     when inverted {
         bg: $AppTokens.text.primary
+        backdrop_blur: 0px
         color: $AppTokens.surface.overlay
         border_color: $AppTokens.text.primary
         radius: radii::radius_md()
@@ -16,8 +17,12 @@ export(package) skin PopupSurfaceSkin(inverted: Bool = false) {
     }
 }
 
-export(package) skin PopupPanelSkin(menu: Bool = false, combo: Bool = false) {
-    ...PopupSurfaceSkin
+export(package) skin PopupPanelSkin(
+    menu: Bool = false,
+    combo: Bool = false,
+    translucent: Bool = false,
+) {
+    ...PopupSurfaceSkin(translucent: translucent)
     ...PopupMotionSkin(menu: menu, combo: combo)
 }
 

@@ -73,8 +73,21 @@ export component InputGroup(
         provide group_orientation: orientation
         slot prefix {
             if prefix_text != "" {
-                text(prefix_text, truncate: true, skin: InputGroupAffixSkin, pad_start: 6dp)
-                    @visual_from(&group_content, .invalid, .readonly, .disabled)
+                row(align_y: .center, gap: $AppTokens.space.sm, pad_start: 6dp, pad_end: 2dp) {
+                    text(prefix_text, truncate: true, skin: InputGroupAffixSkin)
+                        @visual_from(&group_content, .invalid, .readonly, .disabled)
+                    if !vertical {
+                        frame(
+                            w: 1px,
+                            h: 16dp,
+                            bg: $AppTokens.border.subtle,
+                            a11y: .decorative,
+                            hit: .none,
+                        ) {
+                            when .high_contrast { bg: $AppTokens.border.strong }
+                        }
+                    }
+                }
             }
         }
         flow &group_content(
@@ -90,8 +103,21 @@ export component InputGroup(
         }
         slot suffix {
             if suffix_text != "" {
-                text(suffix_text, truncate: true, skin: InputGroupAffixSkin, pad_end: 6dp)
-                    @visual_from(&group_content, .invalid, .readonly, .disabled)
+                row(align_y: .center, gap: $AppTokens.space.sm, pad_start: 2dp, pad_end: 6dp) {
+                    if !vertical {
+                        frame(
+                            w: 1px,
+                            h: 16dp,
+                            bg: $AppTokens.border.subtle,
+                            a11y: .decorative,
+                            hit: .none,
+                        ) {
+                            when .high_contrast { bg: $AppTokens.border.strong }
+                        }
+                    }
+                    text(suffix_text, truncate: true, skin: InputGroupAffixSkin)
+                        @visual_from(&group_content, .invalid, .readonly, .disabled)
+                }
             }
         }
     }

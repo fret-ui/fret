@@ -11,6 +11,8 @@ import { IconButton, StudioButtonSkin, StudioSelectionSkin } from "./icon_button
 
 import { StudioPopupSkin, studio_popup_enter, studio_popup_exit } from "./asset_picker_popover.fret"
 
+import { studio_frosted, studio_instant_motion } from "./studio_surface.fret"
+
 export struct CommandItem {
     id: RowKey
     label: String
@@ -34,8 +36,7 @@ export skin StudioCommandOptionSkin {
     pad_x: $StudioTokens.space.md
     pad_y: 0.125rem
     cursor: .default
-    radius: $StudioTokens.radius.md
-    corner_smoothing: $StudioTokens.radius.smoothing
+    radius: .concentric
     when .active || .selected {
         bg: $StudioTokens.surface.hover
         color: $StudioTokens.text.primary
@@ -73,6 +74,18 @@ export skin StudioCommandPaletteSkin {
     gap: 0dp
     overflow: .clip
     font_family: $StudioTokens.font.ui
+}
+
+export(package) skin StudioCommandPaletteModalSkin(frosted: Bool = false) {
+    ...StudioCommandPaletteSkin
+    when frosted {
+        bg: $StudioTokens.surface.overlay_frosted
+        backdrop_blur: $StudioTokens.overlay.blur
+    }
+    when .high_contrast {
+        bg: $StudioTokens.surface.overlay
+        backdrop_blur: 0dp
+    }
 }
 
 export(package) skin StudioCommandHeaderSkin {
@@ -331,6 +344,11 @@ export component CommandPalette(
 
     let empty_commands: List<CommandItem> = []
     let flat_commands = commands ?? empty_commands
+    let frosted = studio_frosted($env.prefers_reduced_transparency, $env.prefers_high_contrast)
+    let instant_motion = studio_instant_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+    )
 
     col(
         w: .fit,
@@ -377,21 +395,21 @@ export component CommandPalette(
             w: clamp(0dp, 460dp, max(0dp, 100vw - 24dp)),
             h: clamp(0dp, .fit, 312dp),
             typography_boundary: .reset,
-            skin: StudioCommandPaletteSkin,
+            skin: StudioCommandPaletteModalSkin(frosted: frosted),
             a11y_label: palette_label,
         )
             @wire(headless::CommandPalette::Content)
             as export part content: Skin<Paint>
             @animation(
                 frames: studio_popup_enter,
-                duration: ($env.prefers_reduced_motion || $env.prefers_high_contrast) ? 0ms : $StudioTokens.motion.popup_enter,
+                duration: instant_motion ? 0ms : $StudioTokens.motion.popup_enter,
                 track: "studio.command_palette.enter",
                 curve: .ease_out,
                 phase: .enter,
             )
             @animation(
                 frames: studio_popup_exit,
-                duration: ($env.prefers_reduced_motion || $env.prefers_high_contrast) ? 0ms : $StudioTokens.motion.popup_exit,
+                duration: instant_motion ? 0ms : $StudioTokens.motion.popup_exit,
                 track: "studio.command_palette.exit",
                 curve: .ease_out,
                 phase: .exit,

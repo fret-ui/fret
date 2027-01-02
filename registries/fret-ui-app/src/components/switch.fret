@@ -3,7 +3,7 @@ import "../themes/radius.fret" as radii
 
 import "../themes/accent.fret" as brand
 
-import { AppTokens } from "../themes/light.fret"
+import { AppTokens, motion_instant } from "../themes/light.fret"
 
 import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
@@ -11,7 +11,7 @@ import { AppTextSkin, FocusSkin } from "./chrome.fret"
 
 export enum SwitchSize { Sm, Default }
 
-const switch_inset: Length = 1dp
+const switch_inset: Length = 2dp
 
 fn switch_track_width(size: SwitchSize) -> Length = size == .Sm ? 24dp : 32dp
 
@@ -36,7 +36,12 @@ skin SwitchTriggerSkin(invalid: Bool = false) {
 }
 
 export skin SwitchTrackSkin(size: SwitchSize = .Default) {
-    let track_height = size == .Sm ? 14dp : 18.4dp
+    let track_height = size == .Sm ? 14dp : 18dp
+    let unchecked_track = $AppTokens.surface.dark ? $AppTokens.surface.track : mix_color(
+        $AppTokens.surface.track,
+        $AppTokens.border.strong,
+        0.22,
+    )
     w: switch_track_width(size)
     h: track_height
     pad_x: switch_inset
@@ -44,25 +49,29 @@ export skin SwitchTrackSkin(size: SwitchSize = .Default) {
     radius: switch_end_radius(track_height)
     corner_smoothing: 0.0
     pixel_snap: .none
-    bg: $AppTokens.surface.track
+    bg: unchecked_track
+    @transition(prop: .bg, duration: $AppTokens.motion.normal, curve: .ease_out)
     when .checked { bg: brand::solid_selection() }
     when .pressed && !.high_contrast {
-        bg: mix_color($AppTokens.surface.track, $AppTokens.border.strong, 0.38)
-        outline: { width: 1px, color: $AppTokens.border.focus }
+        bg: mix_color(unchecked_track, $AppTokens.border.strong, 0.32)
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
         when .checked { bg: brand::solid_active() }
     }
     else when .hover && !.high_contrast {
-        bg: mix_color($AppTokens.surface.track, $AppTokens.border.strong, 0.25)
-        outline: { width: 1px, color: $AppTokens.border.strong }
+        bg: mix_color(unchecked_track, $AppTokens.border.strong, 0.18)
         when .checked { bg: brand::solid_hover() }
     }
     when .disabled {
-        bg: mix_color($AppTokens.surface.base, $AppTokens.surface.track, 0.6)
+        bg: mix_color($AppTokens.surface.base, unchecked_track, 0.6)
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
         when .checked { bg: mix_color($AppTokens.surface.base, brand::solid_selection(), 0.35) }
+    }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
     }
     when .high_contrast {
         border: { width: 1dp, color: $AppTokens.border.input }
-        pad_x: 0dp
+        pad_x: 1dp
         when .disabled {
             bg: $AppTokens.surface.elevated
             when .checked {
@@ -73,18 +82,18 @@ export skin SwitchTrackSkin(size: SwitchSize = .Default) {
 }
 
 export skin SwitchThumbSkin(size: SwitchSize = .Default) {
-    let thumb_size = size == .Sm ? 12dp : 16dp
+    let thumb_size = size == .Sm ? 10dp : 14dp
     let travel = switch_track_width(size) - thumb_size - 2 * switch_inset
     w: thumb_size
     h: thumb_size
     radius: switch_end_radius(thumb_size)
     corner_smoothing: 0.0
     pixel_snap: .none
-    bg: $AppTokens.surface.clip == .BorderBox ? $AppTokens.text.primary : brand::solid_selection_ink()
+    bg: $AppTokens.surface.dark ? $AppTokens.text.primary : $AppTokens.surface.base
     box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key }
     transform: { x: 0dp }
     when .checked {
-        bg: brand::solid_selection_ink()
+        bg: $AppTokens.surface.dark ? brand::solid_selection_ink() : $AppTokens.surface.base
         transform: { x: travel }
         when .rtl { transform: { x: 0dp - travel } }
     }

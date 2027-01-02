@@ -59,6 +59,8 @@ export component MetricTile(
             skin: SummaryValueSkin,
             font_size: compact ? $AppTokens.font.size_2xl : $AppTokens.font.size_3xl,
             font_weight: 600,
+            line_height: $AppTokens.font.leading_none,
+            letter_spacing: $AppTokens.font.tracking_tight,
             text_align: .start,
             selectable: true,
         ) as export part value: Skin<Paint, Typography>

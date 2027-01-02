@@ -133,11 +133,12 @@ export component Story() {
                 description: "Right-click or Shift+F10 over the surface to open a context menu with submenu, checkbox, and radio selection.",
                 show_footer: false,
             ) {
-                app::ContextMenuRoot(open <=> context_open) {
+                app::ContextMenuRoot(w: 100%, open <=> context_open) {
                     app::ContextMenuTrigger(attached: true) {
                         col(
                             w: 100%,
                             h: 160dp,
+                            pad: 16dp,
                             align_x: .center,
                             align_y: .center,
                             radius: $app::AppTokens.radius.md,

@@ -179,12 +179,7 @@ export component Story() {
                                     resizable: true,
                                     column_key: "artifact",
                                 )
-                                app::TableHead(
-                                    label: "Budget",
-                                    resizable: true,
-                                    numeric: true,
-                                    column_key: "budget",
-                                )
+                                app::TableHead(label: "Budget", numeric: true, column_key: "budget")
                             }
                         }
                         app::TableViewport(viewport_height: 76, row_height: 32dp) {

@@ -3,6 +3,8 @@ import { StudioTokens } from "../../themes/dark.fret"
 
 import { StudioDensityTokens } from "../../themes/density.fret"
 
+import { studio_instant_motion } from "../studio_surface.fret"
+
 import { Icons } from "@fret_ui/icons"
 
 import {
@@ -55,8 +57,33 @@ export component DockTabBarRoot<K>(
 }
 
 export component DockTabBarStrip(...root: Props<Layout, Paint, A11y>) wraps headless::Tabs::Strip {
-    row(w: .fit, h: 100%, ...root) as export part strip: Skin<Paint> {
-        slot
+    let instant_motion = studio_instant_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+    )
+    stack(w: .fit, h: 100%, ...root) as export part strip: Skin<Paint> {
+        row(w: .fit, h: 100%) {
+            slot
+        }
+        frame(
+            key: "dock_tab_indicator",
+            w: 0dp,
+            h: 2px,
+            anchor: .bottom_start,
+            bg: $StudioTokens.accent.text,
+            corner_smoothing: 0.0,
+            hit: .none,
+            a11y: .decorative,
+        )
+            @wire(headless::Tabs::Indicator)
+            @flip(
+                duration: instant_motion ? 0ms : $StudioTokens.motion.popup_enter,
+                curve: .spring(
+                    $StudioTokens.motion.spring_snappy_response,
+                    $StudioTokens.motion.spring_snappy_damping,
+                ),
+                mode: .redraw,
+            ) {}
     }
 }
 
@@ -74,7 +101,10 @@ export component DockTabBarTab<K>(
     let unsaved = t("fret-ui-studio-unsaved")
     let persistent_close = $env.pointer_coarse || $StudioDensityTokens.density.input >= 40dp
     let close_width = $StudioDensityTokens.density.input + (persistent_close ? 10dp : 0dp)
-    let instant_motion = $env.prefers_reduced_motion || $env.prefers_high_contrast || $StudioTokens.high_contrast
+    let instant_motion = studio_instant_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+    )
     stack &dock_tab(
         w: clamp(64dp, .fit, 240dp),
         h: 1fr,
@@ -152,10 +182,21 @@ export component DockTabBarTab<K>(
                     stack(
                         size: $StudioDensityTokens.density.input,
                         anchor: .end,
+                        opacity: persistent_close ? 1.0 : 0.65,
                         display: dirty && !persistent_close ? .none : .auto,
                     ) {
+                        @transition(
+                            prop: .opacity,
+                            duration: $StudioTokens.motion.hover_duration,
+                            curve: .ease_out,
+                        )
+                        when .high_contrast { opacity: 1.0 }
+                        when .reduced_motion || .high_contrast {
+                            @transition(prop: .opacity, duration: 0ms, curve: .linear)
+                        }
                         when scope::dock_tab.hover || scope::dock_tab.focused || scope::dock_tab.focus_within {
                             display: .auto
+                            opacity: 1.0
                         }
                         slot close {
                             DockTabBarClose(value: value, label: label, disabled: disabled)

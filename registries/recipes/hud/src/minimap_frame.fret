@@ -10,8 +10,7 @@ import {
 
 skin MinimapPanelSkin {
     ...HudPanelSkin
-    border_color: .transparent
-    when .high_contrast { border_color: $GameTokens.outline }
+    border_color: $GameTokens.outline
 }
 
 skin MinimapNorthSkin {

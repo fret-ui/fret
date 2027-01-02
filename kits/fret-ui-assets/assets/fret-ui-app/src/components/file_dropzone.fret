@@ -22,7 +22,14 @@ export skin FileDropzoneSkin(invalid: Bool = false) {
     corner_smoothing: radii::radius_smoothing()
     bg: $AppTokens.surface.raised
     bg_clip: .border_box
-    border: { width: 1px, color: $AppTokens.border.default }
+    border: {
+        width: 1px,
+        color: $AppTokens.surface.dark ? $AppTokens.border.default : mix_color(
+            $AppTokens.border.default,
+            $AppTokens.border.strong,
+            0.22,
+        ),
+    }
     border_style: .dashed
     cursor: .default
     text_style: $AppTokens.font.body
@@ -88,6 +95,7 @@ export skin FileDropzoneBrowseSkin {
     ...ButtonSizeSkin(size: .Sm)
     w: clamp(0dp, .fit, 100%)
     h: clamp($AppDensityTokens.control.height_sm, .fit, .unbounded)
+    margin_top: $AppTokens.space.xs
     align_x: .center
     align_y: .center
     pad_x: 12dp

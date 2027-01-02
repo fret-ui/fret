@@ -75,7 +75,7 @@ winit = "0.31.0-beta.5"
 zeno = "0.3"
 zeroize = "1.9"
 
-fret-host = { version = "0.1.0", path = "crates/fret-host" }
+fret-host = { version = "0.1.0", path = "crates/fret-host", default-features = false }
 fret-syntax = { version = "0.1.0", path = "crates/fret-syntax" }
 fret-loader = { version = "0.1.0", path = "crates/fret-loader" }
 fret-platform-macos = { version = "0.1.0", path = "platform/fret-platform-macos" }

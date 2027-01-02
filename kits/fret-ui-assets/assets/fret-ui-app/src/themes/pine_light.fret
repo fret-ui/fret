@@ -55,6 +55,7 @@ export theme pine_light for AppTokens {
         success_solid = #306132
         success_border = #30613240
         warning = #78450F
+        warning_fill = #D97706
         warning_tint = #FFF2D9
         warning_solid = #824911
         warning_border = #78450F40

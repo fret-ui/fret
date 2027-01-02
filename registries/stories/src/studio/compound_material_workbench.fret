@@ -224,6 +224,8 @@ export component Story() {
         blue: 0.08,
         ev: 1.0,
         ev_x: 56.25%,
+        plane_x: 50.07%,
+        plane_y: 30.75%,
         hue_x: 9.828%,
         alpha_x: 80%,
         hex_sdr_preview: true,
@@ -235,6 +237,7 @@ export component Story() {
     state wide: studio::WideColorView = {
         active: true,
         linear: #ff864fcc,
+        linear_rgba: (2.0, 0.24, 0.08, 0.8),
         ev: 1.0,
         extended: true,
         hdr: true,
@@ -277,7 +280,7 @@ export component Story() {
                 }
             }
             fill tools {
-                studio::WorkbenchTitlebarTools(pending_chord: pending)
+                studio::WorkbenchTitlebarTools()
             }
         }
         row(w: 1fr, h: 1fr, gap: 1dp) {
@@ -334,7 +337,7 @@ export component Story() {
                 studio::AssetGridRoot(
                     label: "Ceramics",
                     selection <=> selected,
-                    view_height: $view.text_a11y_scale > 1.0 ? 188dp : 154dp,
+                    view_height: $view.text_a11y_scale > 1.0 ? 204dp : 168dp,
                 ) {
                     studio::AssetGridItems() {
                         MaterialTile(
@@ -396,6 +399,16 @@ export component Story() {
                                         hit: .none,
                                     ) {}
                                 }
+                                text(
+                                    name == "Base color" ? "0.85" : name == "Roughness" ? "0.48" : "0.12",
+                                    w: 36dp,
+                                    text_align: .end,
+                                    direction: .ltr,
+                                    font_family: $studio::StudioTokens.font.mono,
+                                    font_size: $studio::StudioTokens.font.size_sm,
+                                    font_numeric: .tabular,
+                                    color: $studio::StudioTokens.text.secondary,
+                                )
                             }
                         }
                         text(

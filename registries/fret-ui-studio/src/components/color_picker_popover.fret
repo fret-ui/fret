@@ -13,6 +13,8 @@ import { StudioScrollViewportSkin } from "./scroll_area.fret"
 
 import { ScrubField, StudioInputSkin } from "./scrub_number.fret"
 
+import { studio_glass, studio_instant_motion } from "./studio_surface.fret"
+
 export enum ColorPlaneMode { Hsv, Okhsl }
 
 export enum ColorReadout { Linear, Srgb, Hex }
@@ -111,6 +113,8 @@ export skin StudioColorPopoverSkin {
     font_family: $StudioTokens.font.ui
     when .high_contrast {
         box_shadow: null
+        bg: $StudioTokens.surface.overlay
+        backdrop_blur: 0dp
         bg_clip: .border_box
         border_color: $StudioTokens.border.strong
     }
@@ -192,7 +196,7 @@ export skin StudioColorSwatchButtonSkin {
 
 export skin StudioColorChannelSkin {
     w: 1fr
-    gap: $StudioTokens.space.xs
+    gap: $StudioTokens.space.sm
     direction: .ltr
     font_numeric: .tabular
 }
@@ -202,11 +206,14 @@ export skin StudioColorPaletteSkin {
     gap: $StudioTokens.space.sm
 }
 
-export(package) component PickerFocusStroke(radius: Length, ...root: Props<Paint>) {
+export(package) component PickerFocusStroke(
+    radius: Length = $StudioTokens.radius.sm,
+    ...root: Props<Paint>,
+) {
     frame(
         w: 100%,
         h: 100%,
-        radius: radius,
+        radius: .parent_radius,
         border: { width: 2px, color: $StudioTokens.picker.marker_dark },
         outline: { width: 2px, offset: -4px, color: $StudioTokens.picker.marker_light },
         opacity: 0.0,
@@ -579,8 +586,13 @@ export component ColorPickerPopover(
     state previewing: Bool = false
     let hex_error = t("fret-ui-studio-hex-error")
     let locked = disabled || read_only
-    let enter_duration = $env.prefers_reduced_motion ? 0ms : $StudioTokens.motion.popup_enter
-    let exit_duration = $env.prefers_reduced_motion ? 0ms : $StudioTokens.motion.popup_exit
+    let glass = studio_glass($env.prefers_reduced_transparency, $env.prefers_high_contrast)
+    let instant_motion = studio_instant_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+    )
+    let enter_duration = instant_motion ? 0ms : $StudioTokens.motion.popup_enter
+    let exit_duration = instant_motion ? 0ms : $StudioTokens.motion.popup_exit
     let use_controller_view = open && picker_view.open && (
         previewing || confirmed_view == null || picker_view.linear == confirmed_view?.linear
     )
@@ -628,12 +640,14 @@ export component ColorPickerPopover(
             }
         }
         scroll_view(
-            w: clamp(0dp, 288dp, 100vw),
+            w: clamp(0dp, 288dp, max(0dp, 100vw - 16dp)),
             h: clamp(0px, .fit, 432dp),
             axis: .y,
             overscroll: .contain,
             typography_boundary: .reset,
             skin: StudioColorPopoverSkin,
+            bg: glass.bg,
+            backdrop_blur: glass.blur,
             key: "color-picker-panel",
             a11y_label: label,
         )
@@ -680,8 +694,8 @@ export component ColorPickerPopover(
                         w: 1fr,
                         h: clamp(0dp, 138dp, 36vh),
                         direction: .ltr,
-                        radius: $StudioTokens.radius.sm,
-                        corner_smoothing: $StudioTokens.radius.smoothing,
+                        bg: $StudioTokens.surface.input,
+                        radius: .concentric,
                         focusable: !locked,
                         hit: locked ? .none : .opaque,
                         cursor: .crosshair,

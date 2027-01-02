@@ -13,6 +13,30 @@ export enum HudSafeBand { Title, Action }
 
 export enum HudViewport { Desktop, Handheld, Tv }
 
+export context hud_safe_applied: Bool = false
+
+export skin HudSafeEdgeInsetSkin(
+    top: Bool = false,
+    bottom: Bool = false,
+    start: Bool = false,
+    end: Bool = false,
+    band: HudSafeBand = .Title,
+    respect: Bool = true,
+) {
+    let overscan = match band {
+        .Title => $GameViewportTokens.title_inset,
+        .Action => $GameViewportTokens.action_inset,
+    }
+    let left = $view.is_rtl ? $view.safe_end : $view.safe_start
+    let right = $view.is_rtl ? $view.safe_start : $view.safe_end
+    when respect && top { pad_top: $view.safe_top + overscan * 100vh }
+    when respect && bottom { pad_bottom: $view.safe_bottom + overscan * 100vh }
+    when respect && start { pad_start: left + overscan * 100vw }
+    when respect && end { pad_end: right + overscan * 100vw }
+    when .rtl && respect && start { pad_start: right + overscan * 100vw }
+    when .rtl && respect && end { pad_end: left + overscan * 100vw }
+}
+
 /// The theme margins are measured inside the physical safe area. Set
 /// `respect_safe_area` to false inside a host pane that has already applied those insets.
 export component HudSafeFrame(
@@ -21,10 +45,19 @@ export component HudSafeFrame(
     high_contrast: Bool? = null,
     label: String = t("fret-ui-game-safe-area"),
     respect_safe_area: Bool = true,
+    avoid_keyboard: Bool = false,
+    keyboard_inset: Length = 0dp,
     ...root: Props<Layout, Paint, A11y>,
 ) {
+    consume hud_safe_applied as parent_safe_applied
+    let apply_safe = respect_safe_area && !parent_safe_applied
     let left = $view.is_rtl ? $view.safe_end : $view.safe_start
     let right = $view.is_rtl ? $view.safe_start : $view.safe_end
+    let bottom_inset = avoid_keyboard ? max($view.safe_bottom, keyboard_inset) : $view.safe_bottom
+    let inset_ratio = match band {
+        .Title => $GameViewportTokens.title_inset,
+        .Action => $GameViewportTokens.action_inset,
+    }
     stack &safe_frame(
         w: .fill,
         h: .fill,
@@ -45,30 +78,24 @@ export component HudSafeFrame(
             w: .fill,
             h: .fill,
             hit: .passthrough,
-            pad_top: respect_safe_area ? $view.safe_top : 0dp,
-            pad_bottom: respect_safe_area ? $view.safe_bottom : 0dp,
-            pad_start: respect_safe_area ? left : 0dp,
-            pad_end: respect_safe_area ? right : 0dp,
+            pad_top: apply_safe ? $view.safe_top : 0dp,
+            pad_bottom: apply_safe ? bottom_inset : 0dp,
+            pad_start: apply_safe ? left : 0dp,
+            pad_end: apply_safe ? right : 0dp,
         ) {
-            when .rtl && respect_safe_area {
+            when .rtl && apply_safe {
                 pad_start: right
                 pad_end: left
             }
             stack &safe_inner(
                 key: "game-safe-inner",
-                size: pct(
-                    100.0 - 200.0 * (
-                        match band {
-                            .Title => $GameViewportTokens.title_inset,
-                            .Action => $GameViewportTokens.action_inset,
-                        }
-                    ),
-                ),
+                size: parent_safe_applied ? 100% : pct(100.0 - 200.0 * inset_ratio),
                 anchor: .center,
                 hit: .passthrough,
                 font_family: $GameTokens.font,
                 color: $GameTokens.ink,
             ) as export part content: Skin<Paint, Typography> {
+                provide hud_safe_applied: true
                 slot content {}
             }
         }

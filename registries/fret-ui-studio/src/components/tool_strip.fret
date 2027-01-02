@@ -17,6 +17,10 @@ import { StudioIconButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
 
 import { StudioMenuSurfaceSkin } from "./context_menu.fret"
 
+import { studio_popup_enter, studio_popup_exit } from "./asset_picker_popover.fret"
+
+import { studio_glass, studio_instant_motion } from "./studio_surface.fret"
+
 export struct ToolItem {
     id: RowKey
     label: String
@@ -46,6 +50,12 @@ export skin StudioToolItemSkin(selected: Bool = false, compact: Bool = false) {
     bg_clip: .padding_box
     color: $StudioTokens.text.secondary
     cursor: .default
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    @transition(
+        prop: .border_color,
+        duration: $StudioTokens.motion.hover_duration,
+        curve: .ease_out,
+    )
     when selected {
         when compact && $StudioTokens.border.choice_focus_width > 0dp {
             border_color: $StudioTokens.accent.text
@@ -56,6 +66,7 @@ export skin StudioToolItemSkin(selected: Bool = false, compact: Bool = false) {
     when .pressed {
         bg: $StudioTokens.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
     }
     else when .hover && !selected { bg: $StudioTokens.surface.hover }
     when .focus_visible {
@@ -74,6 +85,10 @@ export skin StudioToolItemSkin(selected: Bool = false, compact: Bool = false) {
         }
     }
     when .high_contrast { bg_clip: .border_box }
+    when .reduced_motion || .high_contrast {
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+    }
 }
 
 skin StudioToolJoinedBaseSkin {
@@ -148,6 +163,7 @@ component ToolCaption(
         text(
             item.label,
             truncate: true,
+            line_height: $StudioTokens.font.leading_snug,
             color: item.disabled ? $StudioTokens.text.disabled : selected ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
         )
         if let shortcut = binding.chord.key == "" ? item.shortcut : shortcut_caption(binding) {
@@ -159,6 +175,8 @@ component ToolCaption(
                     direction: .ltr,
                     font_numeric: .tabular,
                     font_size: $StudioTokens.font.size_sm,
+                    line_height: $StudioTokens.font.leading_none,
+                    letter_spacing: $StudioTokens.font.tracking_widest,
                     color: item.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
                 )
             }
@@ -576,6 +594,11 @@ export(package) component ToolOverflow(
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Menu {
     event activate(RowKey)
+    let glass = studio_glass($env.prefers_reduced_transparency, $env.prefers_high_contrast)
+    let instant_motion = studio_instant_motion(
+        $env.prefers_reduced_motion,
+        $env.prefers_high_contrast,
+    )
     col(w: .fit, ...root) {
         row(
             skin: StudioIconButtonSkin,
@@ -604,8 +627,25 @@ export(package) component ToolOverflow(
             overscroll: .contain,
             typography_boundary: .reset,
             skin: StudioMenuSurfaceSkin,
+            bg: glass.bg,
+            backdrop_blur: glass.blur,
             a11y_label: label,
-        ) @wire(headless::Menu::Content) {
+        )
+            @wire(headless::Menu::Content)
+            @animation(
+                frames: studio_popup_enter,
+                duration: instant_motion ? 0ms : $StudioTokens.motion.popup_enter,
+                track: "studio.tool_overflow.enter",
+                curve: .ease_out,
+                phase: .enter,
+            )
+            @animation(
+                frames: studio_popup_exit,
+                duration: instant_motion ? 0ms : $StudioTokens.motion.popup_exit,
+                track: "studio.tool_overflow.exit",
+                curve: .ease_out,
+                phase: .exit,
+            ) {
             for item, index in tools key item.id {
                 if index >= first {
                     if exclusive {

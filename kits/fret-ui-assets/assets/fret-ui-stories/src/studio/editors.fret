@@ -9,6 +9,7 @@ tokens EditorSwatches {
     iris: Color = #4859a1
     glaze: Color = #4859a180
     mist: Color = #789e4240
+    ivory: Color = #f3e7d3
 }
 
 export {
@@ -30,139 +31,154 @@ export component Story() {
     state query: String = ""
     state scale_linked: Bool = true
     state scale: studio::Vec3 = { x: 1.0, y: 1.0, z: 1.0 }
-    col(
+    scroll_view(
         w: 100%,
-        h: clamp(100vh, .fit, .unbounded),
-        pad: 16dp,
-        gap: 10dp,
+        h: 100vh,
+        axis: .y,
+        overscroll: .contain,
         bg: $studio::StudioTokens.surface.frame,
     ) {
-        studio::AssetPickerPopover(open <=> picker_open, query <=> query, empty: true) {
-            on open => set picker_open = true
-            on dismiss => set picker_open = false
-            fill trigger {
-                text("Find an asset")
-            }
-        }
-        studio::AssetPickerRow()
-        studio::ColorPickerPopover(open <=> color_open, hex <=> picker_hex)
-        studio::ColorPickerPalette(
-            picker_view: { hue: 0.25, saturation: 0.5, tone: 0.8 },
-            swatches: {
-                saved: [
-                    {
-                        id: 3u64,
-                        label: "Fern",
-                        color: $EditorSwatches.fern,
-                        display: $EditorSwatches.fern,
-                    },
-                    {
-                        id: 4u64,
-                        label: "Iris",
-                        color: $EditorSwatches.iris,
-                        display: $EditorSwatches.iris,
-                    },
-                    {
-                        id: 5u64,
-                        label: "Iris glaze",
-                        color: $EditorSwatches.glaze,
-                        display: $EditorSwatches.glaze,
-                    },
-                ],
-                recent: [
-                    {
-                        id: 6u64,
-                        label: "Fern mist",
-                        color: $EditorSwatches.mist,
-                        display: $EditorSwatches.mist,
-                    },
-                ],
-            },
-        )
-        studio::WorkbenchColorPicker(
-            color: $EditorSwatches.fern,
-            label: "Tint",
-            hex <=> tint_hex,
-            read_only: true,
-        )
-        studio::PropertyGroup(label: "Transform") {
-            studio::Vec3Row(
-                label: "Scale",
-                value <=> scale,
-                step: 0.05,
-                proportional <=> scale_linked,
-                show_link: true,
-                keyframe_state: .Animated,
-                can_keyframe: true,
-            )
-            studio::PropertyRow(label: "Base Color", keyframe_state: .Driven) {
-                fill control {
-                    studio::ColorField(
-                        label: "Base Color",
-                        swatch: $studio::StudioTokens.accent.primary,
-                        caption: "Warm ivory",
-                        hdr: true,
-                        exposure: "+1.50 EV",
-                    )
+        col(w: 1fr, h: .fit, pad: 16dp, gap: 10dp, bg: $studio::StudioTokens.surface.frame) {
+            flow(w: 1fr, wrap: true, gap: 10dp, align_y: .center) {
+                studio::AssetPickerPopover(
+                    w: clamp(0dp, 280dp, 100%),
+                    open <=> picker_open,
+                    query <=> query,
+                    empty: true,
+                ) {
+                    on open => set picker_open = true
+                    on dismiss => set picker_open = false
+                    fill trigger {
+                        text("Find an asset")
+                    }
                 }
+                studio::ColorPickerPopover(
+                    w: clamp(0dp, 240dp, 100%),
+                    open <=> color_open,
+                    hex <=> picker_hex,
+                )
             }
-        }
-        studio::PropertyGroup(label: "Material")
-        row(w: 1fr, gap: 8dp) {
-            studio::AssetReferenceField(status: .Missing, reference: "Hero.mesh")
-            studio::EntityReferenceField(
-                reference: "Camera rig",
-                subtitle: "World / Cameras",
-                can_reveal: true,
-            )
-        }
-        studio::DopesheetEditor(
-            h: 224dp,
-            playhead_readout: "00:00:01.250",
-            tracks: [
-                { id: "1:0", name: "Camera", kind: "group" },
-                { id: "2:0", name: "Tilt", kind: "curve", depth: 1, selected: true },
-            ],
-        ) {
-            fill canvas {
-                frame(w: 1fr, h: 1fr, bg: $studio::StudioTokens.surface.input) {
-                    text(
-                        "Animation canvas",
-                        anchor: .center,
-                        color: $studio::StudioTokens.text.secondary,
-                    )
-                }
-            }
-        }
-        studio::PropertyInspector(h: 156dp)
-        studio::WorkbenchInspector(
-            h: 156dp,
-            model: {
-                targets: [2u64],
-                groups: [
-                    {
-                        id: 8u64,
-                        label: "Visibility",
-                        fields: [{ id: 9u64, label: "Visible in editor", value: .Boolean(true) }],
-                    },
-                ],
-            },
-        )
-        studio::PreviewInspector()
-        studio::PreviewAssetRow()
-        studio::WorkbenchOutliner(mode: .Inline, items: scene, query <=> query)
-        SceneRows()
-        studio::DataTable(
-            label: "Scene stats",
-            viewport_height: 28dp,
-            columns: [{ id: 7u64, label: "Object" }, { id: 8u64, label: "Tris" }],
-            rows: [
-                {
-                    id: 2u64,
-                    cells: [{ id: 7u64, label: "HeroMesh" }, { id: 8u64, label: "42,180" }],
+            studio::AssetPickerRow()
+            studio::ColorPickerPalette(
+                picker_view: { hue: 0.25, saturation: 0.5, tone: 0.8 },
+                swatches: {
+                    saved: [
+                        {
+                            id: 3u64,
+                            label: "Fern",
+                            color: $EditorSwatches.fern,
+                            display: $EditorSwatches.fern,
+                        },
+                        {
+                            id: 4u64,
+                            label: "Iris",
+                            color: $EditorSwatches.iris,
+                            display: $EditorSwatches.iris,
+                        },
+                        {
+                            id: 5u64,
+                            label: "Iris glaze",
+                            color: $EditorSwatches.glaze,
+                            display: $EditorSwatches.glaze,
+                        },
+                    ],
+                    recent: [
+                        {
+                            id: 6u64,
+                            label: "Fern mist",
+                            color: $EditorSwatches.mist,
+                            display: $EditorSwatches.mist,
+                        },
+                    ],
                 },
-            ],
-        )
+            )
+            studio::WorkbenchColorPicker(
+                color: $EditorSwatches.fern,
+                label: "Tint",
+                hex <=> tint_hex,
+                read_only: true,
+            )
+            studio::PropertyGroup(label: "Transform") {
+                studio::Vec3Row(
+                    label: "Scale",
+                    value <=> scale,
+                    step: 0.05,
+                    proportional <=> scale_linked,
+                    show_link: true,
+                    keyframe_state: .Animated,
+                    can_keyframe: true,
+                )
+                studio::PropertyRow(label: "Base Color", keyframe_state: .Driven) {
+                    fill control {
+                        studio::ColorField(
+                            label: "Base Color",
+                            swatch: $EditorSwatches.ivory,
+                            caption: "Warm ivory",
+                            hdr: true,
+                            exposure: "+1.50 EV",
+                        )
+                    }
+                }
+            }
+            studio::PropertyGroup(label: "Material")
+            row(w: 1fr, gap: 8dp) {
+                studio::AssetReferenceField(status: .Missing, reference: "Hero.mesh")
+                studio::EntityReferenceField(
+                    reference: "Camera rig",
+                    subtitle: "World / Cameras",
+                    can_reveal: true,
+                )
+            }
+            studio::DopesheetEditor(
+                h: 224dp,
+                playhead_readout: "00:00:01.250",
+                tracks: [
+                    { id: "1:0", name: "Camera", kind: "group" },
+                    { id: "2:0", name: "Tilt", kind: "curve", depth: 1, selected: true },
+                ],
+            ) {
+                fill canvas {
+                    frame(w: 1fr, h: 1fr, bg: $studio::StudioTokens.surface.input) {
+                        text(
+                            "Animation canvas",
+                            anchor: .center,
+                            color: $studio::StudioTokens.text.secondary,
+                        )
+                    }
+                }
+            }
+            studio::PropertyInspector(h: 156dp)
+            studio::WorkbenchInspector(
+                h: 156dp,
+                model: {
+                    targets: [2u64],
+                    groups: [
+                        {
+                            id: 8u64,
+                            label: "Visibility",
+                            fields: [
+                                { id: 9u64, label: "Visible in editor", value: .Boolean(true) },
+                            ],
+                        },
+                    ],
+                },
+            )
+            studio::PreviewInspector()
+            studio::PreviewAssetRow()
+            studio::WorkbenchOutliner(mode: .Inline, items: scene, query <=> query)
+            SceneRows()
+            studio::DataTable(
+                label: "Scene stats",
+                viewport_height: 28dp,
+                columns: [{ id: 7u64, label: "Object" }, { id: 8u64, label: "Tris" }],
+                rows: [
+                    {
+                        id: 2u64,
+                        cells: [{ id: 7u64, label: "HeroMesh" }, { id: 8u64, label: "42,180" }],
+                    },
+                ],
+            )
+        }
     }
 }
 
